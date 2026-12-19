@@ -934,7 +934,7 @@ async fn nothing_is_listed_or_callable_by_default_and_no_server_is_contacted() {
     let ada = rig.agent("Ada").await;
 
     let own = ada.list(&rig).await;
-    assert_eq!(own.len(), 48, "{own:?}");
+    assert_eq!(own.len(), 49, "{own:?}");
     assert!(own.iter().all(|name| !name.starts_with("x_")));
     // A guess at a name is refused the way an unknown tool is, and nothing leaves this computer.
     let refused: Result<String, String> = Err("That is not a tool you can use.".into());
@@ -1221,7 +1221,7 @@ async fn a_failing_connector_is_a_tool_error_with_a_record_and_the_run_goes_on()
             .iter()
             .filter(|name| !name.starts_with("x_"))
             .count(),
-        48
+        49
     );
     rig.stop().await;
 }
@@ -2381,7 +2381,7 @@ async fn one_slow_connector_does_not_delay_the_agents_tool_list_past_its_budget(
     // zerohead's own tools are always there, and the connector that answered is kept.
     assert_eq!(
         names.iter().filter(|name| !name.starts_with("x_")).count(),
-        48
+        49
     );
     assert!(names.iter().any(|name| name == "x_fast_echo"), "{names:?}");
     assert!(
@@ -3053,5 +3053,287 @@ async fn connectors_update_rejects_oversized_disabled_tools() {
         err.message
     );
 
+    rig.stop().await;
+}
+
+async fn captured_run(rig: &mut Rig, chat: bool, pending: bool) -> (Agent, Value) {
+    let id = rig.client.ok("agents.create", json!({
+        "company_id":rig.company_id,"name":"Writer","title":"Editor","adapter":"claude_code","independent":chat
+    })).await["agent"]["id"].clone();
+    let note = rig
+        .client
+        .ok(
+            "capture.create",
+            json!({
+                "company_id":rig.company_id, "text":"Prepare a follow-up.", "source":"web_text",
+                "handoff_agent_id":id, "handoff_mode": if chat {"assistant_thread"} else {"task"},
+                "disambiguation_pending":pending
+            }),
+        )
+        .await;
+    let spec = next_run(&mut rig.specs).await;
+    (
+        Agent {
+            id,
+            run_id: spec.run_id,
+            token: spec.mcp.unwrap().token,
+        },
+        note["note_path"].clone(),
+    )
+}
+
+async fn set_pending(rig: &mut Rig, path: &Value, pending: bool) {
+    rig.client
+        .ok(
+            "memory.write",
+            json!({
+                "company_id":rig.company_id,"path":path,
+                "content":format!("---\ndisambiguation_pending: {pending}\n---\n# Follow-up\n")
+            }),
+        )
+        .await;
+}
+
+fn policy_result(result: Result<String, String>) -> Value {
+    serde_json::from_str(&result.unwrap()).unwrap()
+}
+
+#[tokio::test]
+async fn action_check_policy_checks_memory_and_rejects_invalid_sources_without_sending() {
+    let mut rig = Rig::new().await;
+    let (agent, path) = captured_run(&mut rig, false, true).await;
+    assert!(
+        agent
+            .list(&rig)
+            .await
+            .iter()
+            .any(|name| name == "action_check_policy")
+    );
+    let check = |path: Value| {
+        json!({"connector_slug":"gmail","tool":"send_email",
+        "arguments":{"to":"a@example.org","subject":"Follow-up"}, "source_note_path":path})
+    };
+    for invalid in [
+        "notes/../people/a.md",
+        "notes//a.md",
+        "notes/missing.md",
+        "people/a.md",
+        "/notes/a.md",
+    ] {
+        assert!(
+            agent
+                .call(&rig, "action_check_policy", check(json!(invalid)))
+                .await
+                .is_err()
+        );
+    }
+    let result = policy_result(
+        agent
+            .call(&rig, "action_check_policy", check(path.clone()))
+            .await,
+    );
+    assert_eq!(result["status"], "hold_needs_info");
+    set_pending(&mut rig, &path, false).await;
+    let result = policy_result(
+        agent
+            .call(&rig, "action_check_policy", check(path.clone()))
+            .await,
+    );
+    assert_eq!(result, json!({"status":"allow_for_approval"}));
+    rig.client.ok("memory.write", json!({
+        "company_id":rig.company_id, "path":"people/known.md", "content":"---\nname: Taylor West\n---\n"
+    })).await;
+    let known = json!({"connector_slug":"custom","tool":"invite","arguments":{"attendees":["Taylor West"]}});
+    let result = policy_result(agent.call(&rig, "action_check_policy", known).await);
+    assert_eq!(result["status"], "allow_for_approval");
+    let mut args = check(path.clone());
+    args["arguments"] = json!({"to":"Undecided Person"});
+    let result = policy_result(agent.call(&rig, "action_check_policy", args).await);
+    assert_eq!(result["unresolved_people"], json!(["Undecided Person"]));
+    rig.client
+        .ok(
+            "agents.update",
+            json!({"company_id":rig.company_id,"agent_id":agent.id,"status":"paused"}),
+        )
+        .await;
+    let result = policy_result(agent.call(&rig, "action_check_policy", check(path)).await);
+    assert_eq!(result["status"], "paused");
+    assert!(rig.pending().await.is_empty());
+    assert_eq!(rig.standin.calls(), 0);
+    rig.stop().await;
+}
+
+#[tokio::test]
+async fn note_policy_holds_before_approval_and_rechecks_before_claim() {
+    let mut rig = Rig::new().await;
+    let versions = |rig: &Rig| {
+        let instance =
+            rusqlite::Connection::open(rig.server.dir.path().join("data/instance.sqlite")).unwrap();
+        let version = |db: &rusqlite::Connection| {
+            db.pragma_query_value(None, "user_version", |row| row.get::<_, i64>(0))
+                .unwrap()
+        };
+        (version(&rig.company_db()), version(&instance))
+    };
+    let before = versions(&rig);
+    rig.standin
+        .set_tools(vec![standin::tool("send_email", "Send")]);
+    let connector = rig.connector("gmail", None).await;
+    let (agent, path) = captured_run(&mut rig, false, false).await;
+    rig.grant(&connector, &agent, json!({"type":"connector"}))
+        .await;
+    let name = "x_gmail_send_email";
+    let held = policy_result(agent.call(&rig, name, json!({"to":"a@example.org"})).await);
+    assert_eq!(held["status"], "hold_needs_info");
+    assert_eq!(held["missing_fields"], json!(["subject"]));
+    assert!(rig.pending().await.is_empty());
+    assert_eq!(rig.standin.calls(), 0);
+    let recorded: i64 = rig
+        .company_db()
+        .query_row(
+            "SELECT count(*) FROM activity WHERE action = 'action_policy.held'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(recorded, 1);
+    let args = json!({"subject":"Follow-up","to":"a@example.org"});
+    assert!(
+        agent
+            .call(&rig, name, args.clone())
+            .await
+            .unwrap()
+            .contains(WAITING)
+    );
+    let pending = rig.pending().await;
+    assert_eq!(pending.len(), 1);
+    let approval = &pending[0];
+    assert_eq!(approval["external"]["source_note_path"], path);
+    assert_eq!(
+        approval["external"]["arguments_digest"],
+        zerohead_connectors::arguments_digest(&args)
+    );
+    let approved = rig.decide(approval, "approved").await;
+    assert_eq!(
+        approved["external"]["expires_at"].as_i64().unwrap()
+            - approved["decided_at"].as_i64().unwrap(),
+        86_400_000
+    );
+    set_pending(&mut rig, &path, true).await;
+    assert_eq!(
+        policy_result(run_approval(&rig, &agent, approval).await)["status"],
+        "hold_needs_info"
+    );
+    assert_eq!(
+        policy_result(agent.call(&rig, name, args).await)["status"],
+        "hold_needs_info"
+    );
+    assert_eq!(rig.standin.calls(), 0);
+    set_pending(&mut rig, &path, false).await;
+    assert!(
+        run_approval(&rig, &agent, approval)
+            .await
+            .unwrap()
+            .contains("send_email ran")
+    );
+    assert!(run_approval(&rig, &agent, approval).await.is_err());
+    assert_eq!(rig.standin.calls(), 1);
+    assert_eq!(versions(&rig), before);
+    rig.stop().await;
+}
+
+#[tokio::test]
+async fn note_policy_gates_automatic_chat_writes_and_leaves_reads_alone() {
+    let mut rig = Rig::new().await;
+    rig.standin.set_tools(vec![
+        standin::tool("get_list", "Read"),
+        standin::tool("echo", "Write"),
+    ]);
+    let connector = rig.connector("stand", None).await;
+    rig.set_rule(&connector, json!({"type":"never"})).await;
+    let (agent, path) = captured_run(&mut rig, true, true).await;
+    rig.grant(&connector, &agent, json!({"type":"connector"}))
+        .await;
+    let args = json!({"text":"ok"});
+    assert_eq!(
+        policy_result(agent.call(&rig, "x_stand_echo", args.clone()).await)["status"],
+        "hold_needs_info"
+    );
+    assert_eq!(rig.standin.calls(), 0);
+    assert!(
+        agent
+            .call(&rig, "x_stand_get_list", json!({}))
+            .await
+            .unwrap()
+            .contains("get_list ran")
+    );
+    set_pending(&mut rig, &path, false).await;
+    assert_eq!(
+        policy_result(agent.call(&rig, "x_stand_echo", json!({})).await)["status"],
+        "hold_needs_info"
+    );
+    assert!(
+        agent
+            .call(&rig, "x_stand_echo", args)
+            .await
+            .unwrap()
+            .contains("ok")
+    );
+    assert_eq!(rig.standin.calls(), 2);
+    assert!(rig.pending().await.is_empty());
+    rig.stop().await;
+}
+
+#[tokio::test]
+async fn note_policy_does_not_change_ordinary_calls() {
+    let mut rig = Rig::new().await;
+    let connector = rig.connector("stand", None).await;
+    let agent = rig.agent("Writer").await;
+    rig.grant(&connector, &agent, json!({"type":"connector"}))
+        .await;
+    let approval = ask(&mut rig, &agent, json!({})).await;
+    assert!(approval["external"].get("source_note_path").is_none());
+    rig.set_rule(&connector, json!({"type":"never"})).await;
+    assert!(agent.call(&rig, "x_stand_echo", json!({})).await.is_ok());
+    assert_eq!(rig.standin.calls(), 1);
+    rig.stop().await;
+}
+
+#[tokio::test]
+async fn note_policy_requires_a_readable_bridge_source_even_with_company_approval_off() {
+    let mut rig = Rig::new().await;
+    rig.connector("stand", None).await;
+    rig.client
+        .ok(
+            "companies.update_settings",
+            json!({"company_id":rig.company_id, "outside_calls_need_approval":false}),
+        )
+        .await;
+    let id = rig.client.ok("agents.create", json!({
+        "company_id":rig.company_id, "name":"Writer", "title":"Editor", "adapter":"claude_code"
+    })).await["agent"]["id"].clone();
+    rig.client
+        .ok(
+            "tasks.create",
+            json!({
+                "company_id":rig.company_id, "assignee_agent_id":id, "title":"Follow up",
+                "description":"Prepare the message.\n\nSource note: notes/bridge.md"
+            }),
+        )
+        .await;
+    let token = next_run(&mut rig.specs).await.mcp.unwrap().token;
+    let args = json!({"text":"Hello"});
+    let held = policy_result(call_as(&rig, &token, "x_stand_echo", args.clone()).await);
+    assert_eq!(held["status"], "hold_needs_info");
+    assert_eq!(rig.standin.calls(), 0);
+    set_pending(&mut rig, &json!("notes/bridge.md"), false).await;
+    assert!(
+        call_as(&rig, &token, "x_stand_echo", args)
+            .await
+            .unwrap()
+            .contains("Hello")
+    );
+    assert_eq!(rig.standin.calls(), 1);
+    assert!(rig.pending().await.is_empty());
     rig.stop().await;
 }

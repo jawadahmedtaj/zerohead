@@ -22,4 +22,4 @@ used_at?: number,
 /**
  * An approved approval stops working then, whether or not it was used.
  */
-expires_at?: number, };
+expires_at?: number, source_note_path?: string, };

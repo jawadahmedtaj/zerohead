@@ -3068,6 +3068,7 @@ mod tests {
         approval.details = "HIDDEN_DETAILS_MUST_NOT_SHOW".into();
         let summary = format!("{}TAILMARK", "a".repeat(800));
         approval.external = Some(ExternalAction {
+            source_note_path: None,
             connector_id: ConnectorId::from("conn-1"),
             connector_name: "GitHub".into(),
             tool: "create_issue".into(),
@@ -3373,6 +3374,7 @@ mod tests {
         failed.created_at = 20_000;
         app.company_data.runs.push(failed);
         app.company_data.approvals[0].external = Some(ExternalAction {
+            source_note_path: None,
             connector_id: ConnectorId::from("conn-1"),
             connector_name: "GitHub".into(),
             tool: "create_issue".into(),

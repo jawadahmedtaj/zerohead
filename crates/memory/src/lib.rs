@@ -468,6 +468,29 @@ impl MemoryRepo {
         })
     }
 
+    /// A capture must be readable, and both the page and its index must be clear.
+    pub fn note_disambiguation_pending(&self, path: &str) -> Result<bool, MemoryError> {
+        if !is_note_path(path) {
+            return Err(MemoryError::InvalidPath(path.into()));
+        }
+        let page = self.read(path)?;
+        let _guard = self.lock()?;
+        let indexed: bool = Connection::open(&self.index)?.query_row(
+            "SELECT disambiguation_pending FROM notes_meta WHERE path = ?1",
+            [path],
+            |row| row.get(0),
+        )?;
+        // Indexing tolerates malformed frontmatter. A write cannot rely on that fallback.
+        let live = split_frontmatter(&page.content)
+            .and_then(|front| {
+                front
+                    .map(|(yaml, _)| notes::parse_note_yaml(yaml, 0))
+                    .transpose()
+            })
+            .map_err(MemoryError::InvalidInput)?;
+        Ok(indexed || live.is_some_and(|note| note.disambiguation_pending))
+    }
+
     /// Reads all indexed note metadata rows directly from `memory-index.sqlite`.
     pub fn list_notes_meta(&self) -> Result<Vec<NoteMeta>, MemoryError> {
         let _guard = self.lock()?;

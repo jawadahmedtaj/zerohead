@@ -1,4 +1,5 @@
-import { act, screen, waitFor, within } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
+import { MemoryRouter } from "react-router";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it } from "vitest";
 import type {
@@ -9,6 +10,7 @@ import type {
   ConnectorPreset,
   ConnectorTestResult,
 } from "../api/types";
+import { ExternalActionCard } from "../components/connectors/ExternalActionCard";
 import { AgentConnectorsCard } from "../components/connectors/AgentConnectorsCard";
 import { ADA, renderInShell, RpcFailure } from "../test/harness";
 import { ApprovalDetailPage } from "./ApprovalDetailPage";
@@ -597,6 +599,28 @@ describe("Connectors screens", () => {
     await emit("connector.deleted", { connector_id: "conn-3" });
     await waitFor(() => expect(screen.queryByText("Renamed")).toBeNull());
   });
+});
+
+describe("ExternalActionCard", () => {
+  function card(path?: string) {
+    const approval = externalApproval();
+    approval.external!.source_note_path = path;
+    render(<MemoryRouter><ExternalActionCard approval={approval} /></MemoryRouter>);
+  }
+
+  it("links to the original note under company memory", () => {
+    card("notes/Planning call.md");
+    expect(screen.getByText("Source note")).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "notes/Planning call.md" }))
+      .toHaveAttribute("href", "/memory/page/notes/Planning%20call.md");
+  });
+
+  it.each([undefined, "people/a.md", "notes/../a.md", "notes//a.md", "notes/..\\a.md", "notes/"])
+    ("omits a missing or invalid note link (%s)", (path) => {
+      card(path);
+      expect(screen.queryByText("Source note")).toBeNull();
+      expect(screen.queryByRole("link")).toBeNull();
+    });
 });
 
 function externalApproval(partial: Partial<Approval> = {}): Approval {

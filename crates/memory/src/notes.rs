@@ -155,7 +155,7 @@ pub fn derive_note_title(text: &str) -> String {
     format!("{}…", cut.trim_end())
 }
 
-fn parse_note_yaml(yaml: &str, fallback_ts_ms: i64) -> Result<NoteFrontmatter, String> {
+pub(crate) fn parse_note_yaml(yaml: &str, fallback_ts_ms: i64) -> Result<NoteFrontmatter, String> {
     let mut fm = NoteFrontmatter {
         captured_at: fallback_ts_ms,
         source: "manual".to_owned(),
