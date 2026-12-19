@@ -3,13 +3,28 @@ import { ChevronRight, NotebookPen, Plus, Search } from "lucide-react";
 import { Link, useLocation, useNavigate } from "react-router";
 import { useCreateTask, useProjects, useTaskTeams } from "../api/hooks";
 import { useApi } from "../api/provider";
-import { hasAgentProjects, hasAssistants, hasQuickCapture, hasSkills, hasStandaloneChat } from "../api/serverInfo";
-import type { Agent, CompanyId, Task } from "../api/types";
+import {
+  hasAgentProjects,
+  hasAssistants,
+  hasNoteRecall,
+  hasQuickCapture,
+  hasSkills,
+  hasStandaloneChat,
+} from "../api/serverInfo";
+import type { Agent, CompanyId, MemorySearchHit, Task } from "../api/types";
+import { memoryPageHref } from "../lib/memory";
 import { SETTINGS_SECTIONS } from "../lib/settings";
 import { visibleMoreItems } from "./MoreMenu";
 import { QuickCaptureSheet } from "./capture/QuickCaptureSheet";
 import { Sheet } from "./Sheet";
 import { TaskCreateSheet } from "./TaskCreateForm";
+
+const RECALL_DEBOUNCE_MS = 180;
+const MAX_RECALL_HITS = 6;
+
+function isNoteOrPersonPath(path: string): boolean {
+  return path.startsWith("notes/") || path.startsWith("people/");
+}
 
 interface Destination {
   label: string;
@@ -26,12 +41,16 @@ interface WorkspaceBarProps {
 
 /** Search the current computer's enabled screens and the active company's cached work. */
 export function WorkspaceBar({ companyId, companyName, navigation, agents, tasks }: WorkspaceBarProps) {
-  const { connection } = useApi();
+  const { client, connection } = useApi();
   const { pathname } = useLocation();
   const [dialog, setDialog] = useState<"search" | "task" | "capture" | null>(null);
   const [query, setQuery] = useState("");
+  const [recallHits, setRecallHits] = useState<MemorySearchHit[]>([]);
+  const recallSeq = useRef(0);
+  const resultsRef = useRef<HTMLDivElement | null>(null);
   const server = connection.server;
   const canCapture = !!companyId && hasQuickCapture(server);
+  const canRecall = !!companyId && hasNoteRecall(server);
   const destinations = [
     ...(companyId ? navigation : []),
     ...(hasStandaloneChat(server) ? [{ to: "/chat", label: "Chat" }] : []),
@@ -48,11 +67,14 @@ export function WorkspaceBar({ companyId, companyName, navigation, agents, tasks
     const active = document.activeElement;
     opener.current = active instanceof HTMLElement ? active : null;
     setQuery("");
+    setRecallHits([]);
     setDialog(mode);
   }
 
   function close(navigating = false) {
     if (navigating) opener.current = null;
+    recallSeq.current += 1;
+    setRecallHits([]);
     setDialog(null);
   }
 
@@ -62,6 +84,62 @@ export function WorkspaceBar({ companyId, companyName, navigation, agents, tasks
       opener.current = null;
     }
   }, [dialog]);
+
+  useEffect(() => {
+    const trimmed = query.trim();
+    if (dialog !== "search" || !companyId || !canRecall || trimmed.length < 2) {
+      recallSeq.current += 1;
+      setRecallHits([]);
+      return;
+    }
+    let cancelled = false;
+    const timer = window.setTimeout(() => {
+      const seq = ++recallSeq.current;
+      void Promise.allSettled([
+        client.rpc("memory.search", {
+          company_id: companyId,
+          query: trimmed,
+          folder: "notes",
+          recency_weighted: true,
+          limit: MAX_RECALL_HITS,
+        }),
+        client.rpc("memory.search", {
+          company_id: companyId,
+          query: trimmed,
+          folder: "people",
+          recency_weighted: true,
+          limit: MAX_RECALL_HITS,
+        }),
+      ]).then((outcomes) => {
+        if (cancelled || seq !== recallSeq.current) return;
+        const byPath = new Map<string, MemorySearchHit>();
+        for (const outcome of outcomes) {
+          if (outcome.status !== "fulfilled") continue;
+          for (const hit of outcome.value.hits) {
+            if (!isNoteOrPersonPath(hit.path)) continue;
+            const prev = byPath.get(hit.path);
+            if (!prev || hit.score > prev.score) {
+              byPath.set(hit.path, hit);
+            }
+          }
+        }
+        const merged = [...byPath.values()]
+          .sort((a, b) => {
+            if (b.score !== a.score) return b.score - a.score;
+            const aTs = a.captured_at ?? Number.MIN_SAFE_INTEGER;
+            const bTs = b.captured_at ?? Number.MIN_SAFE_INTEGER;
+            if (bTs !== aTs) return bTs - aTs;
+            return a.path.localeCompare(b.path);
+          })
+          .slice(0, MAX_RECALL_HITS);
+        setRecallHits(merged);
+      });
+    }, RECALL_DEBOUNCE_MS);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [dialog, companyId, canRecall, query, client]);
 
   useEffect(() => {
     function shortcut(event: KeyboardEvent) {
@@ -85,6 +163,25 @@ export function WorkspaceBar({ companyId, companyName, navigation, agents, tasks
     window.addEventListener("keydown", shortcut);
     return () => window.removeEventListener("keydown", shortcut);
   }, [canCapture]);
+
+  function onSearchKeyDown(event: React.KeyboardEvent<HTMLDivElement>) {
+    if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
+    const container = resultsRef.current;
+    if (!container) return;
+    const links = Array.from(container.querySelectorAll<HTMLAnchorElement>("a[href]"));
+    if (!links.length) return;
+    const active = document.activeElement;
+    const idx = links.findIndex((el) => el === active);
+    event.preventDefault();
+    if (event.key === "ArrowDown") {
+      const next = idx < 0 ? 0 : (idx + 1) % links.length;
+      links[next]?.focus();
+    } else if (idx <= 0) {
+      container.querySelector<HTMLInputElement>("input[type='search']")?.focus();
+    } else {
+      links[idx - 1]?.focus();
+    }
+  }
 
   function results() {
     const term = query.trim().toLowerCase();
@@ -140,8 +237,35 @@ export function WorkspaceBar({ companyId, companyName, navigation, agents, tasks
         </section>
       );
     });
-    return matches.some(Boolean) ? matches : <p role="status">No matches found.</p>;
+    const notePeopleSection = recallHits.length ? (
+      <section key="Notes & People" aria-label="Notes & People">
+        <h3>Notes &amp; People</h3>
+        {recallHits.map((hit) => (
+          <Link key={hit.path} to={memoryPageHref(hit.path)} onClick={() => close(true)}>
+            <span className="workspace-hit-label">
+              <span>{hit.title}</span>
+              <span className="workspace-hit-kind">
+                {hit.path.startsWith("people/") ? "Person" : "Note"}
+              </span>
+            </span>
+            <ChevronRight className="icon" aria-hidden="true" />
+          </Link>
+        ))}
+      </section>
+    ) : null;
+    return matches.some(Boolean) || notePeopleSection ? (
+      <>
+        {matches}
+        {notePeopleSection}
+      </>
+    ) : (
+      <p role="status">No matches found.</p>
+    );
   }
+
+  const searchPlaceholder = canRecall
+    ? "Find a screen, agent, task, note or person"
+    : "Find a screen, agent or task";
 
   return (
     <header className="workspace-bar">
@@ -182,12 +306,12 @@ export function WorkspaceBar({ companyId, companyName, navigation, agents, tasks
       )}
       {dialog === "search" ? (
         <Sheet open title="Search workspace" onOpenChange={() => close()}>
-          <div className="workspace-results">
+          <div className="workspace-results" ref={resultsRef} onKeyDown={onSearchKeyDown}>
             <input
               autoFocus
               type="search"
-              aria-label="Find a screen, agent or task"
-              placeholder="Find a screen, agent or task"
+              aria-label={searchPlaceholder}
+              placeholder={searchPlaceholder}
               value={query}
               onChange={(e) => setQuery(e.target.value)}
             />

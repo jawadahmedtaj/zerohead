@@ -10,4 +10,16 @@ agent_id?: AgentId, query: string,
 /**
  * Defaults to 50, at most 500.
  */
-limit?: number, };
+limit?: number, 
+/**
+ * Optional top-level memory folder filter (e.g. `"notes"`, `"people"`).
+ */
+folder?: string, 
+/**
+ * When `true`, rank results with recency-weighted hybrid FTS5 scoring.
+ */
+recency_weighted?: boolean, 
+/**
+ * Optional person slug boosted when linked in `notes/` or matching `people/<slug>.md`.
+ */
+person_slug?: string, };

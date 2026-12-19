@@ -506,6 +506,17 @@
 .workspace-results a:hover {
   background: var(--hover);
 }
+.workspace-hit-label {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 8px;
+  min-width: 0;
+}
+.workspace-hit-kind {
+  font: 12px var(--font-code);
+  color: var(--text-muted);
+  flex-shrink: 0;
+}
 
 /* ---------- working area ---------- */
 .main {

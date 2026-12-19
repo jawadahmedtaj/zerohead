@@ -20,6 +20,7 @@ pub mod frontmatter;
 pub mod notes;
 pub mod people;
 pub mod phonetic;
+pub mod recall;
 pub mod skills;
 pub mod trigram;
 
@@ -32,6 +33,11 @@ pub use people::{
     DEFAULT_MAX_CANDIDATES, ParsedPerson, PersonFrontmatter, PersonMatch, PersonMeta,
     PersonResolution, extract_mentions, is_person_path, parse_person_document, person_slug,
     render_person_document, resolve_mentions, resolve_person,
+};
+pub use recall::{
+    DEFAULT_ALPHA, DEFAULT_LAMBDA, DEFAULT_MIN_LEXICAL_SCORE, DEFAULT_PERSON_BOOST, MAX_OVERFETCH,
+    SearchOptions, delta_days, hybrid_score, normalize_bm25, person_matches, validate_folder,
+    validate_person_slug,
 };
 pub use skills::{
     MAX_SKILL_CONNECTOR_CHARS, MAX_SKILL_CONNECTORS, MAX_SKILL_DESCRIPTION_CHARS,
@@ -169,6 +175,10 @@ pub struct SearchHit {
     pub title: String,
     pub snippet: Vec<SnippetPart>,
     pub score: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub captured_at: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub people: Option<Vec<String>>,
 }
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Proposal {
@@ -761,6 +771,49 @@ impl MemoryRepo {
         self.search_with_join(query, limit, " AND ", "", false, false)
     }
 
+    /// Searches memory pages with optional folder filtering, recency-weighted FTS5 rescoring,
+    /// and `person_slug` relevance boosting.
+    pub fn search_with_options(
+        &self,
+        query: &str,
+        limit: usize,
+        options: &SearchOptions,
+    ) -> Result<Vec<SearchHit>, MemoryError> {
+        self.search_with_options_inner(
+            query,
+            limit,
+            " AND ",
+            "",
+            false,
+            false,
+            options,
+            None,
+            &mut random_nonce,
+        )
+    }
+
+    /// Like [`Self::search_with_options`], applying `allowed_path` before rescoring and `limit`
+    /// truncation (for team-scoped agent access).
+    pub fn search_with_options_filtered(
+        &self,
+        query: &str,
+        limit: usize,
+        options: &SearchOptions,
+        allowed_path: &dyn Fn(&str) -> bool,
+    ) -> Result<Vec<SearchHit>, MemoryError> {
+        self.search_with_options_inner(
+            query,
+            limit,
+            " AND ",
+            "",
+            false,
+            false,
+            options,
+            Some(allowed_path),
+            &mut random_nonce,
+        )
+    }
+
     /// `skip`: a path prefix whose pages are left out before the limit applies ("" for none).
     fn search_with_join(
         &self,
@@ -771,13 +824,15 @@ impl MemoryRepo {
         exclude_skills: bool,
         exclude_notes: bool,
     ) -> Result<Vec<SearchHit>, MemoryError> {
-        self.search_with_markers(
+        self.search_with_options_inner(
             query,
             limit,
             joiner,
             skip,
             exclude_skills,
             exclude_notes,
+            &SearchOptions::default(),
+            None,
             &mut random_nonce,
         )
     }
@@ -790,11 +845,21 @@ impl MemoryRepo {
         limit: usize,
         marker_source: &mut dyn FnMut() -> String,
     ) -> Result<Vec<SearchHit>, MemoryError> {
-        self.search_with_markers(query, limit, " AND ", "", false, false, marker_source)
+        self.search_with_options_inner(
+            query,
+            limit,
+            " AND ",
+            "",
+            false,
+            false,
+            &SearchOptions::default(),
+            None,
+            marker_source,
+        )
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn search_with_markers(
+    fn search_with_options_inner(
         &self,
         query: &str,
         limit: usize,
@@ -802,8 +867,26 @@ impl MemoryRepo {
         skip: &str,
         exclude_skills: bool,
         exclude_notes: bool,
+        options: &SearchOptions,
+        allowed_path: Option<&dyn Fn(&str) -> bool>,
         marker_nonce: &mut dyn FnMut() -> String,
     ) -> Result<Vec<SearchHit>, MemoryError> {
+        let folder_prefix = match options.folder.as_deref() {
+            Some(raw) => format!("{}/", validate_folder(raw)?),
+            None => String::new(),
+        };
+        let normalized_person = match options.person_slug.as_deref() {
+            Some(raw) => Some(validate_person_slug(raw)?),
+            None => None,
+        };
+        let alpha = options.alpha.unwrap_or(DEFAULT_ALPHA).clamp(0.0, 1.0);
+        let lambda = options.lambda.unwrap_or(DEFAULT_LAMBDA).max(0.0);
+        let min_lexical_score = options
+            .min_lexical_score
+            .unwrap_or(DEFAULT_MIN_LEXICAL_SCORE)
+            .clamp(0.0, 1.0);
+        let reference_now = options.now_ms.unwrap_or_else(now_ms);
+
         let _guard = self.lock()?;
         let tokens = tokenize_fts_query(query, joiner);
         if tokens.is_empty() || limit == 0 {
@@ -814,32 +897,47 @@ impl MemoryRepo {
             let nonce = marker_nonce();
             let open = format!("\u{001e}ZH_M_S_{nonce}\u{001f}");
             let close = format!("\u{001e}ZH_M_E_{nonce}\u{001f}");
-            if let Some(hits) = run_search(
-                &conn,
-                &tokens,
+            let rq = recall::RecallQuery {
+                tokens: &tokens,
                 limit,
                 skip,
                 exclude_skills,
                 exclude_notes,
-                &open,
-                &close,
-            )? {
+                folder_prefix: &folder_prefix,
+                recency_weighted: options.recency_weighted,
+                person_slug: normalized_person.as_deref(),
+                alpha,
+                lambda,
+                min_lexical_score,
+                now_ms: reference_now,
+                open: &open,
+                close: &close,
+                allowed_path,
+            };
+            if let Some(hits) = recall::run_recall_search(&conn, &rq)? {
                 return Ok(hits);
             }
         }
         // Every attempt met a page holding the markers. Give up on highlighting rather than
         // retry for as long as a page likes: the text comes back as one unmarked piece.
-        Ok(run_search(
-            &conn,
-            &tokens,
+        let rq = recall::RecallQuery {
+            tokens: &tokens,
             limit,
             skip,
             exclude_skills,
             exclude_notes,
-            "",
-            "",
-        )?
-        .unwrap_or_default())
+            folder_prefix: &folder_prefix,
+            recency_weighted: options.recency_weighted,
+            person_slug: normalized_person.as_deref(),
+            alpha,
+            lambda,
+            min_lexical_score,
+            now_ms: reference_now,
+            open: "",
+            close: "",
+            allowed_path,
+        };
+        Ok(recall::run_recall_search(&conn, &rq)?.unwrap_or_default())
     }
 
     pub fn summary_for(&self, text: &str, max_chars: usize) -> Result<String, MemoryError> {
@@ -2219,74 +2317,8 @@ fn random_nonce() -> String {
     out
 }
 
-/// One search pass with the given markers. `None` means a page's text contains a marker, so the
-/// pass cannot tell the page's text from a match. Empty markers return plain text (never `None`).
-#[allow(clippy::too_many_arguments)]
-fn run_search(
-    conn: &Connection,
-    tokens: &str,
-    limit: usize,
-    skip: &str,
-    exclude_skills: bool,
-    exclude_notes: bool,
-    open: &str,
-    close: &str,
-) -> Result<Option<Vec<SearchHit>>, MemoryError> {
-    let mut stmt = conn.prepare(
-        "SELECT path, title, snippet(pages, 2, ?3, ?4, '…', 12), bm25(pages), \
-         instr(body, ?3) + instr(body, ?4) \
-         FROM pages \
-         WHERE pages MATCH ?1 \
-           AND (?5 = '' OR substr(path, 1, length(?5)) <> ?5) \
-           AND (?6 = 0 OR path NOT IN (SELECT path FROM skills_meta)) \
-           AND (?7 = 0 OR substr(path, 1, 6) <> 'notes/') \
-         ORDER BY bm25(pages), path LIMIT ?2",
-    )?;
-    let rows = stmt.query_map(
-        params![
-            tokens,
-            limit as i64,
-            open,
-            close,
-            skip,
-            exclude_skills as i64,
-            exclude_notes as i64
-        ],
-        |r| {
-            Ok((
-                r.get::<_, String>(0)?,
-                r.get::<_, String>(1)?,
-                r.get::<_, String>(2)?,
-                r.get::<_, f64>(3)?,
-                r.get::<_, i64>(4)?,
-            ))
-        },
-    )?;
-    let mut hits = Vec::new();
-    for row in rows {
-        let (path, title, raw_snippet, score, marker_hit) = row?;
-        let snippet = if open.is_empty() {
-            vec![SnippetPart {
-                text: raw_snippet,
-                matched: false,
-            }]
-        } else if marker_hit > 0 {
-            return Ok(None);
-        } else {
-            parse_snippet_parts(&raw_snippet, open, close)
-        };
-        hits.push(SearchHit {
-            path,
-            title,
-            snippet: cap_snippet(snippet),
-            score,
-        });
-    }
-    Ok(Some(hits))
-}
-
 /// Bounds a snippet: each piece and the whole are cut on character boundaries.
-fn cap_snippet(parts: Vec<SnippetPart>) -> Vec<SnippetPart> {
+pub(crate) fn cap_snippet(parts: Vec<SnippetPart>) -> Vec<SnippetPart> {
     let mut left = MAX_SNIPPET_CHARS;
     let mut out = Vec::new();
     for mut part in parts {
@@ -2308,7 +2340,7 @@ fn cap_snippet(parts: Vec<SnippetPart>) -> Vec<SnippetPart> {
     out
 }
 
-fn parse_snippet_parts(raw: &str, open: &str, close: &str) -> Vec<SnippetPart> {
+pub(crate) fn parse_snippet_parts(raw: &str, open: &str, close: &str) -> Vec<SnippetPart> {
     let mut parts = Vec::new();
     let mut rest = raw;
     while !rest.is_empty() {

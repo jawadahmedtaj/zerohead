@@ -147,7 +147,13 @@ use crate::ids::{AttachmentId, DeviceId, RemoteId, StandaloneChatId, StandaloneC
 /// shared install-level voice transcription in chat bridge, `voice_save_note` confirm callback,
 /// and the `/note` DM command.
 /// 55: action policy checks and source notes on external approvals.
-pub const API_LEVEL: u32 = 55;
+/// 56: pure-Rust recency-weighted FTS5 memory recall (`folder`, `recency_weighted`, and
+/// `person_slug` on `MemorySearchParams`; `captured_at` and `people` on `MemorySearchHit`) and
+/// the built-in `personal-voice-notes` starter template.
+pub const API_LEVEL: u32 = 56;
+
+/// API level that introduced recency-weighted FTS5 memory recall and `personal-voice-notes`.
+pub const NOTE_RECALL_API_LEVEL: u32 = 56;
 
 /// API level that introduced note action checks and approval links.
 pub const ACTION_POLICY_API_LEVEL: u32 = 55;
