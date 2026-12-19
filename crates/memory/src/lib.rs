@@ -879,12 +879,7 @@ impl MemoryRepo {
             Some(raw) => Some(validate_person_slug(raw)?),
             None => None,
         };
-        let alpha = options.alpha.unwrap_or(DEFAULT_ALPHA).clamp(0.0, 1.0);
-        let lambda = options.lambda.unwrap_or(DEFAULT_LAMBDA).max(0.0);
-        let min_lexical_score = options
-            .min_lexical_score
-            .unwrap_or(DEFAULT_MIN_LEXICAL_SCORE)
-            .clamp(0.0, 1.0);
+        let (alpha, lambda, min_lexical_score) = recall::validate_scoring_overrides(options)?;
         let reference_now = options.now_ms.unwrap_or_else(now_ms);
 
         let _guard = self.lock()?;

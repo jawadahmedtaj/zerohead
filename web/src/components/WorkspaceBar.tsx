@@ -22,8 +22,20 @@ import { TaskCreateSheet } from "./TaskCreateForm";
 const RECALL_DEBOUNCE_MS = 180;
 const MAX_RECALL_HITS = 6;
 
-function isNoteOrPersonPath(path: string): boolean {
-  return path.startsWith("notes/") || path.startsWith("people/");
+interface RecallState {
+  companyId: CompanyId | null;
+  query: string;
+  hits: MemorySearchHit[];
+}
+
+const EMPTY_RECALL: RecallState = { companyId: null, query: "", hits: [] };
+
+function isRecallPath(path: string): boolean {
+  if (!path.startsWith("notes/") && !path.startsWith("people/")) return false;
+  if (path.includes("\\") || /[\u0000-\u001f\u007f]/.test(path)) return false;
+  const segments = path.split("/");
+  if (segments.length < 2) return false;
+  return segments.every((seg) => seg.length > 0 && seg !== "." && seg !== "..");
 }
 
 interface Destination {
@@ -45,12 +57,21 @@ export function WorkspaceBar({ companyId, companyName, navigation, agents, tasks
   const { pathname } = useLocation();
   const [dialog, setDialog] = useState<"search" | "task" | "capture" | null>(null);
   const [query, setQuery] = useState("");
-  const [recallHits, setRecallHits] = useState<MemorySearchHit[]>([]);
+  const [recallState, setRecallState] = useState<RecallState>(EMPTY_RECALL);
   const recallSeq = useRef(0);
   const resultsRef = useRef<HTMLDivElement | null>(null);
   const server = connection.server;
   const canCapture = !!companyId && hasQuickCapture(server);
   const canRecall = !!companyId && hasNoteRecall(server);
+  const trimmedQuery = query.trim();
+  const visibleRecallHits =
+    dialog === "search" &&
+    canRecall &&
+    trimmedQuery.length >= 2 &&
+    recallState.companyId === companyId &&
+    recallState.query === trimmedQuery
+      ? recallState.hits
+      : [];
   const destinations = [
     ...(companyId ? navigation : []),
     ...(hasStandaloneChat(server) ? [{ to: "/chat", label: "Chat" }] : []),
@@ -67,14 +88,14 @@ export function WorkspaceBar({ companyId, companyName, navigation, agents, tasks
     const active = document.activeElement;
     opener.current = active instanceof HTMLElement ? active : null;
     setQuery("");
-    setRecallHits([]);
+    setRecallState(EMPTY_RECALL);
     setDialog(mode);
   }
 
   function close(navigating = false) {
     if (navigating) opener.current = null;
     recallSeq.current += 1;
-    setRecallHits([]);
+    setRecallState(EMPTY_RECALL);
     setDialog(null);
   }
 
@@ -86,26 +107,27 @@ export function WorkspaceBar({ companyId, companyName, navigation, agents, tasks
   }, [dialog]);
 
   useEffect(() => {
-    const trimmed = query.trim();
-    if (dialog !== "search" || !companyId || !canRecall || trimmed.length < 2) {
+    if (dialog !== "search" || !companyId || !canRecall || trimmedQuery.length < 2) {
       recallSeq.current += 1;
-      setRecallHits([]);
+      setRecallState(EMPTY_RECALL);
       return;
     }
     let cancelled = false;
+    const targetCompanyId = companyId;
+    const targetQuery = trimmedQuery;
     const timer = window.setTimeout(() => {
       const seq = ++recallSeq.current;
       void Promise.allSettled([
         client.rpc("memory.search", {
-          company_id: companyId,
-          query: trimmed,
+          company_id: targetCompanyId,
+          query: targetQuery,
           folder: "notes",
           recency_weighted: true,
           limit: MAX_RECALL_HITS,
         }),
         client.rpc("memory.search", {
-          company_id: companyId,
-          query: trimmed,
+          company_id: targetCompanyId,
+          query: targetQuery,
           folder: "people",
           recency_weighted: true,
           limit: MAX_RECALL_HITS,
@@ -116,7 +138,7 @@ export function WorkspaceBar({ companyId, companyName, navigation, agents, tasks
         for (const outcome of outcomes) {
           if (outcome.status !== "fulfilled") continue;
           for (const hit of outcome.value.hits) {
-            if (!isNoteOrPersonPath(hit.path)) continue;
+            if (!isRecallPath(hit.path)) continue;
             const prev = byPath.get(hit.path);
             if (!prev || hit.score > prev.score) {
               byPath.set(hit.path, hit);
@@ -132,14 +154,14 @@ export function WorkspaceBar({ companyId, companyName, navigation, agents, tasks
             return a.path.localeCompare(b.path);
           })
           .slice(0, MAX_RECALL_HITS);
-        setRecallHits(merged);
+        setRecallState({ companyId: targetCompanyId, query: targetQuery, hits: merged });
       });
     }, RECALL_DEBOUNCE_MS);
     return () => {
       cancelled = true;
       window.clearTimeout(timer);
     };
-  }, [dialog, companyId, canRecall, query, client]);
+  }, [dialog, companyId, canRecall, trimmedQuery, client]);
 
   useEffect(() => {
     function shortcut(event: KeyboardEvent) {
@@ -237,10 +259,10 @@ export function WorkspaceBar({ companyId, companyName, navigation, agents, tasks
         </section>
       );
     });
-    const notePeopleSection = recallHits.length ? (
+    const notePeopleSection = visibleRecallHits.length ? (
       <section key="Notes & People" aria-label="Notes & People">
         <h3>Notes &amp; People</h3>
-        {recallHits.map((hit) => (
+        {visibleRecallHits.map((hit) => (
           <Link key={hit.path} to={memoryPageHref(hit.path)} onClick={() => close(true)}>
             <span className="workspace-hit-label">
               <span>{hit.title}</span>

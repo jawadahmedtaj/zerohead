@@ -3606,10 +3606,35 @@ instructions = "Hi"
         let contact_page = repo.read("people/example-contact.md").unwrap();
         let parsed_person =
             zerohead_memory::parse_person_document(&contact_page.path, &contact_page.content);
-        assert_eq!(parsed_person.meta.name, "Alex Rivera");
-        assert_eq!(
-            parsed_person.meta.email.as_deref(),
-            Some("alex@example.com")
+        assert_eq!(parsed_person.meta.name, "Example Contact");
+        assert!(parsed_person.meta.aliases.is_empty());
+        assert_eq!(parsed_person.meta.email, None);
+        assert!(parsed_person.meta.handles.is_empty());
+
+        // Regression: freshly imported sample contact must never silently resolve or auto-link
+        // common real names or mentions like "Alex" / "follow up with Alex".
+        let indexed_people = repo.list_people_meta().unwrap();
+        assert_eq!(indexed_people.len(), 1);
+        for query in ["Alex", "@alex", "Alex Rivera", "Sarah", "John"] {
+            let resolved = zerohead_memory::resolve_person(
+                &indexed_people,
+                query,
+                zerohead_memory::DEFAULT_MAX_CANDIDATES,
+            );
+            assert!(
+                resolved.candidates.is_empty(),
+                "sample contact must not match `{query}`: {:?}",
+                resolved.candidates
+            );
+        }
+        let mentions = zerohead_memory::resolve_mentions(
+            &indexed_people,
+            "Follow up with Alex about the launch.",
+            zerohead_memory::DEFAULT_MAX_CANDIDATES,
+        );
+        assert!(
+            mentions.iter().all(|m| m.candidates.is_empty()),
+            "sample contact must not auto-link mentions: {mentions:?}"
         );
 
         // Write a private note, then export: export must strip both `notes/` and `people/`.

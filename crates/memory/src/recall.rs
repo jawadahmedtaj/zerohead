@@ -21,9 +21,56 @@ pub const DEFAULT_PERSON_BOOST: f64 = 0.10;
 pub const DEFAULT_MIN_LEXICAL_SCORE: f64 = 1e-9;
 /// Upper bound on FTS5 candidate over-fetching before rescoring/filtering.
 pub const MAX_OVERFETCH: usize = 2_000;
+/// Generous minimum candidate pool when recency/person rescoring runs so small `limit` values do
+/// not drop newer notes on equal or close BM25 ties.
+const MIN_RECALL_CANDIDATES: usize = 64;
+/// Upper bound on SQLite rows scanned when an authorization predicate skips inaccessible pages.
+const MAX_SCAN_ROWS: usize = 16_000;
 
 const MS_PER_DAY: f64 = 86_400_000.0;
 const MAX_PERSON_SLUG_LEN: usize = 128;
+
+const SQL_LEXICAL: &str = "\
+    SELECT \
+        pages.path, \
+        pages.title, \
+        snippet(pages, 2, ?3, ?4, '…', 12), \
+        bm25(pages), \
+        instr(pages.body, ?3) + instr(pages.body, ?4), \
+        notes_meta.captured_at, \
+        notes_meta.people_json, \
+        page_meta.changed_at \
+    FROM pages \
+    LEFT JOIN notes_meta ON notes_meta.path = pages.path \
+    LEFT JOIN page_meta ON page_meta.path = pages.path \
+    WHERE pages MATCH ?1 \
+      AND (?5 = '' OR substr(pages.path, 1, length(?5)) <> ?5) \
+      AND (?6 = 0 OR pages.path NOT IN (SELECT path FROM skills_meta)) \
+      AND (?7 = 0 OR substr(pages.path, 1, 6) <> 'notes/') \
+      AND (?8 = '' OR substr(pages.path, 1, length(?8)) = ?8) \
+    ORDER BY bm25(pages), pages.path ASC \
+    LIMIT ?2";
+
+const SQL_RECENCY: &str = "\
+    SELECT \
+        pages.path, \
+        pages.title, \
+        snippet(pages, 2, ?3, ?4, '…', 12), \
+        bm25(pages), \
+        instr(pages.body, ?3) + instr(pages.body, ?4), \
+        notes_meta.captured_at, \
+        notes_meta.people_json, \
+        page_meta.changed_at \
+    FROM pages \
+    LEFT JOIN notes_meta ON notes_meta.path = pages.path \
+    LEFT JOIN page_meta ON page_meta.path = pages.path \
+    WHERE pages MATCH ?1 \
+      AND (?5 = '' OR substr(pages.path, 1, length(?5)) <> ?5) \
+      AND (?6 = 0 OR pages.path NOT IN (SELECT path FROM skills_meta)) \
+      AND (?7 = 0 OR substr(pages.path, 1, 6) <> 'notes/') \
+      AND (?8 = '' OR substr(pages.path, 1, length(?8)) = ?8) \
+    ORDER BY bm25(pages), COALESCE(notes_meta.captured_at, page_meta.changed_at, 0) DESC, pages.path ASC \
+    LIMIT ?2";
 
 /// Optional filters and ranking controls for [`crate::MemoryRepo::search_with_options`].
 #[derive(Debug, Clone, Default)]
@@ -35,14 +82,49 @@ pub struct SearchOptions {
     /// Optional person slug (e.g. `"sarah-chen"`) receiving a `+0.10` boost (clamped to `1.0`)
     /// when linked in `notes_meta.people_json` or when the hit itself is `people/<slug>.md`.
     pub person_slug: Option<String>,
-    /// Override for lexical weight `alpha` (clamped to `[0.0, 1.0]`; default [`DEFAULT_ALPHA`]).
+    /// Override for lexical weight `alpha` (must be finite and in `0.0..=1.0`; default [`DEFAULT_ALPHA`]).
     pub alpha: Option<f64>,
-    /// Override for exponential decay `lambda` per day (clamped to `>= 0.0`; default [`DEFAULT_LAMBDA`]).
+    /// Override for exponential decay `lambda` per day (must be finite and `>= 0.0`; default [`DEFAULT_LAMBDA`]).
     pub lambda: Option<f64>,
-    /// Override for the minimum normalized lexical score (clamped to `[0.0, 1.0]`; default [`DEFAULT_MIN_LEXICAL_SCORE`]).
+    /// Override for the minimum normalized lexical score (must be finite and in `0.0..=1.0`; default [`DEFAULT_MIN_LEXICAL_SCORE`]).
     pub min_lexical_score: Option<f64>,
     /// Deterministic reference timestamp in Unix ms (defaults to current wall-clock time).
     pub now_ms: Option<i64>,
+}
+
+/// Validates optional Rust scoring overrides, rejecting `NaN`, infinities, and out-of-range
+/// values with [`MemoryError::InvalidInput`].
+pub(crate) fn validate_scoring_overrides(
+    options: &SearchOptions,
+) -> Result<(f64, f64, f64), MemoryError> {
+    let alpha = match options.alpha {
+        Some(v) if v.is_finite() && (0.0..=1.0).contains(&v) => v,
+        Some(v) => {
+            return Err(MemoryError::InvalidInput(format!(
+                "alpha must be finite and within 0.0..=1.0 (got {v})"
+            )));
+        }
+        None => DEFAULT_ALPHA,
+    };
+    let lambda = match options.lambda {
+        Some(v) if v.is_finite() && v >= 0.0 => v,
+        Some(v) => {
+            return Err(MemoryError::InvalidInput(format!(
+                "lambda must be finite and >= 0.0 (got {v})"
+            )));
+        }
+        None => DEFAULT_LAMBDA,
+    };
+    let min_lexical_score = match options.min_lexical_score {
+        Some(v) if v.is_finite() && (0.0..=1.0).contains(&v) => v,
+        Some(v) => {
+            return Err(MemoryError::InvalidInput(format!(
+                "min_lexical_score must be finite and within 0.0..=1.0 (got {v})"
+            )));
+        }
+        None => DEFAULT_MIN_LEXICAL_SCORE,
+    };
+    Ok((alpha, lambda, min_lexical_score))
 }
 
 /// Validates a top-level memory folder name (with optional single trailing `/`) against
@@ -179,38 +261,35 @@ pub(crate) fn run_recall_search(
     conn: &Connection,
     q: &RecallQuery<'_>,
 ) -> Result<Option<Vec<SearchHit>>, MemoryError> {
+    if q.limit == 0 {
+        return Ok(Some(Vec::new()));
+    }
     let needs_rescore = q.recency_weighted || q.person_slug.is_some();
-    let fetch_limit = if needs_rescore || q.allowed_path.is_some() {
-        q.limit.saturating_mul(4).clamp(q.limit, MAX_OVERFETCH)
-    } else {
+    let candidate_limit = if needs_rescore {
         q.limit
+            .saturating_mul(4)
+            .clamp(MIN_RECALL_CANDIDATES, MAX_OVERFETCH)
+    } else {
+        q.limit.min(MAX_OVERFETCH)
+    };
+    // When an authorization predicate (`allowed_path`) filters out inaccessible team pages, scan
+    // past unauthorized rows so they cannot consume the authorized candidate budget.
+    let scan_limit = if q.allowed_path.is_some() {
+        MAX_SCAN_ROWS.max(candidate_limit)
+    } else {
+        candidate_limit
     };
 
-    let mut stmt = conn.prepare(
-        "SELECT \
-             pages.path, \
-             pages.title, \
-             snippet(pages, 2, ?3, ?4, '…', 12), \
-             bm25(pages), \
-             instr(pages.body, ?3) + instr(pages.body, ?4), \
-             notes_meta.captured_at, \
-             notes_meta.people_json, \
-             page_meta.changed_at \
-         FROM pages \
-         LEFT JOIN notes_meta ON notes_meta.path = pages.path \
-         LEFT JOIN page_meta ON page_meta.path = pages.path \
-         WHERE pages MATCH ?1 \
-           AND (?5 = '' OR substr(pages.path, 1, length(?5)) <> ?5) \
-           AND (?6 = 0 OR pages.path NOT IN (SELECT path FROM skills_meta)) \
-           AND (?7 = 0 OR substr(pages.path, 1, 6) <> 'notes/') \
-           AND (?8 = '' OR substr(pages.path, 1, length(?8)) = ?8) \
-         ORDER BY bm25(pages), pages.path \
-         LIMIT ?2",
-    )?;
+    let sql = if q.recency_weighted {
+        SQL_RECENCY
+    } else {
+        SQL_LEXICAL
+    };
+    let mut stmt = conn.prepare(sql)?;
     let rows = stmt.query_map(
         params![
             q.tokens,
-            fetch_limit as i64,
+            scan_limit as i64,
             q.open,
             q.close,
             q.skip,
@@ -312,9 +391,9 @@ pub(crate) fn run_recall_search(
                 },
                 effective_ts,
             });
-            if candidates.len() >= q.limit {
-                break;
-            }
+        }
+        if candidates.len() >= candidate_limit {
+            break;
         }
     }
 
@@ -330,8 +409,8 @@ pub(crate) fn run_recall_search(
                 })
                 .then_with(|| a.hit.path.cmp(&b.hit.path))
         });
-        candidates.truncate(q.limit);
     }
+    candidates.truncate(q.limit);
 
     Ok(Some(candidates.into_iter().map(|c| c.hit).collect()))
 }
@@ -832,5 +911,197 @@ mod tests {
             )
             .unwrap();
         assert_eq!(kept.len(), 1);
+    }
+
+    #[test]
+    fn large_and_zero_limits_never_panic_or_poison_mutex() {
+        let dir = tempfile::tempdir().unwrap();
+        let repo = MemoryRepo::open(dir.path()).unwrap();
+        write_note(
+            &repo,
+            "notes/2025-12-20-check.md",
+            NOW_MS,
+            &[],
+            "Check",
+            "Large limit safety check.",
+        );
+
+        for limit in [0, 2_001, usize::MAX] {
+            let lex = repo.search("safety", limit).unwrap();
+            let rec = repo
+                .search_with_options(
+                    "safety",
+                    limit,
+                    &SearchOptions {
+                        recency_weighted: true,
+                        now_ms: Some(NOW_MS),
+                        ..Default::default()
+                    },
+                )
+                .unwrap();
+            let expected = usize::from(limit > 0);
+            assert_eq!(lex.len(), expected, "limit={limit}");
+            assert_eq!(rec.len(), expected, "limit={limit}");
+        }
+        // Subsequent repository operations succeed without a poisoned mutex.
+        assert_eq!(repo.list(Some("notes")).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn newest_date_prefixed_note_ranks_first_among_many_equal_bm25_notes() {
+        let dir = tempfile::tempdir().unwrap();
+        let repo = MemoryRepo::open(dir.path()).unwrap();
+
+        // Add unrelated background docs so BM25 IDF stays well-conditioned.
+        for i in 0..10 {
+            repo.write(
+                &format!("knowledge/bg-{i:02}.md"),
+                &format!("# Background {i}\n\nUnrelated engineering reference material.\n"),
+                &owner(),
+                "bg",
+            )
+            .unwrap();
+        }
+
+        // Write 30 date-prefixed daily notes with identical lexical content; alphabetically the
+        // oldest (`2025-11-21`) comes first while the newest (`2025-12-20`) comes last.
+        for day_idx in 0..30i64 {
+            let ts = NOW_MS - (29 - day_idx) * DAY_MS;
+            let date = crate::format_utc_date(ts);
+            write_note(
+                &repo,
+                &format!("notes/{date}-standup.md"),
+                ts,
+                &[],
+                "Daily standup",
+                "Reviewed cobalt milestone checklist.",
+            );
+        }
+
+        let hits = repo
+            .search_with_options(
+                "cobalt milestone",
+                6,
+                &SearchOptions {
+                    folder: Some("notes".into()),
+                    recency_weighted: true,
+                    now_ms: Some(NOW_MS),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        assert_eq!(hits.len(), 6);
+        let newest_date = crate::format_utc_date(NOW_MS);
+        assert_eq!(hits[0].path, format!("notes/{newest_date}-standup.md"));
+        for pair in hits.windows(2) {
+            assert!(pair[0].captured_at.unwrap() > pair[1].captured_at.unwrap());
+        }
+    }
+
+    #[test]
+    fn inaccessible_team_pages_do_not_consume_candidate_budget() {
+        let dir = tempfile::tempdir().unwrap();
+        let repo = MemoryRepo::open(dir.path()).unwrap();
+
+        // 10 higher-ranking inaccessible team pages with dense term repetition.
+        for i in 0..10 {
+            repo.write(
+                &format!("teams/secret/doc-{i:02}.md"),
+                &format!(
+                    "# Obsidian {i}\n\nObsidian obsidian obsidian obsidian confidential plan.\n"
+                ),
+                &owner(),
+                "secret",
+            )
+            .unwrap();
+        }
+        // 1 lower-ranking accessible page.
+        repo.write(
+            "knowledge/public-obsidian.md",
+            "# Notes\n\nGeneral context mentioning obsidian once in a longer paragraph of unrelated routine updates.\n",
+            &owner(),
+            "public",
+        )
+        .unwrap();
+
+        let allow = |path: &str| !path.starts_with("teams/secret/");
+        for recency_weighted in [false, true] {
+            let hits = repo
+                .search_with_options_filtered(
+                    "obsidian",
+                    1,
+                    &SearchOptions {
+                        recency_weighted,
+                        now_ms: Some(NOW_MS),
+                        ..Default::default()
+                    },
+                    &allow,
+                )
+                .unwrap();
+            assert_eq!(
+                hits.len(),
+                1,
+                "accessible page must not be hidden (recency_weighted={recency_weighted})"
+            );
+            assert_eq!(hits[0].path, "knowledge/public-obsidian.md");
+        }
+    }
+
+    #[test]
+    fn rejects_non_finite_and_out_of_range_scoring_overrides() {
+        let dir = tempfile::tempdir().unwrap();
+        let repo = MemoryRepo::open(dir.path()).unwrap();
+
+        for bad_alpha in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY, -0.01, 1.01] {
+            let err = repo
+                .search_with_options(
+                    "test",
+                    5,
+                    &SearchOptions {
+                        recency_weighted: true,
+                        alpha: Some(bad_alpha),
+                        ..Default::default()
+                    },
+                )
+                .unwrap_err();
+            assert!(
+                matches!(err, MemoryError::InvalidInput(_)),
+                "alpha={bad_alpha}: {err:?}"
+            );
+        }
+        for bad_lambda in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY, -0.001] {
+            let err = repo
+                .search_with_options(
+                    "test",
+                    5,
+                    &SearchOptions {
+                        recency_weighted: true,
+                        lambda: Some(bad_lambda),
+                        ..Default::default()
+                    },
+                )
+                .unwrap_err();
+            assert!(
+                matches!(err, MemoryError::InvalidInput(_)),
+                "lambda={bad_lambda}: {err:?}"
+            );
+        }
+        for bad_min in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY, -0.1, 1.1] {
+            let err = repo
+                .search_with_options(
+                    "test",
+                    5,
+                    &SearchOptions {
+                        recency_weighted: true,
+                        min_lexical_score: Some(bad_min),
+                        ..Default::default()
+                    },
+                )
+                .unwrap_err();
+            assert!(
+                matches!(err, MemoryError::InvalidInput(_)),
+                "min_lexical_score={bad_min}: {err:?}"
+            );
+        }
     }
 }
