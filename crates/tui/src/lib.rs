@@ -431,11 +431,28 @@ async fn event_loop(
                             app.inbox = crate::inbox::InboxState::default();
                             app.assistants = crate::assistants::AssistantsState::default();
                             app.skills.reset_company();
-                            app.slash.invalidate();
+                            app.invalidate_slash();
                             app.scroll = 0;
                             app.selected_need = 0;
                             app.show_all_needs = false;
                             app.status_notice = None;
+                            if app.screen == crate::state::Screen::Skills
+                                && crate::skills::SkillsState::is_supported(app.api_level, true)
+                            {
+                                for call in app
+                                    .skills
+                                    .ensure_loaded(app.api_level, app.active_company_id.as_ref())
+                                {
+                                    spawn_browse_call(
+                                        &s.client,
+                                        &s.control,
+                                        browse::Call::Skills(call),
+                                        &s.action_tx,
+                                        &s.note_tx,
+                                        s.generation,
+                                    );
+                                }
+                            }
                             request_refresh(
                                 &s.client, app, s.api_level, s.generation, true, &s.note_tx, &mut s.gate,
                             );

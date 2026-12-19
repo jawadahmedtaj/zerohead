@@ -81,9 +81,45 @@ pub struct SlashConfirmPayload {
     pub action_payload: SlashExecuteParams,
 }
 
+/// Error returned when a mutating `/mode <value>` command is attempted over a remote connection
+/// (matching `crates/server/src/slash/controls.rs`).
+pub const REMOTE_MODE_ERR: &str = "Change execution mode on the computer itself.";
+
+/// Returns true when `input` is a mutating `/mode <value>` command (i.e. `/mode` with non-empty
+/// arguments; bare `/mode` only reads the current execution mode).
+pub fn is_mutating_mode_command(input: &str) -> bool {
+    let Some(rest) = input.trim().strip_prefix('/') else {
+        return false;
+    };
+    let mut parts = rest.splitn(2, char::is_whitespace);
+    let Some(cmd) = parts.next() else {
+        return false;
+    };
+    if !cmd.eq_ignore_ascii_case("mode") {
+        return false;
+    }
+    parts.next().is_some_and(|arg| !arg.trim().is_empty())
+}
+
+/// Formats an OpenRouter catalog model ID for `adapter` so Pi and OpenCode retain the
+/// `openrouter/` provider prefix (matching `crates/engine/src/openrouter.rs`).
+pub fn format_openrouter_model_id(adapter: AdapterKind, model_id: &str) -> String {
+    let trimmed = model_id.trim();
+    if matches!(adapter, AdapterKind::Pi | AdapterKind::Opencode)
+        && !trimmed.starts_with("openrouter/")
+    {
+        format!("openrouter/{trimmed}")
+    } else {
+        trimmed.to_owned()
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SlashCall {
-    LoadCatalog(CatalogKey),
+    LoadCatalog {
+        catalog_gen: u64,
+        key: CatalogKey,
+    },
     Execute {
         request_gen: u64,
         target: SlashTarget,
@@ -94,6 +130,7 @@ pub enum SlashCall {
 #[derive(Debug, Clone)]
 pub enum SlashResult {
     CatalogLoaded {
+        catalog_gen: u64,
         key: CatalogKey,
         result: Result<Vec<SlashEntry>, String>,
     },
@@ -105,16 +142,49 @@ pub enum SlashResult {
     },
 }
 
+/// Transport-level refusal for mutating `/mode <value>` over any remote connection (Connect or
+/// direct non-loopback). Returns `Some(SlashResult::Executed { result: Err(..) })` without
+/// issuing any RPC.
+pub fn guard_remote_mode(call: &SlashCall, is_remote: bool) -> Option<SlashResult> {
+    if !is_remote {
+        return None;
+    }
+    let SlashCall::Execute {
+        request_gen,
+        target,
+        params,
+    } = call
+    else {
+        return None;
+    };
+    if !is_mutating_mode_command(&params.input) {
+        return None;
+    }
+    Some(SlashResult::Executed {
+        request_gen: *request_gen,
+        target: target.clone(),
+        original_input: params.input.clone(),
+        result: Err(REMOTE_MODE_ERR.to_owned()),
+    })
+}
+
 pub async fn execute(client: &RpcClient, call: SlashCall) -> SlashResult {
+    if let Some(refused) = guard_remote_mode(&call, client.is_remote()) {
+        return refused;
+    }
     match call {
-        SlashCall::LoadCatalog(key) => {
+        SlashCall::LoadCatalog { catalog_gen, key } => {
             let params = key.to_params();
             let result = client
                 .call::<_, SlashCatalogResult>("slash.catalog", &params)
                 .await
                 .map(|r| r.entries)
                 .map_err(crate::format_tui_error);
-            SlashResult::CatalogLoaded { key, result }
+            SlashResult::CatalogLoaded {
+                catalog_gen,
+                key,
+                result,
+            }
         }
         SlashCall::Execute {
             request_gen,
@@ -141,6 +211,9 @@ pub async fn execute(client: &RpcClient, call: SlashCall) -> SlashResult {
 #[derive(Debug, Clone, Default)]
 pub struct SlashState {
     pub catalog_key: Option<CatalogKey>,
+    /// Monotonic generation bumped on every catalog load or invalidation so overlapping responses
+    /// for the same `CatalogKey` never overwrite a newer reload.
+    pub catalog_gen: u64,
     pub entries: Vec<SlashEntry>,
     pub loading: bool,
     pub selection: Option<usize>,
@@ -161,14 +234,21 @@ impl SlashState {
         self.request_gen
     }
 
+    fn next_catalog_gen(&mut self) -> u64 {
+        self.catalog_gen = self.catalog_gen.wrapping_add(1);
+        self.catalog_gen
+    }
+
     /// Full invalidation on screen/company/computer/context switches: clears cached catalog,
-    /// bumps `request_gen`, clears `pending_confirm`, releases `busy`, and resets overlay.
+    /// bumps `request_gen` and `catalog_gen`, clears `pending_confirm`, releases `busy`, and
+    /// resets overlay.
     pub fn invalidate(&mut self) {
         self.catalog_key = None;
         self.entries.clear();
         self.loading = false;
         self.pending_confirm = None;
         self.busy = false;
+        self.next_catalog_gen();
         self.next_request_gen();
         self.reset_overlay();
     }
@@ -179,6 +259,7 @@ impl SlashState {
         self.catalog_key = None;
         self.entries.clear();
         self.loading = false;
+        self.next_catalog_gen();
         self.reset_overlay();
     }
 
@@ -201,15 +282,21 @@ impl SlashState {
         if self.catalog_key.as_ref() == Some(&key) {
             return None;
         }
+        let catalog_gen = self.next_catalog_gen();
         self.catalog_key = Some(key.clone());
         self.entries.clear();
         self.loading = true;
         self.reset_overlay();
-        Some(SlashCall::LoadCatalog(key))
+        Some(SlashCall::LoadCatalog { catalog_gen, key })
     }
 
-    pub fn apply_catalog(&mut self, key: &CatalogKey, result: Result<Vec<SlashEntry>, String>) {
-        if self.catalog_key.as_ref() != Some(key) {
+    pub fn apply_catalog(
+        &mut self,
+        catalog_gen: u64,
+        key: &CatalogKey,
+        result: Result<Vec<SlashEntry>, String>,
+    ) {
+        if catalog_gen != self.catalog_gen || self.catalog_key.as_ref() != Some(key) {
             return;
         }
         self.loading = false;
@@ -224,7 +311,7 @@ impl SlashState {
     }
 
     /// Handles keys while a `ConfirmRequired` modal is active.
-    pub fn on_confirm_key(&mut self, key: KeyEvent) -> Option<Option<SlashCall>> {
+    pub fn on_confirm_key(&mut self, key: KeyEvent, is_remote: bool) -> Option<Option<SlashCall>> {
         let confirm = self.pending_confirm.as_mut()?;
         match confirm.key(key) {
             ConfirmKey::Stay => Some(None),
@@ -235,6 +322,11 @@ impl SlashState {
             }
             ConfirmKey::Send => {
                 let mut payload = confirm.kind.action_payload.clone();
+                if is_remote && is_mutating_mode_command(&payload.input) {
+                    confirm.fail(REMOTE_MODE_ERR);
+                    self.busy = false;
+                    return Some(None);
+                }
                 payload.confirm_agent_update = Some(true);
                 let target = confirm.kind.target.clone();
                 let req_gen = self.next_request_gen();
@@ -664,15 +756,10 @@ pub fn picker_options(picker: &str, ctx: &PickerContext<'_>) -> Vec<PickerOption
             let Some(adapter) = ctx.adapter else {
                 return Vec::new();
             };
-            let mut models = ctx.model_catalogs.harness_catalog(adapter).models;
-            if matches!(adapter, AdapterKind::Pi | AdapterKind::Opencode) {
-                for m in ctx.model_catalogs.openrouter_models() {
-                    if !models.iter().any(|existing| existing.id == m.id) {
-                        models.push(m);
-                    }
-                }
-            }
-            models
+            let mut out: Vec<PickerOption> = ctx
+                .model_catalogs
+                .harness_catalog(adapter)
+                .models
                 .into_iter()
                 .map(|m| PickerOption {
                     label: if m.label.trim().is_empty() {
@@ -682,7 +769,26 @@ pub fn picker_options(picker: &str, ctx: &PickerContext<'_>) -> Vec<PickerOption
                     },
                     value: m.id,
                 })
-                .collect()
+                .collect();
+            if matches!(adapter, AdapterKind::Pi | AdapterKind::Opencode) {
+                for m in ctx.model_catalogs.openrouter_models() {
+                    let value = format_openrouter_model_id(adapter, &m.id);
+                    if !out
+                        .iter()
+                        .any(|existing| existing.value == value || existing.value == m.id)
+                    {
+                        out.push(PickerOption {
+                            label: if m.label.trim().is_empty() {
+                                value.clone()
+                            } else {
+                                m.label
+                            },
+                            value,
+                        });
+                    }
+                }
+            }
+            out
         }
         "effort" => {
             let Some(adapter) = ctx.adapter else {
@@ -937,9 +1043,11 @@ pub fn render_overlay(
         }
     }
 
-    let max_h = bounds.height.saturating_sub(3).clamp(4, 14);
-    let desired_h = u16::try_from(lines.len() + 2).unwrap_or(max_h).min(max_h);
     let width = bounds.width.min(96).max(20.min(bounds.width));
+    let inner_w = width.saturating_sub(2).max(1);
+    let total_visual = crate::screens::wrapped_line_count(&lines, inner_w);
+    let max_h = bounds.height.saturating_sub(3).clamp(4, 14);
+    let desired_h = u16::try_from(total_visual + 2).unwrap_or(max_h).min(max_h);
     let y = bounds
         .y
         .saturating_add(bounds.height.saturating_sub(desired_h.saturating_add(3)));
@@ -964,11 +1072,22 @@ pub fn render_overlay(
             row
         }
     };
-    let scroll = if inner_h > 0 && selected_line >= inner_h {
-        u16::try_from(selected_line + 1 - inner_h).unwrap_or(u16::MAX)
+    let clamped_idx = selected_line.min(lines.len().saturating_sub(1));
+    let sel_visual_start = crate::screens::wrapped_line_count(&lines[..clamped_idx], inner_w);
+    let sel_visual_end = if lines.is_empty() {
+        0
+    } else {
+        crate::screens::wrapped_line_count(&lines[..=clamped_idx], inner_w).saturating_sub(1)
+    };
+    let max_scroll = total_visual.saturating_sub(inner_h);
+    let scroll_rows = if inner_h > 0 && sel_visual_end >= inner_h {
+        (sel_visual_end + 1 - inner_h)
+            .min(sel_visual_start)
+            .min(max_scroll)
     } else {
         0
     };
+    let scroll = u16::try_from(scroll_rows).unwrap_or(u16::MAX);
 
     frame.render_widget(Clear, popup);
     let block = Block::default()
@@ -1206,27 +1325,63 @@ mod tests {
             chat_id: None,
             adapter: Some(AdapterKind::ClaudeCode),
         };
-        assert!(
-            slash
-                .ensure_catalog(key.clone(), SLASH_COMMANDS_API_LEVEL)
-                .is_some()
-        );
+        let Some(SlashCall::LoadCatalog {
+            catalog_gen: gen1, ..
+        }) = slash.ensure_catalog(key.clone(), SLASH_COMMANDS_API_LEVEL)
+        else {
+            panic!("expected LoadCatalog");
+        };
         assert!(
             slash
                 .ensure_catalog(key.clone(), SLASH_COMMANDS_API_LEVEL)
                 .is_none()
         );
 
-        slash.apply_catalog(&key, Err("temporary failure".into()));
+        slash.apply_catalog(gen1, &key, Err("temporary failure".into()));
         assert!(!slash.loading);
         assert!(slash.catalog_key.is_none());
 
-        // Subsequent open retries!
-        assert!(
-            slash
-                .ensure_catalog(key, SLASH_COMMANDS_API_LEVEL)
-                .is_some()
+        // Subsequent open retries with a new generation.
+        let Some(SlashCall::LoadCatalog {
+            catalog_gen: gen2, ..
+        }) = slash.ensure_catalog(key.clone(), SLASH_COMMANDS_API_LEVEL)
+        else {
+            panic!("expected retry LoadCatalog");
+        };
+        assert_ne!(gen1, gen2);
+
+        // Overlapping stale response for the same CatalogKey with gen1 must be ignored.
+        slash.apply_catalog(
+            gen1,
+            &key,
+            Ok(vec![entry(
+                "stale",
+                "stale",
+                false,
+                SlashKind::Skill,
+                None,
+                true,
+            )]),
         );
+        assert!(slash.entries.is_empty());
+        assert!(slash.loading);
+
+        // Fresh response for gen2 applies cleanly.
+        slash.apply_catalog(
+            gen2,
+            &key,
+            Ok(vec![entry(
+                "fresh",
+                "fresh",
+                false,
+                SlashKind::Skill,
+                None,
+                true,
+            )]),
+        );
+        assert!(!slash.loading);
+        assert_eq!(slash.entries.len(), 1);
+        assert_eq!(slash.entries[0].name, "fresh");
     }
 
     #[test]
@@ -1397,7 +1552,7 @@ mod tests {
             slash.on_composer_key(key(KeyCode::Tab), "/model", &ctx, SLASH_DISPATCH_API_LEVEL),
             SlashKeyResult::UpdateBuffer("/model ".into())
         );
-        // Tab completes filtered OpenRouter model even without Down; Down + Enter also picks.
+        // Tab completes filtered OpenRouter model with `openrouter/` prefix for Pi.
         assert_eq!(
             slash.on_composer_key(
                 key(KeyCode::Tab),
@@ -1405,7 +1560,7 @@ mod tests {
                 &ctx,
                 SLASH_DISPATCH_API_LEVEL
             ),
-            SlashKeyResult::UpdateBuffer("/model provider/remote".into())
+            SlashKeyResult::UpdateBuffer("/model openrouter/provider/remote".into())
         );
 
         slash.on_buffer_edited();
@@ -1477,5 +1632,179 @@ mod tests {
             expired: true,
         });
         assert_eq!(command_name(&e), "send");
+    }
+
+    #[test]
+    fn remote_mode_guard_blocks_mutating_mode_on_dispatch_and_confirm_retry() {
+        assert!(!is_mutating_mode_command("/mode"));
+        assert!(!is_mutating_mode_command("/mode   "));
+        assert!(is_mutating_mode_command("/mode bypassPermissions"));
+        assert!(is_mutating_mode_command("/MODE workspace-write"));
+
+        let target = SlashTarget::TaskComment {
+            company_id: CompanyId::from("c1"),
+            task_id: TaskId::from("t1"),
+            reopen: false,
+        };
+        let mutating = SlashCall::Execute {
+            request_gen: 1,
+            target: target.clone(),
+            params: SlashExecuteParams {
+                surface: SlashSurface::Tasks,
+                input: "/mode bypassPermissions".into(),
+                company_id: Some(CompanyId::from("c1")),
+                agent_id: Some(AgentId::from("a1")),
+                task_id: Some(TaskId::from("t1")),
+                chat_id: None,
+                confirm_agent_update: None,
+            },
+        };
+        let refused = guard_remote_mode(&mutating, true).expect("remote /mode must be refused");
+        assert!(matches!(
+            refused,
+            SlashResult::Executed {
+                result: Err(ref e),
+                ..
+            } if e == REMOTE_MODE_ERR
+        ));
+        assert!(guard_remote_mode(&mutating, false).is_none());
+
+        // Bare `/mode` read query is allowed remotely.
+        let read_only = SlashCall::Execute {
+            request_gen: 2,
+            target: target.clone(),
+            params: SlashExecuteParams {
+                surface: SlashSurface::Tasks,
+                input: "/mode".into(),
+                company_id: Some(CompanyId::from("c1")),
+                agent_id: Some(AgentId::from("a1")),
+                task_id: Some(TaskId::from("t1")),
+                chat_id: None,
+                confirm_agent_update: None,
+            },
+        };
+        assert!(guard_remote_mode(&read_only, true).is_none());
+
+        // Confirm retry also refuses mutating `/mode` when remote.
+        let mut slash = SlashState::default();
+        slash.open_confirm(
+            target,
+            "Change mode?".into(),
+            SlashExecuteParams {
+                surface: SlashSurface::Tasks,
+                input: "/mode bypassPermissions".into(),
+                company_id: Some(CompanyId::from("c1")),
+                agent_id: Some(AgentId::from("a1")),
+                task_id: Some(TaskId::from("t1")),
+                chat_id: None,
+                confirm_agent_update: Some(true),
+            },
+        );
+        let _ = slash.on_confirm_key(key(KeyCode::Tab), true);
+        let res = slash.on_confirm_key(key(KeyCode::Enter), true);
+        assert_eq!(res, Some(None));
+        assert!(!slash.busy);
+    }
+
+    #[test]
+    fn openrouter_model_picker_prefixes_opencode_and_pi_only() {
+        let catalogs = sample_catalogs();
+        for adapter in [AdapterKind::Pi, AdapterKind::Opencode] {
+            let ctx = PickerContext {
+                adapter: Some(adapter),
+                active_model: None,
+                model_catalogs: &catalogs,
+                harnesses: &[],
+                companies: &[],
+            };
+            let opts = picker_options("model", &ctx);
+            assert!(
+                opts.iter().any(|o| o.value == "openrouter/provider/remote"),
+                "expected openrouter/ prefix for {adapter:?}, got {opts:?}"
+            );
+            assert!(
+                !opts.iter().any(|o| o.value == "provider/remote"),
+                "unprefixed OpenRouter model leaked for {adapter:?}: {opts:?}"
+            );
+        }
+
+        // Non-OpenRouter adapters (e.g. ClaudeCode) never emit openrouter/ catalog models.
+        let claude_ctx = PickerContext {
+            adapter: Some(AdapterKind::ClaudeCode),
+            active_model: None,
+            model_catalogs: &catalogs,
+            harnesses: &[],
+            companies: &[],
+        };
+        let claude_opts = picker_options("model", &claude_ctx);
+        assert!(
+            !claude_opts
+                .iter()
+                .any(|o| o.value.starts_with("openrouter/")),
+            "{claude_opts:?}"
+        );
+    }
+
+    #[test]
+    fn narrow_terminal_slash_popup_wraps_and_scrolls_selected_item_into_view() {
+        use ratatui::Terminal;
+        use ratatui::backend::TestBackend;
+
+        let mut slash = SlashState {
+            entries: (0..6)
+                .map(|i| {
+                    let mut e = entry(
+                        &format!("cmd{i}"),
+                        &format!("cmd{i}"),
+                        false,
+                        SlashKind::Skill,
+                        None,
+                        true,
+                    );
+                    e.description = format!(
+                        "Long wrapped description for command {i} explaining everything clearly"
+                    );
+                    e
+                })
+                .collect(),
+            selection: Some(5),
+            user_selected: true,
+            ..Default::default()
+        };
+        let catalogs = sample_catalogs();
+        let ctx = PickerContext {
+            adapter: Some(AdapterKind::ClaudeCode),
+            active_model: None,
+            model_catalogs: &catalogs,
+            harnesses: &[],
+            companies: &[],
+        };
+        let backend = TestBackend::new(36, 14);
+        let mut terminal = Terminal::new(backend).unwrap();
+        let palette = Palette::for_state(crate::theme::ColorMode::TrueColor, None);
+        terminal
+            .draw(|f| render_overlay(f, f.area(), &slash, "/", &ctx, 56, &palette))
+            .unwrap();
+        let rendered: String = terminal
+            .backend()
+            .buffer()
+            .content
+            .iter()
+            .map(|c| c.symbol())
+            .collect();
+        assert!(rendered.contains("▸ /cmd5"), "{rendered}");
+        // Also ensure selection 0 renders cleanly at the top.
+        slash.selection = Some(0);
+        terminal
+            .draw(|f| render_overlay(f, f.area(), &slash, "/", &ctx, 56, &palette))
+            .unwrap();
+        let top_rendered: String = terminal
+            .backend()
+            .buffer()
+            .content
+            .iter()
+            .map(|c| c.symbol())
+            .collect();
+        assert!(top_rendered.contains("▸ /cmd0"), "{top_rendered}");
     }
 }

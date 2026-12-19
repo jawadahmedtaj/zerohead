@@ -704,12 +704,14 @@ impl AssistantsState {
                     KeyCode::Tab | KeyCode::Right | KeyCode::Char('l') => {
                         self.selected_agent_idx = (agent_idx + 1) % assistants.len();
                         self.selected_thread_idx = 0;
+                        self.slash_notice = None;
                         Some(AssistantsEffect::Handled)
                     }
                     KeyCode::BackTab | KeyCode::Left | KeyCode::Char('h') => {
                         self.selected_agent_idx =
                             (agent_idx + assistants.len() - 1) % assistants.len();
                         self.selected_thread_idx = 0;
+                        self.slash_notice = None;
                         Some(AssistantsEffect::Handled)
                     }
                     KeyCode::Down | KeyCode::Char('j') => {
@@ -734,6 +736,7 @@ impl AssistantsState {
                         self.attachments.clear();
                         self.scroll = 0;
                         self.notice = None;
+                        self.slash_notice = None;
                         let mut calls = vec![AssistantsCall::LoadThread {
                             company_id: company_id.clone(),
                             thread_id: tid.clone(),
@@ -769,6 +772,7 @@ impl AssistantsState {
                 KeyCode::Esc => {
                     self.view = AssistantsView::List;
                     self.notice = None;
+                    self.slash_notice = None;
                     Some(AssistantsEffect::Handled)
                 }
                 KeyCode::Down | KeyCode::Char('j') => {

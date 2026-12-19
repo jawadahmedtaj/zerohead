@@ -92,6 +92,9 @@ pub struct StandaloneChatState {
     pub activity: Option<String>,
     pub notice: Option<String>,
     pub error: Option<String>,
+    /// Monotonic navigation generation bumped whenever opening, leaving, or starting a chat so
+    /// delayed RPC responses from a previous chat cannot mix into or hijack the current view.
+    pub nav_gen: u64,
     /// Maximum valid vertical scroll offset computed during the last `render` pass.
     pub last_render_max_scroll: Cell<u16>,
 }
@@ -102,11 +105,18 @@ pub enum StandaloneChatCall {
         include_archived: bool,
     },
     Get {
+        nav_gen: u64,
         chat_id: StandaloneChatId,
         before_message_id: Option<StandaloneChatMessageId>,
     },
-    Create(StandaloneChatCreateParams),
-    Send(StandaloneChatSendParams),
+    Create {
+        nav_gen: u64,
+        params: StandaloneChatCreateParams,
+    },
+    Send {
+        nav_gen: u64,
+        params: StandaloneChatSendParams,
+    },
     Cancel {
         chat_id: StandaloneChatId,
     },
@@ -123,11 +133,20 @@ pub enum StandaloneChatCall {
 pub enum StandaloneChatResult {
     Listed(Result<StandaloneChatListResult, String>),
     Loaded {
+        nav_gen: u64,
+        chat_id: StandaloneChatId,
         prepend: bool,
         result: Result<StandaloneChatGetResult, String>,
     },
-    Created(Result<StandaloneChatCreateResult, String>),
-    Sent(Result<StandaloneChatSendResult, String>),
+    Created {
+        nav_gen: u64,
+        result: Result<StandaloneChatCreateResult, String>,
+    },
+    Sent {
+        nav_gen: u64,
+        chat_id: StandaloneChatId,
+        result: Result<StandaloneChatSendResult, String>,
+    },
     Cancelled(Result<StandaloneChatCancelResult, String>),
     Updated(Result<StandaloneChatUpdateResult, String>),
     Deleted {
@@ -162,6 +181,7 @@ pub async fn execute(client: &RpcClient, call: StandaloneChatCall) -> Standalone
                 .map_err(|e| e.to_string()),
         ),
         StandaloneChatCall::Get {
+            nav_gen,
             chat_id,
             before_message_id,
         } => {
@@ -170,27 +190,38 @@ pub async fn execute(client: &RpcClient, call: StandaloneChatCall) -> Standalone
                 .call::<_, StandaloneChatGetResult>(
                     "standalone_chat.get",
                     &StandaloneChatGetParams {
-                        chat_id,
+                        chat_id: chat_id.clone(),
                         limit: Some(100),
                         before_message_id,
                     },
                 )
                 .await
                 .map_err(|e| e.to_string());
-            StandaloneChatResult::Loaded { prepend, result }
+            StandaloneChatResult::Loaded {
+                nav_gen,
+                chat_id,
+                prepend,
+                result,
+            }
         }
-        StandaloneChatCall::Create(params) => StandaloneChatResult::Created(
-            client
+        StandaloneChatCall::Create { nav_gen, params } => StandaloneChatResult::Created {
+            nav_gen,
+            result: client
                 .call::<_, StandaloneChatCreateResult>("standalone_chat.create", &params)
                 .await
                 .map_err(|e| e.to_string()),
-        ),
-        StandaloneChatCall::Send(params) => StandaloneChatResult::Sent(
-            client
-                .call::<_, StandaloneChatSendResult>("standalone_chat.send", &params)
-                .await
-                .map_err(|e| e.to_string()),
-        ),
+        },
+        StandaloneChatCall::Send { nav_gen, params } => {
+            let chat_id = params.chat_id.clone();
+            StandaloneChatResult::Sent {
+                nav_gen,
+                chat_id,
+                result: client
+                    .call::<_, StandaloneChatSendResult>("standalone_chat.send", &params)
+                    .await
+                    .map_err(|e| e.to_string()),
+            }
+        }
         StandaloneChatCall::Cancel { chat_id } => StandaloneChatResult::Cancelled(
             client
                 .call::<_, StandaloneChatCancelResult>(
@@ -252,16 +283,16 @@ fn model_choices(adapter: AdapterKind, catalogs: &ModelCatalogs) -> Vec<(Option<
     }
     if matches!(adapter, AdapterKind::Pi | AdapterKind::Opencode) {
         for m in catalogs.openrouter_models() {
-            if !out
-                .iter()
-                .any(|(id, _)| id.as_deref() == Some(m.id.as_str()))
-            {
+            let value = crate::slash::format_openrouter_model_id(adapter, &m.id);
+            if !out.iter().any(|(id, _)| {
+                id.as_deref() == Some(value.as_str()) || id.as_deref() == Some(m.id.as_str())
+            }) {
                 let label = if m.label.trim().is_empty() || m.label == m.id {
-                    m.id.clone()
+                    value.clone()
                 } else {
-                    format!("{} ({})", m.label, m.id)
+                    format!("{} ({value})", m.label)
                 };
-                out.push((Some(m.id), label));
+                out.push((Some(value), label));
             }
         }
     }
@@ -317,7 +348,16 @@ fn effort_choices(
 
 impl StandaloneChatState {
     pub fn reset(&mut self) {
-        *self = Self::default();
+        let next_gen = self.nav_gen.wrapping_add(1);
+        *self = Self {
+            nav_gen: next_gen,
+            ..Self::default()
+        };
+    }
+
+    pub fn bump_nav_gen(&mut self) -> u64 {
+        self.nav_gen = self.nav_gen.wrapping_add(1);
+        self.nav_gen
     }
 
     pub fn is_capturing_text(&self) -> bool {
@@ -342,6 +382,7 @@ impl StandaloneChatState {
         }];
         if let Some(chat) = &self.active_chat {
             calls.push(StandaloneChatCall::Get {
+                nav_gen: self.nav_gen,
                 chat_id: chat.id.clone(),
                 before_message_id: None,
             });
@@ -365,90 +406,122 @@ impl StandaloneChatState {
                 self.error = Some(err);
             }
             StandaloneChatResult::Loaded {
+                nav_gen,
+                chat_id,
                 prepend,
-                result: Ok(res),
+                result,
             } => {
-                self.error = None;
-                self.active_chat = Some(res.chat);
-                self.has_more = res.has_more;
-                if prepend {
-                    let mut merged = res.messages;
-                    for existing in std::mem::take(&mut self.messages) {
-                        if !merged.iter().any(|m| m.id == existing.id) {
-                            merged.push(existing);
+                // Drop stale responses after switching chats or returning to the list.
+                if nav_gen != self.nav_gen
+                    || self.active_chat.as_ref().map(|c| &c.id) != Some(&chat_id)
+                {
+                    return Vec::new();
+                }
+                match result {
+                    Ok(res) => {
+                        self.error = None;
+                        self.active_chat = Some(res.chat);
+                        self.has_more = res.has_more;
+                        if prepend {
+                            let mut merged = res.messages;
+                            for existing in std::mem::take(&mut self.messages) {
+                                if !merged.iter().any(|m| m.id == existing.id) {
+                                    merged.push(existing);
+                                }
+                            }
+                            self.messages = merged;
+                        } else {
+                            self.messages = res.messages;
                         }
                     }
-                    self.messages = merged;
-                } else {
-                    self.messages = res.messages;
-                }
-            }
-            StandaloneChatResult::Loaded {
-                result: Err(err), ..
-            } => {
-                self.error = Some(err);
-            }
-            StandaloneChatResult::Created(Ok(res)) => {
-                self.error = None;
-                let chat_id = res.chat.id.clone();
-                let same_chat = self.active_chat.as_ref().is_some_and(|c| c.id == chat_id);
-                self.upsert_chat(res.chat.clone());
-                self.active_chat = Some(res.chat);
-                if !same_chat {
-                    self.messages.clear();
-                    self.has_more = false;
-                }
-                if let Some(u) = res.user_message {
-                    self.merge_message(u);
-                }
-                if let Some(a) = res.assistant_message {
-                    let asst_id = a.id.clone();
-                    self.merge_message(a);
-                    let still_running = self
-                        .messages
-                        .iter()
-                        .find(|m| m.id == asst_id)
-                        .is_some_and(|m| m.status == StandaloneChatMessageStatus::Running);
-                    if let Some(ref mut c) = self.active_chat
-                        && c.id == chat_id
-                    {
-                        c.is_running = still_running;
+                    Err(err) => {
+                        self.error = Some(err);
                     }
                 }
-                self.view = StandaloneChatView::Chat {
-                    chat_id,
-                    scroll: 0,
-                    follow_tail: true,
-                };
             }
-            StandaloneChatResult::Created(Err(err)) => {
-                self.error = Some(err);
-            }
-            StandaloneChatResult::Sent(Ok(res)) => {
-                self.error = None;
-                let chat_id = res.user_message.chat_id.clone();
-                let asst_id = res.assistant_message.id.clone();
-                self.merge_message(res.user_message);
-                self.merge_message(res.assistant_message);
-                let still_running = self
-                    .messages
-                    .iter()
-                    .find(|m| m.id == asst_id)
-                    .is_some_and(|m| m.status == StandaloneChatMessageStatus::Running);
-                if let Some(ref mut c) = self.active_chat
-                    && c.id == chat_id
-                    && still_running
-                {
-                    c.is_running = true;
+            StandaloneChatResult::Created { nav_gen, result } => match result {
+                Ok(res) => {
+                    let chat_id = res.chat.id.clone();
+                    self.upsert_chat(res.chat.clone());
+                    // If the user navigated away before creation finished, refresh the sidebar
+                    // list silently without hijacking the current chat or view.
+                    if nav_gen != self.nav_gen {
+                        return Vec::new();
+                    }
+                    self.error = None;
+                    let same_chat = self.active_chat.as_ref().is_some_and(|c| c.id == chat_id);
+                    self.active_chat = Some(res.chat);
+                    if !same_chat {
+                        self.messages.clear();
+                        self.has_more = false;
+                    }
+                    if let Some(u) = res.user_message {
+                        self.merge_message(u);
+                    }
+                    if let Some(a) = res.assistant_message {
+                        let asst_id = a.id.clone();
+                        self.merge_message(a);
+                        let still_running = self
+                            .messages
+                            .iter()
+                            .find(|m| m.id == asst_id)
+                            .is_some_and(|m| m.status == StandaloneChatMessageStatus::Running);
+                        if let Some(ref mut c) = self.active_chat
+                            && c.id == chat_id
+                        {
+                            c.is_running = still_running;
+                        }
+                    }
+                    self.view = StandaloneChatView::Chat {
+                        chat_id,
+                        scroll: 0,
+                        follow_tail: true,
+                    };
                 }
-                self.view = StandaloneChatView::Chat {
-                    chat_id,
-                    scroll: 0,
-                    follow_tail: true,
-                };
-            }
-            StandaloneChatResult::Sent(Err(err)) => {
-                self.error = Some(err);
+                Err(err) => {
+                    if nav_gen == self.nav_gen {
+                        self.error = Some(err);
+                    }
+                }
+            },
+            StandaloneChatResult::Sent {
+                nav_gen,
+                chat_id,
+                result,
+            } => {
+                // Drop stale send responses if the user navigated to a different chat or list.
+                if nav_gen != self.nav_gen
+                    || self.active_chat.as_ref().map(|c| &c.id) != Some(&chat_id)
+                {
+                    return Vec::new();
+                }
+                match result {
+                    Ok(res) => {
+                        self.error = None;
+                        let asst_id = res.assistant_message.id.clone();
+                        self.merge_message(res.user_message);
+                        self.merge_message(res.assistant_message);
+                        let still_running = self
+                            .messages
+                            .iter()
+                            .find(|m| m.id == asst_id)
+                            .is_some_and(|m| m.status == StandaloneChatMessageStatus::Running);
+                        if let Some(ref mut c) = self.active_chat
+                            && c.id == chat_id
+                            && still_running
+                        {
+                            c.is_running = true;
+                        }
+                        self.view = StandaloneChatView::Chat {
+                            chat_id,
+                            scroll: 0,
+                            follow_tail: true,
+                        };
+                    }
+                    Err(err) => {
+                        self.error = Some(err);
+                    }
+                }
             }
             StandaloneChatResult::Cancelled(Ok(_)) => {
                 self.notice = Some("Stopping reply…".into());
@@ -695,6 +768,7 @@ impl StandaloneChatState {
                 KeyCode::Enter => {
                     let chat = self.chats.get(self.selected)?.clone();
                     let chat_id = chat.id.clone();
+                    let nav_gen = self.bump_nav_gen();
                     self.active_chat = Some(chat);
                     self.messages.clear();
                     self.attachments.clear();
@@ -706,6 +780,7 @@ impl StandaloneChatState {
                         follow_tail: true,
                     };
                     let mut calls = vec![StandaloneChatCall::Get {
+                        nav_gen,
                         chat_id: chat_id.clone(),
                         before_message_id: None,
                     }];
@@ -719,8 +794,9 @@ impl StandaloneChatState {
                         .first()
                         .copied()
                         .unwrap_or(AdapterKind::ClaudeCode);
-                    // Clear any stale active_chat so a brand-new chat never inherits an old
-                    // company context or model.
+                    // Clear any stale active_chat and bump nav_gen so delayed responses from a
+                    // previous chat cannot hijack the new-chat composer.
+                    self.bump_nav_gen();
                     self.active_chat = None;
                     self.messages.clear();
                     self.attachments.clear();
@@ -772,6 +848,7 @@ impl StandaloneChatState {
                 let max_scroll = self.last_render_max_scroll.get();
                 match key.code {
                     KeyCode::Esc | KeyCode::Backspace => {
+                        self.bump_nav_gen();
                         self.view = StandaloneChatView::List;
                         Some(StandaloneChatEffect::Handled)
                     }
@@ -817,6 +894,7 @@ impl StandaloneChatState {
                         {
                             return Some(StandaloneChatEffect::Calls(vec![
                                 StandaloneChatCall::Get {
+                                    nav_gen: self.nav_gen,
                                     chat_id,
                                     before_message_id: Some(first.id.clone()),
                                 },
@@ -891,6 +969,7 @@ impl StandaloneChatState {
                     ])),
                     KeyCode::Char('r') => {
                         let mut calls = vec![StandaloneChatCall::Get {
+                            nav_gen: self.nav_gen,
                             chat_id: chat_id.clone(),
                             before_message_id: None,
                         }];
@@ -912,6 +991,9 @@ impl StandaloneChatState {
             } => match key.code {
                 KeyCode::Esc => {
                     self.error = None;
+                    if chat_id.is_none() {
+                        self.bump_nav_gen();
+                    }
                     self.view = match chat_id {
                         Some(id) => StandaloneChatView::Chat {
                             chat_id: id,
@@ -927,19 +1009,26 @@ impl StandaloneChatState {
                     if trimmed.is_empty() {
                         return Some(StandaloneChatEffect::Handled);
                     }
+                    let nav_gen = self.nav_gen;
                     let call = match chat_id.clone() {
-                        Some(id) => StandaloneChatCall::Send(StandaloneChatSendParams {
-                            chat_id: id,
-                            content: trimmed,
-                        }),
-                        None => StandaloneChatCall::Create(StandaloneChatCreateParams {
-                            title: None,
-                            adapter,
-                            model,
-                            effort,
-                            company_id,
-                            initial_message: Some(trimmed),
-                        }),
+                        Some(id) => StandaloneChatCall::Send {
+                            nav_gen,
+                            params: StandaloneChatSendParams {
+                                chat_id: id,
+                                content: trimmed,
+                            },
+                        },
+                        None => StandaloneChatCall::Create {
+                            nav_gen,
+                            params: StandaloneChatCreateParams {
+                                title: None,
+                                adapter,
+                                model,
+                                effort,
+                                company_id,
+                                initial_message: Some(trimmed),
+                            },
+                        },
                     };
                     self.view = match chat_id {
                         Some(id) => StandaloneChatView::Chat {
@@ -1487,7 +1576,7 @@ pub fn render(frame: &mut Frame, area: Rect, app: &AppState, _now_ms: i64, palet
             company_id,
             buffer,
         } => {
-            // Render error/notice feedback visibly above the Compose input box (M3).
+            // Render error/notice feedback visibly above the Compose input box.
             let feedback_h: u16 = if state.error.is_some() || state.notice.is_some() {
                 u16::try_from(lines.len()).unwrap_or(4).min(4)
             } else {
@@ -1736,10 +1825,14 @@ mod tests {
         };
         let mut stale_running = state.messages[0].clone();
         stale_running.content.clear();
-        state.apply(StandaloneChatResult::Sent(Ok(StandaloneChatSendResult {
-            user_message: user_msg.clone(),
-            assistant_message: stale_running.clone(),
-        })));
+        state.apply(StandaloneChatResult::Sent {
+            nav_gen: state.nav_gen,
+            chat_id: chat.id.clone(),
+            result: Ok(StandaloneChatSendResult {
+                user_message: user_msg.clone(),
+                assistant_message: stale_running.clone(),
+            }),
+        });
         assert_eq!(
             state
                 .messages
@@ -1772,10 +1865,14 @@ mod tests {
         );
 
         // Late Sent RPC response must NOT revert a fast-completed turn back to Running.
-        state.apply(StandaloneChatResult::Sent(Ok(StandaloneChatSendResult {
-            user_message: user_msg,
-            assistant_message: stale_running,
-        })));
+        state.apply(StandaloneChatResult::Sent {
+            nav_gen: state.nav_gen,
+            chat_id: state.active_chat.as_ref().unwrap().id.clone(),
+            result: Ok(StandaloneChatSendResult {
+                user_message: user_msg,
+                assistant_message: stale_running,
+            }),
+        });
         assert_eq!(
             state
                 .messages
@@ -1911,12 +2008,14 @@ mod tests {
             active_chat: Some(chat.clone()),
             ..Default::default()
         };
-        resp_first.apply(StandaloneChatResult::Sent(Ok(
-            zerohead_core::StandaloneChatSendResult {
+        resp_first.apply(StandaloneChatResult::Sent {
+            nav_gen: resp_first.nav_gen,
+            chat_id: chat.id.clone(),
+            result: Ok(zerohead_core::StandaloneChatSendResult {
                 user_message: user_msg.clone(),
                 assistant_message: assistant_msg.clone(),
-            },
-        )));
+            }),
+        });
         resp_first.apply_install_event(&InstallEvent::StandaloneChatUpdated {
             chat: Box::new(chat.clone()),
             message: Some(assistant_msg.clone()),
@@ -1931,15 +2030,17 @@ mod tests {
             ..Default::default()
         };
         event_first.apply_install_event(&InstallEvent::StandaloneChatUpdated {
-            chat: Box::new(chat),
+            chat: Box::new(chat.clone()),
             message: Some(assistant_msg.clone()),
         });
-        event_first.apply(StandaloneChatResult::Sent(Ok(
-            zerohead_core::StandaloneChatSendResult {
+        event_first.apply(StandaloneChatResult::Sent {
+            nav_gen: event_first.nav_gen,
+            chat_id: chat.id,
+            result: Ok(zerohead_core::StandaloneChatSendResult {
                 user_message: user_msg,
                 assistant_message: assistant_msg,
-            },
-        )));
+            }),
+        });
         assert_eq!(event_first.messages.len(), 2);
         assert_eq!(event_first.messages[0].role, StandaloneChatRole::User);
         assert_eq!(event_first.messages[1].role, StandaloneChatRole::Assistant);
@@ -1981,5 +2082,138 @@ mod tests {
             rendered.contains("Standalone Chat runs read-only"),
             "{rendered}"
         );
+    }
+
+    #[test]
+    fn delayed_sent_loaded_and_created_responses_do_not_mix_across_chats_or_hijack_view() {
+        let mut chat_a = sample_chat();
+        chat_a.id = StandaloneChatId::from("chat-a");
+        chat_a.title = "Chat A".into();
+        let mut chat_b = sample_chat();
+        chat_b.id = StandaloneChatId::from("chat-b");
+        chat_b.title = "Chat B".into();
+
+        let mut state = StandaloneChatState {
+            chats: vec![chat_a.clone(), chat_b.clone()],
+            ..Default::default()
+        };
+        let catalogs = ModelCatalogs::default();
+
+        // Open Chat A (nav_gen = 1), then switch back and open Chat B (nav_gen = 3).
+        let _ = state.on_key(
+            KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
+            &[],
+            &[AdapterKind::ClaudeCode],
+            &catalogs,
+            STANDALONE_CHAT_API_LEVEL,
+        );
+        let gen_a = state.nav_gen;
+        let _ = state.on_key(
+            KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE),
+            &[],
+            &[AdapterKind::ClaudeCode],
+            &catalogs,
+            STANDALONE_CHAT_API_LEVEL,
+        );
+        state.selected = 1;
+        let _ = state.on_key(
+            KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
+            &[],
+            &[AdapterKind::ClaudeCode],
+            &catalogs,
+            STANDALONE_CHAT_API_LEVEL,
+        );
+        assert_eq!(
+            state.active_chat.as_ref().map(|c| c.id.as_str()),
+            Some("chat-b")
+        );
+
+        let msg_a_user = StandaloneChatMessage {
+            id: StandaloneChatMessageId::from("m-a-u"),
+            chat_id: chat_a.id.clone(),
+            role: StandaloneChatRole::User,
+            content: "From A".into(),
+            status: StandaloneChatMessageStatus::Complete,
+            error: None,
+            adapter: None,
+            model: None,
+            effort: None,
+            input_tokens: None,
+            output_tokens: None,
+            cost_e7: None,
+            message_kind: None,
+            invocation: None,
+            created_at: 1,
+            finished_at: Some(1),
+        };
+        let msg_a_asst = StandaloneChatMessage {
+            id: StandaloneChatMessageId::from("m-a-a"),
+            chat_id: chat_a.id.clone(),
+            role: StandaloneChatRole::Assistant,
+            content: "Reply A".into(),
+            status: StandaloneChatMessageStatus::Complete,
+            error: None,
+            adapter: Some(AdapterKind::ClaudeCode),
+            model: None,
+            effort: None,
+            input_tokens: None,
+            output_tokens: None,
+            cost_e7: None,
+            message_kind: None,
+            invocation: None,
+            created_at: 2,
+            finished_at: Some(2),
+        };
+
+        // 1. Delayed Loaded for Chat A must NOT overwrite Chat B's active_chat or messages.
+        state.apply(StandaloneChatResult::Loaded {
+            nav_gen: gen_a,
+            chat_id: chat_a.id.clone(),
+            prepend: false,
+            result: Ok(StandaloneChatGetResult {
+                chat: chat_a.clone(),
+                messages: vec![msg_a_user.clone()],
+                has_more: false,
+            }),
+        });
+        assert_eq!(
+            state.active_chat.as_ref().map(|c| c.id.as_str()),
+            Some("chat-b")
+        );
+        assert!(state.messages.is_empty());
+
+        // 2. Delayed Sent for Chat A must NOT mix messages into Chat B or switch the view.
+        state.apply(StandaloneChatResult::Sent {
+            nav_gen: gen_a,
+            chat_id: chat_a.id.clone(),
+            result: Ok(StandaloneChatSendResult {
+                user_message: msg_a_user.clone(),
+                assistant_message: msg_a_asst.clone(),
+            }),
+        });
+        assert_eq!(
+            state.active_chat.as_ref().map(|c| c.id.as_str()),
+            Some("chat-b")
+        );
+        assert!(state.messages.is_empty());
+
+        // 3. Delayed Created from an older generation updates the list but does NOT hijack Chat B.
+        let mut chat_c = sample_chat();
+        chat_c.id = StandaloneChatId::from("chat-c");
+        chat_c.title = "Chat C".into();
+        state.apply(StandaloneChatResult::Created {
+            nav_gen: gen_a,
+            result: Ok(StandaloneChatCreateResult {
+                chat: chat_c,
+                user_message: Some(msg_a_user),
+                assistant_message: Some(msg_a_asst),
+            }),
+        });
+        assert_eq!(
+            state.active_chat.as_ref().map(|c| c.id.as_str()),
+            Some("chat-b")
+        );
+        assert!(state.messages.is_empty());
+        assert!(state.chats.iter().any(|c| c.id.as_str() == "chat-c"));
     }
 }

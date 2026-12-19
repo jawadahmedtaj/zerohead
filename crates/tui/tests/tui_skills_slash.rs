@@ -82,26 +82,30 @@ async fn dedicated_personal_skills_and_slash_commands_work_against_real_server()
 
     let save_res = execute_skills(
         &client,
-        SkillsCall::SavePersonal(PersonalSkillsSaveParams {
-            path: "skills/triage.md".into(),
-            frontmatter: SkillFrontmatter {
-                name: Some("Bug triage".into()),
-                description: Some("Triage incoming bugs".into()),
-                slash: Some("triage".into()),
-                user_invocable: true,
-                argument_hint: Some("<issue>".into()),
-                surfaces: vec!["chat".into(), "tasks".into()],
-                ..Default::default()
+        SkillsCall::SavePersonal {
+            request_gen: 1,
+            params: PersonalSkillsSaveParams {
+                path: "skills/triage.md".into(),
+                frontmatter: SkillFrontmatter {
+                    name: Some("Bug triage".into()),
+                    description: Some("Triage incoming bugs".into()),
+                    slash: Some("triage".into()),
+                    user_invocable: true,
+                    argument_hint: Some("<issue>".into()),
+                    surfaces: vec!["chat".into(), "tasks".into()],
+                    ..Default::default()
+                },
+                body: "# Bug triage\n\nInspect $ARGUMENTS.".into(),
+                message: Some("Create triage skill".into()),
+                base_revision: Some("absent".into()),
             },
-            body: "# Bug triage\n\nInspect $ARGUMENTS.".into(),
-            message: Some("Create triage skill".into()),
-            base_revision: Some("absent".into()),
-        }),
+        },
     )
     .await;
     let SkillsResult::Saved {
         target: StorageTarget::Personal,
         result,
+        ..
     } = save_res
     else {
         panic!("expected Saved result");
@@ -114,8 +118,9 @@ async fn dedicated_personal_skills_and_slash_commands_work_against_real_server()
     );
 
     // List personal skills + verify `slash.catalog` includes `/triage` in Standalone Chat.
-    let list_res = execute_skills(&client, SkillsCall::ListPersonal).await;
-    let _ = skills.apply(list_res, None, api_level);
+    skills.personal_skills_gen = 1;
+    let list_res = execute_skills(&client, SkillsCall::ListPersonal { load_gen: 1 }).await;
+    let _ = skills.apply(list_res, None, api_level, false);
     assert_eq!(skills.personal_skills.len(), 1);
 
     let key = CatalogKey {
@@ -125,7 +130,14 @@ async fn dedicated_personal_skills_and_slash_commands_work_against_real_server()
         chat_id: None,
         adapter: Some(AdapterKind::ClaudeCode),
     };
-    let cat_res = execute_slash(&client, SlashCall::LoadCatalog(key.clone())).await;
+    let cat_res = execute_slash(
+        &client,
+        SlashCall::LoadCatalog {
+            catalog_gen: 1,
+            key: key.clone(),
+        },
+    )
+    .await;
     let SlashResult::CatalogLoaded {
         result: Ok(entries),
         ..
@@ -138,10 +150,18 @@ async fn dedicated_personal_skills_and_slash_commands_work_against_real_server()
     assert!(entries.iter().any(|e| e.name == "compact"));
 
     // Local harness.commands refresh works (0 tokens).
-    let cmd_res = execute_skills(&client, SkillsCall::LoadHarnessCommands { refresh: true }).await;
+    let cmd_res = execute_skills(
+        &client,
+        SkillsCall::LoadHarnessCommands {
+            load_gen: 1,
+            refresh: true,
+        },
+    )
+    .await;
     let SkillsResult::HarnessCommandsLoaded {
         refreshed: true,
         result: Ok(catalogs),
+        ..
     } = cmd_res
     else {
         panic!("expected harness commands refresh");
@@ -155,13 +175,16 @@ async fn dedicated_personal_skills_and_slash_commands_work_against_real_server()
     // Edit + Undo + Delete personal skill.
     let edit_res = execute_skills(
         &client,
-        SkillsCall::SavePersonal(PersonalSkillsSaveParams {
-            path: "skills/triage.md".into(),
-            frontmatter: saved.skill.frontmatter.clone(),
-            body: "# Bug triage v2\n\nInspect $ARGUMENTS carefully.".into(),
-            message: Some("Update triage skill".into()),
-            base_revision: Some(saved.revision.clone()),
-        }),
+        SkillsCall::SavePersonal {
+            request_gen: 2,
+            params: PersonalSkillsSaveParams {
+                path: "skills/triage.md".into(),
+                frontmatter: saved.skill.frontmatter.clone(),
+                body: "# Bug triage v2\n\nInspect $ARGUMENTS carefully.".into(),
+                message: Some("Update triage skill".into()),
+                base_revision: Some(saved.revision.clone()),
+            },
+        },
     )
     .await;
     let SkillsResult::Saved { result, .. } = edit_res else {
@@ -192,13 +215,15 @@ async fn dedicated_personal_skills_and_slash_commands_work_against_real_server()
     };
     let restored = result.expect("detail ok");
 
-    // B1 round-trip against real server: save a skill with arguments, default_model,
-    // default_effort, surfaces, slash, argument_hint, user_invocable, edit ONLY the body via
-    // SkillEditor, save back, and verify every unedited frontmatter field survives intact.
+    // Round-trip against real server: save a skill with absent `name`, `surfaces: [bridge]`,
+    // comma-containing triggers, `arguments`, `default_model`, `default_effort`, `slash`,
+    // `argument_hint`, and `user_invocable`; edit ONLY the body via `SkillEditor`; save back and
+    // verify every unedited frontmatter field survives verbatim.
     let rich_fm = SkillFrontmatter {
-        name: Some("Release check".into()),
+        name: None,
         description: Some("Verify release readiness".into()),
         when_to_use: Some("Before tagging a release".into()),
+        triggers: vec!["review, then publish".into(), "ship it".into()],
         slash: Some("rel".into()),
         user_invocable: true,
         argument_hint: Some("<version> [channel]".into()),
@@ -216,20 +241,23 @@ async fn dedicated_personal_skills_and_slash_commands_work_against_real_server()
                 default: Some("stable".into()),
             },
         ],
-        surfaces: vec!["chat".into(), "assistants".into()],
+        surfaces: vec!["bridge".into()],
         default_model: Some("claude-opus-4-6".into()),
         default_effort: Some("high".into()),
         ..Default::default()
     };
     let rich_save = execute_skills(
         &client,
-        SkillsCall::SavePersonal(PersonalSkillsSaveParams {
-            path: "skills/release-check.md".into(),
-            frontmatter: rich_fm.clone(),
-            body: "# Release check\n\nVerify {{version}} on {{channel}}.".into(),
-            message: Some("Create rich skill".into()),
-            base_revision: Some("absent".into()),
-        }),
+        SkillsCall::SavePersonal {
+            request_gen: 3,
+            params: PersonalSkillsSaveParams {
+                path: "skills/release-check.md".into(),
+                frontmatter: rich_fm.clone(),
+                body: "# Release check\n\nVerify {{version}} on {{channel}}.".into(),
+                message: Some("Create rich skill".into()),
+                base_revision: Some("absent".into()),
+            },
+        },
     )
     .await;
     let SkillsResult::Saved { result, .. } = rich_save else {
@@ -240,19 +268,24 @@ async fn dedicated_personal_skills_and_slash_commands_work_against_real_server()
     editor.body = "# Release check v2\n\nVerify {{version}} carefully.".into();
     let rt_save = execute_skills(
         &client,
-        SkillsCall::SavePersonal(PersonalSkillsSaveParams {
-            path: editor.path.clone(),
-            frontmatter: editor.frontmatter(),
-            body: editor.body.clone(),
-            message: Some("Edit body via SkillEditor".into()),
-            base_revision: editor.base_revision.clone(),
-        }),
+        SkillsCall::SavePersonal {
+            request_gen: 4,
+            params: PersonalSkillsSaveParams {
+                path: editor.path.clone(),
+                frontmatter: editor.frontmatter(),
+                body: editor.body.clone(),
+                message: Some("Edit body via SkillEditor".into()),
+                base_revision: editor.base_revision.clone(),
+            },
+        },
     )
     .await;
     let SkillsResult::Saved { result, .. } = rt_save else {
         panic!("expected round-trip save ok");
     };
     let rt_saved = result.expect("round-trip save ok");
+    assert_eq!(rt_saved.skill.frontmatter.name, None);
+    assert_eq!(rt_saved.skill.frontmatter.triggers, rich_fm.triggers);
     assert_eq!(rt_saved.skill.frontmatter.arguments, rich_fm.arguments);
     assert_eq!(
         rt_saved.skill.frontmatter.default_model,
@@ -341,8 +374,8 @@ async fn dedicated_personal_skills_and_slash_commands_work_against_real_server()
         Some(zerohead_core::StandaloneChatMessageKind::CommandNotice)
     );
 
-    // I4: Execute `/compact` on a nonempty Standalone Chat via `standalone_chat.send` and verify
-    // the returned ordered user + assistant pair.
+    // Execute `/compact` on a nonempty Standalone Chat via `standalone_chat.send` and verify
+    // the returned ordered user + assistant pair and persisted transcript ordering.
     let first_turn = client
         .call::<_, zerohead_core::StandaloneChatSendResult>(
             "standalone_chat.send",
@@ -354,8 +387,9 @@ async fn dedicated_personal_skills_and_slash_commands_work_against_real_server()
         .await
         .unwrap();
     assert_eq!(first_turn.user_message.role, StandaloneChatRole::User);
-    // Wait briefly for the fake-agent turn to settle before compacting.
-    for _ in 0..100 {
+    // Wait for the fake-agent turn to settle before compacting.
+    let mut first_settled = false;
+    for _ in 0..200 {
         let fetched = client
             .call::<_, zerohead_core::StandaloneChatGetResult>(
                 "standalone_chat.get",
@@ -368,10 +402,15 @@ async fn dedicated_personal_skills_and_slash_commands_work_against_real_server()
             .await
             .unwrap();
         if !fetched.chat.is_running {
+            first_settled = true;
             break;
         }
         tokio::time::sleep(Duration::from_millis(25)).await;
     }
+    assert!(
+        first_settled,
+        "timed out waiting for initial standalone chat turn to finish"
+    );
     let compact_turn = client
         .call::<_, zerohead_core::StandaloneChatSendResult>(
             "standalone_chat.send",
@@ -389,8 +428,9 @@ async fn dedicated_personal_skills_and_slash_commands_work_against_real_server()
         StandaloneChatRole::Assistant
     );
     assert!(compact_turn.user_message.created_at <= compact_turn.assistant_message.created_at);
-    // Wait for compaction to finish so subsequent server calls stay clean.
-    for _ in 0..100 {
+    // Wait for compaction to finish and explicitly fail if it times out.
+    let mut compact_settled = false;
+    for _ in 0..200 {
         let fetched = client
             .call::<_, zerohead_core::StandaloneChatGetResult>(
                 "standalone_chat.get",
@@ -415,10 +455,15 @@ async fn dedicated_personal_skills_and_slash_commands_work_against_real_server()
                 user_pos.is_some() && asst_pos.is_some() && user_pos < asst_pos,
                 "expected user /compact before assistant notice: user={user_pos:?} asst={asst_pos:?}"
             );
+            compact_settled = true;
             break;
         }
         tokio::time::sleep(Duration::from_millis(25)).await;
     }
+    assert!(
+        compact_settled,
+        "timed out waiting for /compact turn to finish"
+    );
 
     let path_res = execute_slash(
         &client,

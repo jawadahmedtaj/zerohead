@@ -10,26 +10,24 @@ use crate::memory_ui::{
     bold, clean, fit, muted_line, muted_style, paint, secondary_style, text_line, text_style,
 };
 use crate::skills::{
-    EditorField, FolderForm, FolderFormFocus, PERSONAL_SKILLS_API_LEVEL, SkillEditor, SkillsState,
-    SkillsTab, SkillsView, StorageTarget, effective_alias, redact_remote_history_message,
+    EditorField, FolderForm, FolderFormFocus, LinkedFocus, PERSONAL_SKILLS_API_LEVEL, SkillEditor,
+    SkillsState, SkillsTab, SkillsView, StorageTarget, effective_alias, redact_remote_error,
+    redact_remote_history_message,
 };
 use crate::state::AppState;
 use crate::theme::Palette;
 
-/// Computes the total wrapped visual row count for `lines` inside `width`.
+/// Computes the total wrapped visual row count for `lines` inside `width` using exact word-boundary
+/// wrapping matching Ratatui's `Paragraph::wrap(Wrap { trim: false })`.
 fn wrapped_rows(lines: &[Line<'_>], width: u16) -> usize {
-    let w = usize::from(width.max(1));
-    lines.iter().map(|l| 1.max(l.width().div_ceil(w))).sum()
+    crate::screens::wrapped_line_count(lines, width.max(1))
 }
 
-/// Computes the visual row index where logical line `logical_idx` starts.
+/// Computes the visual row index where logical line `logical_idx` starts using word-boundary
+/// wrapping matching Ratatui's `Paragraph::wrap(Wrap { trim: false })`.
 fn visual_row_of(lines: &[Line<'_>], logical_idx: usize, width: u16) -> usize {
-    let w = usize::from(width.max(1));
-    lines
-        .iter()
-        .take(logical_idx)
-        .map(|l| 1.max(l.width().div_ceil(w)))
-        .sum()
+    let end = logical_idx.min(lines.len());
+    crate::screens::wrapped_line_count(&lines[..end], width.max(1))
 }
 
 /// Computes a clamped scroll offset that keeps `focus_row..=focus_end` inside the viewport
@@ -224,8 +222,9 @@ fn render_list(frame: &mut Frame, area: Rect, app: &AppState, palette: &Palette)
     }
 
     if let Some(err) = &app.skills.error {
+        let shown = redact_remote_error(err, remote);
         lines.push(Line::from(Span::styled(
-            format!("▲ {}", clean(err)),
+            format!("▲ {}", clean(&shown)),
             Style::default().fg(palette.light),
         )));
     }
@@ -253,8 +252,20 @@ fn render_list(frame: &mut Frame, area: Rect, app: &AppState, palette: &Palette)
     let mut focus_line_start: Option<usize> = None;
     let mut focus_line_end: Option<usize> = None;
 
+    let filtered = app.skills.filtered_skills(&app.company_data.teams);
+    let linked_sources = if app.skills.tab == SkillsTab::Linked {
+        app.skills.all_linked_sources()
+    } else {
+        Vec::new()
+    };
+    let linked_focus = app
+        .skills
+        .effective_linked_focus(linked_sources.len(), filtered.len());
+    let folders_focused =
+        app.skills.tab == SkillsTab::Linked && linked_focus == LinkedFocus::Folders;
+    let skills_focused = app.skills.tab != SkillsTab::Linked || linked_focus == LinkedFocus::Skills;
+
     if app.skills.tab == SkillsTab::Linked {
-        let sources = app.skills.all_linked_sources();
         if remote {
             lines.push(muted_line(
                 "Linked folder management (scan, import, link, sync, remove) is local-only on that computer.",
@@ -263,10 +274,10 @@ fn render_list(frame: &mut Frame, area: Rect, app: &AppState, palette: &Palette)
             lines.push(Line::default());
         }
         lines.push(Line::from(Span::styled(
-            format!("Linked folders ({})", sources.len()),
+            format!("Linked folders ({})", linked_sources.len()),
             text_style(palette).add_modifier(Modifier::BOLD),
         )));
-        if sources.is_empty() {
+        if linked_sources.is_empty() {
             lines.push(muted_line(
                 if remote {
                     "No linked folders."
@@ -276,10 +287,11 @@ fn render_list(frame: &mut Frame, area: Rect, app: &AppState, palette: &Palette)
                 palette,
             ));
         } else {
-            let sel_src = app.skills.source_selected.min(sources.len() - 1);
-            for (idx, (target, src)) in sources.iter().enumerate() {
+            let sel_src = app.skills.source_selected.min(linked_sources.len() - 1);
+            for (idx, (target, src)) in linked_sources.iter().enumerate() {
                 let start_idx = lines.len();
-                let marker = if idx == sel_src { "▸ " } else { "  " };
+                let is_folder_selected = folders_focused && idx == sel_src;
+                let marker = if is_folder_selected { "▸ " } else { "  " };
                 let kind = match target {
                     StorageTarget::Personal => "Personal",
                     StorageTarget::Company => "Company",
@@ -316,7 +328,7 @@ fn render_list(frame: &mut Frame, area: Rect, app: &AppState, palette: &Palette)
                         )));
                     }
                 }
-                if idx == sel_src {
+                if is_folder_selected {
                     focus_line_start = Some(start_idx);
                     focus_line_end = Some(lines.len().saturating_sub(1));
                 }
@@ -325,7 +337,6 @@ fn render_list(frame: &mut Frame, area: Rect, app: &AppState, palette: &Palette)
         lines.push(Line::default());
     }
 
-    let filtered = app.skills.filtered_skills(&app.company_data.teams);
     if filtered.is_empty() {
         let empty_msg = if app.skills.loading {
             "Loading skills…"
@@ -364,7 +375,7 @@ fn render_list(frame: &mut Frame, area: Rect, app: &AppState, palette: &Palette)
 
     let selected = app.skills.selected.min(filtered.len() - 1);
     for (idx, (skill, qualified)) in filtered.iter().enumerate() {
-        let is_selected = idx == selected;
+        let is_selected = skills_focused && idx == selected;
         let row_start = lines.len();
         let marker = if is_selected { "▸ " } else { "  " };
         let row_bg = if is_selected && !palette.is_plain {
@@ -576,6 +587,14 @@ fn render_detail(
     if app.skills.detail_loading || app.skills.detail.is_none() {
         lines.push(bold("Skill", palette));
         lines.push(Line::default());
+        if let Some(err) = &app.skills.error {
+            let shown = redact_remote_error(err, remote);
+            lines.push(Line::from(Span::styled(
+                format!("▲ {}", clean(&shown)),
+                Style::default().fg(palette.light),
+            )));
+            lines.push(Line::default());
+        }
         lines.push(muted_line(
             if app.skills.detail_loading {
                 "Loading skill…"
@@ -618,8 +637,9 @@ fn render_detail(
         )));
     }
     if let Some(err) = &app.skills.error {
+        let shown = redact_remote_error(err, remote);
         lines.push(Line::from(Span::styled(
-            format!("▲ {}", clean(err)),
+            format!("▲ {}", clean(&shown)),
             Style::default().fg(palette.light),
         )));
     }
@@ -905,24 +925,51 @@ fn render_editor(
         clean(&ed.description),
         ed.focus == EditorField::Description,
     );
-    push_editor_field(
-        &mut lines,
-        &mut focus_start,
-        &mut focus_end,
-        palette,
-        "Triggers (csv)",
-        clean(&ed.triggers),
-        ed.focus == EditorField::Triggers,
-    );
-    push_editor_field(
-        &mut lines,
-        &mut focus_start,
-        &mut focus_end,
-        palette,
-        "Required connectors (csv)",
-        clean(&ed.required_connectors),
-        ed.focus == EditorField::RequiredConnectors,
-    );
+    let trig_start = lines.len();
+    let trig_focused = ed.focus == EditorField::Triggers;
+    lines.push(Line::from(Span::styled(
+        if trig_focused {
+            "▸ Triggers (one per line — Enter adds line):"
+        } else {
+            "  Triggers (one per line):"
+        },
+        if trig_focused {
+            text_style(palette).add_modifier(Modifier::BOLD)
+        } else {
+            muted_style(palette)
+        },
+    )));
+    for row in ed.triggers.lines() {
+        lines.push(text_line(format!("  {}", clean(row)), palette));
+    }
+    if trig_focused {
+        lines.push(muted_line("  ▌", palette));
+        focus_start = trig_start;
+        focus_end = lines.len().saturating_sub(1);
+    }
+
+    let conn_start = lines.len();
+    let conn_focused = ed.focus == EditorField::RequiredConnectors;
+    lines.push(Line::from(Span::styled(
+        if conn_focused {
+            "▸ Required connectors (one per line — Enter adds line):"
+        } else {
+            "  Required connectors (one per line):"
+        },
+        if conn_focused {
+            text_style(palette).add_modifier(Modifier::BOLD)
+        } else {
+            muted_style(palette)
+        },
+    )));
+    for row in ed.required_connectors.lines() {
+        lines.push(text_line(format!("  {}", clean(row)), palette));
+    }
+    if conn_focused {
+        lines.push(muted_line("  ▌", palette));
+        focus_start = conn_start;
+        focus_end = lines.len().saturating_sub(1);
+    }
     lines.push(Line::default());
     let body_start = lines.len();
     lines.push(Line::from(Span::styled(
@@ -1506,5 +1553,151 @@ mod tests {
         assert!(!text.contains("SECRET RAW EXPANDED MARKDOWN"));
         assert!(text.contains("· /cost — Tokens: 10 in / 20 out"));
         assert!(!text.contains("\nAssistant\n"));
+    }
+
+    #[test]
+    fn word_boundary_wrapping_and_linked_folder_focus_stay_accurate() {
+        // Word-boundary wrapping takes more visual rows than naive `width.div_ceil(viewport)`.
+        let line = Line::from("alpha beta superlongwordthattriggerswrap");
+        assert_eq!(wrapped_rows(std::slice::from_ref(&line), 20), 3);
+        assert!(wrapped_rows(&[line], 20) > 40usize.div_ceil(20));
+
+        // On Linked tab with many folders AND linked skills present, navigating folders keeps
+        // the focused folder visible and highlighted (never overwritten by the linked skills).
+        let mut app = AppState {
+            api_level: 56,
+            ..Default::default()
+        };
+        app.skills.tab = SkillsTab::Linked;
+        app.skills.linked_focus = LinkedFocus::Folders;
+        app.skills.source_selected = 0;
+        for i in 0..8 {
+            app.skills.personal_sources.push(SkillSource {
+                id: SkillSourceId::from(format!("f{i}")),
+                slug: format!("folder-{i}"),
+                name: format!("Folder {i}"),
+                path: format!("/tmp/folder-{i}"),
+                project_id: None,
+                team_id: None,
+                skill_count: 1,
+                last_synced_at: None,
+                last_error: None,
+                created_at: 0,
+                updated_at: 0,
+            });
+        }
+        app.skills.personal_skills.push(SkillSummary {
+            path: "personal-external/folder-0/ext.md".into(),
+            slug: "ext".into(),
+            scope: SkillScope::PersonalExternal,
+            team_id: None,
+            source_id: Some(SkillSourceId::from("f0")),
+            source_name: Some("Folder 0".into()),
+            name: "External Skill".into(),
+            description: "Desc".into(),
+            when_to_use: "Use".into(),
+            triggers: Vec::new(),
+            applies_to: SkillAppliesTo::default(),
+            required_connectors: Vec::new(),
+            slash: "ext".into(),
+            user_invocable: true,
+            argument_hint: None,
+            arguments: Vec::new(),
+            surfaces: Vec::new(),
+            default_model: None,
+            default_effort: None,
+            connector_statuses: Vec::new(),
+            stats: SkillStats::default(),
+            read_only: true,
+            frontmatter_error: None,
+            changed_at: None,
+        });
+
+        let backend = TestBackend::new(80, 12);
+        let mut terminal = Terminal::new(backend).unwrap();
+        let palette = Palette::for_state(ColorMode::TrueColor, None);
+        terminal
+            .draw(|f| render(f, f.area(), &app, 0, &palette))
+            .unwrap();
+        let text = buffer_text(&terminal);
+        assert!(text.contains("▸ Folder 0"), "{text}");
+        assert!(!text.contains("▸ /ext"), "{text}");
+    }
+
+    #[test]
+    fn remote_detail_error_and_undo_import_history_never_leak_host_paths() {
+        let mut app = AppState {
+            api_level: 56,
+            ..Default::default()
+        };
+        app.computers.direct_remote = true;
+        app.skills.error =
+            Some("could not open folder `/mnt/private/playbooks`: No such file".into());
+        app.skills.view = SkillsView::Detail {
+            target: StorageTarget::Personal,
+            path: "personal-external/p/a.md".into(),
+            scroll: 0,
+            history_index: 0,
+        };
+        let backend = TestBackend::new(90, 14);
+        let mut terminal = Terminal::new(backend).unwrap();
+        let palette = Palette::for_state(ColorMode::TrueColor, None);
+        terminal
+            .draw(|f| render(f, f.area(), &app, 0, &palette))
+            .unwrap();
+        let err_text = buffer_text(&terminal);
+        assert!(!err_text.contains("/mnt/private/playbooks"), "{err_text}");
+        assert!(err_text.contains("remote computer"), "{err_text}");
+
+        app.skills.error = None;
+        app.skills.detail = Some(SkillDetail {
+            summary: SkillSummary {
+                path: "skills/demo.md".into(),
+                slug: "demo".into(),
+                scope: SkillScope::Personal,
+                team_id: None,
+                source_id: None,
+                source_name: None,
+                name: "Demo".into(),
+                description: String::new(),
+                when_to_use: String::new(),
+                triggers: Vec::new(),
+                applies_to: SkillAppliesTo::default(),
+                required_connectors: Vec::new(),
+                slash: "demo".into(),
+                user_invocable: true,
+                argument_hint: None,
+                arguments: Vec::new(),
+                surfaces: Vec::new(),
+                default_model: None,
+                default_effort: None,
+                connector_statuses: Vec::new(),
+                stats: SkillStats::default(),
+                read_only: false,
+                frontmatter_error: None,
+                changed_at: None,
+            },
+            frontmatter: SkillFrontmatter::default(),
+            body: "# Demo".into(),
+            raw: "# Demo".into(),
+            revision: "r1".into(),
+            recent_changes: vec![MemoryChange {
+                id: "c1".into(),
+                message: "Undo: Import 1 skill from /mnt/private/playbooks".into(),
+                author_id: "user".into(),
+                author_name: "You".into(),
+                changed_at: 0,
+                paths: Vec::new(),
+                changed: true,
+            }],
+            recent_uses: Vec::new(),
+            recent_feedback: Vec::new(),
+        });
+        terminal
+            .draw(|f| render(f, f.area(), &app, 0, &palette))
+            .unwrap();
+        let hist_text = buffer_text(&terminal);
+        assert!(!hist_text.contains("/mnt/private/playbooks"), "{hist_text}");
+        assert!(hist_text.contains("local path hidden"), "{hist_text}");
     }
 }
