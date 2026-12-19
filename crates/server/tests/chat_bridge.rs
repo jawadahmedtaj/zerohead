@@ -895,7 +895,7 @@ async fn remote_connect_sessions_refuse_chat_mutations_and_allow_read_only_statu
         .unwrap();
     assert_eq!(tg_paused["config"]["enabled"], false);
 
-    // I6: Omitting `voice_target` (older < 54 client) preserves a non-default target locally
+    // Omitting `voice_target` (older < 54 client) preserves a non-default target locally
     // and still permits remote emergency pause (`enabled: false`).
     local
         .ok(
@@ -2785,7 +2785,7 @@ async fn telegram_voice_rejects_approvals_decisions_and_cross_platform_legacy_fa
         .await;
     pair_telegram(&mut client, &standin, 1).await;
 
-    // B2: Telegram MUST refuse without downloading (must NOT use Slack's legacy voice config).
+    // Telegram must refuse without downloading (must not use Slack's legacy voice config).
     let sent_before = standin.sent().len();
     standin.push_update(json!({
         "update_id": 2,
@@ -2883,7 +2883,7 @@ async fn telegram_voice_rejects_approvals_decisions_and_cross_platform_legacy_fa
         .collect::<String>()
         .to_ascii_uppercase();
 
-    // B1: Transcribed voice reply cannot confirm standard approval.
+    // Transcribed voice reply cannot confirm standard approval.
     voice_api.set_transcript(&format!("APPROVE {std_code}"));
     standin.push_update(json!({
         "update_id": 3,
@@ -2909,7 +2909,7 @@ async fn telegram_voice_rejects_approvals_decisions_and_cross_platform_legacy_fa
         Some(format!("Bearer {install_key}").as_str())
     );
 
-    // B1: Transcribed audio reply cannot confirm `DELETE <agent>`.
+    // Transcribed audio reply cannot confirm `DELETE <agent>`.
     voice_api.set_transcript("DELETE Ada");
     standin.push_update(json!({
         "update_id": 4,
@@ -2992,6 +2992,26 @@ async fn telegram_voice_privacy_company_pinning_bare_mention_oversize_and_empty_
             default_project_id: None,
         })
         .unwrap();
+    let bob_acme = db_acme
+        .create_agent(NewAgent {
+            name: "Bob".into(),
+            title: "Subordinate".into(),
+            reports_to: Some(ada_acme.id.clone()),
+            adapter: zerohead_core::AdapterKind::Process,
+            adapter_config: json!({}),
+            trust: zerohead_core::AgentTrust::Trusted,
+            heartbeat_interval_s: None,
+            instructions: String::new(),
+            independent: false,
+            paused: true,
+            fallback_chain: Vec::new(),
+            fallback_mode: None,
+            workspace_mode: None,
+            full_subagent_control: None,
+            project_ids: Vec::new(),
+            default_project_id: None,
+        })
+        .unwrap();
     db_beta
         .create_agent(NewAgent {
             name: "Ada".into(),
@@ -3028,7 +3048,7 @@ async fn telegram_voice_privacy_company_pinning_bare_mention_oversize_and_empty_
                 "config": {
                     "enabled": true,
                     "default_company_id": acme_id.as_str(),
-                    "default_agent_id": ada_acme.id.as_str(),
+                    "default_agent_id": bob_acme.id.as_str(),
                     "max_tasks_per_hour": 30,
                     "titles_only": true,
                     "voice_confirm_first": true,
@@ -3039,7 +3059,7 @@ async fn telegram_voice_privacy_company_pinning_bare_mention_oversize_and_empty_
         .await;
     pair_telegram(&mut client, &standin, 1).await;
 
-    // I2: `titles_only = true` hides transcript excerpt and person names in confirm preview.
+    // `titles_only = true` hides transcript excerpts, filenames, and person names in previews.
     standin.push_update(json!({
         "update_id": 2,
         "message": {
@@ -3056,12 +3076,13 @@ async fn telegram_voice_privacy_company_pinning_bare_mention_oversize_and_empty_
     );
     assert!(preview.contains("1 linked"), "preview: {preview}");
     assert!(preview.contains("1 to confirm"), "preview: {preview}");
-    assert!(!preview.contains("Elena"), "must not leak name: {preview}");
-    assert!(!preview.contains("Sam"), "must not leak name: {preview}");
-    assert!(
-        !preview.contains("payroll"),
-        "must not leak transcript: {preview}"
-    );
+    let preview_lower = preview.to_lowercase();
+    for secret in ["elena", "vance", "sam", "payroll", "notes/"] {
+        assert!(
+            !preview_lower.contains(secret),
+            "titles_only preview must not leak `{secret}`: {preview}"
+        );
+    }
 
     let preview_msg = standin
         .sent()
@@ -3071,7 +3092,7 @@ async fn telegram_voice_privacy_company_pinning_bare_mention_oversize_and_empty_
     let save_tok = collect_buttons(&preview_msg)[0].1.clone();
     let preview_mid = preview_msg["_message_id"].as_i64().unwrap();
 
-    // Tap Save note -> saved reply also hides names while still linking locally.
+    // Tap Save note -> saved reply omits note filename and person names while still linking locally.
     let sent_before = standin.sent().len();
     standin.push_update(json!({
         "update_id": 3,
@@ -3088,22 +3109,27 @@ async fn telegram_voice_privacy_company_pinning_bare_mention_oversize_and_empty_
         .unwrap()
         .to_owned();
     assert!(
-        saved_reply.contains("1 person linked"),
+        saved_reply.contains("Note saved (1 person linked)."),
         "reply: {saved_reply}"
     );
     assert!(
         saved_reply.contains("Confirm people in web app."),
         "reply: {saved_reply}"
     );
-    assert!(
-        !saved_reply.contains("Elena"),
-        "must not leak name: {saved_reply}"
-    );
-    assert!(
-        !saved_reply.contains("Sam"),
-        "must not leak name: {saved_reply}"
-    );
-    let note_path = extract_note_path(&saved_reply);
+    let saved_lower = saved_reply.to_lowercase();
+    for secret in ["elena", "vance", "sam", "payroll", "notes/"] {
+        assert!(
+            !saved_lower.contains(secret),
+            "titles_only saved reply must not leak `{secret}`: {saved_reply}"
+        );
+    }
+    let notes_list = client
+        .ok(
+            "memory.list",
+            json!({ "company_id": acme_id.as_str(), "prefix": "notes/" }),
+        )
+        .await;
+    let note_path = notes_list["pages"][0]["path"].as_str().unwrap().to_owned();
     let page = client
         .ok(
             "memory.read",
@@ -3117,8 +3143,9 @@ async fn telegram_voice_privacy_company_pinning_bare_mention_oversize_and_empty_
             .contains("people/elena-vance.md")
     );
 
-    // I3: `voice_confirm` (Create task) also pins to `stored.company_id` after `/use Beta`.
-    voice_api.set_transcript("@Ada Pinned task for Acme");
+    // `voice_confirm` (Create task) pins both `stored.company_id` and the original subordinate
+    // `default_agent_id` (Bob) across `/use Beta`, without falling back to top-level Ada.
+    voice_api.set_transcript("Unprefixed payroll follow-up for Elena Vance");
     standin.push_update(json!({
         "update_id": 4,
         "message": {
@@ -3137,8 +3164,30 @@ async fn telegram_voice_privacy_company_pinning_bare_mention_oversize_and_empty_
     let create_task_tok = collect_buttons(&pin_msg)[1].1.clone();
     let pin_mid = pin_msg["_message_id"].as_i64().unwrap();
 
+    // Also capture a second voice confirmation for Bob while still on Acme, to test archiving Bob
+    // before confirmation.
+    voice_api.set_transcript("Second unprefixed note for Bob");
     standin.push_update(json!({
         "update_id": 5,
+        "message": {
+            "message_id": 45,
+            "chat": { "id": 4242, "type": "private" },
+            "from": { "id": 777, "username": "alice" },
+            "voice": { "file_id": "f-pin-archived", "duration": 3, "file_size": 44 }
+        }
+    }));
+    let _ = wait_for_reply_text(&standin, 45).await;
+    let archived_msg = standin
+        .sent()
+        .into_iter()
+        .find(|m| m["reply_parameters"]["message_id"].as_i64() == Some(45))
+        .unwrap();
+    let archived_task_tok = collect_buttons(&archived_msg)[1].1.clone();
+    let archived_mid = archived_msg["_message_id"].as_i64().unwrap();
+
+    // Switch active company to Beta (clears `default_agent_id` on the bridge config).
+    standin.push_update(json!({
+        "update_id": 6,
         "message": {
             "message_id": 50,
             "chat": { "id": 4242, "type": "private" },
@@ -3150,7 +3199,7 @@ async fn telegram_voice_privacy_company_pinning_bare_mention_oversize_and_empty_
 
     let sent_before = standin.sent().len();
     standin.push_update(json!({
-        "update_id": 6,
+        "update_id": 7,
         "callback_query": {
             "id": "cbq-pin-task",
             "from": { "id": 777, "username": "alice" },
@@ -3159,12 +3208,29 @@ async fn telegram_voice_privacy_company_pinning_bare_mention_oversize_and_empty_
         }
     }));
     wait_for(|| standin.sent().len() > sent_before).await;
+    let pinned_task_reply = standin.sent()[sent_before]["text"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert!(
+        pinned_task_reply.contains("Created #1 for Bob."),
+        "reply: {pinned_task_reply}"
+    );
+    let pinned_lower = pinned_task_reply.to_lowercase();
+    for secret in ["elena", "vance", "payroll", "notes/"] {
+        assert!(
+            !pinned_lower.contains(secret),
+            "titles_only voice task reply must not leak `{secret}`: {pinned_task_reply}"
+        );
+    }
+    let acme_tasks = db_acme
+        .list_tasks(&zerohead_store::TaskFilter::default())
+        .unwrap();
+    assert_eq!(acme_tasks.len(), 1);
     assert_eq!(
-        db_acme
-            .list_tasks(&zerohead_store::TaskFilter::default())
-            .unwrap()
-            .len(),
-        1
+        acme_tasks[0].assignee_agent_id.as_ref(),
+        Some(&bob_acme.id),
+        "must route to snapshotted subordinate Bob, not top-level Ada"
     );
     assert_eq!(
         db_beta
@@ -3174,8 +3240,38 @@ async fn telegram_voice_privacy_company_pinning_bare_mention_oversize_and_empty_
         0
     );
 
-    // I4: Bare `@Ada` in `NoteAndTask` saves note and does NOT create a task titled `Source note: ...`.
-    // Also set `max_tasks_per_hour = 4` (2 slots used so far: priv save + pin task; bare `@Ada` uses 3rd).
+    // Archive Bob, then tap Create task on the second confirmation: must reject explicitly
+    // instead of silently rerouting to sole top-level Ada.
+    db_acme.archive_agent(&bob_acme.id).unwrap();
+    let sent_before = standin.sent().len();
+    standin.push_update(json!({
+        "update_id": 8,
+        "callback_query": {
+            "id": "cbq-pin-archived",
+            "from": { "id": 777, "username": "alice" },
+            "message": { "message_id": archived_mid, "chat": { "id": 4242, "type": "private" } },
+            "data": archived_task_tok
+        }
+    }));
+    wait_for(|| standin.sent().len() > sent_before).await;
+    let unavailable_reply = standin.sent()[sent_before]["text"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert!(
+        unavailable_reply.contains("no longer available"),
+        "reply: {unavailable_reply}"
+    );
+    assert_eq!(
+        db_acme
+            .list_tasks(&zerohead_store::TaskFilter::default())
+            .unwrap()
+            .len(),
+        1,
+        "must not silently reroute to Ada when captured assignee is archived"
+    );
+
+    // Direct `NoteAndTask` with `titles_only = true` omits note filename and task title text.
     client
         .ok(
             "chat.set_options",
@@ -3185,7 +3281,53 @@ async fn telegram_voice_privacy_company_pinning_bare_mention_oversize_and_empty_
                     "enabled": true,
                     "default_company_id": acme_id.as_str(),
                     "default_agent_id": ada_acme.id.as_str(),
-                    "max_tasks_per_hour": 4,
+                    "max_tasks_per_hour": 30,
+                    "titles_only": true,
+                    "voice_confirm_first": false,
+                    "voice_target": "note_and_task"
+                }
+            }),
+        )
+        .await;
+    voice_api.set_transcript("Discuss payroll with Elena Vance");
+    standin.push_update(json!({
+        "update_id": 9,
+        "message": {
+            "message_id": 60,
+            "chat": { "id": 4242, "type": "private" },
+            "from": { "id": 777, "username": "alice" },
+            "voice": { "file_id": "f-priv-both", "duration": 4, "file_size": 44 }
+        }
+    }));
+    let priv_both_reply = wait_for_reply_text(&standin, 60).await;
+    assert!(
+        priv_both_reply.contains("Note saved (1 person linked)."),
+        "reply: {priv_both_reply}"
+    );
+    assert!(
+        priv_both_reply.contains("Created #2 for Ada."),
+        "reply: {priv_both_reply}"
+    );
+    let priv_both_lower = priv_both_reply.to_lowercase();
+    for secret in ["elena", "vance", "payroll", "notes/"] {
+        assert!(
+            !priv_both_lower.contains(secret),
+            "titles_only NoteAndTask reply must not leak `{secret}`: {priv_both_reply}"
+        );
+    }
+
+    // Bare `@Ada` in `NoteAndTask` saves note and does not create a task titled `Source note: ...`.
+    // 3 slots used so far (priv save + pin task + priv NoteAndTask); bare `@Ada` uses 4th of 5.
+    client
+        .ok(
+            "chat.set_options",
+            json!({
+                "platform": "telegram",
+                "config": {
+                    "enabled": true,
+                    "default_company_id": acme_id.as_str(),
+                    "default_agent_id": ada_acme.id.as_str(),
+                    "max_tasks_per_hour": 5,
                     "titles_only": false,
                     "voice_confirm_first": false,
                     "voice_target": "note_and_task"
@@ -3195,7 +3337,7 @@ async fn telegram_voice_privacy_company_pinning_bare_mention_oversize_and_empty_
         .await;
     voice_api.set_transcript("@Ada");
     standin.push_update(json!({
-        "update_id": 7,
+        "update_id": 10,
         "message": {
             "message_id": 70,
             "chat": { "id": 4242, "type": "private" },
@@ -3217,16 +3359,16 @@ async fn telegram_voice_privacy_company_pinning_bare_mention_oversize_and_empty_
             .list_tasks(&zerohead_store::TaskFilter::default())
             .unwrap()
             .len(),
-        1,
+        2,
         "bare @Ada must not create a task"
     );
 
-    // I5 + Nit 3: Exactly 1 rate-limit slot remains (3 of 4 used).
-    // 1) Oversized transcript returns a reply and consumes 0 slots.
+    // Exactly 1 rate-limit slot remains (4 of 5 used).
+    // 1) Raw-oversized transcript returns a reply and consumes 0 slots.
     let huge = "a".repeat(zerohead_memory::MAX_PAGE_BYTES + 1);
     voice_api.set_transcript(&huge);
     standin.push_update(json!({
-        "update_id": 8,
+        "update_id": 11,
         "message": {
             "message_id": 80,
             "chat": { "id": 4242, "type": "private" },
@@ -3237,9 +3379,29 @@ async fn telegram_voice_privacy_company_pinning_bare_mention_oversize_and_empty_
     let huge_reply = wait_for_reply_text(&standin, 80).await;
     assert!(huge_reply.contains("exceeds"), "reply: {huge_reply}");
 
-    // 2) Empty `/note` returns usage and consumes 0 slots.
+    // 2) Boundary case: raw text is strictly under MAX_PAGE_BYTES, but rendered Markdown
+    // (frontmatter + derived `# heading` + body) exceeds MAX_PAGE_BYTES -> rejected cleanly
+    // without consuming the remaining rate-limit slot.
+    let boundary_text = "b".repeat(zerohead_memory::MAX_PAGE_BYTES - 32);
+    voice_api.set_transcript(&boundary_text);
     standin.push_update(json!({
-        "update_id": 9,
+        "update_id": 12,
+        "message": {
+            "message_id": 85,
+            "chat": { "id": 4242, "type": "private" },
+            "from": { "id": 777, "username": "alice" },
+            "voice": { "file_id": "f-boundary", "duration": 2, "file_size": 44 }
+        }
+    }));
+    let boundary_reply = wait_for_reply_text(&standin, 85).await;
+    assert!(
+        boundary_reply.contains("exceeds"),
+        "reply: {boundary_reply}"
+    );
+
+    // 3) Empty `/note` returns usage and consumes 0 slots.
+    standin.push_update(json!({
+        "update_id": 13,
         "message": {
             "message_id": 90,
             "chat": { "id": 4242, "type": "private" },
@@ -3252,9 +3414,9 @@ async fn telegram_voice_privacy_company_pinning_bare_mention_oversize_and_empty_
         "Send `/note <text>` to save a note."
     );
 
-    // 3) Valid `/note` consumes the 4th and final slot and succeeds!
+    // 4) Valid `/note` consumes the 5th and final slot and succeeds.
     standin.push_update(json!({
-        "update_id": 10,
+        "update_id": 14,
         "message": {
             "message_id": 100,
             "chat": { "id": 4242, "type": "private" },
@@ -3268,9 +3430,9 @@ async fn telegram_voice_privacy_company_pinning_bare_mention_oversize_and_empty_
         "reply: {final_ok}"
     );
 
-    // 4) Next `/note` is rate-limited (4/4 used).
+    // 5) Next `/note` is rate-limited (5/5 used).
     standin.push_update(json!({
-        "update_id": 11,
+        "update_id": 15,
         "message": {
             "message_id": 110,
             "chat": { "id": 4242, "type": "private" },
@@ -3281,7 +3443,7 @@ async fn telegram_voice_privacy_company_pinning_bare_mention_oversize_and_empty_
     assert!(
         wait_for_reply_text(&standin, 110)
             .await
-            .contains("Hourly chat task limit reached (4/hour)")
+            .contains("Hourly chat task limit reached (5/hour)")
     );
 
     server.stop().await;

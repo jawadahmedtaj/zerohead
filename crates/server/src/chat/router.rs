@@ -709,49 +709,15 @@ pub(crate) fn handle_inbound_callback(
                     follow_up: None,
                     follow_up_link_task: None,
                 }
-            } else if let Err(err) = crate::capture::validate_capture_text(transcript) {
-                if let Some(del) = &delivery {
-                    let _ = state.store.mark_chat_delivery_resolved(&del.id, now);
-                }
-                let msg = format!("Could not save note: {}", err.0.message);
-                CallbackOutcome {
-                    toast: clip(&msg, 160),
-                    edit_text: Some(append_footer(original_text, "✗ Not saved")),
-                    follow_up: Some(msg),
-                    follow_up_link_task: None,
-                }
-            } else if !take_rate_slot(state, &bridge, now)? {
-                if let Some(del) = &delivery {
-                    let _ = state.store.mark_chat_delivery_resolved(&del.id, now);
-                }
-                let msg = rate_limit_message(&bridge);
-                CallbackOutcome {
-                    toast: clip(&msg, 160),
-                    edit_text: Some(append_footer(original_text, "✗ Not saved")),
-                    follow_up: Some(msg),
-                    follow_up_link_task: None,
-                }
             } else {
                 // Save into `stored.company_id` so a mid-flight `/use` cannot misfile the note.
-                match save_chat_note(
+                match prepare_chat_note(
                     state,
                     bridge.platform,
                     &stored.company_id,
                     transcript,
                     audio_duration_s,
-                    bridge.config.titles_only,
                 ) {
-                    Ok(saved) => {
-                        if let Some(del) = &delivery {
-                            let _ = state.store.mark_chat_delivery_resolved(&del.id, now);
-                        }
-                        CallbackOutcome {
-                            toast: "Saved.".into(),
-                            edit_text: Some(append_footer(original_text, "✓ Note saved")),
-                            follow_up: Some(saved.reply_text),
-                            follow_up_link_task: None,
-                        }
-                    }
                     Err(e) => {
                         if let Some(del) = &delivery {
                             let _ = state.store.mark_chat_delivery_resolved(&del.id, now);
@@ -764,6 +730,58 @@ pub(crate) fn handle_inbound_callback(
                             follow_up_link_task: None,
                         }
                     }
+                    Ok(prepared) => {
+                        if !take_rate_slot(state, &bridge, now)? {
+                            if let Some(del) = &delivery {
+                                let _ = state.store.mark_chat_delivery_resolved(&del.id, now);
+                            }
+                            let msg = rate_limit_message(&bridge);
+                            CallbackOutcome {
+                                toast: clip(&msg, 160),
+                                edit_text: Some(append_footer(original_text, "✗ Not saved")),
+                                follow_up: Some(msg),
+                                follow_up_link_task: None,
+                            }
+                        } else {
+                            match commit_prepared_chat_note(
+                                state,
+                                prepared,
+                                bridge.config.titles_only,
+                            ) {
+                                Ok(saved) => {
+                                    if let Some(del) = &delivery {
+                                        let _ =
+                                            state.store.mark_chat_delivery_resolved(&del.id, now);
+                                    }
+                                    CallbackOutcome {
+                                        toast: "Saved.".into(),
+                                        edit_text: Some(append_footer(
+                                            original_text,
+                                            "✓ Note saved",
+                                        )),
+                                        follow_up: Some(saved.reply_text),
+                                        follow_up_link_task: None,
+                                    }
+                                }
+                                Err(e) => {
+                                    if let Some(del) = &delivery {
+                                        let _ =
+                                            state.store.mark_chat_delivery_resolved(&del.id, now);
+                                    }
+                                    let msg = format!("Could not save note: {e}");
+                                    CallbackOutcome {
+                                        toast: clip(&msg, 160),
+                                        edit_text: Some(append_footer(
+                                            original_text,
+                                            "✗ Not saved",
+                                        )),
+                                        follow_up: Some(msg),
+                                        follow_up_link_task: None,
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -773,6 +791,11 @@ pub(crate) fn handle_inbound_callback(
                 .and_then(Value::as_str)
                 .unwrap_or("")
                 .trim();
+            let pinned_default_agent = payload
+                .get("default_agent_id")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+                .map(AgentId::from);
             if transcript.is_empty() {
                 if let Some(del) = &delivery {
                     let _ = state.store.mark_chat_delivery_resolved(&del.id, now);
@@ -784,7 +807,8 @@ pub(crate) fn handle_inbound_callback(
                     follow_up_link_task: None,
                 }
             } else {
-                // Target `stored.company_id` so a mid-flight `/use` cannot misfile the task.
+                // Target `stored.company_id` and the snapshotted `default_agent_id` so a
+                // mid-flight `/use` cannot misfile or silently reassign the task.
                 match handle_quick_task_inner(
                     state,
                     &bridge,
@@ -793,7 +817,9 @@ pub(crate) fn handle_inbound_callback(
                     now,
                     true,
                     Some(&stored.company_id),
+                    DefaultAssignee::Pinned(pinned_default_agent.as_ref()),
                     None,
+                    bridge.config.titles_only,
                 ) {
                     Ok(reply) if reply.link_task.is_some() => {
                         if let Some(del) = &delivery {
@@ -1131,29 +1157,32 @@ fn handle_slash_command(
         "/note" => {
             if arg.is_empty() {
                 "Send `/note <text>` to save a note.".into()
-            } else if let Err(err) = crate::capture::validate_capture_text(arg) {
-                err.0.message
             } else {
                 match active_company(state, bridge) {
                     Err(msg) => msg,
-                    Ok(company) => match take_rate_slot(state, bridge, now_ms()) {
-                        Err(error) => {
-                            tracing::warn!(%error, "failed to take chat rate-limit slot for /note");
-                            "Could not save note right now.".into()
+                    Ok(company) => {
+                        match prepare_chat_note(state, bridge.platform, &company.id, arg, None) {
+                            Err(msg) => msg,
+                            Ok(prepared) => match take_rate_slot(state, bridge, now_ms()) {
+                                Err(error) => {
+                                    tracing::warn!(
+                                        %error,
+                                        "failed to take chat rate-limit slot for /note"
+                                    );
+                                    "Could not save note right now.".into()
+                                }
+                                Ok(false) => rate_limit_message(bridge),
+                                Ok(true) => match commit_prepared_chat_note(
+                                    state,
+                                    prepared,
+                                    bridge.config.titles_only,
+                                ) {
+                                    Ok(saved) => saved.reply_text,
+                                    Err(msg) => format!("Could not save note: {msg}"),
+                                },
+                            },
                         }
-                        Ok(false) => rate_limit_message(bridge),
-                        Ok(true) => match save_chat_note(
-                            state,
-                            bridge.platform,
-                            &company.id,
-                            arg,
-                            None,
-                            bridge.config.titles_only,
-                        ) {
-                            Ok(saved) => saved.reply_text,
-                            Err(msg) => format!("Could not save note: {msg}"),
-                        },
-                    },
+                    }
                 }
             }
         }
@@ -1468,55 +1497,100 @@ fn format_saved_note_reply(
     ambiguous_queries: &[String],
     titles_only: bool,
 ) -> String {
-    let mut reply_text = format!("Saved note: {note_path}");
     if titles_only {
-        if !confident_names.is_empty() {
+        // Never include `note_path` in `titles_only` mode because the filename slug is derived
+        // from the transcript's first line.
+        let mut reply_text = if confident_names.is_empty() {
+            "Note saved.".to_owned()
+        } else {
             let noun = if confident_names.len() == 1 {
                 "person linked"
             } else {
                 "people linked"
             };
-            reply_text.push_str(&format!(" ({} {noun})", confident_names.len()));
-        }
+            format!("Note saved ({} {noun}).", confident_names.len())
+        };
         if !ambiguous_queries.is_empty() {
             reply_text.push_str("\nConfirm people in web app.");
         }
-    } else {
-        if !confident_names.is_empty() {
-            reply_text.push_str(&format!(" (People: {})", confident_names.join(", ")));
-        }
-        if !ambiguous_queries.is_empty() {
-            reply_text.push_str(&format!(
-                "\nConfirm in web app: {}",
-                ambiguous_queries.join(", ")
-            ));
-        }
+        return reply_text;
+    }
+
+    let mut reply_text = format!("Saved note: {note_path}");
+    if !confident_names.is_empty() {
+        reply_text.push_str(&format!(" (People: {})", confident_names.join(", ")));
+    }
+    if !ambiguous_queries.is_empty() {
+        reply_text.push_str(&format!(
+            "\nConfirm in web app: {}",
+            ambiguous_queries.join(", ")
+        ));
     }
     reply_text
 }
 
-fn save_chat_note(
+struct PreparedChatNote {
+    company_id: CompanyId,
+    source: String,
+    text: String,
+    audio_duration_s: Option<u32>,
+    confident_paths: Vec<String>,
+    confident_names: Vec<String>,
+    ambiguous_queries: Vec<String>,
+}
+
+/// Validates base and full rendered page size (including resolved people frontmatter) BEFORE
+/// charging a rate-limit slot or mutating memory.
+fn prepare_chat_note(
     state: &AppState,
     platform: ChatPlatform,
     company_id: &CompanyId,
     text: &str,
     audio_duration_s: Option<u32>,
-    titles_only: bool,
-) -> Result<SavedChatNote, String> {
+) -> Result<PreparedChatNote, String> {
+    let source = format!("chat_{}", platform.as_str());
+    crate::capture::validate_capture_text(text, &source, audio_duration_s)
+        .map_err(|e| e.0.message)?;
     let matches = crate::capture::resolve_mentions_for_company(state, company_id, text)
         .map_err(|e| e.0.message)?;
     let (confident_paths, confident_names, ambiguous_queries) = partition_people_matches(&matches);
     let disambiguation_pending = !ambiguous_queries.is_empty();
+    let note_fm = zerohead_memory::NoteFrontmatter {
+        captured_at: now_ms(),
+        source: source.clone(),
+        people: confident_paths.clone(),
+        tags: Vec::new(),
+        audio_duration_s,
+        disambiguation_pending,
+    };
+    crate::capture::validate_rendered_capture_note(text, None, &note_fm)
+        .map_err(|e| e.0.message)?;
+    Ok(PreparedChatNote {
+        company_id: company_id.clone(),
+        source,
+        text: text.to_owned(),
+        audio_duration_s,
+        confident_paths,
+        confident_names,
+        ambiguous_queries,
+    })
+}
 
+fn commit_prepared_chat_note(
+    state: &AppState,
+    prepared: PreparedChatNote,
+    titles_only: bool,
+) -> Result<SavedChatNote, String> {
+    let disambiguation_pending = !prepared.ambiguous_queries.is_empty();
     let created = crate::capture::capture_create(
         state,
         CaptureCreateParams {
-            company_id: company_id.clone(),
+            company_id: prepared.company_id,
             title: None,
-            text: text.to_owned(),
-            source: format!("chat_{}", platform.as_str()),
-            audio_duration_s,
-            people_paths: Some(confident_paths),
+            text: prepared.text,
+            source: prepared.source,
+            audio_duration_s: prepared.audio_duration_s,
+            people_paths: Some(prepared.confident_paths),
             disambiguation_pending: Some(disambiguation_pending),
             tags: None,
             create_people: None,
@@ -1528,8 +1602,8 @@ fn save_chat_note(
 
     let reply_text = format_saved_note_reply(
         &created.note_path,
-        &confident_names,
-        &ambiguous_queries,
+        &prepared.confident_names,
+        &prepared.ambiguous_queries,
         titles_only,
     );
 
@@ -1539,6 +1613,14 @@ fn save_chat_note(
     })
 }
 
+enum DefaultAssignee<'a> {
+    /// Live flow: read `bridge.config.default_agent_id`, falling back to sole top-level agent.
+    BridgeConfig,
+    /// Confirmation callback flow: use the snapshotted `default_agent_id` (if set when the prompt
+    /// was created) without reading the possibly-mutated `bridge.config.default_agent_id`.
+    Pinned(Option<&'a AgentId>),
+}
+
 fn handle_quick_task(
     state: &AppState,
     bridge: &StoredChatBridge,
@@ -1546,7 +1628,18 @@ fn handle_quick_task(
     reply_msg_id: &str,
     now: i64,
 ) -> Result<OutboundReply, String> {
-    handle_quick_task_inner(state, bridge, text, reply_msg_id, now, true, None, None)
+    handle_quick_task_inner(
+        state,
+        bridge,
+        text,
+        reply_msg_id,
+        now,
+        true,
+        None,
+        DefaultAssignee::BridgeConfig,
+        None,
+        false,
+    )
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1558,7 +1651,9 @@ fn handle_quick_task_inner(
     now: i64,
     charge_rate_limit: bool,
     company_id: Option<&CompanyId>,
+    default_assignee: DefaultAssignee<'_>,
     source_note_path: Option<&str>,
+    redact_title: bool,
 ) -> Result<OutboundReply, String> {
     let company = match company_id {
         Some(id) => state.store.get_company(id).map_err(|e| e.to_string())?,
@@ -1636,23 +1731,40 @@ fn handle_quick_task_inner(
             });
         }
     } else {
-        // Default intake agent from settings, or sole top-level non-independent agent.
-        let default_agent = bridge
-            .config
-            .default_agent_id
-            .as_ref()
-            .and_then(|id| agents.iter().find(|a| &a.id == id).cloned())
-            .or_else(|| {
-                let top: Vec<_> = agents
-                    .iter()
-                    .filter(|a| a.reports_to.is_none() && !a.independent)
-                    .collect();
-                if top.len() == 1 {
-                    Some(top[0].clone())
-                } else {
-                    None
+        let sole_top_level = || {
+            let top: Vec<_> = agents
+                .iter()
+                .filter(|a| a.reports_to.is_none() && !a.independent)
+                .collect();
+            if top.len() == 1 {
+                Some(top[0].clone())
+            } else {
+                None
+            }
+        };
+        let default_agent = match default_assignee {
+            DefaultAssignee::BridgeConfig => bridge
+                .config
+                .default_agent_id
+                .as_ref()
+                .and_then(|id| agents.iter().find(|a| &a.id == id).cloned())
+                .or_else(sole_top_level),
+            DefaultAssignee::Pinned(Some(pinned_id)) => {
+                // Validate the captured assignee still belongs to the pinned company and is live.
+                // Never silently reroute to a different agent if it was archived or deleted.
+                match agents.iter().find(|a| &a.id == pinned_id).cloned() {
+                    Some(agent) => Some(agent),
+                    None => {
+                        return Ok(plain_reply(
+                            "The default intake agent for this voice note is no longer available. Prefix your message with `@AgentName` or update the default agent in Settings -> Chat bridge."
+                                .into(),
+                            (!reply_msg_id.is_empty()).then(|| reply_msg_id.to_owned()),
+                        ));
+                    }
                 }
-            });
+            }
+            DefaultAssignee::Pinned(None) => sole_top_level(),
+        };
         let Some(agent) = default_agent else {
             return Ok(OutboundReply {
                 text: "No default intake agent is set. Prefix your message with `@AgentName` or pick a default agent in Settings -> Chat bridge."
@@ -1727,8 +1839,13 @@ fn handle_quick_task_inner(
         )
         .map_err(|e| e.to_string())?;
 
+    let reply_text = if redact_title {
+        format!("Created #{} for {target_label}.", task.number)
+    } else {
+        format!("Created #{} for {target_label}: {title}", task.number)
+    };
     Ok(OutboundReply {
-        text: format!("Created #{} for {target_label}: {title}", task.number),
+        text: reply_text,
         buttons: vec![],
         reply_to_message_id: (!reply_msg_id.is_empty()).then(|| reply_msg_id.to_owned()),
         link_task: Some((company.id, task.id)),
@@ -1755,7 +1872,18 @@ pub(crate) fn build_voice_confirm_reply(
         let now = now_ms();
         return match bridge.config.voice_target {
             ChatVoiceTarget::Task => {
-                match handle_quick_task(state, bridge, transcript, reply_msg_id, now) {
+                match handle_quick_task_inner(
+                    state,
+                    bridge,
+                    transcript,
+                    reply_msg_id,
+                    now,
+                    true,
+                    Some(&company.id),
+                    DefaultAssignee::BridgeConfig,
+                    None,
+                    bridge.config.titles_only,
+                ) {
                     Ok(reply) => Ok(reply),
                     Err(err) => {
                         tracing::warn!(error = %err, "voice quick task creation failed");
@@ -1770,9 +1898,16 @@ pub(crate) fn build_voice_confirm_reply(
                 if trimmed.is_empty() {
                     return Ok(plain_reply("Empty transcript.".into(), reply_to));
                 }
-                if let Err(err) = crate::capture::validate_capture_text(transcript) {
-                    return Ok(plain_reply(err.0.message, reply_to));
-                }
+                let prepared = match prepare_chat_note(
+                    state,
+                    bridge.platform,
+                    &company.id,
+                    transcript,
+                    audio_duration_s,
+                ) {
+                    Ok(p) => p,
+                    Err(msg) => return Ok(plain_reply(msg, reply_to)),
+                };
                 match take_rate_slot(state, bridge, now) {
                     Ok(false) => return Ok(plain_reply(rate_limit_message(bridge), reply_to)),
                     Err(error) => {
@@ -1784,14 +1919,7 @@ pub(crate) fn build_voice_confirm_reply(
                     }
                     Ok(true) => {}
                 }
-                match save_chat_note(
-                    state,
-                    bridge.platform,
-                    &company.id,
-                    transcript,
-                    audio_duration_s,
-                    bridge.config.titles_only,
-                ) {
+                match commit_prepared_chat_note(state, prepared, bridge.config.titles_only) {
                     Ok(saved) => Ok(plain_reply(saved.reply_text, reply_to)),
                     Err(msg) => Ok(plain_reply(format!("Could not save note: {msg}"), reply_to)),
                 }
@@ -1800,9 +1928,16 @@ pub(crate) fn build_voice_confirm_reply(
                 if trimmed.is_empty() {
                     return Ok(plain_reply("Empty transcript.".into(), reply_to));
                 }
-                if let Err(err) = crate::capture::validate_capture_text(trimmed) {
-                    return Ok(plain_reply(err.0.message, reply_to));
-                }
+                let prepared = match prepare_chat_note(
+                    state,
+                    bridge.platform,
+                    &company.id,
+                    trimmed,
+                    audio_duration_s,
+                ) {
+                    Ok(p) => p,
+                    Err(msg) => return Ok(plain_reply(msg, reply_to)),
+                };
                 match take_rate_slot(state, bridge, now) {
                     Ok(false) => return Ok(plain_reply(rate_limit_message(bridge), reply_to)),
                     Err(error) => {
@@ -1814,19 +1949,16 @@ pub(crate) fn build_voice_confirm_reply(
                     }
                     Ok(true) => {}
                 }
-                let saved = match save_chat_note(
-                    state,
-                    bridge.platform,
-                    &company.id,
-                    trimmed,
-                    audio_duration_s,
-                    bridge.config.titles_only,
-                ) {
-                    Ok(saved) => saved,
-                    Err(msg) => {
-                        return Ok(plain_reply(format!("Could not save note: {msg}"), reply_to));
-                    }
-                };
+                let saved =
+                    match commit_prepared_chat_note(state, prepared, bridge.config.titles_only) {
+                        Ok(saved) => saved,
+                        Err(msg) => {
+                            return Ok(plain_reply(
+                                format!("Could not save note: {msg}"),
+                                reply_to,
+                            ));
+                        }
+                    };
                 match handle_quick_task_inner(
                     state,
                     bridge,
@@ -1835,7 +1967,9 @@ pub(crate) fn build_voice_confirm_reply(
                     now,
                     false,
                     Some(&company.id),
+                    DefaultAssignee::BridgeConfig,
                     Some(&saved.note_path),
+                    bridge.config.titles_only,
                 ) {
                     Ok(task_reply) => Ok(OutboundReply {
                         text: format!("{}\n{}", saved.reply_text, task_reply.text),
@@ -1859,13 +1993,18 @@ pub(crate) fn build_voice_confirm_reply(
     if trimmed.is_empty() {
         return Ok(plain_reply("Empty transcript.".into(), reply_to));
     }
-    if let Err(err) = crate::capture::validate_capture_text(transcript) {
-        return Ok(plain_reply(err.0.message, reply_to));
-    }
-
-    let matches = crate::capture::resolve_mentions_for_company(state, &company.id, transcript)
-        .unwrap_or_default();
-    let (_, confident_names, ambiguous_queries) = partition_people_matches(&matches);
+    let prepared = match prepare_chat_note(
+        state,
+        bridge.platform,
+        &company.id,
+        transcript,
+        audio_duration_s,
+    ) {
+        Ok(p) => p,
+        Err(msg) => return Ok(plain_reply(msg, reply_to)),
+    };
+    let confident_names = &prepared.confident_names;
+    let ambiguous_queries = &prepared.ambiguous_queries;
     let mut text = if bridge.config.titles_only {
         "Voice note received.".to_owned()
     } else {
@@ -1920,7 +2059,11 @@ pub(crate) fn build_voice_confirm_reply(
             company_id: company.id.clone(),
             action_kind: "voice_confirm".into(),
             target_id: group_id.clone(),
-            payload_json: json!({ "transcript": transcript }).to_string(),
+            payload_json: json!({
+                "transcript": transcript,
+                "default_agent_id": bridge.config.default_agent_id.as_ref().map(AgentId::as_str),
+            })
+            .to_string(),
             expires_at,
         })
         .map_err(|e| e.to_string())?;

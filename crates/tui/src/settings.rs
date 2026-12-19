@@ -1685,6 +1685,9 @@ impl Settings {
             },
             SettingsResult::ChatUpdated { notice, result } => {
                 self.chat_busy = false;
+                if matches!(self.latch, Some(KeyCode::Char('e' | 't' | 'c' | 'v'))) {
+                    self.latch = None;
+                }
                 match result {
                     Ok(status) => {
                         self.close_overlay();
@@ -4604,31 +4607,34 @@ mod tests {
     fn chat_bridge_cycles_voice_target_locally_and_refuses_remotely() {
         use zerohead_core::{ChatBridgeConfig, ChatChannelStatus, ChatConnectionState};
 
-        let make_status = |voice_target: ChatVoiceTarget| ChatBridgeStatus {
-            channels: vec![ChatChannelStatus {
-                platform: ChatPlatform::Telegram,
-                state: ChatConnectionState::Connected,
-                token_set: true,
-                bot_label: Some("@zerohead_bot".into()),
-                paired: true,
-                paired_label: Some("@alice".into()),
-                config: ChatBridgeConfig {
-                    voice_target,
-                    ..ChatBridgeConfig::default()
-                },
-                last_connected_at: Some(1_000),
-                last_error: None,
-                pairing_expires_at: None,
-                hook_url: None,
-                voice_api_key_set: false,
-            }],
-        };
+        let make_status =
+            |voice_confirm_first: bool, voice_target: ChatVoiceTarget| ChatBridgeStatus {
+                channels: vec![ChatChannelStatus {
+                    platform: ChatPlatform::Telegram,
+                    state: ChatConnectionState::Connected,
+                    token_set: true,
+                    bot_label: Some("@zerohead_bot".into()),
+                    paired: true,
+                    paired_label: Some("@alice".into()),
+                    config: ChatBridgeConfig {
+                        voice_confirm_first,
+                        voice_target,
+                        ..ChatBridgeConfig::default()
+                    },
+                    last_connected_at: Some(1_000),
+                    last_error: None,
+                    pairing_expires_at: None,
+                    hook_url: None,
+                    voice_api_key_set: false,
+                }],
+            };
 
         let mut s = Settings {
             section: Section::ChatBridge,
             ..Settings::default()
         };
         s.apply(SettingsResult::ChatStatus(Ok(Box::new(make_status(
+            true,
             ChatVoiceTarget::Task,
         )))));
 
@@ -4637,19 +4643,34 @@ mod tests {
         assert_eq!(s.on_key(press(KeyCode::Char('v')), &old), None);
         assert_eq!(s.on_key(press(KeyCode::Char('c')), &old), None);
 
-        // Toggle `voice_confirm_first` locally via `c`.
+        // Consecutive `c` presses toggle On -> Off -> On through real ChatUpdated results
+        // without manually clearing `latch` or `chat_busy`; in-flight presses are swallowed.
         let local = view_at(CHAT_VOICE_NOTES_API_LEVEL, false);
-        let confirm_calls = calls_of(s.on_key(press(KeyCode::Char('c')), &local));
-        assert_eq!(confirm_calls.len(), 1);
-        assert!(matches!(
-            &confirm_calls[0],
-            SettingsCall::ChatSetOptions(p)
-                if p.platform == ChatPlatform::Telegram && !p.config.voice_confirm_first
-        ));
-        s.chat_busy = false;
-        s.latch = None;
+        for expected_confirm in [false, true] {
+            let confirm_calls = calls_of(s.on_key(press(KeyCode::Char('c')), &local));
+            assert_eq!(confirm_calls.len(), 1);
+            assert!(matches!(
+                &confirm_calls[0],
+                SettingsCall::ChatSetOptions(p)
+                    if p.platform == ChatPlatform::Telegram
+                        && p.config.voice_confirm_first == expected_confirm
+            ));
+            assert_eq!(
+                s.on_key(press(KeyCode::Char('c')), &local),
+                Some(SettingsEffect::Handled),
+                "duplicate press while in flight must be swallowed"
+            );
+            s.apply(SettingsResult::ChatUpdated {
+                notice: "Chat bridge option saved.",
+                result: Ok(Box::new(make_status(
+                    expected_confirm,
+                    ChatVoiceTarget::Task,
+                ))),
+            });
+        }
 
-        // Cycles Task -> Note -> NoteAndTask -> Task locally.
+        // Consecutive `v` presses cycle Task -> Note -> NoteAndTask -> Task through real
+        // ChatUpdated results without manually clearing `latch` or `chat_busy`.
         for expected in [
             ChatVoiceTarget::Note,
             ChatVoiceTarget::NoteAndTask,
@@ -4662,11 +4683,15 @@ mod tests {
                 SettingsCall::ChatSetOptions(p)
                     if p.platform == ChatPlatform::Telegram && p.config.voice_target == expected
             ));
-            s.chat_busy = false;
-            s.latch = None;
-            s.apply(SettingsResult::ChatStatus(Ok(Box::new(make_status(
-                expected,
-            )))));
+            assert_eq!(
+                s.on_key(press(KeyCode::Char('v')), &local),
+                Some(SettingsEffect::Handled),
+                "duplicate press while in flight must be swallowed"
+            );
+            s.apply(SettingsResult::ChatUpdated {
+                notice: "Chat bridge option saved.",
+                result: Ok(Box::new(make_status(true, expected))),
+            });
         }
 
         // Refused remotely with ON_THE_COMPUTER notice.
