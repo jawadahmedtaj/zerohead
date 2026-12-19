@@ -3612,10 +3612,19 @@ instructions = "Hi"
         assert!(parsed_person.meta.handles.is_empty());
 
         // Regression: freshly imported sample contact must never silently resolve or auto-link
-        // common real names or mentions like "Alex" / "follow up with Alex".
+        // common real names, headings, or mentions until the owner edits it.
         let indexed_people = repo.list_people_meta().unwrap();
         assert_eq!(indexed_people.len(), 1);
-        for query in ["Alex", "@alex", "Alex Rivera", "Sarah", "John"] {
+        for query in [
+            "Alex",
+            "@alex",
+            "Alex Rivera",
+            "Example",
+            "Contact",
+            "Example Contact",
+            "Sarah",
+            "John",
+        ] {
             let resolved = zerohead_memory::resolve_person(
                 &indexed_people,
                 query,
@@ -3627,14 +3636,44 @@ instructions = "Hi"
                 resolved.candidates
             );
         }
-        let mentions = zerohead_memory::resolve_mentions(
-            &indexed_people,
+        for text in [
             "Follow up with Alex about the launch.",
+            "Example: revisit pricing.",
+            "Contact support about the invoice.",
+            "Example Contact should stay inert.",
+        ] {
+            let mentions = zerohead_memory::resolve_mentions(
+                &indexed_people,
+                text,
+                zerohead_memory::DEFAULT_MAX_CANDIDATES,
+            );
+            assert!(
+                mentions.iter().all(|m| m.candidates.is_empty()),
+                "sample contact must not auto-link mentions in `{text}`: {mentions:?}"
+            );
+        }
+
+        // Once edited (e.g. changing name or adding email), the same page resolves normally.
+        repo.write(
+            "people/example-contact.md",
+            "---\nname: Jordan Lee\naliases:\n  - Jordan\nemail: jordan@company.example\nphone: \"\"\nrole: Advisor\nhandles: {}\n---\n\n# Jordan Lee\n",
+            &Author {
+                name: "Owner".into(),
+                id: "user".into(),
+            },
+            "Edit sample contact",
+        )
+        .unwrap();
+        let edited_people = repo.list_people_meta().unwrap();
+        let resolved_after_edit = zerohead_memory::resolve_person(
+            &edited_people,
+            "Jordan",
             zerohead_memory::DEFAULT_MAX_CANDIDATES,
         );
-        assert!(
-            mentions.iter().all(|m| m.candidates.is_empty()),
-            "sample contact must not auto-link mentions: {mentions:?}"
+        assert_eq!(resolved_after_edit.candidates.len(), 1);
+        assert_eq!(
+            resolved_after_edit.candidates[0].path,
+            "people/example-contact.md"
         );
 
         // Write a private note, then export: export must strip both `notes/` and `people/`.

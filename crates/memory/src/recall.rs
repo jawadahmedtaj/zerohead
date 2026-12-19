@@ -24,8 +24,6 @@ pub const MAX_OVERFETCH: usize = 2_000;
 /// Generous minimum candidate pool when recency/person rescoring runs so small `limit` values do
 /// not drop newer notes on equal or close BM25 ties.
 const MIN_RECALL_CANDIDATES: usize = 64;
-/// Upper bound on SQLite rows scanned when an authorization predicate skips inaccessible pages.
-const MAX_SCAN_ROWS: usize = 16_000;
 
 const MS_PER_DAY: f64 = 86_400_000.0;
 const MAX_PERSON_SLUG_LEN: usize = 128;
@@ -270,14 +268,16 @@ pub(crate) fn run_recall_search(
             .saturating_mul(4)
             .clamp(MIN_RECALL_CANDIDATES, MAX_OVERFETCH)
     } else {
-        q.limit.min(MAX_OVERFETCH)
+        q.limit
     };
-    // When an authorization predicate (`allowed_path`) filters out inaccessible team pages, scan
-    // past unauthorized rows so they cannot consume the authorized candidate budget.
-    let scan_limit = if q.allowed_path.is_some() {
-        MAX_SCAN_ROWS.max(candidate_limit)
+    // When an authorization predicate (`allowed_path`) filters out inaccessible team pages, use
+    // `LIMIT -1` (unlimited lazy SQLite cursor) so unauthorized rows cannot starve authorized
+    // candidates while the loop stops as soon as `candidate_limit` authorized rows are collected.
+    // For very large non-recency limits (> i64::MAX, e.g. `usize::MAX`), `-1` avoids overflow.
+    let sql_limit: i64 = if q.allowed_path.is_some() {
+        -1
     } else {
-        candidate_limit
+        i64::try_from(candidate_limit).unwrap_or(-1)
     };
 
     let sql = if q.recency_weighted {
@@ -289,7 +289,7 @@ pub(crate) fn run_recall_search(
     let rows = stmt.query_map(
         params![
             q.tokens,
-            scan_limit as i64,
+            sql_limit,
             q.open,
             q.close,
             q.skip,
@@ -948,36 +948,65 @@ mod tests {
     }
 
     #[test]
+    fn legacy_lexical_search_honors_limits_above_max_overfetch() {
+        let dir = tempfile::tempdir().unwrap();
+        let repo = MemoryRepo::open(dir.path()).unwrap();
+        let knowledge_dir = dir.path().join("memory/knowledge");
+        for i in 0..2_005usize {
+            std::fs::write(
+                knowledge_dir.join(format!("item-{i:04}.md")),
+                format!("# Item {i}\n\nShared sapphire marker.\n"),
+            )
+            .unwrap();
+        }
+        repo.sync_external().unwrap();
+
+        let exact_2001 = repo.search("sapphire", 2_001).unwrap();
+        assert_eq!(exact_2001.len(), 2_001);
+
+        let all_unbounded = repo.search("sapphire", usize::MAX).unwrap();
+        assert_eq!(all_unbounded.len(), 2_005);
+    }
+
+    #[test]
     fn newest_date_prefixed_note_ranks_first_among_many_equal_bm25_notes() {
         let dir = tempfile::tempdir().unwrap();
         let repo = MemoryRepo::open(dir.path()).unwrap();
 
         // Add unrelated background docs so BM25 IDF stays well-conditioned.
+        let knowledge_dir = dir.path().join("memory/knowledge");
         for i in 0..10 {
-            repo.write(
-                &format!("knowledge/bg-{i:02}.md"),
-                &format!("# Background {i}\n\nUnrelated engineering reference material.\n"),
-                &owner(),
-                "bg",
+            std::fs::write(
+                knowledge_dir.join(format!("bg-{i:02}.md")),
+                format!("# Background {i}\n\nUnrelated engineering reference material.\n"),
             )
             .unwrap();
         }
 
-        // Write 30 date-prefixed daily notes with identical lexical content; alphabetically the
-        // oldest (`2025-11-21`) comes first while the newest (`2025-12-20`) comes last.
-        for day_idx in 0..30i64 {
-            let ts = NOW_MS - (29 - day_idx) * DAY_MS;
+        // Write 70 date-prefixed daily notes (> MIN_RECALL_CANDIDATES = 64) with identical
+        // lexical content; alphabetically the oldest comes first while the newest comes last.
+        let notes_dir = dir.path().join("memory/notes");
+        let total_notes = 70i64;
+        for day_idx in 0..total_notes {
+            let ts = NOW_MS - (total_notes - 1 - day_idx) * DAY_MS;
             let date = crate::format_utc_date(ts);
-            write_note(
-                &repo,
-                &format!("notes/{date}-standup.md"),
-                ts,
-                &[],
+            let doc = render_note_document(
+                &NoteFrontmatter {
+                    captured_at: ts,
+                    source: "manual".into(),
+                    people: vec![],
+                    tags: vec![],
+                    audio_duration_s: None,
+                    disambiguation_pending: false,
+                },
                 "Daily standup",
                 "Reviewed cobalt milestone checklist.",
             );
+            std::fs::write(notes_dir.join(format!("{date}-standup.md")), doc).unwrap();
         }
+        repo.sync_external().unwrap();
 
+        // Recency-weighted search selects newest notes past the 64-candidate floor.
         let hits = repo
             .search_with_options(
                 "cobalt milestone",
@@ -995,6 +1024,25 @@ mod tests {
         assert_eq!(hits[0].path, format!("notes/{newest_date}-standup.md"));
         for pair in hits.windows(2) {
             assert!(pair[0].captured_at.unwrap() > pair[1].captured_at.unwrap());
+        }
+
+        // Standard non-recency search preserves legacy ascending-path ordering on equal BM25 ties.
+        let legacy = repo
+            .search_with_options(
+                "cobalt milestone",
+                6,
+                &SearchOptions {
+                    folder: Some("notes".into()),
+                    recency_weighted: false,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        assert_eq!(legacy.len(), 6);
+        let oldest_date = crate::format_utc_date(NOW_MS - (total_notes - 1) * DAY_MS);
+        assert_eq!(legacy[0].path, format!("notes/{oldest_date}-standup.md"));
+        for pair in legacy.windows(2) {
+            assert!(pair[0].path < pair[1].path);
         }
     }
 
