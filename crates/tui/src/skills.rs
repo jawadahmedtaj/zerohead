@@ -2778,10 +2778,16 @@ fn is_url_stop_char(ch: char) -> bool {
             '\\' | '`'
                 | '"'
                 | '\''
+                | '('
                 | ')'
+                | '['
                 | ']'
+                | '{'
                 | '}'
+                | '<'
                 | '>'
+                | '|'
+                | '^'
                 | ','
                 | ';'
                 | '“'
@@ -2811,6 +2817,33 @@ fn is_url_stop_char(ch: char) -> bool {
         )
 }
 
+fn is_valid_ipv6_literal(inner: &str) -> bool {
+    if inner.is_empty() {
+        return false;
+    }
+    let (addr, zone) = match inner.split_once('%') {
+        Some((a, z)) => (a, Some(z)),
+        None => (inner, None),
+    };
+    if addr.is_empty()
+        || !addr.contains(':')
+        || !addr
+            .chars()
+            .all(|c| c.is_ascii_hexdigit() || c == ':' || c == '.')
+    {
+        return false;
+    }
+    if let Some(z) = zone
+        && (z.is_empty()
+            || !z
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '.' | '_' | '~' | '%')))
+    {
+        return false;
+    }
+    true
+}
+
 fn scan_http_url_end(text: &str, start: usize) -> Option<usize> {
     let rest = text.get(start..)?;
     let bytes = rest.as_bytes();
@@ -2822,9 +2855,47 @@ fn scan_http_url_end(text: &str, start: usize) -> Option<usize> {
         return None;
     };
     let tail = &rest[prefix_len..];
-    for (offset, ch) in tail.char_indices() {
+
+    // Optional `userinfo@` before the host, containing no path/query/fragment or URL stop chars.
+    let mut host_offset = 0usize;
+    for (idx, ch) in tail.char_indices() {
+        if ch == '@' {
+            host_offset = idx + 1;
+            break;
+        }
+        if matches!(ch, '/' | '?' | '#') || is_url_stop_char(ch) {
+            break;
+        }
+    }
+
+    let host_tail = &tail[host_offset..];
+    let scan_from = if let Some(after_open) = host_tail.strip_prefix('[') {
+        let close = after_open.find(']')?;
+        let inner = &after_open[..close];
+        if !is_valid_ipv6_literal(inner) {
+            return None;
+        }
+        let after_bracket = host_offset + 1 + close + 1;
+        if let Some(next_ch) = tail[after_bracket..].chars().next()
+            && !matches!(next_ch, ':' | '/' | '?' | '#')
+            && !is_url_stop_char(next_ch)
+        {
+            return None;
+        }
+        after_bracket
+    } else {
+        // Require a non-empty valid regular host (rejecting empty/malformed authorities such as
+        // `https:///mnt/private` or `https://~/docs`).
+        let first = host_tail.chars().next()?;
+        if !first.is_alphanumeric() {
+            return None;
+        }
+        host_offset
+    };
+
+    for (offset, ch) in tail[scan_from..].char_indices() {
         if is_url_stop_char(ch) {
-            return Some(start + prefix_len + offset);
+            return Some(start + prefix_len + scan_from + offset);
         }
     }
     Some(text.len())
@@ -2885,7 +2956,7 @@ pub fn contains_host_path(text: &str) -> bool {
         // host path so punctuated, smart-quoted, or single-component spaced paths cannot leak.
         if ch == '/' {
             let preceded_by_delim =
-                prev.is_none_or(|p| !p.is_alphanumeric() && !matches!(p, '_' | '-' | '.' | '/'));
+                prev.is_none_or(|p| !p.is_alphanumeric() && !matches!(p, '_' | '-' | '.'));
             if preceded_by_delim
                 && let Some(first_ch) = rest.chars().next()
                 && !first_ch.is_whitespace()
@@ -3211,6 +3282,8 @@ mod tests {
         assert!(!contains_host_path("https://example.com/docs"));
         assert!(!contains_host_path("https://example.com/~/docs"));
         assert!(!contains_host_path("http://example.com/./docs"));
+        assert!(!contains_host_path("http://[::1]:8080/~/docs"));
+        assert!(!contains_host_path("https://[2001:db8::1]/docs"));
         assert!(!contains_host_path(
             "Reference “https://example.com/~/docs” in skills/review.md"
         ));
@@ -3222,7 +3295,18 @@ mod tests {
             "Saved “/Private Folder”",
             "Imported from /Users/Alice (Work)/My's Skills/foo.md",
             "C:\\Users\\Alice's PC\\Private Folder",
+            "Synced https://example.com/docs[/mnt/private/playbooks]",
+            "Synced https://example.com/docs(/mnt/private/playbooks)",
+            "Synced https://example.com/docs{/mnt/private/playbooks}",
+            "Synced https://example.com/docs</mnt/private/playbooks>",
+            "Synced http://[::1]:8080/docs[/mnt/private/playbooks]",
+            "Synced https://[/mnt/private/playbooks]",
+            "Synced https:///mnt/private/playbooks",
         ] {
+            assert!(
+                contains_host_path(leaked),
+                "expected contains_host_path for `{leaked}`"
+            );
             let redacted = redact_remote_history_message(leaked);
             assert!(
                 redacted.contains("local path hidden"),
@@ -3230,6 +3314,7 @@ mod tests {
             );
             assert!(
                 !redacted.contains("Private")
+                    && !redacted.contains("private")
                     && !redacted.contains("Client's")
                     && !redacted.contains("Alice"),
                 "host path leaked in `{redacted}`"
@@ -3242,6 +3327,14 @@ mod tests {
         assert_eq!(
             redact_remote_history_message("https://example.com/~/docs"),
             "https://example.com/~/docs"
+        );
+        assert_eq!(
+            redact_remote_history_message("http://[::1]:8080/~/docs"),
+            "http://[::1]:8080/~/docs"
+        );
+        assert_eq!(
+            redact_remote_history_message("https://[2001:db8::1]/docs"),
+            "https://[2001:db8::1]/docs"
         );
         assert_eq!(
             redact_remote_history_message("https://example.com/docs"),
