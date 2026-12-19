@@ -2771,93 +2771,153 @@ impl SkillsState {
     }
 }
 
-fn scan_http_url_end(bytes: &[u8], start: usize) -> Option<usize> {
-    let rest = bytes.get(start..)?;
-    let prefix_len = if rest.len() >= 8 && rest[..8].eq_ignore_ascii_case(b"https://") {
+fn is_url_stop_char(ch: char) -> bool {
+    ch.is_whitespace()
+        || matches!(
+            ch,
+            '\\' | '`'
+                | '"'
+                | '\''
+                | ')'
+                | ']'
+                | '}'
+                | '>'
+                | ','
+                | ';'
+                | '“'
+                | '”'
+                | '‘'
+                | '’'
+                | '«'
+                | '»'
+                | '‹'
+                | '›'
+                | '「'
+                | '」'
+                | '『'
+                | '』'
+                | '（'
+                | '）'
+                | '［'
+                | '］'
+                | '｛'
+                | '｝'
+                | '【'
+                | '】'
+                | '《'
+                | '》'
+                | '〈'
+                | '〉'
+        )
+}
+
+fn scan_http_url_end(text: &str, start: usize) -> Option<usize> {
+    let rest = text.get(start..)?;
+    let bytes = rest.as_bytes();
+    let prefix_len = if bytes.len() >= 8 && bytes[..8].eq_ignore_ascii_case(b"https://") {
         8
-    } else if rest.len() >= 7 && rest[..7].eq_ignore_ascii_case(b"http://") {
+    } else if bytes.len() >= 7 && bytes[..7].eq_ignore_ascii_case(b"http://") {
         7
     } else {
         return None;
     };
-    let mut end = start + prefix_len;
-    while end < bytes.len()
-        && !bytes[end].is_ascii_whitespace()
-        && !matches!(
-            bytes[end],
-            b'`' | b'"' | b'\'' | b')' | b']' | b'}' | b'>' | b',' | b';'
-        )
-    {
-        end += 1;
+    let tail = &rest[prefix_len..];
+    for (offset, ch) in tail.char_indices() {
+        if is_url_stop_char(ch) {
+            return Some(start + prefix_len + offset);
+        }
     }
-    Some(end)
+    Some(text.len())
+}
+
+/// Replaces `http://` and `https://` URL spans with spaces so filesystem-path checks never fire
+/// on URLs such as `https://example.com/~/docs` or `https://example.com/docs`.
+fn strip_http_urls(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut prev: Option<char> = None;
+    let mut i = 0;
+    while i < text.len() {
+        let can_start_url = prev.is_none_or(|p| !p.is_alphanumeric() && p != '/' && p != '\\');
+        if can_start_url && let Some(url_end) = scan_http_url_end(text, i) {
+            out.push(' ');
+            prev = Some(' ');
+            i = url_end;
+            continue;
+        }
+        let Some(ch) = text[i..].chars().next() else {
+            break;
+        };
+        out.push(ch);
+        prev = Some(ch);
+        i += ch.len_utf8();
+    }
+    out
 }
 
 /// Returns true when `text` appears to contain a host filesystem path (any Unix absolute path,
 /// home-relative `~/`, Windows drive or UNC path, `file://` URL, or dot-relative path), while
 /// preserving relative vault paths (`Update skills/review.md`) and `http(s)://` URLs.
 pub fn contains_host_path(text: &str) -> bool {
-    if text.contains('\\') || text.contains("~/") || text.contains("../") || text.contains("./") {
+    let stripped = strip_http_urls(text);
+    if stripped.contains('\\')
+        || stripped.contains("~/")
+        || stripped.contains("../")
+        || stripped.contains("./")
+    {
         return true;
     }
-    if text.to_ascii_lowercase().contains("file://") {
+    if stripped.to_ascii_lowercase().contains("file://") {
         return true;
     }
-    let bytes = text.as_bytes();
-    let mut i = 0;
-    while i < bytes.len() {
-        // Skip `http://` and `https://` URLs so their slashes do not trigger absolute-path
-        // redaction.
-        if bytes[i].is_ascii_alphabetic()
-            && (i == 0 || !bytes[i - 1].is_ascii_alphanumeric())
-            && let Some(url_end) = scan_http_url_end(bytes, i)
-        {
-            i = url_end;
-            continue;
-        }
+    let mut prev: Option<char> = None;
+    for (i, ch) in stripped.char_indices() {
+        let rest = &stripped[i + ch.len_utf8()..];
         // Windows drive prefix (`C:/` or `C:\`).
-        if i + 2 < bytes.len()
-            && bytes[i].is_ascii_alphabetic()
-            && bytes[i + 1] == b':'
-            && (bytes[i + 2] == b'/' || bytes[i + 2] == b'\\')
-            && (i == 0 || !bytes[i - 1].is_ascii_alphanumeric())
+        if ch.is_ascii_alphabetic()
+            && !prev.is_some_and(char::is_alphanumeric)
+            && (rest.starts_with(":/") || rest.starts_with(":\\"))
         {
             return true;
         }
         // Conservatively treat any Unix absolute path starting with `/` (at start of string or
-        // after whitespace, quote, or delimiter and followed by a non-whitespace path character)
-        // as a potential host path so punctuated or single-component spaced paths cannot leak.
-        if bytes[i] == b'/' {
-            let preceded_by_delim = i == 0
-                || matches!(
-                    bytes[i - 1],
-                    b' ' | b'\t'
-                        | b'\n'
-                        | b'\r'
-                        | b'`'
-                        | b'"'
-                        | b'\''
-                        | b'('
-                        | b'['
-                        | b'{'
-                        | b'<'
-                        | b':'
-                        | b'='
-                        | b','
-                        | b';'
-                );
+        // after ASCII/Unicode whitespace, quotes, brackets, or punctuation — anything other than
+        // path-word characters — and followed by a non-whitespace path character) as a potential
+        // host path so punctuated, smart-quoted, or single-component spaced paths cannot leak.
+        if ch == '/' {
+            let preceded_by_delim =
+                prev.is_none_or(|p| !p.is_alphanumeric() && !matches!(p, '_' | '-' | '.' | '/'));
             if preceded_by_delim
-                && let Some(first_ch) = text[i + 1..].chars().next()
+                && let Some(first_ch) = rest.chars().next()
                 && !first_ch.is_whitespace()
                 && !matches!(
                     first_ch,
-                    '/' | '`' | '"' | '\'' | ')' | ']' | '}' | '>' | ',' | ';'
+                    '/' | '`'
+                        | '"'
+                        | '\''
+                        | ')'
+                        | ']'
+                        | '}'
+                        | '>'
+                        | ','
+                        | ';'
+                        | '”'
+                        | '’'
+                        | '»'
+                        | '›'
+                        | '」'
+                        | '』'
+                        | '）'
+                        | '］'
+                        | '｝'
+                        | '】'
+                        | '》'
+                        | '〉'
                 )
             {
                 return true;
             }
         }
-        i += 1;
+        prev = Some(ch);
     }
     false
 }
@@ -3133,6 +3193,8 @@ mod tests {
         assert!(contains_host_path("Moved to /Private Folder/skills"));
         assert!(contains_host_path("Synced /Client's Files/playbooks"));
         assert!(contains_host_path("Saved /Private Folder"));
+        assert!(contains_host_path("Saved “/Private Folder”"));
+        assert!(contains_host_path("Saved\u{00A0}/Private Folder"));
         assert!(contains_host_path(
             "Imported from /Users/Alice (Work)/My's Skills/foo.md"
         ));
@@ -3147,14 +3209,17 @@ mod tests {
         assert!(!contains_host_path("Update skills/triage.md"));
         assert!(!contains_host_path("Update skills/review.md"));
         assert!(!contains_host_path("https://example.com/docs"));
+        assert!(!contains_host_path("https://example.com/~/docs"));
+        assert!(!contains_host_path("http://example.com/./docs"));
         assert!(!contains_host_path(
-            "Reference https://example.com/docs/guide in skills/review.md"
+            "Reference “https://example.com/~/docs” in skills/review.md"
         ));
 
         for leaked in [
             "Moved to /Private Folder/skills",
             "Synced /Client's Files/playbooks",
             "Saved /Private Folder",
+            "Saved “/Private Folder”",
             "Imported from /Users/Alice (Work)/My's Skills/foo.md",
             "C:\\Users\\Alice's PC\\Private Folder",
         ] {
@@ -3173,6 +3238,10 @@ mod tests {
         assert_eq!(
             redact_remote_history_message("Update skills/review.md"),
             "Update skills/review.md"
+        );
+        assert_eq!(
+            redact_remote_history_message("https://example.com/~/docs"),
+            "https://example.com/~/docs"
         );
         assert_eq!(
             redact_remote_history_message("https://example.com/docs"),

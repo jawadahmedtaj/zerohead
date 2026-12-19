@@ -289,7 +289,7 @@ fn model_choices(adapter: AdapterKind, catalogs: &ModelCatalogs) -> Vec<(Option<
     }
     if matches!(adapter, AdapterKind::Pi | AdapterKind::Opencode) {
         for m in catalogs.openrouter_models() {
-            let value = crate::slash::format_openrouter_model_id(adapter, &m.id);
+            let value = crate::slash::format_openrouter_catalog_model_id(adapter, &m.id);
             if !out
                 .iter()
                 .any(|(id, _)| id.as_deref() == Some(value.as_str()))
@@ -2362,6 +2362,7 @@ mod tests {
                     "anthropic/claude-sonnet-4-5",
                     "Anthropic: Claude Sonnet 4.5",
                 ),
+                mk_model("openrouter/auto", "OpenRouter: Auto"),
             ],
         });
 
@@ -2383,6 +2384,16 @@ mod tests {
             let or_sonnet = find_choice("openrouter/anthropic/claude-sonnet-4-5")
                 .expect("openrouter anthropic/claude-sonnet-4-5");
             assert!(or_sonnet.contains("OpenRouter") && !native_sonnet.contains("OpenRouter"));
+
+            // Raw `openrouter/auto` catalog slug must emit `openrouter/openrouter/auto`.
+            assert!(
+                find_choice("openrouter/openrouter/auto").is_some(),
+                "expected openrouter/openrouter/auto for {adapter:?}, got {choices:?}"
+            );
+            assert!(
+                find_choice("openrouter/auto").is_none(),
+                "unprefixed openrouter/auto leaked for {adapter:?}: {choices:?}"
+            );
         }
     }
 }

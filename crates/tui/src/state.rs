@@ -5077,17 +5077,20 @@ impl AppState {
                         }
                         Some(opt.id.clone())
                     } else if matches!(adapter, AdapterKind::Pi | AdapterKind::Opencode) {
-                        let stripped = arg.strip_prefix("openrouter/").unwrap_or(arg);
-                        if let Some((opt, _)) =
-                            crate::models::resolve_model(&openrouter_catalog, stripped)
-                        {
+                        let matched_or = arg
+                            .strip_prefix("openrouter/")
+                            .and_then(|s| crate::models::resolve_model(&openrouter_catalog, s))
+                            .or_else(|| crate::models::resolve_model(&openrouter_catalog, arg));
+                        if let Some((opt, _)) = matched_or {
                             if let Some(eff) = next_effort
                                 && !opt.effort_levels.is_empty()
                                 && !opt.effort_levels.contains(&eff)
                             {
                                 next_effort = None;
                             }
-                            Some(crate::slash::format_openrouter_model_id(adapter, &opt.id))
+                            Some(crate::slash::format_openrouter_catalog_model_id(
+                                adapter, &opt.id,
+                            ))
                         } else {
                             // Keep custom provider model IDs (e.g. `ollama/local-llama`) verbatim
                             // instead of rewriting them under `openrouter/`.
@@ -10976,20 +10979,36 @@ mod tests {
         // 4. Pre-chat `/model` on Pi/OpenCode prefixes verified OpenRouter catalog selections
         //    while leaving custom provider IDs (like `ollama/local-llama`) untouched.
         app.model_catalogs.openrouter = Some(zerohead_core::harness::OpenRouterModelsResult {
-            models: vec![zerohead_core::harness::ModelOption {
-                id: "anthropic/claude-sonnet-4-6".into(),
-                label: "Claude Sonnet 4.6".into(),
-                resolved_id: None,
-                description: None,
-                context_window: None,
-                effort_levels: vec![EffortLevel::Medium, EffortLevel::High],
-                default_effort: Some(EffortLevel::Medium),
-                effort_model_ids: std::collections::BTreeMap::new(),
-                is_default: false,
-                secondary: false,
-                subscription_note: None,
-                source: zerohead_core::harness::ModelSource::Discovered,
-            }],
+            models: vec![
+                zerohead_core::harness::ModelOption {
+                    id: "anthropic/claude-sonnet-4-6".into(),
+                    label: "Claude Sonnet 4.6".into(),
+                    resolved_id: None,
+                    description: None,
+                    context_window: None,
+                    effort_levels: vec![EffortLevel::Medium, EffortLevel::High],
+                    default_effort: Some(EffortLevel::Medium),
+                    effort_model_ids: std::collections::BTreeMap::new(),
+                    is_default: false,
+                    secondary: false,
+                    subscription_note: None,
+                    source: zerohead_core::harness::ModelSource::Discovered,
+                },
+                zerohead_core::harness::ModelOption {
+                    id: "openrouter/auto".into(),
+                    label: "OpenRouter: Auto".into(),
+                    resolved_id: None,
+                    description: None,
+                    context_window: None,
+                    effort_levels: vec![EffortLevel::Medium],
+                    default_effort: None,
+                    effort_model_ids: std::collections::BTreeMap::new(),
+                    is_default: false,
+                    secondary: false,
+                    subscription_note: None,
+                    source: zerohead_core::harness::ModelSource::Discovered,
+                },
+            ],
             fetched_at: Some(0),
             source: zerohead_core::harness::ModelSource::Discovered,
             problem: None,
@@ -11010,6 +11029,16 @@ mod tests {
                 model.as_deref(),
                 Some("openrouter/anthropic/claude-sonnet-4-6")
             );
+            *buffer = "/model openrouter/openrouter/auto".into();
+        } else {
+            panic!("expected Compose view");
+        }
+        assert_eq!(press(&mut app, KeyCode::Enter), KeyAction::None);
+        if let crate::standalone_chat::StandaloneChatView::Compose { model, buffer, .. } =
+            &mut app.standalone_chat.view
+        {
+            // Already-qualified `openrouter/openrouter/auto` must not be double-prefixed.
+            assert_eq!(model.as_deref(), Some("openrouter/openrouter/auto"));
             *buffer = "/model ollama/local-llama".into();
         } else {
             panic!("expected Compose view");

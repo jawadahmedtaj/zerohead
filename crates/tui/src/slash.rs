@@ -102,13 +102,12 @@ pub fn is_mutating_mode_command(input: &str) -> bool {
     parts.next().is_some_and(|arg| !arg.trim().is_empty())
 }
 
-/// Formats an OpenRouter catalog model ID for `adapter` so Pi and OpenCode retain the
-/// `openrouter/` provider prefix (matching `crates/engine/src/openrouter.rs`).
-pub fn format_openrouter_model_id(adapter: AdapterKind, model_id: &str) -> String {
-    let trimmed = model_id.trim();
-    if matches!(adapter, AdapterKind::Pi | AdapterKind::Opencode)
-        && !trimmed.starts_with("openrouter/")
-    {
+/// Formats a raw OpenRouter catalog slug (such as `anthropic/claude-sonnet-4-5` or
+/// `openrouter/auto`) for `adapter` so Pi and OpenCode always carry the leading `openrouter/`
+/// provider prefix expected by `crates/engine/src/openrouter.rs`.
+pub fn format_openrouter_catalog_model_id(adapter: AdapterKind, catalog_slug: &str) -> String {
+    let trimmed = catalog_slug.trim();
+    if matches!(adapter, AdapterKind::Pi | AdapterKind::Opencode) {
         format!("openrouter/{trimmed}")
     } else {
         trimmed.to_owned()
@@ -771,7 +770,7 @@ pub fn picker_options(picker: &str, ctx: &PickerContext<'_>) -> Vec<PickerOption
             }
             if matches!(adapter, AdapterKind::Pi | AdapterKind::Opencode) {
                 for m in ctx.model_catalogs.openrouter_models() {
-                    let value = format_openrouter_model_id(adapter, &m.id);
+                    let value = format_openrouter_catalog_model_id(adapter, &m.id);
                     if !out.iter().any(|existing| existing.value == value) {
                         let base = m.label.trim();
                         let label = if base.is_empty() || base == value {
@@ -1786,6 +1785,7 @@ mod tests {
                     "anthropic/claude-sonnet-4-5",
                     "Anthropic: Claude Sonnet 4.5",
                 ),
+                mk_model("openrouter/auto", "OpenRouter: Auto"),
             ],
         });
 
@@ -1823,6 +1823,17 @@ mod tests {
                 or_sonnet.label.contains("OpenRouter")
                     && !native_sonnet.label.contains("OpenRouter"),
                 "labels should distinguish providers: native={native_sonnet:?}, openrouter={or_sonnet:?}"
+            );
+
+            // Raw OpenRouter-namespaced slug `openrouter/auto` keeps its own vendor namespace
+            // behind the leading `openrouter/` provider prefix -> `openrouter/openrouter/auto`.
+            assert!(
+                opts.iter().any(|o| o.value == "openrouter/openrouter/auto"),
+                "expected openrouter/openrouter/auto for {adapter:?}, got {opts:?}"
+            );
+            assert!(
+                !opts.iter().any(|o| o.value == "openrouter/auto"),
+                "unprefixed openrouter/auto leaked for {adapter:?}: {opts:?}"
             );
         }
     }
