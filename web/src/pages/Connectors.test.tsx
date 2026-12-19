@@ -611,16 +611,20 @@ describe("ExternalActionCard", () => {
   it("links to the original note under company memory", () => {
     card("notes/Planning call.md");
     expect(screen.getByText("Source note")).toBeInTheDocument();
-    expect(screen.getByRole("link", { name: "notes/Planning call.md" }))
-      .toHaveAttribute("href", "/memory/page/notes/Planning%20call.md");
+    const link = screen.getByRole("link", { name: "notes/Planning call.md" });
+    expect(link).toHaveAttribute("href", "/memory/page/notes/Planning%20call.md");
+    expect(link).toHaveClass("inline-flex", "min-h-11", "items-center", "sm:min-h-0");
   });
 
-  it.each([undefined, "people/a.md", "notes/../a.md", "notes//a.md", "notes/..\\a.md", "notes/"])
-    ("omits a missing or invalid note link (%s)", (path) => {
-      card(path);
-      expect(screen.queryByText("Source note")).toBeNull();
-      expect(screen.queryByRole("link")).toBeNull();
-    });
+  it.each([
+    undefined, "people/a.md", "notes/../a.md", "notes//a.md", "notes/..\\a.md", "notes/",
+    "notes/folder./a.md", "notes/a\rb.md", "notes/a\u007fb.md",
+    ...Array.from('<>:"|?*', (char) => `notes/a${char}b.md`),
+  ])("omits a missing or invalid note link (%s)", (path) => {
+    card(path);
+    expect(screen.queryByText("Source note")).toBeNull();
+    expect(screen.queryByRole("link")).toBeNull();
+  });
 });
 
 function externalApproval(partial: Partial<Approval> = {}): Approval {

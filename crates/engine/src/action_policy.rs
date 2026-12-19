@@ -45,23 +45,109 @@ fn words(name: &str) -> String {
     result
 }
 
+/// Strip only known toolkit prefixes. An arbitrary prefix could itself be a write verb.
 pub fn is_read_only(tool: &str) -> bool {
     let name = words(tool);
-    // A read can name an object such as a post or a send-as alias. A compound
-    // action such as find_or_create still needs the write checks.
-    let mut read = false;
-    for word in name.split('_') {
-        match word {
-            "list" | "get" | "search" | "fetch" | "read" | "find" => read = true,
-            "post" if read && name.ends_with("get_post") => {}
-            "send" if read && name.contains("_send_as_") => {}
-            "create" | "update" | "delete" | "send" | "post" | "write" | "append" | "add"
-            | "set" | "mark" | "remove" | "move" | "edit" | "modify" | "archive" | "patch"
-            | "subscribe" | "unsubscribe" | "upsert" | "publish" | "clear" => return false,
-            _ => {}
-        }
+    let action = [
+        "gmail",
+        "outlook",
+        "googlecalendar",
+        "google_calendar",
+        "calendar",
+        "slack",
+        "microsoft_teams",
+        "microsoftteams",
+        "linear",
+        "jira",
+        "clickup",
+        "click_up",
+        "trello",
+        "asana",
+        "notion",
+        "todoist",
+        "googletasks",
+        "google_tasks",
+    ]
+    .iter()
+    .find_map(|prefix| name.strip_prefix(*prefix)?.strip_prefix('_'))
+    .unwrap_or(&name);
+    // These exact reads use a write verb as the name of the object.
+    if matches!(
+        action,
+        "who_am_i" | "whoami" | "get_post" | "get_send_as_alias"
+    ) {
+        return true;
     }
-    read || name.ends_with("who_am_i") || name.ends_with("whoami")
+    // Check both camel-case words and the original tokens so unusual casing
+    // cannot hide a write verb inside a compound operation.
+    let lowercase = tool.to_ascii_lowercase();
+    let mut parts = action.split('_');
+    matches!(
+        parts.next(),
+        Some("list" | "get" | "search" | "fetch" | "read" | "find")
+    ) && !parts
+        .chain(lowercase.split(|c: char| !c.is_ascii_alphanumeric()))
+        .any(|word| {
+            matches!(
+                word,
+                "create"
+                    | "update"
+                    | "delete"
+                    | "send"
+                    | "post"
+                    | "write"
+                    | "append"
+                    | "add"
+                    | "set"
+                    | "mark"
+                    | "remove"
+                    | "move"
+                    | "edit"
+                    | "modify"
+                    | "archive"
+                    | "patch"
+                    | "subscribe"
+                    | "unsubscribe"
+                    | "upsert"
+                    | "publish"
+                    | "clear"
+                    | "reply"
+                    | "forward"
+                    | "draft"
+                    | "copy"
+                    | "clone"
+                    | "close"
+                    | "reopen"
+                    | "rename"
+                    | "share"
+                    | "invite"
+                    | "assign"
+                    | "schedule"
+                    | "complete"
+                    | "cancel"
+                    | "trash"
+                    | "purge"
+                    | "put"
+                    | "replace"
+                    | "insert"
+                    | "drop"
+                    | "sync"
+                    | "import"
+                    | "merge"
+                    | "flag"
+                    | "restore"
+                    | "unarchive"
+                    | "duplicate"
+                    | "trigger"
+                    | "execute"
+                    | "run"
+                    | "revoke"
+                    | "approve"
+                    | "reject"
+                    | "transfer"
+                    | "comment"
+            )
+        })
 }
 
 fn email(address: &str) -> bool {
@@ -117,13 +203,111 @@ fn values(value: &Value) -> &[Value] {
         .map_or_else(|| std::slice::from_ref(value), Vec::as_slice)
 }
 
-const EMAIL_FIELDS: &[&str] = &["to", "recipient_email", "recipients", "cc", "bcc"];
+const EMAIL_FIELDS: &[&str] = &[
+    "to",
+    "recipient_email",
+    "recipients",
+    "cc",
+    "bcc",
+    "toRecipients",
+    "ccRecipients",
+    "bccRecipients",
+];
 
 #[derive(Default)]
 struct Recipients {
     has_email: bool,
+    invalid_email: bool,
+    invalid_attendee: bool,
     has_user_id: bool,
+    invalid_fields: Vec<String>,
     unresolved: Vec<String>,
+}
+
+fn has_control(value: &Value) -> bool {
+    match value {
+        Value::String(s) => s.bytes().any(|b| b.is_ascii_control()),
+        Value::Array(items) => items.iter().any(has_control),
+        Value::Object(fields) => fields.values().any(has_control),
+        _ => false,
+    }
+}
+
+impl Recipients {
+    fn check_name(&mut self, name: &str, people: &[PersonMeta]) {
+        if name.is_empty() || user_id(name) || self.unresolved.iter().any(|s| s == name) {
+            return;
+        }
+        let resolution = resolve_person(people, name, 2);
+        if resolution.candidates.is_empty() || resolution.requires_disambiguation {
+            self.unresolved.push(name.to_owned());
+        }
+    }
+
+    fn check_item(&mut self, key: &str, item: &Value, people: &[PersonMeta]) {
+        let header = EMAIL_FIELDS.contains(&key);
+        let attendee = matches!(key, "attendee" | "attendees");
+        // Inspect before trimming. A trailing newline is also unsafe.
+        if has_control(item) {
+            if header {
+                self.invalid_email = true;
+            } else {
+                self.invalid_fields
+                    .push(if attendee { "attendees" } else { key }.into());
+            }
+            return;
+        }
+        let direct = text(&item["email"]);
+        let nested = text(&item["emailAddress"]["address"]);
+        let address = direct.or(nested);
+        if header || attendee {
+            // Only strings may contain a comma-separated list. A structured entry
+            // needs its own address, even if its display name resolves.
+            let valid = if let Some(raw) = item.as_str() {
+                let mut valid = true;
+                for entry in raw.split(',').map(str::trim) {
+                    if !email(entry) {
+                        valid = false;
+                        self.check_name(entry, people);
+                    }
+                }
+                valid
+            } else {
+                // Do not validate one address while forwarding a different one.
+                address.is_some_and(email)
+                    && (item.get("email").is_none() || direct == address)
+                    && (item.get("emailAddress").is_none() || nested == address)
+            };
+            if !valid
+                && !item.is_string()
+                && let Some(name) = text(&item["name"])
+                    .or_else(|| text(&item["emailAddress"]["name"]))
+                    .or_else(|| text(&item["displayName"]))
+                    .or(address)
+            {
+                self.check_name(name, people);
+            }
+            if header {
+                self.has_email |= valid;
+                self.invalid_email |= !valid;
+            } else {
+                self.invalid_attendee |= !valid;
+            }
+        } else if let Some(raw) = item
+            .as_str()
+            .or(address)
+            .or_else(|| text(&item["id"]))
+            .or_else(|| text(&item["name"]))
+        {
+            for value in raw.split(',').map(str::trim) {
+                if user_id(value) {
+                    self.has_user_id |= raw.trim() == value;
+                } else if !email(value) && !value.starts_with('#') {
+                    self.check_name(value, people);
+                }
+            }
+        }
+    }
 }
 
 fn recipients(args: &Value, people: &[PersonMeta]) -> Recipients {
@@ -133,27 +317,15 @@ fn recipients(args: &Value, people: &[PersonMeta]) -> Recipients {
             .iter()
             .chain(&["attendees", "attendee", "user", "user_id", "recipient"])
     {
-        for item in values(&args[key]) {
-            let Some(raw) = text(item).or_else(|| {
-                ["email", "id", "name", "displayName"]
-                    .iter()
-                    .find_map(|k| text(&item[k]))
-            }) else {
-                continue;
-            };
-            for value in raw.split(',').map(str::trim).filter(|v| !v.is_empty()) {
-                if email(value) {
-                    result.has_email |= EMAIL_FIELDS.contains(&key) && item.is_string();
-                } else if user_id(value) {
-                    result.has_user_id |=
-                        matches!(key, "user" | "user_id" | "recipient") && raw == value;
-                } else if !value.starts_with('#') && !result.unresolved.iter().any(|s| s == value) {
-                    let resolution = resolve_person(people, value, 2);
-                    if resolution.candidates.is_empty() || resolution.requires_disambiguation {
-                        result.unresolved.push(value.to_owned());
-                    }
-                }
+        if let Some(field) = args.get(key) {
+            for item in values(field) {
+                result.check_item(key, item, people);
             }
+        }
+    }
+    for key in ["channel", "channel_id", "chat_id", "team_id"] {
+        if has_control(&args[key]) {
+            result.invalid_fields.push(key.into());
         }
     }
     result
@@ -170,9 +342,9 @@ fn timed(s: &str) -> bool {
 
 fn required_fields(input: &ActionPolicyInput<'_>, recipients: &Recipients) -> Vec<String> {
     let args = input.arguments;
-    let mut missing = Vec::new();
+    let mut missing = recipients.invalid_fields.clone();
     let mut require = |ok: bool, field: &str| {
-        if !ok {
+        if !ok && !missing.iter().any(|s| s == field) {
             missing.push(field.to_owned());
         }
     };
@@ -203,25 +375,40 @@ fn required_fields(input: &ActionPolicyInput<'_>, recipients: &Recipients) -> Ve
     let update = verb(&["update", "edit", "patch"]);
     let post = verb(&["send", "post", "sendmessage", "postmessage"]);
     let title = has(&["name", "title"]);
-    if (provider("gmail") || provider("outlook"))
-        && (verb(&["send", "sendmail", "sendemail", "draft"]) || tool.contains("draft"))
+    let mail = provider("gmail") || provider("outlook");
+    let calendar = provider("googlecalendar") || provider("calendar");
+    require(!recipients.invalid_email, "recipient_email");
+    require(!calendar || !recipients.invalid_attendee, "attendees");
+    if mail && verb(&["forward"]) {
+        require(recipients.has_email, "recipient_email");
+    } else if mail && verb(&["reply"]) {
+        require(
+            recipients.has_email || destination(&["thread_id", "message_id"]),
+            "thread_id or message_id or recipient_email",
+        );
+    } else if mail
+        && !verb(&["delete", "remove"])
+        && (verb(&["send", "sendmail", "sendemail"]) || tool.contains("draft"))
     {
         require(has(&["subject", "title"]), "subject");
         require(recipients.has_email, "recipient_email");
-    } else if (provider("googlecalendar") || provider("calendar"))
+    } else if calendar
         && (create || update)
         && (tool.contains("event") || matches!(tool.as_str(), "create" | "update"))
     {
         require(has(&["summary", "title"]), "summary");
-        let start = text(&args["start_datetime"])
-            .or_else(|| text(&args["start"]))
-            .or_else(|| text(&args["start"]["dateTime"]));
-        let day = text(&args["start_date"]);
-        let valid = match (start, day) {
-            (Some(time), None) => timed(time),
-            (None, Some(date)) => {
-                valid_date(date) && text(&args["end_date"]).is_some_and(valid_date)
-            }
+        let time = |key: &str, flat: &str| {
+            text(&args[flat])
+                .or_else(|| text(&args[key]))
+                .or_else(|| text(&args[key]["dateTime"]))
+        };
+        let start = time("start", "start_datetime");
+        let end = time("end", "end_datetime");
+        let day = text(&args["start_date"]).or_else(|| text(&args["start"]["date"]));
+        let end_day = text(&args["end_date"]).or_else(|| text(&args["end"]["date"]));
+        let valid = match (start, end, day, end_day) {
+            (Some(start), end, None, None) => timed(start) && end.is_none_or(timed),
+            (None, None, Some(start), Some(end)) => valid_date(start) && valid_date(end),
             _ => false,
         };
         require(valid, "start_datetime or start_date and end_date");
@@ -311,35 +498,43 @@ pub fn evaluate(input: &ActionPolicyInput<'_>) -> PolicyOutcome {
     }
 }
 
-/// Pin the marker from the same task and owner message used to build the run's prompt.
+/// An owner reply continues the latest capture in the thread. Only a newer
+/// owner capture replaces it. Agent text can never select company memory.
 /// Keep even a malformed path for the server to refuse instead of losing the handoff.
 pub(crate) fn source_note_path(
     task: &zerohead_core::Task,
     comments: &[zerohead_core::TaskComment],
 ) -> Option<String> {
-    let body = if task.kind == zerohead_core::TaskKind::Chat {
-        &comments
-            .iter()
-            .rev()
-            .find(|c| c.author == zerohead_core::Actor::User)?
-            .body
-    } else {
-        &task.description
-    };
-    body.lines()
-        .find_map(|line| {
-            line.trim()
-                .strip_prefix("Captured note: `")
-                .map(|s| s.strip_suffix('`').unwrap_or(s))
-        })
+    if task.kind == zerohead_core::TaskKind::Chat {
+        return chat_capture_paths(comments).next().map(str::to_owned);
+    }
+    capture_marker(&task.description)
         .or_else(|| {
-            body.lines().rev().find_map(|line| {
+            task.description.lines().rev().find_map(|line| {
                 line.trim()
                     .strip_prefix("Source note: ")
                     .filter(|s| s.starts_with("notes/"))
             })
         })
         .map(str::to_owned)
+}
+
+/// Captures in this assistant thread, newest first. The handoff marker is
+/// always the first line, before the untrusted transcript.
+pub fn chat_capture_paths(comments: &[zerohead_core::TaskComment]) -> impl Iterator<Item = &str> {
+    comments
+        .iter()
+        .rev()
+        .filter(|c| c.author == zerohead_core::Actor::User)
+        .filter_map(|c| capture_marker(c.body.lines().next()?))
+}
+
+fn capture_marker(body: &str) -> Option<&str> {
+    body.lines().find_map(|line| {
+        line.trim()
+            .strip_prefix("Captured note: `")
+            .map(|s| s.strip_suffix('`').unwrap_or(s))
+    })
 }
 
 #[cfg(test)]
@@ -580,5 +775,182 @@ mod tests {
             panic!()
         };
         assert_eq!(unresolved_people, ["Sam", "Pat"]);
+    }
+
+    fn held(action: &ActionPolicyInput<'_>, field: &str) {
+        let PolicyOutcome::HoldNeedsInfo { missing_fields, .. } = evaluate(action) else {
+            panic!("expected a hold for {} {}", action.tool, action.arguments)
+        };
+        assert!(
+            missing_fields.iter().any(|f| f == field),
+            "{field} missing from {missing_fields:?}"
+        );
+    }
+
+    #[test]
+    fn every_mail_recipient_and_calendar_attendee_needs_an_address() {
+        let people = [zerohead_memory::parse_person_document(
+            "people/alex.md",
+            "---\nname: Alex Green\n---\n",
+        )
+        .meta];
+        for invalid in [
+            "Alex Green",
+            "12345",
+            "U12345",
+            "#x",
+            "#x\r\nBcc: evil@example.com",
+            "alice@example.org\n",
+            "",
+        ] {
+            for args in [
+                json!({"subject":"Hi","to":format!("alice@example.org, {invalid}")}),
+                json!({"subject":"Hi","to":"alice@example.org","cc":[invalid]}),
+                json!({"subject":"Hi","to":"alice@example.org","bcc":[{"email":invalid}]}),
+            ] {
+                let mut action = input("gmail", "send_email", &args);
+                action.people_meta = Some(&people);
+                held(&action, "recipient_email");
+            }
+            let args = json!({"summary":"Review","start":"2026-05-10T08:00","attendees":["a@example.org",invalid]});
+            let mut action = input("calendar", "create_event", &args);
+            action.people_meta = Some(&people);
+            held(&action, "attendees");
+        }
+        for key in ["channel", "channel_id", "user", "recipient"] {
+            let args = json!({"text":"Hi", "channel":"#team", (key):"#ops\t"});
+            held(&input("slack", "post_message", &args), key);
+        }
+    }
+
+    #[test]
+    fn a_read_word_after_a_write_or_preposition_never_bypasses_the_gate() {
+        for tool in [
+            "TRELLO_COPY_CARD_TO_LIST",
+            "TRELLO_CLOSE_LIST",
+            "TRELLO_REOPEN_LIST",
+            "TRELLO_RENAME_LIST",
+            "CLICKUP_SHARE_LIST",
+            "CLICKUP_INVITE_TO_LIST",
+            "GMAIL_TRASH_READ_MESSAGES",
+            "OUTLOOK_FLAG_AS_READ",
+            "GMAIL_REPLY_TO_READ_MESSAGE",
+            "FORWARD_TO_LIST",
+            "PUT_LIST",
+            "REPLACE_LIST",
+            "SYNC_LIST",
+            "FROM_LIST",
+            "BY_LIST",
+            "IN_LIST",
+            "TO_LIST",
+            "AS_READ",
+            "UNKNOWN_LIST",
+            "GET_AND_FORWARD",
+            "GET_AND_fOrWaRd",
+            "LIST_AND_RUN",
+            "FIND_OR_DRAFT",
+            "GMAIL_SEARCH_AND_SEND_AS_ALIAS",
+        ] {
+            assert!(!is_read_only(tool), "{tool}");
+            let args = json!({});
+            let mut action = input("custom", tool, &args);
+            action.disambiguation_pending = Some(true);
+            held(&action, "confirmed people on the source note");
+            action.paused = true;
+            assert!(matches!(evaluate(&action), PolicyOutcome::Paused { .. }));
+        }
+        for tool in [
+            "GMAIL_LIST_MESSAGES",
+            "TRELLO_GET_LIST",
+            "GOOGLECALENDAR_FIND_EVENT",
+            "NOTION_SEARCH_PAGES",
+            "MICROSOFT_TEAMS_FETCH_CHATS",
+        ] {
+            assert!(is_read_only(tool), "{tool}");
+        }
+    }
+
+    #[test]
+    fn replies_forwards_and_draft_deletion_have_different_requirements() {
+        for provider in ["gmail", "outlook"] {
+            let check = |verb: &str, args: Value| {
+                evaluate(&input("mail", &format!("{provider}_{verb}"), &args))
+            };
+            for verb in ["delete_draft", "remove_draft"] {
+                assert_eq!(
+                    check(verb, json!({"draft_id":"d1"})),
+                    PolicyOutcome::AllowForApproval
+                );
+            }
+            assert!(matches!(
+                check("forward_message", json!({"message_id":"m1"})),
+                PolicyOutcome::HoldNeedsInfo { .. }
+            ));
+            assert_eq!(
+                check("forward_message", json!({"to":[{"email":"a@example.org"}]})),
+                PolicyOutcome::AllowForApproval
+            );
+            for verb in ["reply", "reply_to_thread"] {
+                assert!(matches!(
+                    check(verb, json!({"body":"Hi"})),
+                    PolicyOutcome::HoldNeedsInfo { .. }
+                ));
+                for args in [
+                    json!({"message_id":"m1"}),
+                    json!({"thread_id":"t1"}),
+                    json!({"to":"a@example.org"}),
+                ] {
+                    assert_eq!(check(verb, args), PolicyOutcome::AllowForApproval);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn structured_addresses_are_checked_in_every_header() {
+        for key in EMAIL_FIELDS {
+            let args = json!({"subject":"Hi", (*key):[{"emailAddress":{"address":"a@example.org","name":"A"}},{"email":"b@example.org"}]});
+            assert_eq!(
+                evaluate(&input("outlook", "send_mail", &args)),
+                PolicyOutcome::AllowForApproval
+            );
+            for item in [
+                json!({"name":"Unknown"}),
+                json!({"email":"a@example.org","emailAddress":{"name":"Unknown","address":"bad"}}),
+                json!({"emailAddress":{"name":"Unknown","address":"bad"}}),
+            ] {
+                let args = json!({"subject":"Hi", (*key):["a@example.org",item]});
+                let action = input("outlook", "send_mail", &args);
+                held(&action, "recipient_email");
+                let PolicyOutcome::HoldNeedsInfo {
+                    unresolved_people, ..
+                } = evaluate(&action)
+                else {
+                    unreachable!()
+                };
+                assert_eq!(unresolved_people, ["Unknown"]);
+            }
+        }
+        let args = json!({"subject":"Hi","to":"a@example.org","ccRecipients":[{"emailAddress":{"address":"b@example.org","name":"B\r\n"}}]});
+        held(&input("outlook", "send_mail", &args), "recipient_email");
+    }
+
+    #[test]
+    fn calendar_modes_cannot_be_mixed_across_flat_or_nested_times() {
+        let check = |args: Value| evaluate(&input("googlecalendar", "create_event", &args));
+        for args in [
+            json!({"summary":"Day","start":{"date":"2026-05-10"},"end":{"date":"2026-05-11"}}),
+            json!({"summary":"Review","start":{"dateTime":"2026-05-10T08:00:00Z"},"end":{"dateTime":"2026-05-10T09:00:00Z"},"attendees":[{"email":"a@example.org"}]}),
+        ] {
+            assert_eq!(check(args), PolicyOutcome::AllowForApproval);
+        }
+        for args in [
+            json!({"summary":"Review","start_datetime":"2026-05-10T08:00:00Z","end_date":"2026-05-11"}),
+            json!({"summary":"Day","start_date":"2026-05-10","end_date":"2026-05-11","end_datetime":"2026-05-11T09:00:00Z"}),
+            json!({"summary":"Day","start_date":"2026-05-10","end_date":"2026-05-11","end":{"dateTime":"2026-05-11T09:00:00Z"}}),
+            json!({"summary":"Day","start_datetime":"2026-05-10T08:00:00Z","start":{"date":"2026-05-10"},"end":{"date":"2026-05-11"}}),
+        ] {
+            assert!(matches!(check(args), PolicyOutcome::HoldNeedsInfo { .. }));
+        }
     }
 }

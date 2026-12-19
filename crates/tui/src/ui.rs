@@ -1711,6 +1711,14 @@ fn render_approve_dialog(
             padded.width,
             Style::default().fg(palette.text_secondary),
         );
+        if let Some(source) = crate::actions::source_note_line(ext) {
+            push_text(
+                &mut body,
+                &source,
+                padded.width,
+                Style::default().fg(palette.text_muted),
+            );
+        }
         push_text(
             &mut body,
             "Arguments, as the agent gave them (secrets removed, long values cut)",
@@ -3470,6 +3478,39 @@ mod tests {
             );
             assert_water_is_not_text(&app, w, h);
         }
+
+        for (path, visible) in [
+            ("notes/brief.md", true),
+            ("notes/../a.md", false),
+            ("people/a.md", false),
+            ("notes/a\rb.md", false),
+        ] {
+            app.company_data.approvals[0]
+                .external
+                .as_mut()
+                .unwrap()
+                .source_note_path = Some(path.into());
+            let detail = render_text(&app, 100, 32, ColorMode::TrueColor);
+            assert_eq!(detail.contains("Source note:"), visible, "{detail}");
+            let approval = app.company_data.approvals[0].clone();
+            app.dialog = Some(Dialog::Approve(Box::new(ApproveDialog::new(
+                app.active_company_id.clone().unwrap(),
+                approval,
+                "Writer".into(),
+                None,
+            ))));
+            let dialog = render_text(&app, 100, 32, ColorMode::TrueColor);
+            assert_eq!(dialog.contains("Source note:"), visible, "{dialog}");
+            if visible {
+                assert!(detail.contains(path) && dialog.contains(path));
+            }
+            app.dialog = None;
+        }
+        app.company_data.approvals[0]
+            .external
+            .as_mut()
+            .unwrap()
+            .source_note_path = None;
 
         let approval = app.company_data.approvals[0].clone();
         let company_id = app.active_company_id.clone().unwrap();

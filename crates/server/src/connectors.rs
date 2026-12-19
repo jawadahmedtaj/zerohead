@@ -176,7 +176,7 @@ impl ConnectorRuntime {
     /// by nobody until the owner fixes it. Always the whole company, even for an agent with
     /// no grant: the credentials of every connector are what a record's summary is redacted
     /// against.
-    fn access(
+    pub(crate) fn access(
         &self,
         store: &Store,
         company_id: &CompanyId,
@@ -1510,6 +1510,8 @@ fn prepare(state: &AppState, context: &RunContext, source: &Source) -> Result<Pr
         && connector.config().enabled
         && connector.config().is_tool_enabled(tool)
         && access.allows(context.agent_id.as_str(), &connector.config().id, tool)
+        // Let the gateway record BadArguments before policy can echo a recipient.
+        && !access.arguments_contain_credential(arguments)
         && let Some(held) = preflight(state, context, &db, connector, tool, arguments, path)?
     {
         return Ok(held);
@@ -1604,6 +1606,9 @@ fn check_approval(
         &request.tool,
     ) {
         return Ok(Err(GRANT_GONE));
+    }
+    if access.arguments_contain_credential(&request.arguments) {
+        return Ok(Err("The stored arguments contain a connector credential."));
     }
     Ok(Ok(request))
 }

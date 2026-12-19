@@ -3337,3 +3337,144 @@ async fn note_policy_requires_a_readable_bridge_source_even_with_company_approva
     assert!(rig.pending().await.is_empty());
     rig.stop().await;
 }
+
+async fn finish_turn(rig: &mut Rig, run_id: &str) {
+    rig.client
+        .ok(
+            "runs.cancel",
+            json!({"company_id":rig.company_id,"run_id":run_id}),
+        )
+        .await;
+    rig.client.event_named("run.finished").await;
+}
+
+#[tokio::test]
+async fn note_policy_survives_an_owner_reply_and_keeps_the_source_on_approval() {
+    let mut rig = Rig::new().await;
+    let connector = rig.connector("stand", None).await;
+    let (agent, path) = captured_run(&mut rig, true, true).await;
+    rig.grant(&connector, &agent, json!({"type":"connector"}))
+        .await;
+    let thread = rig
+        .client
+        .ok(
+            "assistants.list_threads",
+            json!({"company_id":rig.company_id,"agent_id":agent.id}),
+        )
+        .await["threads"][0]["id"]
+        .clone();
+    let first = policy_result(agent.call(&rig, "x_stand_echo", json!({"to":"Alex"})).await);
+    assert_eq!(first["status"], "hold_needs_info");
+    finish_turn(&mut rig, &agent.run_id).await;
+
+    rig.client
+        .ok(
+            "assistants.send_message",
+            json!({"company_id":rig.company_id,"thread_id":thread,"body":"Use alex@example.org"}),
+        )
+        .await;
+    let token = next_run(&mut rig.specs).await.mcp.unwrap().token;
+    let args = json!({"to":"alex@example.org"});
+    let mut check = json!({"connector_slug":"stand","tool":"echo","arguments":args});
+    for source in [None, Some(&path)] {
+        if let Some(source) = source {
+            check["source_note_path"] = source.clone();
+        }
+        let result =
+            policy_result(call_as(&rig, &token, "action_check_policy", check.clone()).await);
+        assert_eq!(result["status"], "hold_needs_info");
+    }
+    let held = policy_result(call_as(&rig, &token, "x_stand_echo", args.clone()).await);
+    assert_eq!(held["status"], "hold_needs_info");
+    assert!(rig.pending().await.is_empty());
+    assert_eq!(rig.standin.calls(), 0);
+
+    set_pending(&mut rig, &path, false).await;
+    let allowed = policy_result(call_as(&rig, &token, "action_check_policy", check).await);
+    assert_eq!(allowed["status"], "allow_for_approval");
+    assert!(
+        call_as(&rig, &token, "x_stand_echo", args)
+            .await
+            .unwrap()
+            .contains(WAITING)
+    );
+    let approvals = rig.pending().await;
+    assert_eq!(approvals.len(), 1);
+    assert_eq!(approvals[0]["external"]["source_note_path"], path);
+    assert_eq!(rig.standin.calls(), 0);
+    rig.stop().await;
+}
+
+#[tokio::test]
+async fn note_policy_limits_checks_to_this_thread_and_pins_writes_to_its_latest_capture() {
+    let mut rig = Rig::new().await;
+    let connector = rig.connector("stand", None).await;
+    let (agent, path) = captured_run(&mut rig, true, false).await;
+    rig.grant(&connector, &agent, json!({"type":"connector"}))
+        .await;
+    finish_turn(&mut rig, &agent.run_id).await;
+    let second = rig.client.ok("capture.create",json!({
+        "company_id":rig.company_id, "text":"A different follow-up.", "source":"web_text",
+        "handoff_agent_id":agent.id,"handoff_mode":"assistant_thread","disambiguation_pending":true
+    })).await;
+    assert_ne!(path, second["note_path"]);
+    let spec = next_run(&mut rig.specs).await;
+    let token = spec.mcp.unwrap().token;
+    let check = json!({"connector_slug":"stand","tool":"echo","arguments":{"text":"ok"},"source_note_path":path});
+    let result = policy_result(call_as(&rig, &token, "action_check_policy", check.clone()).await);
+    assert_eq!(result["status"], "allow_for_approval");
+    let held = policy_result(call_as(&rig, &token, "x_stand_echo", json!({"text":"ok"})).await);
+    assert_eq!(held["status"], "hold_needs_info");
+    assert!(rig.pending().await.is_empty());
+    finish_turn(&mut rig, &spec.run_id).await;
+
+    rig.client
+        .ok(
+            "assistants.create_thread",
+            json!({
+                "company_id":rig.company_id,"agent_id":agent.id,"message":"A separate request."
+            }),
+        )
+        .await;
+    let token = next_run(&mut rig.specs).await.mcp.unwrap().token;
+    let error = call_as(&rig, &token, "action_check_policy", check)
+        .await
+        .unwrap_err();
+    assert!(error.contains("outside this run"), "{error}");
+    assert!(
+        call_as(&rig, &token, "x_stand_echo", json!({}))
+            .await
+            .unwrap()
+            .contains(WAITING)
+    );
+    assert!(
+        rig.pending().await[0]["external"]
+            .get("source_note_path")
+            .is_none()
+    );
+    rig.stop().await;
+}
+
+#[tokio::test]
+async fn note_policy_never_echoes_a_connector_credential_as_an_unresolved_person() {
+    let mut rig = Rig::new().await;
+    let connector = rig.connector("stand", Some(SECRET)).await;
+    let (agent, path) = captured_run(&mut rig, false, false).await;
+    rig.grant(&connector, &agent, json!({"type":"connector"}))
+        .await;
+    let args = json!({"to":SECRET});
+    let check =
+        json!({"connector_slug":"stand","tool":"echo","arguments":args,"source_note_path":path});
+    for (tool, args) in [("x_stand_echo", args), ("action_check_policy", check)] {
+        let error = agent.call(&rig, tool, args).await.unwrap_err();
+        assert!(!error.contains(SECRET));
+        assert!(error.contains("credential"), "{error}");
+    }
+    let calls = rig.calls(json!({})).await;
+    assert_eq!(calls.len(), 1);
+    assert!(!calls[0].to_string().contains(SECRET));
+    assert_eq!(calls[0]["status"], "denied");
+    assert!(rig.pending().await.is_empty());
+    assert_eq!(rig.standin.calls(), 0);
+    rig.stop().await;
+}

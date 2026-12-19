@@ -21,8 +21,10 @@ export function ExternalActionCard({ approval }: { approval: Approval }) {
   const sourceNote =
     path?.startsWith("notes/") &&
     path.endsWith(".md") &&
-    !path.includes("\\") &&
-    path.split("/").every((part) => part && !part.startsWith(".") && !part.endsWith(" "));
+    !/[\p{Cc}\\<>:"|?*]/u.test(path) &&
+    path.split("/").every((part) =>
+      part && !part.startsWith(".") && !part.endsWith(" ") && !part.endsWith(".")
+    );
   return (
     <div data-testid="external-action">
     <Card className="space-y-3 border-[var(--accent)]/40 p-4">
@@ -47,7 +49,10 @@ export function ExternalActionCard({ approval }: { approval: Approval }) {
           <div className="border-t border-[var(--border)] pt-3 sm:col-span-2">
             <dt className="text-xs text-[var(--text-muted)]">Source note</dt>
             <dd className="mt-0.5 break-all">
-              <Link className="text-[var(--text)] underline underline-offset-2" to={memoryPageHref(path)}>
+              <Link
+                className="inline-flex min-h-11 items-center text-[var(--text)] underline underline-offset-2 sm:min-h-0"
+                to={memoryPageHref(path)}
+              >
                 {path}
               </Link>
             </dd>

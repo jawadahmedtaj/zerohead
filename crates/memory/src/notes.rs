@@ -214,8 +214,11 @@ pub(crate) fn parse_note_yaml(yaml: &str, fallback_ts_ms: i64) -> Result<NoteFro
             }
             "disambiguation_pending" => {
                 let s = parse_yaml_string_allow_empty(val, "disambiguation_pending")?;
-                fm.disambiguation_pending =
-                    matches!(s.trim().to_ascii_lowercase().as_str(), "true" | "yes" | "1");
+                fm.disambiguation_pending = match s.trim().to_ascii_lowercase().as_str() {
+                    "true" | "yes" | "1" => true,
+                    "false" | "no" | "0" => false,
+                    _ => return Err("disambiguation_pending must be a boolean".into()),
+                };
             }
             _ => {}
         }
@@ -329,5 +332,27 @@ fn days_in_month(y: i64, m: u32) -> u32 {
         2 if is_leap_year(y) => 29,
         2 => 28,
         _ => 0,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pending_requires_an_explicit_boolean_when_present() {
+        let parse = |s: &str| {
+            parse_note_yaml(&format!("disambiguation_pending: {s}"), 0)
+                .map(|fm| fm.disambiguation_pending)
+        };
+        for value in ["true", "YES", "1"] {
+            assert_eq!(parse(value), Ok(true));
+        }
+        for value in ["false", "No", "0"] {
+            assert_eq!(parse(value), Ok(false));
+        }
+        for value in ["truee", "pending", "[true]", ""] {
+            assert!(parse(value).is_err(), "{value}");
+        }
     }
 }

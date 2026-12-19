@@ -3785,10 +3785,34 @@ impl Caller<'_> {
             .db
             .get_working_agent(&self.context.agent_id)
             .map_err(|e| e.to_string())?;
-        let path = args.source_note_path.as_deref();
-        // An independent assistant may check its own handoff, never probe other company notes.
-        if agent.independent && path.is_some() && path != self.context.source_note_path.as_deref() {
-            return Err("That source note is outside this run.".into());
+        let active = self.context.source_note_path.as_deref();
+        let path = args.source_note_path.as_deref().or(active);
+        // A previous capture can be checked explicitly, but never changes which
+        // note gates a direct call in this run.
+        if agent.independent
+            && let Some(requested) = path
+            && path != active
+        {
+            let outside = "That source note is outside this run.";
+            let task_id = self.context.task_id.as_ref().ok_or(outside)?;
+            let task = self.db.get_task(task_id).map_err(|_| outside)?;
+            if task.kind != TaskKind::Chat || task.assignee_agent_id.as_ref() != Some(&agent.id) {
+                return Err(outside.into());
+            }
+            let comments = self.db.list_comments(task_id).map_err(|_| outside)?;
+            if !zerohead_engine::action_policy::chat_capture_paths(&comments)
+                .any(|p| p == requested)
+            {
+                return Err(outside.into());
+            }
+        }
+        let access = self
+            .state
+            .connectors
+            .access(&self.state.store, &self.context.company_id, self.db)
+            .map_err(|_| "Connector arguments could not be checked.")?;
+        if access.arguments_contain_credential(&args.arguments) {
+            return Err("The arguments contain a connector credential.".into());
         }
         let outcome = crate::connectors::check_action_policy(
             self.state,
