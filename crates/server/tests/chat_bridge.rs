@@ -3126,10 +3126,16 @@ async fn telegram_voice_privacy_company_pinning_bare_mention_oversize_and_empty_
     let notes_list = client
         .ok(
             "memory.list",
-            json!({ "company_id": acme_id.as_str(), "prefix": "notes/" }),
+            json!({ "company_id": acme_id.as_str(), "folder": "notes" }),
         )
         .await;
-    let note_path = notes_list["pages"][0]["path"].as_str().unwrap().to_owned();
+    let note_pages = notes_list["pages"].as_array().unwrap();
+    assert_eq!(note_pages.len(), 1);
+    let note_path = note_pages[0]["path"].as_str().unwrap().to_owned();
+    assert!(
+        note_path.starts_with("notes/") && note_path.ends_with(".md"),
+        "unexpected note path: {note_path}"
+    );
     let page = client
         .ok(
             "memory.read",
@@ -3430,7 +3436,7 @@ async fn telegram_voice_privacy_company_pinning_bare_mention_oversize_and_empty_
         "reply: {final_ok}"
     );
 
-    // 5) Next `/note` is rate-limited (5/5 used).
+    // Next `/note` is rate-limited (5/5 used).
     standin.push_update(json!({
         "update_id": 15,
         "message": {
@@ -3445,6 +3451,221 @@ async fn telegram_voice_privacy_company_pinning_bare_mention_oversize_and_empty_
             .await
             .contains("Hourly chat task limit reached (5/hour)")
     );
+
+    server.stop().await;
+}
+
+#[tokio::test]
+async fn telegram_voice_titles_only_redacts_assignee_errors_and_confirm_works_without_git() {
+    let token = "999:VOICE-RESILIENCE-TOKEN";
+    let voice_key = "sk-voice-resilience-key";
+    let standin = TelegramStandin::start(token).await;
+    standin.set_file_bytes(minimal_wav());
+    let voice_api =
+        VoiceApiStandin::start(voice_key, "@PrivatePayroll investigate discrepancies").await;
+
+    let server = TestServer::start().await;
+    server.server.point_telegram_at(&standin.url, 1);
+    server.server.point_voice_api_at(&voice_api.url);
+
+    let mut client = server.client().await;
+    let acme = client.ok("companies.create", json!({"name": "Acme"})).await;
+    let acme_id = CompanyId::from(acme["company"]["id"].as_str().unwrap());
+    let db_acme = server.server.store().company(&acme_id).unwrap();
+
+    // Create two agents sharing the `Al` prefix (`Alex` and `Alice`) so `@Al` is ambiguous.
+    let alex = db_acme
+        .create_agent(NewAgent {
+            name: "Alex".into(),
+            title: "Engineer".into(),
+            reports_to: None,
+            adapter: zerohead_core::AdapterKind::Process,
+            adapter_config: json!({}),
+            trust: zerohead_core::AgentTrust::Trusted,
+            heartbeat_interval_s: None,
+            instructions: String::new(),
+            independent: false,
+            paused: true,
+            fallback_chain: Vec::new(),
+            fallback_mode: None,
+            workspace_mode: None,
+            full_subagent_control: None,
+            project_ids: Vec::new(),
+            default_project_id: None,
+        })
+        .unwrap();
+    db_acme
+        .create_agent(NewAgent {
+            name: "Alice".into(),
+            title: "Designer".into(),
+            reports_to: None,
+            adapter: zerohead_core::AdapterKind::Process,
+            adapter_config: json!({}),
+            trust: zerohead_core::AgentTrust::Trusted,
+            heartbeat_interval_s: None,
+            instructions: String::new(),
+            independent: false,
+            paused: true,
+            fallback_chain: Vec::new(),
+            fallback_mode: None,
+            workspace_mode: None,
+            full_subagent_control: None,
+            project_ids: Vec::new(),
+            default_project_id: None,
+        })
+        .unwrap();
+
+    client
+        .ok(
+            "voice.configure",
+            json!({ "mode": "api", "api_key": voice_key }),
+        )
+        .await;
+    client
+        .ok(
+            "chat.configure",
+            json!({
+                "platform": "telegram",
+                "bot_token": token,
+                "config": {
+                    "enabled": true,
+                    "default_company_id": acme_id.as_str(),
+                    "default_agent_id": alex.id.as_str(),
+                    "max_tasks_per_hour": 30,
+                    "titles_only": true,
+                    "voice_confirm_first": false,
+                    "voice_target": "note_and_task"
+                }
+            }),
+        )
+        .await;
+    pair_telegram(&mut client, &standin, 1).await;
+
+    // 1. Unknown assignee in `titles_only` mode must not leak `@PrivatePayroll` or transcript text.
+    standin.push_update(json!({
+        "update_id": 2,
+        "message": {
+            "message_id": 20,
+            "chat": { "id": 4242, "type": "private" },
+            "from": { "id": 777, "username": "alice" },
+            "voice": { "file_id": "f-unknown-assignee", "duration": 4, "file_size": 44 }
+        }
+    }));
+    let unknown_reply = wait_for_reply_text(&standin, 20).await;
+    assert!(
+        unknown_reply.contains("Note saved."),
+        "reply: {unknown_reply}"
+    );
+    assert!(
+        unknown_reply.contains("No matching agent or team in Acme."),
+        "reply: {unknown_reply}"
+    );
+    let unknown_lower = unknown_reply.to_lowercase();
+    for secret in ["privatepayroll", "payroll", "discrepancies", "notes/"] {
+        assert!(
+            !unknown_lower.contains(secret),
+            "titles_only unknown-assignee reply must not leak `{secret}`: {unknown_reply}"
+        );
+    }
+
+    // 2. Ambiguous assignee in `titles_only` mode must not leak `@Al` or candidate agent names.
+    voice_api.set_transcript("@Al review confidential bonus numbers");
+    standin.push_update(json!({
+        "update_id": 3,
+        "message": {
+            "message_id": 30,
+            "chat": { "id": 4242, "type": "private" },
+            "from": { "id": 777, "username": "alice" },
+            "voice": { "file_id": "f-ambiguous-assignee", "duration": 4, "file_size": 44 }
+        }
+    }));
+    let ambig_reply = wait_for_reply_text(&standin, 30).await;
+    assert!(ambig_reply.contains("Note saved."), "reply: {ambig_reply}");
+    assert!(
+        ambig_reply.contains("Ambiguous agent or team mention."),
+        "reply: {ambig_reply}"
+    );
+    let ambig_lower = ambig_reply.to_lowercase();
+    for secret in ["@al", "alex", "alice", "confidential", "bonus", "notes/"] {
+        assert!(
+            !ambig_lower.contains(secret),
+            "titles_only ambiguous-assignee reply must not leak `{secret}`: {ambig_reply}"
+        );
+    }
+
+    // 3. Missing Git / unavailable company memory must NOT break confirm-first task creation:
+    // Save note is suppressed while Create task + Cancel remain usable.
+    let missing_git = server.dir.path().join("definitely-missing-git");
+    server
+        .server
+        .engine()
+        .set_memory_git_for_test(&acme_id, &missing_git);
+
+    client
+        .ok(
+            "chat.set_options",
+            json!({
+                "platform": "telegram",
+                "config": {
+                    "enabled": true,
+                    "default_company_id": acme_id.as_str(),
+                    "default_agent_id": alex.id.as_str(),
+                    "max_tasks_per_hour": 30,
+                    "titles_only": false,
+                    "voice_confirm_first": true,
+                    "voice_target": "task"
+                }
+            }),
+        )
+        .await;
+    voice_api.set_transcript("Ship hotfix even without git");
+    standin.push_update(json!({
+        "update_id": 4,
+        "message": {
+            "message_id": 40,
+            "chat": { "id": 4242, "type": "private" },
+            "from": { "id": 777, "username": "alice" },
+            "voice": { "file_id": "f-no-git", "duration": 5, "file_size": 44 }
+        }
+    }));
+    let no_git_preview = wait_for_reply_text(&standin, 40).await;
+    assert!(
+        no_git_preview.contains("Ship hotfix even without git"),
+        "preview: {no_git_preview}"
+    );
+    let no_git_msg = standin
+        .sent()
+        .into_iter()
+        .find(|m| m["reply_parameters"]["message_id"].as_i64() == Some(40))
+        .unwrap();
+    let buttons = collect_buttons(&no_git_msg);
+    let labels: Vec<&str> = buttons.iter().map(|(l, _)| l.as_str()).collect();
+    assert_eq!(labels, vec!["Create task", "Cancel"]);
+    let create_tok = buttons[0].1.clone();
+    let no_git_mid = no_git_msg["_message_id"].as_i64().unwrap();
+
+    let sent_before = standin.sent().len();
+    standin.push_update(json!({
+        "update_id": 5,
+        "callback_query": {
+            "id": "cbq-no-git-task",
+            "from": { "id": 777, "username": "alice" },
+            "message": { "message_id": no_git_mid, "chat": { "id": 4242, "type": "private" } },
+            "data": create_tok
+        }
+    }));
+    wait_for(|| standin.sent().len() > sent_before).await;
+    assert!(
+        standin.sent()[sent_before]["text"]
+            .as_str()
+            .unwrap()
+            .contains("Created #1 for Alex: Ship hotfix even without git")
+    );
+    let tasks = db_acme
+        .list_tasks(&zerohead_store::TaskFilter::default())
+        .unwrap();
+    assert_eq!(tasks.len(), 1);
+    assert_eq!(tasks[0].assignee_agent_id.as_ref(), Some(&alex.id));
 
     server.stop().await;
 }

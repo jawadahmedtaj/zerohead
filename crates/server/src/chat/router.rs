@@ -843,12 +843,19 @@ pub(crate) fn handle_inbound_callback(
                             follow_up_link_task: None,
                         }
                     }
-                    Err(e) => CallbackOutcome {
-                        toast: clip(&e, 160),
-                        edit_text: None,
-                        follow_up: None,
-                        follow_up_link_task: None,
-                    },
+                    Err(err) => {
+                        tracing::warn!(error = %err, "voice_confirm task creation failed");
+                        if let Some(del) = &delivery {
+                            let _ = state.store.mark_chat_delivery_resolved(&del.id, now);
+                        }
+                        let msg = "Could not create task right now.".to_owned();
+                        CallbackOutcome {
+                            toast: msg.clone(),
+                            edit_text: Some(append_footer(original_text, "✗ Not created")),
+                            follow_up: Some(msg),
+                            follow_up_link_task: None,
+                        }
+                    }
                 }
             }
         }
@@ -1709,26 +1716,31 @@ fn handle_quick_task_inner(
         } else if matched_teams.len() == 1 && matched_agents.is_empty() {
             (None, Some(matched_teams[0].clone()), remainder)
         } else if matched_agents.is_empty() && matched_teams.is_empty() {
-            return Ok(OutboundReply {
-                text: format!(
+            let text = if redact_title {
+                format!("No matching agent or team in {}.", company.name)
+            } else {
+                format!(
                     "No agent or team matching `@{mention}` in {}.",
                     company.name
-                ),
-                buttons: vec![],
-                reply_to_message_id: (!reply_msg_id.is_empty()).then(|| reply_msg_id.to_owned()),
-                link_task: None,
-                record_delivery_for: None,
-            });
+                )
+            };
+            return Ok(plain_reply(
+                text,
+                (!reply_msg_id.is_empty()).then(|| reply_msg_id.to_owned()),
+            ));
         } else {
-            let mut choices: Vec<String> = matched_agents.iter().map(|a| a.name.clone()).collect();
-            choices.extend(matched_teams.iter().map(|t| format!("{} (team)", t.name)));
-            return Ok(OutboundReply {
-                text: format!("Ambiguous `@{mention}`: {}", choices.join(", ")),
-                buttons: vec![],
-                reply_to_message_id: (!reply_msg_id.is_empty()).then(|| reply_msg_id.to_owned()),
-                link_task: None,
-                record_delivery_for: None,
-            });
+            let text = if redact_title {
+                "Ambiguous agent or team mention. Use an exact name or open zerohead.".into()
+            } else {
+                let mut choices: Vec<String> =
+                    matched_agents.iter().map(|a| a.name.clone()).collect();
+                choices.extend(matched_teams.iter().map(|t| format!("{} (team)", t.name)));
+                format!("Ambiguous `@{mention}`: {}", choices.join(", "))
+            };
+            return Ok(plain_reply(
+                text,
+                (!reply_msg_id.is_empty()).then(|| reply_msg_id.to_owned()),
+            ));
         }
     } else {
         let sole_top_level = || {
@@ -1993,6 +2005,18 @@ pub(crate) fn build_voice_confirm_reply(
     if trimmed.is_empty() {
         return Ok(plain_reply("Empty transcript.".into(), reply_to));
     }
+    if transcript.len() > zerohead_memory::MAX_PAGE_BYTES {
+        return Ok(plain_reply(
+            format!(
+                "note text exceeds the {} KiB limit",
+                zerohead_memory::MAX_PAGE_BYTES / 1024
+            ),
+            reply_to,
+        ));
+    }
+
+    // Attempt note preparation and people preview, but never let missing Git / unavailable
+    // company memory block confirm-first task creation: suppress only the Save note button.
     let prepared = match prepare_chat_note(
         state,
         bridge.platform,
@@ -2000,57 +2024,69 @@ pub(crate) fn build_voice_confirm_reply(
         transcript,
         audio_duration_s,
     ) {
-        Ok(p) => p,
-        Err(msg) => return Ok(plain_reply(msg, reply_to)),
+        Ok(p) => Some(p),
+        Err(reason) => {
+            tracing::debug!(%reason, "confirm-first voice note preparation unavailable; offering task-only buttons");
+            None
+        }
     };
-    let confident_names = &prepared.confident_names;
-    let ambiguous_queries = &prepared.ambiguous_queries;
     let mut text = if bridge.config.titles_only {
         "Voice note received.".to_owned()
     } else {
         format!("Heard: \"{}\"", clip(transcript, 600))
     };
-    if !confident_names.is_empty() || !ambiguous_queries.is_empty() {
-        let mut parts = Vec::new();
-        if bridge.config.titles_only {
-            if !confident_names.is_empty() {
-                parts.push(format!("{} linked", confident_names.len()));
+    if let Some(prep) = &prepared {
+        let confident_names = &prep.confident_names;
+        let ambiguous_queries = &prep.ambiguous_queries;
+        if !confident_names.is_empty() || !ambiguous_queries.is_empty() {
+            let mut parts = Vec::new();
+            if bridge.config.titles_only {
+                if !confident_names.is_empty() {
+                    parts.push(format!("{} linked", confident_names.len()));
+                }
+                if !ambiguous_queries.is_empty() {
+                    parts.push(format!("{} to confirm", ambiguous_queries.len()));
+                }
+            } else {
+                if !confident_names.is_empty() {
+                    parts.push(confident_names.join(", "));
+                }
+                if !ambiguous_queries.is_empty() {
+                    parts.push(format!("{} (confirm)", ambiguous_queries.join(", ")));
+                }
             }
-            if !ambiguous_queries.is_empty() {
-                parts.push(format!("{} to confirm", ambiguous_queries.len()));
-            }
-        } else {
-            if !confident_names.is_empty() {
-                parts.push(confident_names.join(", "));
-            }
-            if !ambiguous_queries.is_empty() {
-                parts.push(format!("{} (confirm)", ambiguous_queries.join(", ")));
-            }
+            text.push_str(&format!("\nPeople: {}", parts.join("; ")));
         }
-        text.push_str(&format!("\nPeople: {}", parts.join("; ")));
     }
 
     let expires_at = now_ms().saturating_add(CHAT_CALLBACK_RETENTION_MS);
-    let save_note_tok = generate_callback_token();
     let confirm_tok = generate_callback_token();
     let cancel_tok = generate_callback_token();
     let group_id = format!("voice:{confirm_tok}");
-    state
-        .store
-        .create_chat_callback(NewChatCallback {
-            token: save_note_tok.clone(),
-            platform: bridge.platform,
-            company_id: company.id.clone(),
-            action_kind: "voice_save_note".into(),
-            target_id: group_id.clone(),
-            payload_json: json!({
-                "transcript": transcript,
-                "audio_duration_s": audio_duration_s,
+    let mut buttons = Vec::with_capacity(3);
+    if prepared.is_some() {
+        let save_note_tok = generate_callback_token();
+        state
+            .store
+            .create_chat_callback(NewChatCallback {
+                token: save_note_tok.clone(),
+                platform: bridge.platform,
+                company_id: company.id.clone(),
+                action_kind: "voice_save_note".into(),
+                target_id: group_id.clone(),
+                payload_json: json!({
+                    "transcript": transcript,
+                    "audio_duration_s": audio_duration_s,
+                })
+                .to_string(),
+                expires_at,
             })
-            .to_string(),
-            expires_at,
-        })
-        .map_err(|e| e.to_string())?;
+            .map_err(|e| e.to_string())?;
+        buttons.push(InlineButton {
+            label: "Save note".into(),
+            callback_data: save_note_tok,
+        });
+    }
     state
         .store
         .create_chat_callback(NewChatCallback {
@@ -2079,23 +2115,18 @@ pub(crate) fn build_voice_confirm_reply(
             expires_at,
         })
         .map_err(|e| e.to_string())?;
+    buttons.push(InlineButton {
+        label: "Create task".into(),
+        callback_data: confirm_tok,
+    });
+    buttons.push(InlineButton {
+        label: "Cancel".into(),
+        callback_data: cancel_tok,
+    });
 
     Ok(OutboundReply {
         text,
-        buttons: vec![
-            InlineButton {
-                label: "Save note".into(),
-                callback_data: save_note_tok,
-            },
-            InlineButton {
-                label: "Create task".into(),
-                callback_data: confirm_tok,
-            },
-            InlineButton {
-                label: "Cancel".into(),
-                callback_data: cancel_tok,
-            },
-        ],
+        buttons,
         reply_to_message_id: reply_to,
         link_task: None,
         record_delivery_for: Some((company.id, "voice_confirm".into())),
