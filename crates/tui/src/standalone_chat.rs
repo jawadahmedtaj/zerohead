@@ -274,6 +274,12 @@ fn model_choices(adapter: AdapterKind, catalogs: &ModelCatalogs) -> Vec<(Option<
     let mut out: Vec<(Option<String>, String)> = vec![(None, "Default".to_owned())];
     let catalog = catalogs.harness_catalog(adapter);
     for m in catalog.models {
+        if out
+            .iter()
+            .any(|(id, _)| id.as_deref() == Some(m.id.as_str()))
+        {
+            continue;
+        }
         let label = if m.label.trim().is_empty() || m.label == m.id {
             m.id.clone()
         } else {
@@ -284,13 +290,17 @@ fn model_choices(adapter: AdapterKind, catalogs: &ModelCatalogs) -> Vec<(Option<
     if matches!(adapter, AdapterKind::Pi | AdapterKind::Opencode) {
         for m in catalogs.openrouter_models() {
             let value = crate::slash::format_openrouter_model_id(adapter, &m.id);
-            if !out.iter().any(|(id, _)| {
-                id.as_deref() == Some(value.as_str()) || id.as_deref() == Some(m.id.as_str())
-            }) {
-                let label = if m.label.trim().is_empty() || m.label == m.id {
-                    value.clone()
+            if !out
+                .iter()
+                .any(|(id, _)| id.as_deref() == Some(value.as_str()))
+            {
+                let base = m.label.trim();
+                let label = if base.is_empty() || base == m.id || base == value {
+                    format!("OpenRouter · {value}")
+                } else if base.to_ascii_lowercase().contains("openrouter") {
+                    format!("{base} ({value})")
                 } else {
-                    format!("{} ({value})", m.label)
+                    format!("{base} · OpenRouter ({value})")
                 };
                 out.push((Some(value), label));
             }
@@ -309,6 +319,12 @@ fn effort_choices(
     let catalog = catalogs.harness_catalog(adapter);
     let efforts: Vec<EffortLevel> = if let Some((entry, _)) =
         resolve_model(&catalog.models, model.unwrap_or(""))
+        && !entry.effort_levels.is_empty()
+    {
+        entry.effort_levels.clone()
+    } else if matches!(adapter, AdapterKind::Pi | AdapterKind::Opencode)
+        && let Some(slug) = model.unwrap_or("").strip_prefix("openrouter/")
+        && let Some((entry, _)) = resolve_model(&catalogs.openrouter_models(), slug)
         && !entry.effort_levels.is_empty()
     {
         entry.effort_levels.clone()
@@ -2297,5 +2313,76 @@ mod tests {
             &state.view,
             StandaloneChatView::Compose { buffer, .. } if buffer == "Follow-up draft in progress"
         ));
+    }
+
+    #[test]
+    fn model_choices_preserves_both_native_and_openrouter_when_bare_ids_overlap() {
+        use zerohead_core::harness::{
+            HarnessModels, ModelOption, ModelSource, OpenRouterModelsResult,
+        };
+
+        let mk_model = |id: &str, label: &str| ModelOption {
+            id: id.into(),
+            label: label.into(),
+            resolved_id: None,
+            description: None,
+            context_window: None,
+            is_default: false,
+            default_effort: Some(EffortLevel::Medium),
+            effort_levels: vec![EffortLevel::Medium, EffortLevel::High],
+            effort_model_ids: Default::default(),
+            secondary: false,
+            subscription_note: None,
+            source: ModelSource::Fallback,
+        };
+        let mut catalogs = ModelCatalogs::default();
+        for adapter in [AdapterKind::Pi, AdapterKind::Opencode] {
+            catalogs.harnesses.insert(
+                adapter,
+                HarnessModels {
+                    harness: adapter,
+                    source: ModelSource::Fallback,
+                    account_note: None,
+                    fetched_at: None,
+                    models: vec![
+                        mk_model("openai/gpt-5", "GPT-5"),
+                        mk_model("anthropic/claude-sonnet-4-5", "Claude Sonnet 4.5"),
+                    ],
+                    problem: None,
+                },
+            );
+        }
+        catalogs.openrouter = Some(OpenRouterModelsResult {
+            source: ModelSource::Fallback,
+            fetched_at: None,
+            problem: None,
+            models: vec![
+                mk_model("openai/gpt-5", "OpenAI: GPT-5"),
+                mk_model(
+                    "anthropic/claude-sonnet-4-5",
+                    "Anthropic: Claude Sonnet 4.5",
+                ),
+            ],
+        });
+
+        for adapter in [AdapterKind::Pi, AdapterKind::Opencode] {
+            let choices = model_choices(adapter, &catalogs);
+            let find_choice = |id: &str| {
+                choices
+                    .iter()
+                    .find(|(opt, _)| opt.as_deref() == Some(id))
+                    .map(|(_, label)| label.clone())
+            };
+
+            let native_gpt = find_choice("openai/gpt-5").expect("native openai/gpt-5");
+            let or_gpt = find_choice("openrouter/openai/gpt-5").expect("openrouter openai/gpt-5");
+            assert!(or_gpt.contains("OpenRouter") && !native_gpt.contains("OpenRouter"));
+
+            let native_sonnet = find_choice("anthropic/claude-sonnet-4-5")
+                .expect("native anthropic/claude-sonnet-4-5");
+            let or_sonnet = find_choice("openrouter/anthropic/claude-sonnet-4-5")
+                .expect("openrouter anthropic/claude-sonnet-4-5");
+            assert!(or_sonnet.contains("OpenRouter") && !native_sonnet.contains("OpenRouter"));
+        }
     }
 }

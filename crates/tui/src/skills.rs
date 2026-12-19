@@ -599,10 +599,16 @@ fn surface_label(surface: SlashSurface) -> &'static str {
 ///
 /// - Returns `None` when no loaded surface requires qualification.
 /// - Returns `"/<qualified>"` when every surface where the skill appears requires the exact same
-///   qualified alias.
-/// - Returns surface-labeled hints (`"chat: /company:review:2, tasks: /company:review:3"`) when
-///   qualification differs across surfaces or applies only on a subset of surfaces.
-pub fn format_collision_hint(collisions: &[SurfaceSkillCollision]) -> Option<String> {
+///   qualified alias and no other distinct skill in the merged catalog uses that alias.
+/// - Returns surface-labeled hints (`"chat: /company:review:2, assistants: /company:review:2"`)
+///   when qualification differs across surfaces, applies only on one surface, or shares the same
+///   qualified alias with another skill on different surfaces.
+pub fn format_collision_hint(
+    scope: SkillScope,
+    path: &str,
+    collisions: &[SurfaceSkillCollision],
+    all_collisions: &[(SkillScope, String, Vec<SurfaceSkillCollision>)],
+) -> Option<String> {
     let qualified: Vec<&SurfaceSkillCollision> = collisions
         .iter()
         .filter(|c| c.requires_qualification)
@@ -611,7 +617,14 @@ pub fn format_collision_hint(collisions: &[SurfaceSkillCollision]) -> Option<Str
         return None;
     }
     let first = qualified[0].qualified_name.as_str();
-    let all_surfaces_agree = qualified.len() == collisions.len()
+    let shared_with_other_skill = all_collisions
+        .iter()
+        .any(|(other_scope, other_path, list)| {
+            (*other_scope != scope || other_path.as_str() != path)
+                && list.iter().any(|c| c.qualified_name == first)
+        });
+    let all_surfaces_agree = !shared_with_other_skill
+        && qualified.len() == collisions.len()
         && qualified.iter().all(|c| c.qualified_name == first)
         && collisions.len() > 1;
     if all_surfaces_agree {
@@ -1130,6 +1143,8 @@ pub struct SkillsState {
     pub company_sources_gen: u64,
     pub harness_commands_gen: u64,
     pub control_catalog_gen: u64,
+    pub loading_personal_skills: bool,
+    pub loading_company_skills: bool,
     pub loading: bool,
     pub selected: usize,
     pub source_selected: usize,
@@ -1154,10 +1169,16 @@ impl SkillsState {
         self.detail_gen
     }
 
+    fn sync_loading(&mut self) {
+        self.loading = self.loading_personal_skills || self.loading_company_skills;
+    }
+
     pub fn invalidate_company(&mut self) {
         self.loaded_company_skills_id = None;
         self.loaded_company_sources_id = None;
         self.loaded_control_catalog_company = None;
+        self.loading_company_skills = false;
+        self.sync_loading();
         self.company_skills_gen = self.company_skills_gen.wrapping_add(1);
         self.company_sources_gen = self.company_sources_gen.wrapping_add(1);
         self.control_catalog_gen = self.control_catalog_gen.wrapping_add(1);
@@ -1167,6 +1188,8 @@ impl SkillsState {
         self.loaded_personal_skills = false;
         self.loaded_personal_sources = false;
         self.loaded_control_catalog_company = None;
+        self.loading_personal_skills = false;
+        self.sync_loading();
         self.personal_skills_gen = self.personal_skills_gen.wrapping_add(1);
         self.personal_sources_gen = self.personal_sources_gen.wrapping_add(1);
         self.control_catalog_gen = self.control_catalog_gen.wrapping_add(1);
@@ -1239,6 +1262,7 @@ impl SkillsState {
         if api_level >= PERSONAL_SKILLS_API_LEVEL {
             if !self.loaded_personal_skills {
                 self.personal_skills_gen = self.personal_skills_gen.wrapping_add(1);
+                self.loading_personal_skills = true;
                 calls.push(SkillsCall::ListPersonal {
                     load_gen: self.personal_skills_gen,
                 });
@@ -1255,6 +1279,7 @@ impl SkillsState {
         {
             if self.loaded_company_skills_id.as_ref() != Some(cid) {
                 self.company_skills_gen = self.company_skills_gen.wrapping_add(1);
+                self.loading_company_skills = true;
                 calls.push(SkillsCall::ListCompany {
                     load_gen: self.company_skills_gen,
                     company_id: cid.clone(),
@@ -1285,9 +1310,7 @@ impl SkillsState {
                 });
             }
         }
-        if !calls.is_empty() {
-            self.loading = true;
-        }
+        self.sync_loading();
         calls
     }
 
@@ -1357,7 +1380,14 @@ impl SkillsState {
                 .server_skill_collisions
                 .iter()
                 .find(|(scope, path, _)| *scope == s.scope && path.as_str() == s.path.as_str())
-                .and_then(|(_, _, collisions)| format_collision_hint(collisions));
+                .and_then(|(_, _, collisions)| {
+                    format_collision_hint(
+                        s.scope,
+                        &s.path,
+                        collisions,
+                        &self.server_skill_collisions,
+                    )
+                });
             out.push((s, qualified));
         }
         out
@@ -1397,7 +1427,8 @@ impl SkillsState {
                 if load_gen != self.personal_skills_gen {
                     return Vec::new();
                 }
-                self.loading = false;
+                self.loading_personal_skills = false;
+                self.sync_loading();
                 match result {
                     Ok(skills) => {
                         self.loaded_personal_skills = true;
@@ -1415,7 +1446,8 @@ impl SkillsState {
                 if load_gen != self.company_skills_gen || active_company_id != Some(&company_id) {
                     return Vec::new();
                 }
-                self.loading = false;
+                self.loading_company_skills = false;
+                self.sync_loading();
                 match result {
                     Ok(skills) => {
                         self.loaded_company_skills_id = Some(company_id);
@@ -1463,7 +1495,6 @@ impl SkillsState {
                 if load_gen != self.harness_commands_gen {
                     return Vec::new();
                 }
-                self.loading = false;
                 match result {
                     Ok(catalogs) => {
                         self.loaded_harness_commands = true;
@@ -2110,7 +2141,6 @@ impl SkillsState {
                     return Some(SkillsEffect::Handled);
                 }
                 self.harness_commands_gen = self.harness_commands_gen.wrapping_add(1);
-                self.loading = true;
                 self.error = None;
                 Some(SkillsEffect::Calls(vec![SkillsCall::LoadHarnessCommands {
                     load_gen: self.harness_commands_gen,
@@ -2741,16 +2771,50 @@ impl SkillsState {
     }
 }
 
+fn scan_http_url_end(bytes: &[u8], start: usize) -> Option<usize> {
+    let rest = bytes.get(start..)?;
+    let prefix_len = if rest.len() >= 8 && rest[..8].eq_ignore_ascii_case(b"https://") {
+        8
+    } else if rest.len() >= 7 && rest[..7].eq_ignore_ascii_case(b"http://") {
+        7
+    } else {
+        return None;
+    };
+    let mut end = start + prefix_len;
+    while end < bytes.len()
+        && !bytes[end].is_ascii_whitespace()
+        && !matches!(
+            bytes[end],
+            b'`' | b'"' | b'\'' | b')' | b']' | b'}' | b'>' | b',' | b';'
+        )
+    {
+        end += 1;
+    }
+    Some(end)
+}
+
 /// Returns true when `text` appears to contain a host filesystem path (any Unix absolute path,
-/// including paths with spaces such as `/Private Folder/skills`, home-relative `~/`, Windows
-/// drive/UNC paths, or relative parent paths), without relying on a hardcoded list of top-level
-/// Unix directories.
+/// home-relative `~/`, Windows drive or UNC path, `file://` URL, or dot-relative path), while
+/// preserving relative vault paths (`Update skills/review.md`) and `http(s)://` URLs.
 pub fn contains_host_path(text: &str) -> bool {
     if text.contains('\\') || text.contains("~/") || text.contains("../") || text.contains("./") {
         return true;
     }
+    if text.to_ascii_lowercase().contains("file://") {
+        return true;
+    }
     let bytes = text.as_bytes();
-    for i in 0..bytes.len() {
+    let mut i = 0;
+    while i < bytes.len() {
+        // Skip `http://` and `https://` URLs so their slashes do not trigger absolute-path
+        // redaction.
+        if bytes[i].is_ascii_alphabetic()
+            && (i == 0 || !bytes[i - 1].is_ascii_alphanumeric())
+            && let Some(url_end) = scan_http_url_end(bytes, i)
+        {
+            i = url_end;
+            continue;
+        }
         // Windows drive prefix (`C:/` or `C:\`).
         if i + 2 < bytes.len()
             && bytes[i].is_ascii_alphabetic()
@@ -2760,53 +2824,40 @@ pub fn contains_host_path(text: &str) -> bool {
         {
             return true;
         }
-        // Unix absolute path starting with `/` (either at start of string or after
-        // whitespace/punctuation like backtick, quote, paren, colon, equals).
+        // Conservatively treat any Unix absolute path starting with `/` (at start of string or
+        // after whitespace, quote, or delimiter and followed by a non-whitespace path character)
+        // as a potential host path so punctuated or single-component spaced paths cannot leak.
         if bytes[i] == b'/' {
             let preceded_by_delim = i == 0
                 || matches!(
                     bytes[i - 1],
-                    b' ' | b'\t' | b'\n' | b'`' | b'"' | b'\'' | b'(' | b'[' | b':' | b'=' | b','
+                    b' ' | b'\t'
+                        | b'\n'
+                        | b'\r'
+                        | b'`'
+                        | b'"'
+                        | b'\''
+                        | b'('
+                        | b'['
+                        | b'{'
+                        | b'<'
+                        | b':'
+                        | b'='
+                        | b','
+                        | b';'
                 );
-            if !preceded_by_delim {
-                continue;
-            }
-            let rest = &text[i + 1..];
-            let Some(first_ch) = rest.chars().next() else {
-                continue;
-            };
-            if first_ch.is_whitespace() || matches!(first_ch, '/' | '`' | '"' | '\'' | ')' | ']') {
-                continue;
-            }
-            // Scan forward on the same line until closing quote/bracket/punctuation. A subsequent
-            // `/` directly preceded by a non-whitespace path character matches both unspaced
-            // (`/mnt/private/playbooks`) and spaced (`/Private Folder/skills`) absolute paths
-            // without matching unrelated slash commands like `Use /model or /effort`.
-            let span_end = rest
-                .find(['\n', '\r', '`', '"', '\'', ')', ']', ';'])
-                .unwrap_or(rest.len());
-            let span = &rest[..span_end];
-            let has_path_subsegment = span.as_bytes().iter().enumerate().any(|(idx, &b)| {
-                b == b'/'
-                    && idx > 0
-                    && !span.as_bytes()[idx - 1].is_ascii_whitespace()
-                    && span.as_bytes()[idx - 1] != b'/'
-                    && span.as_bytes()[idx - 1] != b':'
-            });
-            let prefix_lower = text[..i].trim_end().to_ascii_lowercase();
-            let preceded_by_path_word = prefix_lower.ends_with("from")
-                || prefix_lower.ends_with("folder")
-                || prefix_lower.ends_with("directory")
-                || prefix_lower.ends_with("path")
-                || prefix_lower.ends_with("to")
-                || prefix_lower.ends_with("in");
-            if has_path_subsegment
-                || (i > 0 && matches!(bytes[i - 1], b'`' | b'"' | b'\''))
-                || preceded_by_path_word
+            if preceded_by_delim
+                && let Some(first_ch) = text[i + 1..].chars().next()
+                && !first_ch.is_whitespace()
+                && !matches!(
+                    first_ch,
+                    '/' | '`' | '"' | '\'' | ')' | ']' | '}' | '>' | ',' | ';'
+                )
             {
                 return true;
             }
         }
+        i += 1;
     }
     false
 }
@@ -3080,18 +3131,53 @@ mod tests {
             "Undo: Import 1 skill from /mnt/private/playbooks"
         ));
         assert!(contains_host_path("Moved to /Private Folder/skills"));
+        assert!(contains_host_path("Synced /Client's Files/playbooks"));
+        assert!(contains_host_path("Saved /Private Folder"));
+        assert!(contains_host_path(
+            "Imported from /Users/Alice (Work)/My's Skills/foo.md"
+        ));
         assert!(contains_host_path("~/Private Folder/skills"));
         assert!(contains_host_path("C:\\Users\\Alice Smith\\skills"));
+        assert!(contains_host_path("C:\\Users\\Alice's PC\\Private Folder"));
+        assert!(contains_host_path("\\\\fileserver\\share\\Private Folder"));
         assert!(contains_host_path(
             "could not open folder `/srv/team/skills`: No such file or directory"
         ));
         assert!(contains_host_path("Import 2 skills from C:\\Users\\a\\s"));
         assert!(!contains_host_path("Update skills/triage.md"));
-        assert!(!contains_host_path("Use /model or /effort"));
+        assert!(!contains_host_path("Update skills/review.md"));
+        assert!(!contains_host_path("https://example.com/docs"));
+        assert!(!contains_host_path(
+            "Reference https://example.com/docs/guide in skills/review.md"
+        ));
 
-        let redacted_spaced = redact_remote_history_message("Moved to /Private Folder/skills");
-        assert!(!redacted_spaced.contains("/Private Folder/skills"));
-        assert!(redacted_spaced.contains("local path hidden"));
+        for leaked in [
+            "Moved to /Private Folder/skills",
+            "Synced /Client's Files/playbooks",
+            "Saved /Private Folder",
+            "Imported from /Users/Alice (Work)/My's Skills/foo.md",
+            "C:\\Users\\Alice's PC\\Private Folder",
+        ] {
+            let redacted = redact_remote_history_message(leaked);
+            assert!(
+                redacted.contains("local path hidden"),
+                "expected redaction for `{leaked}`, got `{redacted}`"
+            );
+            assert!(
+                !redacted.contains("Private")
+                    && !redacted.contains("Client's")
+                    && !redacted.contains("Alice"),
+                "host path leaked in `{redacted}`"
+            );
+        }
+        assert_eq!(
+            redact_remote_history_message("Update skills/review.md"),
+            "Update skills/review.md"
+        );
+        assert_eq!(
+            redact_remote_history_message("https://example.com/docs"),
+            "https://example.com/docs"
+        );
 
         let redacted_undo =
             redact_remote_history_message("Undo: Import 1 skill from /mnt/private/playbooks");
@@ -3528,6 +3614,256 @@ mod tests {
             alias_of(&skill_tasks.path).as_deref(),
             Some("tasks: /company:review:2")
         );
+    }
+
+    #[test]
+    fn disjoint_surface_collision_aliases_keep_surface_labels() {
+        let mut state = SkillsState::default();
+        let cid = CompanyId::from("co-disjoint");
+        let skill_a = sample_skill(SkillScope::Company, "a", "review");
+        let skill_b = sample_skill(SkillScope::Company, "b", "review");
+        let skill_c = sample_skill(SkillScope::Company, "c", "review");
+        state.company_skills = vec![skill_a.clone(), skill_b.clone(), skill_c.clone()];
+
+        let mk_entry = |path: &str, qualified: &str, req: bool| SlashEntry {
+            name: "review".into(),
+            qualified_name: qualified.into(),
+            requires_qualification: req,
+            kind: SlashKind::Skill,
+            execution_mode: SlashExecutionMode::SkillExpansion,
+            label: "review".into(),
+            description: String::new(),
+            argument_hint: None,
+            picker: None,
+            skill_scope: Some(SkillScope::Company),
+            skill_path: Some(path.into()),
+            team_id: None,
+            connector_statuses: Vec::new(),
+            harness: None,
+            runs_without_args: true,
+        };
+
+        // `a.md` is on All surfaces (`/review`).
+        // `b.md` is on Chat + Assistants (`/company:review:2`).
+        // `c.md` is on Tasks + Bridge (`/company:review:2`).
+        let merged = merge_surface_catalogs(vec![
+            (
+                SlashSurface::Chat,
+                Ok(vec![
+                    mk_entry(&skill_a.path, "company:review", false),
+                    mk_entry(&skill_b.path, "company:review:2", true),
+                ]),
+            ),
+            (
+                SlashSurface::Assistants,
+                Ok(vec![
+                    mk_entry(&skill_a.path, "company:review", false),
+                    mk_entry(&skill_b.path, "company:review:2", true),
+                ]),
+            ),
+            (
+                SlashSurface::Tasks,
+                Ok(vec![
+                    mk_entry(&skill_a.path, "company:review", false),
+                    mk_entry(&skill_c.path, "company:review:2", true),
+                ]),
+            ),
+            (
+                SlashSurface::Bridge,
+                Ok(vec![
+                    mk_entry(&skill_a.path, "company:review", false),
+                    mk_entry(&skill_c.path, "company:review:2", true),
+                ]),
+            ),
+        ])
+        .expect("all surfaces succeeded");
+        assert!(merged.complete);
+
+        let calls = state.ensure_loaded(56, Some(&cid));
+        let cat_gen = calls
+            .iter()
+            .find_map(|c| match c {
+                SkillsCall::LoadControlCatalog { load_gen, .. } => Some(*load_gen),
+                _ => None,
+            })
+            .expect("expected LoadControlCatalog");
+        let _ = state.apply(
+            SkillsResult::ControlCatalogLoaded {
+                load_gen: cat_gen,
+                company_id: Some(cid),
+                result: Ok(merged),
+            },
+            Some(&CompanyId::from("co-disjoint")),
+            56,
+            false,
+        );
+
+        let filtered = state.filtered_skills(&[]);
+        let alias_of = |path: &str| {
+            filtered
+                .iter()
+                .find(|(s, _)| s.path == path)
+                .and_then(|(_, q)| q.clone())
+        };
+        assert_eq!(alias_of(&skill_a.path), None);
+        let hint_b = alias_of(&skill_b.path).expect("b.md must show a qualified alias");
+        let hint_c = alias_of(&skill_c.path).expect("c.md must show a qualified alias");
+        assert_eq!(
+            hint_b,
+            "chat: /company:review:2, assistants: /company:review:2"
+        );
+        assert_eq!(
+            hint_c,
+            "tasks: /company:review:2, bridge: /company:review:2"
+        );
+        assert_ne!(hint_b, hint_c);
+    }
+
+    #[test]
+    fn catalog_only_retry_does_not_leave_empty_skills_list_stuck_loading() {
+        let mut state = SkillsState::default();
+        let cid = CompanyId::from("co-empty");
+        let calls = state.ensure_loaded(56, Some(&cid));
+        assert!(state.loading);
+
+        let p_gen = calls
+            .iter()
+            .find_map(|c| match c {
+                SkillsCall::ListPersonal { load_gen } => Some(*load_gen),
+                _ => None,
+            })
+            .unwrap();
+        let c_gen = calls
+            .iter()
+            .find_map(|c| match c {
+                SkillsCall::ListCompany { load_gen, .. } => Some(*load_gen),
+                _ => None,
+            })
+            .unwrap();
+        let ps_gen = calls
+            .iter()
+            .find_map(|c| match c {
+                SkillsCall::ListPersonalSources { load_gen } => Some(*load_gen),
+                _ => None,
+            })
+            .unwrap();
+        let cs_gen = calls
+            .iter()
+            .find_map(|c| match c {
+                SkillsCall::ListCompanySources { load_gen, .. } => Some(*load_gen),
+                _ => None,
+            })
+            .unwrap();
+        let h_gen = calls
+            .iter()
+            .find_map(|c| match c {
+                SkillsCall::LoadHarnessCommands { load_gen, .. } => Some(*load_gen),
+                _ => None,
+            })
+            .unwrap();
+        let cat_gen = calls
+            .iter()
+            .find_map(|c| match c {
+                SkillsCall::LoadControlCatalog { load_gen, .. } => Some(*load_gen),
+                _ => None,
+            })
+            .unwrap();
+
+        // Both skill lists succeed empty, sources and harness commands succeed, but catalog is
+        // incomplete due to a supplementary surface error.
+        let _ = state.apply(
+            SkillsResult::PersonalListed {
+                load_gen: p_gen,
+                result: Ok(Vec::new()),
+            },
+            Some(&cid),
+            56,
+            false,
+        );
+        // Still loading because company skills list has not arrived yet.
+        assert!(state.loading);
+        let _ = state.apply(
+            SkillsResult::CompanyListed {
+                load_gen: c_gen,
+                company_id: cid.clone(),
+                result: Ok(Vec::new()),
+            },
+            Some(&cid),
+            56,
+            false,
+        );
+        assert!(!state.loading);
+        let _ = state.apply(
+            SkillsResult::PersonalSourcesListed {
+                load_gen: ps_gen,
+                result: Ok(Vec::new()),
+            },
+            Some(&cid),
+            56,
+            false,
+        );
+        let _ = state.apply(
+            SkillsResult::CompanySourcesListed {
+                load_gen: cs_gen,
+                company_id: cid.clone(),
+                result: Ok(Vec::new()),
+            },
+            Some(&cid),
+            56,
+            false,
+        );
+        let _ = state.apply(
+            SkillsResult::HarnessCommandsLoaded {
+                load_gen: h_gen,
+                refreshed: false,
+                result: Ok(Vec::new()),
+            },
+            Some(&cid),
+            56,
+            false,
+        );
+        let _ = state.apply(
+            SkillsResult::ControlCatalogLoaded {
+                load_gen: cat_gen,
+                company_id: Some(cid.clone()),
+                result: Ok(MergedSkillCatalog {
+                    control_commands: Vec::new(),
+                    skill_collisions: Vec::new(),
+                    complete: false,
+                }),
+            },
+            Some(&cid),
+            56,
+            false,
+        );
+        assert!(!state.loading);
+
+        // Retrying schedules ONLY `LoadControlCatalog`. It must not set or leave `loading = true`
+        // on the empty skills list.
+        let retry_calls = state.ensure_loaded(56, Some(&cid));
+        assert_eq!(retry_calls.len(), 1);
+        let retry_cat_gen = match &retry_calls[0] {
+            SkillsCall::LoadControlCatalog { load_gen, .. } => *load_gen,
+            other => panic!("expected catalog-only retry, got {other:?}"),
+        };
+        assert!(!state.loading);
+
+        let _ = state.apply(
+            SkillsResult::ControlCatalogLoaded {
+                load_gen: retry_cat_gen,
+                company_id: Some(cid.clone()),
+                result: Ok(MergedSkillCatalog {
+                    control_commands: Vec::new(),
+                    skill_collisions: Vec::new(),
+                    complete: true,
+                }),
+            },
+            Some(&cid),
+            56,
+            false,
+        );
+        assert!(!state.loading);
+        assert_eq!(state.loaded_control_catalog_company, Some(Some(cid)));
     }
 
     #[test]

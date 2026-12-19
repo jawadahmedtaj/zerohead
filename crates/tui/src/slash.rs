@@ -757,35 +757,31 @@ pub fn picker_options(picker: &str, ctx: &PickerContext<'_>) -> Vec<PickerOption
             let Some(adapter) = ctx.adapter else {
                 return Vec::new();
             };
-            let mut out: Vec<PickerOption> = ctx
-                .model_catalogs
-                .harness_catalog(adapter)
-                .models
-                .into_iter()
-                .map(|m| PickerOption {
-                    label: if m.label.trim().is_empty() {
-                        m.id.clone()
-                    } else {
-                        m.label
-                    },
-                    value: m.id,
-                })
-                .collect();
+            let mut out: Vec<PickerOption> = Vec::new();
+            for m in ctx.model_catalogs.harness_catalog(adapter).models {
+                if out.iter().any(|existing| existing.value == m.id) {
+                    continue;
+                }
+                let label = if m.label.trim().is_empty() {
+                    m.id.clone()
+                } else {
+                    m.label
+                };
+                out.push(PickerOption { label, value: m.id });
+            }
             if matches!(adapter, AdapterKind::Pi | AdapterKind::Opencode) {
                 for m in ctx.model_catalogs.openrouter_models() {
                     let value = format_openrouter_model_id(adapter, &m.id);
-                    if !out
-                        .iter()
-                        .any(|existing| existing.value == value || existing.value == m.id)
-                    {
-                        out.push(PickerOption {
-                            label: if m.label.trim().is_empty() {
-                                value.clone()
-                            } else {
-                                m.label
-                            },
-                            value,
-                        });
+                    if !out.iter().any(|existing| existing.value == value) {
+                        let base = m.label.trim();
+                        let label = if base.is_empty() || base == value {
+                            format!("{value} (OpenRouter)")
+                        } else if base.to_ascii_lowercase().contains("openrouter") {
+                            base.to_owned()
+                        } else {
+                            format!("{base} (OpenRouter)")
+                        };
+                        out.push(PickerOption { label, value });
                     }
                 }
             }
@@ -1745,6 +1741,90 @@ mod tests {
                 .any(|o| o.value.starts_with("openrouter/")),
             "{claude_opts:?}"
         );
+    }
+
+    #[test]
+    fn model_picker_preserves_both_native_and_openrouter_when_bare_ids_overlap() {
+        let mk_model = |id: &str, label: &str| ModelOption {
+            id: id.into(),
+            label: label.into(),
+            resolved_id: None,
+            description: None,
+            context_window: None,
+            is_default: false,
+            default_effort: Some(EffortLevel::Medium),
+            effort_levels: vec![EffortLevel::Medium, EffortLevel::High],
+            effort_model_ids: Default::default(),
+            secondary: false,
+            subscription_note: None,
+            source: ModelSource::Discovered,
+        };
+        let mut catalogs = ModelCatalogs::default();
+        for adapter in [AdapterKind::Pi, AdapterKind::Opencode] {
+            catalogs.harnesses.insert(
+                adapter,
+                HarnessModels {
+                    harness: adapter,
+                    source: ModelSource::Discovered,
+                    account_note: None,
+                    fetched_at: Some(0),
+                    models: vec![
+                        mk_model("openai/gpt-5", "GPT-5"),
+                        mk_model("anthropic/claude-sonnet-4-5", "Claude Sonnet 4.5"),
+                    ],
+                    problem: None,
+                },
+            );
+        }
+        catalogs.openrouter = Some(zerohead_core::harness::OpenRouterModelsResult {
+            source: ModelSource::Discovered,
+            fetched_at: Some(0),
+            problem: None,
+            models: vec![
+                mk_model("openai/gpt-5", "OpenAI: GPT-5"),
+                mk_model(
+                    "anthropic/claude-sonnet-4-5",
+                    "Anthropic: Claude Sonnet 4.5",
+                ),
+            ],
+        });
+
+        for adapter in [AdapterKind::Pi, AdapterKind::Opencode] {
+            let ctx = PickerContext {
+                adapter: Some(adapter),
+                active_model: None,
+                model_catalogs: &catalogs,
+                harnesses: &[],
+                companies: &[],
+            };
+            let opts = picker_options("model", &ctx);
+            let native_gpt = opts
+                .iter()
+                .find(|o| o.value == "openai/gpt-5")
+                .expect("native openai/gpt-5 must remain");
+            let or_gpt = opts
+                .iter()
+                .find(|o| o.value == "openrouter/openai/gpt-5")
+                .expect("OpenRouter openai/gpt-5 must not be suppressed");
+            assert!(
+                or_gpt.label.contains("OpenRouter") && !native_gpt.label.contains("OpenRouter"),
+                "labels should distinguish providers: native={native_gpt:?}, openrouter={or_gpt:?}"
+            );
+
+            let native_sonnet = opts
+                .iter()
+                .find(|o| o.value == "anthropic/claude-sonnet-4-5")
+                .expect("native anthropic/claude-sonnet-4-5 must remain");
+            let or_sonnet = opts
+                .iter()
+                .find(|o| o.value == "openrouter/anthropic/claude-sonnet-4-5")
+                .expect("OpenRouter anthropic/claude-sonnet-4-5 must not be suppressed");
+            assert!(
+                or_sonnet.label.contains("OpenRouter")
+                    && !native_sonnet.label.contains("OpenRouter"),
+                "labels should distinguish providers: native={native_sonnet:?}, openrouter={or_sonnet:?}"
+            );
+        }
     }
 
     #[test]
