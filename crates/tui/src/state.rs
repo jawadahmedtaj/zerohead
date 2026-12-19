@@ -3818,16 +3818,20 @@ impl AppState {
                 .iter()
                 .find(|t| t.id.as_str() == open_id)
         {
-            let adapter = task
+            let assignee = task
                 .assignee_agent_id
                 .as_ref()
-                .and_then(|id| self.company_data.agents.iter().find(|a| &a.id == id))
-                .map(|a| a.adapter);
+                .and_then(|id| self.company_data.agents.iter().find(|a| &a.id == id));
+            let adapter = assignee.map(|a| a.adapter);
+            let team_id = assignee
+                .and_then(|a| a.team_id.clone())
+                .or_else(|| task.assignee_team_id.clone());
             if let Some(call) = self.slash.ensure_catalog(
                 crate::slash::CatalogKey {
                     surface: zerohead_core::SlashSurface::Tasks,
                     company_id: Some(company_id.clone()),
                     agent_id: task.assignee_agent_id.clone(),
+                    team_id,
                     chat_id: None,
                     adapter,
                 },
@@ -4648,6 +4652,7 @@ impl AppState {
                     surface: zerohead_core::SlashSurface::Assistants,
                     company_id: Some(company_id.clone()),
                     agent_id: Some(agent.id.clone()),
+                    team_id: agent.team_id.clone(),
                     chat_id: None,
                     adapter: Some(agent.adapter),
                 },
@@ -4839,6 +4844,7 @@ impl AppState {
                     surface: zerohead_core::SlashSurface::Chat,
                     company_id: company_id.clone(),
                     agent_id: None,
+                    team_id: None,
                     chat_id: chat_id.clone(),
                     adapter: Some(*adapter),
                 },
@@ -5082,9 +5088,9 @@ impl AppState {
                                 next_effort = None;
                             }
                             Some(crate::slash::format_openrouter_model_id(adapter, &opt.id))
-                        } else if arg.starts_with("openrouter/") || arg.contains('/') {
-                            Some(crate::slash::format_openrouter_model_id(adapter, arg))
                         } else {
+                            // Keep custom provider model IDs (e.g. `ollama/local-llama`) verbatim
+                            // instead of rewriting them under `openrouter/`.
                             Some(arg.to_owned())
                         }
                     } else if harness_catalog.is_empty() {
@@ -5223,6 +5229,7 @@ impl AppState {
                             surface: zerohead_core::SlashSurface::Chat,
                             company_id,
                             agent_id: None,
+                            team_id: None,
                             chat_id: None,
                             adapter: Some(next_adapter),
                         },
@@ -5297,6 +5304,7 @@ impl AppState {
                             surface: zerohead_core::SlashSurface::Chat,
                             company_id: next_company,
                             agent_id: None,
+                            team_id: None,
                             chat_id: None,
                             adapter: Some(adapter),
                         },
@@ -5563,11 +5571,9 @@ impl AppState {
                 original_input,
                 result,
             } => {
+                // Completely ignore stale responses without mutating composer flags owned by a
+                // newer ordinary send or a slash request handed off via `DispatchReady`.
                 if request_gen != self.slash.request_gen {
-                    // Release composer busy flags if no newer slash request is in flight.
-                    if !self.slash.busy {
-                        self.release_slash_submission(Some(&target));
-                    }
                     return ActionPostEffect::None;
                 }
                 if !self.slash_target_matches_context(&target) {
@@ -5778,6 +5784,7 @@ impl AppState {
                         surface: zerohead_core::SlashSurface::Chat,
                         company_id: resolved_company,
                         agent_id: None,
+                        team_id: None,
                         chat_id: chat_id.clone(),
                         adapter: Some(*adapter),
                     })
@@ -5804,6 +5811,7 @@ impl AppState {
                     surface: zerohead_core::SlashSurface::Assistants,
                     company_id: Some(company_id.clone()),
                     agent_id: Some(agent.id.clone()),
+                    team_id: agent.team_id.clone(),
                     chat_id: None,
                     adapter: Some(agent.adapter),
                 })
@@ -5819,15 +5827,19 @@ impl AppState {
                     .tasks
                     .iter()
                     .find(|t| t.id.as_str() == open_id)?;
-                let adapter = task
+                let assignee = task
                     .assignee_agent_id
                     .as_ref()
-                    .and_then(|id| self.company_data.agents.iter().find(|a| &a.id == id))
-                    .map(|a| a.adapter);
+                    .and_then(|id| self.company_data.agents.iter().find(|a| &a.id == id));
+                let adapter = assignee.map(|a| a.adapter);
+                let team_id = assignee
+                    .and_then(|a| a.team_id.clone())
+                    .or_else(|| task.assignee_team_id.clone());
                 Some(crate::slash::CatalogKey {
                     surface: zerohead_core::SlashSurface::Tasks,
                     company_id: Some(company_id.clone()),
                     agent_id: task.assignee_agent_id.clone(),
+                    team_id,
                     chat_id: None,
                     adapter,
                 })
@@ -6150,11 +6162,13 @@ impl AppState {
             }
             Event::TeamUpdated { team } => {
                 upsert_by_id(&mut self.company_data.teams, team.clone(), |t| &t.id, false);
-                EventSideEffect::None
+                self.slash.invalidate_catalog();
+                self.refresh_active_composer_catalog_if_changed()
             }
             Event::TeamDeleted { team_id } => {
                 self.company_data.teams.retain(|t| &t.id != team_id);
-                EventSideEffect::None
+                self.slash.invalidate_catalog();
+                self.refresh_active_composer_catalog_if_changed()
             }
             Event::CompanySettingsUpdated { settings } => {
                 self.company_data.own_instructions_company =
@@ -10959,7 +10973,27 @@ mod tests {
         )));
         assert!(!calls.iter().any(|c| matches!(c, Call::Slash(_))));
 
-        // 4. Pre-chat `/model` on Pi/OpenCode preserves `openrouter/` provider prefix.
+        // 4. Pre-chat `/model` on Pi/OpenCode prefixes verified OpenRouter catalog selections
+        //    while leaving custom provider IDs (like `ollama/local-llama`) untouched.
+        app.model_catalogs.openrouter = Some(zerohead_core::harness::OpenRouterModelsResult {
+            models: vec![zerohead_core::harness::ModelOption {
+                id: "anthropic/claude-sonnet-4-6".into(),
+                label: "Claude Sonnet 4.6".into(),
+                resolved_id: None,
+                description: None,
+                context_window: None,
+                effort_levels: vec![EffortLevel::Medium, EffortLevel::High],
+                default_effort: Some(EffortLevel::Medium),
+                effort_model_ids: std::collections::BTreeMap::new(),
+                is_default: false,
+                secondary: false,
+                subscription_note: None,
+                source: zerohead_core::harness::ModelSource::Discovered,
+            }],
+            fetched_at: Some(0),
+            source: zerohead_core::harness::ModelSource::Discovered,
+            problem: None,
+        });
         app.standalone_chat.view = crate::standalone_chat::StandaloneChatView::Compose {
             chat_id: None,
             adapter: AdapterKind::Opencode,
@@ -10969,13 +11003,22 @@ mod tests {
             buffer: "/model anthropic/claude-sonnet-4-6".into(),
         };
         assert_eq!(press(&mut app, KeyCode::Enter), KeyAction::None);
-        if let crate::standalone_chat::StandaloneChatView::Compose { model, .. } =
-            &app.standalone_chat.view
+        if let crate::standalone_chat::StandaloneChatView::Compose { model, buffer, .. } =
+            &mut app.standalone_chat.view
         {
             assert_eq!(
                 model.as_deref(),
                 Some("openrouter/anthropic/claude-sonnet-4-6")
             );
+            *buffer = "/model ollama/local-llama".into();
+        } else {
+            panic!("expected Compose view");
+        }
+        assert_eq!(press(&mut app, KeyCode::Enter), KeyAction::None);
+        if let crate::standalone_chat::StandaloneChatView::Compose { model, .. } =
+            &app.standalone_chat.view
+        {
+            assert_eq!(model.as_deref(), Some("ollama/local-llama"));
         } else {
             panic!("expected Compose view");
         }
@@ -11017,6 +11060,7 @@ mod tests {
             surface: SlashSurface::Chat,
             company_id: Some(cid.clone()),
             agent_id: None,
+            team_id: None,
             chat_id: None,
             adapter: Some(AdapterKind::ClaudeCode),
         });
@@ -11070,6 +11114,7 @@ mod tests {
             surface: SlashSurface::Chat,
             company_id: None,
             agent_id: None,
+            team_id: None,
             chat_id: None,
             adapter: Some(AdapterKind::ClaudeCode),
         });
@@ -11170,12 +11215,13 @@ mod tests {
             surface: SlashSurface::Tasks,
             company_id: Some(cid.clone()),
             agent_id: None,
+            team_id: None,
             chat_id: None,
             adapter: None,
         });
         task.assignee_agent_id = Some(aid.clone());
         let eff = app.apply_event(&EventFrame {
-            company_id: cid,
+            company_id: cid.clone(),
             seq: 4,
             event: Event::TaskUpdated { task },
         });
@@ -11185,7 +11231,32 @@ mod tests {
                 if calls.iter().any(|c| matches!(
                     c,
                     Call::Slash(crate::slash::SlashCall::LoadCatalog { key, .. })
-                        if key.agent_id.as_ref() == Some(&aid) && key.adapter == Some(AdapterKind::ClaudeCode)
+                        if key.agent_id.as_ref() == Some(&aid)
+                            && key.team_id.is_none()
+                            && key.adapter == Some(AdapterKind::ClaudeCode)
+                ))
+        ));
+
+        // 5. Live AgentUpdated changing only the agent's team membership (same agent ID and
+        //    adapter) triggers a slash catalog reload with the updated `team_id`.
+        let team_eng = zerohead_core::TeamId::from("team-eng");
+        let mut updated_agent = app.company_data.agents[0].clone();
+        updated_agent.team_id = Some(team_eng.clone());
+        let eff = app.apply_event(&EventFrame {
+            company_id: cid,
+            seq: 5,
+            event: Event::AgentUpdated {
+                agent: updated_agent,
+            },
+        });
+        assert!(matches!(
+            eff,
+            EventSideEffect::Calls(ref calls)
+                if calls.iter().any(|c| matches!(
+                    c,
+                    Call::Slash(crate::slash::SlashCall::LoadCatalog { key, .. })
+                        if key.agent_id.as_ref() == Some(&aid)
+                            && key.team_id.as_ref() == Some(&team_eng)
                 ))
         ));
     }
@@ -11349,5 +11420,48 @@ mod tests {
         )));
         assert!(!app.slash.busy);
         assert!(!app.browse.comment_submitting);
+
+        // 4. Stale slash completion arriving while a newer ordinary send or handed-off
+        //    `DispatchReady` RPC is in flight must NOT unlock the newer submission's busy flag.
+        let stale_gen = app.slash.next_request_gen();
+        let _newer_gen = app.slash.next_request_gen();
+        app.slash.busy = false;
+        app.assistants.busy = true;
+        app.browse.comment_submitting = true;
+        let _ = app.apply_action_result(ActionResult::Slash(Box::new(
+            crate::slash::SlashResult::Executed {
+                request_gen: stale_gen,
+                target: crate::slash::SlashTarget::AssistantNewChat {
+                    company_id: CompanyId::from("co-m"),
+                    agent_id: AgentId::from("ag-m"),
+                },
+                original_input: "/model opus".into(),
+                result: Ok(SlashOutcome::ControlNotice {
+                    notice: "Late".into(),
+                    updated_chat: None,
+                    message: None,
+                    created_thread_id: None,
+                }),
+            },
+        )));
+        let _ = app.apply_action_result(ActionResult::Slash(Box::new(
+            crate::slash::SlashResult::Executed {
+                request_gen: stale_gen,
+                target: crate::slash::SlashTarget::TaskComment {
+                    company_id: CompanyId::from("co-m"),
+                    task_id: TaskId::from("t-m"),
+                    reopen: false,
+                },
+                original_input: "/model opus".into(),
+                result: Ok(SlashOutcome::ControlNotice {
+                    notice: "Late".into(),
+                    updated_chat: None,
+                    message: None,
+                    created_thread_id: None,
+                }),
+            },
+        )));
+        assert!(app.assistants.busy);
+        assert!(app.browse.comment_submitting);
     }
 }

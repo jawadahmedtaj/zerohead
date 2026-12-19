@@ -512,11 +512,13 @@ impl StandaloneChatState {
                         {
                             c.is_running = true;
                         }
-                        self.view = StandaloneChatView::Chat {
-                            chat_id,
-                            scroll: 0,
-                            follow_tail: true,
-                        };
+                        if !matches!(self.view, StandaloneChatView::Compose { .. }) {
+                            self.view = StandaloneChatView::Chat {
+                                chat_id,
+                                scroll: 0,
+                                follow_tail: true,
+                            };
+                        }
                     }
                     Err(err) => {
                         self.error = Some(err);
@@ -2215,5 +2217,85 @@ mod tests {
         );
         assert!(state.messages.is_empty());
         assert!(state.chats.iter().any(|c| c.id.as_str() == "chat-c"));
+    }
+
+    #[test]
+    fn delayed_sent_response_preserves_newer_composer_draft_in_same_chat() {
+        let chat = sample_chat();
+        let mut state = StandaloneChatState {
+            active_chat: Some(chat.clone()),
+            view: StandaloneChatView::Chat {
+                chat_id: chat.id.clone(),
+                scroll: 0,
+                follow_tail: true,
+            },
+            ..Default::default()
+        };
+        let catalogs = ModelCatalogs::default();
+        let send_gen = state.nav_gen;
+
+        // While awaiting the previous send response, the user presses `m` and types a new draft.
+        let _ = state.on_key(
+            KeyEvent::new(KeyCode::Char('m'), KeyModifiers::NONE),
+            &[],
+            &[AdapterKind::ClaudeCode],
+            &catalogs,
+            STANDALONE_CHAT_API_LEVEL,
+        );
+        if let StandaloneChatView::Compose { buffer, .. } = &mut state.view {
+            *buffer = "Follow-up draft in progress".into();
+        } else {
+            panic!("expected Compose view");
+        }
+
+        // Delayed `Sent` arrives for the same chat & nav_gen: messages merge while the composer
+        // and its draft remain intact.
+        state.apply(StandaloneChatResult::Sent {
+            nav_gen: send_gen,
+            chat_id: chat.id.clone(),
+            result: Ok(StandaloneChatSendResult {
+                user_message: StandaloneChatMessage {
+                    id: StandaloneChatMessageId::from("m-prev-u"),
+                    chat_id: chat.id.clone(),
+                    role: StandaloneChatRole::User,
+                    content: "Earlier prompt".into(),
+                    status: StandaloneChatMessageStatus::Complete,
+                    error: None,
+                    adapter: None,
+                    model: None,
+                    effort: None,
+                    input_tokens: None,
+                    output_tokens: None,
+                    cost_e7: None,
+                    message_kind: None,
+                    invocation: None,
+                    created_at: 1,
+                    finished_at: Some(1),
+                },
+                assistant_message: StandaloneChatMessage {
+                    id: StandaloneChatMessageId::from("m-prev-a"),
+                    chat_id: chat.id,
+                    role: StandaloneChatRole::Assistant,
+                    content: "Earlier reply".into(),
+                    status: StandaloneChatMessageStatus::Complete,
+                    error: None,
+                    adapter: Some(AdapterKind::ClaudeCode),
+                    model: None,
+                    effort: None,
+                    input_tokens: None,
+                    output_tokens: None,
+                    cost_e7: None,
+                    message_kind: None,
+                    invocation: None,
+                    created_at: 2,
+                    finished_at: Some(2),
+                },
+            }),
+        });
+        assert_eq!(state.messages.len(), 2);
+        assert!(matches!(
+            &state.view,
+            StandaloneChatView::Compose { buffer, .. } if buffer == "Follow-up draft in progress"
+        ));
     }
 }

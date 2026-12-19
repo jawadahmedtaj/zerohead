@@ -1451,7 +1451,7 @@ pub(crate) fn wrapped_line_count(lines: &[Line<'_>], width: u16) -> usize {
                         break;
                     }
                 }
-                let w = Span::raw(word).width();
+                let w = Span::raw(&word).width();
                 if col > 0 && col + pending_spaces + w > max_width {
                     rows += 1;
                     col = 0;
@@ -1463,17 +1463,19 @@ pub(crate) fn wrapped_line_count(lines: &[Line<'_>], width: u16) -> usize {
                 if w <= max_width - col {
                     col += w;
                 } else {
-                    let mut rem = w;
-                    while rem > 0 {
-                        let space = max_width - col;
-                        if rem <= space {
-                            col += rem;
-                            rem = 0;
-                        } else {
-                            rem -= space;
+                    // Wrap long words char-by-char by display width so wide (width-2) Unicode
+                    // characters never straddle an odd terminal column boundary.
+                    for ch in word.chars() {
+                        let mut buf = [0u8; 4];
+                        let cw = Span::raw(ch.encode_utf8(&mut buf) as &str).width();
+                        if cw == 0 {
+                            continue;
+                        }
+                        if col > 0 && col + cw > max_width {
                             rows += 1;
                             col = 0;
                         }
+                        col += cw.min(max_width);
                     }
                 }
             }
@@ -1518,4 +1520,22 @@ fn inset(area: Rect) -> Rect {
         area.width.saturating_sub(2),
         area.height,
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn wrapped_line_count_handles_wide_unicode_chars_at_odd_widths() {
+        // Five width-2 CJK characters have aggregate width 10, which fits 2 chars (width 4)
+        // per row at odd width 5 -> 3 visual rows (not 10 / 5 = 2).
+        let cjk = Line::from("漢字漢字漢");
+        assert_eq!(wrapped_line_count(std::slice::from_ref(&cjk), 5), 3);
+        assert_eq!(wrapped_line_count(std::slice::from_ref(&cjk), 4), 3);
+        assert_eq!(wrapped_line_count(std::slice::from_ref(&cjk), 3), 5);
+        // Mixed ASCII + wide char where the wide char must wrap before straddling column 5.
+        let mixed = Line::from("abc漢def");
+        assert_eq!(wrapped_line_count(&[mixed], 5), 2);
+    }
 }

@@ -397,7 +397,7 @@ fn render_list(frame: &mut Frame, area: Rect, app: &AppState, palette: &Palette)
         )];
         if let Some(q) = qualified {
             row1.push(Span::styled(
-                format!(" (/{})", clean(q)),
+                format!(" ({})", clean(q)),
                 Style::default().fg(palette.text_muted).bg(row_bg),
             ));
         }

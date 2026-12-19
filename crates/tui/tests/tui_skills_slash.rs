@@ -127,6 +127,7 @@ async fn dedicated_personal_skills_and_slash_commands_work_against_real_server()
         surface: SlashSurface::Chat,
         company_id: None,
         agent_id: None,
+        team_id: None,
         chat_id: None,
         adapter: Some(AdapterKind::ClaudeCode),
     };

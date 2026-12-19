@@ -517,6 +517,7 @@ impl AssistantsState {
                     Ok(created) => {
                         self.compose = None;
                         self.error = None;
+                        self.slash_notice = None;
                         self.notice = Some(format!("Started chat: {}", created.thread.title));
                         let tid = created.thread.id.clone();
                         self.view = AssistantsView::Chat {
@@ -755,6 +756,7 @@ impl AssistantsState {
                             draft: String::new(),
                         });
                         self.notice = None;
+                        self.slash_notice = None;
                         Some(AssistantsEffect::Handled)
                     }
                     KeyCode::Char('a') => {
@@ -1526,5 +1528,57 @@ mod tests {
                 run_id: RunId::from("r_live"),
             }])
         );
+
+        // Starting a new chat (`n`) and completing a new chat (`Created`) both clear `slash_notice`.
+        st.confirm_stop = None;
+        st.view = AssistantsView::List;
+        st.slash_notice = Some("Old slash notice".into());
+        let _ = st.on_key(key(KeyCode::Char('n')), &c, &agents, ASSISTANTS_API_LEVEL);
+        assert_eq!(st.slash_notice, None);
+
+        st.slash_notice = Some("Notice during create".into());
+        let _ = st.apply(
+            AssistantsResult::Created(Box::new(Ok(zerohead_core::AssistantsCreateThreadResult {
+                thread: zerohead_core::Task {
+                    id: TaskId::from("t-fresh"),
+                    number: 2,
+                    title: "Fresh chat".into(),
+                    description: String::new(),
+                    status: TaskStatus::Todo,
+                    priority: zerohead_core::TaskPriority::Medium,
+                    kind: zerohead_core::TaskKind::Chat,
+                    assignee_agent_id: Some(AgentId::from("a1")),
+                    assignee_team_id: None,
+                    asked_agent_id: None,
+                    project_id: None,
+                    parent_task_id: None,
+                    blocked_by: Vec::new(),
+                    created_by: zerohead_core::Actor::User,
+                    checkout_run_id: None,
+                    status_version: 1,
+                    last_message_at: Some(10),
+                    promoted_from_task_id: None,
+                    workspace_mode: None,
+                    model_override: None,
+                    effort_override: None,
+                    model_override_set_by: None,
+                    worktree: None,
+                    invoked_skill_path: None,
+                    invocation: None,
+                    created_at: 10,
+                    updated_at: 10,
+                },
+                comment: TaskComment {
+                    id: zerohead_core::CommentId::from("cm-1"),
+                    task_id: TaskId::from("t-fresh"),
+                    author: zerohead_core::Actor::User,
+                    body: "Hello".into(),
+                    invocation: None,
+                    created_at: 10,
+                },
+            }))),
+            Some(&c),
+        );
+        assert_eq!(st.slash_notice, None);
     }
 }

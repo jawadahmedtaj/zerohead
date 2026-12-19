@@ -13,7 +13,7 @@ use zerohead_core::harness::{EffortLevel, HarnessInfo, HarnessState};
 use zerohead_core::{
     AdapterKind, AgentId, Company, CompanyId, SkillScope, SlashCatalogParams, SlashCatalogResult,
     SlashEntry, SlashExecuteParams, SlashExecuteResult, SlashInvocation, SlashKind, SlashOutcome,
-    SlashSurface, StandaloneChatId, TaskId, enum_str,
+    SlashSurface, StandaloneChatId, TaskId, TeamId, enum_str,
 };
 
 use crate::client::RpcClient;
@@ -33,6 +33,7 @@ pub struct CatalogKey {
     pub surface: SlashSurface,
     pub company_id: Option<CompanyId>,
     pub agent_id: Option<AgentId>,
+    pub team_id: Option<TeamId>,
     pub chat_id: Option<StandaloneChatId>,
     pub adapter: Option<AdapterKind>,
 }
@@ -1322,6 +1323,7 @@ mod tests {
             surface: SlashSurface::Chat,
             company_id: None,
             agent_id: None,
+            team_id: None,
             chat_id: None,
             adapter: Some(AdapterKind::ClaudeCode),
         };

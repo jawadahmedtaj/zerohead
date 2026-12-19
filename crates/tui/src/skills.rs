@@ -497,6 +497,133 @@ impl SkillsCall {
     }
 }
 
+/// Surface-qualified collision record returned by `slash.catalog` for one `(scope, path)` skill.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SurfaceSkillCollision {
+    pub surface: SlashSurface,
+    pub requires_qualification: bool,
+    pub qualified_name: String,
+}
+
+/// Combined multi-surface catalog returned by `SkillsCall::LoadControlCatalog`.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct MergedSkillCatalog {
+    pub control_commands: Vec<SlashEntry>,
+    /// Per `(scope, path)` collision entries recorded independently per surface so surface-specific
+    /// collision suffixes are never collapsed inaccurately.
+    pub skill_collisions: Vec<(SkillScope, String, Vec<SurfaceSkillCollision>)>,
+    /// True only when every queried surface succeeded; when false, callers keep the catalog
+    /// retryable while still displaying data from succeeded surfaces.
+    pub complete: bool,
+}
+
+/// Merges per-surface `slash.catalog` responses while preserving surface-specific collision
+/// records and tracking whether any supplementary surface failed.
+pub fn merge_surface_catalogs(
+    surface_results: Vec<(SlashSurface, Result<Vec<SlashEntry>, String>)>,
+) -> Result<MergedSkillCatalog, String> {
+    let mut control_commands = Vec::new();
+    let mut skill_collisions: Vec<(SkillScope, String, Vec<SurfaceSkillCollision>)> = Vec::new();
+    let mut primary_ok = false;
+    let mut primary_err: Option<String> = None;
+    let mut complete = true;
+
+    for (surface, res) in surface_results {
+        match res {
+            Ok(entries) => {
+                if surface == SlashSurface::Chat {
+                    primary_ok = true;
+                    control_commands = entries
+                        .iter()
+                        .filter(|e| e.execution_mode == SlashExecutionMode::ControlPlane)
+                        .cloned()
+                        .collect();
+                }
+                for entry in entries {
+                    if entry.kind != SlashKind::Skill {
+                        continue;
+                    }
+                    let (Some(scope), Some(path)) = (entry.skill_scope, entry.skill_path) else {
+                        continue;
+                    };
+                    let record = SurfaceSkillCollision {
+                        surface,
+                        requires_qualification: entry.requires_qualification,
+                        qualified_name: entry.qualified_name,
+                    };
+                    if let Some((_, _, list)) = skill_collisions
+                        .iter_mut()
+                        .find(|(sc, p, _)| *sc == scope && *p == path)
+                    {
+                        if let Some(existing) = list.iter_mut().find(|c| c.surface == surface) {
+                            *existing = record;
+                        } else {
+                            list.push(record);
+                        }
+                    } else {
+                        skill_collisions.push((scope, path, vec![record]));
+                    }
+                }
+            }
+            Err(err) => {
+                complete = false;
+                if surface == SlashSurface::Chat {
+                    primary_err = Some(err);
+                }
+            }
+        }
+    }
+
+    if !primary_ok {
+        return Err(primary_err.unwrap_or_else(|| "Failed to load slash catalog.".into()));
+    }
+
+    Ok(MergedSkillCatalog {
+        control_commands,
+        skill_collisions,
+        complete,
+    })
+}
+
+fn surface_label(surface: SlashSurface) -> &'static str {
+    match surface {
+        SlashSurface::Chat => "chat",
+        SlashSurface::Assistants => "assistants",
+        SlashSurface::Tasks => "tasks",
+        SlashSurface::HomeDock => "home",
+        SlashSurface::Bridge => "bridge",
+    }
+}
+
+/// Formats a surface-accurate collision alias hint for a skill row.
+///
+/// - Returns `None` when no loaded surface requires qualification.
+/// - Returns `"/<qualified>"` when every surface where the skill appears requires the exact same
+///   qualified alias.
+/// - Returns surface-labeled hints (`"chat: /company:review:2, tasks: /company:review:3"`) when
+///   qualification differs across surfaces or applies only on a subset of surfaces.
+pub fn format_collision_hint(collisions: &[SurfaceSkillCollision]) -> Option<String> {
+    let qualified: Vec<&SurfaceSkillCollision> = collisions
+        .iter()
+        .filter(|c| c.requires_qualification)
+        .collect();
+    if qualified.is_empty() {
+        return None;
+    }
+    let first = qualified[0].qualified_name.as_str();
+    let all_surfaces_agree = qualified.len() == collisions.len()
+        && qualified.iter().all(|c| c.qualified_name == first)
+        && collisions.len() > 1;
+    if all_surfaces_agree {
+        return Some(format!("/{first}"));
+    }
+    let parts: Vec<String> = qualified
+        .iter()
+        .map(|c| format!("{}: /{}", surface_label(c.surface), c.qualified_name))
+        .collect();
+    Some(parts.join(", "))
+}
+
 #[derive(Debug, Clone)]
 pub enum SkillsResult {
     PersonalListed {
@@ -525,7 +652,7 @@ pub enum SkillsResult {
     ControlCatalogLoaded {
         load_gen: u64,
         company_id: Option<CompanyId>,
-        result: Result<Vec<SlashEntry>, String>,
+        result: Result<MergedSkillCatalog, String>,
     },
     DetailLoaded {
         request_gen: u64,
@@ -734,9 +861,10 @@ pub async fn execute(client: &RpcClient, call: SkillsCall) -> SkillsResult {
             load_gen,
             company_id,
         } => {
-            // Query `chat` first (covers control commands and chat skills), then merge `tasks`,
-            // `assistants`, and `bridge` when a company is active so skill collision status matches
-            // authoritative server resolution across surfaces.
+            // Query `chat` first (covers control commands and chat skills), then query `tasks`,
+            // `assistants`, and `bridge` when a company is active while preserving per-surface
+            // collision records and completeness.
+            let mut surface_results = Vec::new();
             let primary = client
                 .call::<_, SlashCatalogResult>(
                     "slash.catalog",
@@ -751,52 +879,32 @@ pub async fn execute(client: &RpcClient, call: SkillsCall) -> SkillsResult {
                 .await
                 .map(|r| r.entries)
                 .map_err(fmt_err);
-            let result = match primary {
-                Ok(mut entries) => {
-                    if company_id.is_some() {
-                        for surface in [
-                            SlashSurface::Tasks,
-                            SlashSurface::Assistants,
-                            SlashSurface::Bridge,
-                        ] {
-                            if let Ok(extra) = client
-                                .call::<_, SlashCatalogResult>(
-                                    "slash.catalog",
-                                    &SlashCatalogParams {
-                                        surface,
-                                        company_id: company_id.clone(),
-                                        agent_id: None,
-                                        chat_id: None,
-                                        adapter: None,
-                                    },
-                                )
-                                .await
-                            {
-                                for entry in extra.entries {
-                                    if entry.kind != SlashKind::Skill {
-                                        continue;
-                                    }
-                                    if let Some(existing) = entries.iter_mut().find(|e| {
-                                        e.kind == SlashKind::Skill
-                                            && e.skill_scope == entry.skill_scope
-                                            && e.skill_path == entry.skill_path
-                                    }) {
-                                        if entry.requires_qualification
-                                            && !existing.requires_qualification
-                                        {
-                                            *existing = entry;
-                                        }
-                                    } else {
-                                        entries.push(entry);
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    Ok(entries)
+            let primary_ok = primary.is_ok();
+            surface_results.push((SlashSurface::Chat, primary));
+            if primary_ok && company_id.is_some() {
+                for surface in [
+                    SlashSurface::Tasks,
+                    SlashSurface::Assistants,
+                    SlashSurface::Bridge,
+                ] {
+                    let extra = client
+                        .call::<_, SlashCatalogResult>(
+                            "slash.catalog",
+                            &SlashCatalogParams {
+                                surface,
+                                company_id: company_id.clone(),
+                                agent_id: None,
+                                chat_id: None,
+                                adapter: None,
+                            },
+                        )
+                        .await
+                        .map(|r| r.entries)
+                        .map_err(fmt_err);
+                    surface_results.push((surface, extra));
                 }
-                Err(e) => Err(e),
-            };
+            }
+            let result = merge_surface_catalogs(surface_results);
             SkillsResult::ControlCatalogLoaded {
                 load_gen,
                 company_id,
@@ -1007,9 +1115,9 @@ pub struct SkillsState {
     pub company_sources: Vec<SkillSource>,
     pub harness_commands: Vec<HarnessCommands>,
     pub control_commands: Vec<SlashEntry>,
-    /// Server-resolved skill entries from `slash.catalog`, used to show authoritative collision
-    /// aliases when available.
-    pub server_skill_entries: Vec<SlashEntry>,
+    /// Per-surface server-resolved skill collision entries from `slash.catalog`, keyed by
+    /// `(SkillScope, path)` so surface-specific collision suffixes stay accurate.
+    pub server_skill_collisions: Vec<(SkillScope, String, Vec<SurfaceSkillCollision>)>,
     pub loaded_personal_skills: bool,
     pub loaded_personal_sources: bool,
     pub loaded_company_skills_id: Option<CompanyId>,
@@ -1074,7 +1182,7 @@ impl SkillsState {
     pub fn reset_company(&mut self) {
         self.company_skills.clear();
         self.company_sources.clear();
-        self.server_skill_entries.clear();
+        self.server_skill_collisions.clear();
         self.invalidate_company();
         self.bump_detail_gen();
         if self.tab == SkillsTab::Company {
@@ -1244,19 +1352,12 @@ impl SkillsState {
                 }
             }
             // Only emit a collision-qualified alias when the loaded server `slash.catalog`
-            // explicitly reports `requires_qualification == true` for this skill.
+            // explicitly reports `requires_qualification == true` on at least one surface.
             let qualified = self
-                .server_skill_entries
+                .server_skill_collisions
                 .iter()
-                .find(|e| {
-                    e.skill_scope == Some(s.scope)
-                        && e.skill_path.as_deref() == Some(s.path.as_str())
-                })
-                .and_then(|entry| {
-                    entry
-                        .requires_qualification
-                        .then(|| entry.qualified_name.clone())
-                });
+                .find(|(scope, path, _)| *scope == s.scope && path.as_str() == s.path.as_str())
+                .and_then(|(_, _, collisions)| format_collision_hint(collisions));
             out.push((s, qualified));
         }
         out
@@ -1384,17 +1485,14 @@ impl SkillsState {
                 {
                     return Vec::new();
                 }
-                if let Ok(entries) = result {
-                    self.loaded_control_catalog_company = Some(company_id);
-                    self.control_commands = entries
-                        .iter()
-                        .filter(|e| e.execution_mode == SlashExecutionMode::ControlPlane)
-                        .cloned()
-                        .collect();
-                    self.server_skill_entries = entries
-                        .into_iter()
-                        .filter(|e| e.kind == SlashKind::Skill)
-                        .collect();
+                if let Ok(merged) = result {
+                    // Only cache the combined catalog as loaded when every queried surface
+                    // succeeded so partial supplementary surface failures remain retryable.
+                    if merged.complete {
+                        self.loaded_control_catalog_company = Some(company_id);
+                    }
+                    self.control_commands = merged.control_commands;
+                    self.server_skill_collisions = merged.skill_collisions;
                 }
                 Vec::new()
             }
@@ -1440,11 +1538,16 @@ impl SkillsState {
                 target,
                 result,
             } => {
-                let still_current = request_gen == self.detail_gen
-                    && (target == StorageTarget::Personal
-                        || company_id.as_ref() == active_company_id);
+                let matches_active_scope =
+                    target == StorageTarget::Personal || company_id.as_ref() == active_company_id;
+                let still_current = request_gen == self.detail_gen && matches_active_scope;
                 match *result {
                     Ok(saved) => {
+                        // A delayed save/copy into another company must not invalidate the active
+                        // company's pending list or catalog loads.
+                        if !matches_active_scope {
+                            return Vec::new();
+                        }
                         let path = saved.skill.summary.path.clone();
                         match target {
                             StorageTarget::Personal => self.invalidate_personal(),
@@ -1463,11 +1566,7 @@ impl SkillsState {
                             self.notice = Some(format!("Saved {path}."));
                             self.error = None;
                         }
-                        if target == StorageTarget::Personal
-                            || company_id.as_ref() == active_company_id
-                        {
-                            return self.ensure_loaded(api_level, active_company_id);
-                        }
+                        return self.ensure_loaded(api_level, active_company_id);
                     }
                     Err(e) => {
                         if !still_current {
@@ -2643,8 +2742,9 @@ impl SkillsState {
 }
 
 /// Returns true when `text` appears to contain a host filesystem path (any Unix absolute path,
-/// home-relative `~/`, Windows drive/UNC path, or relative parent path), without relying on a
-/// hardcoded list of top-level Unix directories.
+/// including paths with spaces such as `/Private Folder/skills`, home-relative `~/`, Windows
+/// drive/UNC paths, or relative parent paths), without relying on a hardcoded list of top-level
+/// Unix directories.
 pub fn contains_host_path(text: &str) -> bool {
     if text.contains('\\') || text.contains("~/") || text.contains("../") || text.contains("./") {
         return true;
@@ -2660,7 +2760,7 @@ pub fn contains_host_path(text: &str) -> bool {
         {
             return true;
         }
-        // Unix absolute path token starting with `/` (either at start of string or after
+        // Unix absolute path starting with `/` (either at start of string or after
         // whitespace/punctuation like backtick, quote, paren, colon, equals).
         if bytes[i] == b'/' {
             let preceded_by_delim = i == 0
@@ -2672,35 +2772,57 @@ pub fn contains_host_path(text: &str) -> bool {
                 continue;
             }
             let rest = &text[i + 1..];
-            let token_end = rest
-                .find(|c: char| {
-                    c.is_whitespace() || matches!(c, '`' | '"' | '\'' | ')' | ']' | ',' | ';')
-                })
-                .unwrap_or(rest.len());
-            let token = &rest[..token_end];
-            if token.is_empty() {
+            let Some(first_ch) = rest.chars().next() else {
+                continue;
+            };
+            if first_ch.is_whitespace() || matches!(first_ch, '/' | '`' | '"' | '\'' | ')' | ']') {
                 continue;
             }
-            // Any multi-segment absolute path (`/mnt/private/playbooks`, `/srv/skills`, etc.),
-            // or a single-segment path enclosed in backticks/quotes or preceded by path context.
-            if token.contains('/')
+            // Scan forward on the same line until closing quote/bracket/punctuation. A subsequent
+            // `/` directly preceded by a non-whitespace path character matches both unspaced
+            // (`/mnt/private/playbooks`) and spaced (`/Private Folder/skills`) absolute paths
+            // without matching unrelated slash commands like `Use /model or /effort`.
+            let span_end = rest
+                .find(['\n', '\r', '`', '"', '\'', ')', ']', ';'])
+                .unwrap_or(rest.len());
+            let span = &rest[..span_end];
+            let has_path_subsegment = span.as_bytes().iter().enumerate().any(|(idx, &b)| {
+                b == b'/'
+                    && idx > 0
+                    && !span.as_bytes()[idx - 1].is_ascii_whitespace()
+                    && span.as_bytes()[idx - 1] != b'/'
+                    && span.as_bytes()[idx - 1] != b':'
+            });
+            let prefix_lower = text[..i].trim_end().to_ascii_lowercase();
+            let preceded_by_path_word = prefix_lower.ends_with("from")
+                || prefix_lower.ends_with("folder")
+                || prefix_lower.ends_with("directory")
+                || prefix_lower.ends_with("path")
+                || prefix_lower.ends_with("to")
+                || prefix_lower.ends_with("in");
+            if has_path_subsegment
                 || (i > 0 && matches!(bytes[i - 1], b'`' | b'"' | b'\''))
-                || text[..i].trim_end().to_ascii_lowercase().ends_with("from")
-                || text[..i]
-                    .trim_end()
-                    .to_ascii_lowercase()
-                    .ends_with("folder")
-                || text[..i]
-                    .trim_end()
-                    .to_ascii_lowercase()
-                    .ends_with("directory")
-                || text[..i].trim_end().to_ascii_lowercase().ends_with("path")
+                || preceded_by_path_word
             {
                 return true;
             }
         }
     }
     false
+}
+
+/// Redacts a host filesystem path used as an activity entity ID or detail value on remote
+/// sessions while leaving local sessions and relative memory page paths untouched.
+pub fn redact_remote_entity_id(value: &str, is_remote: bool) -> String {
+    if !is_remote {
+        return value.to_owned();
+    }
+    let trimmed = value.trim();
+    if contains_host_path(trimmed) || trimmed.starts_with('/') {
+        "local folder (path hidden)".into()
+    } else {
+        value.to_owned()
+    }
 }
 
 /// Sanitizes RPC error messages on remote sessions so host filesystem paths and raw linked-folder
@@ -2957,11 +3079,19 @@ mod tests {
         assert!(contains_host_path(
             "Undo: Import 1 skill from /mnt/private/playbooks"
         ));
+        assert!(contains_host_path("Moved to /Private Folder/skills"));
+        assert!(contains_host_path("~/Private Folder/skills"));
+        assert!(contains_host_path("C:\\Users\\Alice Smith\\skills"));
         assert!(contains_host_path(
             "could not open folder `/srv/team/skills`: No such file or directory"
         ));
         assert!(contains_host_path("Import 2 skills from C:\\Users\\a\\s"));
         assert!(!contains_host_path("Update skills/triage.md"));
+        assert!(!contains_host_path("Use /model or /effort"));
+
+        let redacted_spaced = redact_remote_history_message("Moved to /Private Folder/skills");
+        assert!(!redacted_spaced.contains("/Private Folder/skills"));
+        assert!(redacted_spaced.contains("local path hidden"));
 
         let redacted_undo =
             redact_remote_history_message("Undo: Import 1 skill from /mnt/private/playbooks");
@@ -3172,6 +3302,42 @@ mod tests {
                 .any(|c| matches!(c, SkillsCall::ListPersonal { .. }))
         );
         assert_eq!(state.view, SkillsView::Editor(Box::new(draft_ed)));
+
+        // Delayed save/copy into Company A arriving while viewing Company B must NOT invalidate
+        // Company B's pending list/source/catalog generations or schedule replacement loads.
+        state.reset_company();
+        let b_calls = state.ensure_loaded(56, Some(&cid2));
+        assert!(!b_calls.is_empty());
+        let b_skills_gen = state.company_skills_gen;
+        let b_sources_gen = state.company_sources_gen;
+        let b_catalog_gen = state.control_catalog_gen;
+        let stale_company_save = state.apply(
+            SkillsResult::Saved {
+                request_gen: 999,
+                company_id: Some(cid1),
+                target: StorageTarget::Company,
+                result: Box::new(Ok(SkillsSaveResult {
+                    skill: sample_detail(SkillScope::Company, "a-only"),
+                    revision: "rev-a".into(),
+                    change: zerohead_core::MemoryChange {
+                        id: "c-a".into(),
+                        author_name: "You".into(),
+                        author_id: "user".into(),
+                        message: "Save in company A".into(),
+                        changed_at: 0,
+                        paths: Vec::new(),
+                        changed: true,
+                    },
+                })),
+            },
+            Some(&cid2),
+            56,
+            false,
+        );
+        assert!(stale_company_save.is_empty());
+        assert_eq!(state.company_skills_gen, b_skills_gen);
+        assert_eq!(state.company_sources_gen, b_sources_gen);
+        assert_eq!(state.control_catalog_gen, b_catalog_gen);
     }
 
     #[test]
@@ -3263,62 +3429,105 @@ mod tests {
     }
 
     #[test]
-    fn collision_labels_only_reflect_authoritative_server_catalog_entries() {
+    fn multi_surface_merge_preserves_surface_specific_collision_aliases_and_partial_retry() {
         let mut state = SkillsState::default();
-        let src_id = SkillSourceId::from("src-1");
-        state.personal_sources.push(SkillSource {
-            id: src_id.clone(),
-            slug: "real-slug".into(),
-            name: "Totally Different Display Name".into(),
-            path: "/tmp/repo".into(),
-            project_id: None,
-            team_id: None,
-            skill_count: 1,
-            last_synced_at: None,
-            last_error: None,
-            created_at: 0,
-            updated_at: 0,
-        });
-        let mut ext = sample_skill(SkillScope::PersonalExternal, "review", "review");
-        ext.path = "personal-external/real-slug/review.md".into();
-        ext.source_id = Some(src_id);
-        state
-            .personal_skills
-            .push(sample_skill(SkillScope::Personal, "review", "review"));
-        state.personal_skills.push(ext);
+        let cid = CompanyId::from("co-merge");
+        let skill_chat = sample_skill(SkillScope::Company, "review-chat", "review");
+        let skill_both = sample_skill(SkillScope::Company, "review-both", "review");
+        let skill_tasks = sample_skill(SkillScope::Company, "review-tasks", "review");
+        state.company_skills = vec![skill_chat.clone(), skill_both.clone(), skill_tasks.clone()];
 
         // Without server catalog confirmation, no unverified local collision alias is fabricated.
         let filtered = state.filtered_skills(&[]);
-        let ext_row = filtered
-            .iter()
-            .find(|(s, _)| s.scope == SkillScope::PersonalExternal)
-            .unwrap();
-        assert_eq!(ext_row.1, None);
+        assert!(filtered.iter().all(|(_, q)| q.is_none()));
 
-        // When server catalog entry reports `requires_qualification == true`, show server's alias.
-        state.server_skill_entries.push(SlashEntry {
+        let mk_entry = |path: &str, qualified: &str, req: bool| SlashEntry {
             name: "review".into(),
-            qualified_name: "ext:real-slug:review:2".into(),
-            requires_qualification: true,
+            qualified_name: qualified.into(),
+            requires_qualification: req,
             kind: SlashKind::Skill,
             execution_mode: SlashExecutionMode::SkillExpansion,
             label: "review".into(),
             description: String::new(),
             argument_hint: None,
             picker: None,
-            skill_scope: Some(SkillScope::PersonalExternal),
-            skill_path: Some("personal-external/real-slug/review.md".into()),
+            skill_scope: Some(SkillScope::Company),
+            skill_path: Some(path.into()),
             team_id: None,
             connector_statuses: Vec::new(),
             harness: None,
             runs_without_args: true,
-        });
-        let filtered = state.filtered_skills(&[]);
-        let ext_row = filtered
+        };
+
+        // Chat sees skill_chat (bare) + skill_both (company:review:2).
+        // Tasks sees skill_both (bare) + skill_tasks (company:review:2).
+        // Bridge fails -> merged catalog must keep complete = false so retries still happen!
+        let merged = merge_surface_catalogs(vec![
+            (
+                SlashSurface::Chat,
+                Ok(vec![
+                    mk_entry(&skill_chat.path, "company:review", false),
+                    mk_entry(&skill_both.path, "company:review:2", true),
+                ]),
+            ),
+            (
+                SlashSurface::Tasks,
+                Ok(vec![
+                    mk_entry(&skill_both.path, "company:review", false),
+                    mk_entry(&skill_tasks.path, "company:review:2", true),
+                ]),
+            ),
+            (SlashSurface::Assistants, Ok(Vec::new())),
+            (SlashSurface::Bridge, Err("temporary timeout".into())),
+        ])
+        .expect("primary succeeded");
+        assert!(!merged.complete);
+
+        let calls = state.ensure_loaded(56, Some(&cid));
+        let cat_gen = calls
             .iter()
-            .find(|(s, _)| s.scope == SkillScope::PersonalExternal)
-            .unwrap();
-        assert_eq!(ext_row.1.as_deref(), Some("ext:real-slug:review:2"));
+            .find_map(|c| match c {
+                SkillsCall::LoadControlCatalog { load_gen, .. } => Some(*load_gen),
+                _ => None,
+            })
+            .expect("expected LoadControlCatalog");
+
+        let _ = state.apply(
+            SkillsResult::ControlCatalogLoaded {
+                load_gen: cat_gen,
+                company_id: Some(cid.clone()),
+                result: Ok(merged),
+            },
+            Some(&cid),
+            56,
+            false,
+        );
+        // Partial supplementary failure leaves loaded_control_catalog_company = None -> retryable!
+        assert_eq!(state.loaded_control_catalog_company, None);
+        let retry = state.ensure_loaded(56, Some(&cid));
+        assert!(
+            retry
+                .iter()
+                .any(|c| matches!(c, SkillsCall::LoadControlCatalog { .. }))
+        );
+
+        // Collision hints distinguish the two `company:review:2` skills by surface accurately.
+        let filtered = state.filtered_skills(&[]);
+        let alias_of = |path: &str| {
+            filtered
+                .iter()
+                .find(|(s, _)| s.path == path)
+                .and_then(|(_, q)| q.clone())
+        };
+        assert_eq!(alias_of(&skill_chat.path), None);
+        assert_eq!(
+            alias_of(&skill_both.path).as_deref(),
+            Some("chat: /company:review:2")
+        );
+        assert_eq!(
+            alias_of(&skill_tasks.path).as_deref(),
+            Some("tasks: /company:review:2")
+        );
     }
 
     #[test]
@@ -3347,13 +3556,17 @@ mod tests {
             })
             .expect("expected LoadControlCatalog");
 
-        // ControlCatalog succeeds while HarnessCommands and ListPersonal fail -> failed resources
-        // stay unloaded and retry on the next ensure_loaded!
+        // ControlCatalog succeeds completely while HarnessCommands and ListPersonal fail ->
+        // failed resources stay unloaded and retry on the next ensure_loaded!
         let _ = state.apply(
             SkillsResult::ControlCatalogLoaded {
                 load_gen: cat_gen,
                 company_id: None,
-                result: Ok(Vec::new()),
+                result: Ok(MergedSkillCatalog {
+                    control_commands: Vec::new(),
+                    skill_collisions: Vec::new(),
+                    complete: true,
+                }),
             },
             None,
             55,
