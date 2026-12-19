@@ -2818,19 +2818,11 @@ fn is_url_stop_char(ch: char) -> bool {
 }
 
 fn is_valid_ipv6_literal(inner: &str) -> bool {
-    if inner.is_empty() {
-        return false;
-    }
     let (addr, zone) = match inner.split_once('%') {
         Some((a, z)) => (a, Some(z)),
         None => (inner, None),
     };
-    if addr.is_empty()
-        || !addr.contains(':')
-        || !addr
-            .chars()
-            .all(|c| c.is_ascii_hexdigit() || c == ':' || c == '.')
-    {
+    if addr.parse::<std::net::Ipv6Addr>().is_err() {
         return false;
     }
     if let Some(z) = zone
@@ -2876,8 +2868,18 @@ fn scan_http_url_end(text: &str, start: usize) -> Option<usize> {
             return None;
         }
         let after_bracket = host_offset + 1 + close + 1;
-        if let Some(next_ch) = tail[after_bracket..].chars().next()
-            && !matches!(next_ch, ':' | '/' | '?' | '#')
+        let after_tail = &tail[after_bracket..];
+        if let Some(port_and_rest) = after_tail.strip_prefix(':') {
+            let port_end = port_and_rest
+                .char_indices()
+                .find(|&(_, c)| matches!(c, '/' | '?' | '#') || is_url_stop_char(c))
+                .map_or(port_and_rest.len(), |(idx, _)| idx);
+            let port = &port_and_rest[..port_end];
+            if port.is_empty() || !port.bytes().all(|b| b.is_ascii_digit()) {
+                return None;
+            }
+        } else if let Some(next_ch) = after_tail.chars().next()
+            && !matches!(next_ch, '/' | '?' | '#')
             && !is_url_stop_char(next_ch)
         {
             return None;
@@ -3284,6 +3286,7 @@ mod tests {
         assert!(!contains_host_path("http://example.com/./docs"));
         assert!(!contains_host_path("http://[::1]:8080/~/docs"));
         assert!(!contains_host_path("https://[2001:db8::1]/docs"));
+        assert!(!contains_host_path("http://[fe80::1%25eth0]/docs"));
         assert!(!contains_host_path(
             "Reference “https://example.com/~/docs” in skills/review.md"
         ));
@@ -3302,6 +3305,9 @@ mod tests {
             "Synced http://[::1]:8080/docs[/mnt/private/playbooks]",
             "Synced https://[/mnt/private/playbooks]",
             "Synced https:///mnt/private/playbooks",
+            "Synced https://[:::]/mnt/private/playbooks",
+            "Synced https://[1:2]/mnt/private/playbooks",
+            "Synced http://[::1]:/mnt/private/playbooks",
         ] {
             assert!(
                 contains_host_path(leaked),
