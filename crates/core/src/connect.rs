@@ -150,7 +150,11 @@ use crate::ids::{AttachmentId, DeviceId, RemoteId, StandaloneChatId, StandaloneC
 /// 56: pure-Rust recency-weighted FTS5 memory recall (`folder`, `recency_weighted`, and
 /// `person_slug` on `MemorySearchParams`; `captured_at` and `people` on `MemorySearchHit`) and
 /// the built-in `personal-voice-notes` starter template.
-pub const API_LEVEL: u32 = 56;
+/// 57: install-owned personal skills and extended skill metadata.
+pub const API_LEVEL: u32 = 57;
+
+/// First level with the personal skill library.
+pub const PERSONAL_SKILLS_API_LEVEL: u32 = 57;
 
 /// API level that introduced recency-weighted FTS5 memory recall and `personal-voice-notes`.
 pub const NOTE_RECALL_API_LEVEL: u32 = 56;
@@ -389,6 +393,8 @@ pub enum InstallEvent {
         chat_id: StandaloneChatId,
         attachment_id: AttachmentId,
     },
+    #[serde(rename = "personal_skills.changed")]
+    PersonalSkillsChanged {},
     /// The install-level voice transcription configuration changed (API level 53). Sent to every
     /// signed-in connection, remote ones included (secrets are never included).
     #[serde(rename = "voice.changed")]
