@@ -1,7 +1,9 @@
 import { PlugZap } from "lucide-react";
+import { Link } from "react-router";
 import type { Approval } from "../../api/types";
 import { EXTERNAL_STATE_TEXT, externalState } from "../../lib/connectors";
 import { formatTimestamp } from "../../lib/format";
+import { memoryPageHref } from "../../lib/memory";
 import { useNow } from "../../lib/useNow";
 import { Card } from "../ui";
 
@@ -15,6 +17,14 @@ export function ExternalActionCard({ approval }: { approval: Approval }) {
   const external = approval.external;
   if (!external) return null;
   const state = externalState(approval, now);
+  const path = external.source_note_path;
+  const sourceNote =
+    path?.startsWith("notes/") &&
+    path.endsWith(".md") &&
+    !/[\p{Cc}\\<>:"|?*]/u.test(path) &&
+    path.split("/").every((part) =>
+      part && !part.startsWith(".") && !part.endsWith(" ") && !part.endsWith(".")
+    );
   return (
     <div data-testid="external-action">
     <Card className="space-y-3 border-[var(--accent)]/40 p-4">
@@ -35,6 +45,19 @@ export function ExternalActionCard({ approval }: { approval: Approval }) {
             {external.tool}
           </dd>
         </div>
+        {path && sourceNote && (
+          <div className="border-t border-[var(--border)] pt-3 sm:col-span-2">
+            <dt className="text-xs text-[var(--text-muted)]">Source note</dt>
+            <dd className="mt-0.5 break-all">
+              <Link
+                className="inline-flex min-h-11 items-center text-[var(--text)] underline underline-offset-2 sm:min-h-0"
+                to={memoryPageHref(path)}
+              >
+                {path}
+              </Link>
+            </dd>
+          </div>
+        )}
       </dl>
       <div>
         <h3 className="mb-1 text-xs text-[var(--text-muted)]">

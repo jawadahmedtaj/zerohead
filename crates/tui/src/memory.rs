@@ -982,6 +982,9 @@ fn search_input_key(mem: &mut Memory, key: KeyEvent, view: &MemoryView<'_>) -> M
                 query,
                 limit: Some(50),
                 agent_id: None,
+                folder: None,
+                recency_weighted: None,
+                person_slug: None,
             })])
         }
         _ => {

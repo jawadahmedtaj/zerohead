@@ -64,6 +64,7 @@ const DEFAULT_RESULTS: Record<string, unknown> = {
   "runs.list": { runs: [] },
   "projects.list": { projects: [] },
   "memory.list": { pages: [] },
+  "memory.search": { hits: [] },
   "memory.proposals": { proposals: [] },
   "approvals.list": { approvals: [] },
   "budgets.list": { budgets: [] },
@@ -82,6 +83,10 @@ const DEFAULT_RESULTS: Record<string, unknown> = {
   "remotes.list": { remotes: [], local_name: "This computer" },
   "composio.status": { key: { set: false } },
   "openrouter.status": { key: { set: false } },
+  "voice.status": {
+    mode: "off", provider: "openai_compatible", api_key_set: false, whisper_detected: false,
+  },
+  "people.resolve": { results: [] },
   "chat.status": { channels: [] },
   "openrouter.waiting": { agents: [] },
   "openrouter.models": { source: "fallback", models: [] },

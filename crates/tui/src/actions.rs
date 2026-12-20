@@ -439,6 +439,22 @@ impl ApproveFocus {
     }
 }
 
+pub(crate) fn source_note_line(external: &zerohead_core::ExternalAction) -> Option<String> {
+    let path = external.source_note_path.as_deref()?;
+    if !path.starts_with("notes/")
+        || !path.ends_with(".md")
+        || path
+            .chars()
+            .any(|c| c.is_control() || "\\<>:\"|?*".contains(c))
+        || path
+            .split('/')
+            .any(|part| part.is_empty() || part.starts_with('.') || part.ends_with(['.', ' ']))
+    {
+        return None;
+    }
+    Some(format!("Source note: {path}"))
+}
+
 /// The once-only sentence from the app's external-action card.
 pub(crate) const EXTERNAL_ONCE_ONLY: &str = "Approving lets this one call run, once, with exactly these arguments. A call with any other arguments needs a new approval.";
 
