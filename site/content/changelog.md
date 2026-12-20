@@ -1,11 +1,24 @@
 ---
 title: Changelog
-description: Shipped releases of zerohead through v0.22.1, including updates to the local server, web app, terminal UI, adapters, and safety controls.
+description: Shipped releases of zerohead through v0.23.0, including updates to the local server, web app, terminal UI, adapters, and safety controls.
 seo:
   title: Changelog · zerohead
 ---
 
 Every shipped release of zerohead is signed and published at zerohead.app. By default, zerohead checks once a day for a newer release and installs it between runs without cutting active work short. Read [Updates](/docs/using-zerohead/updates) to switch to notify-only or turn checks off, or follow the [Install guide](/docs/get-started/install) to install the latest release.
+
+## 0.23.0 — 2026-12-20
+
+### Added
+
+- **Tasks Kanban board view:** Switch between **List** and **Board** views on [Tasks](/docs/using-zerohead/tasks-and-runs) with status columns and drag-and-drop status changes.
+- **Quick Capture, Voice Notes, and People memory:** Capture text and voice notes from the web app (**Quick Capture** and **Voice** settings) or via the [Chat bridge](/docs/using-zerohead/chat-bridge) (`/note` command and voice-to-note routing), organize `notes/` and `people/` [Company memory](/docs/using-zerohead/company-memory) with people resolution, enforce fail-closed note action checks before approval and forwarding, improve recency-weighted note recall and workspace search, and start quickly with the `personal-voice-notes` [template](/docs/using-zerohead/templates).
+- **Dedicated Skills workspace, Personal Skills, and unified `/` slash commands:** Manage company and personal skills from a dedicated [Skills](/docs/using-zerohead/skills) screen in both the web app and terminal UI (with extended skill frontmatter and external skill sources), discover native harness commands with zero token cost, and run skills and [slash commands](/docs/using-zerohead/slash-commands) with `/` across [Chat](/docs/using-zerohead/chat), [Assistants](/docs/using-zerohead/assistants), [Tasks](/docs/using-zerohead/tasks-and-runs), and the [Chat bridge](/docs/using-zerohead/chat-bridge).
+- **Customizable concurrent agent run limit:** Adjust **Runs at once** (`1`–`64`, default `2`) live in **Settings → General** ([Settings](/docs/reference/settings)), with non-destructive lowering, immediate scheduler wake when raised, and `--max-runs` / `ZEROHEAD_MAX_RUNS` process override support ([Command line](/docs/reference/command-line)).
+
+### Changed
+
+- **Website & documentation:** Migrated `zerohead.app` to a Next.js static export, added Alpine and Classic frontpage screenshots to `README.md`, and updated docs for Quick Capture, Voice Notes, Skills, slash commands, and concurrency settings.
 
 ## 0.22.1 — 2026-12-16
 

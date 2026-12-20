@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.23.0] - 2026-12-20
+
+### Added
+
+- **Tasks Kanban board view:** Switch between **List** and **Board** views on Tasks with status columns and drag-and-drop status changes.
+- **Quick Capture, Voice Notes, and People memory (API levels 53–56):** Capture text and voice notes from the web app (**Quick Capture** and **Voice** settings) or via the **Chat bridge** (`/note` command and voice-to-note routing), organize `notes/` and `people/` company memory with people resolution, enforce fail-closed note action checks before approval and forwarding, improve recency-weighted note recall and workspace search, and start quickly with the `personal-voice-notes` template.
+- **Dedicated Skills workspace, Personal Skills, and unified `/` slash commands (API levels 57–59):** Manage company and personal skills from a dedicated **Skills** screen in both the web app and terminal UI (with extended skill frontmatter and external skill sources), discover native harness commands with zero token cost, and run skills and commands with `/` across Standalone Chat, Personal Assistants, Tasks, and the Chat bridge.
+- **Customizable concurrent agent run limit (API level 60):** Adjust **Runs at once** (`1`–`64`, default `2`) live in **Settings → General** (saved in `instance.sqlite`), with non-destructive lowering, immediate scheduler wake when raised, and `--max-runs` / `ZEROHEAD_MAX_RUNS` process override support.
+
+### Changed
+
+- **Website & documentation:** Migrated `zerohead.app` to a Next.js static export, added Alpine and Classic frontpage screenshots to `README.md`, and updated docs for Quick Capture, Voice Notes, Skills, slash commands, and concurrency settings.
+
 ## [0.22.1] - 2026-12-16
 
 ### Fixed
