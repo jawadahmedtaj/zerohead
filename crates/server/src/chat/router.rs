@@ -11,10 +11,11 @@ use std::collections::HashSet;
 
 use serde_json::{Value, json};
 use zerohead_core::{
-    Actor, AdapterKind, AgentHold, AgentId, AgentStatus, Approval, ApprovalDecision, ApprovalId,
-    ApprovalStatus, CaptureCreateParams, ChatPlatform, ChatVoiceTarget, CompanyId,
+    Actor, AdapterKind, Agent, AgentHold, AgentId, AgentStatus, Approval, ApprovalDecision,
+    ApprovalId, ApprovalStatus, CaptureCreateParams, ChatPlatform, ChatVoiceTarget, CompanyId,
     DELETE_AGENT_KIND, Event, InboxItem, InboxItemId, InboxItemKind, PeopleResolutionResult,
-    RoutineNotify, RunStatus, TaskId, TaskKind, TaskPriority, TaskStatus,
+    RoutineNotify, RunStatus, SkillScope, SlashCatalogParams, SlashExecuteParams, SlashKind,
+    SlashOutcome, SlashSurface, TaskId, TaskKind, TaskPriority, TaskStatus, Team,
     inbox_body_preview_with_limits, now_ms,
 };
 use zerohead_store::{
@@ -446,9 +447,9 @@ pub(crate) fn handle_inbound_message(
             .map(Some);
     }
 
-    // 2. Slash commands.
+    // 2. Slash commands (built-in commands always match first; unmatched fall through to company skills).
     if text.starts_with('/') {
-        return handle_slash_command(state, &bridge, text, &msg.message_id).map(Some);
+        return handle_slash_command(state, &bridge, text, &msg.message_id, now).map(Some);
     }
 
     // 3. Quick task creation.
@@ -1132,6 +1133,7 @@ fn handle_slash_command(
     bridge: &StoredChatBridge,
     text: &str,
     reply_msg_id: &str,
+    now: i64,
 ) -> Result<OutboundReply, String> {
     let mut parts = text.splitn(2, char::is_whitespace);
     let raw_cmd = parts.next().unwrap_or("");
@@ -1143,6 +1145,7 @@ fn handle_slash_command(
         .to_ascii_lowercase();
     let arg = parts.next().map(str::trim).unwrap_or("");
 
+    // Built-in bridge commands always take highest priority so reserved commands stay protected.
     let reply_text = match cmd.as_str() {
         "/help" => {
             let company = active_company(state, bridge)
@@ -1157,10 +1160,13 @@ fn handle_slash_command(
                  /pause <agent> — pause an agent\n\
                  /resume <agent> — resume an agent\n\
                  /note <text> — save a quick note\n\
+                 /skills — list slash-invocable company skills\n\
+                 /<skill> [@Agent] [text] — create a task using a skill\n\
                  @Agent <text> or plain text — create a task\n\n\
                  Active company: {company}"
             )
         }
+        "/skills" => build_skills_summary(state, bridge)?,
         "/note" => {
             if arg.is_empty() {
                 "Send `/note <text>` to save a note.".into()
@@ -1298,7 +1304,9 @@ fn handle_slash_command(
                 }
             }
         }
-        _ => "Unknown command. Send /help to see available commands.".into(),
+        _ => {
+            return handle_bridge_skill_command(state, bridge, &cmd, arg, reply_msg_id, now);
+        }
     };
 
     Ok(OutboundReply {
@@ -1847,6 +1855,8 @@ fn handle_quick_task_inner(
                 model_override: None,
                 effort_override: None,
                 model_override_set_by: None,
+                invoked_skill_path: None,
+                invocation: None,
             },
         )
         .map_err(|e| e.to_string())?;
@@ -2184,6 +2194,279 @@ pub(crate) fn config_allows_remote_read_only() -> &'static str {
     "Do this on the computer itself."
 }
 
+fn build_skills_summary(state: &AppState, bridge: &StoredChatBridge) -> Result<String, String> {
+    let company = match active_company(state, bridge) {
+        Ok(c) => c,
+        Err(msg) => return Ok(msg),
+    };
+    let catalog = crate::slash::catalog(
+        state,
+        SlashCatalogParams {
+            surface: SlashSurface::Bridge,
+            company_id: Some(company.id.clone()),
+            agent_id: None,
+            chat_id: None,
+            adapter: None,
+        },
+    )
+    .map_err(|f| f.0.message)?;
+    let lines: Vec<String> = catalog
+        .entries
+        .into_iter()
+        .filter(|e| e.kind == SlashKind::Skill)
+        .take(15)
+        .map(|e| {
+            let alias = if e.requires_qualification {
+                e.qualified_name
+            } else {
+                e.name
+            };
+            if e.description.is_empty() {
+                format!("/{alias}")
+            } else {
+                format!("/{alias} — {}", clip(&e.description, 80))
+            }
+        })
+        .collect();
+    if lines.is_empty() {
+        Ok(format!(
+            "No slash-invocable skills available in {}.",
+            company.name
+        ))
+    } else {
+        Ok(format!("Skills in {}:\n{}", company.name, lines.join("\n")))
+    }
+}
+
+fn handle_bridge_skill_command(
+    state: &AppState,
+    bridge: &StoredChatBridge,
+    cmd: &str,
+    arg: &str,
+    reply_msg_id: &str,
+    now: i64,
+) -> Result<OutboundReply, String> {
+    let unknown = || OutboundReply {
+        text: "Unknown command. Send /help to see available commands.".into(),
+        buttons: vec![],
+        reply_to_message_id: (!reply_msg_id.is_empty()).then(|| reply_msg_id.to_owned()),
+        link_task: None,
+        record_delivery_for: None,
+    };
+    let company = match active_company(state, bridge) {
+        Ok(c) => c,
+        Err(_) => return Ok(unknown()),
+    };
+    let db = state
+        .store
+        .company(&company.id)
+        .map_err(|e| e.to_string())?;
+    let agents = db.list_agents().map_err(|e| e.to_string())?;
+    let teams = db.list_teams().map_err(|e| e.to_string())?;
+
+    let (target_agent, target_team, body_text) = match resolve_bridge_skill_target(
+        &company.name,
+        bridge,
+        &agents,
+        &teams,
+        arg,
+        reply_msg_id,
+    ) {
+        Ok(parsed) => parsed,
+        Err(reply) => return Ok(reply),
+    };
+
+    let skill_input = if body_text.is_empty() {
+        cmd.to_owned()
+    } else {
+        format!("{cmd} {body_text}")
+    };
+    let Ok(exec) = crate::slash::execute_sync(
+        state,
+        SlashExecuteParams {
+            surface: SlashSurface::Bridge,
+            input: skill_input,
+            company_id: Some(company.id.clone()),
+            agent_id: target_agent.as_ref().map(|a| a.id.clone()),
+            task_id: None,
+            chat_id: None,
+            confirm_agent_update: None,
+        },
+        true,
+    ) else {
+        return Ok(unknown());
+    };
+    let SlashOutcome::DispatchReady {
+        invocation: Some(invocation),
+        ..
+    } = exec.outcome
+    else {
+        return Ok(unknown());
+    };
+    // Remote bridge safety: only active company/team/external skills may be invoked;
+    // never personal skills, native CLI passthrough, or harness mutations.
+    if invocation.kind != SlashKind::Skill
+        || !matches!(
+            invocation.skill_scope,
+            Some(SkillScope::Company | SkillScope::Team | SkillScope::External)
+        )
+    {
+        return Ok(unknown());
+    }
+
+    let allowed = take_rate_slot(state, bridge, now).map_err(|e| e.to_string())?;
+    if !allowed {
+        return Ok(plain_reply(
+            rate_limit_message(bridge),
+            (!reply_msg_id.is_empty()).then(|| reply_msg_id.to_owned()),
+        ));
+    }
+
+    let (title, description) = if body_text.is_empty() {
+        (clip(&invocation.label, TITLE_CLIP_CHARS), String::new())
+    } else {
+        let mut lines = body_text.lines();
+        let first_line = lines.next().unwrap_or(body_text).trim();
+        let title = clip(first_line, TITLE_CLIP_CHARS);
+        let description =
+            if body_text.contains('\n') || first_line.chars().count() > TITLE_CLIP_CHARS {
+                body_text.to_owned()
+            } else {
+                String::new()
+            };
+        (title, description)
+    };
+
+    let assigned_label = target_agent
+        .as_ref()
+        .map(|a| a.name.clone())
+        .or_else(|| target_team.as_ref().map(|t| t.name.clone()));
+    let skill_name = invocation.label.clone();
+
+    let task = state
+        .engine
+        .create_task(
+            &company.id,
+            NewTask {
+                title,
+                description,
+                status: TaskStatus::Todo,
+                kind: TaskKind::Work,
+                priority: TaskPriority::Medium,
+                project_id: None,
+                inherit_default_project: true,
+                assignee_agent_id: target_agent.map(|a| a.id),
+                assignee_team_id: target_team.map(|t| t.id),
+                parent_task_id: None,
+                created_by: Actor::User,
+                blocked_by: vec![],
+                workspace_mode: None,
+                model_override: None,
+                effort_override: None,
+                model_override_set_by: None,
+                invoked_skill_path: invocation.skill_path.clone(),
+                invocation: Some(invocation),
+            },
+        )
+        .map_err(|e| e.to_string())?;
+
+    let text = match assigned_label {
+        Some(who) => format!(
+            "Created task #{} using skill {skill_name} (assigned to {who}).",
+            task.number
+        ),
+        None => format!("Created task #{} using skill {skill_name}.", task.number),
+    };
+    Ok(OutboundReply {
+        text,
+        buttons: vec![],
+        reply_to_message_id: (!reply_msg_id.is_empty()).then(|| reply_msg_id.to_owned()),
+        link_task: Some((company.id, task.id)),
+        record_delivery_for: None,
+    })
+}
+
+#[allow(clippy::result_large_err)]
+fn resolve_bridge_skill_target<'a>(
+    company_name: &str,
+    bridge: &StoredChatBridge,
+    agents: &[Agent],
+    teams: &[Team],
+    text: &'a str,
+    reply_msg_id: &str,
+) -> Result<(Option<Agent>, Option<Team>, &'a str), OutboundReply> {
+    if let Some(rest) = text.strip_prefix('@') {
+        let mut split = rest.splitn(2, char::is_whitespace);
+        let mention = split.next().unwrap_or("").trim();
+        let remainder = split.next().unwrap_or("").trim();
+        if mention.is_empty() {
+            return Err(plain_reply(
+                "Send `@AgentName <task description>` or `@TeamName <task description>`.".into(),
+                (!reply_msg_id.is_empty()).then(|| reply_msg_id.to_owned()),
+            ));
+        }
+        let lower = mention.to_ascii_lowercase();
+        let exact_agents: Vec<_> = agents
+            .iter()
+            .filter(|a| a.name.to_ascii_lowercase() == lower)
+            .collect();
+        let exact_teams: Vec<_> = teams
+            .iter()
+            .filter(|t| t.name.to_ascii_lowercase() == lower)
+            .collect();
+        let (matched_agents, matched_teams) = if !exact_agents.is_empty() || !exact_teams.is_empty()
+        {
+            (exact_agents, exact_teams)
+        } else {
+            (
+                agents
+                    .iter()
+                    .filter(|a| a.name.to_ascii_lowercase().starts_with(&lower))
+                    .collect(),
+                teams
+                    .iter()
+                    .filter(|t| t.name.to_ascii_lowercase().starts_with(&lower))
+                    .collect(),
+            )
+        };
+        if matched_agents.len() == 1 && matched_teams.is_empty() {
+            Ok((Some(matched_agents[0].clone()), None, remainder))
+        } else if matched_teams.len() == 1 && matched_agents.is_empty() {
+            Ok((None, Some(matched_teams[0].clone()), remainder))
+        } else if matched_agents.is_empty() && matched_teams.is_empty() {
+            Err(plain_reply(
+                format!("No agent or team matching `@{mention}` in {company_name}."),
+                (!reply_msg_id.is_empty()).then(|| reply_msg_id.to_owned()),
+            ))
+        } else {
+            let mut choices: Vec<String> = matched_agents.iter().map(|a| a.name.clone()).collect();
+            choices.extend(matched_teams.iter().map(|t| format!("{} (team)", t.name)));
+            Err(plain_reply(
+                format!("Ambiguous `@{mention}`: {}", choices.join(", ")),
+                (!reply_msg_id.is_empty()).then(|| reply_msg_id.to_owned()),
+            ))
+        }
+    } else {
+        let default_agent = bridge
+            .config
+            .default_agent_id
+            .as_ref()
+            .and_then(|id| agents.iter().find(|a| &a.id == id).cloned())
+            .or_else(|| {
+                let top: Vec<_> = agents
+                    .iter()
+                    .filter(|a| a.reports_to.is_none() && !a.independent)
+                    .collect();
+                if top.len() == 1 {
+                    Some(top[0].clone())
+                } else {
+                    None
+                }
+            });
+        Ok((default_agent, None, text))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2241,5 +2524,234 @@ mod tests {
         let _ = (ChatBridgeConfig::default(), InboxItemSource::Agent);
         let dir = tempfile::tempdir().unwrap();
         let _store = Store::open(dir.path()).unwrap();
+    }
+
+    #[tokio::test]
+    async fn bridge_slash_skills_preserves_builtins_and_blocks_personal_and_native() {
+        let dir = tempfile::tempdir().unwrap();
+        let server = crate::Server::start(crate::Config {
+            home: dir.path().to_path_buf(),
+            bind: std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST),
+            port: 0,
+            web_dir: None,
+            allowed_hosts: Vec::new(),
+            engine: zerohead_engine::EngineConfig::default(),
+            push: None,
+            connect_url: None,
+            harness: crate::harness::HarnessOptions::default(),
+            update: crate::update::UpdateOptions::default(),
+            composio_cli: crate::ComposioCliOptions::default(),
+        })
+        .await
+        .unwrap();
+        let state = &server.state;
+        let device = zerohead_core::DeviceId::from("local");
+
+        let co = crate::rpc::dispatch(
+            state,
+            &device,
+            "companies.create",
+            json!({"name":"Acme"}),
+            false,
+        )
+        .ok()
+        .unwrap();
+        let co_id = CompanyId::from(co["company"]["id"].as_str().unwrap());
+        let alice = crate::rpc::dispatch(
+            state,
+            &device,
+            "agents.create",
+            json!({"company_id":co_id,"name":"Alice","title":"Dev","adapter":"claude_code","paused":true}),
+            false,
+        )
+        .ok()
+        .unwrap();
+        let alice_id = AgentId::from(alice["agent"]["id"].as_str().unwrap());
+        // Add a second top-level agent so there is no single implicit default intake agent.
+        let _bob = crate::rpc::dispatch(
+            state,
+            &device,
+            "agents.create",
+            json!({"company_id":co_id,"name":"Bob","title":"Ops","adapter":"claude_code","paused":true}),
+            false,
+        )
+        .ok()
+        .unwrap();
+
+        // Save company skill (bridge-enabled), chat-only company skill, descriptionless bridge
+        // skill, and personal skill.
+        crate::rpc::dispatch(
+            state,
+            &device,
+            "skills.save",
+            json!({
+                "company_id":co_id,"path":"skills/triage.md",
+                "frontmatter":{"name":"Triage","description":"Triage incoming issues","surfaces":["bridge","tasks"]},
+                "body":"Triage $ARGUMENTS"
+            }),
+            false,
+        )
+        .ok()
+        .unwrap();
+        crate::rpc::dispatch(
+            state,
+            &device,
+            "skills.save",
+            json!({
+                "company_id":co_id,"path":"skills/chat-only.md",
+                "frontmatter":{"name":"Chat Only","surfaces":["chat"]},
+                "body":"Chat only"
+            }),
+            false,
+        )
+        .ok()
+        .unwrap();
+        const BRIDGE_BODY_MARKER: &str = "BRIDGE_PRIVATE_BODY_MARKER_4455";
+        crate::rpc::dispatch(
+            state,
+            &device,
+            "skills.save",
+            json!({
+                "company_id":co_id,"path":"skills/quiet.md",
+                "frontmatter":{"name":"Quiet","surfaces":["bridge"]},
+                "body": format!("{BRIDGE_BODY_MARKER} internal runbook steps.")
+            }),
+            false,
+        )
+        .ok()
+        .unwrap();
+        crate::rpc::dispatch(
+            state,
+            &device,
+            "personal_skills.save",
+            json!({
+                "path":"skills/private.md",
+                "frontmatter":{"name":"Private","surfaces":["all"]},
+                "body":"Private personal skill"
+            }),
+            false,
+        )
+        .ok()
+        .unwrap();
+
+        let bridge = StoredChatBridge {
+            platform: ChatPlatform::Telegram,
+            enabled: true,
+            config: ChatBridgeConfig {
+                enabled: true,
+                default_company_id: Some(co_id.clone()),
+                ..Default::default()
+            },
+            secrets_sealed: None,
+            bot_label: Some("test".into()),
+            paired_chat_id: Some("c1".into()),
+            paired_user_id: Some("u1".into()),
+            paired_label: Some("Owner".into()),
+            paired_at: Some(1),
+            pair_code_hash: None,
+            pair_code_expires_at: None,
+            cursor: None,
+            hook_url: None,
+            voice_api_key_sealed: None,
+            last_connected_at: None,
+            last_error: None,
+            updated_at: 1,
+        };
+        let now = now_ms();
+
+        // Built-in /help still matches first and mentions /note and /skills.
+        let help = handle_slash_command(state, &bridge, "/help", "m1", now).unwrap();
+        assert!(help.text.contains("/status"));
+        assert!(help.text.contains("/note"));
+        assert!(help.text.contains("/skills"));
+
+        // /skills lists company bridge skills (without body-derived excerpts) and omits personal
+        // and chat-only skills.
+        let listed = handle_slash_command(state, &bridge, "/skills", "m2", now).unwrap();
+        assert!(listed.text.contains("/triage — Triage incoming issues"));
+        assert!(listed.text.contains("/quiet"));
+        assert!(
+            !listed.text.contains(BRIDGE_BODY_MARKER),
+            "bridge /skills must not leak body-derived when_to_use: {}",
+            listed.text
+        );
+        assert!(!listed.text.contains("private"));
+        assert!(!listed.text.contains("chat-only"));
+
+        // /triage @Alice bug report creates assigned task with invoked_skill_path.
+        let assigned =
+            handle_slash_command(state, &bridge, "/triage @Alice bug report", "m3", now).unwrap();
+        assert!(
+            assigned
+                .text
+                .starts_with("Created task #1 using skill Triage (assigned to Alice)."),
+            "{}",
+            assigned.text
+        );
+        let (_, task_id) = assigned.link_task.unwrap();
+        let task = state
+            .store
+            .company(&co_id)
+            .unwrap()
+            .get_task(&task_id)
+            .unwrap();
+        assert_eq!(task.invoked_skill_path.as_deref(), Some("skills/triage.md"));
+        assert_eq!(task.assignee_agent_id.as_ref(), Some(&alice_id));
+        assert_eq!(task.title, "bug report");
+
+        // /triage without @Agent creates unassigned task when no default agent exists.
+        let unassigned =
+            handle_slash_command(state, &bridge, "/triage check queue", "m4", now).unwrap();
+        assert!(
+            unassigned
+                .text
+                .starts_with("Created task #2 using skill Triage."),
+            "{}",
+            unassigned.text
+        );
+
+        // Save a company skill whose slash alias collides with the built-in `/note` command.
+        crate::rpc::dispatch(
+            state,
+            &device,
+            "skills.save",
+            json!({
+                "company_id":co_id,"path":"skills/note.md",
+                "frontmatter":{"name":"Note Skill","surfaces":["bridge"]},
+                "body":"Should never shadow built-in /note"
+            }),
+            false,
+        )
+        .ok()
+        .unwrap();
+
+        // Personal skills, native CLI passthrough, control commands, and unknown commands are blocked.
+        for blocked in [
+            "/personal:private",
+            "/private",
+            "/claude:review",
+            "/agy:plan",
+            "/model sonnet",
+            "/unknown-cmd remember this",
+            "/chat-only",
+        ] {
+            let reply = handle_slash_command(state, &bridge, blocked, "m5", now).unwrap();
+            assert!(
+                reply.link_task.is_none() && reply.text.contains("Unknown command"),
+                "expected {blocked} to be blocked, got: {}",
+                reply.text
+            );
+        }
+
+        // Built-in `/note` still saves a note and is never shadowed by a company skill named `note`.
+        let note_reply =
+            handle_slash_command(state, &bridge, "/note remember this", "m6", now).unwrap();
+        assert!(
+            note_reply.link_task.is_none() && note_reply.text.contains("Saved note:"),
+            "built-in /note must save a note instead of invoking skill `note`: {}",
+            note_reply.text
+        );
+
+        server.shutdown().await;
     }
 }
