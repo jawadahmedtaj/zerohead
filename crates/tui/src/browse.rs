@@ -184,6 +184,7 @@ pub struct Browse {
     pub comment_submitting: bool,
     pub comment_held: bool,
     pub comment_error: Option<String>,
+    pub slash_notice: Option<String>,
     pub comments: HashMap<String, Vec<TaskComment>>,
     pub comments_asked: HashSet<String>,
     pub comments_failed: HashSet<String>,
@@ -250,6 +251,8 @@ pub enum Call {
         call: crate::assistants::AssistantsCall,
     },
     StandaloneChat(crate::standalone_chat::StandaloneChatCall),
+    Skills(crate::skills::SkillsCall),
+    Slash(crate::slash::SlashCall),
     /// Settings and Agent tools, and the remembered computers (Milestone 8). Not for a company:
     /// they belong to the computer on show, and a switch drops the channel they answer on.
     Settings(crate::settings::SettingsCall),
@@ -651,6 +654,7 @@ impl Browse {
         self.comment_submitting = false;
         self.comment_held = false;
         self.comment_error = None;
+        self.slash_notice = None;
         self.raw_log = false;
         self.show_files = false;
         self.show_full = false;
@@ -1933,6 +1937,8 @@ mod tests {
             model_override_set_by: None,
             created_at: updated_at,
             updated_at,
+            invoked_skill_path: None,
+            invocation: None,
         }
     }
 
@@ -2264,6 +2270,7 @@ mod tests {
             task_id: TaskId::from("t1"),
             author: Actor::User,
             body: "follow up".into(),
+            invocation: None,
             created_at: 2_000,
         };
         // Stale response for another task must not touch t1's composer state.

@@ -6,6 +6,7 @@
 
 pub mod assistants;
 pub mod attachments;
+pub mod capture;
 pub mod chat;
 pub mod composio;
 pub mod connect;
@@ -24,6 +25,7 @@ pub mod routines;
 pub mod rpc;
 pub mod run_event;
 pub mod skills;
+pub mod slash;
 pub mod standalone_chat;
 pub mod teams;
 pub mod templates;
@@ -33,6 +35,7 @@ pub mod worktrees;
 
 pub use assistants::*;
 pub use attachments::*;
+pub use capture::*;
 pub use chat::*;
 pub use composio::*;
 pub use connect::*;
@@ -58,6 +61,7 @@ pub use routines::*;
 pub use rpc::{ErrorCode, Request, Response, RpcError};
 pub use run_event::{RunEvent, RunLogEntry, RunOutcome};
 pub use skills::*;
+pub use slash::*;
 pub use standalone_chat::*;
 pub use teams::*;
 pub use templates::*;

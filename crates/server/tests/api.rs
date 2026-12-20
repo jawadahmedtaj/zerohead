@@ -579,6 +579,7 @@ async fn every_method_in_the_design_is_implemented() {
                 | "remotes.list"
                 | "harness.list"
                 | "harness.models"
+                | "harness.commands"
                 | "openrouter.models"
                 | "composio.status"
                 | "composio.remove_key"
@@ -590,6 +591,10 @@ async fn every_method_in_the_design_is_implemented() {
                 | "chat.status"
                 | "standalone_chat.list"
                 | "fs.list_dirs"
+                | "personal_skills.list"
+                | "personal_skills.sources.list"
+                | "voice.status"
+                | "voice.test"
                 | "instance.settings"
         );
         match client.call(method, json!({})).await {
@@ -614,7 +619,7 @@ async fn every_method_in_the_design_is_implemented() {
             }
         }
     }
-    assert_eq!(METHODS.len(), 185);
+    assert_eq!(METHODS.len(), 208);
     server.stop().await;
 }
 
@@ -1716,6 +1721,8 @@ async fn a_starting_server_fails_the_runs_the_last_one_left_behind() {
             model_override_set_by: None,
 
             inherit_default_project: false,
+            invoked_skill_path: None,
+            invocation: None,
         };
         let task = db.create_task(new_task("Was running")).unwrap();
         let waiting = db.create_task(new_task("Was waiting")).unwrap();

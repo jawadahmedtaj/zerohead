@@ -2,6 +2,7 @@
 //! plain HTTP, the agent tool endpoint at `/mcp`, and the web app at everything else.
 
 mod attachments;
+mod capture;
 mod chat;
 mod composio;
 mod composio_cli;
@@ -16,13 +17,16 @@ mod live;
 mod mcp;
 pub mod mcp_bridge;
 mod openrouter;
+mod personal_skills;
 mod push;
 mod rpc;
 mod skills;
+mod slash;
 mod standalone_chat;
 mod templates;
 mod triggers;
 pub mod update;
+mod voice;
 mod ws;
 
 pub use connect::STATUS_SETTING as CONNECT_STATUS_SETTING;
@@ -135,6 +139,8 @@ pub(crate) struct AppState {
     pub chat: Arc<chat::ChatRuntime>,
     /// Standalone continuous chat (`plan/42`, API level 42).
     pub standalone_chat: Arc<standalone_chat::StandaloneChatRuntime>,
+    pub install_events: broadcast::Sender<zerohead_core::InstallEvent>,
+    pub personal_skills: Arc<StdMutex<Option<zerohead_memory::MemoryRepo>>>,
     /// Last usage-limit push per adapter, so one transition notifies once.
     pub usage_notices: Arc<StdMutex<HashMap<String, String>>>,
     /// When each agent's last run-failure push went out, and how many failures it swallowed.
@@ -151,6 +157,10 @@ pub(crate) struct AppState {
     pub media_cookie_key: [u8; 32],
     /// In-progress owner photo and video uploads.
     pub uploads: Arc<attachments::AttachmentUploadManager>,
+    /// Shared install-level voice transcription runtime (`voice.changed`).
+    pub voice: Arc<voice::VoiceRuntime>,
+    /// In-progress Quick Capture chunked audio uploads.
+    pub captures: Arc<capture::CaptureUploadManager>,
 }
 
 pub(crate) struct PairingFailures {
@@ -199,6 +209,7 @@ pub struct Server {
     syncing_composio: JoinHandle<()>,
     refreshing_models: JoinHandle<()>,
     expiring_uploads: JoinHandle<()>,
+    expiring_captures: JoinHandle<()>,
     chat_bridge: JoinHandle<()>,
     mcp_bridges: Arc<tokio::sync::Mutex<HashMap<IpAddr, mcp_bridge::McpBridge>>>,
 }
@@ -354,8 +365,22 @@ impl Server {
             config.max_runs_override,
             config.engine.max_runs,
         )?;
+        let (install_events, _) = broadcast::channel(1024);
+        let harnesses = Arc::new(harness::Harnesses::new(
+            store.clone(),
+            config.harness.clone(),
+        ));
         let engine_config = EngineConfig {
             max_runs: effective_max_runs,
+            harness_commands: Some({
+                let harnesses = harnesses.clone();
+                let events = install_events.clone();
+                Arc::new(move |kind, names| harnesses.observe_commands(kind, names, &events))
+            }),
+            harness_command_prompt: Some({
+                let harnesses = harnesses.clone();
+                Arc::new(move |kind, name| harnesses.command_prompt(kind, name).ok())
+            }),
             mcp_url: Some(format!("http://{}/mcp", local_address(address))),
             mcp_bridge: Some(mcp_bridge_starter),
             openrouter_key: openrouter::key_source(store.clone(), connectors.clone()),
@@ -370,10 +395,7 @@ impl Server {
         store.recover_orphaned_standalone_chats()?;
         let events = engine.subscribe();
         let live_events = engine.subscribe();
-        let harnesses = Arc::new(harness::Harnesses::new(
-            store.clone(),
-            config.harness.clone(),
-        ));
+
         let shutdown = CancellationToken::new();
         let updates = update::Updates::new(
             store.clone(),
@@ -395,7 +417,11 @@ impl Server {
         let openrouter =
             Arc::new(openrouter::OpenRouterRuntime::new().map_err(ServerError::Connectors)?);
         let chat = Arc::new(chat::ChatRuntime::new());
-        let standalone_chat = Arc::new(standalone_chat::StandaloneChatRuntime::new(run_timeout));
+
+        let standalone_chat = Arc::new(standalone_chat::StandaloneChatRuntime::new(
+            run_timeout,
+            install_events.clone(),
+        ));
         let connect_store = store.clone();
         let state = AppState {
             store,
@@ -408,6 +434,8 @@ impl Server {
             openrouter,
             chat,
             standalone_chat,
+            install_events,
+            personal_skills: Arc::new(StdMutex::new(None)),
             usage_notices: Arc::new(StdMutex::new(HashMap::new())),
             run_failures: Arc::new(StdMutex::new(push::FailureLimiter::default())),
             allowed_hosts: Arc::new(
@@ -434,9 +462,12 @@ impl Server {
             instance_settings,
             media_cookie_key: attachments::new_media_cookie_key(),
             uploads: Arc::new(attachments::AttachmentUploadManager::new()),
+            voice: Arc::new(voice::VoiceRuntime::new()),
+            captures: Arc::new(capture::CaptureUploadManager::new()),
         };
         let upload_store = state.store.clone();
         match tokio::task::spawn_blocking(move || {
+            voice::sweep_orphaned_tmp_files(upload_store.root());
             attachments::sweep_orphaned_uploads(&upload_store)
         })
         .await
@@ -447,6 +478,10 @@ impl Server {
         }
         let expiring_uploads = tokio::spawn(attachments::expire_uploads(
             state.uploads.clone(),
+            state.shutdown.clone(),
+        ));
+        let expiring_captures = tokio::spawn(capture::expire_captures(
+            state.captures.clone(),
             state.shutdown.clone(),
         ));
         let _ = app_state_slot.set(state.clone());
@@ -478,6 +513,7 @@ impl Server {
             syncing_composio,
             refreshing_models,
             expiring_uploads,
+            expiring_captures,
             chat_bridge,
             mcp_bridges,
         })
@@ -524,6 +560,7 @@ impl Server {
     #[cfg(feature = "test-chat")]
     pub fn point_voice_api_at(&self, base_url: &str) {
         self.state.chat.point_voice_api_at(base_url.to_owned());
+        self.state.voice.point_api_at(base_url.to_owned());
     }
 
     /// Delivers a simulated Connect-relayed WhatsApp webhook payload. Tests only.
@@ -608,6 +645,7 @@ impl Server {
     /// Stops listening, closes client connections, cancels every run and waits for all of it.
     pub async fn shutdown(self) {
         self.state.shutdown.cancel();
+        self.state.captures.shutdown();
         self.state.standalone_chat.cancel_all();
         let _ = self.serving.await;
         // Closes the relay connection and every Connect session.
@@ -617,6 +655,18 @@ impl Server {
         let _ = self.syncing_composio.await;
         let _ = self.refreshing_models.await;
         let _ = self.expiring_uploads.await;
+        let _ = self.expiring_captures.await;
+        if !self
+            .state
+            .captures
+            .wait_drained(Duration::from_secs(8))
+            .await
+        {
+            tracing::warn!(
+                remaining = self.state.captures.in_flight_count(),
+                "timed out waiting for in-flight voice transcriptions to drain"
+            );
+        }
         let _ = self.chat_bridge.await;
         let bridges: Vec<_> = self
             .mcp_bridges

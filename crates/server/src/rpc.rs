@@ -15,9 +15,9 @@ use zerohead_core::{
     InboxAnswerParams, InboxAnswerResult, InboxListParams, InboxListResult, InboxMarkAllReadParams,
     InboxMarkAllReadResult, InboxMarkReadParams, InboxMarkReadResult, MemoryProposalResolution,
     RoutineParams, RoutineResult, RoutineRunNowResult, RoutinesCreateParams, RoutinesListParams,
-    RoutinesListResult, RoutinesUpdateParams, RpcError, TaskKind, TaskPriority, TaskStatus, TeamId,
-    TeamParams, TeamResult, TeamsCreateParams, TeamsListParams, TeamsListResult, TeamsUpdateParams,
-    now_ms,
+    RoutinesListResult, RoutinesUpdateParams, RpcError, SlashExecuteParams, SlashInvocation,
+    SlashOutcome, SlashSurface, TaskId, TaskKind, TaskPriority, TaskStatus, TeamId, TeamParams,
+    TeamResult, TeamsCreateParams, TeamsListParams, TeamsListResult, TeamsUpdateParams, now_ms,
 };
 use zerohead_engine::memory::{
     MemoryScope, author_for_user, to_core_change, to_core_page, to_core_page_info,
@@ -173,9 +173,9 @@ pub(crate) fn dispatch(
         "agents.delete" => call(raw, |p| agents_delete(state, p)),
         "tasks.list" => call(raw, |p| tasks_list(state, p)),
         "tasks.get" => call(raw, |p| tasks_get(state, p)),
-        "tasks.create" => call(raw, |p| tasks_create(state, p)),
+        "tasks.create" => call(raw, |p| tasks_create(state, p, remote)),
         "tasks.update" => call(raw, |p| tasks_update(state, p)),
-        "tasks.comment" => call(raw, |p| tasks_comment(state, p)),
+        "tasks.comment" => call(raw, |p| tasks_comment(state, p, remote)),
         "tasks.comments" => call(raw, |p| tasks_comments(state, p)),
         "runs.list" => call(raw, |p| runs_list(state, p)),
         "runs.get" => call(raw, |p| runs_get(state, p)),
@@ -244,6 +244,11 @@ pub(crate) fn dispatch(
         "connect.status" => call(raw, |_: Empty| crate::connect::status(state)),
         "connect.refuse" => call(raw, |p| crate::connect::refuse(state, p)),
         "connect.allow" => call(raw, |p| crate::connect::allow(state, p)),
+        "slash.catalog" => call(raw, |p| crate::slash::catalog(state, p)),
+        "slash.execute" => call(raw, |p| crate::slash::execute_sync(state, p, remote)),
+        "harness.commands" => call(raw, |p| {
+            Ok(state.harnesses.commands(p, remote, &state.install_events)?)
+        }),
         "harness.list" => call(raw, |_: Empty| harnesses_list(state)),
         "harness.disconnect" => call(raw, |p| harness_disconnect(state, p)),
         "harness.install" => call(raw, |p| harness_install(state, p)),
@@ -264,8 +269,8 @@ pub(crate) fn dispatch(
         "inbox.mark_all_read" => call(raw, |p| inbox_mark_all_read(state, p)),
         "inbox.answer" => call(raw, |p| inbox_answer(state, p)),
         "assistants.list_threads" => call(raw, |p| assistants_list_threads(state, p)),
-        "assistants.create_thread" => call(raw, |p| assistants_create_thread(state, p)),
-        "assistants.send_message" => call(raw, |p| assistants_send_message(state, p)),
+        "assistants.create_thread" => call(raw, |p| assistants_create_thread(state, p, remote)),
+        "assistants.send_message" => call(raw, |p| assistants_send_message(state, p, remote)),
         "assistants.update_thread" => call(raw, |p| assistants_update_thread(state, p)),
         "assistants.promote_to_task" => call(raw, |p| assistants_promote_to_task(state, p)),
         "fallback.cooldowns" => call(raw, |_: Empty| fallback_cooldowns(state)),
@@ -276,6 +281,9 @@ pub(crate) fn dispatch(
                 );
             }
             call(raw, |p| fallback_clear_cooldown(state, p))
+        }
+        name if name.starts_with("personal_skills.") => {
+            crate::personal_skills::dispatch(state, &name["personal_skills.".len()..], raw, remote)
         }
         "skills.list" => call(raw, |p| crate::skills::skills_list(state, p)),
         "skills.get" => call(raw, |p| crate::skills::skills_get(state, p)),
@@ -1221,16 +1229,98 @@ fn assistants_list_threads(
     Ok(AssistantsListThreadsResult { threads })
 }
 
+enum CommentSlash {
+    Send(Option<SlashInvocation>),
+    ControlNotice { notice: String },
+}
+
+fn reject_native_passthrough(inv: Option<SlashInvocation>) -> Outcome<Option<SlashInvocation>> {
+    if let Some(ref i) = inv
+        && i.kind == zerohead_core::SlashKind::HarnessCommand
+        && i.execution_mode == zerohead_core::SlashExecutionMode::NativePassthrough
+    {
+        return Err(RpcError::invalid(
+            "Native harness slash commands are only supported in Standalone Chat.",
+        )
+        .into());
+    }
+    Ok(inv)
+}
+
+fn resolve_comment_slash(
+    state: &AppState,
+    surface: SlashSurface,
+    company_id: &CompanyId,
+    task_id: Option<&TaskId>,
+    agent_id: Option<&AgentId>,
+    text: &str,
+    remote: bool,
+) -> Outcome<CommentSlash> {
+    if !text.starts_with('/') {
+        return Ok(CommentSlash::Send(None));
+    }
+    let res = crate::slash::execute_sync(
+        state,
+        SlashExecuteParams {
+            surface,
+            input: text.to_owned(),
+            company_id: Some(company_id.clone()),
+            agent_id: agent_id.cloned(),
+            task_id: task_id.cloned(),
+            chat_id: None,
+            confirm_agent_update: None,
+        },
+        remote,
+    )?;
+    match res.outcome {
+        SlashOutcome::DispatchReady { invocation, .. } => {
+            Ok(CommentSlash::Send(reject_native_passthrough(invocation)?))
+        }
+        SlashOutcome::ControlNotice { notice, .. } => Ok(CommentSlash::ControlNotice { notice }),
+        SlashOutcome::ConfirmRequired { summary, .. } => Err(RpcError::conflict(summary).into()),
+    }
+}
+
 fn assistants_create_thread(
     state: &AppState,
     p: AssistantsCreateThreadParams,
+    remote: bool,
 ) -> Outcome<AssistantsCreateThreadResult> {
     if p.message.trim().is_empty() {
         return Err(RpcError::invalid("message cannot be empty").into());
     }
+    let invocation = if p.message.starts_with('/') {
+        let res = crate::slash::execute_sync_for_creation(
+            state,
+            SlashExecuteParams {
+                surface: SlashSurface::Assistants,
+                input: p.message.clone(),
+                company_id: Some(p.company_id.clone()),
+                agent_id: Some(p.agent_id.clone()),
+                task_id: None,
+                chat_id: None,
+                confirm_agent_update: None,
+            },
+            remote,
+        )?;
+        match res.outcome {
+            SlashOutcome::DispatchReady { invocation, .. } => {
+                reject_native_passthrough(invocation)?
+            }
+            SlashOutcome::ControlNotice { .. } | SlashOutcome::ConfirmRequired { .. } => {
+                return Err(RpcError::invalid(
+                    "Use slash.execute or an existing thread to run control commands.",
+                )
+                .into());
+            }
+        }
+    } else {
+        None
+    };
     let title = p.title.as_deref().map(str::trim).filter(|t| !t.is_empty());
     let db = state.store.company(&p.company_id)?;
-    let (thread, comment) = db.create_chat_thread(&p.agent_id, &p.message, title)?;
+    let (thread, comment) =
+        db.create_chat_thread_with_invocation(&p.agent_id, &p.message, title, invocation.as_ref())?;
     state.engine.publish(
         &p.company_id,
         Event::TaskCreated {
@@ -1249,12 +1339,32 @@ fn assistants_create_thread(
 fn assistants_send_message(
     state: &AppState,
     p: AssistantsSendMessageParams,
+    remote: bool,
 ) -> Outcome<AssistantsSendMessageResult> {
     if p.body.trim().is_empty() {
         return Err(RpcError::invalid("body cannot be empty").into());
     }
+    let invocation = match resolve_comment_slash(
+        state,
+        SlashSurface::Assistants,
+        &p.company_id,
+        Some(&p.thread_id),
+        None,
+        &p.body,
+        remote,
+    )? {
+        CommentSlash::Send(inv) => inv,
+        CommentSlash::ControlNotice { notice } => {
+            let comment =
+                state
+                    .engine
+                    .add_comment(&p.company_id, &Actor::System, &p.thread_id, &notice)?;
+            return Ok(AssistantsSendMessageResult { comment });
+        }
+    };
     let db = state.store.company(&p.company_id)?;
-    let (thread, comment) = db.send_chat_message(&p.thread_id, &p.body)?;
+    let (thread, comment) =
+        db.send_chat_message_with_invocation(&p.thread_id, &p.body, invocation.as_ref())?;
     state
         .engine
         .publish(&p.company_id, Event::TaskUpdated { task: thread });
@@ -1315,6 +1425,8 @@ fn assistants_promote_to_task(
         model_override: None,
         effort_override: None,
         model_override_set_by: None,
+        invoked_skill_path: None,
+        invocation: None,
     };
     let task = db.promote_chat_to_task(&p.thread_id, new)?;
     state
@@ -1329,14 +1441,46 @@ fn tasks_get(state: &AppState, p: TasksGetParams) -> Outcome<TaskResult> {
     })
 }
 
-fn tasks_create(state: &AppState, p: TasksCreateParams) -> Outcome<TaskResult> {
+fn tasks_create(state: &AppState, p: TasksCreateParams, remote: bool) -> Outcome<TaskResult> {
     if p.kind == Some(TaskKind::Chat) {
         return Err(
             RpcError::invalid("Use assistants.create_thread to start a chat thread.").into(),
         );
     }
+    let title = p.title.trim().to_owned();
+    let (invoked_skill_path, invocation) = if title.starts_with('/') {
+        let res = crate::slash::execute_sync_for_creation(
+            state,
+            SlashExecuteParams {
+                surface: SlashSurface::Tasks,
+                input: title.clone(),
+                company_id: Some(p.company_id.clone()),
+                agent_id: p.assignee_agent_id.clone(),
+                task_id: None,
+                chat_id: None,
+                confirm_agent_update: None,
+            },
+            remote,
+        )?;
+        match res.outcome {
+            SlashOutcome::DispatchReady { invocation, .. } => {
+                match reject_native_passthrough(invocation)? {
+                    Some(inv) => (inv.skill_path.clone(), Some(inv)),
+                    None => (None, None),
+                }
+            }
+            SlashOutcome::ControlNotice { .. } | SlashOutcome::ConfirmRequired { .. } => {
+                return Err(RpcError::invalid(
+                    "Use slash.execute or a task comment to run control commands.",
+                )
+                .into());
+            }
+        }
+    } else {
+        (None, None)
+    };
     let new = NewTask {
-        title: p.title.trim().to_owned(),
+        title,
         description: p.description.unwrap_or_default(),
         status: p.status.unwrap_or(TaskStatus::Todo),
         kind: p.kind.unwrap_or(TaskKind::Work),
@@ -1353,6 +1497,8 @@ fn tasks_create(state: &AppState, p: TasksCreateParams) -> Outcome<TaskResult> {
         effort_override: p.effort_override.clone(),
         model_override_set_by: (p.model_override.is_some() || p.effort_override.is_some())
             .then_some(Actor::User),
+        invoked_skill_path,
+        invocation,
     };
     let staged =
         crate::attachments::StagedUploads::prepare(state, &p.company_id, p.staged_upload_ids)?;
@@ -1385,15 +1531,44 @@ fn tasks_update(state: &AppState, p: TasksUpdateParams) -> Outcome<TaskResult> {
     Ok(TaskResult { task })
 }
 
-fn tasks_comment(state: &AppState, p: TasksCommentParams) -> Outcome<CommentResult> {
+fn tasks_comment(state: &AppState, p: TasksCommentParams, remote: bool) -> Outcome<CommentResult> {
+    let invocation = if p.body.starts_with('/') {
+        let task = state.store.company(&p.company_id)?.get_task(&p.task_id)?;
+        let surface = if task.kind == TaskKind::Chat {
+            SlashSurface::Assistants
+        } else {
+            SlashSurface::Tasks
+        };
+        match resolve_comment_slash(
+            state,
+            surface,
+            &p.company_id,
+            Some(&p.task_id),
+            None,
+            &p.body,
+            remote,
+        )? {
+            CommentSlash::Send(inv) => inv,
+            CommentSlash::ControlNotice { notice } => {
+                let comment =
+                    state
+                        .engine
+                        .add_comment(&p.company_id, &Actor::System, &p.task_id, &notice)?;
+                return Ok(CommentResult { comment });
+            }
+        }
+    } else {
+        None
+    };
     let staged =
         crate::attachments::StagedUploads::prepare(state, &p.company_id, p.staged_upload_ids)?;
-    let comment = state.engine.add_comment_with_uploads(
+    let comment = state.engine.add_comment_with_uploads_and_invocation(
         &p.company_id,
         &Actor::User,
         &p.task_id,
         &p.body,
         &staged.uploads,
+        invocation.as_ref(),
     )?;
     staged.commit();
     Ok(CommentResult { comment })
@@ -1656,8 +1831,14 @@ fn memory_delete(state: &AppState, p: MemoryDeleteParams) -> Outcome<MemoryChang
 
 fn memory_search(state: &AppState, p: MemorySearchParams) -> Outcome<MemorySearchResult> {
     let (repo, _) = open_memory(state, &p.company_id, p.agent_id.as_ref(), Access::Read)?;
+    let options = zerohead_memory::SearchOptions {
+        folder: p.folder,
+        recency_weighted: p.recency_weighted.unwrap_or(false),
+        person_slug: p.person_slug,
+        ..Default::default()
+    };
     let hits = repo
-        .search(&p.query, limit(p.limit) as usize)
+        .search_with_options(&p.query, limit(p.limit) as usize, &options)
         .map_err(memory_err(&repo))?
         .into_iter()
         .map(to_core_search_hit)
@@ -2121,11 +2302,9 @@ mod tests {
         server.shutdown().await;
     }
 
-    #[tokio::test]
-    async fn host_filesystem_skill_rpcs_are_refused_for_remote_sessions() {
-        let dir = tempfile::tempdir().unwrap();
-        let server = crate::Server::start(crate::Config {
-            home: dir.path().to_path_buf(),
+    async fn skill_test_server(dir: &Path) -> crate::Server {
+        crate::Server::start(crate::Config {
+            home: dir.to_path_buf(),
             bind: std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST),
             port: 0,
             web_dir: None,
@@ -2134,16 +2313,183 @@ mod tests {
             max_runs_override: None,
             push: None,
             connect_url: None,
-            harness: crate::harness::HarnessOptions::default(),
+            harness: crate::harness::HarnessOptions {
+                home: Some(dir.join("home")),
+                ..Default::default()
+            },
             update: crate::update::UpdateOptions::default(),
             composio_cli: crate::ComposioCliOptions::default(),
         })
         .await
+        .unwrap()
+    }
+
+    #[tokio::test]
+    async fn remote_commands_use_only_cached_names_and_hide_read_errors() {
+        let dir = tempfile::tempdir().unwrap();
+        let server = skill_test_server(dir.path()).await;
+        let state = &server.state;
+        let device = DeviceId::from("test-device");
+        let remote = |method, params| dispatch(state, &device, method, params, true);
+        let err = remote("harness.commands", json!({"refresh":true})).unwrap_err();
+        assert_eq!(err.0.code, zerohead_core::ErrorCode::Conflict);
+        assert!(!err.0.message.contains(dir.path().to_str().unwrap()));
+        let harness = zerohead_core::AdapterKind::ClaudeCode;
+        let mut events = state.install_events.subscribe();
+        for _ in 0..2 {
+            state.harnesses.observe_commands(
+                harness,
+                &["check".into(), "/tmp/secret".into()],
+                &state.install_events,
+            );
+        }
+        assert!(matches!(
+            events.try_recv(),
+            Ok(zerohead_core::InstallEvent::HarnessCommandsUpdated { .. })
+        ));
+        assert!(events.try_recv().is_err());
+        let cached = remote("harness.commands", json!({"harness":"claude_code"}))
+            .ok()
+            .unwrap();
+        assert!(cached.to_string().contains("check"));
+        assert!(!cached.to_string().contains("secret"));
+
+        let root = dir.path().join("home/.claude/commands");
+        std::fs::create_dir_all(&root).unwrap();
+        let file = root.join("private-file.md");
+        std::fs::write(&file, "command body").unwrap();
+        assert!(
+            dispatch(
+                state,
+                &device,
+                "harness.commands",
+                json!({"harness":"claude_code","refresh":true}),
+                false
+            )
+            .is_ok()
+        );
+        std::fs::remove_file(file).unwrap();
+        let chat = dispatch(
+            state,
+            &device,
+            "companies.create",
+            json!({"name":"Example"}),
+            false,
+        )
+        .ok()
         .unwrap();
+        let company = &chat["company"]["id"];
+        let agent = dispatch(state,&device,"agents.create",json!({"company_id":company,"name":"Tester","title":"Tester","adapter":"claude_code","paused":true}),false).ok().unwrap();
+        let err = remote("slash.execute",json!({"surface":"tasks","company_id":company,"agent_id":agent["agent"]["id"],"input":"/claude:private-file"})).unwrap_err();
+        assert_eq!(err.0.code, zerohead_core::ErrorCode::Conflict);
+        assert!(!err.0.message.contains(dir.path().to_str().unwrap()));
+        assert!(!err.0.message.contains("private-file"));
+        let mode_err = remote(
+            "slash.execute",
+            json!({
+                "surface":"tasks","company_id":company,"agent_id":agent["agent"]["id"],
+                "input":"/mode plan","confirm_agent_update":true
+            }),
+        )
+        .unwrap_err();
+        assert_eq!(mode_err.0.code, zerohead_core::ErrorCode::Conflict);
+        server.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn missing_personal_source_hides_local_errors_from_remote_clients() {
+        let dir = tempfile::tempdir().unwrap();
+        let server = skill_test_server(dir.path()).await;
+        let root = dir.path().join("private-folder");
+        let device = DeviceId::from("test-device");
+        std::fs::create_dir(&root).unwrap();
+        assert!(
+            dispatch(
+                &server.state,
+                &device,
+                "personal_skills.sources.add",
+                json!({"name":"Example", "path":root}),
+                false
+            )
+            .is_ok()
+        );
+        std::fs::remove_dir(&root).unwrap();
+
+        let get_error = |remote| {
+            dispatch(
+                &server.state,
+                &device,
+                "personal_skills.get",
+                json!({"path":"personal-external/example/check.md"}),
+                remote,
+            )
+            .unwrap_err()
+            .0
+        };
+        let remote = get_error(true);
+        assert_eq!(remote.code, zerohead_core::ErrorCode::Invalid);
+        assert_eq!(remote.message, "Linked skill source is unavailable.");
+        assert!(get_error(false).message.contains("private-folder"));
+        server.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn personal_skill_events_require_a_real_change() {
+        use zerohead_core::InstallEvent;
+        let dir = tempfile::tempdir().unwrap();
+        let server = skill_test_server(dir.path()).await;
+        let device = DeviceId::from("test-device");
+        let mut events = server.state.install_events.subscribe();
+        let call = |method, params| {
+            dispatch(&server.state, &device, method, params, false)
+                .unwrap_or_else(|err| panic!("{method}: {:?}", err.0))
+        };
+        let source = tempfile::tempdir().unwrap();
+        std::fs::write(source.path().join("check.md"), "Check").unwrap();
+        let import = json!({"source_path":source.path(), "slugs":["check"], "overwrite":true});
+        let copied = call("personal_skills.import", import.clone());
+        assert_eq!(copied["change"]["changed"], true);
+        assert!(matches!(
+            events.try_recv(),
+            Ok(InstallEvent::PersonalSkillsChanged {})
+        ));
+
+        let repeated = call("personal_skills.import", import);
+        assert_eq!(repeated["change"]["changed"], false);
+        assert!(matches!(
+            events.try_recv(),
+            Err(tokio::sync::broadcast::error::TryRecvError::Empty)
+        ));
+
+        let deleted = call("personal_skills.delete", json!({"path":"skills/check.md"}));
+        assert!(matches!(
+            events.try_recv(),
+            Ok(InstallEvent::PersonalSkillsChanged {})
+        ));
+        call(
+            "personal_skills.undo",
+            json!({"commit":deleted["change"]["id"]}),
+        );
+        assert!(matches!(
+            events.try_recv(),
+            Ok(InstallEvent::PersonalSkillsChanged {})
+        ));
+        server.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn host_filesystem_skill_rpcs_are_refused_for_remote_sessions() {
+        let dir = tempfile::tempdir().unwrap();
+        let server = skill_test_server(dir.path()).await;
         let company = server.state.store.create_company("Acme").unwrap();
         let device = DeviceId::from("remote-device");
 
         for (method, params) in [
+            ("personal_skills.scan", json!({})),
+            ("personal_skills.import", json!({})),
+            ("personal_skills.sources.add", json!({})),
+            ("personal_skills.sources.remove", json!({})),
+            ("personal_skills.sources.sync", json!({})),
             ("skills.scan", json!({"path": "/tmp"})),
             (
                 "skills.import",

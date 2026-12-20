@@ -175,6 +175,12 @@ fn render_list(frame: &mut Frame, area: Rect, app: &AppState, now_ms: i64, palet
     if let Some(notice) = app.status_notice.as_deref() {
         lines.push(styled(notice.to_owned(), text_style(palette)));
     }
+    if let Some(slash_note) = app.browse.slash_notice.as_deref() {
+        lines.push(styled(
+            format!("· {}", crate::memory_ui::clean(slash_note)),
+            muted(palette),
+        ));
+    }
     lines.push(Line::raw(""));
     lines.push(filter_line(&app.browse, &board.counts, palette));
     if app.browse.extra_open || app.browse.extra.is_active() {
@@ -335,6 +341,12 @@ fn render_detail(
     if let Some(notice) = app.status_notice.as_deref() {
         lines.push(styled(notice.to_owned(), text_style(palette)));
     }
+    if let Some(slash_note) = app.browse.slash_notice.as_deref() {
+        lines.push(styled(
+            format!("· {}", crate::memory_ui::clean(slash_note)),
+            muted(palette),
+        ));
+    }
     if let Some(error) = app
         .browse
         .comment_error
@@ -433,6 +445,35 @@ fn render_detail(
     }
     paint_log(frame, rows[0], lines, app, palette);
     render_dock(frame, rows[1], app, task, palette);
+    if app.browse.comment_armed {
+        let assignee = task
+            .assignee_agent_id
+            .as_ref()
+            .and_then(|id| app.company_data.agents.iter().find(|a| &a.id == id));
+        let active_model = task.model_override.as_deref().or_else(|| {
+            assignee.and_then(|a| {
+                a.adapter_config
+                    .get("model")
+                    .and_then(serde_json::Value::as_str)
+            })
+        });
+        let picker_ctx = crate::slash::PickerContext {
+            adapter: assignee.map(|a| a.adapter),
+            active_model,
+            model_catalogs: &app.model_catalogs,
+            harnesses: app.harnesses.as_deref().unwrap_or(&[]),
+            companies: &app.companies,
+        };
+        crate::slash::render_overlay(
+            frame,
+            area,
+            &app.slash,
+            &app.browse.comment_draft,
+            &picker_ctx,
+            app.api_level,
+            palette,
+        );
+    }
 }
 
 fn render_dock(frame: &mut Frame, area: Rect, app: &AppState, task: &Task, palette: &Palette) {
@@ -642,6 +683,7 @@ fn raw_lines(app: &AppState, task: &Task, palette: &Palette) -> Vec<Line<'static
 pub(crate) fn raw_entry(entry: &RunLogEntry) -> String {
     let (kind, summary) = match &entry.event {
         RunEvent::Started { pid } => ("started", format!("pid {pid}")),
+        RunEvent::HarnessMeta { .. } => ("commands", String::new()),
         RunEvent::Session { id } => ("session", id.clone()),
         RunEvent::Text { text } => ("text", text.clone()),
         RunEvent::ToolCall { name, summary } => ("tool", format!("{name} {summary}")),
@@ -1409,7 +1451,7 @@ pub(crate) fn wrapped_line_count(lines: &[Line<'_>], width: u16) -> usize {
                         break;
                     }
                 }
-                let w = Span::raw(word).width();
+                let w = Span::raw(&word).width();
                 if col > 0 && col + pending_spaces + w > max_width {
                     rows += 1;
                     col = 0;
@@ -1421,17 +1463,19 @@ pub(crate) fn wrapped_line_count(lines: &[Line<'_>], width: u16) -> usize {
                 if w <= max_width - col {
                     col += w;
                 } else {
-                    let mut rem = w;
-                    while rem > 0 {
-                        let space = max_width - col;
-                        if rem <= space {
-                            col += rem;
-                            rem = 0;
-                        } else {
-                            rem -= space;
+                    // Wrap long words char-by-char by display width so wide (width-2) Unicode
+                    // characters never straddle an odd terminal column boundary.
+                    for ch in word.chars() {
+                        let mut buf = [0u8; 4];
+                        let cw = Span::raw(ch.encode_utf8(&mut buf) as &str).width();
+                        if cw == 0 {
+                            continue;
+                        }
+                        if col > 0 && col + cw > max_width {
                             rows += 1;
                             col = 0;
                         }
+                        col += cw.min(max_width);
                     }
                 }
             }
@@ -1476,4 +1520,22 @@ fn inset(area: Rect) -> Rect {
         area.width.saturating_sub(2),
         area.height,
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn wrapped_line_count_handles_wide_unicode_chars_at_odd_widths() {
+        // Five width-2 CJK characters have aggregate width 10, which fits 2 chars (width 4)
+        // per row at odd width 5 -> 3 visual rows (not 10 / 5 = 2).
+        let cjk = Line::from("漢字漢字漢");
+        assert_eq!(wrapped_line_count(std::slice::from_ref(&cjk), 5), 3);
+        assert_eq!(wrapped_line_count(std::slice::from_ref(&cjk), 4), 3);
+        assert_eq!(wrapped_line_count(std::slice::from_ref(&cjk), 3), 5);
+        // Mixed ASCII + wide char where the wide char must wrap before straddling column 5.
+        let mixed = Line::from("abc漢def");
+        assert_eq!(wrapped_line_count(&[mixed], 5), 2);
+    }
 }

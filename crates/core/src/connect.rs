@@ -139,10 +139,51 @@ use crate::ids::{AttachmentId, DeviceId, RemoteId, StandaloneChatId, StandaloneC
 /// 52: owner photo and video uploads on a task (`attachments.upload_start`,
 /// `attachments.upload_chunk`, `attachments.upload_finish`, `attachments.upload_abort`) and the
 /// company media library (`attachments.list_company`, `MediaLibraryItem`, `MediaSourceKind`).
-/// 53: install-wide settings (`instance.settings`, `instance.update_settings`, and the
+/// 53: shared install-level voice service (`voice.status`, `voice.configure`, `voice.test`,
+/// `voice.changed` install event), `notes/` and `people/` memory folders with 3-tier people
+/// resolution (`people.resolve`), and Connect-safe chunked Quick Capture (`capture.audio_start`,
+/// `capture.audio_chunk`, `capture.audio_finish`, `capture.audio_abort`, `capture.create`).
+/// 54: chat bridge voice-to-note routing (`ChatVoiceTarget`, `ChatBridgeConfig.voice_target`),
+/// shared install-level voice transcription in chat bridge, `voice_save_note` confirm callback,
+/// and the `/note` DM command.
+/// 55: action policy checks and source notes on external approvals.
+/// 56: pure-Rust recency-weighted FTS5 memory recall (`folder`, `recency_weighted`, and
+/// `person_slug` on `MemorySearchParams`; `captured_at` and `people` on `MemorySearchHit`) and
+/// the built-in `personal-voice-notes` starter template.
+/// 57: install-owned personal skills and extended skill metadata.
+/// 58: cached harness commands and the slash catalog and dispatcher.
+/// 59: slash runtime dispatch across Standalone Chat, Assistants, Tasks, and Chat Bridge
+/// (`invoked_skill_path`/`invocation` on tasks & comments, `command_notice` & `/compact` in
+/// Standalone Chat, `## Invoked skill` injection, `/skills` & `/<skill>` on Chat Bridge).
+/// 60: install-wide settings (`instance.settings`, `instance.update_settings`, and the
 /// `instance.settings_changed` install event), exposing `max_runs` and its source
 /// (`MaxRunsSource`).
-pub const API_LEVEL: u32 = 53;
+pub const API_LEVEL: u32 = 60;
+
+/// First level with install-wide settings (`instance.settings`, `instance.update_settings`, and
+/// `instance.settings_changed`).
+pub const INSTANCE_SETTINGS_API_LEVEL: u32 = 60;
+
+/// First level with end-to-end slash runtime dispatch across all surfaces.
+pub const SLASH_DISPATCH_API_LEVEL: u32 = 59;
+
+/// First level with harness command discovery and slash dispatch.
+pub const SLASH_COMMANDS_API_LEVEL: u32 = 58;
+
+/// First level with the personal skill library.
+pub const PERSONAL_SKILLS_API_LEVEL: u32 = 57;
+
+/// API level that introduced recency-weighted FTS5 memory recall and `personal-voice-notes`.
+pub const NOTE_RECALL_API_LEVEL: u32 = 56;
+
+/// API level that introduced note action checks and approval links.
+pub const ACTION_POLICY_API_LEVEL: u32 = 55;
+
+/// API level that introduced Quick Capture, shared voice config, and `people.resolve`.
+pub const QUICK_CAPTURE_API_LEVEL: u32 = 53;
+
+/// API level that introduced chat bridge voice-to-note routing and the `/note` DM command.
+pub const CHAT_VOICE_NOTES_API_LEVEL: u32 = 54;
 
 /// The lowest app level this server still supports. Raise it only when the server stops
 /// supporting what older apps use, so those apps say they must be reloaded.
@@ -301,6 +342,7 @@ pub struct RemoteBinding {
 /// `{"event":"connect.changed","seq":43,"data":{"status":{…}}}`.
 /// `remotes.changed` is the list of remembered computers, and it is sent only to connections
 /// that are not themselves remote.
+#[allow(clippy::large_enum_variant)]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
 #[serde(tag = "event", content = "data")]
 #[ts(export)]
@@ -369,7 +411,17 @@ pub enum InstallEvent {
         chat_id: StandaloneChatId,
         attachment_id: AttachmentId,
     },
-    /// Install-wide settings changed (API level 53). Sent to every signed-in connection, remote
+    #[serde(rename = "personal_skills.changed")]
+    PersonalSkillsChanged {},
+    #[serde(rename = "harness.commands_updated")]
+    HarnessCommandsUpdated { harness: crate::AdapterKind },
+    /// The install-level voice transcription configuration changed (API level 53). Sent to every
+    /// signed-in connection, remote ones included (secrets are never included).
+    #[serde(rename = "voice.changed")]
+    VoiceChanged {
+        status: Box<crate::capture::VoiceStatus>,
+    },
+    /// Install-wide settings changed (API level 60). Sent to every signed-in connection, remote
     /// ones included (they may see the settings, not change them).
     #[serde(rename = "instance.settings_changed")]
     InstanceSettingsChanged {

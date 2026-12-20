@@ -5,6 +5,12 @@ use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
+pub use crate::frontmatter::split_frontmatter;
+use crate::frontmatter::{
+    leading_spaces, parse_flow_list, parse_yaml_string, parse_yaml_string_allow_empty,
+    parse_yaml_string_list, split_flow_top_level, strip_inline_comment, yaml_scalar,
+};
+
 /// Maximum length of `name` in characters.
 pub const MAX_SKILL_NAME_CHARS: usize = 80;
 /// Maximum length of `description` in characters.
@@ -19,6 +25,11 @@ pub const MAX_SKILL_TRIGGER_CHARS: usize = 60;
 pub const MAX_SKILL_CONNECTORS: usize = 12;
 /// Maximum length of each connector name in characters.
 pub const MAX_SKILL_CONNECTOR_CHARS: usize = 60;
+/// Canonical wire names. The engine checks these against EffortLevel::ALL so memory
+/// can validate documents independently of the client protocol crate.
+pub const SKILL_EFFORT_LEVELS: &[&str] = &[
+    "off", "minimal", "low", "medium", "high", "xhigh", "max", "ultra",
+];
 /// Fallback length when extracting `when_to_use` from the first sentence of the body.
 const FALLBACK_WHEN_TO_USE_CHARS: usize = 160;
 
@@ -88,8 +99,27 @@ impl SkillAppliesTo {
     }
 }
 
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SkillArgument {
+    pub name: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub description: String,
+    #[serde(default)]
+    pub required: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default: Option<String>,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+fn is_true(value: &bool) -> bool {
+    *value
+}
+
 /// Parsed structured frontmatter for a skill page.
-#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct SkillFrontmatter {
     pub name: Option<String>,
     pub description: Option<String>,
@@ -100,6 +130,40 @@ pub struct SkillFrontmatter {
     pub applies_to: SkillAppliesTo,
     #[serde(default)]
     pub required_connectors: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub slash: Option<String>,
+    #[serde(default = "default_true", skip_serializing_if = "is_true")]
+    pub user_invocable: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub argument_hint: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub arguments: Vec<SkillArgument>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub surfaces: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_effort: Option<String>,
+}
+
+impl Default for SkillFrontmatter {
+    fn default() -> Self {
+        Self {
+            name: None,
+            description: None,
+            when_to_use: None,
+            triggers: Vec::new(),
+            applies_to: SkillAppliesTo::default(),
+            required_connectors: Vec::new(),
+            slash: None,
+            user_invocable: true,
+            argument_hint: None,
+            arguments: Vec::new(),
+            surfaces: Vec::new(),
+            default_model: None,
+            default_effort: None,
+        }
+    }
 }
 
 /// Indexed metadata for a skill page stored in `skills_meta`.
@@ -113,6 +177,20 @@ pub struct SkillMeta {
     pub triggers: Vec<String>,
     pub applies_to: SkillAppliesTo,
     pub required_connectors: Vec<String>,
+    #[serde(default)]
+    pub slash: String,
+    #[serde(default = "default_true")]
+    pub user_invocable: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub argument_hint: Option<String>,
+    #[serde(default)]
+    pub arguments: Vec<SkillArgument>,
+    #[serde(default)]
+    pub surfaces: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_effort: Option<String>,
     pub body_bytes: i64,
     pub frontmatter_error: Option<String>,
 }
@@ -140,6 +218,20 @@ pub fn is_skill_path(path: &str) -> bool {
         return !team_id.is_empty() && tail.starts_with("skills/");
     }
     false
+}
+
+/// Personal pages use only the two supported layouts under the install's skills folder.
+pub fn is_personal_skill_path(path: &str) -> bool {
+    if crate::validate_path(path).is_err() {
+        return false;
+    }
+    match path.strip_prefix("skills/") {
+        Some(tail) => match tail.split_once('/') {
+            None => true,
+            Some((_, file)) => file.eq_ignore_ascii_case("SKILL.md"),
+        },
+        None => false,
+    }
 }
 
 /// Returns the team ID if `path` is under `teams/<team_id>/skills/...`.
@@ -197,44 +289,6 @@ pub fn skill_slug(path: &str) -> Option<String> {
         .map(str::to_owned)
 }
 
-/// Splits optional YAML frontmatter (`---` ... `---`) from the Markdown body.
-///
-/// Returns:
-/// - `Ok(None)` when the document does not start with a frontmatter fence (`---`).
-/// - `Ok(Some((yaml_block, body)))` when a valid frontmatter fence is found.
-/// - `Err(msg)` when the document starts with `---` but has no closing `---`.
-pub fn split_frontmatter(content: &str) -> Result<Option<(&str, &str)>, String> {
-    let stripped = content.strip_prefix('\u{feff}').unwrap_or(content);
-    let after_open = if let Some(rest) = stripped.strip_prefix("---\r\n") {
-        rest
-    } else if let Some(rest) = stripped.strip_prefix("---\n") {
-        rest
-    } else if stripped == "---" {
-        return Err("frontmatter starts with `---` but has no closing `---`".into());
-    } else {
-        return Ok(None);
-    };
-
-    let mut offset = 0usize;
-    for line in after_open.split_inclusive('\n') {
-        let trimmed = line.trim_end_matches(['\r', '\n']);
-        if trimmed == "---" {
-            let yaml = &after_open[..offset];
-            let body = &after_open[offset + line.len()..];
-            return Ok(Some((yaml, body)));
-        }
-        offset += line.len();
-    }
-
-    // Handle closing `---` at EOF with no trailing newline.
-    let tail = &after_open[offset..];
-    if tail.trim_end_matches(['\r', '\n']) == "---" {
-        return Ok(Some((&after_open[..offset], "")));
-    }
-
-    Err("frontmatter starts with `---` but has no closing `---`".into())
-}
-
 /// Strictly parses and validates a skill document's frontmatter when present.
 /// Plain Markdown without `---` returns `Ok(None)`.
 pub fn validate_skill_document(content: &str) -> Result<Option<SkillFrontmatter>, String> {
@@ -246,8 +300,78 @@ pub fn validate_skill_document(content: &str) -> Result<Option<SkillFrontmatter>
     Ok(Some(fm))
 }
 
+fn validate_identifier(value: &str, field: &str, max: usize) -> Result<(), String> {
+    if value.is_empty()
+        || value.len() > max
+        || !value.bytes().enumerate().all(|(i, b)| {
+            b.is_ascii_lowercase() || b.is_ascii_digit() || (i > 0 && matches!(b, b'_' | b'-'))
+        })
+    {
+        return Err(format!(
+            "frontmatter `{field}` must be 1–{max} lowercase letters, digits, underscores or hyphens, starting with a letter or digit"
+        ));
+    }
+    Ok(())
+}
+
+fn single_line(value: &str, field: &str, max: usize) -> Result<(), String> {
+    if value
+        .chars()
+        .any(|c| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}'))
+    {
+        return Err(format!("frontmatter `{field}` must be one line"));
+    }
+    if value.chars().count() > max {
+        return Err(format!("frontmatter `{field}` is at most {max} characters"));
+    }
+    Ok(())
+}
+
 /// Validates a [`SkillFrontmatter`] against all field length and count rules.
 pub fn validate_frontmatter(fm: &SkillFrontmatter) -> Result<(), String> {
+    if let Some(slash) = &fm.slash {
+        validate_identifier(slash, "slash", 48)?;
+    }
+    if let Some(hint) = &fm.argument_hint {
+        single_line(hint, "argument_hint", 80)?;
+    }
+    if fm.arguments.len() > 6 {
+        return Err("frontmatter arguments may contain at most 6 entries".into());
+    }
+    for (i, arg) in fm.arguments.iter().enumerate() {
+        validate_identifier(&arg.name, "arguments.name", 32)?;
+        if fm.arguments[..i].iter().any(|prev| prev.name == arg.name) {
+            return Err(format!("duplicate skill argument name {:?}", arg.name));
+        }
+        single_line(&arg.description, "arguments.description", 120)?;
+        if let Some(value) = &arg.default {
+            single_line(value, "arguments.default", 120)?;
+        }
+    }
+    if fm.surfaces != ["all"] {
+        for (i, surface) in fm.surfaces.iter().enumerate() {
+            if fm.surfaces[..i].contains(surface) {
+                return Err(format!("duplicate skill surface {surface:?}"));
+            }
+            if !matches!(surface.as_str(), "chat" | "assistants" | "tasks" | "bridge") {
+                return Err(format!(
+                    "invalid skill surface {surface:?}, expected chat, assistants, tasks, bridge or all alone"
+                ));
+            }
+        }
+    }
+    if let Some(model) = &fm.default_model {
+        single_line(model, "default_model", 120)?;
+    }
+    if let Some(effort) = &fm.default_effort {
+        single_line(effort, "default_effort", 32)?;
+        if !SKILL_EFFORT_LEVELS.contains(&effort.as_str()) {
+            return Err(format!(
+                "invalid default_effort, expected one of {}",
+                SKILL_EFFORT_LEVELS.join(", ")
+            ));
+        }
+    }
     if let Some(name) = &fm.name {
         let t = name.trim();
         if t.is_empty() {
@@ -387,6 +511,17 @@ pub fn parse_skill_document(path: &str, content: &str) -> ParsedSkill {
 
     let meta = SkillMeta {
         path: path.to_owned(),
+        slash: fm.slash.clone().unwrap_or_else(|| slug.clone()),
+        user_invocable: fm.user_invocable,
+        argument_hint: fm.argument_hint.clone(),
+        arguments: fm.arguments.clone(),
+        surfaces: if fm.surfaces.is_empty() {
+            vec!["all".into()]
+        } else {
+            fm.surfaces.clone()
+        },
+        default_model: fm.default_model.clone(),
+        default_effort: fm.default_effort.clone(),
         slug,
         name,
         description,
@@ -410,16 +545,45 @@ pub fn render_skill_document(fm: &SkillFrontmatter, body: &str) -> Result<String
     let cleaned = normalize_frontmatter(fm);
     validate_frontmatter(&cleaned)?;
 
-    let has_any = cleaned.name.is_some()
-        || cleaned.description.is_some()
-        || cleaned.when_to_use.is_some()
-        || !cleaned.triggers.is_empty()
-        || !cleaned.applies_to.is_all()
-        || !cleaned.required_connectors.is_empty();
+    let has_any = cleaned != SkillFrontmatter::default();
 
     let mut out = String::new();
     if has_any {
         out.push_str("---\n");
+        for (key, value) in [
+            ("slash", &cleaned.slash),
+            ("argument_hint", &cleaned.argument_hint),
+            ("default_model", &cleaned.default_model),
+            ("default_effort", &cleaned.default_effort),
+        ] {
+            if let Some(value) = value {
+                out.push_str(&format!("{key}: {}\n", yaml_scalar(value)));
+            }
+        }
+        if !cleaned.user_invocable {
+            out.push_str("user_invocable: false\n");
+        }
+        if !cleaned.arguments.is_empty() {
+            out.push_str("arguments:\n");
+            for arg in &cleaned.arguments {
+                out.push_str(&format!("  - name: {}\n", yaml_scalar(&arg.name)));
+                if !arg.description.is_empty() {
+                    out.push_str(&format!(
+                        "    description: {}\n",
+                        yaml_scalar(&arg.description)
+                    ));
+                }
+                if arg.required {
+                    out.push_str("    required: true\n");
+                }
+                if let Some(value) = &arg.default {
+                    out.push_str(&format!("    default: {}\n", yaml_scalar(value)));
+                }
+            }
+        }
+        if !cleaned.surfaces.is_empty() {
+            out.push_str(&format!("surfaces: [{}]\n", cleaned.surfaces.join(", ")));
+        }
         if let Some(name) = &cleaned.name {
             out.push_str(&format!("name: {}\n", yaml_scalar(name)));
         }
@@ -499,6 +663,9 @@ fn normalize_frontmatter(fm: &SkillFrontmatter) -> SkillFrontmatter {
         name: norm_opt(&fm.name),
         description: norm_opt(&fm.description),
         when_to_use: norm_opt(&fm.when_to_use),
+        argument_hint: norm_opt(&fm.argument_hint),
+        default_model: norm_opt(&fm.default_model),
+        default_effort: norm_opt(&fm.default_effort),
         triggers: fm
             .triggers
             .iter()
@@ -512,32 +679,8 @@ fn normalize_frontmatter(fm: &SkillFrontmatter) -> SkillFrontmatter {
             .map(|s| s.trim().to_owned())
             .filter(|s| !s.is_empty())
             .collect(),
+        ..fm.clone()
     }
-}
-
-fn yaml_scalar(s: &str) -> String {
-    let needs_quotes = s.is_empty()
-        || s.starts_with([
-            ' ', '\t', '-', '?', ':', ',', '[', ']', '{', '}', '#', '&', '*', '!', '|', '>', '\'',
-            '"', '%', '@', '`',
-        ])
-        || s.ends_with([' ', '\t', ':'])
-        || s.contains(": ")
-        || s.contains(":\t")
-        || s.contains(" #")
-        || s.contains("\t#")
-        || matches!(
-            s.to_ascii_lowercase().as_str(),
-            "true" | "false" | "null" | "~" | "yes" | "no"
-        );
-    if !needs_quotes {
-        return s.to_owned();
-    }
-    let escaped = s
-        .replace('\\', "\\\\")
-        .replace('"', "\\\"")
-        .replace('\t', "\\t");
-    format!("\"{escaped}\"")
 }
 
 fn first_heading(body: &str) -> Option<String> {
@@ -618,7 +761,89 @@ fn first_sentence(body: &str, max_chars: usize) -> String {
     }
 }
 
-/// Minimal, strict YAML parser for the 6 skill frontmatter fields.
+fn parse_bool(value: &str, field: &str) -> Result<bool, String> {
+    value
+        .parse()
+        .map_err(|_| format!("{field} must be true or false"))
+}
+
+fn argument_field(arg: &mut SkillArgument, item: &str) -> Result<(), String> {
+    let (key, value) = item
+        .split_once(':')
+        .ok_or("expected a key and value in arguments")?;
+    let value = strip_inline_comment(value.trim());
+    match parse_yaml_string(key.trim(), "arguments")?.as_str() {
+        "name" => arg.name = parse_yaml_string(value, "arguments.name")?,
+        "description" => {
+            arg.description = parse_yaml_string_allow_empty(value, "arguments.description")?
+        }
+        "required" => arg.required = parse_bool(value, "arguments.required")?,
+        "default" => arg.default = Some(parse_yaml_string_allow_empty(value, "arguments.default")?),
+        other => return Err(format!("unknown argument field {other:?}")),
+    }
+    Ok(())
+}
+
+fn flow_argument(item: &str) -> Result<SkillArgument, String> {
+    let inner = item
+        .strip_prefix('{')
+        .and_then(|s| s.strip_suffix('}'))
+        .ok_or("expected a mapping in arguments")?;
+    let mut arg = SkillArgument::default();
+    for field in split_flow_top_level(inner)? {
+        argument_field(&mut arg, field)?;
+    }
+    Ok(arg)
+}
+
+fn parse_arguments(val: &str, lines: &[&str], i: &mut usize) -> Result<Vec<SkillArgument>, String> {
+    if !val.is_empty() {
+        let inner = val
+            .strip_prefix('[')
+            .and_then(|s| s.strip_suffix(']'))
+            .ok_or("arguments must be a list")?;
+        return split_flow_top_level(inner)?
+            .into_iter()
+            .map(flow_argument)
+            .collect();
+    }
+    let mut args = Vec::new();
+    while let Some(line) = lines.get(*i) {
+        let item = strip_inline_comment(line.trim());
+        if item.is_empty() || item.starts_with('#') {
+            *i += 1;
+            continue;
+        }
+        if let Some(rest) = item
+            .strip_prefix("- ")
+            .or_else(|| (item == "-").then_some(""))
+        {
+            let rest = rest.trim();
+            let mut arg = SkillArgument::default();
+            if rest.starts_with('{') {
+                arg = flow_argument(rest)?;
+            } else if !rest.is_empty() {
+                argument_field(&mut arg, rest)?;
+            }
+            args.push(arg);
+        } else if leading_spaces(line) > 0 {
+            argument_field(
+                args.last_mut().ok_or("expected a list under arguments")?,
+                item,
+            )?;
+        } else {
+            break;
+        }
+        *i += 1;
+    }
+    Ok(args)
+}
+
+fn optional_text(val: &str, key: &str) -> Result<Option<String>, String> {
+    let s = parse_yaml_string_allow_empty(val, key)?;
+    Ok((!s.trim().is_empty()).then_some(s))
+}
+
 fn parse_yaml_frontmatter(yaml: &str) -> Result<SkillFrontmatter, String> {
     let mut fm = SkillFrontmatter::default();
     let lines: Vec<&str> = yaml.lines().collect();
@@ -648,25 +873,18 @@ fn parse_yaml_frontmatter(yaml: &str) -> Result<SkillFrontmatter, String> {
         i += 1;
 
         match key {
+            "slash" => fm.slash = Some(parse_yaml_string(val, key)?),
+            "user_invocable" => fm.user_invocable = parse_bool(val, key)?,
+            "argument_hint" => fm.argument_hint = optional_text(val, key)?,
+            "arguments" => fm.arguments = parse_arguments(val, &lines, &mut i)?,
+            "surfaces" => (fm.surfaces, i) = parse_yaml_string_list(val, &lines, i, 0, key)?,
+            "default_model" => fm.default_model = optional_text(val, key)?,
+            "default_effort" => fm.default_effort = optional_text(val, key)?,
             "name" => {
                 fm.name = Some(parse_yaml_string(val, "name")?);
             }
-            "description" => {
-                if val.is_empty() {
-                    fm.description = None;
-                } else {
-                    let s = parse_yaml_string_allow_empty(val, "description")?;
-                    fm.description = if s.trim().is_empty() { None } else { Some(s) };
-                }
-            }
-            "when_to_use" => {
-                if val.is_empty() {
-                    fm.when_to_use = None;
-                } else {
-                    let s = parse_yaml_string_allow_empty(val, "when_to_use")?;
-                    fm.when_to_use = if s.trim().is_empty() { None } else { Some(s) };
-                }
-            }
+            "description" => fm.description = optional_text(val, key)?,
+            "when_to_use" => fm.when_to_use = optional_text(val, key)?,
             "triggers" => {
                 let (items, next_i) = parse_yaml_string_list(val, &lines, i, 0, "triggers")?;
                 fm.triggers = items;
@@ -801,168 +1019,6 @@ fn parse_applies_to(
     }
 }
 
-fn parse_yaml_string_list(
-    val: &str,
-    lines: &[&str],
-    mut i: usize,
-    parent_indent: usize,
-    field: &str,
-) -> Result<(Vec<String>, usize), String> {
-    if !val.is_empty() {
-        let items = parse_flow_list(val, field)?;
-        return Ok((items, i));
-    }
-    let mut items = Vec::new();
-    while i < lines.len() {
-        let raw = lines[i].trim_end_matches('\r');
-        let trimmed = raw.trim();
-        if trimmed.is_empty() || trimmed.starts_with('#') {
-            i += 1;
-            continue;
-        }
-        let indent = leading_spaces(raw);
-        if indent <= parent_indent && !(parent_indent == 0 && trimmed.starts_with("- ")) {
-            break;
-        }
-        if !trimmed.starts_with('-') {
-            if indent <= parent_indent {
-                break;
-            }
-            return Err(format!(
-                "expected list item `- ...` under `{field}` on line {}",
-                i + 1
-            ));
-        }
-        let after_dash = trimmed
-            .strip_prefix("- ")
-            .or_else(|| trimmed.strip_prefix('-'))
-            .unwrap_or("")
-            .trim();
-        let cleaned = strip_inline_comment(after_dash);
-        items.push(parse_yaml_string(cleaned, field)?);
-        i += 1;
-    }
-    Ok((items, i))
-}
-
-fn parse_flow_list(val: &str, field: &str) -> Result<Vec<String>, String> {
-    if !val.starts_with('[') || !val.ends_with(']') {
-        return Err(format!(
-            "`{field}` must be a YAML list (e.g. `[a, b]` or indented `- item` lines)"
-        ));
-    }
-    let inner = val[1..val.len() - 1].trim();
-    if inner.is_empty() {
-        return Ok(Vec::new());
-    }
-    let parts = split_flow_top_level(inner)?;
-    let mut out = Vec::with_capacity(parts.len());
-    for part in parts {
-        out.push(parse_yaml_string(part.trim(), field)?);
-    }
-    Ok(out)
-}
-
-fn split_flow_top_level(input: &str) -> Result<Vec<&str>, String> {
-    let mut out = Vec::new();
-    let mut start = 0usize;
-    let mut depth_bracket = 0usize;
-    let mut depth_brace = 0usize;
-    let mut in_single = false;
-    let mut in_double = false;
-    let mut escaped = false;
-
-    for (idx, ch) in input.char_indices() {
-        if escaped {
-            escaped = false;
-            continue;
-        }
-        if in_double {
-            if ch == '\\' {
-                escaped = true;
-            } else if ch == '"' {
-                in_double = false;
-            }
-            continue;
-        }
-        if in_single {
-            if ch == '\'' {
-                in_single = false;
-            }
-            continue;
-        }
-        match ch {
-            '"' => in_double = true,
-            '\'' => in_single = true,
-            '[' => depth_bracket += 1,
-            ']' => depth_bracket = depth_bracket.saturating_sub(1),
-            '{' => depth_brace += 1,
-            '}' => depth_brace = depth_brace.saturating_sub(1),
-            ',' if depth_bracket == 0 && depth_brace == 0 => {
-                out.push(input[start..idx].trim());
-                start = idx + 1;
-            }
-            _ => {}
-        }
-    }
-    if in_single || in_double {
-        return Err("unterminated quoted string in frontmatter".into());
-    }
-    let tail = input[start..].trim();
-    if !tail.is_empty() {
-        out.push(tail);
-    }
-    Ok(out)
-}
-
-fn parse_yaml_string_allow_empty(val: &str, field: &str) -> Result<String, String> {
-    if val.is_empty() {
-        return Ok(String::new());
-    }
-    if val.starts_with('"') {
-        if val.len() < 2 || !val.ends_with('"') {
-            return Err(format!("unterminated double-quoted string in `{field}`"));
-        }
-        let inner = &val[1..val.len() - 1];
-        let mut out = String::with_capacity(inner.len());
-        let mut chars = inner.chars();
-        while let Some(ch) = chars.next() {
-            if ch == '\\' {
-                match chars.next() {
-                    Some('"') => out.push('"'),
-                    Some('\\') => out.push('\\'),
-                    Some('n') => out.push('\n'),
-                    Some('r') => out.push('\r'),
-                    Some('t') => out.push('\t'),
-                    Some(other) => {
-                        out.push('\\');
-                        out.push(other);
-                    }
-                    None => return Err(format!("trailing backslash in `{field}`")),
-                }
-            } else {
-                out.push(ch);
-            }
-        }
-        return Ok(out);
-    }
-    if val.starts_with('\'') {
-        if val.len() < 2 || !val.ends_with('\'') {
-            return Err(format!("unterminated single-quoted string in `{field}`"));
-        }
-        return Ok(val[1..val.len() - 1].replace("''", "'"));
-    }
-    Ok(val.to_owned())
-}
-
-fn parse_yaml_string(val: &str, field: &str) -> Result<String, String> {
-    let parsed = parse_yaml_string_allow_empty(val, field)?;
-    if parsed.trim().is_empty() {
-        return Err(format!("frontmatter `{field}` must not be empty"));
-    }
-    Ok(parsed)
-}
-
 fn parse_yaml_string_allow_flow(val: &str) -> String {
     if let Ok(s) = parse_yaml_string(val, "applies_to") {
         s
@@ -971,43 +1027,134 @@ fn parse_yaml_string_allow_flow(val: &str) -> String {
     }
 }
 
-fn strip_inline_comment(val: &str) -> &str {
-    let mut in_single = false;
-    let mut in_double = false;
-    let mut escaped = false;
-    let bytes = val.as_bytes();
-    for (idx, ch) in val.char_indices() {
-        if escaped {
-            escaped = false;
-            continue;
-        }
-        if in_double {
-            if ch == '\\' {
-                escaped = true;
-            } else if ch == '"' {
-                in_double = false;
-            }
-            continue;
-        }
-        if in_single {
-            if ch == '\'' {
-                in_single = false;
-            }
-            continue;
-        }
-        if ch == '"' {
-            in_double = true;
-        } else if ch == '\'' {
-            in_single = true;
-        } else if ch == '#' && idx > 0 && bytes[idx - 1].is_ascii_whitespace() {
-            return val[..idx].trim_end();
-        }
-    }
-    val
+/// A reserved bare name may still be used as a skill slug.
+pub fn is_reserved_slash_command(name: &str) -> bool {
+    matches!(
+        name,
+        "model"
+            | "m"
+            | "effort"
+            | "thinking"
+            | "harness"
+            | "adapter"
+            | "new"
+            | "clear"
+            | "reset"
+            | "compact"
+            | "compress"
+            | "mode"
+            | "company"
+            | "cost"
+            | "usage"
+            | "stop"
+            | "cancel"
+            | "skills"
+            | "help"
+    )
 }
 
-fn leading_spaces(line: &str) -> usize {
-    line.bytes().take_while(|&b| b == b' ').count()
+pub fn is_reserved_bridge_command(name: &str) -> bool {
+    is_reserved_slash_command(name)
+        || matches!(
+            name,
+            "status" | "inbox" | "companies" | "use" | "pause" | "resume" | "pair" | "note"
+        )
+}
+
+fn positional_tokens(raw: &str) -> Vec<String> {
+    let mut tokens = Vec::new();
+    let mut chars = raw.chars().peekable();
+    while tokens.len() < 6 {
+        while chars.next_if(|c| c.is_whitespace()).is_some() {}
+        if chars.peek().is_none() {
+            break;
+        }
+        let mut token = String::new();
+        let mut quote = None;
+        for c in chars.by_ref() {
+            if quote == Some(c) {
+                quote = None;
+            } else if quote.is_none() && c.is_whitespace() {
+                break;
+            } else if quote.is_none() && token.is_empty() && matches!(c, '\'' | '"') {
+                quote = Some(c);
+            } else {
+                token.push(c);
+            }
+        }
+        tokens.push(token);
+    }
+    tokens
+}
+
+fn placeholder_boundary(tail: &[u8]) -> bool {
+    tail.first()
+        .is_none_or(|b| !b.is_ascii_alphanumeric() && *b != b'_')
+}
+
+/// Scan only the original body. Values and defaults are opaque text, even when they
+/// contain placeholders of their own. Unrelated template syntax stays intact.
+pub fn substitute_skill_arguments(body: &str, raw_args: &str, defs: &[SkillArgument]) -> String {
+    substitute_skill_arguments_until(body, raw_args, defs, usize::MAX)
+}
+
+/// Same single pass as `substitute_skill_arguments`, stopping after the first chunk past
+/// the caller's cutoff. Repeated placeholders cannot multiply a large request without bound.
+/// The caller trims the final chunk to fit its truncation marker.
+pub fn substitute_skill_arguments_until(
+    body: &str,
+    raw_args: &str,
+    defs: &[SkillArgument],
+    cutoff: usize,
+) -> String {
+    let raw = raw_args.trim();
+    let tokens = positional_tokens(raw);
+    let mut rest = body;
+    let mut out = String::with_capacity(body.len());
+    let mut replaced = false;
+    while let Some(i) = rest.find(['$', '{']) {
+        if out.len() > cutoff {
+            return out;
+        }
+        out.push_str(&rest[..i]);
+        rest = &rest[i..];
+        if let Some(tail) = rest.strip_prefix("$ARGUMENTS")
+            && placeholder_boundary(tail.as_bytes())
+        {
+            out.push_str(raw);
+            rest = tail;
+        } else if let [b'$', n @ b'1'..=b'6', tail @ ..] = rest.as_bytes()
+            && placeholder_boundary(tail)
+        {
+            if let Some(value) = tokens.get((n - b'1') as usize) {
+                out.push_str(value);
+            }
+            rest = &rest[2..];
+        } else if let Some(after) = rest.strip_prefix("{{")
+            && let Some((idx, tail)) = defs.iter().enumerate().find_map(|(idx, arg)| {
+                after
+                    .strip_prefix(&arg.name)?
+                    .strip_prefix("}}")
+                    .map(|tail| (idx, tail))
+            })
+        {
+            if let Some(value) = tokens.get(idx).or(defs[idx].default.as_ref()) {
+                out.push_str(value);
+            }
+            rest = tail;
+        } else {
+            out.push_str(&rest[..1]);
+            rest = &rest[1..];
+            continue;
+        }
+        replaced = true;
+    }
+    out.push_str(rest);
+    if !replaced && !raw.is_empty() {
+        out.push_str("\n\n## User request\n\n");
+        out.push_str(raw);
+    }
+    out
 }
 
 #[cfg(test)]

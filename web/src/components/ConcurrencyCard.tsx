@@ -20,7 +20,7 @@ function overrideNote(source: MaxRunsSource): string | null {
 }
 
 /**
- * Settings → General → Runs at once (API level 53): shows and edits the install-wide concurrent
+ * Settings → General → Runs at once (API level 60): shows and edits the install-wide concurrent
  * agent run limit (`max_runs`). Lowering never stops active runs; raising lets queued work start
  * immediately. Remote sessions (hosted Connect or a remembered computer) and servers started with
  * `--max-runs` / `ZEROHEAD_MAX_RUNS` see the current limit read-only.

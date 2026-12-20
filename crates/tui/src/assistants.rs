@@ -76,6 +76,7 @@ pub struct AssistantsState {
     pub busy: bool,
     pub error: Option<String>,
     pub notice: Option<String>,
+    pub slash_notice: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -516,6 +517,7 @@ impl AssistantsState {
                     Ok(created) => {
                         self.compose = None;
                         self.error = None;
+                        self.slash_notice = None;
                         self.notice = Some(format!("Started chat: {}", created.thread.title));
                         let tid = created.thread.id.clone();
                         self.view = AssistantsView::Chat {
@@ -612,6 +614,45 @@ impl AssistantsState {
         }
     }
 
+    pub fn active_agent<'a>(&self, agents: &'a [Agent]) -> Option<&'a Agent> {
+        let assistants = assistants_of(agents);
+        if assistants.is_empty() {
+            return None;
+        }
+        let idx = self.selected_agent_idx.min(assistants.len() - 1);
+        assistants.get(idx).copied()
+    }
+
+    pub fn open_thread_from_slash(
+        &mut self,
+        company_id: &CompanyId,
+        thread_id: TaskId,
+        notice: String,
+    ) -> Vec<AssistantsCall> {
+        self.busy = false;
+        self.compose = None;
+        self.error = None;
+        self.notice = None;
+        self.slash_notice = Some(notice);
+        self.comments.clear();
+        self.runs.clear();
+        self.attachments.clear();
+        self.scroll = 0;
+        self.view = AssistantsView::Chat {
+            thread_id: thread_id.clone(),
+        };
+        vec![
+            AssistantsCall::ListThreads {
+                company_id: company_id.clone(),
+                include_archived: self.include_archived,
+            },
+            AssistantsCall::LoadThread {
+                company_id: company_id.clone(),
+                thread_id,
+            },
+        ]
+    }
+
     pub fn on_key(
         &mut self,
         key: KeyEvent,
@@ -664,12 +705,14 @@ impl AssistantsState {
                     KeyCode::Tab | KeyCode::Right | KeyCode::Char('l') => {
                         self.selected_agent_idx = (agent_idx + 1) % assistants.len();
                         self.selected_thread_idx = 0;
+                        self.slash_notice = None;
                         Some(AssistantsEffect::Handled)
                     }
                     KeyCode::BackTab | KeyCode::Left | KeyCode::Char('h') => {
                         self.selected_agent_idx =
                             (agent_idx + assistants.len() - 1) % assistants.len();
                         self.selected_thread_idx = 0;
+                        self.slash_notice = None;
                         Some(AssistantsEffect::Handled)
                     }
                     KeyCode::Down | KeyCode::Char('j') => {
@@ -694,6 +737,7 @@ impl AssistantsState {
                         self.attachments.clear();
                         self.scroll = 0;
                         self.notice = None;
+                        self.slash_notice = None;
                         let mut calls = vec![AssistantsCall::LoadThread {
                             company_id: company_id.clone(),
                             thread_id: tid.clone(),
@@ -712,6 +756,7 @@ impl AssistantsState {
                             draft: String::new(),
                         });
                         self.notice = None;
+                        self.slash_notice = None;
                         Some(AssistantsEffect::Handled)
                     }
                     KeyCode::Char('a') => {
@@ -729,6 +774,7 @@ impl AssistantsState {
                 KeyCode::Esc => {
                     self.view = AssistantsView::List;
                     self.notice = None;
+                    self.slash_notice = None;
                     Some(AssistantsEffect::Handled)
                 }
                 KeyCode::Down | KeyCode::Char('j') => {
@@ -993,6 +1039,9 @@ pub fn render(frame: &mut Frame, area: Rect, app: &AppState, now_ms: i64, palett
     if let Some(notice) = &app.assistants.notice {
         lines.push(text_line(clean(notice), palette));
     }
+    if let Some(slash_note) = &app.assistants.slash_notice {
+        lines.push(muted_line(format!("· {}", clean(slash_note)), palette));
+    }
 
     match &app.assistants.view {
         AssistantsView::List => {
@@ -1057,10 +1106,34 @@ pub fn render(frame: &mut Frame, area: Rect, app: &AppState, now_ms: i64, palett
             ));
             lines.push(Line::default());
 
-            let mut entries: Vec<(i64, bool, String, Option<String>)> = Vec::new();
+            struct ChatRow {
+                ts: i64,
+                from_owner: bool,
+                body: String,
+                detail: Option<String>,
+                badge: Option<String>,
+            }
+            let mut entries: Vec<ChatRow> = Vec::new();
             for c in &app.assistants.comments {
                 if c.author == zerohead_core::Actor::User {
-                    entries.push((c.created_at, true, c.body.clone(), None));
+                    if let Some(inv) = c.invocation.as_ref() {
+                        let (badge, args) = crate::slash::format_invocation_user_text(inv);
+                        entries.push(ChatRow {
+                            ts: c.created_at,
+                            from_owner: true,
+                            body: args.unwrap_or_default(),
+                            detail: None,
+                            badge: Some(badge),
+                        });
+                    } else {
+                        entries.push(ChatRow {
+                            ts: c.created_at,
+                            from_owner: true,
+                            body: c.body.clone(),
+                            detail: None,
+                            badge: None,
+                        });
+                    }
                 }
             }
             for r in &app.assistants.runs {
@@ -1084,11 +1157,24 @@ pub fn render(frame: &mut Frame, area: Rect, app: &AppState, now_ms: i64, palett
                 } else {
                     None
                 };
-                entries.push((ts, false, body, detail));
+                entries.push(ChatRow {
+                    ts,
+                    from_owner: false,
+                    body,
+                    detail,
+                    badge: None,
+                });
             }
-            entries.sort_by_key(|(ts, from_owner, _, _)| (*ts, !*from_owner));
+            entries.sort_by_key(|row| (row.ts, !row.from_owner));
 
-            for (ts, from_owner, body, detail) in entries {
+            for ChatRow {
+                ts,
+                from_owner,
+                body,
+                detail,
+                badge,
+            } in entries
+            {
                 let who = if from_owner {
                     "You"
                 } else {
@@ -1101,8 +1187,22 @@ pub fn render(frame: &mut Frame, area: Rect, app: &AppState, now_ms: i64, palett
                         muted_style(palette),
                     ),
                 ]));
-                for text_row in body.lines() {
-                    lines.push(text_line(clean(text_row), palette));
+                if let Some(badge) = badge {
+                    let mut spans = vec![Span::styled(
+                        badge,
+                        text_style(palette).add_modifier(Modifier::BOLD),
+                    )];
+                    if !body.is_empty() {
+                        spans.push(Span::styled(
+                            format!(" {}", clean(&body)),
+                            text_style(palette),
+                        ));
+                    }
+                    lines.push(Line::from(spans));
+                } else {
+                    for text_row in body.lines() {
+                        lines.push(text_line(clean(text_row), palette));
+                    }
                 }
                 if let Some(d) = detail {
                     lines.push(muted_line(format!("  [{d}]"), palette));
@@ -1130,6 +1230,15 @@ pub fn render(frame: &mut Frame, area: Rect, app: &AppState, now_ms: i64, palett
 
     if let Some(mode) = &app.assistants.compose {
         lines.push(Line::default());
+        if let Some(err) = &app.assistants.error {
+            lines.push(Line::from(Span::styled(
+                format!("Error: {}", clean(err)),
+                Style::default().fg(palette.light),
+            )));
+        }
+        if let Some(slash_note) = &app.assistants.slash_notice {
+            lines.push(muted_line(format!("· {}", clean(slash_note)), palette));
+        }
         let (label, value) = match mode {
             ComposeMode::NewChat { draft, .. } => ("New chat message: ", draft.as_str()),
             ComposeMode::Reply { draft, .. } => ("Message: ", draft.as_str()),
@@ -1143,6 +1252,31 @@ pub fn render(frame: &mut Frame, area: Rect, app: &AppState, now_ms: i64, palett
 
     let view_scroll = into_view(app.assistants.scroll, area.height, lines.len());
     paint(frame, area, lines, view_scroll, palette);
+
+    if let Some(ComposeMode::NewChat { draft, .. } | ComposeMode::Reply { draft, .. }) =
+        &app.assistants.compose
+    {
+        let active_model = active_agent
+            .adapter_config
+            .get("model")
+            .and_then(serde_json::Value::as_str);
+        let picker_ctx = crate::slash::PickerContext {
+            adapter: Some(active_agent.adapter),
+            active_model,
+            model_catalogs: &app.model_catalogs,
+            harnesses: app.harnesses.as_deref().unwrap_or(&[]),
+            companies: &app.companies,
+        };
+        crate::slash::render_overlay(
+            frame,
+            area,
+            &app.slash,
+            draft,
+            &picker_ctx,
+            app.api_level,
+            palette,
+        );
+    }
 
     if let Some(confirm) = &app.assistants.confirm_stop {
         crate::confirm::render(frame, confirm, palette);
@@ -1394,5 +1528,57 @@ mod tests {
                 run_id: RunId::from("r_live"),
             }])
         );
+
+        // Starting a new chat (`n`) and completing a new chat (`Created`) both clear `slash_notice`.
+        st.confirm_stop = None;
+        st.view = AssistantsView::List;
+        st.slash_notice = Some("Old slash notice".into());
+        let _ = st.on_key(key(KeyCode::Char('n')), &c, &agents, ASSISTANTS_API_LEVEL);
+        assert_eq!(st.slash_notice, None);
+
+        st.slash_notice = Some("Notice during create".into());
+        let _ = st.apply(
+            AssistantsResult::Created(Box::new(Ok(zerohead_core::AssistantsCreateThreadResult {
+                thread: zerohead_core::Task {
+                    id: TaskId::from("t-fresh"),
+                    number: 2,
+                    title: "Fresh chat".into(),
+                    description: String::new(),
+                    status: TaskStatus::Todo,
+                    priority: zerohead_core::TaskPriority::Medium,
+                    kind: zerohead_core::TaskKind::Chat,
+                    assignee_agent_id: Some(AgentId::from("a1")),
+                    assignee_team_id: None,
+                    asked_agent_id: None,
+                    project_id: None,
+                    parent_task_id: None,
+                    blocked_by: Vec::new(),
+                    created_by: zerohead_core::Actor::User,
+                    checkout_run_id: None,
+                    status_version: 1,
+                    last_message_at: Some(10),
+                    promoted_from_task_id: None,
+                    workspace_mode: None,
+                    model_override: None,
+                    effort_override: None,
+                    model_override_set_by: None,
+                    worktree: None,
+                    invoked_skill_path: None,
+                    invocation: None,
+                    created_at: 10,
+                    updated_at: 10,
+                },
+                comment: TaskComment {
+                    id: zerohead_core::CommentId::from("cm-1"),
+                    task_id: TaskId::from("t-fresh"),
+                    author: zerohead_core::Actor::User,
+                    body: "Hello".into(),
+                    invocation: None,
+                    created_at: 10,
+                },
+            }))),
+            Some(&c),
+        );
+        assert_eq!(st.slash_notice, None);
     }
 }

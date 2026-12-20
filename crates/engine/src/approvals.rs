@@ -126,6 +126,9 @@ impl Engine {
         external: &ExternalRequest,
     ) -> Result<(Approval, bool)> {
         ask.kind = Some(EXTERNAL_ACTION_KIND.to_owned());
+        if let Some(path) = &external.source_note_path {
+            ask.details.push_str(&format!("\n\nSource note: {path}"));
+        }
         let request = checked_request(ask)?;
         let db = self.inner.store.company(company_id)?;
         let (approval, created) = db.request_external_approval(&request, external)?;
@@ -164,12 +167,13 @@ impl Engine {
         connector_id: &str,
         tool: &str,
         digest: &str,
+        source_note_path: Option<&str>,
     ) -> Result<Option<(ApprovalId, ExternalRequest)>> {
         Ok(self
             .inner
             .store
             .company(company_id)?
-            .usable_external_approval(agent_id, connector_id, tool, digest)?)
+            .usable_external_approval(agent_id, connector_id, tool, digest, source_note_path)?)
     }
 
     /// The outside call an approval was raised for, whatever its state.

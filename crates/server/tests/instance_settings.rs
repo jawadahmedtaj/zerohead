@@ -53,6 +53,9 @@ fn config_for(home: &Path, override_value: Option<MaxRunsOverride>) -> Config {
 
 #[tokio::test]
 async fn instance_settings_defaults_updates_broadcasts_and_persists_across_restart() {
+    assert_eq!(zerohead_core::INSTANCE_SETTINGS_API_LEVEL, 60);
+    const { assert!(zerohead_core::API_LEVEL >= zerohead_core::INSTANCE_SETTINGS_API_LEVEL) };
+
     let dir = tempfile::tempdir().unwrap();
     let home = dir.path().join("data");
 

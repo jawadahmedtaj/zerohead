@@ -1,5 +1,5 @@
 //! Install-wide settings state (`max_runs`), persisted in `instance.sqlite` and broadcast to
-//! signed-in sessions when changed (API level 53).
+//! signed-in sessions when changed (API level 60).
 
 use std::sync::Mutex;
 

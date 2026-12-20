@@ -32,6 +32,8 @@ pub struct ApprovalRequest {
 /// `ApprovalRequest`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ExternalRequest {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_note_path: Option<String>,
     pub agent_id: String,
     pub connector_id: String,
     pub connector_name: String,
@@ -440,6 +442,16 @@ impl CompanyDb {
                 )
                 .optional()?;
             if let Some(existing) = existing {
+                if existing
+                    .external
+                    .as_ref()
+                    .and_then(|e| e.source_note_path.as_ref())
+                    != external.source_note_path.as_ref()
+                {
+                    return Err(StoreError::Conflict(
+                        "This call is already waiting for approval from another source.".into(),
+                    ));
+                }
                 return Ok((existing, false));
             }
         }
@@ -603,6 +615,7 @@ impl CompanyDb {
         connector_id: &str,
         tool: &str,
         digest: &str,
+        source_note_path: Option<&str>,
     ) -> Result<Option<(ApprovalId, ExternalRequest)>> {
         let found = self
             .conn()
@@ -611,6 +624,7 @@ impl CompanyDb {
                  WHERE agent_id = ?1 AND external_connector_id = ?2 AND external_tool = ?3
                    AND external_digest = ?4 AND external IS NOT NULL
                    AND status = 'approved' AND used_at IS NULL AND decided_at > ?5
+                   AND json_extract(external, '$.source_note_path') IS ?6
                  ORDER BY decided_at, id LIMIT 1",
                 params![
                     agent_id.as_str(),
@@ -618,6 +632,7 @@ impl CompanyDb {
                     tool,
                     digest,
                     now_ms() - EXTERNAL_APPROVAL_TTL_MS,
+                    source_note_path,
                 ],
                 |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
             )
@@ -939,6 +954,7 @@ pub(super) fn approval_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<App
             let request: ExternalRequest =
                 serde_json::from_str(&text).map_err(|_| bad_value("external", "not JSON"))?;
             Some(ExternalAction {
+                source_note_path: request.source_note_path,
                 connector_id: request.connector_id.into(),
                 connector_name: request.connector_name,
                 tool: request.tool,

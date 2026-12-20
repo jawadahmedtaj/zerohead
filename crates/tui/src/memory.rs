@@ -32,7 +32,14 @@ pub const STALE_PROPOSAL_MESSAGE: &str =
 /// The most text one page may hold in the editor (the server has its own limit).
 const MAX_PAGE_CHARS: usize = 200_000;
 
-const KNOWN_FOLDERS: [&str; 4] = ["decisions", "skills", "knowledge", "handoffs"];
+const KNOWN_FOLDERS: [&str; 6] = [
+    "decisions",
+    "skills",
+    "knowledge",
+    "handoffs",
+    "notes",
+    "people",
+];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum MemoryTab {
@@ -975,6 +982,9 @@ fn search_input_key(mem: &mut Memory, key: KeyEvent, view: &MemoryView<'_>) -> M
                 query,
                 limit: Some(50),
                 agent_id: None,
+                folder: None,
+                recency_weighted: None,
+                person_slug: None,
             })])
         }
         _ => {

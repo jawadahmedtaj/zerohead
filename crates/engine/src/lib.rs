@@ -3,6 +3,7 @@
 //! Everything here is synchronous and meant for blocking threads, except [`Engine::tick`],
 //! [`Engine::start`] and [`Engine::shutdown`].
 
+pub mod action_policy;
 pub mod agent_config;
 mod anomaly;
 mod approvals;
@@ -15,6 +16,7 @@ pub mod managers;
 pub mod memory;
 pub mod openrouter;
 mod prompt;
+pub use prompt::SKILLS_NOTICE;
 mod routines;
 mod run_log;
 mod scheduler;
@@ -85,6 +87,12 @@ pub type McpBridgeStarter = Arc<
         + Sync,
 >;
 
+pub type HarnessCommandObserver = Arc<dyn Fn(AdapterKind, &[String]) + Send + Sync>;
+
+/// Reads a disk-discovered harness command's raw Markdown prompt on wakeup (`plan/47` §5).
+pub type HarnessCommandPromptSource =
+    Arc<dyn Fn(AdapterKind, &str) -> Option<String> + Send + Sync>;
+
 #[derive(Clone)]
 pub struct EngineConfig {
     /// How often the scheduler looks for work.
@@ -104,6 +112,10 @@ pub struct EngineConfig {
     /// no harness). On unless a test of the engine itself swaps in its own adapters.
     pub require_connected_harness: bool,
     pub adapters: AdapterSource,
+    /// Passive discovery metadata is consumed before the event reaches a company log.
+    pub harness_commands: Option<HarnessCommandObserver>,
+    /// Reads disk-discovered harness command prompts when expanding them on task/assistant wakeups.
+    pub harness_command_prompt: Option<HarnessCommandPromptSource>,
     /// The install's OpenRouter key. The default has none, so an agent that needs it waits.
     pub openrouter_key: OpenRouterKeySource,
     /// The zerohead program a run is given as `ZEROHEAD_BIN`, for the zerohead CLI. `None` (the
@@ -122,6 +134,8 @@ impl Default for EngineConfig {
             mcp_bridge: None,
             require_connected_harness: true,
             adapters: Arc::new(zerohead_runner::adapter),
+            harness_commands: None,
+            harness_command_prompt: None,
             openrouter_key: Arc::new(|| Ok(None)),
             zerohead_bin: None,
         }
@@ -165,6 +179,8 @@ pub struct RunContext {
     pub run_id: RunId,
     pub agent_id: AgentId,
     pub task_id: Option<TaskId>,
+    /// Untrusted capture marker from this run’s task or chat turn. Validate before use.
+    pub source_note_path: Option<String>,
     /// Resolved working directory of the run (agent home, project path, or per-task worktree).
     pub cwd: Option<std::path::PathBuf>,
 }

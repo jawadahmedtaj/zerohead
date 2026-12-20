@@ -1,4 +1,4 @@
-//! Install-wide settings shared across all companies (API level 53).
+//! Install-wide settings shared across all companies (API level 60).
 
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;

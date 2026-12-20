@@ -109,6 +109,9 @@ pub fn render(frame: &mut Frame, app: &AppState, now_ms: i64, mode: ColorMode) {
     } else if let Some(popup) = app.home_notes_popup.as_ref() {
         crate::updates::render_notes_popup(frame, popup, &palette);
     }
+    if let Some(confirm) = app.slash.pending_confirm.as_ref() {
+        crate::confirm::render(frame, confirm, &palette);
+    }
 }
 
 fn render_narrow(
@@ -564,6 +567,10 @@ fn render_main(
     }
     if app.screen == Screen::StandaloneChat {
         crate::standalone_chat::render(frame, inner, app, now_ms, palette);
+        return;
+    }
+    if app.screen == Screen::Skills {
+        crate::skills_ui::render(frame, inner, app, now_ms, palette);
         return;
     }
 
@@ -1438,6 +1445,9 @@ fn render_first_company_keybar(frame: &mut Frame, area: Rect, app: &AppState, pa
     if app.api_level >= crate::standalone_chat::STANDALONE_CHAT_API_LEVEL {
         parts.push("Ctrl-H Chat");
     }
+    if app.api_level >= crate::skills::PERSONAL_SKILLS_API_LEVEL {
+        parts.push("Ctrl-K Skills");
+    }
     parts.extend(["Ctrl-U Clear", "Ctrl-C Quit"]);
     let text = parts.join("  ");
     let bar = Paragraph::new(truncate(&text, area.width as usize))
@@ -1452,7 +1462,9 @@ fn render_keybar(
     result: Option<&AgentsStateResult>,
     palette: &Palette,
 ) {
-    let text = if app.computers.picker.is_some() {
+    let text = if app.slash.pending_confirm.is_some() {
+        "←→ Choose  Enter Confirm  Esc Cancel".to_owned()
+    } else if app.computers.picker.is_some() {
         "j/k Move  Enter Open  Esc Close".to_owned()
     } else if app.computers.blocked() {
         let mut parts = vec![];
@@ -1577,6 +1589,12 @@ fn render_keybar(
             crate::standalone_chat::keybar(app).to_owned()
         } else {
             format!("{}  q Quit", crate::standalone_chat::keybar(app))
+        }
+    } else if app.screen == Screen::Skills {
+        if app.skills.is_capturing_text() {
+            crate::skills_ui::keybar(app)
+        } else {
+            format!("{}  q Quit", crate::skills_ui::keybar(app))
         }
     } else if app.screen == Screen::Settings {
         let bar = crate::settings_ui::keybar(app);
@@ -1711,6 +1729,14 @@ fn render_approve_dialog(
             padded.width,
             Style::default().fg(palette.text_secondary),
         );
+        if let Some(source) = crate::actions::source_note_line(ext) {
+            push_text(
+                &mut body,
+                &source,
+                padded.width,
+                Style::default().fg(palette.text_muted),
+            );
+        }
         push_text(
             &mut body,
             "Arguments, as the agent gave them (secrets removed, long values cut)",
@@ -2908,6 +2934,8 @@ mod tests {
             created_by: zerohead_core::Actor::User,
             created_at: 1_000,
             updated_at: 1_000,
+            invoked_skill_path: None,
+            invocation: None,
         });
         home.company_data.approvals[0].task_id = Some(zerohead_core::TaskId::from("t1"));
         home.company_data.approvals[0].details =
@@ -3068,6 +3096,7 @@ mod tests {
         approval.details = "HIDDEN_DETAILS_MUST_NOT_SHOW".into();
         let summary = format!("{}TAILMARK", "a".repeat(800));
         approval.external = Some(ExternalAction {
+            source_note_path: None,
             connector_id: ConnectorId::from("conn-1"),
             connector_name: "GitHub".into(),
             tool: "create_issue".into(),
@@ -3228,6 +3257,8 @@ mod tests {
             created_by: Actor::User,
             created_at: 1_000,
             updated_at: 2_000,
+            invoked_skill_path: None,
+            invocation: None,
         });
         app.company_data.approvals[0].task_id = Some(task_id.clone());
         app.company_data.task_costs = Some(vec![TaskCostRow {
@@ -3362,6 +3393,8 @@ mod tests {
             created_by: Actor::User,
             created_at: 1_000,
             updated_at: 1_000,
+            invoked_skill_path: None,
+            invocation: None,
         });
         let mut failed = app.company_data.runs[0].clone();
         failed.id = RunId::from("r-fail");
@@ -3373,6 +3406,7 @@ mod tests {
         failed.created_at = 20_000;
         app.company_data.runs.push(failed);
         app.company_data.approvals[0].external = Some(ExternalAction {
+            source_note_path: None,
             connector_id: ConnectorId::from("conn-1"),
             connector_name: "GitHub".into(),
             tool: "create_issue".into(),
@@ -3469,6 +3503,39 @@ mod tests {
             assert_water_is_not_text(&app, w, h);
         }
 
+        for (path, visible) in [
+            ("notes/brief.md", true),
+            ("notes/../a.md", false),
+            ("people/a.md", false),
+            ("notes/a\rb.md", false),
+        ] {
+            app.company_data.approvals[0]
+                .external
+                .as_mut()
+                .unwrap()
+                .source_note_path = Some(path.into());
+            let detail = render_text(&app, 100, 32, ColorMode::TrueColor);
+            assert_eq!(detail.contains("Source note:"), visible, "{detail}");
+            let approval = app.company_data.approvals[0].clone();
+            app.dialog = Some(Dialog::Approve(Box::new(ApproveDialog::new(
+                app.active_company_id.clone().unwrap(),
+                approval,
+                "Writer".into(),
+                None,
+            ))));
+            let dialog = render_text(&app, 100, 32, ColorMode::TrueColor);
+            assert_eq!(dialog.contains("Source note:"), visible, "{dialog}");
+            if visible {
+                assert!(detail.contains(path) && dialog.contains(path));
+            }
+            app.dialog = None;
+        }
+        app.company_data.approvals[0]
+            .external
+            .as_mut()
+            .unwrap()
+            .source_note_path = None;
+
         let approval = app.company_data.approvals[0].clone();
         let company_id = app.active_company_id.clone().unwrap();
         app.dialog = Some(crate::actions::Dialog::Approve(Box::new(
@@ -3520,6 +3587,8 @@ mod tests {
             created_by: Actor::User,
             created_at: 1_000,
             updated_at: 1_000,
+            invoked_skill_path: None,
+            invocation: None,
         });
         app.company_data.runs.clear();
         app.company_data.approvals[0].task_id = Some(task_id);
@@ -3585,6 +3654,8 @@ mod tests {
             created_by: Actor::User,
             created_at: 1_000,
             updated_at: 1_000,
+            invoked_skill_path: None,
+            invocation: None,
         });
         app.screen = Screen::Tasks;
         app.browse.extra.agent = crate::tasks_model::UNASSIGNED.into();
@@ -3706,6 +3777,8 @@ mod tests {
             created_by: Actor::User,
             created_at: 1_000,
             updated_at: 1_000,
+            invoked_skill_path: None,
+            invocation: None,
         });
         app.screen = Screen::Tasks;
         app.browse.open_id = Some("t-long".into());
@@ -4723,12 +4796,16 @@ mod tests {
                     },
                 ],
                 score: 1.0,
+                captured_at: None,
+                people: None,
             },
             MemorySearchHit {
                 path: "knowledge/architecture.md".into(),
                 title: "Architecture".into(),
                 snippet: vec![],
                 score: 0.5,
+                captured_at: None,
+                people: None,
             },
         ];
         shot(
@@ -6815,6 +6892,8 @@ mod tests {
             created_by: Actor::User,
             created_at: 1_000,
             updated_at: 1_000,
+            invoked_skill_path: None,
+            invocation: None,
         }];
         app.browse.open_id = Some(task_id.to_string());
         app.browse.overlay = Some(Overlay::Details(DetailsDraft {

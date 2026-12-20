@@ -18,6 +18,7 @@ import {
   hasHireWithoutApproval,
   hasInstanceSettings,
   hasOpenRouter,
+  hasQuickCapture,
   hasOwnInstructions,
   hasSkills,
   hasSubagentControl,
@@ -52,6 +53,7 @@ import {
   settingsSectionMeta,
   type SettingsSection,
 } from "../lib/settings";
+import { VoiceCard } from "./settings/VoiceCard";
 import { AgentToolsSummaryCard } from "./settings/AgentToolsSummaryCard";
 import {
   ConnectionCard,
@@ -146,7 +148,7 @@ export function SettingsPage({ section: propSection }: SettingsPageProps = {}) {
   const hasExecutionCards =
     hasWorktrees(server) || hasFallbackModels(server) || hasTemplates(server);
   const hasToolsCards =
-    hasHarnesses(server) || hasOpenRouter(server) || hasComposio(server);
+    hasHarnesses(server) || hasOpenRouter(server) || hasComposio(server) || hasQuickCapture(server);
 
   return (
     <div className="settings-page" data-testid="settings-page" data-section={activeSection}>
@@ -258,6 +260,7 @@ export function SettingsPage({ section: propSection }: SettingsPageProps = {}) {
                   <AgentToolsSummaryCard />
                   <OpenRouterCard />
                   <ComposioCard />
+                  <VoiceCard />
                 </div>
               ) : (
                 <div className="settings-empty" data-testid="settings-tools-unsupported">

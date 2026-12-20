@@ -20,6 +20,7 @@ use crate::instance::*;
 use crate::model::*;
 use crate::openrouter::*;
 use crate::run_event::RunLogEntry;
+use crate::slash::*;
 use crate::standalone_chat::*;
 use crate::update::{UpdateDismissNotesParams, UpdateSetModeParams, UpdateStatus};
 use crate::worktrees::*;
@@ -137,7 +138,7 @@ impl RpcError {
 }
 
 /// Every method name, in the order of the design's table.
-pub const METHODS: [&str; 185] = [
+pub const METHODS: [&str; 208] = [
     "auth.login",
     "events.subscribe",
     "events.unsubscribe",
@@ -228,6 +229,9 @@ pub const METHODS: [&str; 185] = [
     "harness.install",
     "harness.waiting",
     "harness.models",
+    "harness.commands",
+    "slash.catalog",
+    "slash.execute",
     "openrouter.models",
     "composio.status",
     "composio.set_key",
@@ -273,6 +277,17 @@ pub const METHODS: [&str; 185] = [
     "assistants.promote_to_task",
     "fallback.cooldowns",
     "fallback.clear_cooldown",
+    "personal_skills.list",
+    "personal_skills.get",
+    "personal_skills.save",
+    "personal_skills.delete",
+    "personal_skills.undo",
+    "personal_skills.scan",
+    "personal_skills.import",
+    "personal_skills.sources.list",
+    "personal_skills.sources.add",
+    "personal_skills.sources.remove",
+    "personal_skills.sources.sync",
     "skills.list",
     "skills.get",
     "skills.save",
@@ -321,6 +336,15 @@ pub const METHODS: [&str; 185] = [
     "attachments.upload_abort",
     "attachments.list_company",
     "standalone_chat.attachments",
+    "voice.status",
+    "voice.configure",
+    "voice.test",
+    "capture.audio_start",
+    "capture.audio_chunk",
+    "capture.audio_finish",
+    "capture.audio_abort",
+    "capture.create",
+    "people.resolve",
     "instance.settings",
     "instance.update_settings",
 ];
@@ -1140,6 +1164,18 @@ pub struct MemorySearchParams {
     /// Defaults to 50, at most 500.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub limit: Option<u32>,
+    /// Optional top-level memory folder filter (e.g. `"notes"`, `"people"`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub folder: Option<String>,
+    /// When `true`, rank results with recency-weighted hybrid FTS5 scoring.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub recency_weighted: Option<bool>,
+    /// Optional person slug boosted when linked in `notes/` or matching `people/<slug>.md`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub person_slug: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
@@ -1630,6 +1666,12 @@ pub struct Methods {
     pub harness_install: MethodDef<HarnessInstallParams, HarnessResult>,
     #[ts(rename = "harness.waiting")]
     pub harness_waiting: MethodDef<HarnessWaitingParams, HarnessWaitingResult>,
+    #[ts(rename = "harness.commands")]
+    pub harness_commands: MethodDef<HarnessCommandsParams, HarnessCommandsResult>,
+    #[ts(rename = "slash.catalog")]
+    pub slash_catalog: MethodDef<SlashCatalogParams, SlashCatalogResult>,
+    #[ts(rename = "slash.execute")]
+    pub slash_execute: MethodDef<SlashExecuteParams, SlashExecuteResult>,
     #[ts(rename = "harness.models")]
     pub harness_models: MethodDef<HarnessModelsParams, HarnessModelsResult>,
     #[ts(rename = "update.status")]
@@ -1770,6 +1812,39 @@ pub struct Methods {
         crate::fallback::FallbackClearCooldownParams,
         crate::fallback::FallbackCooldownsResult,
     >,
+    #[ts(rename = "personal_skills.list")]
+    pub personal_skills_list:
+        MethodDef<crate::skills::PersonalSkillsListParams, crate::skills::SkillsListResult>,
+    #[ts(rename = "personal_skills.get")]
+    pub personal_skills_get:
+        MethodDef<crate::skills::PersonalSkillsGetParams, crate::skills::SkillsGetResult>,
+    #[ts(rename = "personal_skills.save")]
+    pub personal_skills_save:
+        MethodDef<crate::skills::PersonalSkillsSaveParams, crate::skills::SkillsSaveResult>,
+    #[ts(rename = "personal_skills.delete")]
+    pub personal_skills_delete:
+        MethodDef<crate::skills::PersonalSkillsDeleteParams, MemoryChangeResult>,
+    #[ts(rename = "personal_skills.undo")]
+    pub personal_skills_undo:
+        MethodDef<crate::skills::PersonalSkillsUndoParams, MemoryChangeResult>,
+    #[ts(rename = "personal_skills.scan")]
+    pub personal_skills_scan:
+        MethodDef<crate::skills::PersonalSkillsScanParams, crate::skills::SkillsScanResult>,
+    #[ts(rename = "personal_skills.import")]
+    pub personal_skills_import:
+        MethodDef<crate::skills::PersonalSkillsImportParams, crate::skills::SkillsImportResult>,
+    #[ts(rename = "personal_skills.sources.list")]
+    pub personal_skills_sources_list: MethodDef<Empty, crate::skills::SkillSourcesListResult>,
+    #[ts(rename = "personal_skills.sources.add")]
+    pub personal_skills_sources_add: MethodDef<
+        crate::skills::PersonalSkillsSourcesAddParams,
+        crate::skills::SkillSourcesAddResult,
+    >,
+    #[ts(rename = "personal_skills.sources.remove")]
+    pub personal_skills_sources_remove: MethodDef<crate::skills::PersonalSkillsSourceParams, Empty>,
+    #[ts(rename = "personal_skills.sources.sync")]
+    pub personal_skills_sources_sync:
+        MethodDef<crate::skills::PersonalSkillsSourceParams, crate::skills::SkillSourcesSyncResult>,
     #[ts(rename = "skills.list")]
     pub skills_list: MethodDef<crate::skills::SkillsListParams, crate::skills::SkillsListResult>,
     #[ts(rename = "skills.get")]
@@ -1884,6 +1959,33 @@ pub struct Methods {
     #[ts(rename = "standalone_chat.attachments")]
     pub standalone_chat_attachments:
         MethodDef<StandaloneChatAttachmentsParams, StandaloneChatAttachmentsResult>,
+    #[ts(rename = "voice.status")]
+    pub voice_status: MethodDef<Empty, crate::capture::VoiceStatus>,
+    #[ts(rename = "voice.configure")]
+    pub voice_configure:
+        MethodDef<crate::capture::VoiceConfigureParams, crate::capture::VoiceStatus>,
+    #[ts(rename = "voice.test")]
+    pub voice_test: MethodDef<Empty, crate::capture::VoiceTestResult>,
+    #[ts(rename = "capture.audio_start")]
+    pub capture_audio_start:
+        MethodDef<crate::capture::CaptureAudioStartParams, crate::capture::CaptureAudioStartResult>,
+    #[ts(rename = "capture.audio_chunk")]
+    pub capture_audio_chunk:
+        MethodDef<crate::capture::CaptureAudioChunkParams, crate::capture::CaptureAudioChunkResult>,
+    #[ts(rename = "capture.audio_finish")]
+    pub capture_audio_finish: MethodDef<
+        crate::capture::CaptureAudioFinishParams,
+        crate::capture::CaptureAudioFinishResult,
+    >,
+    #[ts(rename = "capture.audio_abort")]
+    pub capture_audio_abort:
+        MethodDef<crate::capture::CaptureAudioAbortParams, crate::capture::CaptureAudioAbortResult>,
+    #[ts(rename = "capture.create")]
+    pub capture_create:
+        MethodDef<crate::capture::CaptureCreateParams, crate::capture::CaptureCreateResult>,
+    #[ts(rename = "people.resolve")]
+    pub people_resolve:
+        MethodDef<crate::capture::PeopleResolveParams, crate::capture::PeopleResolveResult>,
     #[ts(rename = "instance.settings")]
     pub instance_settings: MethodDef<Empty, InstanceSettingsResult>,
     #[ts(rename = "instance.update_settings")]
