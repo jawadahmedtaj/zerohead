@@ -151,7 +151,11 @@ use crate::ids::{AttachmentId, DeviceId, RemoteId, StandaloneChatId, StandaloneC
 /// `person_slug` on `MemorySearchParams`; `captured_at` and `people` on `MemorySearchHit`) and
 /// the built-in `personal-voice-notes` starter template.
 /// 57: install-owned personal skills and extended skill metadata.
-pub const API_LEVEL: u32 = 57;
+/// 58: cached harness commands and the slash catalog and dispatcher.
+pub const API_LEVEL: u32 = 58;
+
+/// First level with harness command discovery and slash dispatch.
+pub const SLASH_COMMANDS_API_LEVEL: u32 = 58;
 
 /// First level with the personal skill library.
 pub const PERSONAL_SKILLS_API_LEVEL: u32 = 57;
@@ -395,6 +399,8 @@ pub enum InstallEvent {
     },
     #[serde(rename = "personal_skills.changed")]
     PersonalSkillsChanged {},
+    #[serde(rename = "harness.commands_updated")]
+    HarnessCommandsUpdated { harness: crate::AdapterKind },
     /// The install-level voice transcription configuration changed (API level 53). Sent to every
     /// signed-in connection, remote ones included (secrets are never included).
     #[serde(rename = "voice.changed")]
