@@ -136,7 +136,7 @@ pub fn render(frame: &mut Frame, area: Rect, app: &AppState, now_ms: i64, palett
     }
 
     if let Some(overlay) = app.memory.overlay.as_ref() {
-        render_overlay(frame, overlay, palette);
+        render_overlay(frame, overlay, app.computers.is_remote(), palette);
     }
 }
 
@@ -200,7 +200,8 @@ fn render_skills_list(frame: &mut Frame, area: Rect, app: &AppState, palette: &P
     let width = area.width as usize;
     let mut lines = header("Skills", subtitle, app, width, palette);
     if let Some(err) = &mem.skills_error {
-        lines.push(text_line(clean(err), palette));
+        let shown = crate::skills::redact_remote_error(err, app.computers.is_remote());
+        lines.push(text_line(clean(&shown), palette));
         lines.push(Line::raw(""));
     }
     if mem.skills.is_empty() && !mem.skills_loading {
@@ -666,6 +667,7 @@ fn render_changes_list(
         return;
     }
 
+    let remote = app.computers.is_remote();
     let selected_index = mem.change_index.min(mem.changes.len() - 1);
     let mut selected_at = 0usize;
     for (idx, change) in mem.changes.iter().enumerate() {
@@ -684,9 +686,14 @@ fn render_changes_list(
             text_style(palette).add_modifier(Modifier::BOLD)
         };
         let short: String = change.id.chars().take(8).collect();
+        let message = if remote {
+            crate::skills::redact_remote_history_message(&change.message)
+        } else {
+            change.message.clone()
+        };
         lines.push(fit_spans(
             vec![
-                Span::styled(clean(&change.message), head_style),
+                Span::styled(clean(&message), head_style),
                 Span::styled(
                     format!("  ({})", clean(&short)),
                     if selected {
@@ -758,7 +765,12 @@ fn render_change_detail(
             &change.author_name,
             &app.company_data.known_agents(),
         ));
-        lines.push(bold(&clean(&change.message), palette));
+        let message = if app.computers.is_remote() {
+            crate::skills::redact_remote_history_message(&change.message)
+        } else {
+            change.message.clone()
+        };
+        lines.push(bold(&clean(&message), palette));
         lines.push(muted_line(
             format!(
                 "Commit {}  ·  {author} · {}",
@@ -968,11 +980,11 @@ fn render_proposal_detail(
 
 // ---- Overlays --------------------------------------------------------------
 
-fn render_overlay(frame: &mut Frame, overlay: &MemoryOverlay, palette: &Palette) {
+fn render_overlay(frame: &mut Frame, overlay: &MemoryOverlay, remote: bool, palette: &Palette) {
     match overlay {
         MemoryOverlay::Editor(ed) => render_editor(frame, ed, palette),
         MemoryOverlay::Delete(c) => render_delete(frame, c, palette),
-        MemoryOverlay::Undo(c) => render_undo(frame, c, palette),
+        MemoryOverlay::Undo(c) => render_undo(frame, c, remote, palette),
         MemoryOverlay::ProposalDecision(c) => render_proposal_decision(frame, c, palette),
     }
 }
@@ -1391,13 +1403,18 @@ fn render_delete(frame: &mut Frame, confirm: &DeletePageConfirm, palette: &Palet
     );
 }
 
-fn render_undo(frame: &mut Frame, confirm: &UndoChangeConfirm, palette: &Palette) {
+fn render_undo(frame: &mut Frame, confirm: &UndoChangeConfirm, remote: bool, palette: &Palette) {
+    let message = if remote {
+        crate::skills::redact_remote_history_message(&confirm.message)
+    } else {
+        confirm.message.clone()
+    };
     confirm_popup(
         frame,
         "Undo this change?",
         &format!(
             "This will revert \"{}\" and record a new undo commit in the change feed.",
-            clean(&confirm.message)
+            clean(&message)
         ),
         status_of(&confirm.error, confirm.submitting, "Undoing…"),
         vec![
@@ -1839,5 +1856,92 @@ mod tests {
         assert_eq!((full.cursor_row, full.cursor_col), (1, 0));
         // A control character is one visible cell.
         assert_eq!(editor_rows("a\u{1b}b", 3, 10).rows, vec!["a·b"]);
+    }
+
+    #[test]
+    fn remote_memory_history_detail_and_undo_redact_host_paths_while_local_keeps_them() {
+        use crate::memory::{MemoryOverlay, MemoryTab, UndoChangeConfirm};
+        use crate::theme::ColorMode;
+        use ratatui::Terminal;
+        use ratatui::backend::TestBackend;
+        use zerohead_core::{MemoryChange, MemoryChangedPath, MemoryPathAction};
+
+        let mut app = AppState {
+            connection: ConnectionStatus::Connected,
+            ..Default::default()
+        };
+        app.company_data.loaded = true;
+        app.memory.tab = MemoryTab::Changes;
+        app.memory.changes_loaded = true;
+        app.memory.changes.push(MemoryChange {
+            id: "111122223333".into(),
+            author_name: "You".into(),
+            author_id: "user".into(),
+            message: "Import 2 skills from /Private Folder/playbooks".into(),
+            changed_at: 0,
+            paths: vec![MemoryChangedPath {
+                path: "skills/demo.md".into(),
+                action: MemoryPathAction::Added,
+            }],
+            changed: true,
+        });
+
+        let draw = |app: &AppState| -> String {
+            let backend = TestBackend::new(100, 24);
+            let mut terminal = Terminal::new(backend).unwrap();
+            let palette = Palette::for_state(ColorMode::TrueColor, None);
+            terminal
+                .draw(|f| render(f, f.area(), app, 0, &palette))
+                .unwrap();
+            terminal
+                .backend()
+                .buffer()
+                .content
+                .iter()
+                .map(|c| c.symbol())
+                .collect()
+        };
+
+        // Local mode retains the path in history, detail, and undo confirmation.
+        let local_list = draw(&app);
+        assert!(
+            local_list.contains("/Private Folder/playbooks"),
+            "{local_list}"
+        );
+
+        // Remote mode redacts the path across history list, change detail, and undo overlay.
+        app.computers.direct_remote = true;
+        let remote_list = draw(&app);
+        assert!(
+            !remote_list.contains("/Private Folder/playbooks"),
+            "{remote_list}"
+        );
+        assert!(remote_list.contains("local path hidden"), "{remote_list}");
+
+        app.memory.open_change = Some("111122223333".into());
+        let remote_detail = draw(&app);
+        assert!(
+            !remote_detail.contains("/Private Folder/playbooks"),
+            "{remote_detail}"
+        );
+        assert!(
+            remote_detail.contains("local path hidden"),
+            "{remote_detail}"
+        );
+
+        app.memory.overlay = Some(MemoryOverlay::Undo(UndoChangeConfirm {
+            change_id: "111122223333".into(),
+            message: "Import 2 skills from /Private Folder/playbooks".into(),
+            focus_confirm: false,
+            submitting: false,
+            held: false,
+            error: None,
+        }));
+        let remote_undo = draw(&app);
+        assert!(
+            !remote_undo.contains("/Private Folder/playbooks"),
+            "{remote_undo}"
+        );
+        assert!(remote_undo.contains("local path hidden"), "{remote_undo}");
     }
 }

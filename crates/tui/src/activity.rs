@@ -197,19 +197,35 @@ pub fn entity_label(entry: &Activity, app: &AppState) -> String {
             .iter()
             .find(|p| p.id.as_str() == id)
             .map_or_else(|| format!("Project {}", short(id)), |p| clean(&p.name)),
-        "memory" => clean(id),
-        other => format!("{} {}", clean(other), short(id)),
+        "memory" => clean(&crate::skills::redact_remote_entity_id(
+            id,
+            app.computers.is_remote(),
+        )),
+        other => {
+            if app.computers.is_remote() && crate::skills::contains_host_path(id) {
+                format!("{} local folder (path hidden)", clean(other))
+            } else {
+                format!("{} {}", clean(other), short(id))
+            }
+        }
     }
 }
 
 /// `key: value · key: value`, leaving out empty values (`formatDetails`).
 pub fn format_details(details: &serde_json::Value) -> Option<String> {
+    format_details_for(details, false)
+}
+
+fn format_details_for(details: &serde_json::Value, is_remote: bool) -> Option<String> {
     let map = details.as_object()?;
     let parts: Vec<String> = map
         .iter()
         .filter(|(_, v)| !v.is_null() && v.as_str() != Some(""))
         .map(|(k, v)| match v.as_str() {
-            Some(s) => format!("{k}: {s}"),
+            Some(s) => format!(
+                "{k}: {}",
+                crate::skills::redact_remote_entity_id(s, is_remote)
+            ),
             None => format!("{k}: {v}"),
         })
         .collect();
@@ -314,7 +330,7 @@ pub fn render(frame: &mut Frame, area: Rect, app: &AppState, now_ms: i64, palett
             style,
         )]));
         let mut second = ago_words(entry.created_at, now_ms);
-        if let Some(details) = format_details(&entry.details) {
+        if let Some(details) = format_details_for(&entry.details, app.computers.is_remote()) {
             second.push_str("  ·  ");
             second.push_str(&details);
         }
@@ -459,5 +475,35 @@ mod tests {
         assert_eq!(format_details(&d).as_deref(), Some("n: 3 · title: Hello"));
         assert_eq!(format_details(&serde_json::json!({})), None);
         assert_eq!(format_details(&serde_json::json!("text")), None);
+    }
+
+    #[test]
+    fn remote_activity_redacts_host_paths_in_import_entity_ids_while_local_keeps_them() {
+        let entry = Activity {
+            id: zerohead_core::ActivityId::from("act-1"),
+            actor: Actor::User,
+            action: "skills.imported".into(),
+            entity_type: "memory".into(),
+            entity_id: "/Private Folder/playbooks".into(),
+            details: serde_json::json!({}),
+            created_at: 0,
+        };
+        let mut app = AppState::default();
+        assert_eq!(entity_label(&entry, &app), "/Private Folder/playbooks");
+
+        app.computers.direct_remote = true;
+        let remote_label = entity_label(&entry, &app);
+        assert!(
+            !remote_label.contains("/Private Folder/playbooks"),
+            "{remote_label}"
+        );
+        assert!(remote_label.contains("path hidden"), "{remote_label}");
+
+        // Relative company memory page paths remain visible remotely.
+        let page_entry = Activity {
+            entity_id: "skills/triage.md".into(),
+            ..entry
+        };
+        assert_eq!(entity_label(&page_entry, &app), "skills/triage.md");
     }
 }

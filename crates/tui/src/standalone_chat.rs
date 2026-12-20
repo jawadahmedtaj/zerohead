@@ -50,6 +50,9 @@ pub enum StandaloneChatView {
     Compose {
         chat_id: Option<StandaloneChatId>,
         adapter: AdapterKind,
+        model: Option<String>,
+        effort: Option<EffortLevel>,
+        company_id: Option<CompanyId>,
         buffer: String,
     },
     PickCompany {
@@ -89,6 +92,9 @@ pub struct StandaloneChatState {
     pub activity: Option<String>,
     pub notice: Option<String>,
     pub error: Option<String>,
+    /// Monotonic navigation generation bumped whenever opening, leaving, or starting a chat so
+    /// delayed RPC responses from a previous chat cannot mix into or hijack the current view.
+    pub nav_gen: u64,
     /// Maximum valid vertical scroll offset computed during the last `render` pass.
     pub last_render_max_scroll: Cell<u16>,
 }
@@ -99,11 +105,18 @@ pub enum StandaloneChatCall {
         include_archived: bool,
     },
     Get {
+        nav_gen: u64,
         chat_id: StandaloneChatId,
         before_message_id: Option<StandaloneChatMessageId>,
     },
-    Create(StandaloneChatCreateParams),
-    Send(StandaloneChatSendParams),
+    Create {
+        nav_gen: u64,
+        params: StandaloneChatCreateParams,
+    },
+    Send {
+        nav_gen: u64,
+        params: StandaloneChatSendParams,
+    },
     Cancel {
         chat_id: StandaloneChatId,
     },
@@ -120,11 +133,20 @@ pub enum StandaloneChatCall {
 pub enum StandaloneChatResult {
     Listed(Result<StandaloneChatListResult, String>),
     Loaded {
+        nav_gen: u64,
+        chat_id: StandaloneChatId,
         prepend: bool,
         result: Result<StandaloneChatGetResult, String>,
     },
-    Created(Result<StandaloneChatCreateResult, String>),
-    Sent(Result<StandaloneChatSendResult, String>),
+    Created {
+        nav_gen: u64,
+        result: Result<StandaloneChatCreateResult, String>,
+    },
+    Sent {
+        nav_gen: u64,
+        chat_id: StandaloneChatId,
+        result: Result<StandaloneChatSendResult, String>,
+    },
     Cancelled(Result<StandaloneChatCancelResult, String>),
     Updated(Result<StandaloneChatUpdateResult, String>),
     Deleted {
@@ -159,6 +181,7 @@ pub async fn execute(client: &RpcClient, call: StandaloneChatCall) -> Standalone
                 .map_err(|e| e.to_string()),
         ),
         StandaloneChatCall::Get {
+            nav_gen,
             chat_id,
             before_message_id,
         } => {
@@ -167,27 +190,38 @@ pub async fn execute(client: &RpcClient, call: StandaloneChatCall) -> Standalone
                 .call::<_, StandaloneChatGetResult>(
                     "standalone_chat.get",
                     &StandaloneChatGetParams {
-                        chat_id,
+                        chat_id: chat_id.clone(),
                         limit: Some(100),
                         before_message_id,
                     },
                 )
                 .await
                 .map_err(|e| e.to_string());
-            StandaloneChatResult::Loaded { prepend, result }
+            StandaloneChatResult::Loaded {
+                nav_gen,
+                chat_id,
+                prepend,
+                result,
+            }
         }
-        StandaloneChatCall::Create(params) => StandaloneChatResult::Created(
-            client
+        StandaloneChatCall::Create { nav_gen, params } => StandaloneChatResult::Created {
+            nav_gen,
+            result: client
                 .call::<_, StandaloneChatCreateResult>("standalone_chat.create", &params)
                 .await
                 .map_err(|e| e.to_string()),
-        ),
-        StandaloneChatCall::Send(params) => StandaloneChatResult::Sent(
-            client
-                .call::<_, StandaloneChatSendResult>("standalone_chat.send", &params)
-                .await
-                .map_err(|e| e.to_string()),
-        ),
+        },
+        StandaloneChatCall::Send { nav_gen, params } => {
+            let chat_id = params.chat_id.clone();
+            StandaloneChatResult::Sent {
+                nav_gen,
+                chat_id,
+                result: client
+                    .call::<_, StandaloneChatSendResult>("standalone_chat.send", &params)
+                    .await
+                    .map_err(|e| e.to_string()),
+            }
+        }
         StandaloneChatCall::Cancel { chat_id } => StandaloneChatResult::Cancelled(
             client
                 .call::<_, StandaloneChatCancelResult>(
@@ -240,6 +274,12 @@ fn model_choices(adapter: AdapterKind, catalogs: &ModelCatalogs) -> Vec<(Option<
     let mut out: Vec<(Option<String>, String)> = vec![(None, "Default".to_owned())];
     let catalog = catalogs.harness_catalog(adapter);
     for m in catalog.models {
+        if out
+            .iter()
+            .any(|(id, _)| id.as_deref() == Some(m.id.as_str()))
+        {
+            continue;
+        }
         let label = if m.label.trim().is_empty() || m.label == m.id {
             m.id.clone()
         } else {
@@ -249,16 +289,20 @@ fn model_choices(adapter: AdapterKind, catalogs: &ModelCatalogs) -> Vec<(Option<
     }
     if matches!(adapter, AdapterKind::Pi | AdapterKind::Opencode) {
         for m in catalogs.openrouter_models() {
+            let value = crate::slash::format_openrouter_catalog_model_id(adapter, &m.id);
             if !out
                 .iter()
-                .any(|(id, _)| id.as_deref() == Some(m.id.as_str()))
+                .any(|(id, _)| id.as_deref() == Some(value.as_str()))
             {
-                let label = if m.label.trim().is_empty() || m.label == m.id {
-                    m.id.clone()
+                let base = m.label.trim();
+                let label = if base.is_empty() || base == m.id || base == value {
+                    format!("OpenRouter · {value}")
+                } else if base.to_ascii_lowercase().contains("openrouter") {
+                    format!("{base} ({value})")
                 } else {
-                    format!("{} ({})", m.label, m.id)
+                    format!("{base} · OpenRouter ({value})")
                 };
-                out.push((Some(m.id), label));
+                out.push((Some(value), label));
             }
         }
     }
@@ -275,6 +319,12 @@ fn effort_choices(
     let catalog = catalogs.harness_catalog(adapter);
     let efforts: Vec<EffortLevel> = if let Some((entry, _)) =
         resolve_model(&catalog.models, model.unwrap_or(""))
+        && !entry.effort_levels.is_empty()
+    {
+        entry.effort_levels.clone()
+    } else if matches!(adapter, AdapterKind::Pi | AdapterKind::Opencode)
+        && let Some(slug) = model.unwrap_or("").strip_prefix("openrouter/")
+        && let Some((entry, _)) = resolve_model(&catalogs.openrouter_models(), slug)
         && !entry.effort_levels.is_empty()
     {
         entry.effort_levels.clone()
@@ -314,7 +364,16 @@ fn effort_choices(
 
 impl StandaloneChatState {
     pub fn reset(&mut self) {
-        *self = Self::default();
+        let next_gen = self.nav_gen.wrapping_add(1);
+        *self = Self {
+            nav_gen: next_gen,
+            ..Self::default()
+        };
+    }
+
+    pub fn bump_nav_gen(&mut self) -> u64 {
+        self.nav_gen = self.nav_gen.wrapping_add(1);
+        self.nav_gen
     }
 
     pub fn is_capturing_text(&self) -> bool {
@@ -339,6 +398,7 @@ impl StandaloneChatState {
         }];
         if let Some(chat) = &self.active_chat {
             calls.push(StandaloneChatCall::Get {
+                nav_gen: self.nav_gen,
                 chat_id: chat.id.clone(),
                 before_message_id: None,
             });
@@ -362,90 +422,124 @@ impl StandaloneChatState {
                 self.error = Some(err);
             }
             StandaloneChatResult::Loaded {
+                nav_gen,
+                chat_id,
                 prepend,
-                result: Ok(res),
+                result,
             } => {
-                self.error = None;
-                self.active_chat = Some(res.chat);
-                self.has_more = res.has_more;
-                if prepend {
-                    let mut merged = res.messages;
-                    for existing in std::mem::take(&mut self.messages) {
-                        if !merged.iter().any(|m| m.id == existing.id) {
-                            merged.push(existing);
+                // Drop stale responses after switching chats or returning to the list.
+                if nav_gen != self.nav_gen
+                    || self.active_chat.as_ref().map(|c| &c.id) != Some(&chat_id)
+                {
+                    return Vec::new();
+                }
+                match result {
+                    Ok(res) => {
+                        self.error = None;
+                        self.active_chat = Some(res.chat);
+                        self.has_more = res.has_more;
+                        if prepend {
+                            let mut merged = res.messages;
+                            for existing in std::mem::take(&mut self.messages) {
+                                if !merged.iter().any(|m| m.id == existing.id) {
+                                    merged.push(existing);
+                                }
+                            }
+                            self.messages = merged;
+                        } else {
+                            self.messages = res.messages;
                         }
                     }
-                    self.messages = merged;
-                } else {
-                    self.messages = res.messages;
-                }
-            }
-            StandaloneChatResult::Loaded {
-                result: Err(err), ..
-            } => {
-                self.error = Some(err);
-            }
-            StandaloneChatResult::Created(Ok(res)) => {
-                self.error = None;
-                let chat_id = res.chat.id.clone();
-                let same_chat = self.active_chat.as_ref().is_some_and(|c| c.id == chat_id);
-                self.upsert_chat(res.chat.clone());
-                self.active_chat = Some(res.chat);
-                if !same_chat {
-                    self.messages.clear();
-                    self.has_more = false;
-                }
-                if let Some(u) = res.user_message {
-                    self.merge_message(u);
-                }
-                if let Some(a) = res.assistant_message {
-                    let asst_id = a.id.clone();
-                    self.merge_message(a);
-                    let still_running = self
-                        .messages
-                        .iter()
-                        .find(|m| m.id == asst_id)
-                        .is_some_and(|m| m.status == StandaloneChatMessageStatus::Running);
-                    if let Some(ref mut c) = self.active_chat
-                        && c.id == chat_id
-                    {
-                        c.is_running = still_running;
+                    Err(err) => {
+                        self.error = Some(err);
                     }
                 }
-                self.view = StandaloneChatView::Chat {
-                    chat_id,
-                    scroll: 0,
-                    follow_tail: true,
-                };
             }
-            StandaloneChatResult::Created(Err(err)) => {
-                self.error = Some(err);
-            }
-            StandaloneChatResult::Sent(Ok(res)) => {
-                self.error = None;
-                let chat_id = res.user_message.chat_id.clone();
-                let asst_id = res.assistant_message.id.clone();
-                self.merge_message(res.user_message);
-                self.merge_message(res.assistant_message);
-                let still_running = self
-                    .messages
-                    .iter()
-                    .find(|m| m.id == asst_id)
-                    .is_some_and(|m| m.status == StandaloneChatMessageStatus::Running);
-                if let Some(ref mut c) = self.active_chat
-                    && c.id == chat_id
-                    && still_running
-                {
-                    c.is_running = true;
+            StandaloneChatResult::Created { nav_gen, result } => match result {
+                Ok(res) => {
+                    let chat_id = res.chat.id.clone();
+                    self.upsert_chat(res.chat.clone());
+                    // If the user navigated away before creation finished, refresh the sidebar
+                    // list silently without hijacking the current chat or view.
+                    if nav_gen != self.nav_gen {
+                        return Vec::new();
+                    }
+                    self.error = None;
+                    let same_chat = self.active_chat.as_ref().is_some_and(|c| c.id == chat_id);
+                    self.active_chat = Some(res.chat);
+                    if !same_chat {
+                        self.messages.clear();
+                        self.has_more = false;
+                    }
+                    if let Some(u) = res.user_message {
+                        self.merge_message(u);
+                    }
+                    if let Some(a) = res.assistant_message {
+                        let asst_id = a.id.clone();
+                        self.merge_message(a);
+                        let still_running = self
+                            .messages
+                            .iter()
+                            .find(|m| m.id == asst_id)
+                            .is_some_and(|m| m.status == StandaloneChatMessageStatus::Running);
+                        if let Some(ref mut c) = self.active_chat
+                            && c.id == chat_id
+                        {
+                            c.is_running = still_running;
+                        }
+                    }
+                    self.view = StandaloneChatView::Chat {
+                        chat_id,
+                        scroll: 0,
+                        follow_tail: true,
+                    };
                 }
-                self.view = StandaloneChatView::Chat {
-                    chat_id,
-                    scroll: 0,
-                    follow_tail: true,
-                };
-            }
-            StandaloneChatResult::Sent(Err(err)) => {
-                self.error = Some(err);
+                Err(err) => {
+                    if nav_gen == self.nav_gen {
+                        self.error = Some(err);
+                    }
+                }
+            },
+            StandaloneChatResult::Sent {
+                nav_gen,
+                chat_id,
+                result,
+            } => {
+                // Drop stale send responses if the user navigated to a different chat or list.
+                if nav_gen != self.nav_gen
+                    || self.active_chat.as_ref().map(|c| &c.id) != Some(&chat_id)
+                {
+                    return Vec::new();
+                }
+                match result {
+                    Ok(res) => {
+                        self.error = None;
+                        let asst_id = res.assistant_message.id.clone();
+                        self.merge_message(res.user_message);
+                        self.merge_message(res.assistant_message);
+                        let still_running = self
+                            .messages
+                            .iter()
+                            .find(|m| m.id == asst_id)
+                            .is_some_and(|m| m.status == StandaloneChatMessageStatus::Running);
+                        if let Some(ref mut c) = self.active_chat
+                            && c.id == chat_id
+                            && still_running
+                        {
+                            c.is_running = true;
+                        }
+                        if !matches!(self.view, StandaloneChatView::Compose { .. }) {
+                            self.view = StandaloneChatView::Chat {
+                                chat_id,
+                                scroll: 0,
+                                follow_tail: true,
+                            };
+                        }
+                    }
+                    Err(err) => {
+                        self.error = Some(err);
+                    }
+                }
             }
             StandaloneChatResult::Cancelled(Ok(_)) => {
                 self.notice = Some("Stopping reply…".into());
@@ -581,6 +675,45 @@ impl StandaloneChatState {
         }
     }
 
+    /// Applies a `slash.execute` control notice result (updating chat summary, merging the
+    /// persisted `command_notice` message, and returning to the chat view).
+    pub fn apply_slash_notice(
+        &mut self,
+        updated_chat: Option<StandaloneChatSummary>,
+        message: Option<StandaloneChatMessage>,
+        fallback_notice: String,
+    ) {
+        self.error = None;
+        if let Some(chat) = updated_chat {
+            let chat_id = chat.id.clone();
+            self.upsert_chat(chat.clone());
+            self.active_chat = Some(chat);
+            if let Some(msg) = message {
+                self.merge_message(msg);
+                self.notice = None;
+            } else {
+                self.notice = Some(fallback_notice);
+            }
+            self.view = StandaloneChatView::Chat {
+                chat_id,
+                scroll: 0,
+                follow_tail: true,
+            };
+        } else if let Some(msg) = message {
+            self.merge_message(msg);
+            self.notice = None;
+            if let Some(chat) = self.active_chat.as_ref() {
+                self.view = StandaloneChatView::Chat {
+                    chat_id: chat.id.clone(),
+                    scroll: 0,
+                    follow_tail: true,
+                };
+            }
+        } else {
+            self.notice = Some(fallback_notice);
+        }
+    }
+
     fn upsert_chat(&mut self, chat: StandaloneChatSummary) {
         if !self.include_archived && chat.archived_at.is_some() {
             self.chats.retain(|c| c.id != chat.id);
@@ -599,7 +732,8 @@ impl StandaloneChatState {
     }
 
     /// Merges an incoming message without overwriting already-completed turns or longer streamed
-    /// deltas with a stale `running` placeholder from an RPC response.
+    /// deltas with a stale `running` placeholder from an RPC response, and keeps transcript order
+    /// stable regardless of response-first vs event-first arrival order.
     fn merge_message(&mut self, incoming: StandaloneChatMessage) {
         if let Some(existing) = self.messages.iter_mut().find(|m| m.id == incoming.id) {
             if incoming.status == StandaloneChatMessageStatus::Running {
@@ -614,6 +748,16 @@ impl StandaloneChatState {
         } else {
             self.messages.push(incoming);
         }
+        self.messages.sort_by(|a, b| {
+            let role_rank = |r: StandaloneChatRole| match r {
+                StandaloneChatRole::User => 0u8,
+                StandaloneChatRole::Assistant => 1u8,
+            };
+            a.created_at
+                .cmp(&b.created_at)
+                .then_with(|| role_rank(a.role).cmp(&role_rank(b.role)))
+                .then_with(|| a.id.as_str().cmp(b.id.as_str()))
+        });
     }
 
     pub fn on_key(
@@ -642,6 +786,7 @@ impl StandaloneChatState {
                 KeyCode::Enter => {
                     let chat = self.chats.get(self.selected)?.clone();
                     let chat_id = chat.id.clone();
+                    let nav_gen = self.bump_nav_gen();
                     self.active_chat = Some(chat);
                     self.messages.clear();
                     self.attachments.clear();
@@ -653,6 +798,7 @@ impl StandaloneChatState {
                         follow_tail: true,
                     };
                     let mut calls = vec![StandaloneChatCall::Get {
+                        nav_gen,
                         chat_id: chat_id.clone(),
                         before_message_id: None,
                     }];
@@ -666,10 +812,21 @@ impl StandaloneChatState {
                         .first()
                         .copied()
                         .unwrap_or(AdapterKind::ClaudeCode);
+                    // Clear any stale active_chat and bump nav_gen so delayed responses from a
+                    // previous chat cannot hijack the new-chat composer.
+                    self.bump_nav_gen();
+                    self.active_chat = None;
+                    self.messages.clear();
+                    self.attachments.clear();
+                    self.has_more = false;
                     self.error = None;
+                    self.notice = None;
                     self.view = StandaloneChatView::Compose {
                         chat_id: None,
                         adapter,
+                        model: None,
+                        effort: None,
+                        company_id: None,
                         buffer: String::new(),
                     };
                     Some(StandaloneChatEffect::Handled)
@@ -709,6 +866,7 @@ impl StandaloneChatState {
                 let max_scroll = self.last_render_max_scroll.get();
                 match key.code {
                     KeyCode::Esc | KeyCode::Backspace => {
+                        self.bump_nav_gen();
                         self.view = StandaloneChatView::List;
                         Some(StandaloneChatEffect::Handled)
                     }
@@ -754,6 +912,7 @@ impl StandaloneChatState {
                         {
                             return Some(StandaloneChatEffect::Calls(vec![
                                 StandaloneChatCall::Get {
+                                    nav_gen: self.nav_gen,
                                     chat_id,
                                     before_message_id: Some(first.id.clone()),
                                 },
@@ -767,9 +926,17 @@ impl StandaloneChatState {
                             .as_ref()
                             .map(|c| c.adapter)
                             .unwrap_or(AdapterKind::ClaudeCode);
+                        let model = self.active_chat.as_ref().and_then(|c| c.model.clone());
+                        let effort = self.active_chat.as_ref().and_then(|c| c.effort);
+                        let company_id =
+                            self.active_chat.as_ref().and_then(|c| c.company_id.clone());
+                        self.error = None;
                         self.view = StandaloneChatView::Compose {
                             chat_id: Some(chat_id),
                             adapter,
+                            model,
+                            effort,
+                            company_id,
                             buffer: String::new(),
                         };
                         Some(StandaloneChatEffect::Handled)
@@ -820,6 +987,7 @@ impl StandaloneChatState {
                     ])),
                     KeyCode::Char('r') => {
                         let mut calls = vec![StandaloneChatCall::Get {
+                            nav_gen: self.nav_gen,
                             chat_id: chat_id.clone(),
                             before_message_id: None,
                         }];
@@ -834,9 +1002,16 @@ impl StandaloneChatState {
             StandaloneChatView::Compose {
                 chat_id,
                 adapter,
+                model,
+                effort,
+                company_id,
                 mut buffer,
             } => match key.code {
                 KeyCode::Esc => {
+                    self.error = None;
+                    if chat_id.is_none() {
+                        self.bump_nav_gen();
+                    }
                     self.view = match chat_id {
                         Some(id) => StandaloneChatView::Chat {
                             chat_id: id,
@@ -852,19 +1027,26 @@ impl StandaloneChatState {
                     if trimmed.is_empty() {
                         return Some(StandaloneChatEffect::Handled);
                     }
+                    let nav_gen = self.nav_gen;
                     let call = match chat_id.clone() {
-                        Some(id) => StandaloneChatCall::Send(StandaloneChatSendParams {
-                            chat_id: id,
-                            content: trimmed,
-                        }),
-                        None => StandaloneChatCall::Create(StandaloneChatCreateParams {
-                            title: None,
-                            adapter,
-                            model: None,
-                            effort: None,
-                            company_id: None,
-                            initial_message: Some(trimmed),
-                        }),
+                        Some(id) => StandaloneChatCall::Send {
+                            nav_gen,
+                            params: StandaloneChatSendParams {
+                                chat_id: id,
+                                content: trimmed,
+                            },
+                        },
+                        None => StandaloneChatCall::Create {
+                            nav_gen,
+                            params: StandaloneChatCreateParams {
+                                title: None,
+                                adapter,
+                                model,
+                                effort,
+                                company_id,
+                                initial_message: Some(trimmed),
+                            },
+                        },
                     };
                     self.view = match chat_id {
                         Some(id) => StandaloneChatView::Chat {
@@ -881,6 +1063,9 @@ impl StandaloneChatState {
                     self.view = StandaloneChatView::Compose {
                         chat_id,
                         adapter,
+                        model,
+                        effort,
+                        company_id,
                         buffer,
                     };
                     Some(StandaloneChatEffect::Handled)
@@ -890,6 +1075,9 @@ impl StandaloneChatState {
                     self.view = StandaloneChatView::Compose {
                         chat_id,
                         adapter,
+                        model,
+                        effort,
+                        company_id,
                         buffer,
                     };
                     Some(StandaloneChatEffect::Handled)
@@ -1273,6 +1461,50 @@ pub fn render(frame: &mut Frame, area: Rect, app: &AppState, _now_ms: i64, palet
                 )));
             } else {
                 for msg in &state.messages {
+                    let is_command_notice = msg.message_kind
+                        == Some(zerohead_core::StandaloneChatMessageKind::CommandNotice)
+                        || (msg.role == StandaloneChatRole::Assistant && msg.invocation.is_some());
+                    if is_command_notice {
+                        let prefix = msg
+                            .invocation
+                            .as_ref()
+                            .map(|inv| format!("· {} — ", clean(&inv.command)))
+                            .unwrap_or_else(|| "· ".to_owned());
+                        let safe_content = sanitize_notes_text(&msg.content);
+                        let mut first = true;
+                        for text_line in safe_content.lines() {
+                            let line_str = if first {
+                                first = false;
+                                format!("{prefix}{text_line}")
+                            } else {
+                                format!("  {text_line}")
+                            };
+                            lines.push(Line::from(Span::styled(
+                                line_str,
+                                Style::default().fg(palette.text_muted),
+                            )));
+                        }
+                        if first {
+                            lines.push(Line::from(Span::styled(
+                                prefix.trim_end().to_owned(),
+                                Style::default().fg(palette.text_muted),
+                            )));
+                        }
+                        if msg.status == StandaloneChatMessageStatus::Running {
+                            let label = clean(state.activity.as_deref().unwrap_or("Compacting…"));
+                            lines.push(Line::from(Span::styled(
+                                format!("● {label}"),
+                                Style::default().fg(palette.water),
+                            )));
+                        } else if let Some(err) = &msg.error {
+                            lines.push(Line::from(Span::styled(
+                                format!("! {}", clean(err)),
+                                Style::default().fg(palette.light),
+                            )));
+                        }
+                        lines.push(Line::from(""));
+                        continue;
+                    }
                     let speaker = match msg.role {
                         StandaloneChatRole::User => "You",
                         StandaloneChatRole::Assistant => "Assistant",
@@ -1286,12 +1518,31 @@ pub fn render(frame: &mut Frame, area: Rect, app: &AppState, _now_ms: i64, palet
                             .add_modifier(Modifier::BOLD),
                     };
                     lines.push(Line::from(Span::styled(speaker.to_owned(), style)));
-                    let safe_content = sanitize_notes_text(&msg.content);
-                    for text_line in safe_content.lines() {
-                        lines.push(Line::from(Span::styled(
-                            text_line.to_owned(),
-                            Style::default().fg(palette.text),
-                        )));
+                    if msg.role == StandaloneChatRole::User
+                        && let Some(inv) = msg.invocation.as_ref()
+                    {
+                        let (badge, args) = crate::slash::format_invocation_user_text(inv);
+                        let mut spans = vec![Span::styled(
+                            badge,
+                            Style::default()
+                                .fg(palette.text)
+                                .add_modifier(Modifier::BOLD),
+                        )];
+                        if let Some(args) = args {
+                            spans.push(Span::styled(
+                                format!(" {args}"),
+                                Style::default().fg(palette.text),
+                            ));
+                        }
+                        lines.push(Line::from(spans));
+                    } else {
+                        let safe_content = sanitize_notes_text(&msg.content);
+                        for text_line in safe_content.lines() {
+                            lines.push(Line::from(Span::styled(
+                                text_line.to_owned(),
+                                Style::default().fg(palette.text),
+                            )));
+                        }
                     }
                     for att in state
                         .attachments
@@ -1335,15 +1586,74 @@ pub fn render(frame: &mut Frame, area: Rect, app: &AppState, _now_ms: i64, palet
             frame.render_widget(body.scroll((effective_scroll, 0)), chunks[1]);
             return;
         }
-        StandaloneChatView::Compose { buffer, .. } => {
-            let block = Block::default()
-                .borders(Borders::ALL)
-                .title("Message (Enter to send, Esc to cancel)");
+        StandaloneChatView::Compose {
+            chat_id,
+            adapter,
+            model,
+            effort,
+            company_id,
+            buffer,
+        } => {
+            // Render error/notice feedback visibly above the Compose input box.
+            let feedback_h: u16 = if state.error.is_some() || state.notice.is_some() {
+                u16::try_from(lines.len()).unwrap_or(4).min(4)
+            } else {
+                0
+            };
+            let compose_area = if feedback_h > 0 {
+                let split = Layout::default()
+                    .direction(Direction::Vertical)
+                    .constraints([Constraint::Length(feedback_h), Constraint::Min(3)])
+                    .split(chunks[1]);
+                frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), split[0]);
+                split[1]
+            } else {
+                chunks[1]
+            };
+            let title = if chat_id.is_none() {
+                let scope = company_id
+                    .as_ref()
+                    .and_then(|cid| app.companies.iter().find(|c| &c.id == cid))
+                    .map(|c| clean(&c.name))
+                    .unwrap_or_else(|| "Independent".into());
+                let m = clean(model.as_deref().unwrap_or("default"));
+                let e = effort
+                    .map(|ef| format!(" · {}", zerohead_core::enum_str(&ef)))
+                    .unwrap_or_default();
+                format!(
+                    "New chat [{} · {m}{e} · {scope}] (Enter send, / commands, Esc cancel)",
+                    zerohead_core::enum_str(adapter)
+                )
+            } else {
+                "Message (Enter to send, / for commands, Esc to cancel)".into()
+            };
+            let block = Block::default().borders(Borders::ALL).title(title);
             let p = Paragraph::new(sanitize_notes_text(buffer))
                 .block(block)
                 .style(Style::default().fg(palette.text))
                 .wrap(Wrap { trim: false });
-            frame.render_widget(p, chunks[1]);
+            frame.render_widget(p, compose_area);
+            let active_model = if chat_id.is_some() {
+                state.active_chat.as_ref().and_then(|c| c.model.as_deref())
+            } else {
+                model.as_deref()
+            };
+            let picker_ctx = crate::slash::PickerContext {
+                adapter: Some(*adapter),
+                active_model,
+                model_catalogs: &app.model_catalogs,
+                harnesses: app.harnesses.as_deref().unwrap_or(&[]),
+                companies: &app.companies,
+            };
+            crate::slash::render_overlay(
+                frame,
+                area,
+                &app.slash,
+                buffer,
+                &picker_ctx,
+                app.api_level,
+                palette,
+            );
             return;
         }
         StandaloneChatView::PickCompany { selected, .. } => {
@@ -1533,10 +1843,14 @@ mod tests {
         };
         let mut stale_running = state.messages[0].clone();
         stale_running.content.clear();
-        state.apply(StandaloneChatResult::Sent(Ok(StandaloneChatSendResult {
-            user_message: user_msg.clone(),
-            assistant_message: stale_running.clone(),
-        })));
+        state.apply(StandaloneChatResult::Sent {
+            nav_gen: state.nav_gen,
+            chat_id: chat.id.clone(),
+            result: Ok(StandaloneChatSendResult {
+                user_message: user_msg.clone(),
+                assistant_message: stale_running.clone(),
+            }),
+        });
         assert_eq!(
             state
                 .messages
@@ -1569,10 +1883,14 @@ mod tests {
         );
 
         // Late Sent RPC response must NOT revert a fast-completed turn back to Running.
-        state.apply(StandaloneChatResult::Sent(Ok(StandaloneChatSendResult {
-            user_message: user_msg,
-            assistant_message: stale_running,
-        })));
+        state.apply(StandaloneChatResult::Sent {
+            nav_gen: state.nav_gen,
+            chat_id: state.active_chat.as_ref().unwrap().id.clone(),
+            result: Ok(StandaloneChatSendResult {
+                user_message: user_msg,
+                assistant_message: stale_running,
+            }),
+        });
         assert_eq!(
             state
                 .messages
@@ -1660,6 +1978,422 @@ mod tests {
                     "raw escape or bidi leaked into buffer cell ({x},{y}): {sym:?}"
                 );
             }
+        }
+    }
+
+    #[test]
+    fn compact_merge_keeps_user_before_assistant_for_response_first_and_event_first() {
+        let chat = sample_chat();
+        let user_msg = StandaloneChatMessage {
+            id: StandaloneChatMessageId::from("m-user"),
+            chat_id: chat.id.clone(),
+            role: StandaloneChatRole::User,
+            content: "/compact".into(),
+            status: StandaloneChatMessageStatus::Complete,
+            error: None,
+            adapter: None,
+            model: None,
+            effort: None,
+            input_tokens: None,
+            output_tokens: None,
+            cost_e7: None,
+            message_kind: None,
+            invocation: None,
+            created_at: 100,
+            finished_at: Some(100),
+        };
+        let assistant_msg = StandaloneChatMessage {
+            id: StandaloneChatMessageId::from("m-asst"),
+            chat_id: chat.id.clone(),
+            role: StandaloneChatRole::Assistant,
+            content: "Compacted earlier messages.".into(),
+            status: StandaloneChatMessageStatus::Complete,
+            error: None,
+            adapter: Some(AdapterKind::ClaudeCode),
+            model: None,
+            effort: None,
+            input_tokens: None,
+            output_tokens: None,
+            cost_e7: None,
+            message_kind: Some(zerohead_core::StandaloneChatMessageKind::CommandNotice),
+            invocation: None,
+            created_at: 100,
+            finished_at: Some(100),
+        };
+
+        // 1. Response-first arrival: Sent(user, assistant) followed by InstallEvent(assistant).
+        let mut resp_first = StandaloneChatState {
+            active_chat: Some(chat.clone()),
+            ..Default::default()
+        };
+        resp_first.apply(StandaloneChatResult::Sent {
+            nav_gen: resp_first.nav_gen,
+            chat_id: chat.id.clone(),
+            result: Ok(zerohead_core::StandaloneChatSendResult {
+                user_message: user_msg.clone(),
+                assistant_message: assistant_msg.clone(),
+            }),
+        });
+        resp_first.apply_install_event(&InstallEvent::StandaloneChatUpdated {
+            chat: Box::new(chat.clone()),
+            message: Some(assistant_msg.clone()),
+        });
+        assert_eq!(resp_first.messages.len(), 2);
+        assert_eq!(resp_first.messages[0].role, StandaloneChatRole::User);
+        assert_eq!(resp_first.messages[1].role, StandaloneChatRole::Assistant);
+
+        // 2. Event-first arrival: InstallEvent(assistant) arrives before Sent(user, assistant).
+        let mut event_first = StandaloneChatState {
+            active_chat: Some(chat.clone()),
+            ..Default::default()
+        };
+        event_first.apply_install_event(&InstallEvent::StandaloneChatUpdated {
+            chat: Box::new(chat.clone()),
+            message: Some(assistant_msg.clone()),
+        });
+        event_first.apply(StandaloneChatResult::Sent {
+            nav_gen: event_first.nav_gen,
+            chat_id: chat.id,
+            result: Ok(zerohead_core::StandaloneChatSendResult {
+                user_message: user_msg,
+                assistant_message: assistant_msg,
+            }),
+        });
+        assert_eq!(event_first.messages.len(), 2);
+        assert_eq!(event_first.messages[0].role, StandaloneChatRole::User);
+        assert_eq!(event_first.messages[1].role, StandaloneChatRole::Assistant);
+    }
+
+    #[test]
+    fn compose_renders_slash_error_and_notice_visibly() {
+        let mut app = AppState {
+            api_level: STANDALONE_CHAT_API_LEVEL,
+            ..Default::default()
+        };
+        app.standalone_chat.error = Some("Model not available".into());
+        app.standalone_chat.notice = Some("Standalone Chat runs read-only".into());
+        app.standalone_chat.view = StandaloneChatView::Compose {
+            chat_id: None,
+            adapter: AdapterKind::ClaudeCode,
+            model: None,
+            effort: None,
+            company_id: None,
+            buffer: "/model bad".into(),
+        };
+
+        let backend = TestBackend::new(90, 18);
+        let mut terminal = Terminal::new(backend).unwrap();
+        let palette = Palette::for_state(crate::theme::ColorMode::detect(), None);
+        terminal
+            .draw(|f| render(f, f.area(), &app, 0, &palette))
+            .unwrap();
+
+        let rendered: String = terminal
+            .backend()
+            .buffer()
+            .content
+            .iter()
+            .map(|c| c.symbol())
+            .collect();
+        assert!(rendered.contains("Model not available"), "{rendered}");
+        assert!(
+            rendered.contains("Standalone Chat runs read-only"),
+            "{rendered}"
+        );
+    }
+
+    #[test]
+    fn delayed_sent_loaded_and_created_responses_do_not_mix_across_chats_or_hijack_view() {
+        let mut chat_a = sample_chat();
+        chat_a.id = StandaloneChatId::from("chat-a");
+        chat_a.title = "Chat A".into();
+        let mut chat_b = sample_chat();
+        chat_b.id = StandaloneChatId::from("chat-b");
+        chat_b.title = "Chat B".into();
+
+        let mut state = StandaloneChatState {
+            chats: vec![chat_a.clone(), chat_b.clone()],
+            ..Default::default()
+        };
+        let catalogs = ModelCatalogs::default();
+
+        // Open Chat A (nav_gen = 1), then switch back and open Chat B (nav_gen = 3).
+        let _ = state.on_key(
+            KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
+            &[],
+            &[AdapterKind::ClaudeCode],
+            &catalogs,
+            STANDALONE_CHAT_API_LEVEL,
+        );
+        let gen_a = state.nav_gen;
+        let _ = state.on_key(
+            KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE),
+            &[],
+            &[AdapterKind::ClaudeCode],
+            &catalogs,
+            STANDALONE_CHAT_API_LEVEL,
+        );
+        state.selected = 1;
+        let _ = state.on_key(
+            KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
+            &[],
+            &[AdapterKind::ClaudeCode],
+            &catalogs,
+            STANDALONE_CHAT_API_LEVEL,
+        );
+        assert_eq!(
+            state.active_chat.as_ref().map(|c| c.id.as_str()),
+            Some("chat-b")
+        );
+
+        let msg_a_user = StandaloneChatMessage {
+            id: StandaloneChatMessageId::from("m-a-u"),
+            chat_id: chat_a.id.clone(),
+            role: StandaloneChatRole::User,
+            content: "From A".into(),
+            status: StandaloneChatMessageStatus::Complete,
+            error: None,
+            adapter: None,
+            model: None,
+            effort: None,
+            input_tokens: None,
+            output_tokens: None,
+            cost_e7: None,
+            message_kind: None,
+            invocation: None,
+            created_at: 1,
+            finished_at: Some(1),
+        };
+        let msg_a_asst = StandaloneChatMessage {
+            id: StandaloneChatMessageId::from("m-a-a"),
+            chat_id: chat_a.id.clone(),
+            role: StandaloneChatRole::Assistant,
+            content: "Reply A".into(),
+            status: StandaloneChatMessageStatus::Complete,
+            error: None,
+            adapter: Some(AdapterKind::ClaudeCode),
+            model: None,
+            effort: None,
+            input_tokens: None,
+            output_tokens: None,
+            cost_e7: None,
+            message_kind: None,
+            invocation: None,
+            created_at: 2,
+            finished_at: Some(2),
+        };
+
+        // 1. Delayed Loaded for Chat A must NOT overwrite Chat B's active_chat or messages.
+        state.apply(StandaloneChatResult::Loaded {
+            nav_gen: gen_a,
+            chat_id: chat_a.id.clone(),
+            prepend: false,
+            result: Ok(StandaloneChatGetResult {
+                chat: chat_a.clone(),
+                messages: vec![msg_a_user.clone()],
+                has_more: false,
+            }),
+        });
+        assert_eq!(
+            state.active_chat.as_ref().map(|c| c.id.as_str()),
+            Some("chat-b")
+        );
+        assert!(state.messages.is_empty());
+
+        // 2. Delayed Sent for Chat A must NOT mix messages into Chat B or switch the view.
+        state.apply(StandaloneChatResult::Sent {
+            nav_gen: gen_a,
+            chat_id: chat_a.id.clone(),
+            result: Ok(StandaloneChatSendResult {
+                user_message: msg_a_user.clone(),
+                assistant_message: msg_a_asst.clone(),
+            }),
+        });
+        assert_eq!(
+            state.active_chat.as_ref().map(|c| c.id.as_str()),
+            Some("chat-b")
+        );
+        assert!(state.messages.is_empty());
+
+        // 3. Delayed Created from an older generation updates the list but does NOT hijack Chat B.
+        let mut chat_c = sample_chat();
+        chat_c.id = StandaloneChatId::from("chat-c");
+        chat_c.title = "Chat C".into();
+        state.apply(StandaloneChatResult::Created {
+            nav_gen: gen_a,
+            result: Ok(StandaloneChatCreateResult {
+                chat: chat_c,
+                user_message: Some(msg_a_user),
+                assistant_message: Some(msg_a_asst),
+            }),
+        });
+        assert_eq!(
+            state.active_chat.as_ref().map(|c| c.id.as_str()),
+            Some("chat-b")
+        );
+        assert!(state.messages.is_empty());
+        assert!(state.chats.iter().any(|c| c.id.as_str() == "chat-c"));
+    }
+
+    #[test]
+    fn delayed_sent_response_preserves_newer_composer_draft_in_same_chat() {
+        let chat = sample_chat();
+        let mut state = StandaloneChatState {
+            active_chat: Some(chat.clone()),
+            view: StandaloneChatView::Chat {
+                chat_id: chat.id.clone(),
+                scroll: 0,
+                follow_tail: true,
+            },
+            ..Default::default()
+        };
+        let catalogs = ModelCatalogs::default();
+        let send_gen = state.nav_gen;
+
+        // While awaiting the previous send response, the user presses `m` and types a new draft.
+        let _ = state.on_key(
+            KeyEvent::new(KeyCode::Char('m'), KeyModifiers::NONE),
+            &[],
+            &[AdapterKind::ClaudeCode],
+            &catalogs,
+            STANDALONE_CHAT_API_LEVEL,
+        );
+        if let StandaloneChatView::Compose { buffer, .. } = &mut state.view {
+            *buffer = "Follow-up draft in progress".into();
+        } else {
+            panic!("expected Compose view");
+        }
+
+        // Delayed `Sent` arrives for the same chat & nav_gen: messages merge while the composer
+        // and its draft remain intact.
+        state.apply(StandaloneChatResult::Sent {
+            nav_gen: send_gen,
+            chat_id: chat.id.clone(),
+            result: Ok(StandaloneChatSendResult {
+                user_message: StandaloneChatMessage {
+                    id: StandaloneChatMessageId::from("m-prev-u"),
+                    chat_id: chat.id.clone(),
+                    role: StandaloneChatRole::User,
+                    content: "Earlier prompt".into(),
+                    status: StandaloneChatMessageStatus::Complete,
+                    error: None,
+                    adapter: None,
+                    model: None,
+                    effort: None,
+                    input_tokens: None,
+                    output_tokens: None,
+                    cost_e7: None,
+                    message_kind: None,
+                    invocation: None,
+                    created_at: 1,
+                    finished_at: Some(1),
+                },
+                assistant_message: StandaloneChatMessage {
+                    id: StandaloneChatMessageId::from("m-prev-a"),
+                    chat_id: chat.id,
+                    role: StandaloneChatRole::Assistant,
+                    content: "Earlier reply".into(),
+                    status: StandaloneChatMessageStatus::Complete,
+                    error: None,
+                    adapter: Some(AdapterKind::ClaudeCode),
+                    model: None,
+                    effort: None,
+                    input_tokens: None,
+                    output_tokens: None,
+                    cost_e7: None,
+                    message_kind: None,
+                    invocation: None,
+                    created_at: 2,
+                    finished_at: Some(2),
+                },
+            }),
+        });
+        assert_eq!(state.messages.len(), 2);
+        assert!(matches!(
+            &state.view,
+            StandaloneChatView::Compose { buffer, .. } if buffer == "Follow-up draft in progress"
+        ));
+    }
+
+    #[test]
+    fn model_choices_preserves_both_native_and_openrouter_when_bare_ids_overlap() {
+        use zerohead_core::harness::{
+            HarnessModels, ModelOption, ModelSource, OpenRouterModelsResult,
+        };
+
+        let mk_model = |id: &str, label: &str| ModelOption {
+            id: id.into(),
+            label: label.into(),
+            resolved_id: None,
+            description: None,
+            context_window: None,
+            is_default: false,
+            default_effort: Some(EffortLevel::Medium),
+            effort_levels: vec![EffortLevel::Medium, EffortLevel::High],
+            effort_model_ids: Default::default(),
+            secondary: false,
+            subscription_note: None,
+            source: ModelSource::Fallback,
+        };
+        let mut catalogs = ModelCatalogs::default();
+        for adapter in [AdapterKind::Pi, AdapterKind::Opencode] {
+            catalogs.harnesses.insert(
+                adapter,
+                HarnessModels {
+                    harness: adapter,
+                    source: ModelSource::Fallback,
+                    account_note: None,
+                    fetched_at: None,
+                    models: vec![
+                        mk_model("openai/gpt-5", "GPT-5"),
+                        mk_model("anthropic/claude-sonnet-4-5", "Claude Sonnet 4.5"),
+                    ],
+                    problem: None,
+                },
+            );
+        }
+        catalogs.openrouter = Some(OpenRouterModelsResult {
+            source: ModelSource::Fallback,
+            fetched_at: None,
+            problem: None,
+            models: vec![
+                mk_model("openai/gpt-5", "OpenAI: GPT-5"),
+                mk_model(
+                    "anthropic/claude-sonnet-4-5",
+                    "Anthropic: Claude Sonnet 4.5",
+                ),
+                mk_model("openrouter/auto", "OpenRouter: Auto"),
+            ],
+        });
+
+        for adapter in [AdapterKind::Pi, AdapterKind::Opencode] {
+            let choices = model_choices(adapter, &catalogs);
+            let find_choice = |id: &str| {
+                choices
+                    .iter()
+                    .find(|(opt, _)| opt.as_deref() == Some(id))
+                    .map(|(_, label)| label.clone())
+            };
+
+            let native_gpt = find_choice("openai/gpt-5").expect("native openai/gpt-5");
+            let or_gpt = find_choice("openrouter/openai/gpt-5").expect("openrouter openai/gpt-5");
+            assert!(or_gpt.contains("OpenRouter") && !native_gpt.contains("OpenRouter"));
+
+            let native_sonnet = find_choice("anthropic/claude-sonnet-4-5")
+                .expect("native anthropic/claude-sonnet-4-5");
+            let or_sonnet = find_choice("openrouter/anthropic/claude-sonnet-4-5")
+                .expect("openrouter anthropic/claude-sonnet-4-5");
+            assert!(or_sonnet.contains("OpenRouter") && !native_sonnet.contains("OpenRouter"));
+
+            // Raw `openrouter/auto` catalog slug must emit `openrouter/openrouter/auto`.
+            assert!(
+                find_choice("openrouter/openrouter/auto").is_some(),
+                "expected openrouter/openrouter/auto for {adapter:?}, got {choices:?}"
+            );
+            assert!(
+                find_choice("openrouter/auto").is_none(),
+                "unprefixed openrouter/auto leaked for {adapter:?}: {choices:?}"
+            );
         }
     }
 }
