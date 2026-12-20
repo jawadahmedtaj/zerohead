@@ -29,7 +29,7 @@ use crate::memory::SKILLS_API_LEVEL;
 use crate::slash::SLASH_COMMANDS_API_LEVEL;
 
 /// First API level supporting Personal Skills (`personal_skills.*`) and zero-company Skills.
-pub const PERSONAL_SKILLS_API_LEVEL: u32 = 54;
+pub use zerohead_core::PERSONAL_SKILLS_API_LEVEL;
 
 const MAX_SHORT_CHARS: usize = 160;
 const MAX_BODY_CHARS: usize = 64_000;
@@ -3147,6 +3147,7 @@ fn derive_source_label(path: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::slash::SLASH_DISPATCH_API_LEVEL;
     use zerohead_core::{SkillArgument, SkillStats};
 
     fn key(code: KeyCode) -> KeyEvent {
@@ -3373,7 +3374,7 @@ mod tests {
                 )),
             },
             None,
-            56,
+            SLASH_DISPATCH_API_LEVEL,
             true,
         );
         let err = state.error.as_deref().unwrap_or("");
@@ -3438,7 +3439,7 @@ mod tests {
             ..Default::default()
         };
         let remote_ctx = SkillsViewCtx {
-            api_level: 56,
+            api_level: SLASH_DISPATCH_API_LEVEL,
             is_remote: true,
             company_id: None,
             teams: &[],
@@ -3467,7 +3468,7 @@ mod tests {
 
         // User navigates back (bumps detail_gen and returns to List).
         let ctx = SkillsViewCtx {
-            api_level: 56,
+            api_level: SLASH_DISPATCH_API_LEVEL,
             is_remote: false,
             company_id: Some(&cid1),
             teams: &[],
@@ -3486,7 +3487,7 @@ mod tests {
                 result: Box::new(Ok(sample_detail(SkillScope::Company, "a"))),
             },
             Some(&cid1),
-            56,
+            SLASH_DISPATCH_API_LEVEL,
             false,
         );
         assert_eq!(state.view, SkillsView::List);
@@ -3509,7 +3510,7 @@ mod tests {
                 result: Box::new(Ok(sample_detail(SkillScope::Company, "a"))),
             },
             Some(&cid2),
-            56,
+            SLASH_DISPATCH_API_LEVEL,
             false,
         );
         assert!(state.detail.is_none());
@@ -3546,7 +3547,7 @@ mod tests {
                 })),
             },
             Some(&cid1),
-            56,
+            SLASH_DISPATCH_API_LEVEL,
             false,
         );
         assert!(!state.loaded_personal_skills);
@@ -3560,7 +3561,7 @@ mod tests {
         // Delayed save/copy into Company A arriving while viewing Company B must NOT invalidate
         // Company B's pending list/source/catalog generations or schedule replacement loads.
         state.reset_company();
-        let b_calls = state.ensure_loaded(56, Some(&cid2));
+        let b_calls = state.ensure_loaded(SLASH_DISPATCH_API_LEVEL, Some(&cid2));
         assert!(!b_calls.is_empty());
         let b_skills_gen = state.company_skills_gen;
         let b_sources_gen = state.company_sources_gen;
@@ -3585,7 +3586,7 @@ mod tests {
                 })),
             },
             Some(&cid2),
-            56,
+            SLASH_DISPATCH_API_LEVEL,
             false,
         );
         assert!(stale_company_save.is_empty());
@@ -3601,7 +3602,7 @@ mod tests {
             ..Default::default()
         };
         let ctx = SkillsViewCtx {
-            api_level: 56,
+            api_level: SLASH_DISPATCH_API_LEVEL,
             is_remote: false,
             company_id: None,
             teams: &[],
@@ -3637,7 +3638,7 @@ mod tests {
                 ]),
             },
             None,
-            56,
+            SLASH_DISPATCH_API_LEVEL,
             false,
         );
         // Tab from Scanned -> Path -> Name -> Scanned.
@@ -3737,7 +3738,7 @@ mod tests {
         .expect("primary succeeded");
         assert!(!merged.complete);
 
-        let calls = state.ensure_loaded(56, Some(&cid));
+        let calls = state.ensure_loaded(SLASH_DISPATCH_API_LEVEL, Some(&cid));
         let cat_gen = calls
             .iter()
             .find_map(|c| match c {
@@ -3753,12 +3754,12 @@ mod tests {
                 result: Ok(merged),
             },
             Some(&cid),
-            56,
+            SLASH_DISPATCH_API_LEVEL,
             false,
         );
         // Partial supplementary failure leaves loaded_control_catalog_company = None -> retryable!
         assert_eq!(state.loaded_control_catalog_company, None);
-        let retry = state.ensure_loaded(56, Some(&cid));
+        let retry = state.ensure_loaded(SLASH_DISPATCH_API_LEVEL, Some(&cid));
         assert!(
             retry
                 .iter()
@@ -3847,7 +3848,7 @@ mod tests {
         .expect("all surfaces succeeded");
         assert!(merged.complete);
 
-        let calls = state.ensure_loaded(56, Some(&cid));
+        let calls = state.ensure_loaded(SLASH_DISPATCH_API_LEVEL, Some(&cid));
         let cat_gen = calls
             .iter()
             .find_map(|c| match c {
@@ -3862,7 +3863,7 @@ mod tests {
                 result: Ok(merged),
             },
             Some(&CompanyId::from("co-disjoint")),
-            56,
+            SLASH_DISPATCH_API_LEVEL,
             false,
         );
 
@@ -3891,7 +3892,7 @@ mod tests {
     fn catalog_only_retry_does_not_leave_empty_skills_list_stuck_loading() {
         let mut state = SkillsState::default();
         let cid = CompanyId::from("co-empty");
-        let calls = state.ensure_loaded(56, Some(&cid));
+        let calls = state.ensure_loaded(SLASH_DISPATCH_API_LEVEL, Some(&cid));
         assert!(state.loading);
 
         let p_gen = calls
@@ -3945,7 +3946,7 @@ mod tests {
                 result: Ok(Vec::new()),
             },
             Some(&cid),
-            56,
+            SLASH_DISPATCH_API_LEVEL,
             false,
         );
         // Still loading because company skills list has not arrived yet.
@@ -3957,7 +3958,7 @@ mod tests {
                 result: Ok(Vec::new()),
             },
             Some(&cid),
-            56,
+            SLASH_DISPATCH_API_LEVEL,
             false,
         );
         assert!(!state.loading);
@@ -3967,7 +3968,7 @@ mod tests {
                 result: Ok(Vec::new()),
             },
             Some(&cid),
-            56,
+            SLASH_DISPATCH_API_LEVEL,
             false,
         );
         let _ = state.apply(
@@ -3977,7 +3978,7 @@ mod tests {
                 result: Ok(Vec::new()),
             },
             Some(&cid),
-            56,
+            SLASH_DISPATCH_API_LEVEL,
             false,
         );
         let _ = state.apply(
@@ -3987,7 +3988,7 @@ mod tests {
                 result: Ok(Vec::new()),
             },
             Some(&cid),
-            56,
+            SLASH_DISPATCH_API_LEVEL,
             false,
         );
         let _ = state.apply(
@@ -4001,14 +4002,14 @@ mod tests {
                 }),
             },
             Some(&cid),
-            56,
+            SLASH_DISPATCH_API_LEVEL,
             false,
         );
         assert!(!state.loading);
 
         // Retrying schedules ONLY `LoadControlCatalog`. It must not set or leave `loading = true`
         // on the empty skills list.
-        let retry_calls = state.ensure_loaded(56, Some(&cid));
+        let retry_calls = state.ensure_loaded(SLASH_DISPATCH_API_LEVEL, Some(&cid));
         assert_eq!(retry_calls.len(), 1);
         let retry_cat_gen = match &retry_calls[0] {
             SkillsCall::LoadControlCatalog { load_gen, .. } => *load_gen,
@@ -4027,7 +4028,7 @@ mod tests {
                 }),
             },
             Some(&cid),
-            56,
+            SLASH_DISPATCH_API_LEVEL,
             false,
         );
         assert!(!state.loading);
@@ -4037,7 +4038,7 @@ mod tests {
     #[test]
     fn failed_resource_loads_retry_and_stale_generation_responses_are_ignored() {
         let mut state = SkillsState::default();
-        let calls = state.ensure_loaded(55, None);
+        let calls = state.ensure_loaded(SLASH_COMMANDS_API_LEVEL, None);
         let personal_gen = calls
             .iter()
             .find_map(|c| match c {
@@ -4073,7 +4074,7 @@ mod tests {
                 }),
             },
             None,
-            55,
+            SLASH_COMMANDS_API_LEVEL,
             false,
         );
         let _ = state.apply(
@@ -4082,7 +4083,7 @@ mod tests {
                 result: Err("network glitch".into()),
             },
             None,
-            55,
+            SLASH_COMMANDS_API_LEVEL,
             false,
         );
         let _ = state.apply(
@@ -4092,14 +4093,14 @@ mod tests {
                 result: Err("temporary failure".into()),
             },
             None,
-            55,
+            SLASH_COMMANDS_API_LEVEL,
             false,
         );
         assert!(!state.loaded_personal_skills);
         assert!(!state.loaded_harness_commands);
         assert_eq!(state.loaded_control_catalog_company, Some(None));
 
-        let retry = state.ensure_loaded(55, None);
+        let retry = state.ensure_loaded(SLASH_COMMANDS_API_LEVEL, None);
         assert!(
             retry
                 .iter()
@@ -4123,7 +4124,7 @@ mod tests {
                 result: Ok(vec![sample_skill(SkillScope::Personal, "stale", "stale")]),
             },
             None,
-            55,
+            SLASH_COMMANDS_API_LEVEL,
             false,
         );
         assert!(state.personal_skills.is_empty());
@@ -4157,7 +4158,7 @@ mod tests {
             .push(sample_skill(SkillScope::PersonalExternal, "ext-a", "ext-a"));
 
         let ctx = SkillsViewCtx {
-            api_level: 56,
+            api_level: SLASH_DISPATCH_API_LEVEL,
             is_remote: false,
             company_id: None,
             teams: &[],
@@ -4191,56 +4192,61 @@ mod tests {
 
     #[test]
     fn capability_gating_degrades_gracefully_across_api_levels() {
-        assert!(!SkillsState::is_supported(34, true));
-        assert!(SkillsState::is_supported(35, true));
-        assert!(!SkillsState::is_supported(53, false));
-        assert!(SkillsState::is_supported(54, false));
+        let before_personal = PERSONAL_SKILLS_API_LEVEL - 1;
+        assert!(!SkillsState::is_supported(SKILLS_API_LEVEL - 1, true));
+        assert!(SkillsState::is_supported(SKILLS_API_LEVEL, true));
+        assert!(!SkillsState::is_supported(before_personal, false));
+        assert!(SkillsState::is_supported(PERSONAL_SKILLS_API_LEVEL, false));
 
-        let mut s53 = SkillsState::default();
+        let mut s_pre = SkillsState::default();
         let cid = CompanyId::from("c1");
-        let calls53 = s53.ensure_loaded(53, Some(&cid));
-        assert!(calls53.iter().all(|c| matches!(
+        let calls_pre = s_pre.ensure_loaded(before_personal, Some(&cid));
+        assert!(calls_pre.iter().all(|c| matches!(
             c,
             SkillsCall::ListCompany { .. } | SkillsCall::ListCompanySources { .. }
         )));
         assert_eq!(
-            s53.visible_tabs(53, true),
+            s_pre.visible_tabs(before_personal, true),
             vec![SkillsTab::All, SkillsTab::Company, SkillsTab::Linked]
         );
 
-        let mut s54 = SkillsState::default();
-        let calls54 = s54.ensure_loaded(54, None);
-        assert!(calls54.iter().all(|c| matches!(
+        let mut s_personal = SkillsState::default();
+        let calls_personal = s_personal.ensure_loaded(PERSONAL_SKILLS_API_LEVEL, None);
+        assert!(calls_personal.iter().all(|c| matches!(
             c,
             SkillsCall::ListPersonal { .. } | SkillsCall::ListPersonalSources { .. }
         )));
         assert_eq!(
-            s54.visible_tabs(54, false),
+            s_personal.visible_tabs(PERSONAL_SKILLS_API_LEVEL, false),
             vec![SkillsTab::All, SkillsTab::Personal, SkillsTab::Linked]
         );
 
-        let mut s55 = SkillsState::default();
-        let calls55 = s55.ensure_loaded(55, None);
+        let mut s_slash = SkillsState::default();
+        let calls_slash = s_slash.ensure_loaded(SLASH_COMMANDS_API_LEVEL, None);
         assert!(
-            calls55
+            calls_slash
                 .iter()
                 .any(|c| matches!(c, SkillsCall::LoadHarnessCommands { refresh: false, .. }))
         );
-        assert!(calls55.iter().any(|c| matches!(
+        assert!(calls_slash.iter().any(|c| matches!(
             c,
             SkillsCall::LoadControlCatalog {
                 company_id: None,
                 ..
             }
         )));
-        assert!(s55.visible_tabs(55, false).contains(&SkillsTab::Commands));
+        assert!(
+            s_slash
+                .visible_tabs(SLASH_COMMANDS_API_LEVEL, false)
+                .contains(&SkillsTab::Commands)
+        );
     }
 
     #[test]
     fn remote_sessions_block_local_scan_import_link_and_harness_command_refresh() {
         let mut state = SkillsState::default();
         let remote_ctx = SkillsViewCtx {
-            api_level: 56,
+            api_level: SLASH_DISPATCH_API_LEVEL,
             is_remote: true,
             company_id: None,
             teams: &[],

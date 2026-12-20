@@ -139,9 +139,9 @@ describe("App resilience: reconnects, company switch, resume, and revocation", (
   }
 
   it.each([
-    [53, "/skills", "Create your first company"],
-    [53, "/skills/skills%2Fexample.md", "Create your first company"],
-    [54, "/skills", "Skills"],
+    [56, "/skills", "Create your first company"],
+    [56, "/skills/skills%2Fexample.md", "Create your first company"],
+    [57, "/skills", "Skills"],
   ] as const)("gates zero-company skills at level %i on %s", async (level, path, title) => {
     const { sockets } = mountApp(
       path,
@@ -164,7 +164,7 @@ describe("App resilience: reconnects, company switch, resume, and revocation", (
     );
     await act(async () => sockets[0]!.triggerOpen());
     expect(await screen.findByRole("heading", { name: title })).toBeVisible();
-    expect(sockets[0]!.sent.some((f) => f.method === "personal_skills.list")).toBe(level >= 54);
+    expect(sockets[0]!.sent.some((f) => f.method === "personal_skills.list")).toBe(level >= 57);
   });
 
   it("keeps the app shell and unsaved comment draft mounted across a reconnect cycle (I2 regression)", async () => {

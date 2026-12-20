@@ -1161,6 +1161,18 @@ pub struct MemorySearchParams {
     /// Defaults to 50, at most 500.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub limit: Option<u32>,
+    /// Optional top-level memory folder filter (e.g. `"notes"`, `"people"`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub folder: Option<String>,
+    /// When `true`, rank results with recency-weighted hybrid FTS5 scoring.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub recency_weighted: Option<bool>,
+    /// Optional person slug boosted when linked in `notes/` or matching `people/<slug>.md`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub person_slug: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]

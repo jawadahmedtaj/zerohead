@@ -1813,8 +1813,14 @@ fn memory_delete(state: &AppState, p: MemoryDeleteParams) -> Outcome<MemoryChang
 
 fn memory_search(state: &AppState, p: MemorySearchParams) -> Outcome<MemorySearchResult> {
     let (repo, _) = open_memory(state, &p.company_id, p.agent_id.as_ref(), Access::Read)?;
+    let options = zerohead_memory::SearchOptions {
+        folder: p.folder,
+        recency_weighted: p.recency_weighted.unwrap_or(false),
+        person_slug: p.person_slug,
+        ..Default::default()
+    };
     let hits = repo
-        .search(&p.query, limit(p.limit) as usize)
+        .search_with_options(&p.query, limit(p.limit) as usize, &options)
         .map_err(memory_err(&repo))?
         .into_iter()
         .map(to_core_search_hit)

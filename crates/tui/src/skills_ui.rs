@@ -1171,7 +1171,7 @@ mod tests {
     fn remote_linked_and_history_never_leak_host_paths_or_raw_scan_errors() {
         let mut app = AppState {
             connection: ConnectionStatus::Connected,
-            api_level: 56,
+            api_level: crate::slash::SLASH_DISPATCH_API_LEVEL,
             screen: Screen::Skills,
             ..Default::default()
         };
@@ -1266,7 +1266,7 @@ mod tests {
     fn scrolling_keeps_first_skill_visible_clamps_detail_and_scrolls_small_editor() {
         let mut app = AppState {
             connection: ConnectionStatus::Connected,
-            api_level: 56,
+            api_level: crate::slash::SLASH_DISPATCH_API_LEVEL,
             screen: Screen::Skills,
             ..Default::default()
         };
@@ -1374,7 +1374,7 @@ mod tests {
     fn skills_list_uses_amber_only_for_missing_or_expired_connectors() {
         let mut app = AppState {
             connection: ConnectionStatus::Connected,
-            api_level: 56,
+            api_level: crate::slash::SLASH_DISPATCH_API_LEVEL,
             screen: Screen::Skills,
             ..Default::default()
         };
@@ -1456,7 +1456,7 @@ mod tests {
     fn standalone_chat_renders_command_notice_muted_and_invocation_chip_without_raw_markdown() {
         let mut app = AppState {
             connection: ConnectionStatus::Connected,
-            api_level: 56,
+            api_level: crate::slash::SLASH_DISPATCH_API_LEVEL,
             screen: Screen::StandaloneChat,
             ..Default::default()
         };
@@ -1565,7 +1565,7 @@ mod tests {
         // On Linked tab with many folders AND linked skills present, navigating folders keeps
         // the focused folder visible and highlighted (never overwritten by the linked skills).
         let mut app = AppState {
-            api_level: 56,
+            api_level: crate::slash::SLASH_DISPATCH_API_LEVEL,
             ..Default::default()
         };
         app.skills.tab = SkillsTab::Linked;
@@ -1627,7 +1627,7 @@ mod tests {
     #[test]
     fn remote_detail_error_and_undo_import_history_never_leak_host_paths() {
         let mut app = AppState {
-            api_level: 56,
+            api_level: crate::slash::SLASH_DISPATCH_API_LEVEL,
             ..Default::default()
         };
         app.computers.direct_remote = true;

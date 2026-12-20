@@ -546,17 +546,48 @@ export function hasMediaLibrary(server: ServerInfo | null): boolean {
   return (server?.apiLevel ?? 0) >= MEDIA_LIBRARY_API_LEVEL;
 }
 
-export const PERSONAL_SKILLS_API_LEVEL = 54;
+/** Quick Capture, voice settings and people resolution. */
+export const QUICK_CAPTURE_API_LEVEL = 53;
+
+export function hasQuickCapture(server: ServerInfo | null): boolean {
+  return (server?.apiLevel ?? 0) >= QUICK_CAPTURE_API_LEVEL;
+}
+
+/** Chat bridge voice-to-note routing (`ChatVoiceTarget`) and the `/note` DM command. */
+export const CHAT_VOICE_NOTES_API_LEVEL = 54;
+
+export function hasChatVoiceNotes(server: ServerInfo | null): boolean {
+  return (server?.apiLevel ?? 0) >= CHAT_VOICE_NOTES_API_LEVEL;
+}
+
+/** Note action checks and source links on outside calls. */
+export const ACTION_POLICY_API_LEVEL = 55;
+
+export function hasActionPolicy(server: ServerInfo | null): boolean {
+  return (server?.apiLevel ?? 0) >= ACTION_POLICY_API_LEVEL;
+}
+
+/** Recency-weighted FTS5 recall (`folder`, `recency_weighted`, `person_slug`) and `personal-voice-notes`. */
+export const NOTE_RECALL_API_LEVEL = 56;
+
+export function hasNoteRecall(server: ServerInfo | null): boolean {
+  return (server?.apiLevel ?? 0) >= NOTE_RECALL_API_LEVEL;
+}
+
+export const PERSONAL_SKILLS_API_LEVEL = 57;
+
 export function hasPersonalSkills(server: ServerInfo | null): boolean {
   return (server?.apiLevel ?? 0) >= PERSONAL_SKILLS_API_LEVEL;
 }
 
-export const SLASH_COMMANDS_API_LEVEL = 55;
+export const SLASH_COMMANDS_API_LEVEL = 58;
+
 export function hasSlashCommands(server: ServerInfo | null): boolean {
   return (server?.apiLevel ?? 0) >= SLASH_COMMANDS_API_LEVEL;
 }
 
-export const SLASH_DISPATCH_API_LEVEL = 56;
+export const SLASH_DISPATCH_API_LEVEL = 59;
+
 export function hasSlashDispatch(server: ServerInfo | null): boolean {
   return (server?.apiLevel ?? 0) >= SLASH_DISPATCH_API_LEVEL;
 }

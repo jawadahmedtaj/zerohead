@@ -48,7 +48,7 @@ async function setup(model = "fast") {
   const send = vi.fn();
   const result = await renderInShell({
     entry: "/compose",
-    serverApiLevel: 56,
+    serverApiLevel: 59,
     routes: [{ path: "compose", element: <Field send={send} model={model} /> }],
     handlers: {
       "companies.list": () => ({ companies: [COMPANY] }),
@@ -195,7 +195,7 @@ it("warns before sending a scoped skill after an assignee switch", async () => {
   }
   await renderInShell({
     entry: "/dock",
-    serverApiLevel: 56,
+    serverApiLevel: 59,
     routes: [{ path: "dock", element: <Dock /> }],
     handlers: {
       "companies.list": () => ({ companies: [COMPANY] }),

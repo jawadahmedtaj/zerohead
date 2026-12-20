@@ -10353,11 +10353,11 @@ mod tests {
     }
 
     #[test]
-    fn zero_company_skills_screen_opens_at_api_54_and_degrades_below() {
-        // Below API level 54: Ctrl+K does NOT leave first-company screen.
+    fn zero_company_skills_screen_opens_at_personal_skills_api_level_and_degrades_below() {
+        // Below PERSONAL_SKILLS_API_LEVEL: Ctrl+K does NOT leave first-company screen.
         let mut old = AppState {
             connection: ConnectionStatus::Connected,
-            api_level: 53,
+            api_level: crate::skills::PERSONAL_SKILLS_API_LEVEL - 1,
             ..Default::default()
         };
         assert!(old.is_first_company());
@@ -10366,7 +10366,7 @@ mod tests {
         assert_eq!(act, KeyAction::None);
         assert_eq!(old.screen, Screen::Home);
 
-        // At API level 54: Ctrl+K opens Screen::Skills with zero companies and loads personal skills.
+        // At PERSONAL_SKILLS_API_LEVEL: Ctrl+K opens Screen::Skills with zero companies and loads personal skills.
         let mut app = AppState {
             connection: ConnectionStatus::Connected,
             api_level: crate::skills::PERSONAL_SKILLS_API_LEVEL,

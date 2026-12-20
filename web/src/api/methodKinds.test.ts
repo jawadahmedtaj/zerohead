@@ -38,6 +38,7 @@ it.each([
   "harness.commands",
   "slash.catalog",
   "voice.status",
+  "voice.test",
   "people.resolve",
 ])("classifies %s as reading", (method) => {
   expect(READING_METHODS.has(method)).toBe(true);
@@ -53,7 +54,6 @@ it.each([
   "personal_skills.sources.sync",
   "slash.execute",
   "voice.configure",
-  "voice.test",
   "capture.audio_start",
   "capture.audio_chunk",
   "capture.audio_finish",

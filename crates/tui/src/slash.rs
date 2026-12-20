@@ -1,5 +1,5 @@
 //! Shared inline `/` autocomplete overlay, sub-pickers, and `slash.execute` state
-//! (`API_LEVEL = 55` catalog, `API_LEVEL = 56` execution).
+//! (`SLASH_COMMANDS_API_LEVEL` catalog, `SLASH_DISPATCH_API_LEVEL` execution).
 //!
 //! Used by Standalone Chat, Personal Assistants, and Task comments.
 
@@ -23,9 +23,9 @@ use crate::models::{ModelCatalogs, effort_label, resolve_model};
 use crate::theme::Palette;
 
 /// First server API level exposing `slash.catalog` and `harness.commands`.
-pub const SLASH_COMMANDS_API_LEVEL: u32 = 55;
+pub use zerohead_core::SLASH_COMMANDS_API_LEVEL;
 /// First server API level exposing `slash.execute` and `invocation` transcript metadata.
-pub const SLASH_DISPATCH_API_LEVEL: u32 = 56;
+pub use zerohead_core::SLASH_DISPATCH_API_LEVEL;
 
 /// Cache key identifying the context a `slash.catalog` response belongs to.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -467,7 +467,8 @@ impl SlashState {
                     self.user_selected = false;
                     return SlashKeyResult::PassThrough;
                 }
-                // Gate immediate execution strictly on API level >= 56. On API 55, autocomplete
+                // Gate immediate execution strictly on SLASH_DISPATCH_API_LEVEL. At
+                // SLASH_COMMANDS_API_LEVEL, autocomplete stays completion-only.
                 // remains completion-only and never invokes `slash.execute`.
                 if !is_tab
                     && api_level >= SLASH_DISPATCH_API_LEVEL
@@ -636,7 +637,7 @@ pub fn command_name(entry: &SlashEntry) -> &str {
     }
 }
 
-/// Returns true when `input` should be sent through `slash.execute` (at `api_level >= 56`).
+/// Returns true when `input` should be sent through `slash.execute` (at `api_level >= SLASH_DISPATCH_API_LEVEL`).
 /// Rejects literal paths like `/usr/local/bin/foo` (contains `/` inside the command token).
 pub fn should_execute_slash(input: &str, api_level: u32) -> bool {
     if api_level < SLASH_DISPATCH_API_LEVEL {
@@ -1876,7 +1877,17 @@ mod tests {
         let mut terminal = Terminal::new(backend).unwrap();
         let palette = Palette::for_state(crate::theme::ColorMode::TrueColor, None);
         terminal
-            .draw(|f| render_overlay(f, f.area(), &slash, "/", &ctx, 56, &palette))
+            .draw(|f| {
+                render_overlay(
+                    f,
+                    f.area(),
+                    &slash,
+                    "/",
+                    &ctx,
+                    SLASH_DISPATCH_API_LEVEL,
+                    &palette,
+                )
+            })
             .unwrap();
         let rendered: String = terminal
             .backend()
@@ -1889,7 +1900,17 @@ mod tests {
         // Also ensure selection 0 renders cleanly at the top.
         slash.selection = Some(0);
         terminal
-            .draw(|f| render_overlay(f, f.area(), &slash, "/", &ctx, 56, &palette))
+            .draw(|f| {
+                render_overlay(
+                    f,
+                    f.area(),
+                    &slash,
+                    "/",
+                    &ctx,
+                    SLASH_DISPATCH_API_LEVEL,
+                    &palette,
+                )
+            })
             .unwrap();
         let top_rendered: String = terminal
             .backend()

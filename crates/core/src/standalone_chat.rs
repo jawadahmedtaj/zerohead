@@ -19,7 +19,7 @@ pub enum StandaloneChatRole {
     Assistant,
 }
 
-/// Optional semantic kind of a standalone chat message (API level 56).
+/// Optional semantic kind of a standalone chat message (API level 59).
 ///
 /// Notices are stored with `role = 'assistant'`, `status = 'complete'`, and `invocation_json`
 /// populated so no `instance.sqlite` schema rebuild is required; `CommandNotice` is derived when

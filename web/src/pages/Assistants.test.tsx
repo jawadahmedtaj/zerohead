@@ -270,7 +270,7 @@ it("opens the thread created by /new without sending a model turn", async () => 
   const user = userEvent.setup();
   const { calls, router } = await renderInShell({
     entry: "/assistants/" + BO.id,
-    serverApiLevel: 56,
+    serverApiLevel: 59,
     routes: [
       { path: "assistants/:agentId", element: <AssistantsPage /> },
       { path: "assistants/:agentId/:threadId", element: <p>New conversation</p> },
