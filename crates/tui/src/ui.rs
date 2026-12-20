@@ -4766,12 +4766,16 @@ mod tests {
                     },
                 ],
                 score: 1.0,
+                captured_at: None,
+                people: None,
             },
             MemorySearchHit {
                 path: "knowledge/architecture.md".into(),
                 title: "Architecture".into(),
                 snippet: vec![],
                 score: 0.5,
+                captured_at: None,
+                people: None,
             },
         ];
         shot(

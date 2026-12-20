@@ -278,8 +278,9 @@ const TOOLS: [Tool; 49] = [
     Tool {
         name: "memory_search",
         description: "Search memory pages by full-text query: company memory, or your own \
-                      memory when you work on your own.",
-        properties: r#"{"query": {"type": "string"}, "limit": {"type": "integer", "minimum": 1, "maximum": 100}}"#,
+                      memory when you work on your own. Optionally restrict by folder, enable \
+                      recency-weighted recall, or boost pages matching a person_slug.",
+        properties: r#"{"query": {"type": "string"}, "limit": {"type": "integer", "minimum": 1, "maximum": 100}, "folder": {"type": "string", "enum": ["decisions", "skills", "knowledge", "handoffs", "teams", "notes", "people"]}, "recency_weighted": {"type": "boolean"}, "person_slug": {"type": "string"}}"#,
         required: &["query"],
     },
     Tool {
@@ -1114,6 +1115,9 @@ struct RunListRecentArgs {
 struct MemorySearch {
     query: String,
     limit: Option<u32>,
+    folder: Option<String>,
+    recency_weighted: Option<bool>,
+    person_slug: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -3749,13 +3753,18 @@ impl Caller<'_> {
         let limit = args.limit.unwrap_or(20).clamp(1, 100) as usize;
         let (repo, _, agent) = self.memory()?;
         let team_memory = self.team_memory(&agent)?;
-        // Asked for more, so the pages left out do not take the places of those shown.
+        let options = zerohead_memory::SearchOptions {
+            folder: args.folder,
+            recency_weighted: args.recency_weighted.unwrap_or(false),
+            person_slug: args.person_slug,
+            ..Default::default()
+        };
         let hits: Vec<_> = repo
-            .search(&args.query, limit * 4)
+            .search_with_options_filtered(&args.query, limit, &options, &|path| {
+                team_memory.reaches(path)
+            })
             .map_err(|error| crate::rpc::map_memory_error(error, Some(repo.repo_path())).message)?
             .into_iter()
-            .filter(|hit| team_memory.reaches(&hit.path))
-            .take(limit)
             .map(to_core_search_hit)
             .collect();
         Ok(json!({"hits": hits}).to_string())

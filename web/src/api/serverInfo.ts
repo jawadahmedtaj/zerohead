@@ -566,3 +566,10 @@ export const ACTION_POLICY_API_LEVEL = 55;
 export function hasActionPolicy(server: ServerInfo | null): boolean {
   return (server?.apiLevel ?? 0) >= ACTION_POLICY_API_LEVEL;
 }
+
+/** Recency-weighted FTS5 recall (`folder`, `recency_weighted`, `person_slug`) and `personal-voice-notes`. */
+export const NOTE_RECALL_API_LEVEL = 56;
+
+export function hasNoteRecall(server: ServerInfo | null): boolean {
+  return (server?.apiLevel ?? 0) >= NOTE_RECALL_API_LEVEL;
+}

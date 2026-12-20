@@ -246,6 +246,18 @@ fn first_heading(body: &str) -> Option<String> {
         .map(str::to_owned)
 }
 
+/// Returns `true` for the untouched `people/example-contact.md` starter-template placeholder so
+/// ordinary words like `"Example"` or `"Contact"` cannot accidentally resolve or auto-link until
+/// the owner edits `name` or adds any alias, email, phone, or handle.
+pub fn is_placeholder_contact(person: &PersonMeta) -> bool {
+    person.path == "people/example-contact.md"
+        && person.name.trim().eq_ignore_ascii_case("Example Contact")
+        && person.aliases.is_empty()
+        && person.email.as_deref().is_none_or(|s| s.trim().is_empty())
+        && person.phone.as_deref().is_none_or(|s| s.trim().is_empty())
+        && person.handles.is_empty()
+}
+
 /// Resolves a single `query` against `people` using the 3-tier pipeline:
 ///
 /// 1. **Exact** (`confidence = 1.0`): case-insensitive trimmed equality against `name`, `aliases`,
@@ -276,6 +288,9 @@ pub fn resolve_person(
     // Tier 1: Exact match.
     let mut exact: Vec<PersonMatch> = Vec::new();
     for person in people {
+        if is_placeholder_contact(person) {
+            continue;
+        }
         if let Some((field, value)) = exact_match(person, &q_lower) {
             exact.push(PersonMatch {
                 path: person.path.clone(),
@@ -306,6 +321,9 @@ pub fn resolve_person(
     let q_tokens = query_tokens(trimmed);
 
     for person in people {
+        if is_placeholder_contact(person) {
+            continue;
+        }
         let trigram_cand = best_trigram_match(person, &q_lower);
         let phonetic_cand = best_phonetic_match(person, &q_tokens);
 
@@ -771,5 +789,74 @@ mod tests {
 
         let below_floor = vec![stub_match("a", 0.84)];
         assert!(needs_disambiguation(&below_floor));
+    }
+
+    #[test]
+    fn untouched_sample_contact_placeholder_is_excluded_until_edited() {
+        let untouched = parse_person_document(
+            "people/example-contact.md",
+            "---\nname: Example Contact\naliases: []\nemail: \"\"\nphone: \"\"\nrole: Sample contact template (replace or delete)\nhandles: {}\n---\n\n# Example Contact\n",
+        )
+        .meta;
+        assert!(is_placeholder_contact(&untouched));
+
+        for query in [
+            "Example",
+            "Contact",
+            "Example Contact",
+            "Alex",
+            "example-contact",
+        ] {
+            let res = resolve_person(
+                std::slice::from_ref(&untouched),
+                query,
+                DEFAULT_MAX_CANDIDATES,
+            );
+            assert!(
+                res.candidates.is_empty(),
+                "untouched placeholder must not match `{query}`: {:?}",
+                res.candidates
+            );
+        }
+        for sentence in [
+            "Example: revisit pricing.",
+            "Contact support about billing.",
+            "Follow up with Alex tomorrow.",
+            "Example Contact needs nothing.",
+        ] {
+            let resolved = resolve_mentions(
+                std::slice::from_ref(&untouched),
+                sentence,
+                DEFAULT_MAX_CANDIDATES,
+            );
+            assert!(
+                resolved.is_empty(),
+                "untouched placeholder must not resolve mentions in `{sentence}`: {resolved:?}"
+            );
+        }
+
+        // Editing email (even keeping path & name) activates resolution.
+        let mut with_email = untouched.clone();
+        with_email.email = Some("real@company.example".into());
+        assert!(!is_placeholder_contact(&with_email));
+        let by_email = resolve_person(
+            std::slice::from_ref(&with_email),
+            "real@company.example",
+            DEFAULT_MAX_CANDIDATES,
+        );
+        assert_eq!(by_email.candidates.len(), 1);
+        assert_eq!(by_email.candidates[0].path, "people/example-contact.md");
+
+        // Editing name activates resolution.
+        let mut renamed = untouched;
+        renamed.name = "Jordan Lee".into();
+        assert!(!is_placeholder_contact(&renamed));
+        let by_name = resolve_person(
+            std::slice::from_ref(&renamed),
+            "Jordan Lee",
+            DEFAULT_MAX_CANDIDATES,
+        );
+        assert_eq!(by_name.candidates.len(), 1);
+        assert_eq!(by_name.candidates[0].name, "Jordan Lee");
     }
 }
