@@ -533,7 +533,7 @@ pub(crate) fn ensure_private_tmp_dir(data_dir: &Path) -> Result<PathBuf, VoiceEr
     std::fs::create_dir_all(data_dir)
         .map_err(|e| VoiceError::Failed(format!("could not create data dir: {e}")))?;
 
-    let mut builder = std::fs::DirBuilder::new();
+    let builder = &mut std::fs::DirBuilder::new();
     #[cfg(unix)]
     {
         use std::os::unix::fs::DirBuilderExt as _;
