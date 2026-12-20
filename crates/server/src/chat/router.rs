@@ -7,13 +7,16 @@
 //! Every inbound action calls the exact same `Engine` and `CompanyDb` paths as `rpc.rs` and
 //! `governance.rs` with `Actor::User`. Outbound mirroring never starts, wakes, or retries runs.
 
+use std::collections::HashSet;
+
 use serde_json::{Value, json};
 use zerohead_core::{
     Actor, AdapterKind, Agent, AgentHold, AgentId, AgentStatus, Approval, ApprovalDecision,
-    ApprovalId, ApprovalStatus, ChatPlatform, CompanyId, DELETE_AGENT_KIND, Event, InboxItem,
-    InboxItemId, InboxItemKind, RoutineNotify, RunStatus, SkillScope, SlashCatalogParams,
-    SlashExecuteParams, SlashKind, SlashOutcome, SlashSurface, TaskId, TaskKind, TaskPriority,
-    TaskStatus, Team, inbox_body_preview_with_limits, now_ms,
+    ApprovalId, ApprovalStatus, CaptureCreateParams, ChatPlatform, ChatVoiceTarget, CompanyId,
+    DELETE_AGENT_KIND, Event, InboxItem, InboxItemId, InboxItemKind, PeopleResolutionResult,
+    RoutineNotify, RunStatus, SkillScope, SlashCatalogParams, SlashExecuteParams, SlashKind,
+    SlashOutcome, SlashSurface, TaskId, TaskKind, TaskPriority, TaskStatus, Team,
+    inbox_body_preview_with_limits, now_ms,
 };
 use zerohead_store::{
     CHAT_CALLBACK_RETENTION_MS, ConsumeCallbackOutcome, NewChatCallback, NewChatDelivery, NewTask,
@@ -440,7 +443,7 @@ pub(crate) fn handle_inbound_message(
             .find_chat_delivery_by_message(platform, &msg.chat_id, reply_id)
             .map_err(|e| e.to_string())?
     {
-        return handle_reply_to_delivery(state, &bridge, &delivery, text, &msg.message_id)
+        return handle_reply_to_delivery(state, &bridge, &delivery, text, &msg.message_id, false)
             .map(Some);
     }
 
@@ -687,12 +690,16 @@ pub(crate) fn handle_inbound_callback(
                 follow_up_link_task: None,
             }
         }
-        "voice_confirm" => {
+        "voice_save_note" => {
             let transcript = payload
                 .get("transcript")
                 .and_then(Value::as_str)
                 .unwrap_or("")
                 .trim();
+            let audio_duration_s = payload
+                .get("audio_duration_s")
+                .and_then(Value::as_u64)
+                .and_then(|d| u32::try_from(d).ok());
             if transcript.is_empty() {
                 if let Some(del) = &delivery {
                     let _ = state.store.mark_chat_delivery_resolved(&del.id, now);
@@ -704,7 +711,117 @@ pub(crate) fn handle_inbound_callback(
                     follow_up_link_task: None,
                 }
             } else {
-                match handle_quick_task(state, &bridge, transcript, "", now) {
+                // Save into `stored.company_id` so a mid-flight `/use` cannot misfile the note.
+                match prepare_chat_note(
+                    state,
+                    bridge.platform,
+                    &stored.company_id,
+                    transcript,
+                    audio_duration_s,
+                ) {
+                    Err(e) => {
+                        if let Some(del) = &delivery {
+                            let _ = state.store.mark_chat_delivery_resolved(&del.id, now);
+                        }
+                        let msg = format!("Could not save note: {e}");
+                        CallbackOutcome {
+                            toast: clip(&msg, 160),
+                            edit_text: Some(append_footer(original_text, "✗ Not saved")),
+                            follow_up: Some(msg),
+                            follow_up_link_task: None,
+                        }
+                    }
+                    Ok(prepared) => {
+                        if !take_rate_slot(state, &bridge, now)? {
+                            if let Some(del) = &delivery {
+                                let _ = state.store.mark_chat_delivery_resolved(&del.id, now);
+                            }
+                            let msg = rate_limit_message(&bridge);
+                            CallbackOutcome {
+                                toast: clip(&msg, 160),
+                                edit_text: Some(append_footer(original_text, "✗ Not saved")),
+                                follow_up: Some(msg),
+                                follow_up_link_task: None,
+                            }
+                        } else {
+                            match commit_prepared_chat_note(
+                                state,
+                                prepared,
+                                bridge.config.titles_only,
+                            ) {
+                                Ok(saved) => {
+                                    if let Some(del) = &delivery {
+                                        let _ =
+                                            state.store.mark_chat_delivery_resolved(&del.id, now);
+                                    }
+                                    CallbackOutcome {
+                                        toast: "Saved.".into(),
+                                        edit_text: Some(append_footer(
+                                            original_text,
+                                            "✓ Note saved",
+                                        )),
+                                        follow_up: Some(saved.reply_text),
+                                        follow_up_link_task: None,
+                                    }
+                                }
+                                Err(e) => {
+                                    if let Some(del) = &delivery {
+                                        let _ =
+                                            state.store.mark_chat_delivery_resolved(&del.id, now);
+                                    }
+                                    let msg = format!("Could not save note: {e}");
+                                    CallbackOutcome {
+                                        toast: clip(&msg, 160),
+                                        edit_text: Some(append_footer(
+                                            original_text,
+                                            "✗ Not saved",
+                                        )),
+                                        follow_up: Some(msg),
+                                        follow_up_link_task: None,
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        "voice_confirm" => {
+            let transcript = payload
+                .get("transcript")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim();
+            let pinned_default_agent = payload
+                .get("default_agent_id")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+                .map(AgentId::from);
+            if transcript.is_empty() {
+                if let Some(del) = &delivery {
+                    let _ = state.store.mark_chat_delivery_resolved(&del.id, now);
+                }
+                CallbackOutcome {
+                    toast: "Empty transcript.".into(),
+                    edit_text: Some(append_footer(original_text, "✓ Cancelled")),
+                    follow_up: None,
+                    follow_up_link_task: None,
+                }
+            } else {
+                // Target `stored.company_id` and the snapshotted `default_agent_id` so a
+                // mid-flight `/use` cannot misfile or silently reassign the task.
+                match handle_quick_task_inner(
+                    state,
+                    &bridge,
+                    transcript,
+                    "",
+                    now,
+                    true,
+                    Some(&stored.company_id),
+                    DefaultAssignee::Pinned(pinned_default_agent.as_ref()),
+                    None,
+                    bridge.config.titles_only,
+                ) {
                     Ok(reply) if reply.link_task.is_some() => {
                         if let Some(del) = &delivery {
                             let _ = state.store.mark_chat_delivery_resolved(&del.id, now);
@@ -727,12 +844,19 @@ pub(crate) fn handle_inbound_callback(
                             follow_up_link_task: None,
                         }
                     }
-                    Err(e) => CallbackOutcome {
-                        toast: clip(&e, 160),
-                        edit_text: None,
-                        follow_up: None,
-                        follow_up_link_task: None,
-                    },
+                    Err(err) => {
+                        tracing::warn!(error = %err, "voice_confirm task creation failed");
+                        if let Some(del) = &delivery {
+                            let _ = state.store.mark_chat_delivery_resolved(&del.id, now);
+                        }
+                        let msg = "Could not create task right now.".to_owned();
+                        CallbackOutcome {
+                            toast: msg.clone(),
+                            edit_text: Some(append_footer(original_text, "✗ Not created")),
+                            follow_up: Some(msg),
+                            follow_up_link_task: None,
+                        }
+                    }
                 }
             }
         }
@@ -801,6 +925,7 @@ pub(crate) fn handle_reply_to_delivery(
     delivery: &zerohead_store::StoredChatDelivery,
     text: &str,
     reply_msg_id: &str,
+    from_voice: bool,
 ) -> Result<OutboundReply, String> {
     // 1. Open question, action_needed, or decision inbox item.
     if let Some(item_id) = &delivery.inbox_item_id
@@ -810,6 +935,13 @@ pub(crate) fn handle_reply_to_delivery(
         )
         && delivery.resolved_at.is_none()
     {
+        if from_voice && delivery.kind == "decision" {
+            return Ok(plain_reply(
+                "Voice replies cannot confirm decisions. Type your reply or tap the button instead."
+                    .into(),
+                Some(reply_msg_id.to_owned()),
+            ));
+        }
         match answer_inbox_and_publish(state, &delivery.company_id, item_id, None, Some(text)) {
             Ok(answered) => {
                 // Leave `resolved_at` to `handle_inbox_event` so it edits the original message
@@ -850,6 +982,13 @@ pub(crate) fn handle_reply_to_delivery(
         && let Ok(ap) = state.engine.get_approval(&delivery.company_id, approval_id)
         && ap.status == ApprovalStatus::Pending
     {
+        if from_voice {
+            return Ok(plain_reply(
+                "Voice replies cannot confirm approvals. Type the confirmation or tap the button instead."
+                    .into(),
+                Some(reply_msg_id.to_owned()),
+            ));
+        }
         let is_delete = ap.kind.eq_ignore_ascii_case(DELETE_AGENT_KIND);
         if is_delete {
             if !bridge.config.confirm_delete_by_reply {
@@ -1020,6 +1159,7 @@ fn handle_slash_command(
                  /use <name> — switch active company\n\
                  /pause <agent> — pause an agent\n\
                  /resume <agent> — resume an agent\n\
+                 /note <text> — save a quick note\n\
                  /skills — list slash-invocable company skills\n\
                  /<skill> [@Agent] [text] — create a task using a skill\n\
                  @Agent <text> or plain text — create a task\n\n\
@@ -1027,6 +1167,38 @@ fn handle_slash_command(
             )
         }
         "/skills" => build_skills_summary(state, bridge)?,
+        "/note" => {
+            if arg.is_empty() {
+                "Send `/note <text>` to save a note.".into()
+            } else {
+                match active_company(state, bridge) {
+                    Err(msg) => msg,
+                    Ok(company) => {
+                        match prepare_chat_note(state, bridge.platform, &company.id, arg, None) {
+                            Err(msg) => msg,
+                            Ok(prepared) => match take_rate_slot(state, bridge, now_ms()) {
+                                Err(error) => {
+                                    tracing::warn!(
+                                        %error,
+                                        "failed to take chat rate-limit slot for /note"
+                                    );
+                                    "Could not save note right now.".into()
+                                }
+                                Ok(false) => rate_limit_message(bridge),
+                                Ok(true) => match commit_prepared_chat_note(
+                                    state,
+                                    prepared,
+                                    bridge.config.titles_only,
+                                ) {
+                                    Ok(saved) => saved.reply_text,
+                                    Err(msg) => format!("Could not save note: {msg}"),
+                                },
+                            },
+                        }
+                    }
+                }
+            }
+        }
         "/status" => build_status_summary(state)?,
         "/inbox" => build_inbox_summary(state, bridge)?,
         "/companies" => {
@@ -1280,6 +1452,748 @@ fn build_inbox_summary(state: &AppState, bridge: &StoredChatBridge) -> Result<St
     ))
 }
 
+fn take_rate_slot(state: &AppState, bridge: &StoredChatBridge, now: i64) -> Result<bool, String> {
+    state
+        .store
+        .take_chat_task_rate_slot(bridge.platform, bridge.config.max_tasks_per_hour, now)
+        .map_err(|e| e.to_string())
+}
+
+fn rate_limit_message(bridge: &StoredChatBridge) -> String {
+    format!(
+        "Hourly chat task limit reached ({}/hour). Try again later or raise the cap in Settings -> Chat bridge.",
+        bridge.config.max_tasks_per_hour
+    )
+}
+
+struct SavedChatNote {
+    note_path: String,
+    reply_text: String,
+}
+
+fn partition_people_matches(
+    matches: &[PeopleResolutionResult],
+) -> (Vec<String>, Vec<String>, Vec<String>) {
+    let mut confident_paths = Vec::new();
+    let mut confident_names = Vec::new();
+    let mut seen_paths = HashSet::new();
+    let mut ambiguous_queries = Vec::new();
+    let mut seen_queries = HashSet::new();
+
+    for res in matches {
+        if res.requires_disambiguation {
+            if seen_queries.insert(res.query.clone()) {
+                ambiguous_queries.push(res.query.clone());
+            }
+        } else if let Some(top) = res.candidates.first()
+            && seen_paths.insert(top.path.clone())
+        {
+            confident_paths.push(top.path.clone());
+            confident_names.push(top.name.clone());
+        }
+    }
+
+    (confident_paths, confident_names, ambiguous_queries)
+}
+
+fn plain_reply(text: String, reply_to_message_id: Option<String>) -> OutboundReply {
+    OutboundReply {
+        text,
+        buttons: vec![],
+        reply_to_message_id,
+        link_task: None,
+        record_delivery_for: None,
+    }
+}
+
+fn format_saved_note_reply(
+    note_path: &str,
+    confident_names: &[String],
+    ambiguous_queries: &[String],
+    titles_only: bool,
+) -> String {
+    if titles_only {
+        // Never include `note_path` in `titles_only` mode because the filename slug is derived
+        // from the transcript's first line.
+        let mut reply_text = if confident_names.is_empty() {
+            "Note saved.".to_owned()
+        } else {
+            let noun = if confident_names.len() == 1 {
+                "person linked"
+            } else {
+                "people linked"
+            };
+            format!("Note saved ({} {noun}).", confident_names.len())
+        };
+        if !ambiguous_queries.is_empty() {
+            reply_text.push_str("\nConfirm people in web app.");
+        }
+        return reply_text;
+    }
+
+    let mut reply_text = format!("Saved note: {note_path}");
+    if !confident_names.is_empty() {
+        reply_text.push_str(&format!(" (People: {})", confident_names.join(", ")));
+    }
+    if !ambiguous_queries.is_empty() {
+        reply_text.push_str(&format!(
+            "\nConfirm in web app: {}",
+            ambiguous_queries.join(", ")
+        ));
+    }
+    reply_text
+}
+
+struct PreparedChatNote {
+    company_id: CompanyId,
+    source: String,
+    text: String,
+    audio_duration_s: Option<u32>,
+    confident_paths: Vec<String>,
+    confident_names: Vec<String>,
+    ambiguous_queries: Vec<String>,
+}
+
+/// Validates base and full rendered page size (including resolved people frontmatter) BEFORE
+/// charging a rate-limit slot or mutating memory.
+fn prepare_chat_note(
+    state: &AppState,
+    platform: ChatPlatform,
+    company_id: &CompanyId,
+    text: &str,
+    audio_duration_s: Option<u32>,
+) -> Result<PreparedChatNote, String> {
+    let source = format!("chat_{}", platform.as_str());
+    crate::capture::validate_capture_text(text, &source, audio_duration_s)
+        .map_err(|e| e.0.message)?;
+    let matches = crate::capture::resolve_mentions_for_company(state, company_id, text)
+        .map_err(|e| e.0.message)?;
+    let (confident_paths, confident_names, ambiguous_queries) = partition_people_matches(&matches);
+    let disambiguation_pending = !ambiguous_queries.is_empty();
+    let note_fm = zerohead_memory::NoteFrontmatter {
+        captured_at: now_ms(),
+        source: source.clone(),
+        people: confident_paths.clone(),
+        tags: Vec::new(),
+        audio_duration_s,
+        disambiguation_pending,
+    };
+    crate::capture::validate_rendered_capture_note(text, None, &note_fm)
+        .map_err(|e| e.0.message)?;
+    Ok(PreparedChatNote {
+        company_id: company_id.clone(),
+        source,
+        text: text.to_owned(),
+        audio_duration_s,
+        confident_paths,
+        confident_names,
+        ambiguous_queries,
+    })
+}
+
+fn commit_prepared_chat_note(
+    state: &AppState,
+    prepared: PreparedChatNote,
+    titles_only: bool,
+) -> Result<SavedChatNote, String> {
+    let disambiguation_pending = !prepared.ambiguous_queries.is_empty();
+    let created = crate::capture::capture_create(
+        state,
+        CaptureCreateParams {
+            company_id: prepared.company_id,
+            title: None,
+            text: prepared.text,
+            source: prepared.source,
+            audio_duration_s: prepared.audio_duration_s,
+            people_paths: Some(prepared.confident_paths),
+            disambiguation_pending: Some(disambiguation_pending),
+            tags: None,
+            create_people: None,
+            handoff_agent_id: None,
+            handoff_mode: None,
+        },
+    )
+    .map_err(|e| e.0.message)?;
+
+    let reply_text = format_saved_note_reply(
+        &created.note_path,
+        &prepared.confident_names,
+        &prepared.ambiguous_queries,
+        titles_only,
+    );
+
+    Ok(SavedChatNote {
+        note_path: created.note_path,
+        reply_text,
+    })
+}
+
+enum DefaultAssignee<'a> {
+    /// Live flow: read `bridge.config.default_agent_id`, falling back to sole top-level agent.
+    BridgeConfig,
+    /// Confirmation callback flow: use the snapshotted `default_agent_id` (if set when the prompt
+    /// was created) without reading the possibly-mutated `bridge.config.default_agent_id`.
+    Pinned(Option<&'a AgentId>),
+}
+
+fn handle_quick_task(
+    state: &AppState,
+    bridge: &StoredChatBridge,
+    text: &str,
+    reply_msg_id: &str,
+    now: i64,
+) -> Result<OutboundReply, String> {
+    handle_quick_task_inner(
+        state,
+        bridge,
+        text,
+        reply_msg_id,
+        now,
+        true,
+        None,
+        DefaultAssignee::BridgeConfig,
+        None,
+        false,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn handle_quick_task_inner(
+    state: &AppState,
+    bridge: &StoredChatBridge,
+    text: &str,
+    reply_msg_id: &str,
+    now: i64,
+    charge_rate_limit: bool,
+    company_id: Option<&CompanyId>,
+    default_assignee: DefaultAssignee<'_>,
+    source_note_path: Option<&str>,
+    redact_title: bool,
+) -> Result<OutboundReply, String> {
+    let company = match company_id {
+        Some(id) => state.store.get_company(id).map_err(|e| e.to_string())?,
+        None => active_company(state, bridge)?,
+    };
+    let db = state
+        .store
+        .company(&company.id)
+        .map_err(|e| e.to_string())?;
+    let agents = db.list_agents().map_err(|e| e.to_string())?;
+    let teams = db.list_teams().map_err(|e| e.to_string())?;
+
+    let (target_agent, target_team, body_text) = if let Some(rest) = text.strip_prefix('@') {
+        let mut split = rest.splitn(2, char::is_whitespace);
+        let mention = split.next().unwrap_or("").trim();
+        let remainder = split.next().unwrap_or("").trim();
+        if mention.is_empty() || remainder.is_empty() {
+            return Ok(OutboundReply {
+                text: "Send `@AgentName <task description>` or `@TeamName <task description>`."
+                    .into(),
+                buttons: vec![],
+                reply_to_message_id: (!reply_msg_id.is_empty()).then(|| reply_msg_id.to_owned()),
+                link_task: None,
+                record_delivery_for: None,
+            });
+        }
+        let lower = mention.to_ascii_lowercase();
+        let exact_agents: Vec<_> = agents
+            .iter()
+            .filter(|a| a.name.to_ascii_lowercase() == lower)
+            .collect();
+        let exact_teams: Vec<_> = teams
+            .iter()
+            .filter(|t| t.name.to_ascii_lowercase() == lower)
+            .collect();
+        let (matched_agents, matched_teams) = if !exact_agents.is_empty() || !exact_teams.is_empty()
+        {
+            (exact_agents, exact_teams)
+        } else {
+            (
+                agents
+                    .iter()
+                    .filter(|a| a.name.to_ascii_lowercase().starts_with(&lower))
+                    .collect(),
+                teams
+                    .iter()
+                    .filter(|t| t.name.to_ascii_lowercase().starts_with(&lower))
+                    .collect(),
+            )
+        };
+        if matched_agents.len() == 1 && matched_teams.is_empty() {
+            (Some(matched_agents[0].clone()), None, remainder)
+        } else if matched_teams.len() == 1 && matched_agents.is_empty() {
+            (None, Some(matched_teams[0].clone()), remainder)
+        } else if matched_agents.is_empty() && matched_teams.is_empty() {
+            let text = if redact_title {
+                format!("No matching agent or team in {}.", company.name)
+            } else {
+                format!(
+                    "No agent or team matching `@{mention}` in {}.",
+                    company.name
+                )
+            };
+            return Ok(plain_reply(
+                text,
+                (!reply_msg_id.is_empty()).then(|| reply_msg_id.to_owned()),
+            ));
+        } else {
+            let text = if redact_title {
+                "Ambiguous agent or team mention. Use an exact name or open zerohead.".into()
+            } else {
+                let mut choices: Vec<String> =
+                    matched_agents.iter().map(|a| a.name.clone()).collect();
+                choices.extend(matched_teams.iter().map(|t| format!("{} (team)", t.name)));
+                format!("Ambiguous `@{mention}`: {}", choices.join(", "))
+            };
+            return Ok(plain_reply(
+                text,
+                (!reply_msg_id.is_empty()).then(|| reply_msg_id.to_owned()),
+            ));
+        }
+    } else {
+        let sole_top_level = || {
+            let top: Vec<_> = agents
+                .iter()
+                .filter(|a| a.reports_to.is_none() && !a.independent)
+                .collect();
+            if top.len() == 1 {
+                Some(top[0].clone())
+            } else {
+                None
+            }
+        };
+        let default_agent = match default_assignee {
+            DefaultAssignee::BridgeConfig => bridge
+                .config
+                .default_agent_id
+                .as_ref()
+                .and_then(|id| agents.iter().find(|a| &a.id == id).cloned())
+                .or_else(sole_top_level),
+            DefaultAssignee::Pinned(Some(pinned_id)) => {
+                // Validate the captured assignee still belongs to the pinned company and is live.
+                // Never silently reroute to a different agent if it was archived or deleted.
+                match agents.iter().find(|a| &a.id == pinned_id).cloned() {
+                    Some(agent) => Some(agent),
+                    None => {
+                        return Ok(plain_reply(
+                            "The default intake agent for this voice note is no longer available. Prefix your message with `@AgentName` or update the default agent in Settings -> Chat bridge."
+                                .into(),
+                            (!reply_msg_id.is_empty()).then(|| reply_msg_id.to_owned()),
+                        ));
+                    }
+                }
+            }
+            DefaultAssignee::Pinned(None) => sole_top_level(),
+        };
+        let Some(agent) = default_agent else {
+            return Ok(OutboundReply {
+                text: "No default intake agent is set. Prefix your message with `@AgentName` or pick a default agent in Settings -> Chat bridge."
+                    .into(),
+                buttons: vec![],
+                reply_to_message_id: (!reply_msg_id.is_empty()).then(|| reply_msg_id.to_owned()),
+                link_task: None,
+                record_delivery_for: None,
+            });
+        };
+        let body = text.trim();
+        if body.is_empty() {
+            return Ok(plain_reply(
+                "Send `@AgentName <task description>` or `@TeamName <task description>`.".into(),
+                (!reply_msg_id.is_empty()).then(|| reply_msg_id.to_owned()),
+            ));
+        }
+        (Some(agent), None, body)
+    };
+
+    // Enforce hourly rate limit BEFORE creating the task.
+    if charge_rate_limit && !take_rate_slot(state, bridge, now)? {
+        return Ok(plain_reply(
+            rate_limit_message(bridge),
+            (!reply_msg_id.is_empty()).then(|| reply_msg_id.to_owned()),
+        ));
+    }
+
+    let mut lines = body_text.lines();
+    let first_line = lines.next().unwrap_or(body_text).trim();
+    let title = clip(first_line, TITLE_CLIP_CHARS);
+    // Append the source-note reference only after confirming `body_text` is non-empty so a bare
+    // `@Agent` mention never creates an unintended task titled `Source note: ...`.
+    let full_body = match source_note_path {
+        Some(path) => format!("{body_text}\n\nSource note: {path}"),
+        None => body_text.to_owned(),
+    };
+    let description = if full_body.contains('\n') || first_line.chars().count() > TITLE_CLIP_CHARS {
+        full_body
+    } else {
+        String::new()
+    };
+
+    let target_label = target_agent
+        .as_ref()
+        .map(|a| a.name.clone())
+        .or_else(|| target_team.as_ref().map(|t| t.name.clone()))
+        .unwrap_or_else(|| "Unassigned".into());
+
+    let task = state
+        .engine
+        .create_task(
+            &company.id,
+            NewTask {
+                title: title.clone(),
+                description,
+                status: TaskStatus::Todo,
+                kind: TaskKind::Work,
+                priority: TaskPriority::Medium,
+                project_id: None,
+                inherit_default_project: true,
+                assignee_agent_id: target_agent.map(|a| a.id),
+                assignee_team_id: target_team.map(|t| t.id),
+                parent_task_id: None,
+                created_by: Actor::User,
+                blocked_by: vec![],
+                workspace_mode: None,
+                model_override: None,
+                effort_override: None,
+                model_override_set_by: None,
+                invoked_skill_path: None,
+                invocation: None,
+            },
+        )
+        .map_err(|e| e.to_string())?;
+
+    let reply_text = if redact_title {
+        format!("Created #{} for {target_label}.", task.number)
+    } else {
+        format!("Created #{} for {target_label}: {title}", task.number)
+    };
+    Ok(OutboundReply {
+        text: reply_text,
+        buttons: vec![],
+        reply_to_message_id: (!reply_msg_id.is_empty()).then(|| reply_msg_id.to_owned()),
+        link_task: Some((company.id, task.id)),
+        record_delivery_for: None,
+    })
+}
+
+/// Builds a confirm-first voice transcript message with **Save note**, **Create task**, and
+/// **Cancel** buttons, or routes directly according to `bridge.config.voice_target`.
+pub(crate) fn build_voice_confirm_reply(
+    state: &AppState,
+    bridge: &StoredChatBridge,
+    transcript: &str,
+    reply_msg_id: &str,
+    audio_duration_s: Option<u32>,
+) -> Result<OutboundReply, String> {
+    let reply_to = (!reply_msg_id.is_empty()).then(|| reply_msg_id.to_owned());
+    let company = match active_company(state, bridge) {
+        Ok(c) => c,
+        Err(msg) => return Ok(plain_reply(msg, reply_to)),
+    };
+    let trimmed = transcript.trim();
+    if !bridge.config.voice_confirm_first {
+        let now = now_ms();
+        return match bridge.config.voice_target {
+            ChatVoiceTarget::Task => {
+                match handle_quick_task_inner(
+                    state,
+                    bridge,
+                    transcript,
+                    reply_msg_id,
+                    now,
+                    true,
+                    Some(&company.id),
+                    DefaultAssignee::BridgeConfig,
+                    None,
+                    bridge.config.titles_only,
+                ) {
+                    Ok(reply) => Ok(reply),
+                    Err(err) => {
+                        tracing::warn!(error = %err, "voice quick task creation failed");
+                        Ok(plain_reply(
+                            "Could not create task right now.".into(),
+                            reply_to,
+                        ))
+                    }
+                }
+            }
+            ChatVoiceTarget::Note => {
+                if trimmed.is_empty() {
+                    return Ok(plain_reply("Empty transcript.".into(), reply_to));
+                }
+                let prepared = match prepare_chat_note(
+                    state,
+                    bridge.platform,
+                    &company.id,
+                    transcript,
+                    audio_duration_s,
+                ) {
+                    Ok(p) => p,
+                    Err(msg) => return Ok(plain_reply(msg, reply_to)),
+                };
+                match take_rate_slot(state, bridge, now) {
+                    Ok(false) => return Ok(plain_reply(rate_limit_message(bridge), reply_to)),
+                    Err(error) => {
+                        tracing::warn!(%error, "failed to take chat rate-limit slot for voice note");
+                        return Ok(plain_reply(
+                            "Could not save note right now.".into(),
+                            reply_to,
+                        ));
+                    }
+                    Ok(true) => {}
+                }
+                match commit_prepared_chat_note(state, prepared, bridge.config.titles_only) {
+                    Ok(saved) => Ok(plain_reply(saved.reply_text, reply_to)),
+                    Err(msg) => Ok(plain_reply(format!("Could not save note: {msg}"), reply_to)),
+                }
+            }
+            ChatVoiceTarget::NoteAndTask => {
+                if trimmed.is_empty() {
+                    return Ok(plain_reply("Empty transcript.".into(), reply_to));
+                }
+                let prepared = match prepare_chat_note(
+                    state,
+                    bridge.platform,
+                    &company.id,
+                    trimmed,
+                    audio_duration_s,
+                ) {
+                    Ok(p) => p,
+                    Err(msg) => return Ok(plain_reply(msg, reply_to)),
+                };
+                match take_rate_slot(state, bridge, now) {
+                    Ok(false) => return Ok(plain_reply(rate_limit_message(bridge), reply_to)),
+                    Err(error) => {
+                        tracing::warn!(%error, "failed to take chat rate-limit slot for voice note");
+                        return Ok(plain_reply(
+                            "Could not save note right now.".into(),
+                            reply_to,
+                        ));
+                    }
+                    Ok(true) => {}
+                }
+                let saved =
+                    match commit_prepared_chat_note(state, prepared, bridge.config.titles_only) {
+                        Ok(saved) => saved,
+                        Err(msg) => {
+                            return Ok(plain_reply(
+                                format!("Could not save note: {msg}"),
+                                reply_to,
+                            ));
+                        }
+                    };
+                match handle_quick_task_inner(
+                    state,
+                    bridge,
+                    trimmed,
+                    reply_msg_id,
+                    now,
+                    false,
+                    Some(&company.id),
+                    DefaultAssignee::BridgeConfig,
+                    Some(&saved.note_path),
+                    bridge.config.titles_only,
+                ) {
+                    Ok(task_reply) => Ok(OutboundReply {
+                        text: format!("{}\n{}", saved.reply_text, task_reply.text),
+                        buttons: vec![],
+                        reply_to_message_id: reply_to,
+                        link_task: task_reply.link_task,
+                        record_delivery_for: None,
+                    }),
+                    Err(err) => {
+                        tracing::warn!(error = %err, "note-and-task follow-up task creation failed");
+                        Ok(plain_reply(
+                            format!("{}\nCould not create task right now.", saved.reply_text),
+                            reply_to,
+                        ))
+                    }
+                }
+            }
+        };
+    }
+
+    if trimmed.is_empty() {
+        return Ok(plain_reply("Empty transcript.".into(), reply_to));
+    }
+    if transcript.len() > zerohead_memory::MAX_PAGE_BYTES {
+        return Ok(plain_reply(
+            format!(
+                "note text exceeds the {} KiB limit",
+                zerohead_memory::MAX_PAGE_BYTES / 1024
+            ),
+            reply_to,
+        ));
+    }
+
+    // Attempt note preparation and people preview, but never let missing Git / unavailable
+    // company memory block confirm-first task creation: suppress only the Save note button.
+    let prepared = match prepare_chat_note(
+        state,
+        bridge.platform,
+        &company.id,
+        transcript,
+        audio_duration_s,
+    ) {
+        Ok(p) => Some(p),
+        Err(reason) => {
+            tracing::debug!(%reason, "confirm-first voice note preparation unavailable; offering task-only buttons");
+            None
+        }
+    };
+    let mut text = if bridge.config.titles_only {
+        "Voice note received.".to_owned()
+    } else {
+        format!("Heard: \"{}\"", clip(transcript, 600))
+    };
+    if let Some(prep) = &prepared {
+        let confident_names = &prep.confident_names;
+        let ambiguous_queries = &prep.ambiguous_queries;
+        if !confident_names.is_empty() || !ambiguous_queries.is_empty() {
+            let mut parts = Vec::new();
+            if bridge.config.titles_only {
+                if !confident_names.is_empty() {
+                    parts.push(format!("{} linked", confident_names.len()));
+                }
+                if !ambiguous_queries.is_empty() {
+                    parts.push(format!("{} to confirm", ambiguous_queries.len()));
+                }
+            } else {
+                if !confident_names.is_empty() {
+                    parts.push(confident_names.join(", "));
+                }
+                if !ambiguous_queries.is_empty() {
+                    parts.push(format!("{} (confirm)", ambiguous_queries.join(", ")));
+                }
+            }
+            text.push_str(&format!("\nPeople: {}", parts.join("; ")));
+        }
+    }
+
+    let expires_at = now_ms().saturating_add(CHAT_CALLBACK_RETENTION_MS);
+    let confirm_tok = generate_callback_token();
+    let cancel_tok = generate_callback_token();
+    let group_id = format!("voice:{confirm_tok}");
+    let mut buttons = Vec::with_capacity(3);
+    if prepared.is_some() {
+        let save_note_tok = generate_callback_token();
+        state
+            .store
+            .create_chat_callback(NewChatCallback {
+                token: save_note_tok.clone(),
+                platform: bridge.platform,
+                company_id: company.id.clone(),
+                action_kind: "voice_save_note".into(),
+                target_id: group_id.clone(),
+                payload_json: json!({
+                    "transcript": transcript,
+                    "audio_duration_s": audio_duration_s,
+                })
+                .to_string(),
+                expires_at,
+            })
+            .map_err(|e| e.to_string())?;
+        buttons.push(InlineButton {
+            label: "Save note".into(),
+            callback_data: save_note_tok,
+        });
+    }
+    state
+        .store
+        .create_chat_callback(NewChatCallback {
+            token: confirm_tok.clone(),
+            platform: bridge.platform,
+            company_id: company.id.clone(),
+            action_kind: "voice_confirm".into(),
+            target_id: group_id.clone(),
+            payload_json: json!({
+                "transcript": transcript,
+                "default_agent_id": bridge.config.default_agent_id.as_ref().map(AgentId::as_str),
+            })
+            .to_string(),
+            expires_at,
+        })
+        .map_err(|e| e.to_string())?;
+    state
+        .store
+        .create_chat_callback(NewChatCallback {
+            token: cancel_tok.clone(),
+            platform: bridge.platform,
+            company_id: company.id.clone(),
+            action_kind: "voice_cancel".into(),
+            target_id: group_id,
+            payload_json: "{}".into(),
+            expires_at,
+        })
+        .map_err(|e| e.to_string())?;
+    buttons.push(InlineButton {
+        label: "Create task".into(),
+        callback_data: confirm_tok,
+    });
+    buttons.push(InlineButton {
+        label: "Cancel".into(),
+        callback_data: cancel_tok,
+    });
+
+    Ok(OutboundReply {
+        text,
+        buttons,
+        reply_to_message_id: reply_to,
+        link_task: None,
+        record_delivery_for: Some((company.id, "voice_confirm".into())),
+    })
+}
+
+pub(crate) fn append_footer(original: &str, footer: &str) -> String {
+    if original.trim().is_empty() {
+        footer.to_owned()
+    } else if original.contains(footer) {
+        original.to_owned()
+    } else {
+        format!("{original}\n\n{footer}")
+    }
+}
+
+pub(crate) fn approval_footer(approval: &Approval) -> &'static str {
+    match approval.status {
+        ApprovalStatus::Approved => "✓ Approved",
+        ApprovalStatus::Rejected => "✓ Rejected",
+        ApprovalStatus::Pending => "✓ Updated",
+    }
+}
+
+/// Records an outbound reply linked to a task so swipe-reply immediately comments on it.
+pub(crate) fn record_task_reply_delivery(
+    state: &AppState,
+    platform: ChatPlatform,
+    company_id: CompanyId,
+    task_id: TaskId,
+    chat_id: &str,
+    sent_message_id: &str,
+    text: &str,
+) {
+    let _ = state.store.record_chat_delivery(NewChatDelivery {
+        platform,
+        company_id,
+        inbox_item_id: None,
+        task_id: Some(task_id),
+        approval_id: None,
+        kind: "task_created".into(),
+        external_chat_id: chat_id.to_owned(),
+        external_message_id: sent_message_id.to_owned(),
+        text_snapshot: text.to_owned(),
+    });
+}
+
+fn computer_name() -> String {
+    std::env::var("HOSTNAME")
+        .or_else(|_| std::env::var("COMPUTERNAME"))
+        .unwrap_or_else(|_| "this computer".into())
+}
+
+pub(crate) fn config_allows_remote_read_only() -> &'static str {
+    "Do this on the computer itself."
+}
+
 fn build_skills_summary(state: &AppState, bridge: &StoredChatBridge) -> Result<String, String> {
     let company = match active_company(state, bridge) {
         Ok(c) => c,
@@ -1350,15 +2264,13 @@ fn handle_bridge_skill_command(
     let agents = db.list_agents().map_err(|e| e.to_string())?;
     let teams = db.list_teams().map_err(|e| e.to_string())?;
 
-    let (target_agent, target_team, body_text) = match resolve_quick_task_target(
+    let (target_agent, target_team, body_text) = match resolve_bridge_skill_target(
         &company.name,
         bridge,
         &agents,
         &teams,
         arg,
         reply_msg_id,
-        true,
-        true,
     ) {
         Ok(parsed) => parsed,
         Err(reply) => return Ok(reply),
@@ -1402,21 +2314,12 @@ fn handle_bridge_skill_command(
         return Ok(unknown());
     }
 
-    let allowed = state
-        .store
-        .take_chat_task_rate_slot(bridge.platform, bridge.config.max_tasks_per_hour, now)
-        .map_err(|e| e.to_string())?;
+    let allowed = take_rate_slot(state, bridge, now).map_err(|e| e.to_string())?;
     if !allowed {
-        return Ok(OutboundReply {
-            text: format!(
-                "Hourly chat task limit reached ({}/hour). Try again later or raise the cap in Settings -> Chat bridge.",
-                bridge.config.max_tasks_per_hour
-            ),
-            buttons: vec![],
-            reply_to_message_id: (!reply_msg_id.is_empty()).then(|| reply_msg_id.to_owned()),
-            link_task: None,
-            record_delivery_for: None,
-        });
+        return Ok(plain_reply(
+            rate_limit_message(bridge),
+            (!reply_msg_id.is_empty()).then(|| reply_msg_id.to_owned()),
+        ));
     }
 
     let (title, description) = if body_text.is_empty() {
@@ -1483,30 +2386,24 @@ fn handle_bridge_skill_command(
     })
 }
 
-#[allow(clippy::too_many_arguments, clippy::result_large_err)]
-fn resolve_quick_task_target<'a>(
+#[allow(clippy::result_large_err)]
+fn resolve_bridge_skill_target<'a>(
     company_name: &str,
     bridge: &StoredChatBridge,
     agents: &[Agent],
     teams: &[Team],
     text: &'a str,
     reply_msg_id: &str,
-    allow_empty_body: bool,
-    allow_unassigned: bool,
 ) -> Result<(Option<Agent>, Option<Team>, &'a str), OutboundReply> {
     if let Some(rest) = text.strip_prefix('@') {
         let mut split = rest.splitn(2, char::is_whitespace);
         let mention = split.next().unwrap_or("").trim();
         let remainder = split.next().unwrap_or("").trim();
-        if mention.is_empty() || (!allow_empty_body && remainder.is_empty()) {
-            return Err(OutboundReply {
-                text: "Send `@AgentName <task description>` or `@TeamName <task description>`."
-                    .into(),
-                buttons: vec![],
-                reply_to_message_id: (!reply_msg_id.is_empty()).then(|| reply_msg_id.to_owned()),
-                link_task: None,
-                record_delivery_for: None,
-            });
+        if mention.is_empty() {
+            return Err(plain_reply(
+                "Send `@AgentName <task description>` or `@TeamName <task description>`.".into(),
+                (!reply_msg_id.is_empty()).then(|| reply_msg_id.to_owned()),
+            ));
         }
         let lower = mention.to_ascii_lowercase();
         let exact_agents: Vec<_> = agents
@@ -1537,26 +2434,19 @@ fn resolve_quick_task_target<'a>(
         } else if matched_teams.len() == 1 && matched_agents.is_empty() {
             Ok((None, Some(matched_teams[0].clone()), remainder))
         } else if matched_agents.is_empty() && matched_teams.is_empty() {
-            Err(OutboundReply {
-                text: format!("No agent or team matching `@{mention}` in {company_name}."),
-                buttons: vec![],
-                reply_to_message_id: (!reply_msg_id.is_empty()).then(|| reply_msg_id.to_owned()),
-                link_task: None,
-                record_delivery_for: None,
-            })
+            Err(plain_reply(
+                format!("No agent or team matching `@{mention}` in {company_name}."),
+                (!reply_msg_id.is_empty()).then(|| reply_msg_id.to_owned()),
+            ))
         } else {
             let mut choices: Vec<String> = matched_agents.iter().map(|a| a.name.clone()).collect();
             choices.extend(matched_teams.iter().map(|t| format!("{} (team)", t.name)));
-            Err(OutboundReply {
-                text: format!("Ambiguous `@{mention}`: {}", choices.join(", ")),
-                buttons: vec![],
-                reply_to_message_id: (!reply_msg_id.is_empty()).then(|| reply_msg_id.to_owned()),
-                link_task: None,
-                record_delivery_for: None,
-            })
+            Err(plain_reply(
+                format!("Ambiguous `@{mention}`: {}", choices.join(", ")),
+                (!reply_msg_id.is_empty()).then(|| reply_msg_id.to_owned()),
+            ))
         }
     } else {
-        // Default intake agent from settings, or sole top-level non-independent agent.
         let default_agent = bridge
             .config
             .default_agent_id
@@ -1573,226 +2463,8 @@ fn resolve_quick_task_target<'a>(
                     None
                 }
             });
-        match default_agent {
-            Some(agent) => Ok((Some(agent), None, text)),
-            None if allow_unassigned => Ok((None, None, text)),
-            None => Err(OutboundReply {
-                text: "No default intake agent is set. Prefix your message with `@AgentName` or pick a default agent in Settings -> Chat bridge."
-                    .into(),
-                buttons: vec![],
-                reply_to_message_id: (!reply_msg_id.is_empty()).then(|| reply_msg_id.to_owned()),
-                link_task: None,
-                record_delivery_for: None,
-            }),
-        }
+        Ok((default_agent, None, text))
     }
-}
-
-fn handle_quick_task(
-    state: &AppState,
-    bridge: &StoredChatBridge,
-    text: &str,
-    reply_msg_id: &str,
-    now: i64,
-) -> Result<OutboundReply, String> {
-    let company = active_company(state, bridge)?;
-    let db = state
-        .store
-        .company(&company.id)
-        .map_err(|e| e.to_string())?;
-    let agents = db.list_agents().map_err(|e| e.to_string())?;
-    let teams = db.list_teams().map_err(|e| e.to_string())?;
-
-    let (target_agent, target_team, body_text) = match resolve_quick_task_target(
-        &company.name,
-        bridge,
-        &agents,
-        &teams,
-        text,
-        reply_msg_id,
-        false,
-        false,
-    ) {
-        Ok(parsed) => parsed,
-        Err(reply) => return Ok(reply),
-    };
-
-    // Enforce hourly rate limit BEFORE creating the task.
-    let allowed = state
-        .store
-        .take_chat_task_rate_slot(bridge.platform, bridge.config.max_tasks_per_hour, now)
-        .map_err(|e| e.to_string())?;
-    if !allowed {
-        return Ok(OutboundReply {
-            text: format!(
-                "Hourly chat task limit reached ({}/hour). Try again later or raise the cap in Settings -> Chat bridge.",
-                bridge.config.max_tasks_per_hour
-            ),
-            buttons: vec![],
-            reply_to_message_id: (!reply_msg_id.is_empty()).then(|| reply_msg_id.to_owned()),
-            link_task: None,
-            record_delivery_for: None,
-        });
-    }
-
-    let mut lines = body_text.lines();
-    let first_line = lines.next().unwrap_or(body_text).trim();
-    let title = clip(first_line, TITLE_CLIP_CHARS);
-    let description = if body_text.contains('\n') || first_line.chars().count() > TITLE_CLIP_CHARS {
-        body_text.to_owned()
-    } else {
-        String::new()
-    };
-
-    let target_label = target_agent
-        .as_ref()
-        .map(|a| a.name.clone())
-        .or_else(|| target_team.as_ref().map(|t| t.name.clone()))
-        .unwrap_or_else(|| "Unassigned".into());
-
-    let task = state
-        .engine
-        .create_task(
-            &company.id,
-            NewTask {
-                title: title.clone(),
-                description,
-                status: TaskStatus::Todo,
-                kind: TaskKind::Work,
-                priority: TaskPriority::Medium,
-                project_id: None,
-                inherit_default_project: true,
-                assignee_agent_id: target_agent.map(|a| a.id),
-                assignee_team_id: target_team.map(|t| t.id),
-                parent_task_id: None,
-                created_by: Actor::User,
-                blocked_by: vec![],
-                workspace_mode: None,
-                model_override: None,
-                effort_override: None,
-                model_override_set_by: None,
-                invoked_skill_path: None,
-                invocation: None,
-            },
-        )
-        .map_err(|e| e.to_string())?;
-
-    Ok(OutboundReply {
-        text: format!("Created #{} for {target_label}: {title}", task.number),
-        buttons: vec![],
-        reply_to_message_id: (!reply_msg_id.is_empty()).then(|| reply_msg_id.to_owned()),
-        link_task: Some((company.id, task.id)),
-        record_delivery_for: None,
-    })
-}
-
-/// Builds a confirm-first voice transcript message with **Create task** and **Cancel** buttons.
-pub(crate) fn build_voice_confirm_reply(
-    state: &AppState,
-    bridge: &StoredChatBridge,
-    transcript: &str,
-    reply_msg_id: &str,
-) -> Result<OutboundReply, String> {
-    let company = active_company(state, bridge)?;
-    if !bridge.config.voice_confirm_first {
-        return handle_quick_task(state, bridge, transcript, reply_msg_id, now_ms());
-    }
-    let expires_at = now_ms().saturating_add(CHAT_CALLBACK_RETENTION_MS);
-    let confirm_tok = generate_callback_token();
-    let cancel_tok = generate_callback_token();
-    let group_id = format!("voice:{confirm_tok}");
-    state
-        .store
-        .create_chat_callback(NewChatCallback {
-            token: confirm_tok.clone(),
-            platform: bridge.platform,
-            company_id: company.id.clone(),
-            action_kind: "voice_confirm".into(),
-            target_id: group_id.clone(),
-            payload_json: json!({ "transcript": transcript }).to_string(),
-            expires_at,
-        })
-        .map_err(|e| e.to_string())?;
-    state
-        .store
-        .create_chat_callback(NewChatCallback {
-            token: cancel_tok.clone(),
-            platform: bridge.platform,
-            company_id: company.id.clone(),
-            action_kind: "voice_cancel".into(),
-            target_id: group_id,
-            payload_json: "{}".into(),
-            expires_at,
-        })
-        .map_err(|e| e.to_string())?;
-
-    Ok(OutboundReply {
-        text: format!("Heard: \"{}\"", clip(transcript, 600)),
-        buttons: vec![
-            InlineButton {
-                label: "Create task".into(),
-                callback_data: confirm_tok,
-            },
-            InlineButton {
-                label: "Cancel".into(),
-                callback_data: cancel_tok,
-            },
-        ],
-        reply_to_message_id: (!reply_msg_id.is_empty()).then(|| reply_msg_id.to_owned()),
-        link_task: None,
-        record_delivery_for: Some((company.id, "voice_confirm".into())),
-    })
-}
-
-pub(crate) fn append_footer(original: &str, footer: &str) -> String {
-    if original.trim().is_empty() {
-        footer.to_owned()
-    } else if original.contains(footer) {
-        original.to_owned()
-    } else {
-        format!("{original}\n\n{footer}")
-    }
-}
-
-pub(crate) fn approval_footer(approval: &Approval) -> &'static str {
-    match approval.status {
-        ApprovalStatus::Approved => "✓ Approved",
-        ApprovalStatus::Rejected => "✓ Rejected",
-        ApprovalStatus::Pending => "✓ Updated",
-    }
-}
-
-/// Records an outbound reply linked to a task so swipe-reply immediately comments on it.
-pub(crate) fn record_task_reply_delivery(
-    state: &AppState,
-    platform: ChatPlatform,
-    company_id: CompanyId,
-    task_id: TaskId,
-    chat_id: &str,
-    sent_message_id: &str,
-    text: &str,
-) {
-    let _ = state.store.record_chat_delivery(NewChatDelivery {
-        platform,
-        company_id,
-        inbox_item_id: None,
-        task_id: Some(task_id),
-        approval_id: None,
-        kind: "task_created".into(),
-        external_chat_id: chat_id.to_owned(),
-        external_message_id: sent_message_id.to_owned(),
-        text_snapshot: text.to_owned(),
-    });
-}
-
-fn computer_name() -> String {
-    std::env::var("HOSTNAME")
-        .or_else(|_| std::env::var("COMPUTERNAME"))
-        .unwrap_or_else(|_| "this computer".into())
-}
-
-pub(crate) fn config_allows_remote_read_only() -> &'static str {
-    "Do this on the computer itself."
 }
 
 #[cfg(test)]
@@ -1858,7 +2530,7 @@ mod tests {
     async fn bridge_slash_skills_preserves_builtins_and_blocks_personal_and_native() {
         let dir = tempfile::tempdir().unwrap();
         let server = crate::Server::start(crate::Config {
-            home: dir.path().join("data"),
+            home: dir.path().to_path_buf(),
             bind: std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST),
             port: 0,
             web_dir: None,
@@ -1866,10 +2538,7 @@ mod tests {
             engine: zerohead_engine::EngineConfig::default(),
             push: None,
             connect_url: None,
-            harness: crate::harness::HarnessOptions {
-                home: Some(dir.path().join("home")),
-                ..Default::default()
-            },
+            harness: crate::harness::HarnessOptions::default(),
             update: crate::update::UpdateOptions::default(),
             composio_cli: crate::ComposioCliOptions::default(),
         })
@@ -1877,6 +2546,7 @@ mod tests {
         .unwrap();
         let state = &server.state;
         let device = zerohead_core::DeviceId::from("local");
+
         let co = crate::rpc::dispatch(
             state,
             &device,
@@ -1908,7 +2578,8 @@ mod tests {
         .ok()
         .unwrap();
 
-        // Save company skill (bridge-enabled), chat-only company skill, and personal skill.
+        // Save company skill (bridge-enabled), chat-only company skill, descriptionless bridge
+        // skill, and personal skill.
         crate::rpc::dispatch(
             state,
             &device,
@@ -1935,7 +2606,6 @@ mod tests {
         )
         .ok()
         .unwrap();
-        // Descriptionless bridge-enabled company skill must never leak its body excerpt in `/skills`.
         const BRIDGE_BODY_MARKER: &str = "BRIDGE_PRIVATE_BODY_MARKER_4455";
         crate::rpc::dispatch(
             state,
@@ -1989,9 +2659,10 @@ mod tests {
         };
         let now = now_ms();
 
-        // Built-in /help still matches first and mentions /skills.
+        // Built-in /help still matches first and mentions /note and /skills.
         let help = handle_slash_command(state, &bridge, "/help", "m1", now).unwrap();
         assert!(help.text.contains("/status"));
+        assert!(help.text.contains("/note"));
         assert!(help.text.contains("/skills"));
 
         // /skills lists company bridge skills (without body-derived excerpts) and omits personal
@@ -2039,7 +2710,7 @@ mod tests {
             unassigned.text
         );
 
-        // Save a company skill whose slash alias collides with the reserved `/note` command.
+        // Save a company skill whose slash alias collides with the built-in `/note` command.
         crate::rpc::dispatch(
             state,
             &device,
@@ -2047,7 +2718,7 @@ mod tests {
             json!({
                 "company_id":co_id,"path":"skills/note.md",
                 "frontmatter":{"name":"Note Skill","surfaces":["bridge"]},
-                "body":"Should never shadow reserved /note"
+                "body":"Should never shadow built-in /note"
             }),
             false,
         )
@@ -2072,12 +2743,12 @@ mod tests {
             );
         }
 
-        // A company skill named `note` must never shadow the reserved `/note` bridge command.
+        // Built-in `/note` still saves a note and is never shadowed by a company skill named `note`.
         let note_reply =
             handle_slash_command(state, &bridge, "/note remember this", "m6", now).unwrap();
         assert!(
-            note_reply.link_task.is_none(),
-            "company skill `note` must not create a task for reserved /note: {}",
+            note_reply.link_task.is_none() && note_reply.text.contains("Saved note:"),
+            "built-in /note must save a note instead of invoking skill `note`: {}",
             note_reply.text
         );
 

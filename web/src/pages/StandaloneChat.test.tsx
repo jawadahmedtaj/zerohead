@@ -447,7 +447,7 @@ it("merges a control response and skill turn with live messages by id and keeps 
   const { calls, emitInstall } = await renderInShell({
     entry: "/chat/sc-1",
     routes: [{ path: "chat/:chatId", element: <StandaloneChatPage /> }],
-    serverApiLevel: 56,
+    serverApiLevel: 59,
     handlers: {
       "companies.list": () => ({ companies: [] }),
       "harness.list": () => ({ harnesses: CONNECTED_HARNESSES }),
@@ -524,7 +524,7 @@ it.each([
   });
   const { calls, sockets, emitInstall, queryClient } = await renderInShell({
     entry: "/chat/sc-1",
-    serverApiLevel: 56,
+    serverApiLevel: 59,
     routes: [{ path: "chat/:chatId", element: <StandaloneChatPage /> }],
     handlers: {
       "companies.list": () => ({ companies: [] }),
@@ -579,7 +579,7 @@ it.each(["/skills", "/help"])(
   async (command) => {
     const { calls, router } = await renderInShell({
       entry: "/chat",
-      serverApiLevel: 56,
+      serverApiLevel: 59,
       companies: [],
       routes: [
         { path: "chat", element: <StandaloneChatPage /> },
@@ -616,7 +616,7 @@ it("lets the server derive the company and keeps filtered results in a running c
   const chat = makeChat({ is_running: true, company_id: "another", company_name: "Another" });
   const { calls, router } = await renderInShell({
     entry: "/chat/sc-1",
-    serverApiLevel: 56,
+    serverApiLevel: 59,
     routes: [{ path: "chat/:chatId", element: <StandaloneChatPage /> }],
     handlers: {
       "companies.list": () => ({ companies: [] }),

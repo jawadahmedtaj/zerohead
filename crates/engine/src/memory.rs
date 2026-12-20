@@ -825,6 +825,8 @@ pub fn to_core_search_hit(hit: SearchHit) -> MemorySearchHit {
         title: hit.title,
         snippet: hit.snippet.into_iter().map(to_core_snippet_part).collect(),
         score: hit.score,
+        captured_at: hit.captured_at,
+        people: hit.people,
     }
 }
 

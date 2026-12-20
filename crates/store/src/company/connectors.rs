@@ -986,6 +986,7 @@ mod tests {
 
     fn external(connector: &Connector, agent: &AgentId, args: &str) -> ExternalRequest {
         ExternalRequest {
+            source_note_path: None,
             agent_id: agent.to_string(),
             connector_id: connector.id.to_string(),
             connector_name: connector.name.clone(),
@@ -1227,7 +1228,7 @@ mod tests {
         assert!(!created && again.id == pending.id);
         // Pending, it authorises nothing, and nothing can claim it.
         let find = |digest: &str| {
-            db.usable_external_approval(&agent, connector.id.as_str(), "echo", digest)
+            db.usable_external_approval(&agent, connector.id.as_str(), "echo", digest, None)
                 .unwrap()
         };
         assert!(find(&ext.arguments_digest).is_none());
@@ -1243,10 +1244,22 @@ mod tests {
         assert_eq!(stored, ext);
         assert!(
             db.usable_external_approval(
+                &agent,
+                connector.id.as_str(),
+                "echo",
+                &ext.arguments_digest,
+                Some("notes/other.md")
+            )
+            .unwrap()
+            .is_none()
+        );
+        assert!(
+            db.usable_external_approval(
                 &AgentId::from("someone else"),
                 connector.id.as_str(),
                 "echo",
-                &ext.arguments_digest
+                &ext.arguments_digest,
+                None
             )
             .unwrap()
             .is_none()
@@ -1294,7 +1307,7 @@ mod tests {
             .unwrap();
         assert!(!db.claim_external_approval(&expired.id, &agent).unwrap());
         assert!(
-            db.usable_external_approval(&agent, connector.id.as_str(), "echo", "digest-e")
+            db.usable_external_approval(&agent, connector.id.as_str(), "echo", "digest-e", None)
                 .unwrap()
                 .is_none()
         );

@@ -27,7 +27,7 @@ async fn templates_list_and_starter_templates_import_paused_with_zero_runs() {
 
     let listed = client.ok("templates.list", json!({})).await;
     let templates = listed["templates"].as_array().unwrap();
-    assert_eq!(templates.len(), 3);
+    assert_eq!(templates.len(), 4);
     let ids: Vec<&str> = templates
         .iter()
         .map(|t| t["id"].as_str().unwrap())
@@ -37,7 +37,8 @@ async fn templates_list_and_starter_templates_import_paused_with_zero_runs() {
         vec![
             "solo-saas-founder",
             "software-eng-team",
-            "growth-outreach-studio"
+            "growth-outreach-studio",
+            "personal-voice-notes"
         ]
     );
 
@@ -404,7 +405,7 @@ async fn remote_connect_session_refuses_filesystem_paths_but_allows_templates_an
     // Remote templates.list works
     let id1 = send_remote(&mut channel, &mut next_id, "templates.list", json!({}));
     let r1 = recv_reply(&mut channel, &mut events, &id1).await.unwrap();
-    assert_eq!(r1["templates"].as_array().unwrap().len(), 3);
+    assert_eq!(r1["templates"].as_array().unwrap().len(), 4);
 
     // Remote Path import is refused
     let id2 = send_remote(

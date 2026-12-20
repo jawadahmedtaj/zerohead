@@ -2947,6 +2947,7 @@ mod tests {
             decided_at: None,
             reason: None,
             external: Some(zerohead_core::connectors::ExternalAction {
+                source_note_path: None,
                 connector_id: cid.clone(),
                 connector_name: "Slack".into(),
                 tool: "SLACK_SEND".into(),

@@ -536,6 +536,11 @@ impl Access {
         Some(names.into_iter().collect())
     }
 
+    /// For checks that may quote arguments before the gateway handles the call.
+    pub fn arguments_contain_credential(&self, arguments: &serde_json::Value) -> bool {
+        self.redactor().finds_value(arguments)
+    }
+
     /// Redacts the credential of every connector of the company, not just the one in use, so
     /// an agent cannot learn one connector's credential through another.
     pub(crate) fn redactor(&self) -> Redactor {

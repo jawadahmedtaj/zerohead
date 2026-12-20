@@ -172,6 +172,37 @@ const EMBEDDED_TEMPLATES: &[EmbeddedTemplate] = &[
             ),
         ],
     },
+    EmbeddedTemplate {
+        id: "personal-voice-notes",
+        files: &[
+            (
+                "company.toml",
+                include_str!("../../../templates/personal-voice-notes/company.toml"),
+            ),
+            (
+                "agents/ada/instructions.md",
+                include_str!("../../../templates/personal-voice-notes/agents/ada/instructions.md"),
+            ),
+            (
+                "memory/knowledge/start-here.md",
+                include_str!(
+                    "../../../templates/personal-voice-notes/memory/knowledge/start-here.md"
+                ),
+            ),
+            (
+                "memory/skills/voice-note-triage.md",
+                include_str!(
+                    "../../../templates/personal-voice-notes/memory/skills/voice-note-triage.md"
+                ),
+            ),
+            (
+                "memory/people/example-contact.md",
+                include_str!(
+                    "../../../templates/personal-voice-notes/memory/people/example-contact.md"
+                ),
+            ),
+        ],
+    },
 ];
 
 // ---- Manifest & Bundle Data Structures -----------------------------------------
@@ -2862,14 +2893,15 @@ mod tests {
     #[test]
     fn embedded_starter_templates_validate_import_and_reexport_deterministically() {
         let templates = list_templates().unwrap();
-        assert_eq!(templates.len(), 3);
+        assert_eq!(templates.len(), 4);
         let ids: Vec<&str> = templates.iter().map(|t| t.id.as_str()).collect();
         assert_eq!(
             ids,
             vec![
                 "solo-saas-founder",
                 "software-eng-team",
-                "growth-outreach-studio"
+                "growth-outreach-studio",
+                "personal-voice-notes"
             ]
         );
 
@@ -3475,5 +3507,216 @@ instructions = "Hi"
         assert!(paths.contains(&"knowledge/guide.md"));
         assert!(!paths.iter().any(|p| p.starts_with("notes/")));
         assert!(!paths.iter().any(|p| p.starts_with("people/")));
+    }
+
+    #[test]
+    fn personal_voice_notes_template_previews_imports_and_export_strips_notes_and_people() {
+        let templates = list_templates().unwrap();
+        let summary = templates
+            .iter()
+            .find(|t| t.id == "personal-voice-notes")
+            .expect("personal-voice-notes must be registered");
+        assert_eq!(summary.name, "Personal Notes & Actions");
+        assert_eq!(summary.agent_count, 1);
+        assert_eq!(summary.team_count, 0);
+        assert_eq!(summary.routine_count, 1);
+        assert_eq!(summary.budget_count, 1);
+        assert_eq!(summary.memory_page_count, 3);
+
+        let dir = tempfile::tempdir().unwrap();
+        let engine = test_engine(dir.path());
+        engine
+            .store()
+            .set_harness_connection(&HarnessConnection {
+                harness: AdapterKind::ClaudeCode,
+                path: "/usr/bin/claude".into(),
+                version: "1.0".into(),
+                connected_at: 1,
+                settings_file: None,
+            })
+            .unwrap();
+
+        let source = BundleSource::Template {
+            template_id: "personal-voice-notes".into(),
+        };
+        let preview = preview_import(engine.store(), &source, None).unwrap();
+        assert!(preview.warnings.is_empty());
+        assert_eq!(preview.preview.company_name, "Personal Notes & Actions");
+        assert_eq!(preview.preview.agents.len(), 1);
+        assert_eq!(preview.preview.agents[0].slug, "ada");
+        assert!(!preview.preview.agents[0].independent);
+        assert_eq!(preview.preview.routines.len(), 1);
+        assert_eq!(preview.preview.routines[0].slug, "weekly-note-review");
+        assert_eq!(preview.preview.budgets.len(), 1);
+        assert_eq!(preview.preview.budgets[0].limit_e7, 250_000_000);
+        assert_eq!(preview.preview.memory_page_count, 3);
+
+        let imported = import_company(
+            &engine,
+            &CompaniesImportParams {
+                source,
+                name: None,
+                mapping: None,
+                introduce_on_resume: false,
+            },
+        )
+        .unwrap();
+        assert_eq!(imported.agents_created, 1);
+        assert_eq!(imported.routines_created, 1);
+        assert_eq!(imported.budgets_created, 1);
+        assert_eq!(imported.memory_pages_imported, 3);
+
+        let db = engine.store().company(&imported.company.id).unwrap();
+        let settings = db.company_settings().unwrap();
+        assert!(!settings.agents_edit_own_instructions);
+        assert!(!settings.agents_hire_without_approval);
+        assert!(settings.agents_use_all_connectors);
+        assert!(settings.outside_calls_need_approval);
+        assert!(!settings.agents_delete_without_approval);
+
+        let agents = db.list_agents().unwrap();
+        assert_eq!(agents.len(), 1);
+        assert_eq!(agents[0].name, "Ada");
+        assert_eq!(agents[0].title, "Capture & Action Assistant");
+        assert_eq!(agents[0].trust, AgentTrust::Trusted);
+        assert!(!agents[0].independent);
+        assert_eq!(agents[0].status, AgentStatus::Paused);
+        assert!(agents[0].instructions.contains("people_resolve"));
+        assert!(agents[0].instructions.contains("action_check_policy"));
+        assert!(agents[0].instructions.contains("source_note_path"));
+
+        let routines = db.list_routines(None).unwrap();
+        assert_eq!(routines.len(), 1);
+        assert!(routines[0].paused);
+        assert_eq!(routines[0].notify, RoutineNotify::OnlyWhenNeeded);
+
+        let budgets = db.list_budgets().unwrap();
+        assert_eq!(budgets.len(), 1);
+        assert_eq!(budgets[0].scope, BudgetScope::Company);
+        assert_eq!(budgets[0].limit_e7, 250_000_000);
+        assert_eq!(budgets[0].warn_percent, 80);
+        assert!(budgets[0].hard_stop);
+
+        // Verify all three memory pages imported cleanly, including people/example-contact.md
+        // and valid skill frontmatter in skills/voice-note-triage.md.
+        let repo = engine.memory(&imported.company.id).unwrap();
+        let pages = repo.list(None).unwrap();
+        let paths: Vec<&str> = pages.iter().map(|p| p.path.as_str()).collect();
+        assert!(paths.contains(&"knowledge/start-here.md"));
+        assert!(paths.contains(&"skills/voice-note-triage.md"));
+        assert!(paths.contains(&"people/example-contact.md"));
+
+        let skill_page = repo.read("skills/voice-note-triage.md").unwrap();
+        zerohead_memory::validate_skill_document(&skill_page.content).unwrap();
+
+        let contact_page = repo.read("people/example-contact.md").unwrap();
+        let parsed_person =
+            zerohead_memory::parse_person_document(&contact_page.path, &contact_page.content);
+        assert_eq!(parsed_person.meta.name, "Example Contact");
+        assert!(parsed_person.meta.aliases.is_empty());
+        assert_eq!(parsed_person.meta.email, None);
+        assert!(parsed_person.meta.handles.is_empty());
+
+        // Regression: freshly imported sample contact must never silently resolve or auto-link
+        // common real names, headings, or mentions until the owner edits it.
+        let indexed_people = repo.list_people_meta().unwrap();
+        assert_eq!(indexed_people.len(), 1);
+        for query in [
+            "Alex",
+            "@alex",
+            "Alex Rivera",
+            "Example",
+            "Contact",
+            "Example Contact",
+            "Sarah",
+            "John",
+        ] {
+            let resolved = zerohead_memory::resolve_person(
+                &indexed_people,
+                query,
+                zerohead_memory::DEFAULT_MAX_CANDIDATES,
+            );
+            assert!(
+                resolved.candidates.is_empty(),
+                "sample contact must not match `{query}`: {:?}",
+                resolved.candidates
+            );
+        }
+        for text in [
+            "Follow up with Alex about the launch.",
+            "Example: revisit pricing.",
+            "Contact support about the invoice.",
+            "Example Contact should stay inert.",
+        ] {
+            let mentions = zerohead_memory::resolve_mentions(
+                &indexed_people,
+                text,
+                zerohead_memory::DEFAULT_MAX_CANDIDATES,
+            );
+            assert!(
+                mentions.iter().all(|m| m.candidates.is_empty()),
+                "sample contact must not auto-link mentions in `{text}`: {mentions:?}"
+            );
+        }
+
+        // Once edited (e.g. changing name or adding email), the same page resolves normally.
+        repo.write(
+            "people/example-contact.md",
+            "---\nname: Jordan Lee\naliases:\n  - Jordan\nemail: jordan@company.example\nphone: \"\"\nrole: Advisor\nhandles: {}\n---\n\n# Jordan Lee\n",
+            &Author {
+                name: "Owner".into(),
+                id: "user".into(),
+            },
+            "Edit sample contact",
+        )
+        .unwrap();
+        let edited_people = repo.list_people_meta().unwrap();
+        let resolved_after_edit = zerohead_memory::resolve_person(
+            &edited_people,
+            "Jordan",
+            zerohead_memory::DEFAULT_MAX_CANDIDATES,
+        );
+        assert_eq!(resolved_after_edit.candidates.len(), 1);
+        assert_eq!(
+            resolved_after_edit.candidates[0].path,
+            "people/example-contact.md"
+        );
+
+        // Write a private note, then export: export must strip both `notes/` and `people/`.
+        repo.write(
+            "notes/2026-12-19-private.md",
+            "---\ncaptured_at: 2026-12-19T12:00:00Z\nsource: manual\npeople:\n  - people/example-contact.md\ntags: []\ndisambiguation_pending: false\n---\n\n# Private capture\n\nFollow up with Alex.\n",
+            &Author {
+                name: "Owner".into(),
+                id: "user".into(),
+            },
+            "Add private note",
+        )
+        .unwrap();
+
+        let exported = export_company(
+            engine.store(),
+            &imported.company.id,
+            &ExportOptions::default(),
+        )
+        .unwrap();
+        assert!(exported.warnings.is_empty());
+        let archive_bytes = base64::engine::general_purpose::STANDARD
+            .decode(exported.archive_base64.as_deref().unwrap())
+            .unwrap();
+        let extracted = read_tar_gz_bytes(&archive_bytes).unwrap();
+        let exported_paths: Vec<&str> = extracted.keys().map(String::as_str).collect();
+        assert!(exported_paths.contains(&"memory/knowledge/start-here.md"));
+        assert!(exported_paths.contains(&"memory/skills/voice-note-triage.md"));
+        assert!(
+            !exported_paths
+                .iter()
+                .any(|p| p.starts_with("memory/notes/"))
+        );
+        assert!(
+            !exported_paths
+                .iter()
+                .any(|p| p.starts_with("memory/people/"))
+        );
     }
 }

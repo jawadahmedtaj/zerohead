@@ -36,7 +36,7 @@ function workspace(entry = "/skills", company = false, failRefresh = false) {
   return renderInShell({
     entry,
     companies,
-    serverApiLevel: 56,
+    serverApiLevel: 59,
     routes: [
       { path: "skills", element: <SkillsPage /> },
       { path: "skills/*", element: <SkillDetailPage /> },

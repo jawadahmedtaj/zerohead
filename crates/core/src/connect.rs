@@ -143,23 +143,40 @@ use crate::ids::{AttachmentId, DeviceId, RemoteId, StandaloneChatId, StandaloneC
 /// `voice.changed` install event), `notes/` and `people/` memory folders with 3-tier people
 /// resolution (`people.resolve`), and Connect-safe chunked Quick Capture (`capture.audio_start`,
 /// `capture.audio_chunk`, `capture.audio_finish`, `capture.audio_abort`, `capture.create`).
-/// 54: install-owned personal skills and extended skill metadata.
-/// 55: cached harness commands and the slash catalog and dispatcher.
-/// 56: runtime slash command execution across Standalone Chat, Assistants, Tasks, and Chat Bridge
-/// (`StandaloneChatMessage.{message_kind,invocation}`, `Task.{invoked_skill_path,invocation}`,
-/// `TaskComment.invocation`, and optional `SlashOutcome::ControlNotice` payload fields).
-pub const API_LEVEL: u32 = 56;
+/// 54: chat bridge voice-to-note routing (`ChatVoiceTarget`, `ChatBridgeConfig.voice_target`),
+/// shared install-level voice transcription in chat bridge, `voice_save_note` confirm callback,
+/// and the `/note` DM command.
+/// 55: action policy checks and source notes on external approvals.
+/// 56: pure-Rust recency-weighted FTS5 memory recall (`folder`, `recency_weighted`, and
+/// `person_slug` on `MemorySearchParams`; `captured_at` and `people` on `MemorySearchHit`) and
+/// the built-in `personal-voice-notes` starter template.
+/// 57: install-owned personal skills and extended skill metadata.
+/// 58: cached harness commands and the slash catalog and dispatcher.
+/// 59: slash runtime dispatch across Standalone Chat, Assistants, Tasks, and Chat Bridge
+/// (`invoked_skill_path`/`invocation` on tasks & comments, `command_notice` & `/compact` in
+/// Standalone Chat, `## Invoked skill` injection, `/skills` & `/<skill>` on Chat Bridge).
+pub const API_LEVEL: u32 = 59;
 
-/// First level with runtime slash command execution across surfaces.
-pub const SLASH_DISPATCH_API_LEVEL: u32 = 56;
+/// First level with end-to-end slash runtime dispatch across all surfaces.
+pub const SLASH_DISPATCH_API_LEVEL: u32 = 59;
 
-pub const SLASH_COMMANDS_API_LEVEL: u32 = 55;
+/// First level with harness command discovery and slash dispatch.
+pub const SLASH_COMMANDS_API_LEVEL: u32 = 58;
 
 /// First level with the personal skill library.
-pub const PERSONAL_SKILLS_API_LEVEL: u32 = 54;
+pub const PERSONAL_SKILLS_API_LEVEL: u32 = 57;
+
+/// API level that introduced recency-weighted FTS5 memory recall and `personal-voice-notes`.
+pub const NOTE_RECALL_API_LEVEL: u32 = 56;
+
+/// API level that introduced note action checks and approval links.
+pub const ACTION_POLICY_API_LEVEL: u32 = 55;
 
 /// API level that introduced Quick Capture, shared voice config, and `people.resolve`.
 pub const QUICK_CAPTURE_API_LEVEL: u32 = 53;
+
+/// API level that introduced chat bridge voice-to-note routing and the `/note` DM command.
+pub const CHAT_VOICE_NOTES_API_LEVEL: u32 = 54;
 
 /// The lowest app level this server still supports. Raise it only when the server stops
 /// supporting what older apps use, so those apps say they must be reloaded.

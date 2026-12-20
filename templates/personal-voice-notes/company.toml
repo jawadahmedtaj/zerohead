@@ -1,0 +1,43 @@
+schema_version = 1
+
+[company]
+name = "Personal Notes & Actions"
+description = "Solo capture-to-action setup: turn quick notes and voice memos into linked people pages and approval-gated action drafts, without an org chart."
+
+[settings]
+agents_edit_own_instructions = false
+agents_hire_without_approval = false
+agents_use_all_connectors = true
+outside_calls_need_approval = true
+agents_delete_without_approval = false
+
+[[agents]]
+slug = "ada"
+name = "Ada"
+title = "Capture & Action Assistant"
+trust = "trusted"
+independent = false
+instructions_file = "agents/ada/instructions.md"
+
+  [agents.runtime]
+  recommended_adapter = "claude_code"
+  recommended_model = "sonnet"
+
+[[routines]]
+slug = "weekly-note-review"
+title = "Weekly note & people review"
+agent = "ada"
+schedule = { kind = "weekdays", days = ["fri"], at = "16:30" }
+time_zone = "local"
+notify = "only_when_needed"
+paused = true
+instructions = """
+Review recent captured notes (`memory_search` with `folder: "notes"` and `recency_weighted: true`), open tasks, and `people/` pages (`memory_list` with `folder: "people"`). Refresh stale contact context or open follow-ups in `people/<slug>.md` using `memory_write`, and summarize any unresolved action drafts in three sentences or fewer. Call `flag_for_owner` only when a concrete owner decision (`kind: "decision"` with 2–4 options) or owner-only unblock (`kind: "action_needed"`) is genuinely needed.
+"""
+
+[[budgets]]
+scope = "company"
+limit_dollars = 25.00
+warn_percent = 80
+hard_stop = true
+reservation_dollars = 0.50
