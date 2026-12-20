@@ -10,7 +10,6 @@ import {
   Inbox,
   ListChecks,
   Loader2,
-  MessageSquare,
   MessagesSquare,
   Plus,
   RefreshCw,
@@ -20,7 +19,6 @@ import {
 } from "lucide-react";
 import { Link, NavLink, Outlet, useLocation, useNavigate } from "react-router";
 import {
-  useAssistantThreads,
   useCostsSummary,
   useInbox,
   useMemoryPages,
@@ -30,7 +28,7 @@ import {
   useTeams,
 } from "../api/hooks";
 import { useApi } from "../api/provider";
-import { hasAssistants, hasInbox, hasRemotes, hasStandaloneChat, hasPersonalSkills } from "../api/serverInfo";
+import { hasInbox, hasRemotes, hasStandaloneChat, hasPersonalSkills } from "../api/serverInfo";
 import type { Company } from "../api/types";
 import { pendingByAgent, totalCosts } from "../lib/governance";
 import { formatMoneyE7 } from "../lib/money";
@@ -234,7 +232,6 @@ export function AppShell({ companies }: { companies: Company[] }) {
   const isStandaloneChat =
     location.pathname === "/chat" || location.pathname.startsWith("/chat/");
   const inboxOn = hasInbox(connection.server);
-  const assistantsOn = hasAssistants(connection.server);
   const standaloneChatOn = hasStandaloneChat(connection.server);
   const hasCompanies = companies.length > 0;
   const inboxQuery = useInbox(activeCompanyId);
@@ -244,12 +241,6 @@ export function AppShell({ companies }: { companies: Company[] }) {
     () => (standaloneChatsQuery.data ?? []).filter((c) => c.is_running).length,
     [standaloneChatsQuery.data],
   );
-  const assistantThreadsQuery = useAssistantThreads(activeCompanyId);
-  const activeChatsCount = useMemo(() => {
-    const threads = assistantThreadsQuery.data ?? [];
-    return threads.filter((t) => t.has_running_run || t.pending_approvals > 0 || t.unseen_failed)
-      .length;
-  }, [assistantThreadsQuery.data]);
 
   // Keep the PWA app badge in sync with unread Inbox items where the platform supports it (`plan/29` §6).
   useEffect(() => {
@@ -301,23 +292,12 @@ export function AppShell({ companies }: { companies: Company[] }) {
           },
         ]
       : []),
-    ...(assistantsOn
-      ? [
-          {
-            to: "/assistants",
-            label: "Assistants",
-            icon: MessageSquare,
-            end: false,
-            count: activeChatsCount > 0 ? activeChatsCount : null,
-          },
-        ]
-      : []),
     { to: "/tasks", label: "Tasks", icon: ListChecks, end: false, count: openTasks },
     { to: "/agents", label: "Team", icon: Users, end: false, count: result ? state.agents.length : null },
     { to: "/memory", label: "Memory", icon: BookOpen, end: false, count: pagesQuery.data?.length ?? null },
   ];
 
-  // On phones at API level 42, Chat takes the 3rd slot (Home, Inbox, Chat, Tasks, More) moving Assistants under More (`plan/42` §6).
+  // On phones at API level 42, Chat takes the 3rd slot (Home, Inbox, Chat, Tasks, More) moving Team under More (`plan/42` §6).
   const tabItems = !hasCompanies
     ? standaloneChatOn
       ? [{ to: "/chat", label: "Chat", icon: MessagesSquare, end: false, count: standaloneRunningCount > 0 ? standaloneRunningCount : null }]
@@ -345,11 +325,9 @@ export function AppShell({ companies }: { companies: Company[] }) {
           },
           { to: "/tasks", label: "Tasks", icon: ListChecks, end: false, count: openTasks },
         ]
-      : assistantsOn
-        ? navItems.filter((item) => item.to !== "/memory" && item.to !== "/agents")
-        : inboxOn
-          ? navItems.filter((item) => item.to !== "/memory")
-          : navItems;
+      : inboxOn
+        ? navItems.filter((item) => item.to !== "/memory")
+        : navItems;
 
   return (
     <UnsavedGuardProvider>
@@ -466,7 +444,7 @@ export function AppShell({ companies }: { companies: Company[] }) {
                     {teamRows.map(({ agent, line }) => (
                       <li key={agent.id}>
                         <Link
-                          to={assistantsOn && agent.independent ? `/assistants/${agent.id}` : `/agents/${agent.id}`}
+                          to={`/agents/${agent.id}`}
                           className="agent-row"
                         >
                           <AgentFace name={agent.name} ring={line.ring} />

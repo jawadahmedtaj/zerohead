@@ -543,4 +543,17 @@ describe("WorkspaceBar Notes & People recall", () => {
     });
     expect(within(dialog).queryByText("Comp1 Leak")).toBeNull();
   });
+
+  it("routes independent agents to /agents/:id and exposes no Assistants screen entry", async () => {
+    const independent = { ...ADA, id: "agent-bo", name: "Bo", independent: true };
+    const { dialog } = await openSearch(
+      {
+        "agents.list": () => ({ agents: [ADA, independent] }),
+      },
+      56,
+    );
+    expect(within(dialog).getByRole("link", { name: "Bo" })).toHaveAttribute("href", "/agents/agent-bo");
+    expect(within(dialog).getByRole("link", { name: "Ada" })).toHaveAttribute("href", "/agents/agent-1");
+    expect(within(dialog).queryByRole("link", { name: /Assistants/i })).toBeNull();
+  });
 });

@@ -5,7 +5,6 @@ import { useCreateTask, useProjects, useTaskTeams } from "../api/hooks";
 import { useApi } from "../api/provider";
 import {
   hasAgentProjects,
-  hasAssistants,
   hasNoteRecall,
   hasPersonalSkills,
   hasQuickCapture,
@@ -231,7 +230,7 @@ export function WorkspaceBar({ companyId, companyName, navigation, agents, tasks
         [
           "Agents",
           agents.map((a) => ({
-            to: (a.independent && hasAssistants(server) ? "/assistants/" : "/agents/") + a.id,
+            to: "/agents/" + a.id,
             label: a.name,
           })),
         ],

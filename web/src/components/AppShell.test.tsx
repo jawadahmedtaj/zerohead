@@ -1,6 +1,7 @@
 import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it } from "vitest";
+import { ASSISTANTS_API_LEVEL, STANDALONE_CHAT_API_LEVEL } from "../api/serverInfo";
 import type { Agent, Approval, Run, Task } from "../api/types";
 import { renderHook } from "@testing-library/react";
 import { useAgentsStateAttribute } from "../lib/useAgentsState";
@@ -279,6 +280,94 @@ describe("the app shell", () => {
     });
     await screen.findByRole("link", { name: "Team 1 agent" });
     expect(screen.queryByRole("button", { name: /setup steps? left/ })).toBeNull();
+  });
+
+  it("omits Assistants from desktop nav, routes independent agents to /agents/:id, and skips thread polling", async () => {
+    const independent: Agent = { ...BO, independent: true };
+    const { calls } = await renderInShell({
+      entry: "/tasks",
+      routes: ROUTES,
+      serverApiLevel: STANDALONE_CHAT_API_LEVEL,
+      handlers: {
+        "agents.list": () => ({ agents: [ADA, independent] }),
+      },
+    });
+    const nav = screen.getByRole("navigation", { name: "Main navigation" });
+    await within(nav).findByRole("link", { name: "Team 2 agents" });
+    expect(within(nav).queryByRole("link", { name: /Assistants/i })).toBeNull();
+
+    const [agentList] = await screen.findAllByRole("list", { name: "Agents" });
+    const boLink = within(agentList!).getByRole("link", { name: /Bo/ });
+    expect(boLink).toHaveAttribute("href", `/agents/${independent.id}`);
+    expect(calls.filter((c) => c.method === "assistants.list_threads")).toHaveLength(0);
+  });
+
+  it("shows Team in phone More when standalone chat is enabled and omits Assistants", async () => {
+    const user = userEvent.setup();
+    await renderInShell({
+      entry: "/tasks",
+      routes: ROUTES,
+      serverApiLevel: STANDALONE_CHAT_API_LEVEL,
+      handlers: { "agents.list": () => ({ agents: [ADA] }) },
+    });
+    const phoneTabs = screen.getByRole("navigation", { name: "Primary navigation" });
+    expect(within(phoneTabs).getAllByRole("link").map((l) => l.getAttribute("href"))).toEqual([
+      "/",
+      "/inbox",
+      "/chat",
+      "/tasks",
+    ]);
+    expect(within(phoneTabs).queryByRole("link", { name: /Assistants/i })).toBeNull();
+
+    const mobileMore = within(phoneTabs).getByRole("button", { name: "More" });
+    await user.click(mobileMore);
+    const menu = await screen.findByRole("menu");
+    expect(within(menu).getByRole("menuitem", { name: "Team" })).toHaveAttribute("href", "/agents");
+    expect(within(menu).queryByRole("menuitem", { name: /Assistants/i })).toBeNull();
+  });
+
+  it("puts Team on the phone tab bar without duplicating it in More when standalone chat is unavailable", async () => {
+    const user = userEvent.setup();
+    await renderInShell({
+      entry: "/tasks",
+      routes: ROUTES,
+      serverApiLevel: STANDALONE_CHAT_API_LEVEL - 1,
+      handlers: { "agents.list": () => ({ agents: [ADA] }) },
+    });
+    const phoneTabs = screen.getByRole("navigation", { name: "Primary navigation" });
+    expect(within(phoneTabs).getAllByRole("link").map((l) => l.getAttribute("href"))).toEqual([
+      "/",
+      "/inbox",
+      "/tasks",
+      "/agents",
+    ]);
+    expect(within(phoneTabs).queryByRole("link", { name: /Assistants/i })).toBeNull();
+
+    const mobileMore = within(phoneTabs).getByRole("button", { name: "More" });
+    await user.click(mobileMore);
+    const menu = await screen.findByRole("menu");
+    expect(within(menu).queryByRole("menuitem", { name: "Team" })).toBeNull();
+    expect(within(menu).queryByRole("menuitem", { name: /Assistants/i })).toBeNull();
+  });
+
+  it("keeps full-bleed layout for /assistants and /assistants/* deep links", async () => {
+    const deepRoutes = [
+      ...ROUTES,
+      { path: "assistants", element: <div>Assistants root</div> },
+      { path: "assistants/:agentId", element: <div>Assistants detail</div> },
+    ];
+    const { router } = await renderInShell({
+      entry: "/assistants",
+      routes: deepRoutes,
+      serverApiLevel: ASSISTANTS_API_LEVEL,
+      handlers: {},
+    });
+    expect(await screen.findByText("Assistants root")).toBeInTheDocument();
+    expect(document.querySelector("#content .page-wrap")).toBeNull();
+
+    await router.navigate(`/assistants/${BO.id}`);
+    expect(await screen.findByText("Assistants detail")).toBeInTheDocument();
+    expect(document.querySelector("#content .page-wrap")).toBeNull();
   });
 });
 
