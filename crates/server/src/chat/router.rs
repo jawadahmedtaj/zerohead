@@ -2536,6 +2536,7 @@ mod tests {
             web_dir: None,
             allowed_hosts: Vec::new(),
             engine: zerohead_engine::EngineConfig::default(),
+            max_runs_override: None,
             push: None,
             connect_url: None,
             harness: crate::harness::HarnessOptions::default(),

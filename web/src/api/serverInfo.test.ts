@@ -2,6 +2,7 @@ import { expect, it } from "vitest";
 import {
   hasActionPolicy,
   hasChatVoiceNotes,
+  hasInstanceSettings,
   hasNoteRecall,
   hasPersonalSkills,
   hasQuickCapture,
@@ -17,6 +18,7 @@ it.each([
   ["personal skills", 57, hasPersonalSkills],
   ["slash catalog", 58, hasSlashCommands],
   ["slash dispatch", 59, hasSlashDispatch],
+  ["instance settings", 60, hasInstanceSettings],
 ] as const)("enables %s starting at API level %i", (_, level, supported) => {
   const server = { version: null, apiLevel: level, minAppLevel: 1 };
   expect(supported(null)).toBe(false);

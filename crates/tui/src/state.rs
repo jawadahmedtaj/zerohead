@@ -2832,7 +2832,8 @@ impl AppState {
             | InstallEvent::StandaloneChatAttachmentDeleted { .. }
             | InstallEvent::HarnessCommandsUpdated { .. }
             | InstallEvent::PersonalSkillsChanged { .. }
-            | InstallEvent::VoiceChanged { .. } => false,
+            | InstallEvent::VoiceChanged { .. }
+            | InstallEvent::InstanceSettingsChanged { .. } => false,
         }
     }
 
@@ -6565,6 +6566,7 @@ impl AppState {
                     self.attachments_overlay.clamp_selection(count);
                 }
             }
+            InstallEvent::InstanceSettingsChanged { .. } => {}
         }
         Vec::new()
     }

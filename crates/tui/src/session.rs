@@ -352,6 +352,7 @@ mod tests {
                 tick: Duration::from_millis(20),
                 ..EngineConfig::default()
             },
+            max_runs_override: None,
             push: Some(Arc::new(NoPush)),
             connect_url: None,
             update: Default::default(),

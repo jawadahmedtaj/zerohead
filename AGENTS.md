@@ -93,6 +93,15 @@ remote `/mode` rejected), and Chat Bridge (`/skills` and active-company `/<skill
 quick-task dispatch after built-in commands, blocking personal skills and native CLI passthrough).
 Web and TUI UI wiring is pending.
 
+Customizable concurrent agent run limit (`max_runs`, API level 60, `INSTANCE_SETTINGS_API_LEVEL = 60`,
+208 RPCs, zero SQLite migrations) is built: persisted in `instance.sqlite`'s `settings` table via
+`Store::get_setting`/`set_setting` (default `2`, bounds `1..=64`), overridable per process via
+`--max-runs` / `ZEROHEAD_MAX_RUNS` (`MaxRunsOverride::Flag`/`Env`, `MaxRunsSource`), live
+`AtomicUsize` + `tokio::sync::Notify` updates in `Engine` (lowering never kills active runs;
+raising wakes the scheduler immediately), `instance.settings` / local-only `instance.update_settings`
+RPCs and `instance.settings_changed` install event, web `ConcurrencyCard` in Settings → General
+(`#concurrency`, `INSTANCE_SETTINGS_API_LEVEL = 60`), and updated docs.
+
 ## Repo layout
 
 | Path | Contents |

@@ -142,6 +142,7 @@ export const MUTATING_METHODS: ReadonlySet<string> = new Set([
   "capture.audio_finish",
   "capture.audio_abort",
   "capture.create",
+  "instance.update_settings",
 ]);
 
 export const READING_METHODS: ReadonlySet<string> = new Set([
@@ -238,6 +239,7 @@ export const READING_METHODS: ReadonlySet<string> = new Set([
   "attachments.list_company",
   "attachments.read",
   "standalone_chat.attachments",
+  "instance.settings",
 ]);
 
 export function isMutatingMethod(method: string): boolean {

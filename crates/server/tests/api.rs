@@ -595,6 +595,7 @@ async fn every_method_in_the_design_is_implemented() {
                 | "personal_skills.sources.list"
                 | "voice.status"
                 | "voice.test"
+                | "instance.settings"
         );
         match client.call(method, json!({})).await {
             Ok(_) => assert!(
@@ -618,7 +619,7 @@ async fn every_method_in_the_design_is_implemented() {
             }
         }
     }
-    assert_eq!(METHODS.len(), 206);
+    assert_eq!(METHODS.len(), 208);
     server.stop().await;
 }
 

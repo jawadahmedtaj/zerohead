@@ -591,3 +591,15 @@ export const SLASH_DISPATCH_API_LEVEL = 59;
 export function hasSlashDispatch(server: ServerInfo | null): boolean {
   return (server?.apiLevel ?? 0) >= SLASH_DISPATCH_API_LEVEL;
 }
+
+/**
+ * From this level the computer exposes install-wide settings (`instance.settings`,
+ * `instance.update_settings`, and the `instance.settings_changed` install event), including the
+ * live-configurable concurrent agent run limit (`max_runs`).
+ */
+export const INSTANCE_SETTINGS_API_LEVEL = 60;
+
+/** Whether the computer supports install-wide settings. */
+export function hasInstanceSettings(server: ServerInfo | null): boolean {
+  return (server?.apiLevel ?? 0) >= INSTANCE_SETTINGS_API_LEVEL;
+}

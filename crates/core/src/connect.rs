@@ -155,7 +155,14 @@ use crate::ids::{AttachmentId, DeviceId, RemoteId, StandaloneChatId, StandaloneC
 /// 59: slash runtime dispatch across Standalone Chat, Assistants, Tasks, and Chat Bridge
 /// (`invoked_skill_path`/`invocation` on tasks & comments, `command_notice` & `/compact` in
 /// Standalone Chat, `## Invoked skill` injection, `/skills` & `/<skill>` on Chat Bridge).
-pub const API_LEVEL: u32 = 59;
+/// 60: install-wide settings (`instance.settings`, `instance.update_settings`, and the
+/// `instance.settings_changed` install event), exposing `max_runs` and its source
+/// (`MaxRunsSource`).
+pub const API_LEVEL: u32 = 60;
+
+/// First level with install-wide settings (`instance.settings`, `instance.update_settings`, and
+/// `instance.settings_changed`).
+pub const INSTANCE_SETTINGS_API_LEVEL: u32 = 60;
 
 /// First level with end-to-end slash runtime dispatch across all surfaces.
 pub const SLASH_DISPATCH_API_LEVEL: u32 = 59;
@@ -413,6 +420,12 @@ pub enum InstallEvent {
     #[serde(rename = "voice.changed")]
     VoiceChanged {
         status: Box<crate::capture::VoiceStatus>,
+    },
+    /// Install-wide settings changed (API level 60). Sent to every signed-in connection, remote
+    /// ones included (they may see the settings, not change them).
+    #[serde(rename = "instance.settings_changed")]
+    InstanceSettingsChanged {
+        settings: crate::instance::InstanceSettings,
     },
 }
 

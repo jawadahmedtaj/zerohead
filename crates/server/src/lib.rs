@@ -12,6 +12,7 @@ mod fs;
 mod governance;
 pub mod harness;
 mod http;
+mod instance_settings;
 mod live;
 mod mcp;
 pub mod mcp_bridge;
@@ -30,6 +31,7 @@ mod ws;
 
 pub use connect::STATUS_SETTING as CONNECT_STATUS_SETTING;
 pub use connect::stored as connect_link;
+pub use instance_settings::{MAX_RUNS_SETTING, MaxRunsOverride};
 pub use push::{PushMessage, PushTransport};
 
 use std::collections::HashMap;
@@ -77,6 +79,9 @@ pub struct Config {
     pub allowed_hosts: Vec<String>,
     /// Scheduler settings. `mcp_url` is filled in by the server.
     pub engine: EngineConfig,
+    /// Explicit `--max-runs` / `ZEROHEAD_MAX_RUNS` override from the CLI. Wins over any saved
+    /// `max_runs` setting in `instance.sqlite` for this process.
+    pub max_runs_override: Option<MaxRunsOverride>,
     /// Where push messages go. `None` uses the built-in HTTPS sender, which runs only when a
     /// subscription exists.
     pub push: Option<Arc<dyn PushTransport>>,
@@ -146,6 +151,8 @@ pub(crate) struct AppState {
     pub harnesses: Arc<harness::Harnesses>,
     /// Updating this program: the daily check, the hold, the `update.*` methods.
     pub updates: Arc<update::Updates>,
+    /// Install-wide settings (`max_runs`) and live `instance.settings_changed` broadcasts.
+    pub instance_settings: Arc<instance_settings::InstanceSettingsRuntime>,
     /// Ephemeral HMAC key for local `/api/attachments/*` session cookies (`plan/44`).
     pub media_cookie_key: [u8; 32],
     /// In-progress owner photo and video uploads.
@@ -353,12 +360,18 @@ impl Server {
             })
         });
         let run_timeout = config.engine.run_timeout;
+        let (effective_max_runs, max_runs_source) = instance_settings::resolve_startup_max_runs(
+            &store,
+            config.max_runs_override,
+            config.engine.max_runs,
+        )?;
         let (install_events, _) = broadcast::channel(1024);
         let harnesses = Arc::new(harness::Harnesses::new(
             store.clone(),
             config.harness.clone(),
         ));
         let engine_config = EngineConfig {
+            max_runs: effective_max_runs,
             harness_commands: Some({
                 let harnesses = harnesses.clone();
                 let events = install_events.clone();
@@ -373,6 +386,10 @@ impl Server {
             openrouter_key: openrouter::key_source(store.clone(), connectors.clone()),
             ..config.engine
         };
+        let instance_settings = Arc::new(instance_settings::InstanceSettingsRuntime::new(
+            max_runs_source,
+            config.max_runs_override,
+        ));
         let engine = Engine::new(store.clone(), engine_config);
         engine.recover()?;
         store.recover_orphaned_standalone_chats()?;
@@ -442,6 +459,7 @@ impl Server {
             )),
             harnesses,
             updates: updates.clone(),
+            instance_settings,
             media_cookie_key: attachments::new_media_cookie_key(),
             uploads: Arc::new(attachments::AttachmentUploadManager::new()),
             voice: Arc::new(voice::VoiceRuntime::new()),
