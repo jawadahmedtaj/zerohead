@@ -558,6 +558,15 @@ pub(crate) enum MemoryAction {
         query: String,
         #[arg(long)]
         limit: Option<u32>,
+        /// Restrict results to one top-level memory folder (e.g. `notes`, `people`).
+        #[arg(long)]
+        folder: Option<String>,
+        /// Apply recency-weighted FTS5 recall scoring.
+        #[arg(long)]
+        recency_weighted: bool,
+        /// Boost notes linked to this person slug (and `people/<slug>.md`).
+        #[arg(long)]
+        person_slug: Option<String>,
     },
     /// List memory pages, optionally in one folder (`memory_list`).
     List { folder: Option<String> },
@@ -1008,10 +1017,25 @@ fn outcome(action: AgentAction) -> Result<String, String> {
             }
         },
         AgentAction::Memory { action } => match action {
-            MemoryAction::Search { query, limit } => {
+            MemoryAction::Search {
+                query,
+                limit,
+                folder,
+                recency_weighted,
+                person_slug,
+            } => {
                 let mut arguments = json!({"query": query});
                 if let Some(limit) = limit {
                     arguments["limit"] = json!(limit);
+                }
+                if let Some(folder) = folder {
+                    arguments["folder"] = json!(folder);
+                }
+                if recency_weighted {
+                    arguments["recency_weighted"] = json!(true);
+                }
+                if let Some(person_slug) = person_slug {
+                    arguments["person_slug"] = json!(person_slug);
                 }
                 ("memory_search".into(), arguments)
             }

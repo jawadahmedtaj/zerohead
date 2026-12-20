@@ -545,3 +545,31 @@ export const MEDIA_LIBRARY_API_LEVEL = 52;
 export function hasMediaLibrary(server: ServerInfo | null): boolean {
   return (server?.apiLevel ?? 0) >= MEDIA_LIBRARY_API_LEVEL;
 }
+
+/** Quick Capture, voice settings and people resolution. */
+export const QUICK_CAPTURE_API_LEVEL = 53;
+
+export function hasQuickCapture(server: ServerInfo | null): boolean {
+  return (server?.apiLevel ?? 0) >= QUICK_CAPTURE_API_LEVEL;
+}
+
+/** Chat bridge voice-to-note routing (`ChatVoiceTarget`) and the `/note` DM command. */
+export const CHAT_VOICE_NOTES_API_LEVEL = 54;
+
+export function hasChatVoiceNotes(server: ServerInfo | null): boolean {
+  return (server?.apiLevel ?? 0) >= CHAT_VOICE_NOTES_API_LEVEL;
+}
+
+/** Note action checks and source links on outside calls. */
+export const ACTION_POLICY_API_LEVEL = 55;
+
+export function hasActionPolicy(server: ServerInfo | null): boolean {
+  return (server?.apiLevel ?? 0) >= ACTION_POLICY_API_LEVEL;
+}
+
+/** Recency-weighted FTS5 recall (`folder`, `recency_weighted`, `person_slug`) and `personal-voice-notes`. */
+export const NOTE_RECALL_API_LEVEL = 56;
+
+export function hasNoteRecall(server: ServerInfo | null): boolean {
+  return (server?.apiLevel ?? 0) >= NOTE_RECALL_API_LEVEL;
+}

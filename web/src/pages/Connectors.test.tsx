@@ -1,4 +1,5 @@
-import { act, screen, waitFor, within } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
+import { MemoryRouter } from "react-router";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it } from "vitest";
 import type {
@@ -9,6 +10,7 @@ import type {
   ConnectorPreset,
   ConnectorTestResult,
 } from "../api/types";
+import { ExternalActionCard } from "../components/connectors/ExternalActionCard";
 import { AgentConnectorsCard } from "../components/connectors/AgentConnectorsCard";
 import { ADA, renderInShell, RpcFailure } from "../test/harness";
 import { ApprovalDetailPage } from "./ApprovalDetailPage";
@@ -596,6 +598,32 @@ describe("Connectors screens", () => {
     });
     await emit("connector.deleted", { connector_id: "conn-3" });
     await waitFor(() => expect(screen.queryByText("Renamed")).toBeNull());
+  });
+});
+
+describe("ExternalActionCard", () => {
+  function card(path?: string) {
+    const approval = externalApproval();
+    approval.external!.source_note_path = path;
+    render(<MemoryRouter><ExternalActionCard approval={approval} /></MemoryRouter>);
+  }
+
+  it("links to the original note under company memory", () => {
+    card("notes/Planning call.md");
+    expect(screen.getByText("Source note")).toBeInTheDocument();
+    const link = screen.getByRole("link", { name: "notes/Planning call.md" });
+    expect(link).toHaveAttribute("href", "/memory/page/notes/Planning%20call.md");
+    expect(link).toHaveClass("inline-flex", "min-h-11", "items-center", "sm:min-h-0");
+  });
+
+  it.each([
+    undefined, "people/a.md", "notes/../a.md", "notes//a.md", "notes/..\\a.md", "notes/",
+    "notes/folder./a.md", "notes/a\rb.md", "notes/a\u007fb.md",
+    ...Array.from('<>:"|?*', (char) => `notes/a${char}b.md`),
+  ])("omits a missing or invalid note link (%s)", (path) => {
+    card(path);
+    expect(screen.queryByText("Source note")).toBeNull();
+    expect(screen.queryByRole("link")).toBeNull();
   });
 });
 

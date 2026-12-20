@@ -7,7 +7,7 @@ use zerohead_core::ErrorCode;
 
 #[tokio::test]
 async fn personal_library_works_without_companies_and_respects_revisions() {
-    assert_eq!(zerohead_core::PERSONAL_SKILLS_API_LEVEL, 54);
+    assert_eq!(zerohead_core::PERSONAL_SKILLS_API_LEVEL, 57);
     const { assert!(zerohead_core::API_LEVEL >= zerohead_core::PERSONAL_SKILLS_API_LEVEL) };
     let server = TestServer::start_unconnected().await;
     let mut client = server.client().await;
