@@ -559,3 +559,10 @@ export const CHAT_VOICE_NOTES_API_LEVEL = 54;
 export function hasChatVoiceNotes(server: ServerInfo | null): boolean {
   return (server?.apiLevel ?? 0) >= CHAT_VOICE_NOTES_API_LEVEL;
 }
+
+/** Note action checks and source links on outside calls. */
+export const ACTION_POLICY_API_LEVEL = 55;
+
+export function hasActionPolicy(server: ServerInfo | null): boolean {
+  return (server?.apiLevel ?? 0) >= ACTION_POLICY_API_LEVEL;
+}

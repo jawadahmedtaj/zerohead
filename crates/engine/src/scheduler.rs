@@ -518,11 +518,12 @@ impl Engine {
                 );
             }
             *free -= 1;
-            let context = RunContext {
+            let mut context = RunContext {
                 company_id: company_id.clone(),
                 run_id: run.id,
                 agent_id: agent.id.clone(),
                 task_id: wakeup.task_id,
+                source_note_path: None,
                 cwd: None,
             };
             let notes = match db.approval_notes(&agent.id, context.task_id.as_ref()) {
@@ -539,7 +540,7 @@ impl Engine {
                     continue;
                 }
             };
-            match self.brief(company_id, db, &agent, task, &notes) {
+            match self.brief(&mut context, db, &agent, task, &notes) {
                 Ok((prompt, cwd, worktree_target, sandbox_project)) => {
                     planned.push(Planned {
                         context,
@@ -571,7 +572,7 @@ impl Engine {
     #[allow(clippy::type_complexity)]
     fn brief(
         &self,
-        company_id: &CompanyId,
+        context: &mut RunContext,
         db: &CompanyDb,
         agent: &Agent,
         task: Option<Task>,
@@ -582,6 +583,7 @@ impl Engine {
         Option<(Project, Task)>,
         Option<Project>,
     )> {
+        let company_id = &context.company_id;
         let project = match task.as_ref().and_then(|task| task.project_id.as_ref()) {
             Some(project_id) => Some(db.get_project(project_id)?),
             None => None,
@@ -628,6 +630,7 @@ impl Engine {
         let brief = match task {
             Some(task) => {
                 let comments = db.list_comments(&task.id)?;
+                context.source_note_path = crate::action_policy::source_note_path(&task, &comments);
                 let is_chat = task.kind == zerohead_core::TaskKind::Chat;
                 let chat_turns = if is_chat {
                     build_chat_turns(db, &task.id, &agent.id, &comments)
@@ -1917,6 +1920,7 @@ mod tests {
             run_id: run.id.clone(),
             agent_id: agent.id.clone(),
             task_id: None,
+            source_note_path: None,
             cwd: None,
         };
         engine.mark_started(&context, &[]);

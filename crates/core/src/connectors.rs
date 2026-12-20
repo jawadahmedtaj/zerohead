@@ -366,6 +366,8 @@ pub struct ExternalAction {
     /// An approved approval stops working then, whether or not it was used.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expires_at: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_note_path: Option<String>,
 }
 
 // Client method params and results.

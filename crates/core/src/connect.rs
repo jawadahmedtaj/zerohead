@@ -146,7 +146,11 @@ use crate::ids::{AttachmentId, DeviceId, RemoteId, StandaloneChatId, StandaloneC
 /// 54: chat bridge voice-to-note routing (`ChatVoiceTarget`, `ChatBridgeConfig.voice_target`),
 /// shared install-level voice transcription in chat bridge, `voice_save_note` confirm callback,
 /// and the `/note` DM command.
-pub const API_LEVEL: u32 = 54;
+/// 55: action policy checks and source notes on external approvals.
+pub const API_LEVEL: u32 = 55;
+
+/// API level that introduced note action checks and approval links.
+pub const ACTION_POLICY_API_LEVEL: u32 = 55;
 
 /// API level that introduced Quick Capture, shared voice config, and `people.resolve`.
 pub const QUICK_CAPTURE_API_LEVEL: u32 = 53;

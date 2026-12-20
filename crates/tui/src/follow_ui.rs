@@ -344,6 +344,9 @@ fn render_approval(
             format!("Calls {} on {}.", external.tool, external.connector_name),
             palette,
         ));
+        if let Some(source) = crate::actions::source_note_line(external) {
+            lines.push(muted_line(source, palette));
+        }
         lines.push(text_line(external.arguments_summary.clone(), palette));
         lines.push(text_line(EXTERNAL_ONCE_ONLY, palette));
     } else if let Some(hire) = &approval.hire {

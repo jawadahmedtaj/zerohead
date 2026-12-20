@@ -3,6 +3,7 @@
 //! Everything here is synchronous and meant for blocking threads, except [`Engine::tick`],
 //! [`Engine::start`] and [`Engine::shutdown`].
 
+pub mod action_policy;
 pub mod agent_config;
 mod anomaly;
 mod approvals;
@@ -164,6 +165,8 @@ pub struct RunContext {
     pub run_id: RunId,
     pub agent_id: AgentId,
     pub task_id: Option<TaskId>,
+    /// Untrusted capture marker from this run’s task or chat turn. Validate before use.
+    pub source_note_path: Option<String>,
     /// Resolved working directory of the run (agent home, project path, or per-task worktree).
     pub cwd: Option<std::path::PathBuf>,
 }

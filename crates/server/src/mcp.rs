@@ -189,7 +189,7 @@ struct Tool {
     required: &'static [&'static str],
 }
 
-const TOOLS: [Tool; 48] = [
+const TOOLS: [Tool; 49] = [
     Tool {
         name: "task_get",
         description: "Read a task with its comments and blockers. Only tasks assigned to you \
@@ -308,6 +308,12 @@ const TOOLS: [Tool; 48] = [
                       pages using exact, trigram, and phonetic matching.",
         properties: r#"{"query": {"type": "string"}, "limit": {"type": "integer", "minimum": 1, "maximum": 50}}"#,
         required: &["query"],
+    },
+    Tool {
+        name: "action_check_policy",
+        description: "Check a proposed connector action before drafting it. Include the source note path for a capture. This never sends the action or requests approval.",
+        properties: r#"{"connector_slug":{"type":"string"},"tool":{"type":"string"},"arguments":{"type":"object"},"source_note_path":{"type":"string"}}"#,
+        required: &["connector_slug", "tool", "arguments"],
     },
     Tool {
         name: "approval_request",
@@ -683,7 +689,7 @@ const FULL_SUBAGENT_TOOLS: [Tool; 11] = [
 ];
 
 /// The names of every zerohead tool, the gated ones after the fixed ones.
-const TOOL_NAMES: [&str; 59] = [
+const TOOL_NAMES: [&str; 60] = [
     "task_get",
     "task_list_mine",
     "task_list_below",
@@ -700,6 +706,7 @@ const TOOL_NAMES: [&str; 59] = [
     "memory_read",
     "memory_write",
     "people_resolve",
+    "action_check_policy",
     "approval_request",
     "approval_run",
     "set_my_instructions",
@@ -871,6 +878,7 @@ fn call_tool(state: &AppState, context: &RunContext, name: &str, arguments: Valu
         "memory_list" => parse(arguments).and_then(|args| caller.memory_list(args)),
         "memory_read" => parse(arguments).and_then(|args| caller.memory_read(args)),
         "memory_write" => parse(arguments).and_then(|args| caller.memory_write(args)),
+        "action_check_policy" => parse(arguments).and_then(|args| caller.action_check_policy(args)),
         "people_resolve" => parse(arguments).and_then(|args| caller.people_resolve(args)),
         "approval_request" => parse(arguments).and_then(|args| caller.approval_request(args)),
         "set_my_instructions" => parse(arguments).and_then(|args| caller.set_my_instructions(args)),
@@ -1111,6 +1119,14 @@ struct MemorySearch {
 #[derive(Deserialize)]
 struct MemoryList {
     folder: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct ActionCheckPolicy {
+    connector_slug: String,
+    tool: String,
+    arguments: Value,
+    source_note_path: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -3758,6 +3774,58 @@ impl Caller<'_> {
         Ok(json!({"pages": pages}).to_string())
     }
 
+    fn action_check_policy(&self, args: ActionCheckPolicy) -> ToolOutcome {
+        if args.connector_slug.trim().is_empty()
+            || args.tool.trim().is_empty()
+            || !args.arguments.is_object()
+        {
+            return Err("Provide a connector slug, tool name and an arguments object.".into());
+        }
+        let agent = self
+            .db
+            .get_working_agent(&self.context.agent_id)
+            .map_err(|e| e.to_string())?;
+        let active = self.context.source_note_path.as_deref();
+        let path = args.source_note_path.as_deref().or(active);
+        // A previous capture can be checked explicitly, but never changes which
+        // note gates a direct call in this run.
+        if agent.independent
+            && let Some(requested) = path
+            && path != active
+        {
+            let outside = "That source note is outside this run.";
+            let task_id = self.context.task_id.as_ref().ok_or(outside)?;
+            let task = self.db.get_task(task_id).map_err(|_| outside)?;
+            if task.kind != TaskKind::Chat || task.assignee_agent_id.as_ref() != Some(&agent.id) {
+                return Err(outside.into());
+            }
+            let comments = self.db.list_comments(task_id).map_err(|_| outside)?;
+            if !zerohead_engine::action_policy::chat_capture_paths(&comments)
+                .any(|p| p == requested)
+            {
+                return Err(outside.into());
+            }
+        }
+        let access = self
+            .state
+            .connectors
+            .access(&self.state.store, &self.context.company_id, self.db)
+            .map_err(|_| "Connector arguments could not be checked.")?;
+        if access.arguments_contain_credential(&args.arguments) {
+            return Err("The arguments contain a connector credential.".into());
+        }
+        let outcome = crate::connectors::check_action_policy(
+            self.state,
+            self.context,
+            &agent,
+            (&args.connector_slug, None),
+            &args.tool,
+            &args.arguments,
+            path,
+        )?;
+        Ok(json!(outcome).to_string())
+    }
+
     fn people_resolve(&self, args: PeopleResolve) -> ToolOutcome {
         if args.query.chars().count() > crate::capture::MAX_QUERY_CHARS {
             return Err(format!(
@@ -4638,10 +4706,10 @@ mod tests {
             .iter()
             .map(|tool| tool["name"].as_str().unwrap())
             .collect();
-        assert_eq!(names.len(), 48);
+        assert_eq!(names.len(), 49);
         let gated = tool_list(true);
-        assert_eq!(gated.len(), 59);
-        for tool in &gated[48..] {
+        assert_eq!(gated.len(), 60);
+        for tool in &gated[49..] {
             assert!(
                 FULL_SUBAGENT_TOOLS
                     .iter()
