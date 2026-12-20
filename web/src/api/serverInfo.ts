@@ -573,3 +573,21 @@ export const NOTE_RECALL_API_LEVEL = 56;
 export function hasNoteRecall(server: ServerInfo | null): boolean {
   return (server?.apiLevel ?? 0) >= NOTE_RECALL_API_LEVEL;
 }
+
+export const PERSONAL_SKILLS_API_LEVEL = 57;
+
+export function hasPersonalSkills(server: ServerInfo | null): boolean {
+  return (server?.apiLevel ?? 0) >= PERSONAL_SKILLS_API_LEVEL;
+}
+
+export const SLASH_COMMANDS_API_LEVEL = 58;
+
+export function hasSlashCommands(server: ServerInfo | null): boolean {
+  return (server?.apiLevel ?? 0) >= SLASH_COMMANDS_API_LEVEL;
+}
+
+export const SLASH_DISPATCH_API_LEVEL = 59;
+
+export function hasSlashDispatch(server: ServerInfo | null): boolean {
+  return (server?.apiLevel ?? 0) >= SLASH_DISPATCH_API_LEVEL;
+}

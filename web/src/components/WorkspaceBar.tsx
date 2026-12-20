@@ -7,6 +7,7 @@ import {
   hasAgentProjects,
   hasAssistants,
   hasNoteRecall,
+  hasPersonalSkills,
   hasQuickCapture,
   hasSkills,
   hasStandaloneChat,
@@ -75,6 +76,7 @@ export function WorkspaceBar({ companyId, companyName, navigation, agents, tasks
   const destinations = [
     ...(companyId ? navigation : []),
     ...(hasStandaloneChat(server) ? [{ to: "/chat", label: "Chat" }] : []),
+    ...(hasPersonalSkills(server) ? [{ to: "/skills", label: "Skills" }] : []),
     ...visibleMoreItems(server, !!companyId),
     ...(companyId ? [{ to: "/runs", label: "Runs" }] : []),
   ];
@@ -215,7 +217,7 @@ export function WorkspaceBar({ companyId, companyName, navigation, agents, tasks
       })),
       ...(companyId
         ? [
-            ...(hasSkills(server) ? [{ to: "/memory/skills", label: "Skills" }] : []),
+            ...(hasSkills(server) && !hasPersonalSkills(server) ? [{ to: "/memory/skills", label: "Skills" }] : []),
             { to: "/memory/changes", label: "Memory changes" },
             { to: "/memory/proposals", label: "Memory proposals" },
             { to: "/budgets/costs", label: "Costs" },
