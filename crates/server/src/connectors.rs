@@ -28,6 +28,8 @@ use zerohead_core::{
     ConnectorsSetToolApprovalParams, ConnectorsTestParams, ConnectorsUpdateParams, Credential,
     Event, RpcError, enum_str,
 };
+use zerohead_engine::action_policy::{self, ActionPolicyInput, PolicyOutcome};
+use zerohead_engine::memory::MemoryScope;
 use zerohead_engine::{ApprovalAsk, EngineError, RunContext};
 use zerohead_store::{
     CompanyDb, ConnectorPatch, ExternalRequest, NewConnector, NewConnectorCall, Store,
@@ -174,7 +176,7 @@ impl ConnectorRuntime {
     /// by nobody until the owner fixes it. Always the whole company, even for an agent with
     /// no grant: the credentials of every connector are what a record's summary is redacted
     /// against.
-    fn access(
+    pub(crate) fn access(
         &self,
         store: &Store,
         company_id: &CompanyId,
@@ -1072,6 +1074,7 @@ enum Prepared {
     },
     /// The call is refused before anything is sent, and why, for the agent.
     Refused(String),
+    Held(String),
 }
 
 /// What the agent asked for.
@@ -1144,6 +1147,7 @@ async fn run_call(
     };
     let (access, approved) = match prepared {
         Ok(Ok(Prepared::Ready { access, approved })) => (*access, approved.map(|boxed| *boxed)),
+        Ok(Ok(Prepared::Held(result))) => return Ok(result),
         Ok(Ok(Prepared::Refused(why))) => return Err(why),
         Ok(Err(error)) => {
             tracing::error!(%error, "a connector call could not be prepared");
@@ -1344,6 +1348,93 @@ const TOOL_DISABLED: &str = "That tool is disabled on its connector. Nothing was
 const GRANT_GONE: &str = "You no longer hold a grant for that tool, so the approved call cannot \
     be made. Nothing was called.";
 
+/// Use the same live memory and pause checks for the advisory tool and the actual call.
+pub(crate) fn check_action_policy(
+    state: &AppState,
+    context: &RunContext,
+    agent: &zerohead_core::Agent,
+    connector: (&str, Option<&str>),
+    tool: &str,
+    arguments: &Value,
+    source_note_path: Option<&str>,
+) -> Result<PolicyOutcome, String> {
+    let scope = if source_note_path.is_some() {
+        MemoryScope::Company
+    } else {
+        MemoryScope::for_agent(agent)
+    };
+    let repo = state
+        .engine
+        .memory_in(&context.company_id, &scope)
+        .map_err(|_| "Memory is unavailable right now.")?;
+    let disambiguation_pending = source_note_path
+        .map(|path| repo.note_disambiguation_pending(path))
+        .transpose()
+        .map_err(|_| "Use a readable source_note_path under notes/ ending in .md.")?;
+    let people = repo
+        .list_people_meta()
+        .map_err(|_| "People could not be checked.")?;
+    Ok(action_policy::evaluate(&ActionPolicyInput {
+        connector_slug: connector.0,
+        connector_name: connector.1,
+        tool,
+        arguments,
+        source_note_path,
+        disambiguation_pending,
+        people_meta: Some(&people),
+        paused: agent.status == zerohead_core::AgentStatus::Paused,
+    }))
+}
+
+fn preflight(
+    state: &AppState,
+    context: &RunContext,
+    db: &CompanyDb,
+    connector: &zc::Connector,
+    tool: &str,
+    arguments: &Value,
+    path: &str,
+) -> Result<Option<Prepared>, String> {
+    if action_policy::is_read_only(tool) {
+        return Ok(None);
+    }
+    let agent = db
+        .get_working_agent(&context.agent_id)
+        .map_err(|e| e.to_string())?;
+    let config = connector.config();
+    let slug = connector
+        .composio()
+        .map_or(config.slug.as_str(), |c| c.toolkit.as_str());
+    let outcome = check_action_policy(
+        state,
+        context,
+        &agent,
+        (slug, Some(&config.name)),
+        tool,
+        arguments,
+        Some(path),
+    )
+    .unwrap_or_else(|guidance| PolicyOutcome::HoldNeedsInfo {
+        missing_fields: vec!["source_note_path".into()],
+        unresolved_people: vec![],
+        guidance,
+    });
+    if outcome == PolicyOutcome::AllowForApproval {
+        return Ok(None);
+    }
+    let result = json!(outcome);
+    // Only the disposition goes into activity. Recipient names and arguments stay private.
+    db.add_activity(
+        &Actor::Agent(context.agent_id.clone()),
+        "action_policy.held",
+        "connector",
+        &config.id,
+        json!({"run_id": context.run_id, "status": result["status"], "ok": false}),
+    )
+    .map_err(|e| e.to_string())?;
+    Ok(Some(Prepared::Held(result.to_string())))
+}
+
 /// Builds the company's access and, for a direct call, looks for an approval of exactly this
 /// call; for `approval_run`, checks the approval and finds what it covers.
 fn prepare(state: &AppState, context: &RunContext, source: &Source) -> Result<Prepared, String> {
@@ -1358,10 +1449,35 @@ fn prepare(state: &AppState, context: &RunContext, source: &Source) -> Result<Pr
         Source::Direct { name, arguments } => (name, arguments),
         Source::Approval(id) => {
             return match check_approval(state, context, &db, &access, id)? {
-                Ok(external) => Ok(Prepared::Ready {
-                    access: Box::new(access),
-                    approved: Some(Box::new((id.clone(), external))),
-                }),
+                Ok(external) => {
+                    let connector = access
+                        .connectors()
+                        .iter()
+                        .find(|c| c.config().id == external.connector_id)
+                        .ok_or(CONNECTOR_GONE)?;
+                    let origin = external.source_note_path.as_deref();
+                    let current = context
+                        .source_note_path
+                        .as_deref()
+                        .filter(|p| Some(*p) != origin);
+                    for path in origin.into_iter().chain(current) {
+                        if let Some(held) = preflight(
+                            state,
+                            context,
+                            &db,
+                            connector,
+                            &external.tool,
+                            &external.arguments,
+                            path,
+                        )? {
+                            return Ok(held);
+                        }
+                    }
+                    Ok(Prepared::Ready {
+                        access: Box::new(access),
+                        approved: Some(Box::new((id.clone(), external))),
+                    })
+                }
                 Err(why) => {
                     // A refusal is on the record too, as for every tool.
                     let details = json!({"run_id": context.run_id, "ok": false, "error": why});
@@ -1388,9 +1504,19 @@ fn prepare(state: &AppState, context: &RunContext, source: &Source) -> Result<Pr
                 .connectors()
                 .iter()
                 .find(|connector| connector.config().slug == slug)
-                .map(|connector| (connector.config(), tool))
+                .map(|connector| (connector, tool))
         });
-    let approved = match target {
+    if let (Some(path), Some((connector, tool))) = (context.source_note_path.as_deref(), target)
+        && connector.config().enabled
+        && connector.config().is_tool_enabled(tool)
+        && access.allows(context.agent_id.as_str(), &connector.config().id, tool)
+        // Let the gateway record BadArguments before policy can echo a recipient.
+        && !access.arguments_contain_credential(arguments)
+        && let Some(held) = preflight(state, context, &db, connector, tool, arguments, path)?
+    {
+        return Ok(held);
+    }
+    let approved = match target.map(|(c, tool)| (c.config(), tool)) {
         // Only a tool that still needs approval spends one. A rule the owner relaxed since
         // makes the call an ordinary one.
         Some((config, tool))
@@ -1404,6 +1530,7 @@ fn prepare(state: &AppState, context: &RunContext, source: &Source) -> Result<Pr
                     &config.id,
                     tool,
                     &zc::arguments_digest(arguments),
+                    context.source_note_path.as_deref(),
                 )
                 .map_err(|error| error.to_string())?
         }
@@ -1480,6 +1607,9 @@ fn check_approval(
     ) {
         return Ok(Err(GRANT_GONE));
     }
+    if access.arguments_contain_credential(&request.arguments) {
+        return Ok(Err("The stored arguments contain a connector credential."));
+    }
     Ok(Ok(request))
 }
 
@@ -1507,7 +1637,15 @@ async fn raise_approval(
     let context = context.clone();
     let request = request.clone();
     let result = tokio::task::spawn_blocking(move || {
+        let source_note_path = context.source_note_path.clone().filter(|path| {
+            !action_policy::is_read_only(&request.tool)
+                || state
+                    .engine
+                    .memory(&context.company_id)
+                    .is_ok_and(|repo| repo.note_disambiguation_pending(path).is_ok())
+        });
         let external = ExternalRequest {
+            source_note_path,
             agent_id: request.agent_id.clone(),
             connector_id: request.connector_id.clone(),
             connector_name: request.connector_name.clone(),

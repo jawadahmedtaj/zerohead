@@ -24,6 +24,12 @@ async fn company(client: &mut Client, name: &str) -> Value {
     client.ok("companies.create", json!({"name":name})).await["company"]["id"].clone()
 }
 
+#[test]
+fn slash_commands_are_available_from_api_level_58() {
+    assert_eq!(zerohead_core::SLASH_COMMANDS_API_LEVEL, 58);
+    const { assert!(zerohead_core::API_LEVEL >= zerohead_core::SLASH_COMMANDS_API_LEVEL) };
+}
+
 #[tokio::test]
 async fn refresh_omits_empty_cli_versions() {
     let server = TestServer::start_unconnected().await;
@@ -497,7 +503,7 @@ async fn wait_for_standalone_done(client: &mut Client, chat_id: &str) -> Value {
 
 #[tokio::test]
 async fn standalone_chat_control_commands_persist_notices_and_reset_context() {
-    assert_eq!(zerohead_core::SLASH_DISPATCH_API_LEVEL, 56);
+    assert_eq!(zerohead_core::SLASH_DISPATCH_API_LEVEL, 59);
     const { assert!(zerohead_core::API_LEVEL >= zerohead_core::SLASH_DISPATCH_API_LEVEL) };
 
     let server = TestServer::start().await;

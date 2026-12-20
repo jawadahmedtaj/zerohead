@@ -588,12 +588,7 @@ fn audio_finish(
         return Err(RpcError::conflict("voice transcription was cancelled").into());
     }
     let people_matches = if let Some(cid) = company_id {
-        let (repo, _) = rpc::open_memory(state, &cid, None, Access::Read)?;
-        let people = repo.list_people_meta().map_err(rpc::memory_err(&repo))?;
-        resolve_mentions(&people, &transcript, DEFAULT_MAX_CANDIDATES)
-            .into_iter()
-            .map(to_core_resolution)
-            .collect()
+        resolve_mentions_for_company(state, &cid, &transcript)?
     } else {
         Vec::new()
     };
@@ -605,6 +600,21 @@ fn audio_finish(
     })
 }
 
+/// Extracts candidate person mentions from `text` and resolves them against `company_id`'s
+/// `people/` index using the shared 3-tier resolver.
+pub(crate) fn resolve_mentions_for_company(
+    state: &AppState,
+    company_id: &CompanyId,
+    text: &str,
+) -> Outcome<Vec<PeopleResolutionResult>> {
+    let (repo, _) = rpc::open_memory(state, company_id, None, Access::Read)?;
+    let people = repo.list_people_meta().map_err(rpc::memory_err(&repo))?;
+    Ok(resolve_mentions(&people, text, DEFAULT_MAX_CANDIDATES)
+        .into_iter()
+        .map(to_core_resolution)
+        .collect())
+}
+
 fn check_max_chars(value: &str, max: usize, field: &str) -> Outcome<()> {
     if value.chars().count() > max {
         return Err(RpcError::invalid(format!("`{field}` exceeds {max} characters")).into());
@@ -612,9 +622,70 @@ fn check_max_chars(value: &str, max: usize, field: &str) -> Outcome<()> {
     Ok(())
 }
 
-fn capture_create(state: &AppState, p: CaptureCreateParams) -> Outcome<CaptureCreateResult> {
+/// Validates that `text` is non-empty and that the rendered note Markdown (including YAML
+/// frontmatter and `# <title>` heading) fits within [`zerohead_memory::MAX_PAGE_BYTES`].
+pub(crate) fn validate_rendered_capture_note(
+    text: &str,
+    title: Option<&str>,
+    note_fm: &NoteFrontmatter,
+) -> Outcome<()> {
+    if text.trim().is_empty() {
+        return Err(RpcError::invalid("`text` cannot be empty").into());
+    }
+    if text.len() > zerohead_memory::MAX_PAGE_BYTES {
+        return Err(RpcError::invalid(format!(
+            "note text exceeds the {} KiB limit",
+            zerohead_memory::MAX_PAGE_BYTES / 1024
+        ))
+        .into());
+    }
+    let resolved_title = title
+        .map(str::trim)
+        .filter(|t| !t.is_empty())
+        .map(str::to_owned)
+        .unwrap_or_else(|| derive_note_title(text));
+    let rendered = zerohead_memory::render_note_document(note_fm, &resolved_title, text);
+    if rendered.len() > zerohead_memory::MAX_PAGE_BYTES {
+        return Err(RpcError::invalid(format!(
+            "note exceeds the {} KiB memory page limit",
+            zerohead_memory::MAX_PAGE_BYTES / 1024
+        ))
+        .into());
+    }
+    Ok(())
+}
+
+/// Validates capture text is non-empty and fits within the memory page size bound (including
+/// base frontmatter and derived title heading).
+pub(crate) fn validate_capture_text(
+    text: &str,
+    source: &str,
+    audio_duration_s: Option<u32>,
+) -> Outcome<()> {
+    let base_fm = NoteFrontmatter {
+        captured_at: now_ms(),
+        source: source.to_owned(),
+        people: Vec::new(),
+        tags: Vec::new(),
+        audio_duration_s,
+        disambiguation_pending: false,
+    };
+    validate_rendered_capture_note(text, None, &base_fm)
+}
+
+pub(crate) fn capture_create(
+    state: &AppState,
+    p: CaptureCreateParams,
+) -> Outcome<CaptureCreateResult> {
     if p.text.trim().is_empty() {
         return Err(RpcError::invalid("`text` cannot be empty").into());
+    }
+    if p.text.len() > zerohead_memory::MAX_PAGE_BYTES {
+        return Err(RpcError::invalid(format!(
+            "note text exceeds the {} KiB limit",
+            zerohead_memory::MAX_PAGE_BYTES / 1024
+        ))
+        .into());
     }
     let source = p.source.trim();
     if source.is_empty() || source.contains(['\r', '\n']) || source.chars().count() > 64 {
@@ -769,6 +840,7 @@ fn capture_create(state: &AppState, p: CaptureCreateParams) -> Outcome<CaptureCr
         audio_duration_s: p.audio_duration_s,
         disambiguation_pending: p.disambiguation_pending.unwrap_or(false),
     };
+    validate_rendered_capture_note(&p.text, Some(&title), &note_fm)?;
 
     let (repo, scope) = rpc::open_memory(state, &p.company_id, None, Access::Write)?;
     let written = repo

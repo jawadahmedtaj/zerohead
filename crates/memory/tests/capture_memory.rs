@@ -625,3 +625,21 @@ fn rollback_unstages_files_on_pre_commit_partial_staging_failure() {
         String::from_utf8_lossy(&status.stdout)
     );
 }
+
+#[test]
+fn malformed_pending_stays_indexable_but_cannot_clear_a_write() {
+    let dir = tempfile::tempdir().unwrap();
+    let repo = MemoryRepo::open(dir.path()).unwrap();
+    let path = "notes/meeting.md";
+    for value in ["truee", "pending", "[true]"] {
+        repo.write(
+            path,
+            &format!("---\ndisambiguation_pending: {value}\n---\n# Meeting"),
+            &author(),
+            "Edit note",
+        )
+        .unwrap();
+        assert_eq!(repo.list_notes_meta().unwrap().len(), 1);
+        assert!(repo.note_disambiguation_pending(path).is_err(), "{value}");
+    }
+}
