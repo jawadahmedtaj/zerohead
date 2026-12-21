@@ -643,7 +643,7 @@ function BrowserPolicyForm({
           <Field
             label="Domain allowlist"
             htmlFor="browser-allowed-domains"
-            hint="One domain per line (e.g. `example.com` or `*.docs.example.com`). Leave empty to permit any public domain."
+            hint="One domain per line (for example, example.com or *.docs.example.com). Leave empty to permit any public domain."
           >
             <Textarea
               id="browser-allowed-domains"
@@ -695,8 +695,11 @@ function BrowserPolicyForm({
                 Allow localhost dev previews
               </span>
               <span className="block text-xs text-[var(--text-secondary)]">
-                Permits loopback addresses (`localhost`, `*.localhost`, `127.0.0.1`, `::1`) for
-                local web development. Private LAN and cloud metadata IPs remain blocked.
+                Permits loopback addresses (<code className="font-mono text-[0.95em]">localhost</code>,{" "}
+                <code className="font-mono text-[0.95em]">*.localhost</code>,{" "}
+                <code className="font-mono text-[0.95em]">127.0.0.1</code>,{" "}
+                <code className="font-mono text-[0.95em]">::1</code>) for local web development.
+                Private LAN and cloud metadata IPs remain blocked.
               </span>
             </span>
           </label>

@@ -140,6 +140,54 @@ describe("BrowserViewerDrawer", () => {
     });
   });
 
+  it("resets frame sequence counter on rewatch so fresh seq=1 frames render after collapse and reopen", async () => {
+    const drawImage = vi.fn();
+    vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue({
+      drawImage,
+    } as unknown as CanvasRenderingContext2D);
+    vi.stubGlobal(
+      "createImageBitmap",
+      vi.fn().mockResolvedValue({ close: vi.fn() }),
+    );
+
+    const { emitInstall } = await mountTask();
+    await screen.findByTestId("browser-viewer-drawer");
+
+    // Expand viewer and receive seq=5
+    fireEvent.click(screen.getByRole("button", { name: /Managed browser active/ }));
+    await screen.findByText(/Local stream · up to 12 fps/);
+    await emitInstall("browser.frame", {
+      company_id: COMPANY.id,
+      tab_id: "tab-1",
+      mime_type: "image/jpeg",
+      data_base64: "AQID",
+      width: 1280,
+      height: 720,
+      seq: 5,
+      timestamp_ms: 1000,
+    });
+    await waitFor(() => expect(drawImage).toHaveBeenCalledTimes(1));
+    expect(screen.getByText(/frame #5/)).toBeInTheDocument();
+
+    // Collapse and re-expand viewer (server restarts watcher seq at 1)
+    fireEvent.click(screen.getByRole("button", { name: /Managed browser active/ }));
+    fireEvent.click(screen.getByRole("button", { name: /Managed browser active/ }));
+    await screen.findByText(/Local stream · up to 12 fps/);
+
+    await emitInstall("browser.frame", {
+      company_id: COMPANY.id,
+      tab_id: "tab-1",
+      mime_type: "image/jpeg",
+      data_base64: "BAUG",
+      width: 1280,
+      height: 720,
+      seq: 1,
+      timestamp_ms: 2000,
+    });
+    await waitFor(() => expect(drawImage).toHaveBeenCalledTimes(2));
+    expect(screen.getByText(/frame #1/)).toBeInTheDocument();
+  });
+
   it("shows amber attention banner on takeover requested, supports active takeover navigation/input/handback, and stops browser", async () => {
     let session: BrowserSessionSummary = {
       ...ACTIVE_SESSION,

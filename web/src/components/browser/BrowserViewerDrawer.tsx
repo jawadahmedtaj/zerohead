@@ -182,6 +182,19 @@ export function BrowserViewerDrawer({
     }
   }, [session?.url, editingUrl]);
 
+  // Reset frame state when switching companies or when the session becomes inactive.
+  useEffect(() => {
+    if (!session?.active) {
+      latestSeqRef.current = 0;
+      setFrameInfo(null);
+    }
+  }, [companyId, session?.active]);
+
+  useEffect(() => {
+    latestSeqRef.current = 0;
+    setFrameInfo(null);
+  }, [companyId]);
+
   // Subscribe to screencast frames only while the drawer is expanded and the session is active.
   useEffect(() => {
     if (!supported || !open || !session?.active) {
@@ -190,6 +203,7 @@ export function BrowserViewerDrawer({
     }
 
     let cancelled = false;
+    latestSeqRef.current = 0;
     setActionError(null);
 
     const drawFrame = async (

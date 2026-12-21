@@ -161,7 +161,8 @@ describe("Managed browser settings card", () => {
       }),
     });
 
-    await screen.findByTestId("browser-policy-form");
+    const policyForm = await screen.findByTestId("browser-policy-form");
+    expect(policyForm.textContent).not.toContain("`");
     fireEvent.click(screen.getByLabelText(/All writes/));
     fireEvent.change(screen.getByLabelText("Domain allowlist"), {
       target: { value: "Example.com\n*.docs.example.com" },
