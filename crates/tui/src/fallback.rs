@@ -332,6 +332,7 @@ pub fn fallback_key(d: &mut FallbackDialog, key: KeyEvent, company_id: &CompanyI
                 workspace_mode: None,
                 fallback_mode: Some(Some(d.mode)),
                 full_subagent_control: None,
+                browser_enabled: None,
                 project_ids: None,
                 default_project_id: None,
             })))

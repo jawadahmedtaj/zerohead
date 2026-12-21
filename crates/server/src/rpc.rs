@@ -890,7 +890,11 @@ fn agents_create(state: &AppState, p: AgentsCreateParams) -> Outcome<AgentResult
                 zerohead_engine::hiring::intro_task_description(&title),
             )
         };
-        let (agent, task) = db.create_agent_with_introduction(new, &intro_title, &description)?;
+        let (mut agent, task) =
+            db.create_agent_with_introduction(new, &intro_title, &description)?;
+        if p.browser_enabled == Some(true) {
+            agent = db.set_agent_browser_enabled(&agent.id, true)?;
+        }
         state.engine.publish(
             &p.company_id,
             Event::AgentCreated {
@@ -902,7 +906,10 @@ fn agents_create(state: &AppState, p: AgentsCreateParams) -> Outcome<AgentResult
             .publish(&p.company_id, Event::TaskCreated { task });
         agent
     } else {
-        let agent = db.create_agent(new)?;
+        let mut agent = db.create_agent(new)?;
+        if p.browser_enabled == Some(true) {
+            agent = db.set_agent_browser_enabled(&agent.id, true)?;
+        }
         announce_agent(state, &p.company_id, &db, &agent, true)?;
         agent
     };
@@ -931,6 +938,7 @@ fn agents_update(state: &AppState, p: AgentsUpdateParams) -> Outcome<AgentResult
         && p.project_ids.is_none()
         && p.default_project_id.is_none()
         && p.full_subagent_control.is_none()
+        && p.browser_enabled.is_none()
     {
         let agent = state
             .engine
@@ -1009,6 +1017,9 @@ fn agents_update(state: &AppState, p: AgentsUpdateParams) -> Outcome<AgentResult
     }
     if let Some(full_control) = p.full_subagent_control {
         agent.full_subagent_control = full_control;
+    }
+    if let Some(browser_enabled) = p.browser_enabled {
+        agent.browser_enabled = browser_enabled;
     }
     if p.project_ids.is_some() || p.default_project_id.is_some() {
         let (project_ids, default_project_id) = normalize_agent_projects(

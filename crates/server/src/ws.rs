@@ -1,7 +1,7 @@
 //! The client protocol socket (design section 3): requests and responses, plus events for the
 //! companies a connection subscribed to.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::future::Future;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
@@ -170,6 +170,10 @@ pub(crate) struct Session {
     /// A session that came through the relay, from another device. It may not mint access
     /// (a code, an account link): that is done on the computer itself.
     remote: bool,
+    /// Active browser screencast watchers owned by this connection (`company_id -> watcher_id`).
+    watched_browsers: HashMap<CompanyId, u64>,
+    /// Per-connection sender for `browser.frame` events (populated inside `serve`).
+    browser_frames_tx: Option<tokio::sync::mpsc::Sender<crate::browser::BrowserFrameEvent>>,
 }
 
 impl Session {
@@ -218,7 +222,34 @@ pub(crate) async fn serve<T: Transport>(
     transport: &mut T,
     state: &AppState,
     mut session: Session,
+    unauthenticated: Option<UnauthenticatedSocket>,
+) -> Stop {
+    let (browser_frames_tx, browser_frames_rx) = tokio::sync::mpsc::channel(16);
+    session.browser_frames_tx = Some(browser_frames_tx);
+    let stop = serve_inner(
+        transport,
+        state,
+        &mut session,
+        unauthenticated,
+        browser_frames_rx,
+    )
+    .await;
+    if !session.watched_browsers.is_empty() {
+        state
+            .browser
+            .unwatch_connection(&session.watched_browsers)
+            .await;
+        session.watched_browsers.clear();
+    }
+    stop
+}
+
+async fn serve_inner<T: Transport>(
+    transport: &mut T,
+    state: &AppState,
+    session: &mut Session,
     mut unauthenticated: Option<UnauthenticatedSocket>,
+    mut browser_frames_rx: tokio::sync::mpsc::Receiver<crate::browser::BrowserFrameEvent>,
 ) -> Stop {
     // `connectors.test` waits on an outside server for as long as 30 seconds, so it runs on a
     // task of its own and answers when it finishes; the connection serves everything else
@@ -237,6 +268,7 @@ pub(crate) async fn serve<T: Transport>(
     let mut openrouter_events = state.openrouter.subscribe();
     let mut chat_events = state.chat.subscribe();
     let mut voice_events = state.voice.subscribe();
+    let mut browser_session_events = state.browser.subscribe_sessions();
     let mut install_events = state.install_events.subscribe();
     let mut remote_lists = state.connect.subscribe_remotes();
     let mut revoked = state.revoked.subscribe();
@@ -348,7 +380,7 @@ pub(crate) async fn serve<T: Transport>(
                     });
                     continue;
                 }
-                let response = respond(state, &mut session, text.as_str()).await;
+                let response = respond(state, session, text.as_str()).await;
                 if session.device.is_some()
                     && let Some(slot) = unauthenticated.as_mut()
                 {
@@ -518,6 +550,49 @@ pub(crate) async fn serve<T: Transport>(
                 Err(RecvError::Lagged(_)) => continue,
                 Err(RecvError::Closed) => return Stop::Ended(Ended::ServerStopping),
             },
+            event = browser_session_events.recv() => match event {
+                Ok(summary) => {
+                    let Some(device) = &session.device else { continue };
+                    if !still_there(state, device, &mut checked_at).await {
+                        return Stop::Ended(Ended::Revoked);
+                    }
+                    session.seq += 1;
+                    let frame = InstallEventFrame {
+                        seq: session.seq,
+                        event: InstallEvent::BrowserSessionChanged {
+                            session: Box::new(summary),
+                        },
+                    };
+                    if send(transport, &frame).await.is_err() {
+                        return Stop::Ended(Ended::Gone);
+                    }
+                }
+                Err(RecvError::Lagged(_)) => continue,
+                Err(RecvError::Closed) => return Stop::Ended(Ended::ServerStopping),
+            },
+            Some(bframe) = browser_frames_rx.recv() => {
+                let Some(device) = &session.device else { continue };
+                if !still_there(state, device, &mut checked_at).await {
+                    return Stop::Ended(Ended::Revoked);
+                }
+                session.seq += 1;
+                let frame = InstallEventFrame {
+                    seq: session.seq,
+                    event: InstallEvent::BrowserFrame {
+                        company_id: bframe.company_id,
+                        tab_id: bframe.tab_id,
+                        mime_type: bframe.mime_type,
+                        data_base64: bframe.data_base64,
+                        width: bframe.width,
+                        height: bframe.height,
+                        seq: bframe.seq,
+                        timestamp_ms: bframe.timestamp_ms,
+                    },
+                };
+                if send(transport, &frame).await.is_err() {
+                    return Stop::Ended(Ended::Gone);
+                }
+            }
             event = install_events.recv() => match event {
                 Ok(ev) => {
                     let Some(device) = &session.device else { continue };
@@ -1249,6 +1324,74 @@ async fn handle(
             .await?;
             let cancel = state.shutdown.child_token();
             crate::composio::dispatch(&state, &method, raw, session.remote, &cancel).await
+        }
+        "browser.watch" => {
+            let checked = state.clone();
+            blocking(move || {
+                if !checked.store.device_exists(&device)? {
+                    return Err(RpcError::unauthenticated("this device was revoked").into());
+                }
+                Ok(())
+            })
+            .await?;
+            let p: zerohead_core::BrowserWatchParams = params(raw)?;
+            let verify_state = state.clone();
+            let verify_cid = p.company_id.clone();
+            blocking(move || {
+                let _ = verify_state.store.get_company(&verify_cid)?;
+                Ok(())
+            })
+            .await?;
+            if let Some(prev_id) = session.watched_browsers.remove(&p.company_id) {
+                let _ = state.browser.unwatch(&p.company_id, prev_id).await;
+            }
+            let Some(tx) = session.browser_frames_tx.clone() else {
+                return Err(RpcError::internal("browser frame channel unavailable").into());
+            };
+            let (watcher_id, res) = state
+                .browser
+                .watch(&p.company_id, session.remote, &p, tx)
+                .await;
+            session.watched_browsers.insert(p.company_id, watcher_id);
+            rpc::result(res)
+        }
+        "browser.unwatch" => {
+            let checked = state.clone();
+            blocking(move || {
+                if !checked.store.device_exists(&device)? {
+                    return Err(RpcError::unauthenticated("this device was revoked").into());
+                }
+                Ok(())
+            })
+            .await?;
+            let p: zerohead_core::BrowserUnwatchParams = params(raw)?;
+            let summary = if let Some(watcher_id) = session.watched_browsers.remove(&p.company_id) {
+                state.browser.unwatch(&p.company_id, watcher_id).await
+            } else {
+                state.browser.session_summary(&p.company_id).await
+            };
+            rpc::result(zerohead_core::BrowserSessionResult { session: summary })
+        }
+        "browser.status"
+        | "browser.config_get"
+        | "browser.config_set"
+        | "browser.policy_get"
+        | "browser.policy_set"
+        | "browser.profile_reset"
+        | "browser.sessions"
+        | "browser.takeover"
+        | "browser.input"
+        | "browser.handback"
+        | "browser.stop" => {
+            let checked = state.clone();
+            blocking(move || {
+                if !checked.store.device_exists(&device)? {
+                    return Err(RpcError::unauthenticated("this device was revoked").into());
+                }
+                Ok(())
+            })
+            .await?;
+            crate::browser::dispatch_rpc(&state, &method, raw, session.remote).await
         }
         _ => {
             let remote = session.remote;

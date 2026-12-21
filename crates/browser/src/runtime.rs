@@ -8,25 +8,30 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
+use base64::Engine as _;
 use process_wrap::tokio::{ChildWrapper, CommandWrap, KillOnDrop};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, Signal, System, UpdateKind};
 use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::process::Command;
-use tokio::sync::{Mutex, RwLock};
+use tokio::sync::{Mutex, RwLock, broadcast};
 use tokio::task::JoinHandle;
 use zerohead_core::{
     BrowserConfig, BrowserPolicy, BrowserProfileInfo, BrowserRuntimeProcessInfo, now_ms,
 };
 
-use crate::ax::{AxSerializeOptions, AxSnapshot, serialize_ax_tree};
+use crate::ax::{AxNodeRef, AxSerializeOptions, AxSnapshot, serialize_ax_tree};
 use crate::cdp::{CdpClient, CdpEvent};
 use crate::diagnostics::{
     BrowserDiagnosticsExport, DEFAULT_DIAGNOSTICS_CAPACITY, DiagnosticsCollector,
     DiagnosticsTabSummary,
 };
 use crate::discovery::{detect_browser_binary, is_windows_exe, is_wsl};
+use crate::input::{
+    CapturedScreenshot, MAX_WAIT_MS, MODIFIER_CTRL, ScreencastFrame, image_dimensions,
+    parse_key_chord,
+};
 use crate::security::{HostResolver, SystemDnsResolver, validate_navigation_url};
 use crate::{BrowserError, Result};
 
@@ -103,6 +108,17 @@ pub fn validate_company_id(company_id: &str) -> Result<()> {
 pub fn company_profile_dir(data_dir: &Path, company_id: &str) -> Result<PathBuf> {
     validate_company_id(company_id)?;
     Ok(data_dir.join("companies").join(company_id).join("browser"))
+}
+
+/// Removes a company's isolated browser profile directory (`<data dir>/companies/<id>/browser`)
+/// after validating `company_id`. Returns `true` if a directory existed and was removed.
+pub fn remove_company_profile_dir(data_dir: &Path, company_id: &str) -> Result<bool> {
+    let dir = company_profile_dir(data_dir, company_id)?;
+    if !dir.exists() {
+        return Ok(false);
+    }
+    std::fs::remove_dir_all(&dir)?;
+    Ok(true)
 }
 
 /// Returns the runtime metadata directory: `<data dir>/browser/runtime`.
@@ -413,6 +429,7 @@ pub struct BrowserSession {
     global_pages: Arc<AtomicU32>,
     max_concurrent_pages: Arc<AtomicU32>,
     last_activity: Arc<Mutex<Instant>>,
+    screencast_frames: broadcast::Sender<ScreencastFrame>,
     event_router: Mutex<Option<JoinHandle<()>>>,
     process: Mutex<Option<ManagedChild>>,
 }
@@ -476,6 +493,7 @@ impl BrowserSession {
             DEFAULT_DIAGNOSTICS_CAPACITY,
         )));
         let last_activity = Arc::new(Mutex::new(Instant::now()));
+        let (screencast_frames, _) = broadcast::channel(64);
 
         let router_handle = spawn_event_router(
             cdp.clone(),
@@ -483,6 +501,7 @@ impl BrowserSession {
             Arc::clone(&resolver),
             Arc::clone(&state),
             Arc::clone(&diagnostics),
+            screencast_frames.clone(),
         );
 
         Self {
@@ -497,6 +516,7 @@ impl BrowserSession {
             global_pages,
             max_concurrent_pages,
             last_activity,
+            screencast_frames,
             event_router: Mutex::new(Some(router_handle)),
             process: Mutex::new(process),
         }
@@ -658,6 +678,19 @@ impl BrowserSession {
                     }),
                 )
                 .await?;
+            // Auto-attach to popup / child targets (window.open, target="_blank", OOPIFs) paused
+            // on start so Fetch.enable and URL policy checks always run before any request fires.
+            self.cdp
+                .send_to_session(
+                    &session_id,
+                    "Target.setAutoAttach",
+                    json!({
+                        "autoAttach": true,
+                        "waitForDebuggerOnStart": true,
+                        "flatten": true
+                    }),
+                )
+                .await?;
             Ok(())
         }
         .await;
@@ -667,8 +700,11 @@ impl BrowserSession {
             return Err(err);
         }
 
-        if let Some(validated) = validated_initial {
-            self.navigate(&tab_id, validated.url.as_str()).await?;
+        if let Some(validated) = validated_initial
+            && let Err(err) = self.navigate(&tab_id, validated.url.as_str()).await
+        {
+            let _ = self.close_tab(&tab_id).await;
+            return Err(err);
         }
 
         let st = self.state.lock().await;
@@ -875,6 +911,766 @@ impl BrowserSession {
             .and_then(|snap| snap.refs.get(key).copied())
     }
 
+    /// Resolves a short AX ref (e.g. `"e3"` or `"[e3]"`) to its full [`AxNodeRef`] metadata.
+    pub async fn resolve_ref_detail(&self, tab_id: &str, ref_id: &str) -> Option<AxNodeRef> {
+        let key = ref_id.trim().trim_start_matches('[').trim_end_matches(']');
+        self.state
+            .lock()
+            .await
+            .snapshots
+            .get(tab_id)
+            .and_then(|snap| snap.ref_details.get(key).cloned())
+    }
+
+    /// Returns the currently active tab, if any.
+    pub async fn active_tab(&self) -> Option<TabInfo> {
+        let st = self.state.lock().await;
+        st.tabs
+            .iter()
+            .find(|t| t.active)
+            .or_else(|| st.tabs.first())
+            .cloned()
+    }
+
+    /// Returns the requested tab or the active tab, returning `TabNotFound` when no tab exists.
+    pub async fn tab_by_id_or_active(&self, tab_id: Option<&str>) -> Result<TabInfo> {
+        let st = self.state.lock().await;
+        if let Some(id) = tab_id {
+            return st
+                .tabs
+                .iter()
+                .find(|t| t.tab_id == id)
+                .cloned()
+                .ok_or_else(|| BrowserError::TabNotFound {
+                    tab_id: id.to_owned(),
+                });
+        }
+        st.tabs
+            .iter()
+            .find(|t| t.active)
+            .or_else(|| st.tabs.first())
+            .cloned()
+            .ok_or_else(|| BrowserError::TabNotFound {
+                tab_id: "active".to_owned(),
+            })
+    }
+
+    /// Returns the currently active tab, creating an `about:blank` tab if none exist yet.
+    pub async fn ensure_active_tab(&self) -> Result<TabInfo> {
+        if let Some(tab) = self.active_tab().await {
+            return Ok(tab);
+        }
+        self.create_tab(None).await
+    }
+
+    /// Subscribes to live CDP `Page.screencastFrame` events received on this session.
+    pub fn subscribe_screencast(&self) -> broadcast::Receiver<ScreencastFrame> {
+        self.screencast_frames.subscribe()
+    }
+
+    async fn session_id_for_tab(&self, tab_id: &str) -> Result<String> {
+        self.state
+            .lock()
+            .await
+            .tabs
+            .iter()
+            .find(|t| t.tab_id == tab_id)
+            .map(|t| t.session_id.clone())
+            .ok_or_else(|| BrowserError::TabNotFound {
+                tab_id: tab_id.to_owned(),
+            })
+    }
+
+    async fn scroll_backend_node_into_view(&self, session_id: &str, backend_node_id: i64) {
+        let _ = self
+            .cdp
+            .send_to_session(
+                session_id,
+                "DOM.scrollIntoViewIfNeeded",
+                json!({ "backendNodeId": backend_node_id }),
+            )
+            .await;
+    }
+
+    async fn backend_node_center(
+        &self,
+        session_id: &str,
+        backend_node_id: i64,
+    ) -> Result<(f64, f64)> {
+        if let Ok(box_model) = self
+            .cdp
+            .send_to_session(
+                session_id,
+                "DOM.getBoxModel",
+                json!({ "backendNodeId": backend_node_id }),
+            )
+            .await
+            && let Some(quad) = box_model
+                .get("model")
+                .and_then(|m| m.get("content").or_else(|| m.get("border")))
+                .and_then(Value::as_array)
+            && let Some(center) = quad_center(quad)
+        {
+            return Ok(center);
+        }
+        let quads = self
+            .cdp
+            .send_to_session(
+                session_id,
+                "DOM.getContentQuads",
+                json!({ "backendNodeId": backend_node_id }),
+            )
+            .await?;
+        if let Some(first) = quads
+            .get("quads")
+            .and_then(Value::as_array)
+            .and_then(|arr| arr.first())
+            .and_then(Value::as_array)
+            && let Some(center) = quad_center(first)
+        {
+            return Ok(center);
+        }
+        Err(BrowserError::CdpProtocol {
+            method: "DOM.getBoxModel".to_owned(),
+            code: -32000,
+            message: format!("element backend node {backend_node_id} has no visible bounding box"),
+        })
+    }
+
+    /// Clicks an element identified by its latest snapshot ref (`[e1]` or `e1`).
+    pub async fn click_ref(
+        &self,
+        tab_id: &str,
+        ref_id: &str,
+        button: &str,
+        click_count: u32,
+    ) -> Result<(f64, f64)> {
+        self.touch().await;
+        let session_id = self.session_id_for_tab(tab_id).await?;
+        let backend_node_id =
+            self.resolve_ref(tab_id, ref_id)
+                .await
+                .ok_or_else(|| BrowserError::RefNotFound {
+                    ref_id: ref_id.to_owned(),
+                })?;
+        self.scroll_backend_node_into_view(&session_id, backend_node_id)
+            .await;
+        let (x, y) = self
+            .backend_node_center(&session_id, backend_node_id)
+            .await?;
+        let count = click_count.clamp(1, 3);
+        self.dispatch_mouse_event(tab_id, "mouseMoved", x, y, None, None, None, None, None, 0)
+            .await?;
+        for n in 1..=count {
+            self.dispatch_mouse_event(
+                tab_id,
+                "mousePressed",
+                x,
+                y,
+                Some(button),
+                Some(mouse_buttons_mask(button)),
+                Some(n),
+                None,
+                None,
+                0,
+            )
+            .await?;
+            self.dispatch_mouse_event(
+                tab_id,
+                "mouseReleased",
+                x,
+                y,
+                Some(button),
+                Some(0),
+                Some(n),
+                None,
+                None,
+                0,
+            )
+            .await?;
+        }
+        Ok((x, y))
+    }
+
+    /// Focuses an element by ref, optionally clears its value, inserts `text`, and optionally
+    /// presses `Enter` to submit.
+    pub async fn type_ref(
+        &self,
+        tab_id: &str,
+        ref_id: &str,
+        text: &str,
+        clear: bool,
+        submit: bool,
+    ) -> Result<()> {
+        self.touch().await;
+        let session_id = self.session_id_for_tab(tab_id).await?;
+        let backend_node_id =
+            self.resolve_ref(tab_id, ref_id)
+                .await
+                .ok_or_else(|| BrowserError::RefNotFound {
+                    ref_id: ref_id.to_owned(),
+                })?;
+        self.scroll_backend_node_into_view(&session_id, backend_node_id)
+            .await;
+        self.cdp
+            .send_to_session(
+                &session_id,
+                "DOM.focus",
+                json!({ "backendNodeId": backend_node_id }),
+            )
+            .await?;
+        if clear {
+            // Select all via Ctrl+A + selectAll command (cross-platform in Chromium) then Backspace.
+            self.cdp
+                .send_to_session(
+                    &session_id,
+                    "Input.dispatchKeyEvent",
+                    json!({
+                        "type": "keyDown",
+                        "key": "a",
+                        "code": "KeyA",
+                        "windowsVirtualKeyCode": 65,
+                        "modifiers": MODIFIER_CTRL,
+                        "commands": ["selectAll"]
+                    }),
+                )
+                .await?;
+            self.cdp
+                .send_to_session(
+                    &session_id,
+                    "Input.dispatchKeyEvent",
+                    json!({
+                        "type": "keyUp",
+                        "key": "a",
+                        "code": "KeyA",
+                        "windowsVirtualKeyCode": 65,
+                        "modifiers": MODIFIER_CTRL
+                    }),
+                )
+                .await?;
+            self.press_key(tab_id, "Backspace", 0).await?;
+        }
+        if !text.is_empty() {
+            self.cdp
+                .send_to_session(&session_id, "Input.insertText", json!({ "text": text }))
+                .await?;
+        }
+        if submit {
+            self.press_key(tab_id, "Enter", 0).await?;
+        }
+        Ok(())
+    }
+
+    /// Dispatches a key or key chord (e.g. `"Enter"`, `"Tab"`, `"Escape"`, `"Control+a"`).
+    pub async fn press_key(&self, tab_id: &str, chord: &str, extra_modifiers: u32) -> Result<()> {
+        self.touch().await;
+        let parsed =
+            parse_key_chord(chord, extra_modifiers).map_err(BrowserError::InvalidArgument)?;
+        let session_id = self.session_id_for_tab(tab_id).await?;
+        let mut down = json!({
+            "type": "keyDown",
+            "key": parsed.key,
+            "code": parsed.code,
+            "windowsVirtualKeyCode": parsed.windows_virtual_key_code,
+            "modifiers": parsed.modifiers,
+        });
+        if let Some(ref text) = parsed.text {
+            down["text"] = json!(text);
+            down["unmodifiedText"] = json!(text);
+        }
+        self.cdp
+            .send_to_session(&session_id, "Input.dispatchKeyEvent", down)
+            .await?;
+        self.cdp
+            .send_to_session(
+                &session_id,
+                "Input.dispatchKeyEvent",
+                json!({
+                    "type": "keyUp",
+                    "key": parsed.key,
+                    "code": parsed.code,
+                    "windowsVirtualKeyCode": parsed.windows_virtual_key_code,
+                    "modifiers": parsed.modifiers,
+                }),
+            )
+            .await?;
+        Ok(())
+    }
+
+    /// Selects an `<option>` on a `<select>` element by ref using `value` and/or `label`.
+    pub async fn select_option(
+        &self,
+        tab_id: &str,
+        ref_id: &str,
+        value: Option<&str>,
+        label: Option<&str>,
+    ) -> Result<String> {
+        self.touch().await;
+        if value.is_none() && label.is_none() {
+            return Err(BrowserError::InvalidArgument(
+                "select requires `value` or `label`".to_owned(),
+            ));
+        }
+        let session_id = self.session_id_for_tab(tab_id).await?;
+        let backend_node_id =
+            self.resolve_ref(tab_id, ref_id)
+                .await
+                .ok_or_else(|| BrowserError::RefNotFound {
+                    ref_id: ref_id.to_owned(),
+                })?;
+        self.scroll_backend_node_into_view(&session_id, backend_node_id)
+            .await;
+        let resolved = self
+            .cdp
+            .send_to_session(
+                &session_id,
+                "DOM.resolveNode",
+                json!({ "backendNodeId": backend_node_id }),
+            )
+            .await?;
+        let object_id = resolved
+            .get("object")
+            .and_then(|o| o.get("objectId"))
+            .and_then(Value::as_str)
+            .ok_or_else(|| BrowserError::CdpProtocol {
+                method: "DOM.resolveNode".to_owned(),
+                code: -32000,
+                message: "missing objectId for select element".to_owned(),
+            })?;
+        let fn_decl = r#"function(targetValue, targetLabel) {
+            if (!this || this.tagName !== 'SELECT') {
+                return { ok: false, error: 'target element is not a <select>' };
+            }
+            const opts = Array.from(this.options || []);
+            const found = opts.find((opt) =>
+                (targetValue !== null && opt.value === targetValue) ||
+                (targetLabel !== null && ((opt.textContent || '').trim() === targetLabel || opt.label === targetLabel))
+            );
+            if (!found) {
+                return { ok: false, error: 'no matching option found' };
+            }
+            found.selected = true;
+            this.value = found.value;
+            this.dispatchEvent(new Event('input', { bubbles: true }));
+            this.dispatchEvent(new Event('change', { bubbles: true }));
+            return { ok: true, value: found.value, label: (found.textContent || '').trim() };
+        }"#;
+        let call_res = self
+            .cdp
+            .send_to_session(
+                &session_id,
+                "Runtime.callFunctionOn",
+                json!({
+                    "objectId": object_id,
+                    "functionDeclaration": fn_decl,
+                    "arguments": [
+                        { "value": value },
+                        { "value": label }
+                    ],
+                    "returnByValue": true
+                }),
+            )
+            .await?;
+        let val = call_res
+            .get("result")
+            .and_then(|r| r.get("value"))
+            .cloned()
+            .unwrap_or(Value::Null);
+        if val.get("ok").and_then(Value::as_bool) == Some(true) {
+            let selected = val
+                .get("value")
+                .and_then(Value::as_str)
+                .or_else(|| val.get("label").and_then(Value::as_str))
+                .unwrap_or_default()
+                .to_owned();
+            Ok(selected)
+        } else {
+            let msg = val
+                .get("error")
+                .and_then(Value::as_str)
+                .unwrap_or("failed to select option")
+                .to_owned();
+            Err(BrowserError::InvalidArgument(msg))
+        }
+    }
+
+    /// Scrolls the viewport or an element into view / by `(delta_x, delta_y)` or `direction`.
+    pub async fn scroll(
+        &self,
+        tab_id: &str,
+        ref_id: Option<&str>,
+        direction: Option<&str>,
+        delta_x: Option<f64>,
+        delta_y: Option<f64>,
+    ) -> Result<()> {
+        self.touch().await;
+        let session_id = self.session_id_for_tab(tab_id).await?;
+        let mut target_point = (400.0_f64, 300.0_f64);
+        if let Some(ref_id) = ref_id {
+            let backend_node_id = self.resolve_ref(tab_id, ref_id).await.ok_or_else(|| {
+                BrowserError::RefNotFound {
+                    ref_id: ref_id.to_owned(),
+                }
+            })?;
+            self.scroll_backend_node_into_view(&session_id, backend_node_id)
+                .await;
+            if direction.is_none() && delta_x.is_none() && delta_y.is_none() {
+                return Ok(());
+            }
+            if let Ok(center) = self.backend_node_center(&session_id, backend_node_id).await {
+                target_point = center;
+            }
+        }
+        let (dx, dy) = match (delta_x, delta_y, direction) {
+            (Some(x), Some(y), _) => (x, y),
+            (Some(x), None, _) => (x, 0.0),
+            (None, Some(y), _) => (0.0, y),
+            (None, None, Some(dir)) => match dir.to_ascii_lowercase().as_str() {
+                "down" => (0.0, 600.0),
+                "up" => (0.0, -600.0),
+                "right" => (600.0, 0.0),
+                "left" => (-600.0, 0.0),
+                other => {
+                    return Err(BrowserError::InvalidArgument(format!(
+                        "unknown scroll direction `{other}`; use up, down, left, or right"
+                    )));
+                }
+            },
+            (None, None, None) => (0.0, 600.0),
+        };
+        self.dispatch_mouse_event(
+            tab_id,
+            "mouseWheel",
+            target_point.0,
+            target_point.1,
+            None,
+            None,
+            None,
+            Some(dx),
+            Some(dy),
+            0,
+        )
+        .await
+    }
+
+    /// Waits bounded milliseconds (capped at [`MAX_WAIT_MS`]) or polls until `text` or `ref_id`
+    /// appears in the tab's accessibility tree.
+    pub async fn wait(
+        &self,
+        tab_id: &str,
+        ms: Option<u64>,
+        text: Option<&str>,
+        ref_id: Option<&str>,
+        timeout_ms: Option<u64>,
+    ) -> Result<bool> {
+        self.touch().await;
+        // Verify tab exists upfront.
+        let _ = self.session_id_for_tab(tab_id).await?;
+        if text.is_none() && ref_id.is_none() {
+            let sleep_ms = ms.unwrap_or(500).min(MAX_WAIT_MS);
+            tokio::time::sleep(Duration::from_millis(sleep_ms)).await;
+            return Ok(true);
+        }
+        let deadline =
+            Instant::now() + Duration::from_millis(timeout_ms.unwrap_or(5_000).min(MAX_WAIT_MS));
+        let want_ref = ref_id.map(|r| r.trim().trim_start_matches('[').trim_end_matches(']'));
+        loop {
+            let snap = self
+                .snapshot_ax_tree(tab_id, AxSerializeOptions::default())
+                .await?;
+            let text_ok = text.is_none_or(|needle| snap.tree_text.contains(needle));
+            let ref_ok = want_ref.is_none_or(|key| snap.refs.contains_key(key));
+            if text_ok && ref_ok {
+                return Ok(true);
+            }
+            if Instant::now() >= deadline {
+                return Ok(false);
+            }
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            tokio::time::sleep(remaining.min(Duration::from_millis(150))).await;
+        }
+    }
+
+    /// Captures a PNG or JPEG screenshot of `tab_id` via `Page.captureScreenshot`.
+    pub async fn capture_screenshot(
+        &self,
+        tab_id: &str,
+        format: &str,
+        quality: Option<u8>,
+        full_page: bool,
+    ) -> Result<CapturedScreenshot> {
+        self.touch().await;
+        let (session_id, url, title) = {
+            let st = self.state.lock().await;
+            st.tabs
+                .iter()
+                .find(|t| t.tab_id == tab_id)
+                .map(|t| (t.session_id.clone(), t.url.clone(), t.title.clone()))
+                .ok_or_else(|| BrowserError::TabNotFound {
+                    tab_id: tab_id.to_owned(),
+                })?
+        };
+        let (cdp_format, mime_type) = match format.to_ascii_lowercase().as_str() {
+            "png" | "" => ("png", "image/png"),
+            "jpeg" | "jpg" => ("jpeg", "image/jpeg"),
+            other => {
+                return Err(BrowserError::InvalidArgument(format!(
+                    "unsupported screenshot format `{other}`; use png or jpeg"
+                )));
+            }
+        };
+        let mut params = json!({
+            "format": cdp_format,
+            "captureBeyondViewport": full_page,
+        });
+        if cdp_format == "jpeg" {
+            params["quality"] = json!(quality.unwrap_or(80).clamp(10, 100));
+        }
+        let result = self
+            .cdp
+            .send_to_session(&session_id, "Page.captureScreenshot", params)
+            .await?;
+        let b64 = result.get("data").and_then(Value::as_str).ok_or_else(|| {
+            BrowserError::CdpProtocol {
+                method: "Page.captureScreenshot".to_owned(),
+                code: -32603,
+                message: "missing base64 screenshot data".to_owned(),
+            }
+        })?;
+        let bytes = base64::engine::general_purpose::STANDARD
+            .decode(b64)
+            .map_err(|err| BrowserError::CdpProtocol {
+                method: "Page.captureScreenshot".to_owned(),
+                code: -32603,
+                message: format!("invalid base64 screenshot payload: {err}"),
+            })?;
+        let (width, height) = image_dimensions(&bytes).unwrap_or((0, 0));
+        Ok(CapturedScreenshot {
+            bytes,
+            mime_type: mime_type.to_owned(),
+            width,
+            height,
+            url,
+            title,
+        })
+    }
+
+    /// Navigates back one entry in the tab's history, re-validating the target URL against policy.
+    pub async fn go_back(&self, tab_id: &str) -> Result<Option<String>> {
+        self.navigate_history_delta(tab_id, -1).await
+    }
+
+    /// Navigates forward one entry in the tab's history, re-validating the target URL against policy.
+    pub async fn go_forward(&self, tab_id: &str) -> Result<Option<String>> {
+        self.navigate_history_delta(tab_id, 1).await
+    }
+
+    async fn navigate_history_delta(&self, tab_id: &str, delta: isize) -> Result<Option<String>> {
+        self.touch().await;
+        let session_id = self.session_id_for_tab(tab_id).await?;
+        let history = self
+            .cdp
+            .send_to_session(&session_id, "Page.getNavigationHistory", json!({}))
+            .await?;
+        let current = history
+            .get("currentIndex")
+            .and_then(Value::as_i64)
+            .unwrap_or(0) as isize;
+        let Some(entries) = history.get("entries").and_then(Value::as_array) else {
+            return Ok(None);
+        };
+        let target_idx = current + delta;
+        if target_idx < 0 || (target_idx as usize) >= entries.len() {
+            return Ok(None);
+        }
+        let entry = &entries[target_idx as usize];
+        let entry_id =
+            entry
+                .get("id")
+                .and_then(Value::as_i64)
+                .ok_or_else(|| BrowserError::CdpProtocol {
+                    method: "Page.getNavigationHistory".to_owned(),
+                    code: -32603,
+                    message: "missing history entry id".to_owned(),
+                })?;
+        let target_url = entry
+            .get("url")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_owned();
+        if !target_url.is_empty() && target_url != "about:blank" {
+            let policy = self.policy.read().await.clone();
+            validate_navigation_url(&target_url, &policy, self.resolver.as_ref()).await?;
+        }
+        self.cdp
+            .send_to_session(
+                &session_id,
+                "Page.navigateToHistoryEntry",
+                json!({ "entryId": entry_id }),
+            )
+            .await?;
+        {
+            let mut st = self.state.lock().await;
+            if let Some(tab) = st.tabs.iter_mut().find(|t| t.tab_id == tab_id) {
+                tab.url = target_url.clone();
+            }
+        }
+        Ok(Some(target_url))
+    }
+
+    /// Reloads `tab_id` via `Page.reload`.
+    pub async fn reload(&self, tab_id: &str) -> Result<()> {
+        self.touch().await;
+        let session_id = self.session_id_for_tab(tab_id).await?;
+        self.cdp
+            .send_to_session(&session_id, "Page.reload", json!({}))
+            .await?;
+        Ok(())
+    }
+
+    /// Dispatches a raw CDP `Input.dispatchMouseEvent` on `tab_id`.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn dispatch_mouse_event(
+        &self,
+        tab_id: &str,
+        event_type: &str,
+        x: f64,
+        y: f64,
+        button: Option<&str>,
+        buttons: Option<u32>,
+        click_count: Option<u32>,
+        delta_x: Option<f64>,
+        delta_y: Option<f64>,
+        modifiers: u32,
+    ) -> Result<()> {
+        self.touch().await;
+        let session_id = self.session_id_for_tab(tab_id).await?;
+        let mut params = json!({
+            "type": event_type,
+            "x": x,
+            "y": y,
+            "modifiers": modifiers,
+        });
+        if let Some(btn) = button {
+            params["button"] = json!(btn);
+        }
+        if let Some(btns) = buttons {
+            params["buttons"] = json!(btns);
+        }
+        if let Some(cc) = click_count {
+            params["clickCount"] = json!(cc);
+        }
+        if let Some(dx) = delta_x {
+            params["deltaX"] = json!(dx);
+        }
+        if let Some(dy) = delta_y {
+            params["deltaY"] = json!(dy);
+        }
+        self.cdp
+            .send_to_session(&session_id, "Input.dispatchMouseEvent", params)
+            .await?;
+        Ok(())
+    }
+
+    /// Dispatches a raw CDP `Input.dispatchKeyEvent` on `tab_id`.
+    pub async fn dispatch_key_event(
+        &self,
+        tab_id: &str,
+        event_type: &str,
+        key: &str,
+        code: Option<&str>,
+        text: Option<&str>,
+        modifiers: u32,
+    ) -> Result<()> {
+        self.touch().await;
+        let session_id = self.session_id_for_tab(tab_id).await?;
+        let parsed = parse_key_chord(key, modifiers).ok();
+        let mut params = json!({
+            "type": event_type,
+            "key": parsed.as_ref().map_or(key, |p| p.key.as_str()),
+            "modifiers": parsed.as_ref().map_or(modifiers, |p| p.modifiers),
+        });
+        if let Some(c) = code.or_else(|| parsed.as_ref().map(|p| p.code.as_str())) {
+            params["code"] = json!(c);
+        }
+        if let Some(vk) = parsed.as_ref().map(|p| p.windows_virtual_key_code)
+            && vk != 0
+        {
+            params["windowsVirtualKeyCode"] = json!(vk);
+        }
+        if let Some(t) = text.or_else(|| parsed.as_ref().and_then(|p| p.text.as_deref())) {
+            params["text"] = json!(t);
+            params["unmodifiedText"] = json!(t);
+        }
+        self.cdp
+            .send_to_session(&session_id, "Input.dispatchKeyEvent", params)
+            .await?;
+        Ok(())
+    }
+
+    /// Dispatches `Input.insertText` on `tab_id`.
+    pub async fn insert_text(&self, tab_id: &str, text: &str) -> Result<()> {
+        self.touch().await;
+        let session_id = self.session_id_for_tab(tab_id).await?;
+        self.cdp
+            .send_to_session(&session_id, "Input.insertText", json!({ "text": text }))
+            .await?;
+        Ok(())
+    }
+
+    /// Starts CDP `Page.startScreencast` on `tab_id`.
+    pub async fn start_screencast(
+        &self,
+        tab_id: &str,
+        format: &str,
+        quality: u8,
+        max_width: u32,
+        max_height: u32,
+        every_nth_frame: u32,
+    ) -> Result<()> {
+        self.touch().await;
+        let session_id = self.session_id_for_tab(tab_id).await?;
+        self.cdp
+            .send_to_session(
+                &session_id,
+                "Page.startScreencast",
+                json!({
+                    "format": format,
+                    "quality": quality.clamp(10, 100),
+                    "maxWidth": max_width.clamp(160, 1920),
+                    "maxHeight": max_height.clamp(120, 1080),
+                    "everyNthFrame": every_nth_frame.max(1),
+                }),
+            )
+            .await?;
+        Ok(())
+    }
+
+    /// Stops CDP `Page.stopScreencast` on `tab_id`.
+    pub async fn stop_screencast(&self, tab_id: &str) -> Result<()> {
+        let session_id = self.session_id_for_tab(tab_id).await?;
+        self.cdp
+            .send_to_session(&session_id, "Page.stopScreencast", json!({}))
+            .await?;
+        Ok(())
+    }
+
+    /// Acknowledges a `Page.screencastFrame` so Chromium continues sending subsequent frames.
+    pub async fn ack_screencast_frame(
+        &self,
+        session_id: &str,
+        screencast_session_id: i64,
+    ) -> Result<()> {
+        self.cdp
+            .send_to_session(
+                session_id,
+                "Page.screencastFrameAck",
+                json!({ "sessionId": screencast_session_id }),
+            )
+            .await?;
+        Ok(())
+    }
+
     /// Exports bounded console logs, failed network requests, policy events, and active tabs.
     pub async fn export_diagnostics(&self) -> BrowserDiagnosticsExport {
         self.touch().await;
@@ -932,19 +1728,58 @@ impl BrowserSession {
     }
 }
 
+fn quad_center(quad: &[Value]) -> Option<(f64, f64)> {
+    if quad.len() < 8 {
+        return None;
+    }
+    let xs = [
+        quad[0].as_f64()?,
+        quad[2].as_f64()?,
+        quad[4].as_f64()?,
+        quad[6].as_f64()?,
+    ];
+    let ys = [
+        quad[1].as_f64()?,
+        quad[3].as_f64()?,
+        quad[5].as_f64()?,
+        quad[7].as_f64()?,
+    ];
+    let cx = xs.iter().sum::<f64>() / 4.0;
+    let cy = ys.iter().sum::<f64>() / 4.0;
+    (cx.is_finite() && cy.is_finite()).then_some((cx, cy))
+}
+
+fn mouse_buttons_mask(button: &str) -> u32 {
+    match button {
+        "right" => 2,
+        "middle" => 4,
+        _ => 1,
+    }
+}
+
 fn spawn_event_router(
     cdp: CdpClient,
     policy: Arc<RwLock<BrowserPolicy>>,
     resolver: Arc<dyn HostResolver>,
     state: Arc<Mutex<SessionInnerState>>,
     diagnostics: Arc<Mutex<DiagnosticsCollector>>,
+    screencast_frames: broadcast::Sender<ScreencastFrame>,
 ) -> JoinHandle<()> {
     let mut rx = cdp.subscribe();
     tokio::spawn(async move {
         loop {
             match rx.recv().await {
                 Ok(event) => {
-                    handle_cdp_event(&cdp, &policy, &resolver, &state, &diagnostics, event).await;
+                    handle_cdp_event(
+                        &cdp,
+                        &policy,
+                        &resolver,
+                        &state,
+                        &diagnostics,
+                        &screencast_frames,
+                        event,
+                    )
+                    .await;
                 }
                 Err(tokio::sync::broadcast::error::RecvError::Lagged(n)) => {
                     tracing::warn!("CDP event router lagged by {n} events");
@@ -961,6 +1796,7 @@ async fn handle_cdp_event(
     resolver: &Arc<dyn HostResolver>,
     state: &Arc<Mutex<SessionInnerState>>,
     diagnostics: &Arc<Mutex<DiagnosticsCollector>>,
+    screencast_frames: &broadcast::Sender<ScreencastFrame>,
     event: CdpEvent,
 ) {
     let tab_id = match event.session_id.as_deref() {
@@ -975,6 +1811,25 @@ async fn handle_cdp_event(
     };
 
     match event.method.as_str() {
+        "Target.attachedToTarget" => {
+            let cdp = cdp.clone();
+            let policy = Arc::clone(policy);
+            let resolver = Arc::clone(resolver);
+            let state = Arc::clone(state);
+            let diagnostics = Arc::clone(diagnostics);
+            tokio::spawn(async move {
+                handle_target_attached(
+                    &cdp,
+                    &tab_id,
+                    &event.params,
+                    &policy,
+                    &resolver,
+                    &state,
+                    &diagnostics,
+                )
+                .await;
+            });
+        }
         "Fetch.requestPaused" => {
             let Some(session_id) = event.session_id.clone() else {
                 return;
@@ -1024,6 +1879,41 @@ async fn handle_cdp_event(
                 }
             }
         }
+        "Page.screencastFrame" => {
+            if let Some(session_id) = event.session_id.clone()
+                && let Some(data_base64) = event
+                    .params
+                    .get("data")
+                    .and_then(Value::as_str)
+                    .map(ToOwned::to_owned)
+            {
+                let screencast_session_id = event
+                    .params
+                    .get("sessionId")
+                    .and_then(Value::as_i64)
+                    .unwrap_or(0);
+                let meta = event.params.get("metadata");
+                let width = meta
+                    .and_then(|m| m.get("deviceWidth"))
+                    .and_then(Value::as_f64)
+                    .map(|v| v.max(0.0).round() as u32)
+                    .unwrap_or(0);
+                let height = meta
+                    .and_then(|m| m.get("deviceHeight"))
+                    .and_then(Value::as_f64)
+                    .map(|v| v.max(0.0).round() as u32)
+                    .unwrap_or(0);
+                let _ = screencast_frames.send(ScreencastFrame {
+                    tab_id,
+                    session_id,
+                    screencast_session_id,
+                    data_base64,
+                    width,
+                    height,
+                    timestamp_ms: now_ms(),
+                });
+            }
+        }
         "Runtime.consoleAPICalled"
         | "Runtime.exceptionThrown"
         | "Log.entryAdded"
@@ -1037,6 +1927,140 @@ async fn handle_cdp_event(
                 .ingest_cdp_event(&tab_id, &event.method, &event.params);
         }
         _ => {}
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn handle_target_attached(
+    cdp: &CdpClient,
+    parent_tab_id: &str,
+    params: &Value,
+    policy: &Arc<RwLock<BrowserPolicy>>,
+    resolver: &Arc<dyn HostResolver>,
+    state: &Arc<Mutex<SessionInnerState>>,
+    diagnostics: &Arc<Mutex<DiagnosticsCollector>>,
+) {
+    let Some(child_session_id) = params.get("sessionId").and_then(Value::as_str) else {
+        return;
+    };
+    let target_info = params.get("targetInfo");
+    let target_id = target_info
+        .and_then(|info| info.get("targetId"))
+        .and_then(Value::as_str);
+    let target_type = target_info
+        .and_then(|info| info.get("type"))
+        .and_then(Value::as_str)
+        .unwrap_or("page");
+    let target_url = target_info
+        .and_then(|info| info.get("url"))
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    let waiting_for_debugger = params
+        .get("waitingForDebugger")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+
+    // Ignore targets we already manage directly via `create_tab`.
+    if let Some(tid) = target_id {
+        let already_managed = state
+            .lock()
+            .await
+            .tabs
+            .iter()
+            .any(|tab| tab.target_id == tid);
+        if already_managed {
+            if waiting_for_debugger {
+                let _ = cdp
+                    .send_to_session(
+                        child_session_id,
+                        "Runtime.runIfWaitingForDebugger",
+                        json!({}),
+                    )
+                    .await;
+            }
+            return;
+        }
+    }
+
+    // Fail closed if the popup/child target already carries a disallowed URL.
+    if !target_url.is_empty() && target_url != "about:blank" {
+        let current_policy = policy.read().await.clone();
+        if let Err(err) =
+            validate_navigation_url(target_url, &current_policy, resolver.as_ref()).await
+        {
+            let reason = err.to_string();
+            diagnostics
+                .lock()
+                .await
+                .push_policy_event(parent_tab_id, target_url, false, &reason);
+            if let Some(tid) = target_id {
+                let _ = cdp
+                    .send("Target.closeTarget", json!({ "targetId": tid }))
+                    .await;
+            }
+            return;
+        }
+    }
+
+    // Attach Fetch interception and recursive auto-attach before resuming the child target.
+    let fetch_ok = cdp
+        .send_to_session(
+            child_session_id,
+            "Fetch.enable",
+            json!({
+                "patterns": [{
+                    "urlPattern": "*",
+                    "requestStage": "Request"
+                }]
+            }),
+        )
+        .await
+        .is_ok();
+    if !fetch_ok {
+        diagnostics.lock().await.push_policy_event(
+            parent_tab_id,
+            target_url,
+            false,
+            "failed to enable Fetch interception on child target; closing fail-closed",
+        );
+        if let Some(tid) = target_id {
+            let _ = cdp
+                .send("Target.closeTarget", json!({ "targetId": tid }))
+                .await;
+        }
+        return;
+    }
+
+    let _ = cdp
+        .send_to_session(
+            child_session_id,
+            "Target.setAutoAttach",
+            json!({
+                "autoAttach": true,
+                "waitForDebuggerOnStart": true,
+                "flatten": true
+            }),
+        )
+        .await;
+
+    // For unapproved popup pages (`window.open` / `target="_blank"`), also enforce Fetch checks
+    // (already armed above) and record the session mapping so diagnostics/blocks attribute cleanly.
+    if target_type == "page" || target_type == "iframe" {
+        state
+            .lock()
+            .await
+            .session_to_tab
+            .insert(child_session_id.to_owned(), parent_tab_id.to_owned());
+    }
+
+    if waiting_for_debugger {
+        let _ = cdp
+            .send_to_session(
+                child_session_id,
+                "Runtime.runIfWaitingForDebugger",
+                json!({}),
+            )
+            .await;
     }
 }
 
@@ -1147,6 +2171,33 @@ async fn handle_fetch_request_paused(
     }
 }
 
+/// Builds the Chromium CLI argument list for a Zerohead-managed company profile.
+///
+/// Popup blocking remains enabled (never passes `--disable-popup-blocking`) so webpages cannot
+/// silently open unapproved popup windows.
+pub fn build_chromium_launch_args(profile_arg: &str, options: &LaunchOptions) -> Vec<String> {
+    let mut args = vec![
+        format!("--user-data-dir={profile_arg}"),
+        "--remote-debugging-port=0".to_owned(),
+        "--remote-debugging-address=127.0.0.1".to_owned(),
+        "--no-first-run".to_owned(),
+        "--no-default-browser-check".to_owned(),
+        "--disable-background-networking".to_owned(),
+        "--disable-sync".to_owned(),
+        "--disable-extensions".to_owned(),
+        "--disable-default-apps".to_owned(),
+        "--disable-component-update".to_owned(),
+        "--metrics-recording-only".to_owned(),
+        "--mute-audio".to_owned(),
+    ];
+    if options.headless {
+        args.push("--headless=new".to_owned());
+    }
+    args.extend(options.extra_args.iter().cloned());
+    args.push("about:blank".to_owned());
+    args
+}
+
 /// Unified manager owning at most one managed Chromium process per active company profile,
 /// enforcing global concurrency limits and idle auto-shutdown.
 pub struct BrowserManager {
@@ -1197,6 +2248,10 @@ impl BrowserManager {
         *self.config.write().await = config;
     }
 
+    pub async fn config(&self) -> BrowserConfig {
+        self.config.read().await.clone()
+    }
+
     pub async fn active_company_ids(&self) -> Vec<String> {
         let mut ids: Vec<String> = self.sessions.lock().await.keys().cloned().collect();
         ids.sort();
@@ -1215,6 +2270,24 @@ impl BrowserManager {
         ws_url: &str,
         policy: BrowserPolicy,
     ) -> Result<Arc<BrowserSession>> {
+        self.attach_cdp_session_with_resolver(
+            company_id,
+            ws_url,
+            policy,
+            Arc::clone(&self.resolver),
+        )
+        .await
+    }
+
+    /// Registers a mock/external CDP session with a custom [`HostResolver`] for deterministic
+    /// SSRF and navigation integration tests.
+    pub async fn attach_cdp_session_with_resolver(
+        &self,
+        company_id: &str,
+        ws_url: &str,
+        policy: BrowserPolicy,
+        resolver: Arc<dyn HostResolver>,
+    ) -> Result<Arc<BrowserSession>> {
         validate_company_id(company_id)?;
         let mut sessions = self.sessions.lock().await;
         if let Some(existing) = sessions.get(company_id) {
@@ -1229,7 +2302,7 @@ impl BrowserManager {
             profile_dir,
             cdp,
             policy,
-            Arc::clone(&self.resolver),
+            resolver,
             Arc::clone(&self.global_pages),
             Arc::clone(&self.max_concurrent_pages),
             None,
@@ -1266,26 +2339,9 @@ impl BrowserManager {
         let profile_arg = format_profile_dir_for_binary(&binary_path, &profile_dir);
 
         let mut cmd = Command::new(&binary_path);
-        cmd.arg(format!("--user-data-dir={profile_arg}"))
-            .arg("--remote-debugging-port=0")
-            .arg("--remote-debugging-address=127.0.0.1")
-            .arg("--no-first-run")
-            .arg("--no-default-browser-check")
-            .arg("--disable-background-networking")
-            .arg("--disable-sync")
-            .arg("--disable-extensions")
-            .arg("--disable-default-apps")
-            .arg("--disable-component-update")
-            .arg("--disable-popup-blocking")
-            .arg("--metrics-recording-only")
-            .arg("--mute-audio");
-        if options.headless {
-            cmd.arg("--headless=new");
+        for arg in build_chromium_launch_args(&profile_arg, &options) {
+            cmd.arg(arg);
         }
-        for extra in &options.extra_args {
-            cmd.arg(extra);
-        }
-        cmd.arg("about:blank");
 
         cmd.stdin(Stdio::null())
             .stdout(Stdio::null())

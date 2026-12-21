@@ -2832,7 +2832,9 @@ impl AppState {
             | InstallEvent::HarnessCommandsUpdated { .. }
             | InstallEvent::PersonalSkillsChanged { .. }
             | InstallEvent::VoiceChanged { .. }
-            | InstallEvent::InstanceSettingsChanged { .. } => false,
+            | InstallEvent::InstanceSettingsChanged { .. }
+            | InstallEvent::BrowserSessionChanged { .. }
+            | InstallEvent::BrowserFrame { .. } => false,
         }
     }
 
@@ -6565,7 +6567,9 @@ impl AppState {
                     self.attachments_overlay.clamp_selection(count);
                 }
             }
-            InstallEvent::InstanceSettingsChanged { .. } => {}
+            InstallEvent::InstanceSettingsChanged { .. }
+            | InstallEvent::BrowserSessionChanged { .. }
+            | InstallEvent::BrowserFrame { .. } => {}
         }
         Vec::new()
     }

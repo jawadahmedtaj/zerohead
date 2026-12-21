@@ -111,6 +111,15 @@ pub(crate) fn tool_input(name: &str, input: &serde_json::Value) -> String {
         "trigger_create" => &["slug", "connector_id"],
         "trigger_update" => &["trigger_id", "rule", "agent_id"],
         "trigger_delete" | "trigger_events" => &["trigger_id"],
+        "browser_open" => &["url"],
+        "browser_snapshot" | "browser_console" | "browser_close" => &["tab_id"],
+        "browser_click" | "browser_type" | "browser_select" => &["ref"],
+        "browser_press" => &["key"],
+        "browser_scroll" => &["direction", "ref"],
+        "browser_wait" => &["text", "ref"],
+        "browser_screenshot" => &["title", "format"],
+        "browser_tabs" => &["action", "url", "tab_id"],
+        "browser_request_takeover" => &["reason", "title"],
         _ => &[],
     };
     if let Some(text) = input.as_str() {
@@ -326,6 +335,36 @@ mod tests {
                 "mcp__zerohead__trigger_events",
                 json!({"trigger_id": "tr1", "limit": 20}),
                 "tr1",
+            ),
+            (
+                "mcp__zerohead__browser_open",
+                json!({"url": "https://example.com/docs"}),
+                "https://example.com/docs",
+            ),
+            (
+                "mcp__zerohead__browser_click",
+                json!({"ref": "e3", "button": "left"}),
+                "e3",
+            ),
+            (
+                "mcp__zerohead__browser_type",
+                json!({"ref": "e2", "text": "hello"}),
+                "e2",
+            ),
+            (
+                "mcp__zerohead__browser_press",
+                json!({"key": "Control+a"}),
+                "Control+a",
+            ),
+            (
+                "mcp__zerohead__browser_tabs",
+                json!({"action": "new", "url": "https://example.com"}),
+                "new",
+            ),
+            (
+                "mcp__zerohead__browser_request_takeover",
+                json!({"reason": "Complete 2FA verification"}),
+                "Complete 2FA verification",
             ),
         ];
         for (name, input, expected) in cases {

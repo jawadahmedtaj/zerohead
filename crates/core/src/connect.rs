@@ -160,7 +160,17 @@ use crate::ids::{AttachmentId, DeviceId, RemoteId, StandaloneChatId, StandaloneC
 /// (`MaxRunsSource`).
 /// 61: local `whisper-cli` GGML model path (`whisper_model_path`), structured readiness checks,
 /// real end-to-end `voice.test`, and local-only `voice.install` / `voice.install_cancel`.
-pub const API_LEVEL: u32 = 61;
+/// 62: native managed browser MCP tools (`browser_*`), adaptive live CDP screencast streaming
+/// (`browser.watch`, `browser.unwatch`, `browser.frame`, `browser.session_changed`), human
+/// takeover (`browser.takeover`, `browser.input`, `browser.handback`, `browser.stop`), browser
+/// config/policy/profile RPCs (`browser.status`, `browser.config_{get,set}`,
+/// `browser.policy_{get,set}`, `browser.profile_reset`, `browser.sessions`), and `browser_enabled`
+/// on agent create/update RPCs (`plan/49`).
+pub const API_LEVEL: u32 = 62;
+
+/// First level with native managed browser MCP tools, adaptive live screencast streaming, human
+/// takeover/handback/stop RPCs, and per-agent `browser_enabled` RPC parity (`plan/49`).
+pub const MANAGED_BROWSER_API_LEVEL: u32 = 62;
 
 /// First level with local `whisper-cli` GGML model support, structured voice readiness checks,
 /// and local-only `voice.install` / `voice.install_cancel`.
@@ -432,6 +442,27 @@ pub enum InstallEvent {
     #[serde(rename = "instance.settings_changed")]
     InstanceSettingsChanged {
         settings: crate::instance::InstanceSettings,
+    },
+    /// A company's managed browser session started, changed tabs/takeover/watchers, or stopped
+    /// (`plan/49`, API level 62).
+    #[serde(rename = "browser.session_changed")]
+    BrowserSessionChanged {
+        session: Box<crate::browser::BrowserSessionSummary>,
+    },
+    /// One adaptive live screencast frame delivered strictly to connections watching that
+    /// company's managed browser (`plan/49`, API level 62).
+    #[serde(rename = "browser.frame")]
+    BrowserFrame {
+        company_id: crate::ids::CompanyId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        tab_id: Option<String>,
+        mime_type: String,
+        data_base64: String,
+        width: u32,
+        height: u32,
+        seq: u64,
+        timestamp_ms: i64,
     },
 }
 

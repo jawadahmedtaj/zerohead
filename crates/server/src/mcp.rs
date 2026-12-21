@@ -96,17 +96,20 @@ pub(crate) async fn handle(
             let store = state.store.clone();
             let company_id = context.company_id.clone();
             let agent_id = context.agent_id.clone();
-            let gated = tokio::task::spawn_blocking(move || {
-                store
-                    .company(&company_id)
-                    .ok()
-                    .and_then(|db| db.effective_full_subagent_control(&agent_id).ok())
-                    .unwrap_or(false)
+            let (gated, browser_enabled) = tokio::task::spawn_blocking(move || {
+                let Ok(db) = store.company(&company_id) else {
+                    return (false, false);
+                };
+                let gated = db
+                    .effective_full_subagent_control(&agent_id)
+                    .unwrap_or(false);
+                let browser = db.get_agent_browser_enabled(&agent_id).unwrap_or(false);
+                (gated, browser)
             })
             .await
-            .unwrap_or(false);
+            .unwrap_or((false, false));
             // zerohead's own tools first, then what the agent was granted on connectors.
-            let mut tools = tool_list(gated);
+            let mut tools = tool_list(gated, browser_enabled);
             tools.extend(crate::connectors::agent_tools(&state, &context).await);
             success(id, json!({"tools": tools})).into_response()
         }
@@ -121,16 +124,40 @@ pub(crate) async fn handle(
                 let outcome = crate::connectors::agent_call(state, context, name, arguments).await;
                 return success(id, tool_result(outcome)).into_response();
             }
+            if crate::browser::is_browser_tool(&name) {
+                let arguments = params["arguments"].clone();
+                let outcome = crate::browser::agent_call(state, context, name, arguments).await;
+                return success(id, tool_result(outcome)).into_response();
+            }
             if name == "approval_run" {
-                // Like a connector call it reaches an outside server, so it is not run on a
-                // blocking thread, and it too always answers with a tool result.
+                // Like a connector call it reaches an outside server (or managed browser), so it
+                // is not run on a blocking thread, and it too always answers with a tool result.
                 let Some(approval_id) = params["arguments"]["approval_id"].as_str() else {
                     let outcome = Err("bad arguments: approval_id is required".to_owned());
                     return success(id, tool_result(outcome)).into_response();
                 };
                 let approval_id = zerohead_core::ApprovalId::from(approval_id);
-                let outcome =
-                    crate::connectors::agent_run_approval(state, context, approval_id).await;
+                let is_browser_approval = {
+                    let engine = state.engine.clone();
+                    let company_id = context.company_id.clone();
+                    let aid = approval_id.clone();
+                    tokio::task::spawn_blocking(move || {
+                        engine
+                            .external_request(&company_id, &aid)
+                            .ok()
+                            .flatten()
+                            .is_some_and(|req| {
+                                req.connector_id == crate::browser::BROWSER_APPROVAL_CONNECTOR_ID
+                            })
+                    })
+                    .await
+                    .unwrap_or(false)
+                };
+                let outcome = if is_browser_approval {
+                    crate::browser::agent_run_approval(state, context, approval_id).await
+                } else {
+                    crate::connectors::agent_run_approval(state, context, approval_id).await
+                };
                 return success(id, tool_result(outcome)).into_response();
             }
             if matches!(
@@ -753,11 +780,108 @@ const TOOL_NAMES: [&str; 60] = [
     "skill_list",
 ];
 
-fn tool_list(gated: bool) -> Vec<Value> {
+/// Governed native managed browser tools (`plan/49`, API level 62). Exposed only when
+/// `agent.browser_enabled == true`.
+const BROWSER_TOOLS: [Tool; 13] = [
+    Tool {
+        name: "browser_open",
+        description: "Navigate to an http:// or https:// URL in the company's isolated managed \
+                      browser (creating or reusing a tab). Enforces SSRF, localhost, domain \
+                      allowlist/blocklist, and concurrent page limits.",
+        properties: r#"{"url": {"type": "string"}, "tab_id": {"type": "string"}, "new_tab": {"type": "boolean"}}"#,
+        required: &["url"],
+    },
+    Tool {
+        name: "browser_snapshot",
+        description: "Capture a compact accessibility-tree snapshot with deterministic [e1]..[eN] \
+                      refs and tab/URL/title metadata, wrapped in untrusted-data framing.",
+        properties: r#"{"tab_id": {"type": "string"}, "max_nodes": {"type": "integer", "minimum": 1, "maximum": 1000}, "max_chars": {"type": "integer", "minimum": 256, "maximum": 64000}}"#,
+        required: &[],
+    },
+    Tool {
+        name: "browser_click",
+        description: "Click an element by its [eN] ref from the latest browser_snapshot.",
+        properties: r#"{"ref": {"type": "string"}, "tab_id": {"type": "string"}, "button": {"type": "string", "enum": ["left", "middle", "right"]}, "click_count": {"type": "integer", "minimum": 1, "maximum": 3}, "submit": {"type": "boolean"}}"#,
+        required: &["ref"],
+    },
+    Tool {
+        name: "browser_type",
+        description: "Focus an element by its [eN] ref and type text into it (optional clear and \
+                      submit flags).",
+        properties: r#"{"ref": {"type": "string"}, "text": {"type": "string"}, "tab_id": {"type": "string"}, "clear": {"type": "boolean"}, "submit": {"type": "boolean"}}"#,
+        required: &["ref", "text"],
+    },
+    Tool {
+        name: "browser_press",
+        description: "Press a key or key chord (e.g. Enter, Tab, Escape, Control+a) in the active tab.",
+        properties: r#"{"key": {"type": "string"}, "tab_id": {"type": "string"}, "submit": {"type": "boolean"}}"#,
+        required: &["key"],
+    },
+    Tool {
+        name: "browser_select",
+        description: "Select an option on a <select> element by its [eN] ref using value or label.",
+        properties: r#"{"ref": {"type": "string"}, "value": {"type": "string"}, "label": {"type": "string"}, "tab_id": {"type": "string"}}"#,
+        required: &["ref"],
+    },
+    Tool {
+        name: "browser_scroll",
+        description: "Scroll the page (direction: up/down/left/right or delta_x/delta_y) or \
+                      scroll an [eN] element into view.",
+        properties: r#"{"ref": {"type": "string"}, "direction": {"type": "string", "enum": ["up", "down", "left", "right"]}, "delta_x": {"type": "number"}, "delta_y": {"type": "number"}, "tab_id": {"type": "string"}}"#,
+        required: &[],
+    },
+    Tool {
+        name: "browser_wait",
+        description: "Wait bounded milliseconds (capped at 30000ms) or wait until text or an [eN] \
+                      ref appears in the accessibility tree.",
+        properties: r#"{"ms": {"type": "integer", "minimum": 0, "maximum": 30000}, "text": {"type": "string"}, "ref": {"type": "string"}, "timeout_ms": {"type": "integer", "minimum": 100, "maximum": 30000}, "tab_id": {"type": "string"}}"#,
+        required: &[],
+    },
+    Tool {
+        name: "browser_screenshot",
+        description: "Capture a PNG or JPEG screenshot of the page and automatically attach it to \
+                      the current task/run so it renders inline locally and over Connect.",
+        properties: r#"{"tab_id": {"type": "string"}, "format": {"type": "string", "enum": ["png", "jpeg"]}, "quality": {"type": "integer", "minimum": 10, "maximum": 100}, "full_page": {"type": "boolean"}, "title": {"type": "string"}, "caption": {"type": "string"}, "task_id": {"type": "string"}}"#,
+        required: &[],
+    },
+    Tool {
+        name: "browser_tabs",
+        description: "List, open, switch, or close tabs in the company's managed browser session.",
+        properties: r#"{"action": {"type": "string", "enum": ["list", "new", "switch", "close"]}, "tab_id": {"type": "string"}, "url": {"type": "string"}}"#,
+        required: &["action"],
+    },
+    Tool {
+        name: "browser_console",
+        description: "Inspect recent browser console messages and failed network requests \
+                      (wrapped in untrusted-data framing), or pass export_trace: true for full \
+                      structured diagnostics JSON.",
+        properties: r#"{"tab_id": {"type": "string"}, "limit": {"type": "integer", "minimum": 1, "maximum": 200}, "export_trace": {"type": "boolean"}}"#,
+        required: &[],
+    },
+    Tool {
+        name: "browser_close",
+        description: "Close one tab (when tab_id is given) or cleanly stop the company's managed \
+                      browser session.",
+        properties: r#"{"tab_id": {"type": "string"}}"#,
+        required: &[],
+    },
+    Tool {
+        name: "browser_request_takeover",
+        description: "Pause agent browser interaction and summon the owner via an action_needed \
+                      Inbox item (with wait: true) to handle sign-in, 2FA, or a CAPTCHA before \
+                      handing control back.",
+        properties: r#"{"reason": {"type": "string"}, "title": {"type": "string"}, "task_id": {"type": "string"}}"#,
+        required: &["reason"],
+    },
+];
+
+fn tool_list(gated: bool, browser_enabled: bool) -> Vec<Value> {
     let tools: &[Tool] = if gated { &FULL_SUBAGENT_TOOLS } else { &[] };
+    let browser_tools: &[Tool] = if browser_enabled { &BROWSER_TOOLS } else { &[] };
     TOOLS
         .iter()
         .chain(tools)
+        .chain(browser_tools)
         .map(|tool| {
             let mut properties: Value = serde_json::from_str(tool.properties).unwrap_or_default();
             if gated && let Some(map) = properties.as_object_mut() {
@@ -4713,13 +4837,17 @@ mod tests {
 
     #[test]
     fn every_tool_has_a_valid_schema() {
-        let tools = tool_list(false);
+        let tools = tool_list(false, false);
         let names: Vec<_> = tools
             .iter()
             .map(|tool| tool["name"].as_str().unwrap())
             .collect();
         assert_eq!(names.len(), 49);
-        let gated = tool_list(true);
+        assert!(
+            !names.iter().any(|n| n.starts_with("browser_")),
+            "browser_* tools must be hidden when browser_enabled is false"
+        );
+        let gated = tool_list(true, false);
         assert_eq!(gated.len(), 60);
         for tool in &gated[49..] {
             assert!(
@@ -4729,7 +4857,14 @@ mod tests {
                 "{tool}"
             );
         }
-        for tool in &gated {
+        let with_browser = tool_list(true, true);
+        assert_eq!(with_browser.len(), 73);
+        for tool in &with_browser[60..] {
+            let name = tool["name"].as_str().unwrap();
+            assert!(crate::browser::is_browser_tool(name), "{tool}");
+            assert!(!zerohead_connectors::is_connector_tool(name), "{tool}");
+        }
+        for tool in &with_browser {
             let schema = &tool["inputSchema"];
             assert_eq!(schema["type"], "object");
             let properties = schema["properties"]
@@ -4767,7 +4902,7 @@ mod tests {
 
     #[test]
     fn inbox_and_status_tool_schemas_include_concise_decision_only_guidance() {
-        let tools = tool_list(false);
+        let tools = tool_list(false, false);
         for tool_name in ["flag_for_owner", "report_up"] {
             let tool = tools
                 .iter()

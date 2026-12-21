@@ -118,18 +118,26 @@ web voice dictation (`captureUpload.ts` optional `company_id`, `useVoiceStatus.t
 composers, modals, Inbox, Memory, Skills, Agent, and Routine editors), and public `site/` docs
 (`25.voice-dictation.md`).
 
-Native Managed Browser runtime PR 1 (`plan/49-managed-browser.md`, `API_LEVEL` unchanged at 61,
-instance migration `0024_browser_config.sql`, company migration `0037_browser_policy.sql`) is built:
-pure-Rust `#![forbid(unsafe_code)]` CDP crate `crates/browser` (`zerohead-browser`) with
-cross-platform Chromium auto-discovery and `--version` probing, isolated per-company persistent
+Native Managed Browser runtime PR 1 + PR 2 (`plan/49-managed-browser.md`, `API_LEVEL = 62`,
+`MANAGED_BROWSER_API_LEVEL = 62`, instance migration `0024_browser_config.sql`, company migration
+`0037_browser_policy.sql`) are built: pure-Rust `#![forbid(unsafe_code)]` CDP crate `crates/browser`
+(`zerohead-browser`) with cross-platform Chromium auto-discovery, isolated per-company persistent
 profiles (`<data dir>/companies/<id>/browser/`), `process-wrap` lifecycle + ownership-verified
 runtime markers (`<data dir>/browser/runtime/<id>.json`), strict scheme/DNS/SSRF/IPv4-mapped IPv6/
 `Fetch.requestPaused` redirect/domain/approval guardrails, untrusted-data framing with delimiter
 neutralization, compact AX-tree serializer with `[e1]`..`[eN]` refs, multi-tab cap and idle
-auto-shutdown reaper, ring-buffered console/failed-network diagnostics export, core types
-(`crates/core/src/browser.rs`, `Agent.browser_enabled`), store CRUD, and `zerohead browser
-check|status|stop` CLI subcommands. PR 2 (MCP tools, screencast/takeover, RPCs) and PR 3 (Web/TUI/
-site docs) follow.
+auto-shutdown reaper, ring-buffered console/failed-network diagnostics export, `zerohead browser
+check|status|stop`, all 13 governed `browser_*` MCP tools (`crates/server/src/browser.rs`,
+`crates/server/src/mcp.rs`) strictly gated on `agent.browser_enabled` (Standalone Chat preserves
+`RunSpec.mcp = None`) with `evaluate_action` approval-gate/`approval_run` integration,
+`Actor::Agent` activity logging, automatic `browser_screenshot` attachment via
+`crates/server/src/attachments.rs`, adaptive on-demand `Page.startScreencast` streaming (local
+10–15 FPS vs Connect E2EE 1–4 FPS on-change with dedup and payload size cap, zero CSP relaxation),
+human takeover (`browser_request_takeover` -> `action_needed` Inbox `wait: true` ->
+`browser.{takeover,input,handback,stop}`), all 13 `browser.*` RPCs (`browser.config_set` and
+`browser.profile_reset` `LOCAL_ONLY`) + `browser.{session_changed,frame}` live events,
+`browser_enabled` on `agents.{create,update}`, prompt guidance, runner summaries, `zerohead agent
+browser ...` CLI parity, and regenerated TypeScript bindings. PR 3 (Web/TUI/site docs) follows.
 
 ## Repo layout
 
@@ -145,7 +153,7 @@ site docs) follow.
 | `plan/05-technical-design.md` | The contract code is built against: layout, conventions, client protocol, schema, adapter interface, engine rules |
 | `plan/06-build-log.md` | Status of each layer, decisions made during the build, and what isn't verified live |
 | `plan/48-site-nextjs-migration.md` | Milestones 1–5 complete on the migration branch. Next.js static export, Markdown/YAML content manifest, shared CSP and a clean copy staged for Wrangler. Production cutover and rollback checks are milestone 6. |
-| `plan/49-managed-browser.md` | PR 1 of 3 built (`crates/browser`, `instance/0024_browser_config.sql`, `company/0037_browser_policy.sql`, `zerohead browser check\|status\|stop`, `API_LEVEL` unchanged at 61). PR 2 (governed `browser_*` MCP tools, live screencast, takeover, RPCs) and PR 3 (Web/TUI/docs) follow. |
+| `plan/49-managed-browser.md` | PR 1 + PR 2 of 3 built (`crates/browser`, `crates/server/src/browser.rs`, 13 governed `browser_*` MCP tools, adaptive CDP screencast, human takeover/handback/stop, 13 `browser.*` RPCs, `API_LEVEL = 62`, TS bindings). PR 3 (Web/TUI/docs) follows. |
 | `plan/07-design-system-app-and-site.md` | The redesign: the agents' state, app structure and screens, the shared `design/` package, the website and its docs (implementation superseded by `plan/48`), and the order of work. `plan/07-mockups/` holds the approved pictures |
 | `plan/10-auto-update.md` | Approved 2026-12-07, built (milestones 1–7; 0.2.0, published 2026-12-07, is the first release with the updater, and the site's docs page "Updates" is live; no real release has updated a real computer yet): how an installed zerohead updates itself (finding a release, signed releases, swap and rollback through the service, holding runs so none is cut short, the owner's modes) and the owner's answers (§10) |
 | `plan/11-composio.md` | Approved 2026-12-07 (every recommendation of §9), milestones 1–7 built (API level 12; milestone 7, the terminal UI, on 2026-12-08): owner's own Composio project key sealed with `connector.key` (`instance/0010_composio.sql`), Connect Link and API-key sign-in with background polling, direct Composio tool execution behind zerohead's grants/approvals/call records (`company/0012_composio.sql`, pinned versions, monthly call count), web screens, retired Slack/Google MCP presets (GitHub too, 2026-12-09), and site docs page `9.composio.md`. Triggers (milestones 5–6, API level 12; company `0013_triggers.sql`, instance `0011_triggers.sql`, Connect `0005_hooks.sql`; their decisions in §8) are built; the terminal UI's screens (milestone 7, `crates/tui`: `composio.rs`, `composio_app.rs`, `composio_ui.rs`, `triggers.rs`; decisions in §8) are built |

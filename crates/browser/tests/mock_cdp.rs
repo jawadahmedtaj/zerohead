@@ -10,11 +10,11 @@ use std::time::Duration;
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{Value, json};
 use tokio::net::TcpListener;
-use tokio::sync::Mutex;
+use tokio::sync::{Mutex, mpsc};
 use tokio_tungstenite::tungstenite::Message;
 use zerohead_browser::{
-    AxSerializeOptions, BrowserError, BrowserManager, BrowserSession, HostResolver,
-    UNTRUSTED_DATA_BEGIN, UNTRUSTED_DATA_END, stop_managed_browsers,
+    AxSerializeOptions, BrowserError, BrowserManager, BrowserSession, HostResolver, LaunchOptions,
+    UNTRUSTED_DATA_BEGIN, UNTRUSTED_DATA_END, build_chromium_launch_args, stop_managed_browsers,
 };
 use zerohead_core::{BrowserConfig, BrowserPolicy};
 
@@ -60,6 +60,11 @@ struct MockCdpState {
     fetch_failed: Vec<(String, String)>,
     redirects: HashMap<String, String>,
     ax_tree_payload: Option<Value>,
+    auto_attach_calls: Vec<(Option<String>, Value)>,
+    fetch_enabled_sessions: Vec<String>,
+    resumed_sessions: Vec<String>,
+    session_commands: Vec<(Option<String>, String)>,
+    push_tx: Option<mpsc::UnboundedSender<Value>>,
 }
 
 async fn start_mock_cdp_server(
@@ -77,9 +82,23 @@ async fn start_mock_cdp_server(
                     return;
                 };
                 let (mut write, mut read) = ws.split();
+                let (push_tx, mut push_rx) = mpsc::unbounded_channel::<Value>();
+                state.lock().await.push_tx = Some(push_tx);
                 let mut pending_navs: HashMap<String, (u64, String)> = HashMap::new();
 
-                while let Some(Ok(Message::Text(text))) = read.next().await {
+                loop {
+                    let text = tokio::select! {
+                        Some(ev) = push_rx.recv() => {
+                            if write.send(Message::Text(ev.to_string().into())).await.is_err() {
+                                break;
+                            }
+                            continue;
+                        }
+                        msg = read.next() => {
+                            let Some(Ok(Message::Text(text))) = msg else { break };
+                            text
+                        }
+                    };
                     let Ok(req) = serde_json::from_str::<Value>(text.as_str()) else {
                         continue;
                     };
@@ -93,6 +112,11 @@ async fn start_mock_cdp_server(
                         .and_then(Value::as_str)
                         .map(ToOwned::to_owned);
                     let params = req.get("params").cloned().unwrap_or_else(|| json!({}));
+                    state
+                        .lock()
+                        .await
+                        .session_commands
+                        .push((session_id.clone(), method.to_owned()));
 
                     match method {
                         "Target.createTarget" => {
@@ -222,6 +246,38 @@ async fn start_mock_cdp_server(
                                     ))
                                     .await;
                             }
+                        }
+                        "Target.setAutoAttach" => {
+                            state
+                                .lock()
+                                .await
+                                .auto_attach_calls
+                                .push((session_id.clone(), params.clone()));
+                            let _ = write
+                                .send(Message::Text(
+                                    json!({ "id": id, "result": {} }).to_string().into(),
+                                ))
+                                .await;
+                        }
+                        "Fetch.enable" => {
+                            if let Some(sid) = session_id.clone() {
+                                state.lock().await.fetch_enabled_sessions.push(sid);
+                            }
+                            let _ = write
+                                .send(Message::Text(
+                                    json!({ "id": id, "result": {} }).to_string().into(),
+                                ))
+                                .await;
+                        }
+                        "Runtime.runIfWaitingForDebugger" => {
+                            if let Some(sid) = session_id.clone() {
+                                state.lock().await.resumed_sessions.push(sid);
+                            }
+                            let _ = write
+                                .send(Message::Text(
+                                    json!({ "id": id, "result": {} }).to_string().into(),
+                                ))
+                                .await;
                         }
                         "Fetch.continueRequest" => {
                             let req_id = params
@@ -657,4 +713,236 @@ fn company_profile_dir_rejects_path_traversal() {
     }
     let ok = zerohead_browser::company_profile_dir(dir.path(), "cmp_123").unwrap();
     assert_eq!(ok, dir.path().join("companies/cmp_123/browser"));
+}
+
+#[tokio::test]
+async fn create_tab_failed_initial_navigation_releases_page_slot() {
+    let mock_state = Arc::new(Mutex::new(MockCdpState::default()));
+    mock_state.lock().await.redirects.insert(
+        "https://example.com/bounce-metadata".to_owned(),
+        "http://169.254.169.254/latest/meta-data".to_owned(),
+    );
+    let (ws_url, server_task) = start_mock_cdp_server(Arc::clone(&mock_state)).await;
+
+    let resolver = StaticResolver::new(&[("example.com", vec!["93.184.216.34".parse().unwrap()])]);
+    let dir = tempfile::tempdir().unwrap();
+    let session = BrowserSession::connect_cdp(
+        "cmp_slot_test",
+        dir.path().to_path_buf(),
+        &ws_url,
+        BrowserPolicy::default(),
+        resolver,
+        1,
+    )
+    .await
+    .unwrap();
+
+    // Initial navigation fails via SSRF-blocked redirect; tab must be closed and slot restored.
+    let err = session
+        .create_tab(Some("https://example.com/bounce-metadata"))
+        .await
+        .expect_err("redirect to metadata IP must fail");
+    assert!(matches!(err, BrowserError::SsrfBlocked { .. }), "{err:?}");
+    assert!(
+        session.list_tabs().await.is_empty(),
+        "failed initial tab must not remain in session tab list"
+    );
+    assert_eq!(
+        mock_state.lock().await.closed_targets.len(),
+        1,
+        "failed initial tab target must be closed via Target.closeTarget"
+    );
+
+    // Because the single page slot (limit = 1) was released, a clean create_tab now succeeds.
+    let recovered = session
+        .create_tab(Some("https://example.com/ok"))
+        .await
+        .expect("page slot should have been restored after failed initial navigation");
+    assert_eq!(recovered.url, "https://example.com/ok");
+    assert_eq!(session.list_tabs().await.len(), 1);
+
+    session.shutdown().await;
+    server_task.abort();
+}
+
+#[tokio::test]
+async fn popup_and_child_targets_enforce_fetch_and_launch_args_keep_popup_blocking() {
+    // 1. Managed Chromium launch args must keep popup blocking enabled.
+    let args = build_chromium_launch_args("/tmp/zerohead-profile", &LaunchOptions::default());
+    assert!(
+        !args.iter().any(|a| a == "--disable-popup-blocking"),
+        "Chromium must not be launched with --disable-popup-blocking: {args:?}"
+    );
+    assert!(
+        args.iter()
+            .any(|a| a == "--user-data-dir=/tmp/zerohead-profile")
+    );
+
+    // 2. Tab setup enables Target.setAutoAttach paused on start so child/popup targets are guarded.
+    let mock_state = Arc::new(Mutex::new(MockCdpState::default()));
+    let (ws_url, server_task) = start_mock_cdp_server(Arc::clone(&mock_state)).await;
+    let resolver = StaticResolver::new(&[("example.com", vec!["93.184.216.34".parse().unwrap()])]);
+    let dir = tempfile::tempdir().unwrap();
+    let session = BrowserSession::connect_cdp(
+        "cmp_popup_test",
+        dir.path().to_path_buf(),
+        &ws_url,
+        BrowserPolicy::default(),
+        resolver,
+        4,
+    )
+    .await
+    .unwrap();
+
+    let tab = session
+        .create_tab(Some("https://example.com/app"))
+        .await
+        .unwrap();
+    {
+        let st = mock_state.lock().await;
+        let auto_attach = st
+            .auto_attach_calls
+            .iter()
+            .find(|(sid, _)| sid.as_deref() == Some(tab.session_id.as_str()))
+            .expect("Target.setAutoAttach must be enabled on tab session");
+        assert_eq!(auto_attach.1["autoAttach"], json!(true));
+        assert_eq!(auto_attach.1["waitForDebuggerOnStart"], json!(true));
+        assert_eq!(auto_attach.1["flatten"], json!(true));
+    }
+
+    let push_tx = mock_state.lock().await.push_tx.clone().unwrap();
+
+    // 3. Disallowed popup URL (window.open("http://169.254.169.254/...")) is closed fail-closed
+    //    without ever calling Runtime.runIfWaitingForDebugger.
+    push_tx
+        .send(json!({
+            "method": "Target.attachedToTarget",
+            "sessionId": tab.session_id,
+            "params": {
+                "sessionId": "popup-bad-sess",
+                "waitingForDebugger": true,
+                "targetInfo": {
+                    "targetId": "popup-bad-target",
+                    "type": "page",
+                    "url": "http://169.254.169.254/latest/meta-data"
+                }
+            }
+        }))
+        .unwrap();
+
+    tokio::time::timeout(Duration::from_secs(3), async {
+        loop {
+            if mock_state
+                .lock()
+                .await
+                .closed_targets
+                .iter()
+                .any(|t| t == "popup-bad-target")
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("disallowed popup target must be closed fail-closed");
+    assert!(
+        !mock_state
+            .lock()
+            .await
+            .resumed_sessions
+            .iter()
+            .any(|s| s == "popup-bad-sess"),
+        "disallowed popup must never be resumed"
+    );
+
+    // 4. An about:blank popup/child target gets Fetch.enable BEFORE Runtime.runIfWaitingForDebugger,
+    //    and any subsequent SSRF navigation inside it is blocked by Fetch.failRequest.
+    push_tx
+        .send(json!({
+            "method": "Target.attachedToTarget",
+            "sessionId": tab.session_id,
+            "params": {
+                "sessionId": "popup-child-sess",
+                "waitingForDebugger": true,
+                "targetInfo": {
+                    "targetId": "popup-child-target",
+                    "type": "page",
+                    "url": "about:blank"
+                }
+            }
+        }))
+        .unwrap();
+
+    tokio::time::timeout(Duration::from_secs(3), async {
+        loop {
+            if mock_state
+                .lock()
+                .await
+                .resumed_sessions
+                .iter()
+                .any(|s| s == "popup-child-sess")
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("child popup target should be resumed only after Fetch.enable");
+
+    {
+        let st = mock_state.lock().await;
+        let child_cmds: Vec<&str> = st
+            .session_commands
+            .iter()
+            .filter(|(sid, _)| sid.as_deref() == Some("popup-child-sess"))
+            .map(|(_, m)| m.as_str())
+            .collect();
+        let fetch_idx = child_cmds
+            .iter()
+            .position(|m| *m == "Fetch.enable")
+            .expect("Fetch.enable must run on child session");
+        let resume_idx = child_cmds
+            .iter()
+            .position(|m| *m == "Runtime.runIfWaitingForDebugger")
+            .expect("Runtime.runIfWaitingForDebugger must run on child session");
+        assert!(
+            fetch_idx < resume_idx,
+            "Fetch.enable must precede Runtime.runIfWaitingForDebugger: {child_cmds:?}"
+        );
+    }
+
+    // Subsequent Fetch.requestPaused on the popup child session to an SSRF IP is rejected!
+    push_tx
+        .send(json!({
+            "method": "Fetch.requestPaused",
+            "sessionId": "popup-child-sess",
+            "params": {
+                "requestId": "popup-ssrf-req",
+                "request": { "url": "http://10.0.0.1/internal" },
+                "resourceType": "Document"
+            }
+        }))
+        .unwrap();
+
+    tokio::time::timeout(Duration::from_secs(3), async {
+        loop {
+            if mock_state
+                .lock()
+                .await
+                .fetch_failed
+                .iter()
+                .any(|(id, _)| id == "popup-ssrf-req")
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("popup child SSRF request must be failed via Fetch.failRequest");
+
+    session.shutdown().await;
+    server_task.abort();
 }

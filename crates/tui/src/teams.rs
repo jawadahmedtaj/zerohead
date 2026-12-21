@@ -358,6 +358,7 @@ pub fn move_key(d: &mut MoveDialog, key: KeyEvent, company_id: &CompanyId) -> Mo
                 fallback_mode: None,
                 workspace_mode: None,
                 full_subagent_control: None,
+                browser_enabled: None,
                 project_ids: None,
                 default_project_id: None,
             }))),

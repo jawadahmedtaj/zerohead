@@ -526,6 +526,7 @@ async fn dedicated_personal_skills_and_slash_commands_work_against_real_server()
             project_ids: None,
             default_project_id: None,
             full_subagent_control: None,
+            browser_enabled: None,
         })
         .await
         .unwrap();
