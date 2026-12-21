@@ -102,6 +102,18 @@ raising wakes the scheduler immediately), `instance.settings` / local-only `inst
 RPCs and `instance.settings_changed` install event, web `ConcurrencyCard` in Settings → General
 (`#concurrency`, `INSTANCE_SETTINGS_API_LEVEL = 60`), and updated docs.
 
+Local `whisper-cli` GGML model support, structured voice readiness checks, and local-only voice
+installation (API level 61, `VOICE_SETUP_API_LEVEL = 61`, instance migration
+`0023_voice_whisper_model.sql`, 210 RPCs) are built: `whisper_model_path` persisted in
+`voice_config` and included in `voice_config_fingerprint`, managed auto-discovery under
+`<data dir>/voice/{bin,models}` plus `PATH` and standard Homebrew prefixes, real `whisper-cli -m
+<model> -f <audio> --no-timestamps` execution shared by Quick Capture and Chat Bridge, structured
+binary/GGML-magic/optional-`ffmpeg` diagnostics on `VoiceStatus`, real silent-WAV end-to-end
+`voice.test`, local-only `voice.install` / `voice.install_cancel` (official `ggml-org/whisper.cpp`
+release archives with zip/tar-slip protection, Homebrew `whisper-cpp`, and Hugging Face
+`ggerganov/whisper.cpp` GGML model presets with progress and cancellation), `zerohead voice
+check|install` CLI subcommands, and upgraded `VoiceCard` in Settings → Tools & integrations.
+
 ## Repo layout
 
 | Path | Contents |

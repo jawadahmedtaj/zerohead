@@ -595,6 +595,7 @@ async fn every_method_in_the_design_is_implemented() {
                 | "personal_skills.sources.list"
                 | "voice.status"
                 | "voice.test"
+                | "voice.install_cancel"
                 | "instance.settings"
         );
         match client.call(method, json!({})).await {
@@ -619,7 +620,7 @@ async fn every_method_in_the_design_is_implemented() {
             }
         }
     }
-    assert_eq!(METHODS.len(), 208);
+    assert_eq!(METHODS.len(), 210);
     server.stop().await;
 }
 

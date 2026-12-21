@@ -137,6 +137,8 @@ export const MUTATING_METHODS: ReadonlySet<string> = new Set([
   "attachments.upload_finish",
   "attachments.upload_abort",
   "voice.configure",
+  "voice.install",
+  "voice.install_cancel",
   "capture.audio_start",
   "capture.audio_chunk",
   "capture.audio_finish",

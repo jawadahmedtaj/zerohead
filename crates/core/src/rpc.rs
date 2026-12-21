@@ -138,7 +138,7 @@ impl RpcError {
 }
 
 /// Every method name, in the order of the design's table.
-pub const METHODS: [&str; 208] = [
+pub const METHODS: [&str; 210] = [
     "auth.login",
     "events.subscribe",
     "events.unsubscribe",
@@ -339,6 +339,8 @@ pub const METHODS: [&str; 208] = [
     "voice.status",
     "voice.configure",
     "voice.test",
+    "voice.install",
+    "voice.install_cancel",
     "capture.audio_start",
     "capture.audio_chunk",
     "capture.audio_finish",
@@ -1966,6 +1968,11 @@ pub struct Methods {
         MethodDef<crate::capture::VoiceConfigureParams, crate::capture::VoiceStatus>,
     #[ts(rename = "voice.test")]
     pub voice_test: MethodDef<Empty, crate::capture::VoiceTestResult>,
+    #[ts(rename = "voice.install")]
+    pub voice_install:
+        MethodDef<crate::capture::VoiceInstallParams, crate::capture::VoiceInstallResult>,
+    #[ts(rename = "voice.install_cancel")]
+    pub voice_install_cancel: MethodDef<Empty, crate::capture::VoiceInstallCancelResult>,
     #[ts(rename = "capture.audio_start")]
     pub capture_audio_start:
         MethodDef<crate::capture::CaptureAudioStartParams, crate::capture::CaptureAudioStartResult>,

@@ -26,7 +26,8 @@ mod standalone_chat;
 mod templates;
 mod triggers;
 pub mod update;
-mod voice;
+pub mod voice;
+mod voice_install;
 mod ws;
 
 pub use connect::STATUS_SETTING as CONNECT_STATUS_SETTING;
@@ -563,6 +564,16 @@ impl Server {
         self.state.voice.point_api_at(base_url.to_owned());
     }
 
+    /// Points the voice installer model/release endpoints at a loopback stand-in server. Tests only.
+    #[cfg(feature = "test-chat")]
+    pub fn point_voice_install_at(&self, model_base_url: &str, github_releases_url: &str) {
+        self.state.voice.point_install_at(voice::InstallUrls {
+            model_base_url: model_base_url.to_owned(),
+            github_releases_url: github_releases_url.to_owned(),
+            allow_insecure_http: true,
+        });
+    }
+
     /// Delivers a simulated Connect-relayed WhatsApp webhook payload. Tests only.
     #[cfg(feature = "test-chat")]
     pub async fn deliver_whatsapp_hook_for_test(
@@ -645,6 +656,7 @@ impl Server {
     /// Stops listening, closes client connections, cancels every run and waits for all of it.
     pub async fn shutdown(self) {
         self.state.shutdown.cancel();
+        self.state.voice.cancel_active_install();
         self.state.captures.shutdown();
         self.state.standalone_chat.cancel_all();
         let _ = self.serving.await;

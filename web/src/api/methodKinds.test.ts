@@ -54,6 +54,8 @@ it.each([
   "personal_skills.sources.sync",
   "slash.execute",
   "voice.configure",
+  "voice.install",
+  "voice.install_cancel",
   "capture.audio_start",
   "capture.audio_chunk",
   "capture.audio_finish",

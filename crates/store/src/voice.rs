@@ -18,6 +18,7 @@ pub struct StoredVoiceConfig {
     pub mode: VoiceMode,
     pub provider: String,
     pub whisper_path: Option<String>,
+    pub whisper_model_path: Option<String>,
     pub api_url: Option<String>,
     pub api_key_sealed: Option<String>,
     pub updated_at: i64,
@@ -29,6 +30,7 @@ impl std::fmt::Debug for StoredVoiceConfig {
             .field("mode", &self.mode)
             .field("provider", &self.provider)
             .field("whisper_path", &self.whisper_path)
+            .field("whisper_model_path", &self.whisper_model_path)
             .field("api_url", &self.api_url)
             .field("api_key_set", &self.api_key_sealed.is_some())
             .field("updated_at", &self.updated_at)
@@ -42,6 +44,7 @@ impl Default for StoredVoiceConfig {
             mode: VoiceMode::Off,
             provider: DEFAULT_VOICE_PROVIDER.to_owned(),
             whisper_path: None,
+            whisper_model_path: None,
             api_url: None,
             api_key_sealed: None,
             updated_at: 0,
@@ -55,9 +58,11 @@ impl StoredVoiceConfig {
             mode: self.mode,
             provider: self.provider.clone(),
             whisper_path: self.whisper_path.clone(),
+            whisper_model_path: self.whisper_model_path.clone(),
             api_url: self.api_url.clone(),
             api_key_set: self.api_key_sealed.is_some(),
             whisper_detected,
+            ..Default::default()
         }
     }
 }
@@ -68,6 +73,7 @@ pub struct VoiceConfigWrite {
     pub mode: VoiceMode,
     pub provider: String,
     pub whisper_path: Option<String>,
+    pub whisper_model_path: Option<String>,
     pub api_url: Option<String>,
     pub api_key_sealed: Option<String>,
 }
@@ -78,6 +84,7 @@ impl std::fmt::Debug for VoiceConfigWrite {
             .field("mode", &self.mode)
             .field("provider", &self.provider)
             .field("whisper_path", &self.whisper_path)
+            .field("whisper_model_path", &self.whisper_model_path)
             .field("api_url", &self.api_url)
             .field("api_key_set", &self.api_key_sealed.is_some())
             .finish()
@@ -90,7 +97,7 @@ impl Store {
     pub fn get_explicit_voice_config(&self) -> Result<Option<StoredVoiceConfig>> {
         let conn = self.conn();
         conn.query_row(
-            "SELECT mode, provider, whisper_path, api_url, api_key_sealed, updated_at
+            "SELECT mode, provider, whisper_path, whisper_model_path, api_url, api_key_sealed, updated_at
              FROM voice_config WHERE id = 1",
             [],
             |row| {
@@ -100,9 +107,10 @@ impl Store {
                     mode,
                     provider: row.get(1)?,
                     whisper_path: row.get(2)?,
-                    api_url: row.get(3)?,
-                    api_key_sealed: row.get(4)?,
-                    updated_at: row.get(5)?,
+                    whisper_model_path: row.get(3)?,
+                    api_url: row.get(4)?,
+                    api_key_sealed: row.get(5)?,
+                    updated_at: row.get(6)?,
                 })
             },
         )
@@ -142,6 +150,7 @@ impl Store {
                     mode: bridge_cfg.voice_mode.into(),
                     provider: DEFAULT_VOICE_PROVIDER.to_owned(),
                     whisper_path: bridge_cfg.whisper_path,
+                    whisper_model_path: None,
                     api_url: bridge_cfg.voice_api_url,
                     api_key_sealed: voice_api_key_sealed,
                     updated_at,
@@ -156,12 +165,13 @@ impl Store {
         self.writable()?;
         self.conn().execute(
             "INSERT INTO voice_config (
-                 id, mode, provider, whisper_path, api_url, api_key_sealed, updated_at
-             ) VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6)
+                 id, mode, provider, whisper_path, whisper_model_path, api_url, api_key_sealed, updated_at
+             ) VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6, ?7)
              ON CONFLICT (id) DO UPDATE SET
                  mode = excluded.mode,
                  provider = excluded.provider,
                  whisper_path = excluded.whisper_path,
+                 whisper_model_path = excluded.whisper_model_path,
                  api_url = excluded.api_url,
                  api_key_sealed = excluded.api_key_sealed,
                  updated_at = excluded.updated_at",
@@ -169,6 +179,7 @@ impl Store {
                 write.mode.as_str(),
                 write.provider,
                 write.whisper_path,
+                write.whisper_model_path,
                 write.api_url,
                 write.api_key_sealed,
                 now_ms(),
@@ -197,11 +208,20 @@ mod tests {
                 mode: VoiceMode::Api,
                 provider: DEFAULT_VOICE_PROVIDER.to_owned(),
                 whisper_path: None,
+                whisper_model_path: Some("/models/ggml-base.bin".into()),
                 api_url: Some("https://api.example.com/v1/audio/transcriptions".into()),
                 api_key_sealed: Some("v1.sealed-secret-blob".into()),
             })
             .unwrap();
         assert_eq!(saved.mode, VoiceMode::Api);
+        assert_eq!(
+            saved.whisper_model_path.as_deref(),
+            Some("/models/ggml-base.bin")
+        );
+        assert_eq!(
+            saved.to_status(true).whisper_model_path.as_deref(),
+            Some("/models/ggml-base.bin")
+        );
         assert!(saved.to_status(true).api_key_set);
         assert!(saved.to_status(true).whisper_detected);
         assert!(!format!("{saved:?}").contains("v1.sealed-secret-blob"));
@@ -242,6 +262,7 @@ mod tests {
                 mode: VoiceMode::Off,
                 provider: DEFAULT_VOICE_PROVIDER.to_owned(),
                 whisper_path: None,
+                whisper_model_path: None,
                 api_url: None,
                 api_key_sealed: None,
             })

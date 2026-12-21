@@ -158,7 +158,13 @@ use crate::ids::{AttachmentId, DeviceId, RemoteId, StandaloneChatId, StandaloneC
 /// 60: install-wide settings (`instance.settings`, `instance.update_settings`, and the
 /// `instance.settings_changed` install event), exposing `max_runs` and its source
 /// (`MaxRunsSource`).
-pub const API_LEVEL: u32 = 60;
+/// 61: local `whisper-cli` GGML model path (`whisper_model_path`), structured readiness checks,
+/// real end-to-end `voice.test`, and local-only `voice.install` / `voice.install_cancel`.
+pub const API_LEVEL: u32 = 61;
+
+/// First level with local `whisper-cli` GGML model support, structured voice readiness checks,
+/// and local-only `voice.install` / `voice.install_cancel`.
+pub const VOICE_SETUP_API_LEVEL: u32 = 61;
 
 /// First level with install-wide settings (`instance.settings`, `instance.update_settings`, and
 /// `instance.settings_changed`).

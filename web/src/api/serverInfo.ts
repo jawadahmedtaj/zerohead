@@ -603,3 +603,15 @@ export const INSTANCE_SETTINGS_API_LEVEL = 60;
 export function hasInstanceSettings(server: ServerInfo | null): boolean {
   return (server?.apiLevel ?? 0) >= INSTANCE_SETTINGS_API_LEVEL;
 }
+
+/**
+ * From this level the computer supports local `whisper-cli` GGML model paths, structured voice
+ * readiness checks, real end-to-end `voice.test`, and local-only `voice.install` /
+ * `voice.install_cancel`.
+ */
+export const VOICE_SETUP_API_LEVEL = 61;
+
+/** Whether the computer supports structured voice readiness checks and local install controls. */
+export function hasVoiceSetup(server: ServerInfo | null): boolean {
+  return (server?.apiLevel ?? 0) >= VOICE_SETUP_API_LEVEL;
+}

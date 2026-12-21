@@ -59,6 +59,7 @@ import type {
   InstanceSettingsUpdateParams,
   PeopleResolveParams,
   VoiceConfigureParams,
+  VoiceInstallParams,
   Routine,
   RoutineParams,
   RoutineRunNowResult,
@@ -3418,6 +3419,28 @@ export function useConfigureVoice() {
 export function useTestVoice() {
   const { client } = useApi();
   return useMutation({ mutationFn: () => client.rpc("voice.test") });
+}
+
+export function useInstallVoice() {
+  const { client } = useApi();
+  const cache = useQueryClient();
+  return useMutation({
+    mutationFn: (params: VoiceInstallParams) => client.rpc("voice.install", params),
+    onSuccess: (result) => {
+      cache.setQueryData(queryKeys.voiceStatus(), result.status);
+    },
+  });
+}
+
+export function useCancelVoiceInstall() {
+  const { client } = useApi();
+  const cache = useQueryClient();
+  return useMutation({
+    mutationFn: () => client.rpc("voice.install_cancel"),
+    onSuccess: (result) => {
+      cache.setQueryData(queryKeys.voiceStatus(), result.status);
+    },
+  });
 }
 
 export function useResolvePeople() {

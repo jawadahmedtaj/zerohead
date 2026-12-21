@@ -41,15 +41,18 @@ tower-http.workspace = true
 tracing.workspace = true
 ct-codecs = "1"
 etcetera.workspace = true
+flate2.workspace = true
 getrandom.workspace = true
 sad-web-push = { version = "=0.11.1", default-features = false }
 p256 = { version = "0.14", features = ["ecdh"], default-features = false }
+tar.workspace = true
 ureq = { workspace = true, features = ["rustls"] }
 url.workspace = true
 semver = "1"
 sha2.workspace = true
 tokio-tungstenite = { workspace = true, features = ["rustls-tls-native-roots"] }
 zeroize = "1"
+zip = { version = "9", default-features = false, features = ["deflate-flate2"] }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"

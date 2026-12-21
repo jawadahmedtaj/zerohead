@@ -263,17 +263,21 @@ async fn local_whisper_binary_transcribes_and_cleans_up_temp_files() {
 
     let server = TestServer::start().await;
     let script_path = server.dir.path().join("fake-whisper.sh");
+    // Expect real whisper-cli flags: `-m <model> -f <audio> --no-timestamps`.
+    // Return empty stdout for the 32044-byte silent voice.test WAV (exit 0) to verify
+    // silent-audio pass semantics, and return transcript text for normal audio.
     std::fs::write(
         &script_path,
-        "#!/bin/sh\nif [ \"$1\" = \"--help\" ]; then echo ok; exit 0; fi\nif [ \"$1\" = \"-f\" ] && [ -f \"$2\" ]; then echo \"Local transcript from whisper\"; exit 0; fi\necho bad args >&2\nexit 2\n",
+        "#!/bin/sh\nif [ \"$1\" = \"--help\" ]; then echo ok; exit 0; fi\nif [ \"$1\" = \"-m\" ] && [ -f \"$2\" ] && [ \"$3\" = \"-f\" ] && [ -f \"$4\" ] && [ \"$5\" = \"--no-timestamps\" ]; then\n  sz=$(wc -c < \"$4\" | tr -d ' ')\n  if [ \"$sz\" = \"32044\" ]; then exit 0; fi\n  echo \"Local transcript from whisper\"\n  exit 0\nfi\necho \"bad args: $*\" >&2\nexit 2\n",
     )
     .unwrap();
     let mut perms = std::fs::metadata(&script_path).unwrap().permissions();
     perms.set_mode(0o755);
     std::fs::set_permissions(&script_path, perms).unwrap();
 
+    // Configure binary without a model yet: whisper_detected is true, ready is false, voice.test fails clearly.
     let mut client = server.client().await;
-    let cfg = client
+    let cfg_no_model = client
         .ok(
             "voice.configure",
             json!({
@@ -282,12 +286,34 @@ async fn local_whisper_binary_transcribes_and_cleans_up_temp_files() {
             }),
         )
         .await;
-    assert_eq!(cfg["mode"], "local");
-    assert_eq!(cfg["whisper_detected"], true);
+    assert_eq!(cfg_no_model["mode"], "local");
+    assert_eq!(cfg_no_model["whisper_detected"], true);
+    assert_eq!(cfg_no_model["ready"], false);
+    assert_eq!(cfg_no_model["checks"][0]["status"], "ok");
+    assert_eq!(cfg_no_model["checks"][1]["status"], "missing");
 
+    let test_missing_model = client.ok("voice.test", json!({})).await;
+    assert_eq!(test_missing_model["ok"], false, "{test_missing_model}");
+
+    // Place a valid GGML model in `<data dir>/voice/models/ggml-base.bin` -> auto-discovered!
+    let models_dir = server.dir.path().join("data/voice/models");
+    std::fs::create_dir_all(&models_dir).unwrap();
+    let managed_model = models_dir.join("ggml-base.bin");
+    std::fs::write(&managed_model, b"lmgg\x99\xca\x00\x00\x01\x02\x03\x04").unwrap();
+
+    let st_ready = client.ok("voice.status", json!({})).await;
+    assert_eq!(st_ready["ready"], true, "{st_ready}");
+    assert_eq!(st_ready["model_source"], "managed");
+    assert_eq!(
+        st_ready["resolved_model_path"],
+        managed_model.to_str().unwrap()
+    );
+
+    // End-to-end silent-WAV `voice.test` succeeds even with empty stdout on silence.
     let tested = client.ok("voice.test", json!({})).await;
     assert_eq!(tested["ok"], true, "{tested}");
 
+    // Zero-company audio capture (no companies created, `company_id` omitted / null).
     let wav = minimal_wav();
     let started = client
         .ok("capture.audio_start", json!({"total_bytes": wav.len()}))
@@ -307,6 +333,35 @@ async fn local_whisper_binary_transcribes_and_cleans_up_temp_files() {
         .ok("capture.audio_finish", json!({"upload_id": uid}))
         .await;
     assert_eq!(finished["transcript"], "Local transcript from whisper");
+    assert_eq!(finished["people_matches"], json!([]));
+
+    // Changing `whisper_model_path` mid-upload invalidates the in-flight audio staging session.
+    let custom_model = server.dir.path().join("custom-ggml.bin");
+    std::fs::write(&custom_model, b"lmgg\x01\x02\x03\x04").unwrap();
+    let drift_start = client
+        .ok("capture.audio_start", json!({"total_bytes": wav.len()}))
+        .await;
+    let drift_uid = drift_start["upload_id"].as_str().unwrap().to_owned();
+    let updated = client
+        .ok(
+            "voice.configure",
+            json!({"whisper_model_path": custom_model.to_str().unwrap()}),
+        )
+        .await;
+    assert_eq!(updated["model_source"], "configured");
+    assert_eq!(updated["ready"], true);
+    let drift_err = client
+        .call(
+            "capture.audio_chunk",
+            json!({
+                "upload_id": drift_uid,
+                "offset": 0,
+                "data_base64": base64::engine::general_purpose::STANDARD.encode(&wav)
+            }),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(drift_err.code, ErrorCode::Conflict);
 
     // Failing binary also leaves no leftover voice-* or capture-stage-* temp files.
     std::fs::write(&script_path, "#!/bin/sh\necho boom >&2\nexit 1\n").unwrap();
@@ -330,6 +385,8 @@ async fn local_whisper_binary_transcribes_and_cleans_up_temp_files() {
             .await
             .is_err()
     );
+    let test_fail = client.ok("voice.test", json!({})).await;
+    assert_eq!(test_fail["ok"], false, "{test_fail}");
 
     let tmp = server.dir.path().join("data/tmp");
     let leftovers: Vec<_> = std::fs::read_dir(&tmp)
@@ -339,6 +396,197 @@ async fn local_whisper_binary_transcribes_and_cleans_up_temp_files() {
         .collect();
     assert!(leftovers.is_empty(), "leftover temp files: {leftovers:?}");
 
+    server.stop().await;
+}
+
+#[tokio::test]
+async fn capture_audio_works_with_zero_companies_and_null_company_id() {
+    let server = TestServer::start().await;
+    let mut client = server.client().await;
+
+    // Confirm there are zero companies in this install.
+    let companies = client.ok("companies.list", json!({})).await;
+    assert_eq!(companies["companies"], json!([]));
+
+    let standin =
+        VoiceApiStandin::start("sk-zero-co", "Standalone dictation without company").await;
+    client
+        .ok(
+            "voice.configure",
+            json!({
+                "mode": "api",
+                "api_url": standin.url,
+                "api_key": "sk-zero-co"
+            }),
+        )
+        .await;
+
+    let wav = minimal_wav();
+    let started = client
+        .ok(
+            "capture.audio_start",
+            json!({"company_id": null, "total_bytes": wav.len(), "duration_s": 2}),
+        )
+        .await;
+    let uid = started["upload_id"].as_str().unwrap().to_owned();
+    client
+        .ok(
+            "capture.audio_chunk",
+            json!({
+                "upload_id": uid,
+                "offset": 0,
+                "data_base64": base64::engine::general_purpose::STANDARD.encode(&wav)
+            }),
+        )
+        .await;
+    let finished = client
+        .ok(
+            "capture.audio_finish",
+            json!({"upload_id": uid, "company_id": null}),
+        )
+        .await;
+    assert_eq!(
+        finished["transcript"],
+        "Standalone dictation without company"
+    );
+    assert_eq!(finished["duration_s"], 2);
+    assert_eq!(finished["people_matches"], json!([]));
+
+    // Abort also works with zero companies.
+    let ab_start = client
+        .ok("capture.audio_start", json!({"total_bytes": wav.len()}))
+        .await;
+    let ab = client
+        .ok(
+            "capture.audio_abort",
+            json!({"upload_id": ab_start["upload_id"]}),
+        )
+        .await;
+    assert_eq!(ab["aborted"], true);
+
+    standin.handle.abort();
+    server.stop().await;
+}
+
+#[tokio::test]
+async fn voice_install_model_download_reports_progress_prevents_overlap_and_cancels() {
+    use tokio::io::AsyncWriteExt as _;
+
+    // Stand-in HTTP server:
+    // - `/models/ggml-base.bin`: immediately serves valid GGML bytes.
+    // - `/models/ggml-tiny.en.bin`: stalls mid-stream so we can test overlap conflict + cancel.
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let standin_handle = tokio::spawn(async move {
+        loop {
+            let Ok((mut socket, _)) = listener.accept().await else {
+                break;
+            };
+            tokio::spawn(async move {
+                let mut req = [0u8; 1024];
+                let n = tokio::io::AsyncReadExt::read(&mut socket, &mut req)
+                    .await
+                    .unwrap_or(0);
+                let text = String::from_utf8_lossy(&req[..n]);
+                if text.contains("ggml-tiny.en.bin") {
+                    let hdr =
+                        "HTTP/1.1 200 OK\r\nContent-Length: 100000\r\nConnection: close\r\n\r\n";
+                    let _ = socket.write_all(hdr.as_bytes()).await;
+                    let _ = socket.write_all(b"lmgg\x00\x00\x00\x00").await;
+                    tokio::time::sleep(Duration::from_secs(30)).await;
+                } else {
+                    let body = b"lmgg\x99\xca\x00\x00\x01\x02\x03\x04\x05\x06\x07\x08";
+                    let hdr = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        body.len()
+                    );
+                    let _ = socket.write_all(hdr.as_bytes()).await;
+                    let _ = socket.write_all(body).await;
+                }
+            });
+        }
+    });
+
+    let server = TestServer::start().await;
+    server.server.point_voice_install_at(
+        &format!("http://{addr}/models"),
+        &format!("http://{addr}/releases"),
+    );
+    let mut client = server.client().await;
+
+    // Invalid preset rejected before starting.
+    let bad = client
+        .call(
+            "voice.install",
+            json!({"target": "model", "model_preset": "unknown"}),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(bad.code, ErrorCode::Invalid);
+
+    // Download default `base` model and wait for `voice.changed` with `succeeded`.
+    let started = client.ok("voice.install", json!({"target": "model"})).await;
+    assert_eq!(started["status"]["install"]["phase"], "running");
+
+    let mut final_status = Value::Null;
+    for _ in 0..30 {
+        let ev = client.event_named("voice.changed").await;
+        let st = ev["data"]["status"].clone();
+        if st["install"]["phase"] == "succeeded" {
+            final_status = st;
+            break;
+        }
+    }
+    assert_eq!(
+        final_status["install"]["phase"], "succeeded",
+        "{final_status}"
+    );
+    assert_eq!(final_status["model_source"], "managed");
+    assert_eq!(final_status["checks"][1]["status"], "ok");
+
+    // Start a stalled download (`tiny.en`), verify overlapping install is rejected with Conflict,
+    // then cancel it cleanly via `voice.install_cancel`.
+    let stalled = client
+        .ok(
+            "voice.install",
+            json!({"target": "model", "model_preset": "tiny.en"}),
+        )
+        .await;
+    assert_eq!(stalled["status"]["install"]["phase"], "running");
+
+    let busy = client
+        .call(
+            "voice.install",
+            json!({"target": "model", "model_preset": "base.en"}),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(busy.code, ErrorCode::Conflict);
+
+    let cancelled = client.ok("voice.install_cancel", json!({})).await;
+    assert_eq!(cancelled["cancelled"], true);
+
+    let mut saw_cancelled = false;
+    for _ in 0..30 {
+        let ev = client.event_named("voice.changed").await;
+        if ev["data"]["status"]["install"]["phase"] == "cancelled" {
+            saw_cancelled = true;
+            break;
+        }
+    }
+    assert!(saw_cancelled, "expected voice.changed with cancelled phase");
+
+    // Confirm no `.part` file was left behind for the cancelled download.
+    let models_dir = server.dir.path().join("data/voice/models");
+    let leftovers: Vec<_> = std::fs::read_dir(&models_dir)
+        .unwrap()
+        .flatten()
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .filter(|name| name.ends_with(".part") || name == "ggml-tiny.en.bin")
+        .collect();
+    assert!(leftovers.is_empty(), "leftover model files: {leftovers:?}");
+
+    standin_handle.abort();
     server.stop().await;
 }
 
@@ -385,10 +633,12 @@ async fn voice_mutations_are_refused_over_remote_connect() {
     let st = remote.call("voice.status", json!({})).await.unwrap();
     assert_eq!(st["mode"], "off");
 
-    // voice.configure and voice.test are refused remotely with Conflict.
+    // voice.configure, voice.test, voice.install, and voice.install_cancel are refused remotely with Conflict.
     for (method, params) in [
         ("voice.configure", json!({"mode": "local"})),
         ("voice.test", json!({})),
+        ("voice.install", json!({"target": "model"})),
+        ("voice.install_cancel", json!({})),
     ] {
         let err = remote.call(method, params).await.unwrap_err();
         assert_eq!(err.code, ErrorCode::Conflict, "{method}: {err:?}");

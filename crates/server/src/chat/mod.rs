@@ -1249,6 +1249,7 @@ async fn handle_telegram_voice(
         mode: bridge.config.voice_mode.into(),
         provider: zerohead_core::DEFAULT_VOICE_PROVIDER.to_owned(),
         whisper_path: bridge.config.whisper_path.clone(),
+        whisper_model_path: None,
         api_url: bridge.config.voice_api_url.clone(),
         api_key_sealed: bridge.voice_api_key_sealed.clone(),
         updated_at: bridge.updated_at,
@@ -1300,12 +1301,14 @@ async fn handle_telegram_voice(
     });
     let mode = voice_cfg.mode;
     let whisper_path = voice_cfg.whisper_path;
+    let whisper_model_path = voice_cfg.whisper_model_path;
     let cancel = state.shutdown.clone();
     let transcript = match tokio::task::spawn_blocking(move || {
         crate::voice::transcribe_audio_with_settings(
             &data_dir,
             mode,
             whisper_path.as_deref(),
+            whisper_model_path.as_deref(),
             api_url.as_deref(),
             &bytes,
             api_key.as_ref(),
