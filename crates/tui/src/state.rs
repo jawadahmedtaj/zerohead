@@ -6776,6 +6776,7 @@ mod tests {
             fallback_mode: None,
             workspace_mode: None,
             full_subagent_control: None,
+            browser_enabled: false,
             created_at: 1_000,
             updated_at: 1_000,
         }
@@ -10445,6 +10446,7 @@ mod tests {
             project_ids: Vec::new(),
             default_project_id: None,
             full_subagent_control: None,
+            browser_enabled: false,
             created_at: 0,
             updated_at: 0,
         });
@@ -11205,6 +11207,7 @@ mod tests {
             project_ids: Vec::new(),
             default_project_id: None,
             full_subagent_control: None,
+            browser_enabled: false,
             created_at: 0,
             updated_at: 0,
         });
@@ -11339,6 +11342,7 @@ mod tests {
             project_ids: Vec::new(),
             default_project_id: None,
             full_subagent_control: None,
+            browser_enabled: false,
             created_at: 0,
             updated_at: 0,
         });

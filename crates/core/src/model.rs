@@ -389,6 +389,10 @@ pub struct Agent {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub full_subagent_control: Option<bool>,
+    /// Whether this agent is allowed to use the managed browser (`plan/49`). Off by default.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[ts(optional = nullable, type = "boolean")]
+    pub browser_enabled: bool,
     /// The team the agent is in (`plan/22`). While it is in one, `reports_to` is the agent
     /// above that team, worked out by the computer. Left out when none.
     #[serde(default, skip_serializing_if = "Option::is_none")]

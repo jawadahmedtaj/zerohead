@@ -4,6 +4,7 @@
 //! Every call is synchronous. Async callers run them on blocking threads.
 
 mod attachments;
+mod browser;
 mod chat;
 mod company;
 mod composio;

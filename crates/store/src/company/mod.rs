@@ -5,6 +5,7 @@ mod approvals;
 mod archive;
 mod assistants;
 mod attachments;
+mod browser;
 mod budgets;
 mod connectors;
 mod costs;
@@ -92,6 +93,7 @@ pub(crate) const MIGRATIONS: &[&str] = &[
     include_str!("../../migrations/company/0034_full_subagent_control.sql"),
     include_str!("../../migrations/company/0035_media_library_index.sql"),
     include_str!("../../migrations/company/0036_skill_invocations.sql"),
+    include_str!("../../migrations/company/0037_browser_policy.sql"),
 ];
 
 pub struct CompanyDb {
@@ -1294,7 +1296,7 @@ pub(super) fn write_agent(conn: &Connection, agent: &Agent) -> Result<()> {
              instructions = ?10, instructions_author = ?11, instructions_updated_at = ?12,
              updated_at = ?13, independent = ?14, can_edit_own_instructions = ?15,
              use_all_connectors = ?16, fallback_chain = ?17, fallback_mode = ?18, workspace_mode = ?19,
-             full_subagent_control = ?20,
+             full_subagent_control = ?20, browser_enabled = ?21,
              heartbeat_set_at = CASE WHEN heartbeat_interval_s IS NOT ?9 THEN ?13 ELSE heartbeat_set_at END
          WHERE id = ?1",
         params![
@@ -1318,6 +1320,7 @@ pub(super) fn write_agent(conn: &Connection, agent: &Agent) -> Result<()> {
             fallback_mode,
             agent.workspace_mode.as_ref().map(enum_str),
             agent.full_subagent_control,
+            i64::from(agent.browser_enabled),
         ],
     )?;
     // The attachments travel with the agent, so write them whenever it was read hydrated; a
@@ -1452,6 +1455,7 @@ fn agent_from_row(row: &Row<'_>) -> rusqlite::Result<Agent> {
         full_subagent_control: row
             .get::<_, Option<i64>>("full_subagent_control")?
             .map(|value| value != 0),
+        browser_enabled: row.get::<_, i64>("browser_enabled")? != 0,
         team_id: get_opt_id(row, "team_id")?,
         archived_at: row.get("archived_at")?,
         deleted_at: row.get("deleted_at")?,
