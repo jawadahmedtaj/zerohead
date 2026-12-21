@@ -44,6 +44,7 @@ import {
   hasConnectorToolControls,
   hasFallbackModels,
   hasIndependentAgents,
+  hasManagedBrowser,
   hasModelCatalog,
   hasOpenRouter,
   hasOwnInstructions,
@@ -705,6 +706,7 @@ export function AgentDetailPage() {
                   : undefined
               }
               canWorkspaceMode={hasWorktrees(connection.server)}
+              canManagedBrowser={hasManagedBrowser(connection.server)}
               noInstructions={
                 introducing
                   ? `${agent.name} is reading ${memoryWords} and writing its instructions.`

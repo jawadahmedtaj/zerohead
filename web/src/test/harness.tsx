@@ -133,6 +133,36 @@ const DEFAULT_RESULTS: Record<string, unknown> = {
     entries: [],
     truncated: false,
   },
+  "browser.status": {
+    status: "missing",
+    ready: false,
+    message: "No Chromium-based browser detected.",
+    warnings: [],
+    config: {
+      max_concurrent_pages: 4,
+      idle_shutdown_secs: 600,
+      updated_at: 0,
+    },
+    profiles: [],
+    active_sessions: [],
+  },
+  "browser.config_get": {
+    config: {
+      max_concurrent_pages: 4,
+      idle_shutdown_secs: 600,
+      updated_at: 0,
+    },
+  },
+  "browser.policy_get": {
+    policy: {
+      allow_localhost: false,
+      allowed_domains: [],
+      blocked_domains: [],
+      approval_policy: "consequential_writes",
+      updated_at: 0,
+    },
+  },
+  "browser.sessions": { sessions: [] },
 };
 
 /** A computer that updates itself (API level 8): the answer of `update.status` unless a test changes it. */

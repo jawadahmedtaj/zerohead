@@ -1145,6 +1145,40 @@ pub(crate) fn spawn_browse_call(
                 let _ = tx.send(ActionResult::CancelRun { company_id, result });
             });
         }
+        Call::StopBrowser { company_id } => {
+            let c = client.clone();
+            let tx = action_tx.clone();
+            tokio::spawn(async move {
+                let result = c
+                    .call::<_, zerohead_core::BrowserStopResult>(
+                        "browser.stop",
+                        &zerohead_core::BrowserStopParams {
+                            company_id: Some(company_id.clone()),
+                        },
+                    )
+                    .await
+                    .map_err(format_tui_error);
+                let _ = tx.send(ActionResult::BrowserStopped { company_id, result });
+            });
+        }
+        Call::HandbackBrowser { company_id } => {
+            let c = client.clone();
+            let tx = action_tx.clone();
+            tokio::spawn(async move {
+                let result = c
+                    .call::<_, zerohead_core::BrowserSessionResult>(
+                        "browser.handback",
+                        &zerohead_core::BrowserHandbackParams {
+                            company_id: company_id.clone(),
+                            note: None,
+                        },
+                    )
+                    .await
+                    .map(|r| Box::new(r.session))
+                    .map_err(format_tui_error);
+                let _ = tx.send(ActionResult::BrowserHandedBack { company_id, result });
+            });
+        }
         Call::LoadApprovals(params) => {
             let company_id = params.company_id.clone();
             let c = client.clone();

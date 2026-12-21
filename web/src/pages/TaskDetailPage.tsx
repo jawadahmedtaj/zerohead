@@ -48,6 +48,7 @@ import { TaskRelationsSection } from "../components/task/TaskRelationsSection";
 import { TaskRunsCard } from "../components/task/TaskRunsCard";
 import { TaskSubtasksCard } from "../components/task/TaskSubtasksCard";
 import { TaskWorktreePanel } from "../components/task/TaskWorktreePanel";
+import { BrowserViewerDrawer } from "../components/browser/BrowserViewerDrawer";
 import {
   Button,
   Card,
@@ -870,6 +871,15 @@ export function TaskDetailPage() {
           </div>
 
           <div className="task-centre">
+            {activeCompanyId ? (
+              <BrowserViewerDrawer
+                companyId={activeCompanyId}
+                taskId={task.id}
+                agentName={assignee?.name ?? null}
+                agents={knownAgents ?? agents}
+                defaultOpen={searchParams.get("browser") === "open"}
+              />
+            ) : null}
             {activeCompanyId ? (
               <TaskWorktreePanel key={task.id} companyId={activeCompanyId} task={task} />
             ) : null}

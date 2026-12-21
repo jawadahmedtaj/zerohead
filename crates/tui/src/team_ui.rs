@@ -1472,6 +1472,16 @@ fn render_agent_form(frame: &mut Frame, app: &AppState, form: &AgentFormDialog, 
             &mut focus_row,
         );
     }
+    if form.fields().contains(&AgentFormField::ManagedBrowser) {
+        let word = if form.browser_enabled { "On" } else { "Off" };
+        push_field(
+            focused == AgentFormField::ManagedBrowser,
+            "Managed browser",
+            picker_value(word, focused == AgentFormField::ManagedBrowser, palette),
+            &mut body,
+            &mut focus_row,
+        );
+    }
     push_field(
         focused == AgentFormField::Adapter,
         "Adapter",

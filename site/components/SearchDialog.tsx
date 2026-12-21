@@ -62,9 +62,14 @@ export function SearchDialog({ close, groups }: { close: () => void; groups: Doc
 
   useEffect(() => {
     const modal = dialog.current!
+    const initialHash = window.location.hash
     modal.showModal()
     input.current?.focus()
-    function onHashChange() { modal.close(); closeRef.current() }
+    function onHashChange() {
+      if (window.location.hash === initialHash) return
+      modal.close()
+      closeRef.current()
+    }
     window.addEventListener('hashchange', onHashChange)
     return () => {
       modal.close()

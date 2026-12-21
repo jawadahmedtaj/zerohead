@@ -19,6 +19,7 @@ import { hasIndependentAgents } from "../api/serverInfo";
 import { AgentFace } from "../components/AgentFace";
 import { RunFeedbackBar } from "../components/skills/RunFeedbackBar";
 import { ConfirmSheet } from "../components/ConfirmSheet";
+import { BrowserViewerDrawer } from "../components/browser/BrowserViewerDrawer";
 import { RawLog } from "../components/run/RawLog";
 import { Parts, Story } from "../components/run/Story";
 import { ErrorState, LoadingState, OfflineState } from "../components/ui";
@@ -280,6 +281,14 @@ export function RunDetailPage() {
               {taskOverrideSentence}
             </p>
           ) : null}
+
+          <BrowserViewerDrawer
+            companyId={companyId}
+            taskId={run.task_id}
+            agentName={agentName}
+            agents={agent ? [agent] : []}
+            defaultOpen={searchParams.get("browser") === "open"}
+          />
 
           {lead ? (
             <section className="lead" aria-label="Now">

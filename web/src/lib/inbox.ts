@@ -1,6 +1,6 @@
 // Pure helpers for the owner's Inbox (`plan/29`): grouping into Needs you / To read / Earlier,
 // plain-English labels, links to targets, and summary sentence.
-import type { InboxItem, InboxItemKind } from "../api/types";
+import type { BrowserSessionSummary, InboxItem, InboxItemKind } from "../api/types";
 
 export function needsAnswer(kind: InboxItemKind): boolean {
   return (
@@ -58,7 +58,29 @@ export function inboxTargetLink(
   item: InboxItem,
   chatThreads?: ReadonlyMap<string, string>,
   independentAgentIds?: ReadonlySet<string>,
+  browserSession?: BrowserSessionSummary | null,
 ): { to: string; label: string } | null {
+  if (
+    browserSession &&
+    browserSession.takeover_state !== "none" &&
+    (browserSession.takeover_inbox_item_id === item.id ||
+      (item.kind === "action_needed" &&
+        item.task_id != null &&
+        browserSession.takeover_task_id === item.task_id))
+  ) {
+    if (item.task_id) {
+      return {
+        to: `/tasks/${item.task_id}?browser=open#browser-viewer`,
+        label: "Open browser takeover",
+      };
+    }
+    if (item.run_id) {
+      return {
+        to: `/runs/${item.run_id}?browser=open#browser-viewer`,
+        label: "Open browser takeover",
+      };
+    }
+  }
   if (item.approval_id) return { to: `/approvals/${item.approval_id}`, label: "Open approval" };
   if (item.proposal_id) {
     if (item.agent_id && independentAgentIds?.has(item.agent_id)) {

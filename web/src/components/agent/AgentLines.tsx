@@ -69,6 +69,7 @@ import {
   type OwnInstructionsChoice,
 } from "../../lib/hiring";
 import { trustWords } from "../../lib/team";
+import { BROWSER_SETTINGS_PATH } from "../../lib/settings";
 import { reportsThroughWords, teamPath, teamsToJoin } from "../../lib/teams";
 import { useApi } from "../../api/provider";
 import { ConfirmDialog } from "../memory/ConfirmDialog";
@@ -827,6 +828,8 @@ export interface AgentLinesProps {
   fullSubagentControl?: { company: boolean | undefined } | undefined;
   /** The computer supports per-agent workspace mode overrides (`WORKTREES_API_LEVEL`). */
   canWorkspaceMode?: boolean | undefined;
+  /** The computer supports per-agent managed browser opt-in (`MANAGED_BROWSER_API_LEVEL`). */
+  canManagedBrowser?: boolean | undefined;
   /** The computer is at `TEAMS_API_LEVEL`: the company's teams (plan/22). Left out, no Team line
    * is drawn and Reports to is a line to change, as before. */
   teams?: Team[] | undefined;
@@ -864,6 +867,7 @@ export function AgentLines({
   useAllConnectors,
   fullSubagentControl,
   canWorkspaceMode = false,
+  canManagedBrowser = false,
   teams,
   projects,
   canModelCatalog = true,
@@ -1663,6 +1667,41 @@ export function AgentLines({
                 "Overrides the project's workspace mode when this agent runs on a git project."
               }
               save={(value) => onUpdate({ workspace_mode: value || null })}
+            />
+          ) : null}
+          {canManagedBrowser ? (
+            <Line<boolean>
+              {...line}
+              id="managed-browser"
+              label="Managed browser"
+              group
+              shown={agent.browser_enabled ? "On" : quiet("Off")}
+              saved={Boolean(agent.browser_enabled)}
+              field={({ draft, set, id, busy }) => (
+                <Switch
+                  id={id}
+                  label="Allow managed browser"
+                  checked={draft}
+                  onChange={set}
+                  disabled={busy}
+                />
+              )}
+              hint={(draft) =>
+                draft ? (
+                  <>
+                    On: {agent.name} can use the governed browser tools inside this company&apos;s
+                    isolated browser profile.{" "}
+                    <Link to={BROWSER_SETTINGS_PATH} className="line-link">
+                      Browser settings
+                    </Link>
+                  </>
+                ) : (
+                  <>
+                    Off: browser tools are hidden and blocked for {agent.name}.
+                  </>
+                )
+              }
+              save={(value) => onUpdate({ browser_enabled: value })}
             />
           ) : null}
           <li className="line">

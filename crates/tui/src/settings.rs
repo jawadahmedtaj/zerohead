@@ -29,8 +29,10 @@ use zerohead_core::rpc::{
 };
 use zerohead_core::update::{UpdateMode, UpdateStatus};
 use zerohead_core::{
-    AdapterKind, ChatBridgeStatus, ChatPairCode, ChatPairStartResult, ChatPlatform,
-    ChatPlatformParams, ChatSetOptionsParams, ChatTestResult, ChatVoiceTarget,
+    AdapterKind, BrowserApprovalPolicy, BrowserPolicy, BrowserPolicyGetParams, BrowserPolicyResult,
+    BrowserPolicySetParams, BrowserProfileResetParams, BrowserProfileResetResult, BrowserStatus,
+    BrowserStopParams, BrowserStopResult, ChatBridgeStatus, ChatPairCode, ChatPairStartResult,
+    ChatPlatform, ChatPlatformParams, ChatSetOptionsParams, ChatTestResult, ChatVoiceTarget,
     CompaniesExportParams, CompaniesExportResult, CompanyId, ComposioStatus, Device, DeviceId,
     OpenRouterStatus, RemoteComputer, RemoteId,
 };
@@ -60,6 +62,9 @@ pub const CHAT_BRIDGE_API_LEVEL: u32 = 40;
 /// From this level the computer supports chat bridge voice-to-note routing (`voice_target`) and
 /// the `/note` DM command.
 pub const CHAT_VOICE_NOTES_API_LEVEL: u32 = zerohead_core::CHAT_VOICE_NOTES_API_LEVEL;
+/// From this level the computer exposes the native managed browser (`browser.*` RPCs and
+/// `browser.session_changed`; `plan/49`).
+pub const MANAGED_BROWSER_API_LEVEL: u32 = zerohead_core::MANAGED_BROWSER_API_LEVEL;
 
 /// What the server says for a remote session that asks to pair (`plan/08` §4.4).
 pub const ON_THE_COMPUTER: &str = "Do this on the computer itself.";
@@ -332,6 +337,8 @@ pub enum AddKind {
     Account,
     ToolPath(AdapterKind),
     ExportPath,
+    BrowserAllowedDomains,
+    BrowserBlockedDomains,
 }
 
 // ---- What is asked and answered -----------------------------------------------------
@@ -397,6 +404,16 @@ pub enum SettingsCall {
     ChatUnpair(ChatPlatform),
     /// `chat.test` (API level 40).
     ChatTest(ChatPlatform),
+    /// `browser.status` (API level 62).
+    LoadBrowserStatus,
+    /// `browser.policy_get` (API level 62).
+    LoadBrowserPolicy(CompanyId),
+    /// `browser.policy_set` (API level 62).
+    SetBrowserPolicy(BrowserPolicySetParams),
+    /// `browser.stop` (API level 62).
+    StopBrowser(Option<CompanyId>),
+    /// `browser.profile_reset` (local-only, API level 62).
+    ResetBrowserProfile(CompanyId),
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -467,6 +484,14 @@ pub enum SettingsResult {
         result: Result<ChatPairCode, String>,
     },
     ChatTested(Result<String, String>),
+    BrowserStatus(Result<Box<BrowserStatus>, String>),
+    BrowserPolicy(Result<Box<BrowserPolicy>, String>),
+    BrowserPolicyUpdated {
+        notice: &'static str,
+        result: Result<Box<BrowserPolicy>, String>,
+    },
+    BrowserStopped(Result<BrowserStopResult, String>),
+    BrowserProfileReset(Result<BrowserProfileResetResult, String>),
 }
 
 #[derive(Debug, Clone)]
@@ -671,6 +696,46 @@ pub async fn execute(client: &RpcClient, call: SettingsCall) -> SettingsResult {
                 .map(|r| r.message)
                 .map_err(words),
         ),
+        SettingsCall::LoadBrowserStatus => SettingsResult::BrowserStatus(
+            client
+                .call::<_, BrowserStatus>("browser.status", &Empty {})
+                .await
+                .map(Box::new)
+                .map_err(words),
+        ),
+        SettingsCall::LoadBrowserPolicy(company_id) => SettingsResult::BrowserPolicy(
+            client
+                .call::<_, BrowserPolicyResult>(
+                    "browser.policy_get",
+                    &BrowserPolicyGetParams { company_id },
+                )
+                .await
+                .map(|r| Box::new(r.policy))
+                .map_err(words),
+        ),
+        SettingsCall::SetBrowserPolicy(params) => SettingsResult::BrowserPolicyUpdated {
+            notice: "Browser policy saved.",
+            result: client
+                .call::<_, BrowserPolicyResult>("browser.policy_set", &params)
+                .await
+                .map(|r| Box::new(r.policy))
+                .map_err(words),
+        },
+        SettingsCall::StopBrowser(company_id) => SettingsResult::BrowserStopped(
+            client
+                .call::<_, BrowserStopResult>("browser.stop", &BrowserStopParams { company_id })
+                .await
+                .map_err(words),
+        ),
+        SettingsCall::ResetBrowserProfile(company_id) => SettingsResult::BrowserProfileReset(
+            client
+                .call::<_, BrowserProfileResetResult>(
+                    "browser.profile_reset",
+                    &BrowserProfileResetParams { company_id },
+                )
+                .await
+                .map_err(words),
+        ),
         SettingsCall::InstallTool { harness, command } => tool(
             harness,
             ToolAction::Install,
@@ -797,6 +862,7 @@ pub enum Section {
     Composio,
     Export,
     ChatBridge,
+    Browser,
 }
 
 impl Section {
@@ -813,6 +879,7 @@ impl Section {
             Section::Composio => "Composio",
             Section::Export => "Company bundle",
             Section::ChatBridge => "Chat bridge",
+            Section::Browser => "Managed browser",
         }
     }
 
@@ -820,7 +887,9 @@ impl Section {
         match self {
             Section::Overview | Section::Updates => SettingsGroup::General,
             Section::Export => SettingsGroup::Company,
-            Section::Tools | Section::OpenRouter | Section::Composio => SettingsGroup::Tools,
+            Section::Tools | Section::Browser | Section::OpenRouter | Section::Composio => {
+                SettingsGroup::Tools
+            }
             Section::ChatBridge => SettingsGroup::Notifications,
             Section::Device | Section::Access | Section::Pair | Section::Computers => {
                 SettingsGroup::Devices
@@ -915,6 +984,9 @@ pub enum ConfirmKind {
     UnpairChat {
         platform: ChatPlatform,
     },
+    ResetBrowserProfile {
+        company_id: CompanyId,
+    },
 }
 
 #[derive(Debug, Clone)]
@@ -999,6 +1071,11 @@ pub struct Settings {
     pub chat: Load<ChatBridgeStatus>,
     pub chat_busy: bool,
     pub chat_pair_code: Option<(ChatPlatform, ChatPairCode)>,
+    /// `browser.status` of the computer on show (API level 62).
+    pub browser_status: Load<BrowserStatus>,
+    /// `browser.policy_get` for the active company (`export_company`, API level 62).
+    pub browser_policy: Load<BrowserPolicy>,
+    pub browser_busy: bool,
 }
 
 impl Default for Settings {
@@ -1033,6 +1110,9 @@ impl Default for Settings {
             chat: Load::default(),
             chat_busy: false,
             chat_pair_code: None,
+            browser_status: Load::default(),
+            browser_policy: Load::default(),
+            browser_busy: false,
         }
     }
 }
@@ -1052,6 +1132,9 @@ pub fn overview_rows(view: &SettingsView<'_>) -> Vec<(Section, char)> {
     // Tools & integrations
     if view.api_level >= HARNESS_API_LEVEL {
         rows.push((Section::Tools, 't'));
+    }
+    if view.api_level >= MANAGED_BROWSER_API_LEVEL {
+        rows.push((Section::Browser, 'w'));
     }
     if view.api_level >= OPENROUTER_API_LEVEL {
         // Not `k`: `walk` takes it as Up.
@@ -1199,6 +1282,7 @@ impl Settings {
             view.api_level >= crate::composio::COMPOSIO_CLI_API_LEVEL,
             view.api_level >= crate::actions::TEMPLATES_API_LEVEL,
             view.api_level >= CHAT_BRIDGE_API_LEVEL,
+            view.api_level >= MANAGED_BROWSER_API_LEVEL,
         )
     }
 
@@ -1208,6 +1292,7 @@ impl Settings {
         self.connect.asked = false;
         self.open_calls_for(
             self.section,
+            false,
             false,
             false,
             false,
@@ -1229,6 +1314,7 @@ impl Settings {
         cli_ok: bool,
         export_ok: bool,
         chat_ok: bool,
+        browser_ok: bool,
     ) -> Vec<SettingsCall> {
         let mut calls = Vec::new();
         let wants_devices = matches!(section, Section::Overview | Section::Device);
@@ -1287,6 +1373,19 @@ impl Settings {
             self.chat.begin();
             calls.push(SettingsCall::LoadChat);
         }
+        let wants_browser = matches!(section, Section::Overview | Section::Browser) && browser_ok;
+        if wants_browser && !self.browser_status.asked {
+            self.browser_status.begin();
+            calls.push(SettingsCall::LoadBrowserStatus);
+        }
+        if section == Section::Browser
+            && browser_ok
+            && !self.browser_policy.asked
+            && let Some((company_id, _)) = &self.export_company
+        {
+            self.browser_policy.begin();
+            calls.push(SettingsCall::LoadBrowserPolicy(company_id.clone()));
+        }
         calls
     }
 
@@ -1300,6 +1399,8 @@ impl Settings {
         self.composio.asked = false;
         self.composio_cli_asked = false;
         self.chat.asked = false;
+        self.browser_status.asked = false;
+        self.browser_policy.asked = false;
         self.export_preview.clear();
         self.open_calls(self.section, view)
     }
@@ -1725,6 +1826,77 @@ impl Settings {
                     }
                 }
             }
+            SettingsResult::BrowserStatus(result) => {
+                self.browser_status
+                    .done(result.map(|boxed| *boxed), "managed browser status");
+            }
+            SettingsResult::BrowserPolicy(result) => {
+                self.browser_policy
+                    .done(result.map(|boxed| *boxed), "browser policy");
+            }
+            SettingsResult::BrowserPolicyUpdated { notice, result } => {
+                self.browser_busy = false;
+                if matches!(self.latch, Some(KeyCode::Char('a' | 'l'))) {
+                    self.latch = None;
+                }
+                match result {
+                    Ok(policy) => {
+                        self.close_overlay();
+                        self.browser_policy.data = Some(*policy);
+                        self.browser_policy.error = None;
+                        self.browser_policy.loading = false;
+                        applied.notice = Some(notice.into());
+                    }
+                    Err(message) => {
+                        let msg = or_words(message, "Could not update browser policy.");
+                        if self.overlay.is_some() {
+                            self.fail_overlay(&msg);
+                        } else {
+                            applied.notice = Some(msg);
+                        }
+                    }
+                }
+            }
+            SettingsResult::BrowserStopped(result) => {
+                self.browser_busy = false;
+                match result {
+                    Ok(res) => {
+                        self.browser_status.asked = false;
+                        applied.calls.push(SettingsCall::LoadBrowserStatus);
+                        applied.notice = Some(if res.stopped_company_ids.is_empty() {
+                            "No active managed browser session to stop.".into()
+                        } else {
+                            "Managed browser stopped.".into()
+                        });
+                    }
+                    Err(message) => {
+                        applied.notice = Some(or_words(message, "Could not stop managed browser."));
+                    }
+                }
+            }
+            SettingsResult::BrowserProfileReset(result) => {
+                self.browser_busy = false;
+                match result {
+                    Ok(res) => {
+                        self.close_overlay();
+                        self.browser_status.asked = false;
+                        applied.calls.push(SettingsCall::LoadBrowserStatus);
+                        applied.notice = Some(if res.removed {
+                            "Company browser profile reset.".into()
+                        } else {
+                            "No saved browser profile existed for this company.".into()
+                        });
+                    }
+                    Err(message) => {
+                        let msg = or_words(message, "Could not reset browser profile.");
+                        if self.overlay.is_some() {
+                            self.fail_overlay(&msg);
+                        } else {
+                            applied.notice = Some(msg);
+                        }
+                    }
+                }
+            }
         }
         applied
     }
@@ -1865,6 +2037,7 @@ impl Settings {
             (Section::Composio, _) => self.composio_key(key, view),
             (Section::Export, _) => self.export_key(key, view),
             (Section::ChatBridge, _) => self.chat_key(key, view),
+            (Section::Browser, _) => self.browser_key(key, view),
         }
     }
 
@@ -2505,6 +2678,132 @@ impl Settings {
         }
     }
 
+    fn browser_key(&mut self, key: KeyEvent, view: &SettingsView<'_>) -> Option<SettingsEffect> {
+        if view.api_level < MANAGED_BROWSER_API_LEVEL {
+            return None;
+        }
+        let KeyCode::Char(ch) = key.code else {
+            return None;
+        };
+        if self.browser_busy {
+            return Some(SettingsEffect::Handled);
+        }
+        match ch {
+            'a' => {
+                let Some((company_id, _)) = self.export_company.clone() else {
+                    return Some(SettingsEffect::Notice("Pick a company first.".into()));
+                };
+                let Some(policy) = self.browser_policy.data.as_ref() else {
+                    return Some(SettingsEffect::Notice(
+                        "Browser policy is still loading.".into(),
+                    ));
+                };
+                let next = match policy.approval_policy {
+                    BrowserApprovalPolicy::ConsequentialWrites => BrowserApprovalPolicy::AllWrites,
+                    BrowserApprovalPolicy::AllWrites => BrowserApprovalPolicy::Off,
+                    BrowserApprovalPolicy::Off => BrowserApprovalPolicy::ConsequentialWrites,
+                };
+                self.browser_busy = true;
+                self.latch = Some(key.code);
+                Some(SettingsEffect::Calls(vec![SettingsCall::SetBrowserPolicy(
+                    BrowserPolicySetParams {
+                        company_id,
+                        allow_localhost: None,
+                        allowed_domains: None,
+                        blocked_domains: None,
+                        approval_policy: Some(next),
+                    },
+                )]))
+            }
+            'l' => {
+                let Some((company_id, _)) = self.export_company.clone() else {
+                    return Some(SettingsEffect::Notice("Pick a company first.".into()));
+                };
+                let Some(policy) = self.browser_policy.data.as_ref() else {
+                    return Some(SettingsEffect::Notice(
+                        "Browser policy is still loading.".into(),
+                    ));
+                };
+                self.browser_busy = true;
+                self.latch = Some(key.code);
+                Some(SettingsEffect::Calls(vec![SettingsCall::SetBrowserPolicy(
+                    BrowserPolicySetParams {
+                        company_id,
+                        allow_localhost: Some(!policy.allow_localhost),
+                        allowed_domains: None,
+                        blocked_domains: None,
+                        approval_policy: None,
+                    },
+                )]))
+            }
+            'd' => {
+                if self.export_company.is_none() {
+                    return Some(SettingsEffect::Notice("Pick a company first.".into()));
+                }
+                let current = self
+                    .browser_policy
+                    .data
+                    .as_ref()
+                    .map(|p| p.allowed_domains.join(", "))
+                    .unwrap_or_default();
+                self.overlay = Some(Overlay::Form(Box::new(Form::new(
+                    AddKind::BrowserAllowedDomains,
+                    "Browser domain allowlist",
+                    "Comma-separated domains (e.g. example.com, *.docs.example.com). Leave empty to allow any public domain.",
+                    vec![FormField::text("Allowed domains", None, &current, 512)],
+                    "Save",
+                    "Saving…",
+                ))));
+                Some(SettingsEffect::Handled)
+            }
+            'b' => {
+                if self.export_company.is_none() {
+                    return Some(SettingsEffect::Notice("Pick a company first.".into()));
+                }
+                let current = self
+                    .browser_policy
+                    .data
+                    .as_ref()
+                    .map(|p| p.blocked_domains.join(", "))
+                    .unwrap_or_default();
+                self.overlay = Some(Overlay::Form(Box::new(Form::new(
+                    AddKind::BrowserBlockedDomains,
+                    "Browser domain blocklist",
+                    "Comma-separated domains always blocked. Blocklist takes precedence over allowlist.",
+                    vec![FormField::text("Blocked domains", None, &current, 512)],
+                    "Save",
+                    "Saving…",
+                ))));
+                Some(SettingsEffect::Handled)
+            }
+            's' => {
+                let company_id = self.export_company.as_ref().map(|(id, _)| id.clone());
+                self.browser_busy = true;
+                self.latch = Some(key.code);
+                Some(SettingsEffect::Calls(vec![SettingsCall::StopBrowser(
+                    company_id,
+                )]))
+            }
+            'x' => {
+                if view.remote {
+                    return Some(SettingsEffect::Notice(ON_THE_COMPUTER.into()));
+                }
+                let Some((company_id, company_name)) = self.export_company.clone() else {
+                    return Some(SettingsEffect::Notice("Pick a company first.".into()));
+                };
+                self.overlay = Some(Overlay::Confirm(Confirm::new(
+                    ConfirmKind::ResetBrowserProfile { company_id },
+                    format!("Reset {company_name}'s browser profile?"),
+                    "Cookies, logins, and site storage for this company will be deleted and any active browser session will stop.",
+                    "Reset profile",
+                    "Resetting…",
+                )));
+                Some(SettingsEffect::Handled)
+            }
+            _ => None,
+        }
+    }
+
     fn tools_key(&mut self, key: KeyEvent, view: &SettingsView<'_>) -> Option<SettingsEffect> {
         let len = self.tools.data.as_ref().map_or(0, Vec::len);
         if self.walk(key.code, len) {
@@ -2684,6 +2983,12 @@ impl Settings {
                         ConfirmKind::UnpairChat { platform } => {
                             self.chat_busy = true;
                             SettingsEffect::Calls(vec![SettingsCall::ChatUnpair(*platform)])
+                        }
+                        ConfirmKind::ResetBrowserProfile { company_id } => {
+                            self.browser_busy = true;
+                            SettingsEffect::Calls(vec![SettingsCall::ResetBrowserProfile(
+                                company_id.clone(),
+                            )])
                         }
                     };
                     self.overlay = Some(Overlay::Confirm(confirm));
@@ -2866,6 +3171,27 @@ impl Settings {
                             SettingsEffect::Handled
                         }
                     }
+                    AddKind::BrowserAllowedDomains | AddKind::BrowserBlockedDomains => {
+                        if self.browser_busy {
+                            SettingsEffect::Handled
+                        } else if let Some((company_id, _)) = &self.export_company {
+                            let domains = parse_domain_csv(form.fields[0].text_value());
+                            let is_allow = matches!(form.kind, AddKind::BrowserAllowedDomains);
+                            self.browser_busy = true;
+                            SettingsEffect::Calls(vec![SettingsCall::SetBrowserPolicy(
+                                BrowserPolicySetParams {
+                                    company_id: company_id.clone(),
+                                    allow_localhost: None,
+                                    allowed_domains: is_allow.then_some(domains.clone()),
+                                    blocked_domains: (!is_allow).then_some(domains),
+                                    approval_policy: None,
+                                },
+                            )])
+                        } else {
+                            form.reject("Pick a company first.");
+                            SettingsEffect::Handled
+                        }
+                    }
                 };
                 // As with a confirmation: the press that sent is latched, so a held Enter does
                 // nothing once the form has closed. A form that only rejected sent nothing.
@@ -2956,6 +3282,18 @@ fn resolve_export_path(input: &str) -> String {
     } else {
         trimmed.to_owned()
     }
+}
+
+fn parse_domain_csv(input: &str) -> Vec<String> {
+    let mut seen = HashSet::new();
+    let mut out = Vec::new();
+    for raw in input.split([',', '\n']) {
+        let trimmed = raw.trim().to_ascii_lowercase();
+        if !trimmed.is_empty() && seen.insert(trimmed.clone()) {
+            out.push(trimmed);
+        }
+    }
+    out
 }
 
 pub fn export_form(default_path: &str) -> Form<AddKind> {
@@ -4728,5 +5066,114 @@ mod tests {
         );
         let keys: HashSet<char> = rows.iter().map(|(_, k)| *k).collect();
         assert_eq!(keys.len(), rows.len());
+    }
+
+    #[test]
+    fn managed_browser_section_is_gated_on_api_level_62_and_handles_policy_and_remote_guard() {
+        // Hidden below API level 62.
+        let old = view_at(MANAGED_BROWSER_API_LEVEL - 1, false);
+        assert!(
+            !overview_rows(&old)
+                .iter()
+                .any(|(s, _)| *s == Section::Browser)
+        );
+        let mut s = Settings::default();
+        assert!(
+            !s.open_calls(Section::Overview, &old)
+                .iter()
+                .any(|c| matches!(c, SettingsCall::LoadBrowserStatus))
+        );
+
+        // Shown at API level 62 under Tools & integrations with shortcut 'w'.
+        let cur = view_at(MANAGED_BROWSER_API_LEVEL, false);
+        assert!(
+            overview_rows(&cur)
+                .iter()
+                .any(|(sec, ch)| *sec == Section::Browser && *ch == 'w')
+        );
+        s.export_company = Some((CompanyId::from("comp-1"), "Acme".into()));
+        let calls = s.go(Section::Browser, &cur);
+        assert!(
+            calls
+                .iter()
+                .any(|c| matches!(c, SettingsCall::LoadBrowserStatus))
+        );
+        assert!(
+            calls.iter().any(
+                |c| matches!(c, SettingsCall::LoadBrowserPolicy(id) if id.as_str() == "comp-1")
+            )
+        );
+
+        s.apply(SettingsResult::BrowserPolicy(Ok(Box::new(
+            BrowserPolicy::default(),
+        ))));
+
+        // 'a' cycles approval policy ConsequentialWrites -> AllWrites.
+        let eff = s.on_key(press(KeyCode::Char('a')), &cur);
+        assert_eq!(
+            eff,
+            Some(SettingsEffect::Calls(vec![SettingsCall::SetBrowserPolicy(
+                BrowserPolicySetParams {
+                    company_id: CompanyId::from("comp-1"),
+                    allow_localhost: None,
+                    allowed_domains: None,
+                    blocked_domains: None,
+                    approval_policy: Some(BrowserApprovalPolicy::AllWrites),
+                }
+            )]))
+        );
+        s.apply(SettingsResult::BrowserPolicyUpdated {
+            notice: "Browser policy saved.",
+            result: Ok(Box::new(BrowserPolicy {
+                approval_policy: BrowserApprovalPolicy::AllWrites,
+                ..BrowserPolicy::default()
+            })),
+        });
+
+        // 'l' toggles allow_localhost.
+        let eff = s.on_key(press(KeyCode::Char('l')), &cur);
+        assert_eq!(
+            eff,
+            Some(SettingsEffect::Calls(vec![SettingsCall::SetBrowserPolicy(
+                BrowserPolicySetParams {
+                    company_id: CompanyId::from("comp-1"),
+                    allow_localhost: Some(true),
+                    allowed_domains: None,
+                    blocked_domains: None,
+                    approval_policy: None,
+                }
+            )]))
+        );
+        s.apply(SettingsResult::BrowserPolicyUpdated {
+            notice: "Browser policy saved.",
+            result: Ok(Box::new(BrowserPolicy {
+                allow_localhost: true,
+                approval_policy: BrowserApprovalPolicy::AllWrites,
+                ..BrowserPolicy::default()
+            })),
+        });
+
+        // 's' stops the active company browser.
+        assert_eq!(
+            s.on_key(press(KeyCode::Char('s')), &cur),
+            Some(SettingsEffect::Calls(vec![SettingsCall::StopBrowser(
+                Some(CompanyId::from("comp-1"))
+            )]))
+        );
+        s.apply(SettingsResult::BrowserStopped(Ok(BrowserStopResult {
+            stopped_company_ids: vec![CompanyId::from("comp-1")],
+        })));
+
+        // 'x' profile reset is refused remotely and opens confirmation locally.
+        let remote = view_at(MANAGED_BROWSER_API_LEVEL, true);
+        assert_eq!(
+            s.on_key(press(KeyCode::Char('x')), &remote),
+            Some(SettingsEffect::Notice(ON_THE_COMPUTER.into()))
+        );
+        assert_eq!(
+            s.on_key(press(KeyCode::Char('x')), &cur),
+            Some(SettingsEffect::Handled)
+        );
+        assert!(matches!(s.overlay, Some(Overlay::Confirm(_))));
     }
 }

@@ -328,6 +328,9 @@ pub struct CompanyData {
     pub full_subagent_control_company: Option<bool>,
     /// The company's default fallback chain (`companies.settings`, API level 33).
     pub default_fallback_chain: Vec<zerohead_core::FallbackTarget>,
+    /// Live managed browser session for this company (`browser.sessions` / `browser.session_changed`,
+    /// API level 62).
+    pub browser_session: Option<zerohead_core::BrowserSessionSummary>,
     /// False until `projects.list` succeeds. An empty list with this true is "No project".
     pub projects_known: bool,
     /// One unfiltered `approvals.list`. Kept apart from Home's pending-only list.
@@ -394,6 +397,7 @@ impl Default for CompanyData {
             outside_calls_need_approval_company: None,
             full_subagent_control_company: None,
             default_fallback_chain: Vec::new(),
+            browser_session: None,
             projects_known: false,
             decided: None,
             decided_loaded: false,
@@ -539,6 +543,14 @@ pub enum ActionResult {
     CancelRun {
         company_id: CompanyId,
         result: Result<(), String>,
+    },
+    BrowserStopped {
+        company_id: CompanyId,
+        result: Result<zerohead_core::BrowserStopResult, String>,
+    },
+    BrowserHandedBack {
+        company_id: CompanyId,
+        result: Result<Box<zerohead_core::BrowserSessionSummary>, String>,
     },
     Approvals {
         company_id: CompanyId,
@@ -2297,6 +2309,43 @@ impl AppState {
                 }
                 ActionPostEffect::None
             }
+            ActionResult::BrowserStopped { company_id, result } => {
+                if self.same_company(&company_id) {
+                    match result {
+                        Ok(res) => {
+                            self.company_data.browser_session = None;
+                            self.status_notice = Some(if res.stopped_company_ids.is_empty() {
+                                "No active managed browser session to stop.".into()
+                            } else {
+                                "Managed browser stopped.".into()
+                            });
+                        }
+                        Err(message) => {
+                            self.status_notice = Some(format!("Could not stop browser: {message}"));
+                        }
+                    }
+                }
+                ActionPostEffect::None
+            }
+            ActionResult::BrowserHandedBack { company_id, result } => {
+                if self.same_company(&company_id) {
+                    match result {
+                        Ok(session) => {
+                            let is_live = session.active
+                                || session.watcher_count > 0
+                                || session.takeover_state
+                                    != zerohead_core::BrowserTakeoverState::None;
+                            self.company_data.browser_session = is_live.then_some(*session);
+                            self.status_notice = Some("Handed browser control back.".into());
+                        }
+                        Err(message) => {
+                            self.status_notice =
+                                Some(format!("Could not hand back browser control: {message}"));
+                        }
+                    }
+                }
+                ActionPostEffect::None
+            }
             ActionResult::Approvals { company_id, result } => {
                 if self.same_company(&company_id) {
                     self.follow.approvals_inflight = false;
@@ -3750,6 +3799,29 @@ impl AppState {
             if count > 0 {
                 self.attachments_overlay.toggle(count);
                 return Some(KeyAction::None);
+            }
+        }
+        if self.browse.overlay.is_none()
+            && !self.browse.comment_armed
+            && !self.worktrees.is_open()
+            && self.browse.open_id.is_some()
+            && self.api_level >= zerohead_core::MANAGED_BROWSER_API_LEVEL
+            && let Some(session) = self.company_data.browser_session.as_ref()
+        {
+            match key.code {
+                KeyCode::Char('K') if session.active => {
+                    return Some(KeyAction::Calls(vec![browse::Call::StopBrowser {
+                        company_id,
+                    }]));
+                }
+                KeyCode::Char('B')
+                    if session.takeover_state != zerohead_core::BrowserTakeoverState::None =>
+                {
+                    return Some(KeyAction::Calls(vec![browse::Call::HandbackBrowser {
+                        company_id,
+                    }]));
+                }
+                _ => {}
             }
         }
         if self.browse.overlay.is_none()
@@ -5887,6 +5959,7 @@ impl AppState {
             self.settings.export_company = next;
             self.settings.export_preview.clear();
             self.settings.export_last_path = None;
+            self.settings.browser_policy.clear();
         }
     }
 
@@ -5904,6 +5977,7 @@ impl AppState {
             self.settings.export_company = next;
             self.settings.export_preview.clear();
             self.settings.export_last_path = None;
+            self.settings.browser_policy.clear();
         }
     }
 
@@ -6567,9 +6641,15 @@ impl AppState {
                     self.attachments_overlay.clamp_selection(count);
                 }
             }
-            InstallEvent::InstanceSettingsChanged { .. }
-            | InstallEvent::BrowserSessionChanged { .. }
-            | InstallEvent::BrowserFrame { .. } => {}
+            InstallEvent::BrowserSessionChanged { session } => {
+                if self.active_company_id.as_ref() == Some(&session.company_id) {
+                    let is_live = session.active
+                        || session.watcher_count > 0
+                        || session.takeover_state != zerohead_core::BrowserTakeoverState::None;
+                    self.company_data.browser_session = is_live.then(|| session.as_ref().clone());
+                }
+            }
+            InstallEvent::InstanceSettingsChanged { .. } | InstallEvent::BrowserFrame { .. } => {}
         }
         Vec::new()
     }
@@ -11531,5 +11611,124 @@ mod tests {
         assert_eq!(action_more, KeyAction::None);
         assert_eq!(app.screen, Screen::Home);
         assert!(app.more_open);
+    }
+
+    #[test]
+    fn managed_browser_task_session_updates_live_and_handles_stop_and_handback() {
+        let company_id = CompanyId::from("co-1");
+        let task_id = TaskId::from("t-1");
+        let mut app = AppState {
+            connection: ConnectionStatus::Connected,
+            api_level: zerohead_core::MANAGED_BROWSER_API_LEVEL,
+            companies: vec![Company {
+                id: company_id.clone(),
+                name: "Acme".into(),
+                created_at: 1,
+                updated_at: 1,
+            }],
+            active_company_id: Some(company_id.clone()),
+            screen: Screen::Tasks,
+            ..Default::default()
+        };
+        app.company_data.loaded = true;
+        app.company_data.tasks.push(Task {
+            id: task_id.clone(),
+            number: 7,
+            title: "Check staging".into(),
+            description: String::new(),
+            status: zerohead_core::TaskStatus::InProgress,
+            priority: zerohead_core::TaskPriority::Medium,
+            kind: zerohead_core::TaskKind::Work,
+            assignee_agent_id: None,
+            assignee_team_id: None,
+            asked_agent_id: None,
+            parent_task_id: None,
+            project_id: None,
+            blocked_by: Vec::new(),
+            created_by: zerohead_core::Actor::User,
+            checkout_run_id: None,
+            status_version: 1,
+            last_message_at: None,
+            promoted_from_task_id: None,
+            workspace_mode: None,
+            worktree: None,
+            model_override: None,
+            effort_override: None,
+            model_override_set_by: None,
+            invoked_skill_path: None,
+            invocation: None,
+            created_at: 1,
+            updated_at: 1,
+        });
+        app.browse.open_id = Some(task_id.as_str().to_owned());
+
+        // Live `browser.session_changed` populates active session + URL + takeover state.
+        let session = zerohead_core::BrowserSessionSummary {
+            company_id: company_id.clone(),
+            active: true,
+            tabs: vec![zerohead_core::BrowserTabSummary {
+                tab_id: "tab-1".into(),
+                url: "https://staging.example.com/login".into(),
+                title: "Sign in".into(),
+                active: true,
+            }],
+            active_tab_id: Some("tab-1".into()),
+            url: Some("https://staging.example.com/login".into()),
+            title: Some("Sign in".into()),
+            watcher_count: 0,
+            takeover_state: zerohead_core::BrowserTakeoverState::Requested,
+            takeover_reason: Some("Complete SSO sign-in".into()),
+            takeover_agent_id: None,
+            takeover_task_id: Some(task_id.clone()),
+            takeover_inbox_item_id: None,
+            last_activity_at: Some(100),
+        };
+        let _ = app.apply_install_event(&zerohead_core::InstallEventFrame {
+            seq: 1,
+            event: InstallEvent::BrowserSessionChanged {
+                session: Box::new(session),
+            },
+        });
+        assert_eq!(
+            app.company_data
+                .browser_session
+                .as_ref()
+                .and_then(|s| s.url.as_deref()),
+            Some("https://staging.example.com/login")
+        );
+
+        // Keybar surfaces Hand back and Stop browser.
+        let bar = crate::screens::tasks_keybar(&app);
+        assert!(bar.contains("B Hand back"));
+        assert!(bar.contains("K Stop browser"));
+
+        // `B` dispatches HandbackBrowser.
+        let act_handback = app.handle_key(KeyEvent::new(KeyCode::Char('B'), KeyModifiers::SHIFT));
+        assert!(matches!(
+            act_handback,
+            KeyAction::Calls(ref calls)
+                if calls.iter().any(|c| matches!(c, browse::Call::HandbackBrowser { company_id: cid } if cid == &company_id))
+        ));
+
+        // `K` dispatches StopBrowser.
+        let act_stop = app.handle_key(KeyEvent::new(KeyCode::Char('K'), KeyModifiers::SHIFT));
+        assert!(matches!(
+            act_stop,
+            KeyAction::Calls(ref calls)
+                if calls.iter().any(|c| matches!(c, browse::Call::StopBrowser { company_id: cid } if cid == &company_id))
+        ));
+
+        // Applying BrowserStopped clears the session and notifies.
+        let _ = app.apply_action_result(ActionResult::BrowserStopped {
+            company_id: company_id.clone(),
+            result: Ok(zerohead_core::BrowserStopResult {
+                stopped_company_ids: vec![company_id.clone()],
+            }),
+        });
+        assert!(app.company_data.browser_session.is_none());
+        assert_eq!(
+            app.status_notice.as_deref(),
+            Some("Managed browser stopped.")
+        );
     }
 }

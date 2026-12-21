@@ -107,6 +107,7 @@ zerohead is a single Rust server with an embedded web app and terminal UI (\`zer
 - [Standalone Chat](${site}/docs/using-zerohead/chat): Install-owned continuous 1-on-1 AI chat (\`/chat\`) that works with zero companies and optional read-only company context.
 - [Media attachments](${site}/docs/using-zerohead/media-attachments): Inline images (PNG/JPEG/WebP/GIF up to 10 MiB), videos (MP4/WebM/MOV up to 50 MiB), and rich links across tasks, Personal Assistants, and Standalone Chat.
 - [Voice dictation](${site}/docs/using-zerohead/voice-dictation): App-wide voice dictation across web composers (company and zero-company modes, locally or over Connect), local \`whisper-cli\` checks and managed installs, and OpenAI-compatible HTTPS API mode.
+- [Managed browser](${site}/docs/using-zerohead/managed-browser): Isolated per-company local Chromium browsing with SSRF and domain guardrails, write approvals, governed browser tools, and remote Human Takeover over Connect.
 - [Templates and Export](${site}/docs/using-zerohead/templates): Start from built-in company templates and export/import portable secret-stripped bundles paused-first.
 - [Remote access](${site}/docs/using-zerohead/remote-access): Reach your local server from a phone through the end-to-end encrypted zerohead Connect relay.
 - [Chat bridge](${site}/docs/using-zerohead/chat-bridge): Act on approvals, questions, and quick tasks from Telegram, Slack, or WhatsApp without opening inbound ports.

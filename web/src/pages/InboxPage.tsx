@@ -4,6 +4,7 @@ import {
   useAnswerInbox,
   useApproveMemoryProposal,
   useAssistantThreads,
+  useBrowserSessions,
   useInbox,
   useKnownAgents,
   useMarkAllInboxRead,
@@ -11,7 +12,7 @@ import {
   useRejectMemoryProposal,
 } from "../api/hooks";
 import { useApi } from "../api/provider";
-import { hasInbox, hasSkills } from "../api/serverInfo";
+import { hasInbox, hasManagedBrowser, hasSkills } from "../api/serverInfo";
 import type { CompanyId, InboxItem } from "../api/types";
 import { SafeMarkdown } from "../components/memory/SafeMarkdown";
 import { RunFeedbackBar } from "../components/skills/RunFeedbackBar";
@@ -38,6 +39,14 @@ import { agentNameOf } from "./RoutinesPage";
 export function InboxPage() {
   const { activeCompanyId, connection, reconnectNow } = useApi();
   const inbox = useInbox(activeCompanyId);
+  const browserSessions = useBrowserSessions(
+    activeCompanyId,
+    hasManagedBrowser(connection.server) && activeCompanyId !== null,
+  );
+  const activeBrowserSession = useMemo(
+    () => (browserSessions.data ?? []).find((s) => s.company_id === activeCompanyId) ?? null,
+    [browserSessions.data, activeCompanyId],
+  );
   const known = useKnownAgents(activeCompanyId);
   const assistantThreads = useAssistantThreads(activeCompanyId, { include_archived: true });
   const chatAgentByThread = useMemo(() => {
@@ -172,7 +181,12 @@ export function InboxPage() {
     const isNeeds = mode === "needs";
     const isIndependentProposal = Boolean(item.agent_id && independentAgentIds.has(item.agent_id));
     const isUnread = item.read_at == null && item.done_at == null;
-    const target = inboxTargetLink(item, chatAgentByThread, independentAgentIds);
+    const target = inboxTargetLink(
+      item,
+      chatAgentByThread,
+      independentAgentIds,
+      activeBrowserSession,
+    );
     const who = item.agent_id ? agentNameOf(known.data, item.agent_id) : null;
     const when = formatRelativeTime(item.updated_at);
     const canAnswerInline =
