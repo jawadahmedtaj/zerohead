@@ -18,6 +18,7 @@ import { ConfirmSheet } from "../components/ConfirmSheet";
 import { Line, Pick, useLineEditor } from "../components/agent/AgentLines";
 import { ScheduleField } from "../components/routines/ScheduleField";
 import { ErrorState, InlineAlert, OfflineState } from "../components/ui";
+import { VoiceDictateButton } from "../components/voice/VoiceDictateButton";
 import { formatErrorMessage } from "../lib/errors";
 import { TASK_STATUS_LABELS } from "../lib/format";
 import {
@@ -63,6 +64,7 @@ export function RoutineDetailPage() {
   const [error, setError] = useState<string | null>(null);
   // Pause and Resume are sent once per press.
   const switching = useRef(false);
+  const instructionsRef = useRef<HTMLTextAreaElement>(null);
 
   const routine = routines.data?.find((r) => r.id === routineId);
   const crumb = (
@@ -187,14 +189,28 @@ export function RoutineDetailPage() {
                 }
                 saved={routine.instructions}
                 field={({ draft, set, id, busy }) => (
-                  <textarea
-                    id={id}
-                    className="line-input line-long"
-                    rows={6}
-                    value={draft}
-                    onChange={(e) => set(e.target.value)}
-                    disabled={busy}
-                  />
+                  <div className="space-y-1.5">
+                    <div className="flex justify-end">
+                      <VoiceDictateButton
+                        variant="field"
+                        inputRef={instructionsRef}
+                        value={draft}
+                        onChange={set}
+                        companyId={activeCompanyId}
+                        disabled={busy}
+                        label="Dictate instructions"
+                      />
+                    </div>
+                    <textarea
+                      ref={instructionsRef}
+                      id={id}
+                      className="line-input line-long"
+                      rows={6}
+                      value={draft}
+                      onChange={(e) => set(e.target.value)}
+                      disabled={busy}
+                    />
+                  </div>
                 )}
                 hint={() => "The description of each task it makes."}
                 save={(value) => save({ instructions: value })}

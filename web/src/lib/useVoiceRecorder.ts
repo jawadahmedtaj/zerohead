@@ -9,36 +9,76 @@ const UNVERIFIED = "could not verify audio duration; install ffprobe or ffmpeg, 
 const TOO_LONG = "voice audio is too long (limit is 5 minutes)";
 const FORMATS = ["audio/webm;codecs=opus", "audio/webm", "audio/mp4"];
 
-type Phase = "idle" | "recording" | "processing";
+export type VoiceRecorderPhase = "idle" | "recording" | "processing";
 
-function microphoneError(error: unknown) {
+export function formatMicrophoneError(error: unknown): string {
   if (error instanceof Error || error instanceof DOMException) {
     if (error.name === "NotAllowedError" || error.name === "SecurityError") {
       return "Microphone access was denied. Allow microphone access in your browser and try again.";
     }
-    if (error.name === "NotFoundError") return "No microphone found. Connect a microphone and try again.";
+    if (error.name === "NotFoundError") {
+      return "No microphone found. Connect a microphone and try again.";
+    }
+    if (error.name === "NotReadableError" || error.name === "AbortError") {
+      return "Could not access the microphone. Close other apps using it and try again.";
+    }
   }
   return "Could not start the microphone. Check that it’s available and try again.";
 }
 
+export function formatTranscriptionError(error: unknown): string {
+  if (error instanceof Error) {
+    const lower = error.message.toLowerCase();
+    if (
+      lower.includes("not connected") ||
+      lower.includes("socket closed") ||
+      lower.includes("connection closed") ||
+      lower.includes("disconnected") ||
+      lower.includes("network")
+    ) {
+      return "Connection lost while transcribing. Check your connection and try again.";
+    }
+  }
+  return formatErrorMessage(error, "Could not transcribe the recording. Try again.");
+}
+
 export function useVoiceRecorder(
-  companyId: CompanyId,
+  companyId: CompanyId | null | undefined,
   mode: VoiceMode,
   onTranscript: (result: CaptureAudioFinishResult, duration: number) => void,
   remaining = 300,
 ) {
   const { client } = useApi();
-  const [phase, setPhase] = useState<Phase>("idle");
+  const [phase, setPhase] = useState<VoiceRecorderPhase>("idle");
   const [elapsed, setElapsed] = useState(0);
   const [progress, setProgress] = useState(0);
   const [label, setLabel] = useState("");
   const [error, setError] = useState("");
   const session = useRef<{ controller: AbortController; stop?: () => void } | null>(null);
+  const onTranscriptRef = useRef(onTranscript);
+  onTranscriptRef.current = onTranscript;
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   function cancel() {
     session.current?.controller.abort();
     session.current = null;
-    setPhase("idle");
+    if (mountedRef.current) {
+      setPhase("idle");
+      setElapsed(0);
+      setProgress(0);
+      setLabel("");
+    }
+  }
+
+  function clearError() {
+    setError("");
   }
 
   useEffect(() => {
@@ -51,8 +91,12 @@ export function useVoiceRecorder(
 
   async function start() {
     if (session.current || mode === "off" || remaining <= 0) return;
-    if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === "undefined" ||
-        (mode === "local" && typeof AudioContext === "undefined")) {
+    if (
+      typeof navigator === "undefined" ||
+      !navigator.mediaDevices?.getUserMedia ||
+      typeof MediaRecorder === "undefined" ||
+      (mode === "local" && typeof AudioContext === "undefined")
+    ) {
       setError("This browser can’t record in this mode. Use a supported browser on HTTPS or localhost.");
       return;
     }
@@ -66,7 +110,7 @@ export function useVoiceRecorder(
     setPhase("processing");
 
     function fail(message: string) {
-      if (signal.aborted) return;
+      if (signal.aborted || !mountedRef.current) return;
       cancel();
       setError(message);
     }
@@ -76,12 +120,18 @@ export function useVoiceRecorder(
       let finishing = false;
       const upload = (audio: Blob) => {
         signal.throwIfAborted();
-        setLabel("Uploading…");
-        setProgress(0);
+        if (mountedRef.current) {
+          setLabel("Uploading…");
+          setProgress(0);
+        }
         return uploadCaptureAudio({
-          client, companyId, audio, duration, signal,
+          client,
+          companyId,
+          audio,
+          duration,
+          signal,
           onProgress(sent, total) {
-            if (signal.aborted) return;
+            if (signal.aborted || !mountedRef.current) return;
             setProgress(sent / total);
             finishing = sent === total;
             if (finishing) setLabel("Transcribing…");
@@ -99,7 +149,7 @@ export function useVoiceRecorder(
         if (signal.aborted || !finishing || !(err instanceof Error)) throw err;
         if (err.message !== UNVERIFIED && err.message !== TOO_LONG) throw err;
         // Only retry a rejected duration check. Never repeat an ambiguous transcription request.
-        setLabel("Converting to WAV…");
+        if (mountedRef.current) setLabel("Converting to WAV…");
         const wav = await decodeBlobToWav16kMono(blob, remaining).catch(() => null);
         if (signal.aborted || !wav || wav.size > MAX_CAPTURE_BYTES) throw err;
         return upload(wav);
@@ -109,7 +159,10 @@ export function useVoiceRecorder(
     try {
       const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
       const release = () => stream.getTracks().forEach((track) => track.stop());
-      if (signal.aborted) return release();
+      if (signal.aborted || !mountedRef.current) {
+        release();
+        return;
+      }
       signal.addEventListener("abort", release, { once: true });
       const mimeType = FORMATS.find((type) => MediaRecorder.isTypeSupported?.(type));
       const recorder = new MediaRecorder(stream, mimeType ? { mimeType } : undefined);
@@ -121,12 +174,21 @@ export function useVoiceRecorder(
       const started = Date.now();
       const seconds = () => Math.min(remaining, Math.floor((Date.now() - started) / 1000));
       let duration = 0;
+      let timer: number | null = null;
+      function clearTimer() {
+        if (timer !== null) {
+          window.clearInterval(timer);
+          timer = null;
+        }
+      }
       function finish() {
-        window.clearInterval(timer);
+        clearTimer();
         if (duration) return;
         duration = Math.max(1, seconds());
-        setPhase("processing");
-        setLabel("Preparing recording…");
+        if (mountedRef.current && !signal.aborted) {
+          setPhase("processing");
+          setLabel("Preparing recording…");
+        }
         signal.removeEventListener("abort", release);
         release();
       }
@@ -136,35 +198,59 @@ export function useVoiceRecorder(
         finish();
       }
       recorder.onstop = async () => {
-        if (signal.aborted) return;
+        if (signal.aborted || !mountedRef.current) return;
         finish();
         const blob = new Blob(parts, { type: recorder.mimeType || parts[0]?.type || mimeType });
         try {
           const result = await transcribe(blob, duration);
-          if (signal.aborted) return;
+          if (signal.aborted || !mountedRef.current) return;
           if (!result.transcript.trim()) return fail("No speech detected. Try recording again.");
-          onTranscript(result, result.duration_s ?? duration);
           session.current = null;
           setPhase("idle");
+          setElapsed(0);
+          setProgress(0);
+          setLabel("");
+          onTranscriptRef.current(result, result.duration_s ?? duration);
         } catch (err) {
-          fail(formatErrorMessage(err, "Could not transcribe the recording. Try again."));
+          fail(formatTranscriptionError(err));
         }
       };
       session.current!.stop = stop;
-      const timer = window.setInterval(() => {
-        setElapsed(seconds());
-        if (seconds() >= remaining) stop();
+      timer = window.setInterval(() => {
+        if (signal.aborted || !mountedRef.current) {
+          clearTimer();
+          return;
+        }
+        const secs = seconds();
+        setElapsed(secs);
+        if (secs >= remaining) stop();
       }, 250);
-      signal.addEventListener("abort", () => {
-        window.clearInterval(timer);
-        if (recorder.state !== "inactive") recorder.stop();
-      }, { once: true });
+      signal.addEventListener(
+        "abort",
+        () => {
+          clearTimer();
+          if (recorder.state !== "inactive") recorder.stop();
+        },
+        { once: true },
+      );
       recorder.start();
-      setPhase("recording");
+      if (mountedRef.current && !signal.aborted) {
+        setPhase("recording");
+      }
     } catch (err) {
-      fail(microphoneError(err));
+      fail(formatMicrophoneError(err));
     }
   }
 
-  return { phase, elapsed, label, progress, error, start, stop: () => session.current?.stop?.(), cancel };
+  return {
+    phase,
+    elapsed,
+    label,
+    progress,
+    error,
+    start,
+    stop: () => session.current?.stop?.(),
+    cancel,
+    clearError,
+  };
 }

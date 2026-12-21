@@ -33,6 +33,7 @@ import { joinChildPath, pathBasename } from "../lib/paths";
 
 import { SlashFields, type SlashFieldsValue } from "../components/skills/SlashFields";
 import { CommandReference } from "../components/skills/CommandReference";
+import { VoiceDictateButton } from "../components/voice/VoiceDictateButton";
 
 const tabs = {
   all: "All",
@@ -135,6 +136,8 @@ export function SkillsPage() {
   const [newTriggers, setNewTriggers] = useState("");
   const [newConnectors, setNewConnectors] = useState("");
   const [newBody, setNewBody] = useState("# New skill\n\n1. \n");
+  const newDescRef = useRef<HTMLInputElement>(null);
+  const newBodyRef = useRef<HTMLTextAreaElement>(null);
 
   // Import / Link folder state
   const [folderPath, setFolderPath] = useState("");
@@ -665,24 +668,50 @@ export function SkillsPage() {
                 />
               </label>
             </div>
-            <label className="block space-y-1 text-xs text-[var(--text-secondary)]">
-              <span>Description (optional)</span>
+            <div className="block space-y-1 text-xs text-[var(--text-secondary)]">
+              <div className="voice-field-head">
+                <label htmlFor="skill-new-desc">Description (optional)</label>
+                <VoiceDictateButton
+                  variant="field"
+                  inputRef={newDescRef}
+                  value={newDesc}
+                  onChange={setNewDesc}
+                  companyId={personal ? null : companyId}
+                  disabled={saveSkill.isPending || savePersonal.isPending}
+                  label="Dictate description"
+                />
+              </div>
               <input
+                ref={newDescRef}
+                id="skill-new-desc"
                 type="text"
                 value={newDesc}
                 onChange={(e) => setNewDesc(e.target.value)}
                 className="w-full rounded-md border border-[var(--border)] bg-[var(--bg)] px-2.5 py-1.5 text-sm text-[var(--text)]"
               />
-            </label>
-            <label className="block space-y-1 text-xs text-[var(--text-secondary)]">
-              <span>Instructions (Markdown)</span>
+            </div>
+            <div className="block space-y-1 text-xs text-[var(--text-secondary)]">
+              <div className="voice-field-head">
+                <label htmlFor="skill-new-body">Instructions (Markdown)</label>
+                <VoiceDictateButton
+                  variant="field"
+                  inputRef={newBodyRef}
+                  value={newBody}
+                  onChange={setNewBody}
+                  companyId={personal ? null : companyId}
+                  disabled={saveSkill.isPending || savePersonal.isPending}
+                  label="Dictate instructions"
+                />
+              </div>
               <textarea
+                ref={newBodyRef}
+                id="skill-new-body"
                 rows={6}
                 value={newBody}
                 onChange={(e) => setNewBody(e.target.value)}
                 className="w-full rounded-md border border-[var(--border)] bg-[var(--bg)] px-2.5 py-1.5 font-mono text-xs text-[var(--text)]"
               />
-            </label>
+            </div>
             {hasPersonalSkills(connection.server) && (
               <SlashFields
                 value={metadata}

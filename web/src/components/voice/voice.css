@@ -1,0 +1,303 @@
+/* App-wide voice dictation controls (DESIGN.md tokens only: flat, hairline, zero shadows/glow). */
+
+.voice-dictate {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex: none;
+  max-width: 100%;
+}
+
+.voice-dictate-btn {
+  flex: none;
+  width: 34px;
+  height: 34px;
+  padding: 0;
+  display: inline-grid;
+  place-items: center;
+  border: 1px solid transparent;
+  border-radius: var(--rounded-control);
+  background: transparent;
+  color: var(--text-secondary);
+  cursor: pointer;
+  transition: background-color var(--motion-fast), color var(--motion-fast), border-color var(--motion-fast);
+}
+
+.voice-dictate-btn[data-voice-ready="false"] {
+  color: var(--text-muted);
+}
+
+.voice-dictate-btn:hover:not(:disabled) {
+  background: var(--hover);
+  color: var(--text);
+}
+
+.voice-dictate-btn[aria-expanded="true"] {
+  background: var(--current);
+  border-color: var(--line);
+  color: var(--text);
+}
+
+.voice-dictate-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.voice-dictate-btn:focus-visible,
+.voice-dictate-ctrl:focus-visible,
+.voice-popover-close:focus-visible,
+.voice-popover-link:focus-visible {
+  outline: 2px solid var(--text);
+  outline-offset: 2px;
+}
+
+.voice-dictate[data-variant="field"] .voice-dictate-btn {
+  width: 28px;
+  height: 28px;
+}
+
+.voice-dictate-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 34px;
+  padding: 2px 4px 2px 10px;
+  border: 1px solid var(--field-line);
+  border-radius: var(--rounded-control);
+  background: var(--raised);
+  color: var(--text);
+  font-size: 13px;
+  line-height: 1.3;
+  white-space: nowrap;
+}
+
+.voice-dictate[data-variant="field"] .voice-dictate-pill {
+  min-height: 28px;
+  padding: 1px 3px 1px 8px;
+  font-size: 12.5px;
+}
+
+.voice-dictate-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--water);
+  flex: none;
+  animation: voice-dictate-pulse 1.5s ease-in-out infinite;
+}
+
+@keyframes voice-dictate-pulse {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.35;
+  }
+}
+
+.voice-dictate-timer {
+  font-family: var(--font-code);
+  font-size: 12.5px;
+  font-variant-numeric: tabular-nums;
+  color: var(--text);
+}
+
+.voice-dictate-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--text-secondary);
+}
+
+.voice-dictate-spinner {
+  color: var(--water);
+  flex: none;
+}
+
+.voice-dictate-ctrl {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  min-width: 28px;
+  min-height: 28px;
+  padding: 0 7px;
+  border: 1px solid var(--line);
+  border-radius: var(--rounded-control);
+  background: transparent;
+  color: var(--text);
+  font-size: 12.5px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.voice-dictate-ctrl:hover:not(:disabled) {
+  background: var(--hover);
+  border-color: var(--field-line);
+}
+
+.voice-dictate-ctrl[data-kind="cancel"] {
+  border-color: transparent;
+  color: var(--text-muted);
+  padding: 0 5px;
+}
+
+.voice-dictate-ctrl[data-kind="cancel"]:hover:not(:disabled) {
+  color: var(--text);
+  background: var(--hover);
+}
+
+.voice-dictate-error {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: min(360px, 70vw);
+  padding: 4px 6px 4px 10px;
+  border: 1px solid var(--field-line);
+  border-radius: var(--rounded-control);
+  background: var(--raised);
+  color: var(--text);
+  font-size: 12.5px;
+  line-height: 1.35;
+}
+
+.voice-dictate-error-text {
+  min-width: 0;
+  color: var(--text-secondary);
+  overflow-wrap: anywhere;
+}
+
+/* Setup / not-ready popover (flat raised surface, hairline border, zero shadow/glass). */
+.voice-popover {
+  z-index: 70;
+  width: min(312px, calc(100vw - 24px));
+  padding: 12px 14px;
+  border: 1px solid var(--field-line);
+  border-radius: var(--rounded-card);
+  background: var(--raised);
+  color: var(--text);
+  font-family: var(--font-body);
+  font-size: 13.5px;
+  line-height: 1.45;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.voice-popover-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.voice-popover-title {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 650;
+  color: var(--text);
+  line-height: 1.35;
+}
+
+.voice-popover-close {
+  flex: none;
+  width: 28px;
+  height: 28px;
+  margin: -4px -4px 0 0;
+  display: inline-grid;
+  place-items: center;
+  border: 0;
+  border-radius: var(--rounded-control);
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+}
+
+.voice-popover-close:hover {
+  background: var(--hover);
+  color: var(--text);
+}
+
+.voice-popover-body {
+  margin: 0;
+  color: var(--text-secondary);
+  font-size: 13px;
+}
+
+.voice-popover-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-top: 6px;
+  border-top: 1px solid var(--line);
+}
+
+.voice-popover-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 30px;
+  padding: 0 10px;
+  border: 1px solid var(--field-line);
+  border-radius: var(--rounded-control);
+  background: transparent;
+  color: var(--text);
+  font-size: 13px;
+  font-weight: 500;
+  text-decoration: none;
+}
+
+.voice-popover-link:hover {
+  background: var(--hover);
+}
+
+/* Label row helper for form fields with inline voice action. */
+.voice-field-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.voice-input-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.voice-input-row > input,
+.voice-input-row > textarea {
+  flex: 1;
+  min-width: 0;
+}
+
+@media (max-width: 599px), (pointer: coarse) {
+  .voice-dictate-btn,
+  .voice-dictate[data-variant="field"] .voice-dictate-btn {
+    width: 40px;
+    height: 40px;
+  }
+
+  .voice-dictate-ctrl {
+    min-width: 36px;
+    min-height: 36px;
+  }
+
+  .voice-popover-close {
+    width: 36px;
+    height: 36px;
+  }
+
+  .voice-popover-link {
+    min-height: 40px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .voice-dictate-dot {
+    animation: none;
+  }
+}

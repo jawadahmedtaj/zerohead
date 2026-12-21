@@ -8,6 +8,7 @@ import { AttachmentGallery } from "./attachments/AttachmentGallery";
 import { formatErrorMessage } from "../lib/errors";
 import { formatActor, formatRelativeTime, formatTimestamp } from "../lib/format";
 import { Button, Textarea } from "./ui";
+import { VoiceDictateButton } from "./voice/VoiceDictateButton";
 
 export interface TaskCommentsProps {
   comments: TaskComment[];
@@ -33,6 +34,7 @@ export function TaskComments({
 }: TaskCommentsProps) {
   const media = useMediaUploads(companyId);
   const sending = useRef(false);
+  const commentRef = useRef<HTMLTextAreaElement>(null);
   const [pending, setPending] = useState(false);
   const submitting = saving || pending;
   const [body, setBody] = useState("");
@@ -149,6 +151,7 @@ export function TaskComments({
             Add a comment
           </label>
           <Textarea
+            ref={commentRef}
             id="task-comment-input"
             rows={3}
             placeholder="Add a comment… (Ctrl+Enter to send)"
@@ -168,10 +171,20 @@ export function TaskComments({
             <span className="text-xs text-[var(--text-muted)]">
               Commenting wakes the assigned agent
             </span>
-            <Button type="submit" variant="primary" size="sm" disabled={submitting}>
-              <Send className="h-3.5 w-3.5" aria-hidden="true" />
-              {submitting ? "Sending…" : "Comment"}
-            </Button>
+            <div className="flex items-center gap-2">
+              <VoiceDictateButton
+                inputRef={commentRef}
+                value={body}
+                onChange={setBody}
+                companyId={companyId}
+                disabled={submitting}
+                label="Dictate comment"
+              />
+              <Button type="submit" variant="primary" size="sm" disabled={submitting}>
+                <Send className="h-3.5 w-3.5" aria-hidden="true" />
+                {submitting ? "Sending…" : "Comment"}
+              </Button>
+            </div>
           </div>
         </form>
       )}

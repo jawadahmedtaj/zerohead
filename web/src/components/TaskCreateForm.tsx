@@ -30,6 +30,7 @@ import { TEAM_ASSIGNEE } from "../lib/teams";
 import { AssigneeOptions } from "./task/TaskMetadataCard";
 import { Sheet } from "./Sheet";
 import { Button, Field, Input, Select, Textarea } from "./ui";
+import { VoiceDictateButton } from "./voice/VoiceDictateButton";
 
 export interface TaskCreateFormProps {
   companyId: CompanyId;
@@ -88,6 +89,8 @@ export function TaskCreateForm({
   const media = useMediaUploads(companyId);
   const [pending, setPending] = useState(false);
   const sending = useRef(false);
+  const titleRef = useRef<HTMLInputElement>(null);
+  const descriptionRef = useRef<HTMLTextAreaElement>(null);
   const submitting = saving || pending;
   const [title, setTitle] = useState(defaultTitle ?? "");
   const [description, setDescription] = useState("");
@@ -171,8 +174,25 @@ export function TaskCreateForm({
 
   return (
     <form onSubmit={handleSubmit} className="space-y-4" {...media.dropTarget(submitting)}>
-      <Field label="Title" htmlFor="task-create-title" error={error}>
+      <Field
+        label="Title"
+        htmlFor="task-create-title"
+        error={error}
+        action={
+          <VoiceDictateButton
+            variant="field"
+            inputRef={titleRef}
+            value={title}
+            onChange={setTitle}
+            companyId={companyId}
+            disabled={submitting}
+            label="Dictate title"
+            onOpenSettings={onCancel}
+          />
+        }
+      >
         <Input
+          ref={titleRef}
           id="task-create-title"
           placeholder="Implement API health check"
           value={title}
@@ -182,8 +202,24 @@ export function TaskCreateForm({
         />
       </Field>
 
-      <Field label="Description" htmlFor="task-create-description">
+      <Field
+        label="Description"
+        htmlFor="task-create-description"
+        action={
+          <VoiceDictateButton
+            variant="field"
+            inputRef={descriptionRef}
+            value={description}
+            onChange={setDescription}
+            companyId={companyId}
+            disabled={submitting}
+            label="Dictate description"
+            onOpenSettings={onCancel}
+          />
+        }
+      >
         <Textarea
+          ref={descriptionRef}
           id="task-create-description"
           rows={3}
           placeholder="Context, acceptance criteria, links…"

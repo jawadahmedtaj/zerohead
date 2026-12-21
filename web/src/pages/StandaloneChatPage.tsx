@@ -1100,6 +1100,7 @@ export function StandaloneChatPage() {
             <div className="mx-auto flex w-full max-w-[var(--column-width)] items-end gap-2">
               <SlashComposer
                 context={{ surface: "chat", ...target, adapter: effectiveAdapter ?? undefined }}
+                voiceCompanyId={activeChat?.company_id ?? null}
                 model={currentModelId}
                 value={draft}
                 onValueChange={setDraft}

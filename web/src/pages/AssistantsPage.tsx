@@ -1,4 +1,5 @@
 import { SlashComposer } from "../components/slash/SlashComposer";
+import { VoiceDictateButton } from "../components/voice/VoiceDictateButton";
 import { useSlashActions } from "../components/slash/useSlashActions";
 import { InvocationText } from "../components/slash/SlashInvocationChip";
 import {
@@ -342,6 +343,8 @@ export function AssistantsPage() {
   const [promoteSource, setPromoteSource] = useState<string | null>(null);
   const [promoteTitle, setPromoteTitle] = useState("");
   const [promoteDescription, setPromoteDescription] = useState("");
+  const promoteTitleRef = useRef<HTMLInputElement>(null);
+  const promoteDescRef = useRef<HTMLTextAreaElement>(null);
   const [promoteAssignee, setPromoteAssignee] = useState("");
   const [promoteProject, setPromoteProject] = useState("");
   const [promotePriority, setPromotePriority] = useState<TaskPriority>("medium");
@@ -1072,22 +1075,48 @@ export function AssistantsPage() {
       >
         <form onSubmit={(e) => void submitPromote(e)} className="flex flex-col gap-3">
           {promoteError ? <InlineAlert tone="error">{promoteError}</InlineAlert> : null}
-          <label className="flex flex-col gap-1 text-sm">
-            <span>Title</span>
+          <div className="flex flex-col gap-1 text-sm">
+            <div className="voice-field-head">
+              <label htmlFor="assistant-promote-title">Title</label>
+              <VoiceDictateButton
+                variant="field"
+                inputRef={promoteTitleRef}
+                value={promoteTitle}
+                onChange={setPromoteTitle}
+                companyId={activeCompanyId}
+                label="Dictate title"
+                onOpenSettings={() => setPromoteSource(null)}
+              />
+            </div>
             <Input
+              ref={promoteTitleRef}
+              id="assistant-promote-title"
               value={promoteTitle}
               onChange={(e) => setPromoteTitle(e.target.value)}
               required
             />
-          </label>
-          <label className="flex flex-col gap-1 text-sm">
-            <span>Description</span>
+          </div>
+          <div className="flex flex-col gap-1 text-sm">
+            <div className="voice-field-head">
+              <label htmlFor="assistant-promote-description">Description</label>
+              <VoiceDictateButton
+                variant="field"
+                inputRef={promoteDescRef}
+                value={promoteDescription}
+                onChange={setPromoteDescription}
+                companyId={activeCompanyId}
+                label="Dictate description"
+                onOpenSettings={() => setPromoteSource(null)}
+              />
+            </div>
             <Textarea
+              ref={promoteDescRef}
+              id="assistant-promote-description"
               rows={4}
               value={promoteDescription}
               onChange={(e) => setPromoteDescription(e.target.value)}
             />
-          </label>
+          </div>
           <label className="flex flex-col gap-1 text-sm">
             <span>Assignee</span>
             <Select

@@ -112,7 +112,11 @@ binary/GGML-magic/optional-`ffmpeg` diagnostics on `VoiceStatus`, real silent-WA
 `voice.test`, local-only `voice.install` / `voice.install_cancel` (official `ggml-org/whisper.cpp`
 release archives with zip/tar-slip protection, Homebrew `whisper-cpp`, and Hugging Face
 `ggerganov/whisper.cpp` GGML model presets with progress and cancellation), `zerohead voice
-check|install` CLI subcommands, and upgraded `VoiceCard` in Settings → Tools & integrations.
+check|install` CLI subcommands, upgraded `VoiceCard` in Settings → Tools & integrations, app-wide
+web voice dictation (`captureUpload.ts` optional `company_id`, `useVoiceStatus.ts`,
+`useVoiceDictation.ts`, `insertDictatedText.ts`, and `VoiceDictateButton.tsx` wired across
+composers, modals, Inbox, Memory, Skills, Agent, and Routine editors), and public `site/` docs
+(`25.voice-dictation.md`).
 
 ## Repo layout
 

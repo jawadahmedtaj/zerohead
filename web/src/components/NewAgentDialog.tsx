@@ -36,6 +36,7 @@ import { ModelPicker } from "./agent/ModelPicker";
 import { ToolIcon } from "./agent/toolIcons";
 import { AgentFace } from "./AgentFace";
 import { useUnsavedGuard } from "./UnsavedGuard";
+import { VoiceDictateButton } from "./voice/VoiceDictateButton";
 
 type StepId = "role" | "tool" | "manager";
 type StepDir = "none" | "forward" | "back";
@@ -258,6 +259,7 @@ function NewAgentDialogBody({
   const [error, setError] = useState<string | null>(null);
 
   const activePaneRef = useRef<HTMLDivElement>(null);
+  const roleSentenceRef = useRef<HTMLInputElement>(null);
   const toolGridRef = useRef<HTMLDivElement>(null);
   const seqRef = useRef(0);
   const stepTimerRef = useRef<number | null>(null);
@@ -743,10 +745,26 @@ function NewAgentDialogBody({
                           </div>
 
                           <div className="onboard-field">
-                            <label htmlFor="onboard-agent-title" className="onboard-label">
-                              What it does
-                            </label>
+                            <div className="voice-field-head">
+                              <label htmlFor="onboard-agent-title" className="onboard-label">
+                                What it does
+                              </label>
+                              <VoiceDictateButton
+                                variant="field"
+                                inputRef={roleSentenceRef}
+                                value={roleSentence}
+                                onChange={(next) => {
+                                  setRoleSentence(next);
+                                  setError(null);
+                                }}
+                                companyId={companyId}
+                                disabled={submitting}
+                                label="Dictate role description"
+                                onOpenSettings={handleLeaveByLink}
+                              />
+                            </div>
                             <input
+                              ref={roleSentenceRef}
                               id="onboard-agent-title"
                               className="onboard-input"
                               type="text"

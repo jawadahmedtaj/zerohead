@@ -70,10 +70,12 @@ import {
 } from "../../lib/hiring";
 import { trustWords } from "../../lib/team";
 import { reportsThroughWords, teamPath, teamsToJoin } from "../../lib/teams";
+import { useApi } from "../../api/provider";
 import { ConfirmDialog } from "../memory/ConfirmDialog";
 import { ToolNotice } from "../ToolNotice";
 import { Ticked } from "../ui";
 import { useUnsavedGuard } from "../UnsavedGuard";
+import { VoiceDictateButton } from "../voice/VoiceDictateButton";
 import { ModelPicker, type ModelPickerValue } from "./ModelPicker";
 import { Pick } from "./Pick";
 import { SecretListEditor } from "./SecretListEditor";
@@ -873,6 +875,8 @@ export function AgentLines({
   onRefreshOpenRouterModels,
   refreshingOpenRouterModels = false,
 }: AgentLinesProps) {
+  const { activeCompanyId } = useApi();
+  const instructionsRef = useRef<HTMLTextAreaElement>(null);
   const editor = useLineEditor(readOnly);
 
   // What is saved now, for the saves that send the whole settings.
@@ -1260,15 +1264,29 @@ export function AgentLines({
               }
               saved={agent.instructions}
               field={({ draft, set, id, busy }) => (
-                <textarea
-                  id={id}
-                  className="line-input line-long"
-                  rows={8}
-                  placeholder="Focus on clean, tested changes and leave short progress comments."
-                  value={draft}
-                  onChange={(e) => set(e.target.value)}
-                  disabled={busy}
-                />
+                <div className="space-y-1.5">
+                  <div className="flex justify-end">
+                    <VoiceDictateButton
+                      variant="field"
+                      inputRef={instructionsRef}
+                      value={draft}
+                      onChange={set}
+                      companyId={activeCompanyId}
+                      disabled={busy}
+                      label="Dictate instructions"
+                    />
+                  </div>
+                  <textarea
+                    ref={instructionsRef}
+                    id={id}
+                    className="line-input line-long"
+                    rows={8}
+                    placeholder="Focus on clean, tested changes and leave short progress comments."
+                    value={draft}
+                    onChange={(e) => set(e.target.value)}
+                    disabled={busy}
+                  />
+                </div>
               )}
               hint={() => "Added to its prompt on every run."}
               save={(value) => onUpdate({ instructions: value })}

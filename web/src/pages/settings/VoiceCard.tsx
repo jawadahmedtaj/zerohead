@@ -336,7 +336,7 @@ function VoiceForm({
     >
       <fieldset disabled={busy} className="space-y-3">
         <legend className="text-[var(--text-secondary)]">
-          Transcription for Quick Capture and chat voice notes
+          Transcription for voice dictation, Quick Capture and chat voice notes
         </legend>
         <div className="flex flex-wrap gap-x-4 border-y border-[var(--line)]">
           {(Object.keys(modes) as VoiceMode[]).map((value) => (

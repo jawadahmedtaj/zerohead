@@ -7,6 +7,7 @@ import { formatErrorMessage } from "../../lib/errors";
 import { memoryPageHref } from "../../lib/memory";
 import { VOICE_SETTINGS_PATH } from "../../lib/settings";
 import { useVoiceRecorder } from "../../lib/useVoiceRecorder";
+import { isVoiceReady } from "../../lib/useVoiceStatus";
 import { Sheet } from "../Sheet";
 import { Button, Field, Input, Select, Textarea } from "../ui";
 import { PeopleDisambiguation, useCapturePeople } from "./PeopleDisambiguation";
@@ -25,13 +26,14 @@ interface Props {
 export function QuickCaptureSheet({ companyId, agents, close }: Props) {
   const voice = useVoiceStatus();
   const mode = voice.data?.mode ?? "off";
+  const voiceReady = isVoiceReady(voice.data);
   const create = useCreateCapture();
   const [title, setTitle] = useState("");
   const [text, setText] = useState("");
   const [duration, setDuration] = useState<number>();
   const [handoff, setHandoff] = useState("");
   const people = useCapturePeople(companyId, create.isSuccess ? "" : text);
-  const recorder = useVoiceRecorder(companyId, mode, (result, seconds) => {
+  const recorder = useVoiceRecorder(companyId, voiceReady ? mode : "off", (result, seconds) => {
     setText((current) => [current.trimEnd(), result.transcript.trim()].filter(Boolean).join("\n\n"));
     setDuration((previous) => Math.min(300, (previous ?? 0) + seconds));
     people.addVoice(result.people_matches);
@@ -94,12 +96,26 @@ export function QuickCaptureSheet({ companyId, agents, close }: Props) {
                   <Link className="capture-pill" to={VOICE_SETTINGS_PATH} onClick={navigate}>
                     Voice off — enable in Settings
                   </Link>
+                ) : !voiceReady ? (
+                  <Link className="capture-pill" to={VOICE_SETTINGS_PATH} onClick={navigate}>
+                    {mode === "local"
+                      ? "Local whisper setup incomplete — open Settings"
+                      : "Voice API key needed — open Settings"}
+                  </Link>
                 ) : (
                   <span className="capture-pill">{mode === "local" ? "Local" : "API"} transcription</span>
                 )}
               <Button className="capture-record" onClick={recording ? recorder.stop : recorder.start}
-                disabled={mode === "off" || processing || (duration ?? 0) >= 300}
-                title={mode === "off" ? "Enable voice in Settings to record" : processing ? recorder.label : undefined}>
+                disabled={!voiceReady || processing || (duration ?? 0) >= 300}
+                title={
+                  mode === "off"
+                    ? "Enable voice in Settings to record"
+                    : !voiceReady
+                      ? "Finish Voice setup in Settings to record"
+                      : processing
+                        ? recorder.label
+                        : undefined
+                }>
                 {recording ? <Square aria-hidden="true" size={16} /> : <Mic aria-hidden="true" size={16} />}
                 {recording ? "Stop" : "Record"}
               </Button>

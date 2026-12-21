@@ -15,6 +15,7 @@ import {
 } from "../api/hooks";
 import { useApi } from "../api/provider";
 import { SlashFields, type SlashFieldsValue } from "../components/skills/SlashFields";
+import { VoiceDictateButton } from "../components/voice/VoiceDictateButton";
 import { hasPersonalSkills, hasSkills } from "../api/serverInfo";
 import { ConfirmSheet } from "../components/ConfirmSheet";
 import { Button, Card, ErrorState, InlineAlert, LoadingState } from "../components/ui";
@@ -69,6 +70,8 @@ export function SkillDetailPage() {
   const [appliesAgents, setAppliesAgents] = useState<string[]>([]);
   const [body, setBody] = useState("");
   const [rawContent, setRawContent] = useState("");
+  const bodyRef = useRef<HTMLTextAreaElement>(null);
+  const rawRef = useRef<HTMLTextAreaElement>(null);
   const [commitMessage, setCommitMessage] = useState("");
   const [dirty, setDirty] = useState(false);
   const [undoTarget, setUndoTarget] = useState<{ id: string; message: string } | null>(null);
@@ -277,9 +280,27 @@ export function SkillDetailPage() {
       <Card className="p-4">
         <form onSubmit={(e) => void handleSave(e)} className="space-y-3">
           {rawMode ? (
-            <label className="block space-y-1 text-xs text-[var(--text-secondary)]">
-              <span>Raw Markdown (including frontmatter)</span>
+            <div className="block space-y-1 text-xs text-[var(--text-secondary)]">
+              <div className="voice-field-head">
+                <label htmlFor="skill-raw-content">Raw Markdown (including frontmatter)</label>
+                {!readOnly ? (
+                  <VoiceDictateButton
+                    variant="field"
+                    inputRef={rawRef}
+                    value={rawContent}
+                    onChange={(next) => {
+                      setRawContent(next);
+                      setDirty(true);
+                    }}
+                    companyId={personal ? null : companyId}
+                    disabled={saveSkill.isPending || savePersonal.isPending || writeRaw.isPending}
+                    label="Dictate Markdown"
+                  />
+                ) : null}
+              </div>
               <textarea
+                ref={rawRef}
+                id="skill-raw-content"
                 rows={16}
                 value={rawContent}
                 readOnly={readOnly}
@@ -289,7 +310,7 @@ export function SkillDetailPage() {
                 }}
                 className="w-full rounded-md border border-[var(--border)] bg-[var(--bg)] px-2.5 py-2 font-mono text-xs text-[var(--text)]"
               />
-            </label>
+            </div>
           ) : (
             <>
               <div className="grid gap-3 sm:grid-cols-2">
@@ -417,9 +438,27 @@ export function SkillDetailPage() {
                   }}
                 />
               )}
-              <label className="block space-y-1 text-xs text-[var(--text-secondary)]">
-                <span>Instructions (Markdown)</span>
+              <div className="block space-y-1 text-xs text-[var(--text-secondary)]">
+                <div className="voice-field-head">
+                  <label htmlFor="skill-edit-body">Instructions (Markdown)</label>
+                  {!readOnly ? (
+                    <VoiceDictateButton
+                      variant="field"
+                      inputRef={bodyRef}
+                      value={body}
+                      onChange={(next) => {
+                        setBody(next);
+                        setDirty(true);
+                      }}
+                      companyId={personal ? null : companyId}
+                      disabled={saveSkill.isPending || savePersonal.isPending || writeRaw.isPending}
+                      label="Dictate instructions"
+                    />
+                  ) : null}
+                </div>
                 <textarea
+                  ref={bodyRef}
+                  id="skill-edit-body"
                   rows={12}
                   value={body}
                   readOnly={readOnly}
@@ -429,7 +468,7 @@ export function SkillDetailPage() {
                   }}
                   className="w-full rounded-md border border-[var(--border)] bg-[var(--bg)] px-2.5 py-2 font-mono text-xs text-[var(--text)]"
                 />
-              </label>
+              </div>
             </>
           )}
 

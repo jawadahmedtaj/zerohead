@@ -12,10 +12,11 @@ import {
 } from "../api/hooks";
 import { useApi } from "../api/provider";
 import { hasInbox, hasSkills } from "../api/serverInfo";
-import type { InboxItem } from "../api/types";
+import type { CompanyId, InboxItem } from "../api/types";
 import { SafeMarkdown } from "../components/memory/SafeMarkdown";
 import { RunFeedbackBar } from "../components/skills/RunFeedbackBar";
 import { ErrorState, InlineAlert, OfflineState } from "../components/ui";
+import { VoiceDictateButton } from "../components/voice/VoiceDictateButton";
 import { formatErrorMessage } from "../lib/errors";
 import { formatRelativeTime } from "../lib/format";
 import {
@@ -278,36 +279,15 @@ export function InboxPage() {
         ) : null}
 
         {canAnswerInline && (item.kind === "question" || item.kind === "action_needed") ? (
-          <form
-            className="inbox-reply"
-            onSubmit={(e) => {
-              e.preventDefault();
-              void onAnswer(item);
-            }}
-          >
-            <textarea
-              className="inbox-reply-input"
-              rows={2}
-              aria-label={
-                item.kind === "action_needed"
-                  ? `Reply to ${displayTitle}`
-                  : `Answer ${displayTitle}`
-              }
-              placeholder={
-                item.kind === "action_needed"
-                  ? "Confirm what you did or reply…"
-                  : "Write your answer…"
-              }
-              value={drafts[item.id] ?? ""}
-              onChange={(e) =>
-                setDrafts((prev) => ({ ...prev, [item.id]: e.target.value }))
-              }
-              disabled={answer.isPending}
-            />
-            <button type="submit" className="btn" disabled={answer.isPending}>
-              Send
-            </button>
-          </form>
+          <InboxReplyForm
+            companyId={activeCompanyId}
+            item={item}
+            displayTitle={displayTitle}
+            value={drafts[item.id] ?? ""}
+            onChange={(next) => setDrafts((prev) => ({ ...prev, [item.id]: next }))}
+            disabled={answer.isPending}
+            onSubmit={() => void onAnswer(item)}
+          />
         ) : null}
 
         {isNeeds && item.kind === "skill_proposal" && item.proposal_id ? (
@@ -453,5 +433,64 @@ export function InboxPage() {
         </div>
       </div>
     </div>
+  );
+}
+
+function InboxReplyForm({
+  companyId,
+  item,
+  displayTitle,
+  value,
+  onChange,
+  disabled,
+  onSubmit,
+}: {
+  companyId: CompanyId | null;
+  item: InboxItem;
+  displayTitle: string;
+  value: string;
+  onChange: (next: string) => void;
+  disabled: boolean;
+  onSubmit: () => void;
+}) {
+  const textareaRef = useRef<HTMLTextAreaElement>(null);
+  return (
+    <form
+      className="inbox-reply"
+      onSubmit={(e) => {
+        e.preventDefault();
+        onSubmit();
+      }}
+    >
+      <textarea
+        ref={textareaRef}
+        className="inbox-reply-input"
+        rows={2}
+        aria-label={
+          item.kind === "action_needed"
+            ? `Reply to ${displayTitle}`
+            : `Answer ${displayTitle}`
+        }
+        placeholder={
+          item.kind === "action_needed"
+            ? "Confirm what you did or reply…"
+            : "Write your answer…"
+        }
+        value={value}
+        onChange={(e) => onChange(e.target.value)}
+        disabled={disabled}
+      />
+      <VoiceDictateButton
+        inputRef={textareaRef}
+        value={value}
+        onChange={onChange}
+        companyId={companyId}
+        disabled={disabled}
+        label={item.kind === "action_needed" ? "Dictate reply" : "Dictate answer"}
+      />
+      <button type="submit" className="btn" disabled={disabled}>
+        Send
+      </button>
+    </form>
   );
 }
