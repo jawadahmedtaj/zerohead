@@ -1,11 +1,22 @@
 ---
 title: Changelog
-description: Shipped releases of zerohead through v0.23.1, including updates to the local server, web app, terminal UI, adapters, and safety controls.
+description: Shipped releases of zerohead through v0.24.0, including updates to the local server, web app, terminal UI, adapters, and safety controls.
 seo:
   title: Changelog · zerohead
 ---
 
 Every shipped release of zerohead is signed and published at zerohead.app. By default, zerohead checks once a day for a newer release and installs it between runs without cutting active work short. Read [Updates](/docs/using-zerohead/updates) to switch to notify-only or turn checks off, or follow the [Install guide](/docs/get-started/install) to install the latest release.
+
+## 0.24.0 — 2026-12-21
+
+### Added
+
+- **App-wide voice dictation across the web app:** Shared microphone dictation control across every primary composer and textarea ([Chat](/docs/using-zerohead/chat), [Tasks](/docs/using-zerohead/tasks-and-runs) and comments, [Inbox](/docs/using-zerohead/inbox) replies, Approval reasons, Quick Capture, [Company memory](/docs/using-zerohead/company-memory) and [Skills](/docs/using-zerohead/skills) editors, Run feedback, Agent instructions, and [Routines](/docs/using-zerohead/routines)) with cursor-aware text insertion, zero-company mode and Connect support, and a setup popover linking directly to **Settings → Tools & integrations → Voice** ([Voice dictation](/docs/using-zerohead/voice-dictation)) when voice is not yet configured.
+- **`whisper-cli` GGML model checks, in-app local installer, and CLI parity:** First-class `whisper_model_path` (`-m`) support and managed `<data dir>/voice/` auto-discovery, structured voice readiness checks (executable probe, GGML model header validation, optional `ffmpeg`/`ffprobe` status, and end-to-end silent-WAV test transcription), local-only in-app installer for `whisper-cli` and GGML models (`base`, `base.en`, `tiny.en`) with live progress, cancellation, and copyable manual fallbacks, zero-company audio capture support, and `zerohead voice check` / `zerohead voice install` CLI commands ([Settings](/docs/reference/settings), [Command line](/docs/reference/command-line)).
+
+### Changed
+
+- **Documentation:** Added the [Voice dictation](/docs/using-zerohead/voice-dictation) guide and updated [Command line](/docs/reference/command-line), [Settings](/docs/reference/settings), [Chat](/docs/using-zerohead/chat), [Chat bridge](/docs/using-zerohead/chat-bridge), and [Company memory](/docs/using-zerohead/company-memory) docs.
 
 ## 0.23.1 — 2026-12-21
 
