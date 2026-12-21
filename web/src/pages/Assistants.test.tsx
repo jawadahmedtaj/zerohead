@@ -93,7 +93,7 @@ afterEach(() => {
 });
 
 describe("AssistantsPage", () => {
-  it("keeps unsent drafts with their recipient when switching via workspace search", async () => {
+  it("keeps unsent drafts with their recipient when switching assistants", async () => {
     const user = userEvent.setup();
     const mia = { ...BO, id: "agent-mia", name: "Mia" };
     await renderInShell({
@@ -106,11 +106,9 @@ describe("AssistantsPage", () => {
       },
     });
     await user.type(await screen.findByRole("textbox", { name: "Message Bo" }), "For Bo");
-    await user.keyboard("{Control>}k{/Control}");
-    const dialog = await screen.findByRole("dialog", { name: "Search workspace" });
-    await user.click(within(dialog).getByRole("link", { name: "Mia" }));
-    expect(await screen.findByRole("textbox", { name: "Message Mia" })).toHaveValue("");
     const rail = screen.getByRole("list", { name: "Choose an assistant" });
+    await user.click(within(rail).getByRole("link", { name: /Mia/ }));
+    expect(await screen.findByRole("textbox", { name: "Message Mia" })).toHaveValue("");
     await user.click(within(rail).getByRole("link", { name: /Bo/ }));
     expect(await screen.findByRole("textbox", { name: "Message Bo" })).toHaveValue("For Bo");
   });
@@ -134,7 +132,7 @@ describe("AssistantsPage", () => {
     expect(calls).toEqual([]);
   });
 
-  it("shows Assistants in desktop nav and swaps Team out of phone tabs at level 33", async () => {
+  it("keeps Assistants absent from desktop nav and phone tabs while Team stays on phone tabs at level 33", async () => {
     await renderInShell({
       entry: "/assistants",
       routes: [{ path: "assistants", element: <AssistantsPage /> }],
@@ -145,12 +143,12 @@ describe("AssistantsPage", () => {
       },
     });
     const desktopNav = await screen.findByRole("navigation", { name: "Main navigation" });
-    expect(within(desktopNav).getByRole("link", { name: /Assistants/i })).toBeInTheDocument();
+    expect(within(desktopNav).queryByRole("link", { name: /Assistants/i })).not.toBeInTheDocument();
     expect(within(desktopNav).getByRole("link", { name: /Team/i })).toBeInTheDocument();
 
     const phoneTabs = screen.getByRole("navigation", { name: "Primary navigation" });
-    expect(within(phoneTabs).getByRole("link", { name: /Assistants/i })).toBeInTheDocument();
-    expect(within(phoneTabs).queryByRole("link", { name: /Team/i })).not.toBeInTheDocument();
+    expect(within(phoneTabs).queryByRole("link", { name: /Assistants/i })).not.toBeInTheDocument();
+    expect(within(phoneTabs).getByRole("link", { name: /Team/i })).toBeInTheDocument();
   });
 
   it("shows an empty state when there are no independent agents", async () => {

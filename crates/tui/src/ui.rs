@@ -6952,4 +6952,35 @@ mod tests {
             "expected `H Chat` to be hidden in More overlay at API 41:\n{at_41}"
         );
     }
+
+    #[test]
+    fn assistants_absent_from_more_overlay_nav_and_help() {
+        let mut app = AppState {
+            connection: ConnectionStatus::Connected,
+            api_level: 60,
+            companies: vec![Company {
+                id: CompanyId::from("c1"),
+                name: "Acme".into(),
+                created_at: 1,
+                updated_at: 1,
+            }],
+            active_company_id: Some(CompanyId::from("c1")),
+            more_open: true,
+            ..AppState::default()
+        };
+
+        let more_view = render_text_at(&app, 100, 30, NOW_2026);
+        assert!(
+            !more_view.contains("Assistants"),
+            "expected `Assistants` to be hidden in More overlay:\n{more_view}"
+        );
+
+        app.more_open = false;
+        app.help_open = true;
+        let help_view = render_text_at(&app, 100, 30, NOW_2026);
+        assert!(
+            !help_view.contains("Assistants"),
+            "expected `Assistants` to be absent from help overlay:\n{help_view}"
+        );
+    }
 }

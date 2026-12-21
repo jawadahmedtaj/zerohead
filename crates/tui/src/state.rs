@@ -209,7 +209,7 @@ pub enum Screen {
 }
 
 impl Screen {
-    pub const MORE: [Screen; 11] = [
+    pub const MORE: [Screen; 10] = [
         Screen::Runs,
         Screen::Projects,
         Screen::Spending,
@@ -218,7 +218,6 @@ impl Screen {
         Screen::Approvals,
         Screen::Settings,
         Screen::Inbox,
-        Screen::Assistants,
         Screen::StandaloneChat,
         Screen::Skills,
     ];
@@ -257,7 +256,7 @@ impl Screen {
             Screen::Approvals => "0",
             Screen::Settings => ",",
             Screen::Inbox => "I",
-            Screen::Assistants => "A",
+            Screen::Assistants => "",
             Screen::StandaloneChat => "H",
             Screen::Skills => "S",
         }
@@ -6586,7 +6585,6 @@ fn screen_for_shortcut(code: KeyCode, api_level: u32) -> Option<Screen> {
         KeyCode::Char('0') => Some(Screen::Approvals),
         KeyCode::Char(',') => Some(Screen::Settings),
         KeyCode::Char('I') => Some(Screen::Inbox),
-        KeyCode::Char('A') => Some(Screen::Assistants),
         KeyCode::Char('H') if api_level >= crate::standalone_chat::STANDALONE_CHAT_API_LEVEL => {
             Some(Screen::StandaloneChat)
         }
@@ -11494,5 +11492,36 @@ mod tests {
         )));
         assert!(app.assistants.busy);
         assert!(app.browse.comment_submitting);
+    }
+
+    #[test]
+    fn assistants_removed_from_more_and_hotkey_a_does_not_switch_screens() {
+        assert!(!Screen::MORE.contains(&Screen::Assistants));
+        assert!(!Screen::Assistants.is_more());
+
+        let mut app = AppState {
+            connection: ConnectionStatus::Connected,
+            api_level: crate::slash::SLASH_DISPATCH_API_LEVEL,
+            companies: vec![Company {
+                id: CompanyId::from("co-1"),
+                name: "Acme".into(),
+                created_at: 1,
+                updated_at: 1,
+            }],
+            active_company_id: Some(CompanyId::from("co-1")),
+            ..Default::default()
+        };
+        assert!(!app.visible_more_screens().contains(&Screen::Assistants));
+
+        let action = app.handle_key(KeyEvent::new(KeyCode::Char('A'), KeyModifiers::SHIFT));
+        assert_eq!(action, KeyAction::None);
+        assert_eq!(app.screen, Screen::Home);
+
+        // Also when the More overlay is open, pressing `A` does not navigate to Assistants.
+        app.more_open = true;
+        let action_more = app.handle_key(KeyEvent::new(KeyCode::Char('A'), KeyModifiers::SHIFT));
+        assert_eq!(action_more, KeyAction::None);
+        assert_eq!(app.screen, Screen::Home);
+        assert!(app.more_open);
     }
 }

@@ -9,7 +9,6 @@ import {
   FolderGit2,
   Images,
   ListChecks,
-  MessageSquare,
   Monitor,
   Plug,
   Plus,
@@ -20,7 +19,7 @@ import {
 } from "lucide-react";
 import { Link, useLocation, useNavigate } from "react-router";
 import { useApi } from "../api/provider";
-import { hasAssistants, hasInbox, hasMediaLibrary, hasRemotes, hasRoutines, hasStandaloneChat, hasPersonalSkills, type ServerInfo } from "../api/serverInfo";
+import { hasInbox, hasMediaLibrary, hasRemotes, hasRoutines, hasStandaloneChat, hasPersonalSkills, type ServerInfo } from "../api/serverInfo";
 import type { RemoteId } from "../api/types";
 import { listRouteForDetailPath } from "../lib/routes";
 import { useUnsavedGuard } from "./UnsavedGuard";
@@ -73,16 +72,13 @@ export function MoreMenu({
   const navigate = useNavigate();
   const { hosted, connection, localConnection, remotes, activeRemoteId, selectComputer } = useApi();
   const inboxOn = hasInbox(connection.server);
-  const assistantsOn = hasAssistants(connection.server);
   const standaloneChatOn = hasStandaloneChat(connection.server);
   const { confirmLeave } = useUnsavedGuard();
   const skillsCurrent = /^\/skills(?:\/|$)/.test(pathname);
   const memoryInMore = hasCompanies && variant === "tab" && inboxOn;
-  const teamInMore = hasCompanies && variant === "tab" && assistantsOn;
-  const assistantsInMore = hasCompanies && variant === "tab" && assistantsOn && standaloneChatOn;
+  const teamInMore = hasCompanies && variant === "tab" && standaloneChatOn;
   const current =
     (isMorePath(pathname) && (variant === "tab" || !/^\/(projects|budgets)(\/|$)/.test(pathname))) ||
-    (assistantsInMore && (pathname === "/assistants" || pathname.startsWith("/assistants/"))) ||
     (variant === "tab" && skillsCurrent) ||
     (memoryInMore && (pathname === "/memory" || pathname.startsWith("/memory/"))) ||
     (teamInMore && (pathname === "/agents" || pathname.startsWith("/agents/")));
@@ -124,27 +120,6 @@ export function MoreMenu({
           sideOffset={8}
           collisionPadding={8}
         >
-          {assistantsInMore ? (
-            <DropdownMenu.Item asChild>
-              <Link
-                to="/assistants"
-                className="menu-item"
-                data-current={
-                  pathname === "/assistants" || pathname.startsWith("/assistants/")
-                    ? "true"
-                    : undefined
-                }
-                aria-current={
-                  pathname === "/assistants" || pathname.startsWith("/assistants/")
-                    ? "page"
-                    : undefined
-                }
-              >
-                <MessageSquare className="icon" aria-hidden="true" />
-                Assistants
-              </Link>
-            </DropdownMenu.Item>
-          ) : null}
           {teamInMore ? (
             <DropdownMenu.Item asChild>
               <Link
