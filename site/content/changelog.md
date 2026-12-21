@@ -1,11 +1,20 @@
 ---
 title: Changelog
-description: Shipped releases of zerohead through v0.23.0, including updates to the local server, web app, terminal UI, adapters, and safety controls.
+description: Shipped releases of zerohead through v0.23.1, including updates to the local server, web app, terminal UI, adapters, and safety controls.
 seo:
   title: Changelog · zerohead
 ---
 
 Every shipped release of zerohead is signed and published at zerohead.app. By default, zerohead checks once a day for a newer release and installs it between runs without cutting active work short. Read [Updates](/docs/using-zerohead/updates) to switch to notify-only or turn checks off, or follow the [Install guide](/docs/get-started/install) to install the latest release.
+
+## 0.23.1 — 2026-12-21
+
+### Changed
+
+- **Navigation cleanup:** Removed [Assistants](/docs/using-zerohead/assistants) from the web desktop sidebar, mobile bottom tabs, mobile **More** menu, and terminal UI navigation and hotkey.
+- **Direct independent agent routing:** Independent agents in the sidebar and **Ctrl/Cmd+K** search now route directly to `/agents/:id`.
+- **Mobile Team access:** Kept **Team** reachable in the mobile **More** menu when [Chat](/docs/using-zerohead/chat) holds the third phone tab slot.
+- **Compatibility preserved:** Preserved `/assistants` deep links, `assistants.*` RPCs, and SQLite schema compatibility.
 
 ## 0.23.0 — 2026-12-20
 
