@@ -1,6 +1,6 @@
 # 49. Native Managed Browser
 
-> **Status:** PR 2 of 3 complete (governed `browser_*` MCP tools, auto-attached screenshots, adaptive CDP screencast streaming, human takeover/handback/stop RPCs, `API_LEVEL = 62`, and regenerated TypeScript bindings). PR 3 (Web UI, TUI parity, and public docs) follows next.
+> **Status:** All 3 PRs complete (PR 1 runtime/security/store/CLI, PR 2 governed `browser_*` MCP tools / adaptive screencast / takeover / RPCs at `API_LEVEL = 62`, and PR 3 Web UI, TUI parity, and public `site/` docs).
 
 ---
 
@@ -42,10 +42,10 @@ Core architectural principles:
 - **Human Takeover / Hand back / Stop:** Owner can take interactive mouse/keyboard/navigation control (`browser.takeover`, `browser.input`, `browser.handback`, `browser.stop`) or be summoned via `browser_request_takeover` (`action_needed` Inbox item with `wait: true`), pausing agent interaction until handed back and automatically unblocking the waiting task on handback.
 - **RPCs, events & API level 62:** Bumps `API_LEVEL` to `62` (`MANAGED_BROWSER_API_LEVEL = 62`), adds `browser.status`, `browser.config_get`, `browser.config_set` (`LOCAL_ONLY`), `browser.policy_get`, `browser.policy_set`, `browser.profile_reset` (`LOCAL_ONLY`), `browser.sessions`, `browser.watch`, `browser.unwatch`, `browser.takeover`, `browser.input`, `browser.handback`, and `browser.stop`, live events `browser.session_changed` and `browser.frame`, `browser_enabled` on agent create/update RPCs, `zerohead agent browser ...` CLI parity, prompt guidance, runner summaries, and regenerated TypeScript bindings.
 
-### PR 3 — Web UI, TUI Parity & Public Docs *(follow-up)*
-- **Web UI (`web/`):** Settings → Tools & integrations → Browser card (discovery status, binary override, concurrency/idle limits), Settings → Company → Browser policy card (`allow_localhost` with warning banner, domain allowlist/blocklist, approval tier), per-agent `browser_enabled` toggle, and live `<canvas>` viewer with Takeover / Hand back / Stop controls.
-- **TUI parity (`crates/tui`):** Browser status, config/policy controls, per-agent opt-in toggle, and active session stop.
-- **Public docs (`site/`):** Managed Browser user guide covering setup, profile isolation, security guardrails, and remote takeover.
+### PR 3 — Web UI, TUI Parity & Public Docs *(this PR)*
+- **Web UI (`web/`):** Settings → Tools & integrations → Browser card (`/settings/tools#browser`: Chromium readiness check with copyable OS-aware install instructions, local-only binary override / concurrency / idle limits disabled over Connect, isolated company profile status & inline-confirmed Reset profile, domain allowlist/blocklist editor, `allow_localhost` opt-in toggle with warning copy, and write approval tier), per-agent `Managed browser` opt-in line on Agent Detail (`AgentLines.tsx`), collapsible `<canvas>`/`blob:` Live Browser Viewer & Human Takeover drawer on Task and Run pages (`BrowserViewerDrawer.tsx`, zero CSP relaxation, URL bar + navigation + pointer/touch/wheel/keyboard + mobile typing bar + Hand back with note + Stop browser), and Inbox `action_needed` deep-link straight to the task's takeover viewer.
+- **TUI parity (`crates/tui`):** Settings → Managed browser (`w`, gated on `MANAGED_BROWSER_API_LEVEL = 62`: Chromium readiness, profile status, approval tier cycling, `allow_localhost` toggle, allowlist/blocklist forms, Stop browser, and local-only Reset profile), per-agent `Managed browser` toggle in the agent editor, live `browser.session_changed` task session indicator & current URL, `v` attachment screenshot viewing, and `B` Hand back / `K` Stop browser controls.
+- **Public docs (`site/`) & `AGENTS.md`:** New `site/content/docs/2.using-zerohead/26.managed-browser.md` guide plus updates to CLI, Settings, Agent CLI, Remote Access, Inbox, Media Attachments, and `AGENTS.md`.
 
 ---
 

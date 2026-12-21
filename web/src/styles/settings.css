@@ -392,3 +392,74 @@
 .voice-progress-bar::-moz-progress-bar {
   background: var(--water);
 }
+
+/* Managed browser settings card (DESIGN.md tokens only). */
+.browser-limits-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.browser-radio-list {
+  display: flex;
+  flex-direction: column;
+  border-top: 1px solid var(--line);
+}
+
+.browser-radio-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 9px 0;
+  border-bottom: 1px solid var(--line);
+  cursor: pointer;
+}
+
+.browser-radio-row input[type="radio"] {
+  margin-top: 3px;
+  flex: none;
+}
+
+.browser-warnings {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.browser-warning-row {
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: var(--rounded-control);
+  background: var(--raised);
+  font-size: 12.5px;
+  color: var(--text-secondary);
+}
+
+.browser-confirm-box {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: var(--rounded-card);
+  background: var(--raised);
+}
+
+.browser-localhost-warning {
+  margin: 0;
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: var(--rounded-control);
+  background: var(--raised);
+  font-size: 12.5px;
+  color: var(--text-secondary);
+}
+
+@media (max-width: 599.98px) {
+  .browser-limits-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}

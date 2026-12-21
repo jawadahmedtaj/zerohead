@@ -301,6 +301,12 @@ pub enum Call {
     ApproveMemoryProposal(MemoryApproveParams),
     RejectMemoryProposal(MemoryRejectParams),
     Worktree(crate::worktrees::WorktreeRpc),
+    StopBrowser {
+        company_id: CompanyId,
+    },
+    HandbackBrowser {
+        company_id: CompanyId,
+    },
 }
 
 #[derive(Debug, Clone)]

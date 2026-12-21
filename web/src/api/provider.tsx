@@ -437,6 +437,26 @@ export function ApiProvider({
       if (frame.event === "voice.changed") {
         queryClient.setQueryData(queryKeys.voiceStatus(), frame.data.status);
       }
+      if (frame.event === "browser.session_changed") {
+        const session = frame.data.session;
+        const isLive =
+          session.active ||
+          session.watcher_count > 0 ||
+          session.takeover_state !== "none";
+        queryClient.setQueryData(
+          queryKeys.browserSessions(session.company_id),
+          isLive ? [session] : [],
+        );
+        queryClient.setQueryData(
+          queryKeys.browserSessions(null),
+          (existing: typeof session[] | undefined) => {
+            if (!existing) return existing;
+            const without = existing.filter((s) => s.company_id !== session.company_id);
+            return isLive ? [...without, session] : without;
+          },
+        );
+        void queryClient.invalidateQueries({ queryKey: queryKeys.browserStatus() });
+      }
       if (frame.event === "chat.changed") {
         queryClient.setQueryData(queryKeys.chatBridgeStatus(), frame.data.status);
       }

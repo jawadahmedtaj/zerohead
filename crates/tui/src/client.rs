@@ -1014,6 +1014,25 @@ impl RpcClient {
             }
         }
 
+        // Active managed browser session for the company (API level 62).
+        if api_level >= zerohead_core::MANAGED_BROWSER_API_LEVEL
+            && let Ok(res) = self
+                .call::<_, zerohead_core::BrowserSessionsResult>(
+                    "browser.sessions",
+                    &zerohead_core::BrowserSessionsParams {
+                        company_id: Some(company_id.clone()),
+                    },
+                )
+                .await
+        {
+            data.browser_session = res.sessions.into_iter().find(|s| {
+                s.company_id == *company_id
+                    && (s.active
+                        || s.watcher_count > 0
+                        || s.takeover_state != zerohead_core::BrowserTakeoverState::None)
+            });
+        }
+
         // Load logs for currently running runs so Home can show each run's latest step.
         let running_ids: Vec<RunId> = data
             .runs

@@ -95,15 +95,26 @@ pub fn tasks_keybar(app: &AppState) -> String {
                     .find(|t| t.id.as_str() == open_id)
                     .is_some_and(|t| t.worktree.is_some());
             let has_att = !app.active_attachments().is_empty();
-            if has_wt && has_att {
-                "w Comment  v Attachments  d Diff  M Merge  X Discard  a Approve  g Log  Esc".into()
+            let browser = (app.api_level >= zerohead_core::MANAGED_BROWSER_API_LEVEL)
+                .then_some(app.company_data.browser_session.as_ref())
+                .flatten();
+            let browser_suffix = match browser {
+                Some(s) if s.takeover_state != zerohead_core::BrowserTakeoverState::None => {
+                    "  B Hand back  K Stop browser"
+                }
+                Some(s) if s.active => "  K Stop browser",
+                _ => "",
+            };
+            let base = if has_wt && has_att {
+                "w Comment  v Attachments  d Diff  M Merge  X Discard  a Approve  g Log"
             } else if has_wt {
-                "w Comment  d Diff  M Merge  X Discard  a Approve  g Log  Esc".into()
+                "w Comment  d Diff  M Merge  X Discard  a Approve  g Log"
             } else if has_att {
-                "w Comment  v Attachments  d Details  a Approve  g Log  i Files  s All  Esc".into()
+                "w Comment  v Attachments  d Details  a Approve  g Log  i Files  s All"
             } else {
-                "w Comment  d Details  a Approve  g Log  i Files  s All  Esc".into()
-            }
+                "w Comment  d Details  a Approve  g Log  i Files  s All"
+            };
+            format!("{base}{browser_suffix}  Esc")
         }
     } else if app.browse.extra.is_active() {
         "f Filter  F More  n New  j/k  x Clear filters".into()
@@ -337,6 +348,46 @@ fn render_detail(
             Span::styled("Worktree: ", muted(palette)),
             Span::styled(badge, text_style(palette)),
         ]));
+    }
+    if app.api_level >= zerohead_core::MANAGED_BROWSER_API_LEVEL
+        && let Some(session) = app.company_data.browser_session.as_ref()
+        && (session.active || session.takeover_state != zerohead_core::BrowserTakeoverState::None)
+    {
+        let (lead_text, lead_style) = match session.takeover_state {
+            zerohead_core::BrowserTakeoverState::Requested => (
+                match session.takeover_reason.as_deref() {
+                    Some(reason) if !reason.trim().is_empty() => format!(
+                        "▲ Browser takeover requested: {}",
+                        crate::memory_ui::clean(reason)
+                    ),
+                    _ => "▲ Browser takeover requested".into(),
+                },
+                amber(palette).add_modifier(Modifier::BOLD),
+            ),
+            zerohead_core::BrowserTakeoverState::Active => (
+                "● Browser takeover active".into(),
+                text_style(palette).add_modifier(Modifier::BOLD),
+            ),
+            zerohead_core::BrowserTakeoverState::None => (
+                format!(
+                    "● Managed browser active ({} {})",
+                    session.tabs.len(),
+                    if session.tabs.len() == 1 {
+                        "tab"
+                    } else {
+                        "tabs"
+                    }
+                ),
+                Style::default().fg(palette.water),
+            ),
+        };
+        lines.push(Line::from(Span::styled(lead_text, lead_style)));
+        if let Some(url) = session.url.as_deref().filter(|u| !u.trim().is_empty()) {
+            lines.push(Line::from(vec![
+                Span::styled("Browser URL: ", muted(palette)),
+                Span::styled(crate::memory_ui::clean(url), text_style(palette)),
+            ]));
+        }
     }
     if let Some(notice) = app.status_notice.as_deref() {
         lines.push(styled(notice.to_owned(), text_style(palette)));

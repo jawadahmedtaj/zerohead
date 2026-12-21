@@ -207,6 +207,12 @@ export const queryKeys = {
     ["task-attachments", companyId, taskId] as const,
   standaloneChatAttachments: (chatId: StandaloneChatId) =>
     ["standalone-chat-attachments", chatId] as const,
+  browserStatus: () => ["browser-status"] as const,
+  browserConfig: () => ["browser-config"] as const,
+  browserPolicy: (companyId: CompanyId) => ["browser-policy", companyId] as const,
+  browserSessionsAll: () => ["browser-sessions"] as const,
+  browserSessions: (companyId?: CompanyId | null) =>
+    ["browser-sessions", companyId ?? "all"] as const,
 };
 
 /**

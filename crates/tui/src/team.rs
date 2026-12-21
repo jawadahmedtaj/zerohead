@@ -55,6 +55,8 @@ pub const AGENT_PROJECTS_API_LEVEL: u32 = 50;
 /// Full sub-agent control (`plan/49`): the company's `agents_full_subagent_control` and an
 /// agent's `full_subagent_control`, read from this level.
 pub const SUBAGENT_CONTROL_API_LEVEL: u32 = 51;
+/// Native managed browser per-agent opt-in (`plan/49`, API level 62).
+pub const MANAGED_BROWSER_API_LEVEL: u32 = zerohead_core::MANAGED_BROWSER_API_LEVEL;
 /// Antigravity (`agy`) agent harness (`plan/38`).
 pub const ANTIGRAVITY_API_LEVEL: u32 = 37;
 /// Host folder picker (`plan/43`).
@@ -910,6 +912,8 @@ pub enum AgentFormField {
     /// "Has full control of its sub-agents" (`plan/49`, `SUBAGENT_CONTROL_API_LEVEL`): the
     /// agent's own value, or follow the company's setting.
     SubagentControl,
+    /// Per-agent opt-in for governed `browser_*` tools (`MANAGED_BROWSER_API_LEVEL`).
+    ManagedBrowser,
     Adapter,
     /// "Use OpenRouter" (`plan/15`): Pi and OpenCode on a computer of API level 13.
     OpenRouter,
@@ -968,6 +972,10 @@ pub struct AgentFormDialog {
     pub full_subagent_control_company: Option<bool>,
     /// The agent's own `full_subagent_control` as loaded (`null` follows the company).
     pub full_subagent_control: Option<bool>,
+    /// The computer supports per-agent managed browser opt-in (`MANAGED_BROWSER_API_LEVEL`).
+    pub can_managed_browser: bool,
+    /// Whether this agent is allowed to use the managed browser (`plan/49`).
+    pub browser_enabled: bool,
     /// Every project the company has, the default first and then by name. Empty below
     /// `AGENT_PROJECTS_API_LEVEL` or when `projects.list` failed.
     pub projects: Vec<Project>,
@@ -1137,6 +1145,8 @@ impl AgentFormDialog {
             can_subagent_control: false,
             full_subagent_control_company: None,
             full_subagent_control: None,
+            can_managed_browser: false,
+            browser_enabled: false,
             projects: Vec::new(),
             project_ids: Vec::new(),
             default_project: None,
@@ -1189,6 +1199,8 @@ impl AgentFormDialog {
             can_subagent_control: false,
             full_subagent_control_company: None,
             full_subagent_control: agent.full_subagent_control,
+            can_managed_browser: false,
+            browser_enabled: agent.browser_enabled,
             projects: Vec::new(),
             project_ids: agent.project_ids.clone(),
             default_project: agent.default_project_id.clone(),
@@ -1226,6 +1238,9 @@ impl AgentFormDialog {
         }
         if self.can_subagent_control {
             list.push(AgentFormField::SubagentControl);
+        }
+        if self.can_managed_browser {
+            list.push(AgentFormField::ManagedBrowser);
         }
         list.push(AgentFormField::Adapter);
         if self.can_openrouter && crate::openrouter::routes(self.adapter) {
@@ -2065,6 +2080,7 @@ fn agent_detail_key(team: &mut Team, key: KeyEvent, view: &TeamView<'_>) -> Opti
             form.projects = view.projects.to_vec();
             form.can_subagent_control = view.api_level >= SUBAGENT_CONTROL_API_LEVEL;
             form.full_subagent_control_company = view.full_subagent_control_company;
+            form.can_managed_browser = view.api_level >= MANAGED_BROWSER_API_LEVEL;
             form.default_project = agent.default_project_id.clone();
             if let Some(catalogs) = view.catalogs() {
                 form.model_catalogs = catalogs.clone();
@@ -2360,6 +2376,7 @@ fn open_new_agent(team: &mut Team, view: &TeamView<'_>) {
         form.projects = view.projects.to_vec();
         form.can_subagent_control = view.api_level >= SUBAGENT_CONTROL_API_LEVEL;
         form.full_subagent_control_company = view.full_subagent_control_company;
+        form.can_managed_browser = view.api_level >= MANAGED_BROWSER_API_LEVEL;
         team.overlay = Some(TeamOverlay::AgentForm(Box::new(form)));
     }
 }
@@ -2569,6 +2586,7 @@ fn onboard_key(
                 form.projects = view.projects.to_vec();
                 form.can_subagent_control = view.api_level >= SUBAGENT_CONTROL_API_LEVEL;
                 form.full_subagent_control_company = view.full_subagent_control_company;
+                form.can_managed_browser = view.api_level >= MANAGED_BROWSER_API_LEVEL;
                 if let Some(catalogs) = view.catalogs() {
                     form.model_catalogs = catalogs.clone();
                 }
@@ -3251,6 +3269,20 @@ fn agent_form_key(
             }
             _ => {}
         },
+        AgentFormField::ManagedBrowser => match key.code {
+            KeyCode::Left
+            | KeyCode::Right
+            | KeyCode::Char('h')
+            | KeyCode::Char('l')
+            | KeyCode::Char(' ') => {
+                form.browser_enabled = !form.browser_enabled;
+                form.error = None;
+            }
+            KeyCode::Enter => {
+                form.focus_index = cycle(form.focus_index, fields.len(), true);
+            }
+            _ => {}
+        },
         AgentFormField::Trust => match key.code {
             KeyCode::Left
             | KeyCode::Right
@@ -3389,7 +3421,7 @@ fn submit_agent_form(team: &mut Team, mut form: AgentFormDialog) -> TeamEffect {
             full_subagent_control: form
                 .can_subagent_control
                 .then_some(form.full_subagent_control),
-            browser_enabled: None,
+            browser_enabled: form.can_managed_browser.then_some(form.browser_enabled),
         })
     } else {
         Call::CreateAgent(AgentsCreateParams {
@@ -3416,7 +3448,7 @@ fn submit_agent_form(team: &mut Team, mut form: AgentFormDialog) -> TeamEffect {
             } else {
                 None
             },
-            browser_enabled: None,
+            browser_enabled: form.can_managed_browser.then_some(form.browser_enabled),
         })
     };
 
@@ -6535,5 +6567,69 @@ mod tests {
             panic!("expected a single UpdateAgent call");
         };
         assert_eq!(params.full_subagent_control, None);
+    }
+
+    #[test]
+    fn managed_browser_agent_toggle_is_gated_on_api_level_62() {
+        let company = CompanyId::from("c1");
+        let mut ada = make_agent(
+            "a1",
+            "Ada",
+            "Engineer",
+            None,
+            AdapterKind::ClaudeCode,
+            AgentStatus::Active,
+        );
+        ada.browser_enabled = false;
+        let mut team = Team::default();
+
+        // Below API level 62: field is absent and browser_enabled is omitted.
+        let form = AgentFormDialog::new_edit(company.clone(), &ada, &[]);
+        assert!(!form.fields().contains(&AgentFormField::ManagedBrowser));
+        let TeamEffect::Calls(calls) = submit_agent_form(&mut team, form) else {
+            panic!("expected Calls");
+        };
+        let [Call::UpdateAgent(params)] = calls.as_slice() else {
+            panic!("expected UpdateAgent");
+        };
+        assert_eq!(params.browser_enabled, None);
+
+        // At API level 62: field is shown, Space toggles it, and UpdateAgent sends true.
+        let mut form = AgentFormDialog::new_edit(company.clone(), &ada, &[]);
+        form.can_managed_browser = true;
+        let pos = form
+            .fields()
+            .iter()
+            .position(|f| *f == AgentFormField::ManagedBrowser)
+            .expect("ManagedBrowser field present");
+        form.focus_index = pos;
+        let view = TeamView {
+            company_id: &company,
+            api_level: MANAGED_BROWSER_API_LEVEL,
+            agents: std::slice::from_ref(&ada),
+            projects: &[],
+            harnesses: None,
+            archived: &[],
+            teams: &[],
+            tasks: &[],
+            zone: None,
+            model_catalogs: None,
+            full_subagent_control_company: None,
+            is_remote: false,
+        };
+        team.overlay = Some(TeamOverlay::AgentForm(Box::new(form)));
+        let eff = on_team_key(&mut team, key(KeyCode::Char(' ')), &view);
+        assert!(matches!(eff, Some(TeamEffect::Handled)));
+        let Some(TeamOverlay::AgentForm(form)) = team.overlay.take() else {
+            panic!("expected AgentForm");
+        };
+        assert!(form.browser_enabled);
+        let TeamEffect::Calls(calls) = submit_agent_form(&mut team, *form) else {
+            panic!("expected Calls");
+        };
+        let [Call::UpdateAgent(params)] = calls.as_slice() else {
+            panic!("expected UpdateAgent");
+        };
+        assert_eq!(params.browser_enabled, Some(true));
     }
 }

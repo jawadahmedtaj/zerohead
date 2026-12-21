@@ -20,8 +20,8 @@ use crate::memory_ui::{
     text_style, wrap_plain,
 };
 use crate::settings::{
-    AddKind, CHAT_VOICE_NOTES_API_LEVEL, FieldKind, Form, Load, ON_THE_COMPUTER, Overlay, Section,
-    Settings, SettingsView, overview_rows,
+    AddKind, CHAT_VOICE_NOTES_API_LEVEL, FieldKind, Form, Load, MANAGED_BROWSER_API_LEVEL,
+    ON_THE_COMPUTER, Overlay, Section, Settings, SettingsView, overview_rows,
 };
 use crate::state::{AppState, ConnectionStatus, ago_words};
 use crate::theme::Palette;
@@ -102,6 +102,7 @@ pub fn render(frame: &mut Frame, area: Rect, app: &AppState, now_ms: i64, palett
         Section::Composio => composio(&mut lines, s, &view, width, now_ms, palette),
         Section::Export => export_bundle(&mut lines, s, &view, width, palette),
         Section::ChatBridge => chat_bridge(&mut lines, s, &view, width, palette),
+        Section::Browser => managed_browser(&mut lines, s, &view, width, palette),
     };
     paint_scrolled(frame, area, lines, selected_row, palette);
     match s.overlay.as_ref() {
@@ -187,6 +188,13 @@ pub fn keybar(app: &AppState) -> String {
         }
         Section::ChatBridge => {
             "j/k Pick  e On/Off  t Titles only  p Pair code  u Unpair  m Test  r Reload  Esc Back"
+                .into()
+        }
+        Section::Browser if app.computers.is_remote() => {
+            "a Approval  l Localhost  d Allowlist  b Blocklist  s Stop  r Reload  Esc Back".into()
+        }
+        Section::Browser => {
+            "a Approval  l Localhost  d Allowlist  b Blocklist  s Stop  x Reset profile  r Reload  Esc Back"
                 .into()
         }
     }
@@ -332,6 +340,16 @@ fn overview(
                     } else {
                         "not set up".into()
                     }
+                })
+                .unwrap_or_default(),
+            Section::Browser => s
+                .browser_status
+                .data
+                .as_ref()
+                .map(|st| match st.status {
+                    zerohead_core::BrowserCheckStatus::Ok => "ready".into(),
+                    zerohead_core::BrowserCheckStatus::Missing => "needs setup".into(),
+                    zerohead_core::BrowserCheckStatus::Error => "needs attention".into(),
                 })
                 .unwrap_or_default(),
             Section::Overview => String::new(),
@@ -1287,6 +1305,160 @@ fn chat_bridge(
         lines.push(muted_line("Working…", palette));
     }
     selected
+}
+
+fn managed_browser(
+    lines: &mut Vec<Line<'static>>,
+    s: &Settings,
+    view: &SettingsView<'_>,
+    width: usize,
+    palette: &Palette,
+) -> usize {
+    if view.api_level < MANAGED_BROWSER_API_LEVEL {
+        lines.push(muted_line(
+            "Update zerohead on this computer to configure the managed browser.",
+            palette,
+        ));
+        return lines.len().saturating_sub(1);
+    }
+    if load_note(lines, &s.browser_status, "managed browser status", palette) {
+        return lines.len().saturating_sub(1);
+    }
+    let Some(status) = s.browser_status.data.as_ref() else {
+        return 0;
+    };
+    let state_word = match status.status {
+        zerohead_core::BrowserCheckStatus::Ok => "Ready",
+        zerohead_core::BrowserCheckStatus::Missing => "Needs setup",
+        zerohead_core::BrowserCheckStatus::Error => "Needs attention",
+    };
+    let state_style = if status.ready {
+        text_style(palette)
+    } else {
+        amber_style(palette)
+    };
+    lines.push(Line::from(vec![
+        Span::styled("Chromium: ", muted_style(palette)),
+        Span::styled(state_word, state_style.add_modifier(Modifier::BOLD)),
+    ]));
+    for part in wrap_plain(&clean(&status.message), width.max(1)) {
+        lines.push(text_line(part, palette));
+    }
+    if let Some(binary) = status.binary.as_ref() {
+        let mut detail = clean(&binary.path);
+        if let Some(ver) = binary.version.as_deref() {
+            detail.push_str(" · ");
+            detail.push_str(&clean(ver));
+        }
+        lines.push(muted_line(fit(&detail, width), palette));
+    } else if let Some(hint) = status.install_hint.as_deref() {
+        for part in wrap_plain(&clean(hint), width.max(1)) {
+            lines.push(muted_line(part, palette));
+        }
+    }
+    lines.push(muted_line(
+        fit(
+            &format!(
+                "Limits: {} concurrent pages · idle shutdown {}s",
+                status.config.max_concurrent_pages, status.config.idle_shutdown_secs
+            ),
+            width,
+        ),
+        palette,
+    ));
+    for warning in &status.warnings {
+        lines.push(Line::from(Span::styled(
+            fit(&format!("▲ {}", clean(warning)), width),
+            amber_style(palette),
+        )));
+    }
+
+    lines.push(Line::raw(""));
+    if let Some((company_id, company_name)) = s.export_company.as_ref() {
+        lines.push(bold(
+            &format!("Company policy ({})", clean(company_name)),
+            palette,
+        ));
+        let profile = status
+            .profiles
+            .iter()
+            .find(|p| p.company_id == company_id.as_str());
+        let active_proc = status
+            .active_sessions
+            .iter()
+            .find(|p| p.company_id == company_id.as_str() && p.running);
+        let profile_summary = match (profile, active_proc) {
+            (Some(p), Some(_)) => format!("Active · {}", clean(&p.profile_dir)),
+            (Some(p), None) => format!("Created · {}", clean(&p.profile_dir)),
+            (None, _) => "Not created yet (created on first browse)".into(),
+        };
+        lines.push(muted_line(
+            fit(&format!("Profile: {profile_summary}"), width),
+            palette,
+        ));
+
+        if !load_note(lines, &s.browser_policy, "browser policy", palette)
+            && let Some(policy) = s.browser_policy.data.as_ref()
+        {
+            let approval = match policy.approval_policy {
+                zerohead_core::BrowserApprovalPolicy::Off => "Off",
+                zerohead_core::BrowserApprovalPolicy::ConsequentialWrites => {
+                    "Consequential writes (default)"
+                }
+                zerohead_core::BrowserApprovalPolicy::AllWrites => "All writes",
+            };
+            lines.push(text_line(
+                fit(&format!("Write approvals: {approval}"), width),
+                palette,
+            ));
+            let localhost = if policy.allow_localhost {
+                "On (loopback dev previews allowed; LAN & metadata remain blocked)"
+            } else {
+                "Off"
+            };
+            lines.push(text_line(
+                fit(&format!("Allow localhost: {localhost}"), width),
+                palette,
+            ));
+            let allow = if policy.allowed_domains.is_empty() {
+                "Any public domain".into()
+            } else {
+                policy.allowed_domains.join(", ")
+            };
+            let block = if policy.blocked_domains.is_empty() {
+                "None".into()
+            } else {
+                policy.blocked_domains.join(", ")
+            };
+            lines.push(text_line(
+                fit(&format!("Allowlist: {}", clean(&allow)), width),
+                palette,
+            ));
+            lines.push(text_line(
+                fit(&format!("Blocklist: {}", clean(&block)), width),
+                palette,
+            ));
+        }
+    } else {
+        lines.push(muted_line(
+            "Select a company to view its isolated profile and security policy.",
+            palette,
+        ));
+    }
+
+    if view.remote {
+        lines.push(Line::raw(""));
+        for part in wrap_plain(
+            "Domain policy, approval tier, localhost toggle, and Stop work remotely. Binary path overrides and profile resets must be done on the computer itself.",
+            width.max(1),
+        ) {
+            lines.push(muted_line(part, palette));
+        }
+    } else if s.browser_busy {
+        lines.push(Line::raw(""));
+        lines.push(muted_line("Working…", palette));
+    }
+    0
 }
 
 // ---- A form ------------------------------------------------------------------------

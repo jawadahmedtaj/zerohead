@@ -29,6 +29,7 @@ import {
   hasHarnesses,
   hasInbox,
   hasInstanceSettings,
+  hasManagedBrowser,
   hasModelCatalog,
   hasOpenRouter,
   hasQuickCapture,
@@ -54,6 +55,14 @@ import type {
   Attachment,
   AttachmentsDeleteParams,
   AttachmentsDeleteResult,
+  BrowserConfigSetParams,
+  BrowserHandbackParams,
+  BrowserInputParams,
+  BrowserPolicySetParams,
+  BrowserProfileResetParams,
+  BrowserSessionSummary,
+  BrowserStopParams,
+  BrowserTakeoverParams,
   CaptureCreateParams,
   InstanceSettings,
   InstanceSettingsUpdateParams,
@@ -3583,6 +3592,180 @@ export function useExecuteSlash() {
         applyStandaloneChatUpdated(cache, outcome.updated_chat, outcome.message);
       }
       void cache.invalidateQueries({ queryKey: queryKeys.slashCatalog });
+    },
+  });
+}
+
+export function useBrowserStatus(enabled = true) {
+  const { client, connection } = useApi();
+  return useQuery({
+    queryKey: queryKeys.browserStatus(),
+    queryFn: () => client.rpc("browser.status"),
+    enabled: useIsConnected() && enabled && hasManagedBrowser(connection.server),
+  });
+}
+
+export function useBrowserConfig(enabled = true) {
+  const { client, connection } = useApi();
+  return useQuery({
+    queryKey: queryKeys.browserConfig(),
+    queryFn: async () => (await client.rpc("browser.config_get")).config,
+    enabled: useIsConnected() && enabled && hasManagedBrowser(connection.server),
+  });
+}
+
+export function useSetBrowserConfig() {
+  const { client, connection, hosted, isRemote } = useApi();
+  const cache = useQueryClient();
+  return useMutation({
+    mutationFn: async (params: BrowserConfigSetParams) => {
+      if (!hasManagedBrowser(connection.server)) {
+        throw new Error("Update zerohead to configure the managed browser.");
+      }
+      if (hosted || isRemote) {
+        throw new Error("Do this on the computer itself.");
+      }
+      return (await client.rpc("browser.config_set", params)).config;
+    },
+    onSuccess: (config) => {
+      cache.setQueryData(queryKeys.browserConfig(), config);
+      void cache.invalidateQueries({ queryKey: queryKeys.browserStatus() });
+    },
+  });
+}
+
+export function useBrowserPolicy(companyId: CompanyId | null) {
+  const { client, connection } = useApi();
+  return useQuery({
+    queryKey: companyId ? queryKeys.browserPolicy(companyId) : ["browser-policy", "none"],
+    queryFn: async () =>
+      (await client.rpc("browser.policy_get", { company_id: companyId! })).policy,
+    enabled: useIsConnected() && !!companyId && hasManagedBrowser(connection.server),
+  });
+}
+
+export function useSetBrowserPolicy() {
+  const { client, connection } = useApi();
+  const cache = useQueryClient();
+  return useMutation({
+    mutationFn: async (params: BrowserPolicySetParams) => {
+      if (!hasManagedBrowser(connection.server)) {
+        throw new Error("Update zerohead to configure browser policies.");
+      }
+      return (await client.rpc("browser.policy_set", params)).policy;
+    },
+    onSuccess: (policy, params) => {
+      cache.setQueryData(queryKeys.browserPolicy(params.company_id), policy);
+    },
+  });
+}
+
+export function useResetBrowserProfile() {
+  const { client, connection, hosted, isRemote } = useApi();
+  const cache = useQueryClient();
+  return useMutation({
+    mutationFn: async (params: BrowserProfileResetParams) => {
+      if (!hasManagedBrowser(connection.server)) {
+        throw new Error("Update zerohead to reset browser profiles.");
+      }
+      if (hosted || isRemote) {
+        throw new Error("Do this on the computer itself.");
+      }
+      return client.rpc("browser.profile_reset", params);
+    },
+    onSuccess: (_res, params) => {
+      void cache.invalidateQueries({ queryKey: queryKeys.browserStatus() });
+      void cache.invalidateQueries({ queryKey: queryKeys.browserSessions(params.company_id) });
+      void cache.invalidateQueries({ queryKey: queryKeys.browserSessions(null) });
+    },
+  });
+}
+
+export function useBrowserSessions(companyId?: CompanyId | null, enabled = true) {
+  const { client, connection } = useApi();
+  return useQuery<BrowserSessionSummary[]>({
+    queryKey: queryKeys.browserSessions(companyId ?? null),
+    queryFn: async () =>
+      (
+        await client.rpc(
+          "browser.sessions",
+          companyId ? { company_id: companyId } : {},
+        )
+      ).sessions,
+    enabled: useIsConnected() && enabled && hasManagedBrowser(connection.server),
+  });
+}
+
+export function useBrowserTakeover() {
+  const { client, connection } = useApi();
+  const cache = useQueryClient();
+  return useMutation({
+    mutationFn: async (params: BrowserTakeoverParams) => {
+      if (!hasManagedBrowser(connection.server)) {
+        throw new Error("Update zerohead to take over the browser.");
+      }
+      return (await client.rpc("browser.takeover", params)).session;
+    },
+    onSuccess: (session) => {
+      cache.setQueryData(queryKeys.browserSessions(session.company_id), [session]);
+      void cache.invalidateQueries({ queryKey: queryKeys.browserSessions(null) });
+    },
+  });
+}
+
+export function useBrowserHandback() {
+  const { client, connection } = useApi();
+  const cache = useQueryClient();
+  return useMutation({
+    mutationFn: async (params: BrowserHandbackParams) => {
+      if (!hasManagedBrowser(connection.server)) {
+        throw new Error("Update zerohead to hand back browser control.");
+      }
+      return (await client.rpc("browser.handback", params)).session;
+    },
+    onSuccess: (session) => {
+      const isLive =
+        session.active ||
+        session.watcher_count > 0 ||
+        session.takeover_state !== "none";
+      cache.setQueryData(
+        queryKeys.browserSessions(session.company_id),
+        isLive ? [session] : [],
+      );
+      void cache.invalidateQueries({ queryKey: queryKeys.browserSessions(null) });
+      void cache.invalidateQueries({ queryKey: queryKeys.inbox(session.company_id) });
+    },
+  });
+}
+
+export function useBrowserStop() {
+  const { client, connection } = useApi();
+  const cache = useQueryClient();
+  return useMutation({
+    mutationFn: async (params: BrowserStopParams) => {
+      if (!hasManagedBrowser(connection.server)) {
+        throw new Error("Update zerohead to stop the browser.");
+      }
+      return client.rpc("browser.stop", params);
+    },
+    onSuccess: (_res, params) => {
+      if (params.company_id) {
+        cache.setQueryData(queryKeys.browserSessions(params.company_id), []);
+      }
+      void cache.invalidateQueries({ queryKey: queryKeys.browserSessionsAll() });
+      void cache.invalidateQueries({ queryKey: queryKeys.browserStatus() });
+    },
+  });
+}
+
+export function useBrowserInput() {
+  const { client, connection } = useApi();
+  return useMutation({
+    mutationFn: async (params: BrowserInputParams) => {
+      if (!hasManagedBrowser(connection.server)) {
+        throw new Error("Update zerohead to control the browser.");
+      }
+      return client.rpc("browser.input", params);
     },
   });
 }
