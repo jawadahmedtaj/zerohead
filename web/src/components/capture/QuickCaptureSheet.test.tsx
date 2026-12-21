@@ -280,6 +280,25 @@ async function record(elapsed = "00:00") {
 }
 
 describe("voice capture", () => {
+  it("links to Voice settings and disables Record when local voice setup is incomplete", async () => {
+    await open({
+      "voice.status": () => ({
+        mode: "local",
+        api_key_set: false,
+        whisper_detected: false,
+        ready: false,
+        provider: "openai_compatible",
+        checks: [{ id: "binary", label: "whisper-cli binary", status: "missing", message: "Not found" }],
+        model_presets: [],
+      }),
+    });
+    expect(await screen.findByText("Local whisper setup incomplete — open Settings")).toHaveAttribute(
+      "href",
+      "/settings/tools#voice",
+    );
+    expect(button("Record")).toBeDisabled();
+  });
+
   it("reports an empty local recording before trying to decode it", async () => {
     const { recorded, decode, starts } = await voice("local");
     recorded.mockReturnValue(new Blob());

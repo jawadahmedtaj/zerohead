@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Link } from "react-router";
 import { Sparkles, ThumbsDown, ThumbsUp, Wrench } from "lucide-react";
 import {
@@ -13,6 +13,7 @@ import { hasSkills } from "../../api/serverInfo";
 import type { AgentId, InboxItemId, RunFeedbackRating } from "../../api/types";
 import { formatErrorMessage } from "../../lib/errors";
 import { Button, InlineAlert } from "../ui";
+import { VoiceDictateButton } from "../voice/VoiceDictateButton";
 
 function slugFromTitle(title: string): string {
   const s = title
@@ -67,6 +68,8 @@ export function RunFeedbackBar({
       : `# ${taskTitle?.trim() || "Skill"}\n\n1. \n`,
   );
   const [fixNote, setFixNote] = useState("");
+  const bodyRef = useRef<HTMLTextAreaElement>(null);
+  const fixNoteRef = useRef<HTMLInputElement>(null);
   const [selectedSkillPath, setSelectedSkillPath] = useState<string>("");
   const [notice, setNotice] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -288,15 +291,28 @@ export function RunFeedbackBar({
               className="w-full rounded-md border border-[var(--border)] bg-[var(--bg)] px-2.5 py-1.5 text-sm text-[var(--text)]"
             />
           </label>
-          <label className="block space-y-1 text-xs text-[var(--text-secondary)]">
-            <span>Instructions (Markdown)</span>
+          <div className="block space-y-1 text-xs text-[var(--text-secondary)]">
+            <div className="voice-field-head">
+              <label htmlFor={`run-feedback-body-${runId}`}>Instructions (Markdown)</label>
+              <VoiceDictateButton
+                variant="field"
+                inputRef={bodyRef}
+                value={body}
+                onChange={setBody}
+                companyId={companyId}
+                disabled={saveSkill.isPending}
+                label="Dictate skill instructions"
+              />
+            </div>
             <textarea
+              ref={bodyRef}
+              id={`run-feedback-body-${runId}`}
               rows={5}
               value={body}
               onChange={(e) => setBody(e.target.value)}
               className="w-full rounded-md border border-[var(--border)] bg-[var(--bg)] px-2.5 py-1.5 font-mono text-xs text-[var(--text)]"
             />
-          </label>
+          </div>
           <div className="flex flex-wrap items-center gap-2">
             <Button type="submit" variant="primary" size="sm" disabled={saveSkill.isPending}>
               {saveSkill.isPending ? "Saving…" : "Save skill"}
@@ -362,16 +378,29 @@ export function RunFeedbackBar({
             </div>
           ) : agentId ? (
             <>
-              <label className="block space-y-1 text-xs text-[var(--text-secondary)]">
-                <span>Correction note</span>
+              <div className="block space-y-1 text-xs text-[var(--text-secondary)]">
+                <div className="voice-field-head">
+                  <label htmlFor={`run-feedback-fix-${runId}`}>Correction note</label>
+                  <VoiceDictateButton
+                    variant="field"
+                    inputRef={fixNoteRef}
+                    value={fixNote}
+                    onChange={setFixNote}
+                    companyId={companyId}
+                    disabled={createTask.isPending}
+                    label="Dictate correction note"
+                  />
+                </div>
                 <input
+                  ref={fixNoteRef}
+                  id={`run-feedback-fix-${runId}`}
                   type="text"
                   placeholder="e.g. Never quote pricing in the first email"
                   value={fixNote}
                   onChange={(e) => setFixNote(e.target.value)}
                   className="w-full rounded-md border border-[var(--border)] bg-[var(--bg)] px-2.5 py-1.5 text-sm text-[var(--text)]"
                 />
-              </label>
+              </div>
               <div className="flex items-center gap-2">
                 <Button type="submit" variant="primary" size="sm" disabled={createTask.isPending}>
                   Ask {agentName ?? "agent"} to update skill

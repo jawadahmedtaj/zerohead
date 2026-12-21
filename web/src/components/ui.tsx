@@ -1,10 +1,9 @@
 import type {
   ButtonHTMLAttributes,
+  ComponentPropsWithRef,
   HTMLAttributes,
-  InputHTMLAttributes,
   ReactNode,
   SelectHTMLAttributes,
-  TextareaHTMLAttributes,
 } from "react";
 import { AlertCircle, Loader2, RefreshCw, WifiOff } from "lucide-react";
 
@@ -54,7 +53,7 @@ const controlBase =
 export function Input({
   className = "",
   ...props
-}: InputHTMLAttributes<HTMLInputElement>) {
+}: ComponentPropsWithRef<"input">) {
   return <input className={`${controlBase} min-h-11 ${className}`} {...props} />;
 }
 
@@ -68,7 +67,7 @@ export function Select({
 export function Textarea({
   className = "",
   ...props
-}: TextareaHTMLAttributes<HTMLTextAreaElement>) {
+}: ComponentPropsWithRef<"textarea">) {
   return <textarea className={`${controlBase} ${className}`} {...props} />;
 }
 
@@ -99,22 +98,36 @@ export function Field({
   htmlFor,
   hint,
   error,
+  action,
   children,
 }: {
   label: string;
   htmlFor?: string;
   hint?: string;
   error?: string | null;
+  action?: ReactNode;
   children: ReactNode;
 }) {
   return (
     <div className="space-y-1.5">
-      <label
-        htmlFor={htmlFor}
-        className="block text-sm font-medium text-[var(--text)]"
-      >
-        {label}
-      </label>
+      {action ? (
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <label
+            htmlFor={htmlFor}
+            className="block text-sm font-medium text-[var(--text)]"
+          >
+            {label}
+          </label>
+          {action}
+        </div>
+      ) : (
+        <label
+          htmlFor={htmlFor}
+          className="block text-sm font-medium text-[var(--text)]"
+        >
+          {label}
+        </label>
+      )}
       {children}
       {hint && !error ? (
         <p className="text-xs text-[var(--text-muted)]">

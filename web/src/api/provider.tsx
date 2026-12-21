@@ -698,3 +698,8 @@ export function useApi(): ApiContextValue {
   }
   return ctx;
 }
+
+/** Optional variant for shared chrome (e.g. dictation triggers) rendered inside isolated unit tests. */
+export function useOptionalApi(): ApiContextValue | null {
+  return useContext(ApiContext);
+}

@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { CheckCircle2, XCircle } from "lucide-react";
 import { useDecideApproval } from "../api/hooks";
 import type { Approval, ApprovalDecision as Decision, CompanyId } from "../api/types";
@@ -6,6 +6,7 @@ import { describeDecideError } from "../lib/approvals";
 import { decidedWords } from "../lib/hiring";
 import { useUnsavedGuard } from "./UnsavedGuard";
 import { Button, Card, Field, InlineAlert, Textarea } from "./ui";
+import { VoiceDictateButton } from "./voice/VoiceDictateButton";
 
 const MAX_REASON = 2000;
 
@@ -33,6 +34,7 @@ export function ApprovalDecision({
 }) {
   const { setUnsavedGuard } = useUnsavedGuard();
   const decide = useDecideApproval();
+  const reasonRef = useRef<HTMLTextAreaElement>(null);
   const [reason, setReason] = useState("");
   const [choice, setChoice] = useState<Decision | null>(initialChoice);
   const [error, setError] = useState<string | null>(null);
@@ -77,8 +79,20 @@ export function ApprovalDecision({
         label="Reason (optional)"
         htmlFor="approval-reason"
         hint={`${agentName} is shown this the next time it runs.`}
+        action={
+          <VoiceDictateButton
+            variant="field"
+            inputRef={reasonRef}
+            value={reason}
+            onChange={setReason}
+            companyId={companyId}
+            disabled={decide.isPending}
+            label="Dictate reason"
+          />
+        }
       >
         <Textarea
+          ref={reasonRef}
           id="approval-reason"
           rows={3}
           maxLength={MAX_REASON}

@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { FormEvent } from "react";
 import { Link, useNavigate } from "react-router";
 import { ArrowLeft, Eye, Pencil, Save } from "lucide-react";
@@ -18,6 +18,7 @@ import {
   Select,
   Textarea,
 } from "../components/ui";
+import { VoiceDictateButton } from "../components/voice/VoiceDictateButton";
 import { formatErrorMessage } from "../lib/errors";
 import {
   WRITABLE_MEMORY_FOLDERS,
@@ -44,6 +45,7 @@ export function MemoryNewPage() {
   const [fileName, setFileName] = useState("");
   const [content, setContent] = useState("");
   const [note, setNote] = useState("");
+  const contentRef = useRef<HTMLTextAreaElement>(null);
   const [editorMode, setEditorMode] = useState<"write" | "preview">("write");
   const [error, setError] = useState<string | null>(null);
   const [conflictPath, setConflictPath] = useState<string | null>(null);
@@ -210,8 +212,23 @@ export function MemoryNewPage() {
             </div>
 
             {editorMode === "write" ? (
-              <Field label="Markdown content" htmlFor="memory-new-content">
+              <Field
+                label="Markdown content"
+                htmlFor="memory-new-content"
+                action={
+                  <VoiceDictateButton
+                    variant="field"
+                    inputRef={contentRef}
+                    value={content}
+                    onChange={setContent}
+                    companyId={activeCompanyId}
+                    disabled={writePage.isPending}
+                    label="Dictate page content"
+                  />
+                }
+              >
                 <Textarea
+                  ref={contentRef}
                   id="memory-new-content"
                   rows={12}
                   className="font-mono text-base leading-relaxed"

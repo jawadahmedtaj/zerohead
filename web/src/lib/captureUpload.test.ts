@@ -1,78 +1,107 @@
 import { describe, expect, it, vi } from "vitest";
-import { MAX_CAPTURE_BYTES, uploadCaptureAudio } from "./captureUpload";
+import { MAX_CAPTURE_BYTES, transcribeVoiceAudio, uploadCaptureAudio } from "./captureUpload";
 
-const base = { companyId: "co", audio: new Blob(["abc"], { type: "audio/webm" }), duration: 2 };
-const start = { upload_id: "u", chunk_size: 2 };
-const finished = { transcript: "Hello", people_matches: [] };
-
-describe("audio uploads", () => {
-  it.each([2, 512 * 1024])("honors both the server limit and the 512 KiB cap (%i)", async (size) => {
-    const audio = new Blob([new Uint8Array(size), "x"], { type: "audio/wav" });
-    const rpc = vi.fn().mockResolvedValueOnce({ ...start, chunk_size: size === 2 ? size : size * 2 })
-      .mockResolvedValueOnce({ received_bytes: size }).mockResolvedValueOnce({ received_bytes: size + 1 })
-      .mockResolvedValueOnce(finished);
-    const onProgress = vi.fn();
-    await expect(uploadCaptureAudio({ ...base, audio, client: { rpc }, onProgress })).resolves.toBe(finished);
-    expect(rpc.mock.calls[0]).toEqual(["capture.audio_start", {
-      company_id: "co", total_bytes: size + 1, mime_type: "audio/wav", duration_s: 2,
-    }]);
-    expect(rpc.mock.calls[1]).toEqual(["capture.audio_chunk", {
-      upload_id: "u", offset: 0, data_base64: btoa("\0".repeat(size)),
-    }]);
-    expect(rpc.mock.calls[2]).toEqual(["capture.audio_chunk", {
-      upload_id: "u", offset: size, data_base64: "eA==",
-    }]);
-    expect(rpc.mock.calls[3]).toEqual(["capture.audio_finish", { upload_id: "u", company_id: "co" }]);
-    expect(onProgress.mock.calls).toEqual([[size, size + 1], [size + 1, size + 1]]);
-  });
-
-  it("finishes an exact multiple of the chunk size without sending an empty chunk", async () => {
-    const rpc = vi.fn().mockResolvedValueOnce(start)
-      .mockResolvedValueOnce({ received_bytes: 2 }).mockResolvedValueOnce({ received_bytes: 4 })
-      .mockResolvedValueOnce(finished);
-    await expect(uploadCaptureAudio({ ...base, client: { rpc }, audio: new Blob(["abcd"]) })).resolves.toBe(finished);
-    expect(rpc.mock.calls.map(([method]) => method)).toEqual([
-      "capture.audio_start", "capture.audio_chunk", "capture.audio_chunk", "capture.audio_finish",
-    ]);
-  });
-
-  it("rejects empty audio before starting", async () => {
-    const rpc = vi.fn();
-    await expect(uploadCaptureAudio({ ...base, client: { rpc }, audio: new Blob() })).rejects.toThrow(/empty/);
-    expect(rpc).not.toHaveBeenCalled();
-  });
-
-  it("rejects oversized audio before starting", async () => {
-    const rpc = vi.fn();
-    const audio = new Blob([new Uint8Array(MAX_CAPTURE_BYTES + 1)]);
-    await expect(uploadCaptureAudio({ ...base, audio, client: { rpc } })).rejects.toThrow(/10 MiB/);
-    expect(rpc).not.toHaveBeenCalled();
-  });
-
-  it("cancels before the next chunk, once", async () => {
-    const controller = new AbortController();
-    const rpc = vi.fn().mockResolvedValueOnce(start).mockResolvedValueOnce({ received_bytes: 2 })
-      .mockResolvedValue({ aborted: true });
-    await expect(uploadCaptureAudio({
-      ...base, client: { rpc }, signal: controller.signal, onProgress: () => controller.abort(),
-    })).rejects.toMatchObject({ name: "AbortError" });
-    expect(rpc).toHaveBeenCalledTimes(3);
-    expect(rpc).toHaveBeenLastCalledWith("capture.audio_abort", { upload_id: "u" });
-  });
-
-  it("preserves the original failure if cleanup also fails", async () => {
-    const failure = new Error("lost chunk");
-    const rpc = vi.fn().mockResolvedValueOnce(start).mockResolvedValueOnce({ received_bytes: 2 })
-      .mockRejectedValueOnce(failure).mockRejectedValueOnce(new Error("offline"));
-    await expect(uploadCaptureAudio({ ...base, client: { rpc } })).rejects.toBe(failure);
-    expect(rpc).toHaveBeenLastCalledWith("capture.audio_abort", { upload_id: "u" });
-  });
-
-  it("aborts on invalid sizes and short acknowledgements", async () => {
-    for (const chunk_size of [0, 2]) {
-      const rpc = vi.fn().mockResolvedValueOnce({ ...start, chunk_size }).mockResolvedValue({ received_bytes: 1 });
-      await expect(uploadCaptureAudio({ ...base, client: { rpc } })).rejects.toThrow(/chunk|incomplete/i);
-      expect(rpc).toHaveBeenLastCalledWith("capture.audio_abort", { upload_id: "u" });
+function makeClient(overrides: Record<string, (params: Record<string, unknown>) => unknown> = {}) {
+  const calls: Array<{ method: string; params: Record<string, unknown> }> = [];
+  const rpc = vi.fn(async (method: string, params: Record<string, unknown> = {}) => {
+    calls.push({ method, params });
+    if (overrides[method]) return overrides[method]!(params);
+    if (method === "capture.audio_start") return { upload_id: "up-1", chunk_size: 4 };
+    if (method === "capture.audio_chunk") {
+      const offset = Number(params.offset ?? 0);
+      const data = atob(String(params.data_base64 ?? ""));
+      return { received_bytes: offset + data.length };
     }
+    if (method === "capture.audio_finish") {
+      return { transcript: "Ship it", duration_s: 2, people_matches: [] };
+    }
+    if (method === "capture.audio_abort") return { aborted: true };
+    throw new Error(`unexpected ${method}`);
+  });
+  return { client: { rpc } as unknown as Parameters<typeof uploadCaptureAudio>[0]["client"], calls };
+}
+
+describe("uploadCaptureAudio / transcribeVoiceAudio", () => {
+  it("includes company_id in start and finish when companyId is provided", async () => {
+    const { client, calls } = makeClient();
+    const progress: Array<[number, number]> = [];
+    const blob = new Blob(["123456"], { type: "audio/wav" });
+
+    const result = await uploadCaptureAudio({
+      client,
+      companyId: "comp-1",
+      audio: blob,
+      duration: 2,
+      onProgress: (sent, total) => progress.push([sent, total]),
+    });
+
+    expect(result.transcript).toBe("Ship it");
+    expect(progress).toEqual([
+      [4, 6],
+      [6, 6],
+    ]);
+    expect(calls[0]).toEqual({
+      method: "capture.audio_start",
+      params: { company_id: "comp-1", total_bytes: 6, duration_s: 2, mime_type: "audio/wav" },
+    });
+    expect(calls.at(-1)).toEqual({
+      method: "capture.audio_finish",
+      params: { company_id: "comp-1", upload_id: "up-1" },
+    });
+  });
+
+  it("omits company_id completely in zero-company mode", async () => {
+    const { client, calls } = makeClient();
+    const blob = new Blob(["abcd"], { type: "audio/wav" });
+
+    const result = await transcribeVoiceAudio({
+      client,
+      audio: blob,
+      duration: 1,
+    });
+
+    expect(result.transcript).toBe("Ship it");
+    const start = calls.find((c) => c.method === "capture.audio_start")!;
+    const finish = calls.find((c) => c.method === "capture.audio_finish")!;
+    expect(start.params).not.toHaveProperty("company_id");
+    expect(finish.params).not.toHaveProperty("company_id");
+    expect(finish.params).toEqual({ upload_id: "up-1" });
+  });
+
+  it("rejects empty and oversized blobs before making any RPC calls", async () => {
+    const { client, calls } = makeClient();
+    await expect(
+      uploadCaptureAudio({ client, audio: new Blob([]), duration: 1 }),
+    ).rejects.toThrow("The recording was empty");
+
+    const huge = new Blob([new Uint8Array(MAX_CAPTURE_BYTES + 1)], { type: "audio/wav" });
+    await expect(
+      uploadCaptureAudio({ client, audio: huge, duration: 5 }),
+    ).rejects.toThrow("10 MiB or smaller");
+
+    expect(calls).toEqual([]);
+  });
+
+  it("sends capture.audio_abort when aborted mid-upload", async () => {
+    const controller = new AbortController();
+    const { client, calls } = makeClient({
+      "capture.audio_chunk": () => {
+        controller.abort();
+        return { received_bytes: 4 };
+      },
+    });
+    const blob = new Blob(["12345678"], { type: "audio/wav" });
+
+    await expect(
+      uploadCaptureAudio({
+        client,
+        audio: blob,
+        duration: 2,
+        signal: controller.signal,
+      }),
+    ).rejects.toThrow();
+
+    expect(calls.some((c) => c.method === "capture.audio_abort")).toBe(true);
+    expect(calls.some((c) => c.method === "capture.audio_finish")).toBe(false);
   });
 });

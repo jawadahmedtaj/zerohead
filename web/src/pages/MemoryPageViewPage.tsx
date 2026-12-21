@@ -29,6 +29,7 @@ import {
   OfflineState,
   Textarea,
 } from "../components/ui";
+import { VoiceDictateButton } from "../components/voice/VoiceDictateButton";
 import { formatErrorMessage } from "../lib/errors";
 import { agoWords } from "../lib/agentsState";
 import { formatTimestamp } from "../lib/format";
@@ -75,6 +76,7 @@ export function MemoryPageViewPage() {
   const [editing, setEditing] = useState(false);
   const [editorMode, setEditorMode] = useState<"write" | "preview">("write");
   const [draft, setDraft] = useState("");
+  const draftRef = useRef<HTMLTextAreaElement>(null);
   const [baseContent, setBaseContent] = useState("");
   const [baseRevision, setBaseRevision] = useState("");
   const [note, setNote] = useState("");
@@ -678,8 +680,23 @@ export function MemoryPageViewPage() {
                     </div>
 
                     {editorMode === "write" ? (
-                      <Field label="Markdown content" htmlFor="memory-edit-content">
+                      <Field
+                        label="Markdown content"
+                        htmlFor="memory-edit-content"
+                        action={
+                          <VoiceDictateButton
+                            variant="field"
+                            inputRef={draftRef}
+                            value={draft}
+                            onChange={setDraft}
+                            companyId={activeCompanyId}
+                            disabled={writePage.isPending}
+                            label="Dictate page content"
+                          />
+                        }
+                      >
                         <Textarea
+                          ref={draftRef}
                           id="memory-edit-content"
                           rows={14}
                           className="font-mono text-base leading-relaxed"

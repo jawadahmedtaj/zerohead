@@ -6,6 +6,7 @@ import type { Agent, AgentId, CompanyId, Project, Task, TasksCreateParams, Team 
 import { formatErrorMessage } from "../lib/errors";
 import { TEAM_ASSIGNEE, teamPath } from "../lib/teams";
 import { AssigneeOptions } from "./task/TaskMetadataCard";
+import { VoiceDictateButton } from "./voice/VoiceDictateButton";
 
 export interface TaskDockComposerProps {
   companyId: CompanyId;
@@ -87,6 +88,7 @@ export function TaskDockComposer({
   onOpenDetails,
 }: TaskDockComposerProps) {
   const mountedRef = useRef(true);
+  const inputRef = useRef<HTMLInputElement>(null);
   const contextGenRef = useRef(0);
   const submittingRef = useRef(false);
   const lastExternalIdRef = useRef<string | null>(createdTask?.id ?? null);
@@ -302,19 +304,33 @@ export function TaskDockComposer({
               }
             }}
             onRun={text => void handleSubmit(text)}
-          /> : <input
-            id={inputId}
-            type="text"
-            placeholder={placeholder}
-            autoComplete="off"
-            value={draft}
-            readOnly={isPending}
-            aria-busy={isPending || undefined}
-            onChange={(e) => {
-              if (notice) setNotice(null);
-              onDraftChange(e.target.value);
-            }}
-          />}
+          /> : <>
+            <input
+              ref={inputRef}
+              id={inputId}
+              type="text"
+              placeholder={placeholder}
+              autoComplete="off"
+              value={draft}
+              readOnly={isPending}
+              aria-busy={isPending || undefined}
+              onChange={(e) => {
+                if (notice) setNotice(null);
+                onDraftChange(e.target.value);
+              }}
+            />
+            <VoiceDictateButton
+              inputRef={inputRef}
+              value={draft}
+              onChange={(next) => {
+                if (notice) setNotice(null);
+                onDraftChange(next);
+              }}
+              companyId={companyId}
+              disabled={isPending}
+              label="Dictate task"
+            />
+          </>}
           <button
             type="button"
             className="dock-details"

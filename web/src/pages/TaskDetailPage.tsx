@@ -40,6 +40,7 @@ import { RunFeedbackBar } from "../components/skills/RunFeedbackBar";
 import { Parts, Story } from "../components/run/Story";
 import { TaskComments } from "../components/TaskComments";
 import { TaskCreateSheet } from "../components/TaskCreateForm";
+import { VoiceDictateButton } from "../components/voice/VoiceDictateButton";
 import { TaskBlockersCard } from "../components/task/TaskBlockersCard";
 import { MarkDoneSplitButton } from "../components/task/MarkDoneSplitButton";
 import { TaskMetadataCard, type TaskPatchFields } from "../components/task/TaskMetadataCard";
@@ -193,6 +194,8 @@ export function TaskDetailPage() {
   const sendSeqRef = useRef(0);
   const rafIdRef = useRef<number | null>(null);
   const headRef = useRef<HTMLElement | null>(null);
+  const titleRef = useRef<HTMLInputElement>(null);
+  const descriptionRef = useRef<HTMLTextAreaElement>(null);
 
   // Reset local editor state when navigating to a different task or unmounting
   useEffect(() => {
@@ -1090,8 +1093,26 @@ export function TaskDetailPage() {
             <div className="task-details-body">
               <Card className="p-4">
                 <form onSubmit={handleSaveText} className="space-y-3">
-                  <Field label="Title" htmlFor="task-detail-title">
+                  <Field
+                    label="Title"
+                    htmlFor="task-detail-title"
+                    action={
+                      <VoiceDictateButton
+                        variant="field"
+                        inputRef={titleRef}
+                        value={title}
+                        onChange={(next) => {
+                          setTitle(next);
+                          setDirtyText(true);
+                        }}
+                        companyId={companyId}
+                        disabled={updateTask.isPending}
+                        label="Dictate title"
+                      />
+                    }
+                  >
                     <Input
+                      ref={titleRef}
                       id="task-detail-title"
                       value={title}
                       onChange={(e) => {
@@ -1101,8 +1122,26 @@ export function TaskDetailPage() {
                     />
                   </Field>
 
-                  <Field label="Description" htmlFor="task-detail-description">
+                  <Field
+                    label="Description"
+                    htmlFor="task-detail-description"
+                    action={
+                      <VoiceDictateButton
+                        variant="field"
+                        inputRef={descriptionRef}
+                        value={description}
+                        onChange={(next) => {
+                          setDescription(next);
+                          setDirtyText(true);
+                        }}
+                        companyId={companyId}
+                        disabled={updateTask.isPending}
+                        label="Dictate description"
+                      />
+                    }
+                  >
                     <Textarea
+                      ref={descriptionRef}
                       id="task-detail-description"
                       rows={5}
                       placeholder="Add details, context or acceptance criteria…"

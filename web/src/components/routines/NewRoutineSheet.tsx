@@ -14,6 +14,7 @@ import {
 import { Sheet } from "../Sheet";
 import { Pick } from "../agent/AgentLines";
 import { InlineAlert } from "../ui";
+import { VoiceDictateButton } from "../voice/VoiceDictateButton";
 import { ScheduleField } from "./ScheduleField";
 
 /**
@@ -73,6 +74,8 @@ function NewRoutineForm({
   const inboxOn = hasInbox(connection.server);
   const [title, setTitle] = useState("");
   const [instructions, setInstructions] = useState("");
+  const titleRef = useRef<HTMLInputElement>(null);
+  const instructionsRef = useRef<HTMLTextAreaElement>(null);
   const [agent, setAgent] = useState<string>(agentId ?? agents[0]?.id ?? "");
   const [schedule, setSchedule] = useState(NEW_SCHEDULE);
   const [zone, setZone] = useState(browserZone);
@@ -118,9 +121,23 @@ function NewRoutineForm({
 
   return (
     <form className="routine-form" onSubmit={(e) => void submit(e)}>
-      <label className="routine-field">
-        <span className="routine-label">Title</span>
+      <div className="routine-field">
+        <div className="voice-field-head">
+          <label className="routine-label" htmlFor="routine-new-title">Title</label>
+          <VoiceDictateButton
+            variant="field"
+            inputRef={titleRef}
+            value={title}
+            onChange={setTitle}
+            companyId={companyId}
+            disabled={busy}
+            label="Dictate title"
+            onOpenSettings={onCancel}
+          />
+        </div>
         <input
+          ref={titleRef}
+          id="routine-new-title"
           className="line-input"
           autoComplete="off"
           placeholder="Morning inbox check"
@@ -130,10 +147,24 @@ function NewRoutineForm({
           autoFocus
         />
         <span className="routine-hint">Each task is called this, with its date.</span>
-      </label>
-      <label className="routine-field">
-        <span className="routine-label">What to do</span>
+      </div>
+      <div className="routine-field">
+        <div className="voice-field-head">
+          <label className="routine-label" htmlFor="routine-new-instructions">What to do</label>
+          <VoiceDictateButton
+            variant="field"
+            inputRef={instructionsRef}
+            value={instructions}
+            onChange={setInstructions}
+            companyId={companyId}
+            disabled={busy}
+            label="Dictate instructions"
+            onOpenSettings={onCancel}
+          />
+        </div>
         <textarea
+          ref={instructionsRef}
+          id="routine-new-instructions"
           className="line-input line-long routine-long"
           rows={5}
           placeholder="Read new support email, answer what you can, and list the rest for me."
@@ -142,7 +173,7 @@ function NewRoutineForm({
           disabled={busy}
         />
         <span className="routine-hint">The description of each task it makes.</span>
-      </label>
+      </div>
       <label className="routine-field">
         <span className="routine-label">Agent</span>
         {agents.length === 0 ? (

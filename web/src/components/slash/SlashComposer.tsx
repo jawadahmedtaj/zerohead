@@ -10,13 +10,18 @@ import {
 import { useSkills, useSlashCatalog } from "../../api/hooks";
 import { useApi } from "../../api/provider";
 import { hasSlashDispatch } from "../../api/serverInfo";
-import type { Agent, SlashCatalogParams, SlashEntry } from "../../api/types";
+import type { Agent, CompanyId, SlashCatalogParams, SlashEntry } from "../../api/types";
+import { VoiceDictateButton } from "../voice/VoiceDictateButton";
 import { commandName, filterCommands, SlashMenu } from "./SlashMenu";
 import { SlashSubPicker, usePickerOptions } from "./SlashSubPicker";
 import "../../styles/slash.css";
 
 interface Props extends Omit<TextareaHTMLAttributes<HTMLTextAreaElement>, "value" | "onChange"> {
   context: SlashCatalogParams;
+  /** Optional explicit company scope for voice dictation (defaults to `context.company_id`). */
+  voiceCompanyId?: CompanyId | null;
+  /** Hide the inline voice dictation button when a parent renders its own. */
+  hideVoice?: boolean;
   model?: string | null;
   agent?: Agent | null;
   value: string;
@@ -28,12 +33,49 @@ interface Props extends Omit<TextareaHTMLAttributes<HTMLTextAreaElement>, "value
 export function SlashComposer(props: Props) {
   const { connection } = useApi();
   if (hasSlashDispatch(connection.server)) return <CommandField {...props} />;
-  const { context, agent, model, onRun, onValueChange, onSubmissionBlocked, ...input } = props;
-  return <textarea {...input} onChange={(e) => onValueChange(e.target.value)} />;
+  return <PlainField {...props} />;
+}
+
+function PlainField({
+  context,
+  voiceCompanyId,
+  hideVoice,
+  agent: _agent,
+  model: _model,
+  value,
+  onRun: _onRun,
+  onValueChange,
+  onSubmissionBlocked: _onSubmissionBlocked,
+  ...input
+}: Props) {
+  const ref = useRef<HTMLTextAreaElement>(null);
+  const companyId = voiceCompanyId !== undefined ? voiceCompanyId : context.company_id;
+  return (
+    <div className="slash-field">
+      <textarea
+        {...input}
+        ref={ref}
+        value={value}
+        onChange={(e) => onValueChange(e.target.value)}
+      />
+      {!hideVoice ? (
+        <VoiceDictateButton
+          inputRef={ref}
+          value={value}
+          onChange={onValueChange}
+          companyId={companyId}
+          disabled={Boolean(input.disabled || input.readOnly)}
+          label="Dictate"
+        />
+      ) : null}
+    </div>
+  );
 }
 
 function CommandField({
   context,
+  voiceCompanyId,
+  hideVoice,
   agent,
   model,
   value,
@@ -196,6 +238,16 @@ function CommandField({
       >
         /
       </button>
+      {!hideVoice ? (
+        <VoiceDictateButton
+          inputRef={ref}
+          value={value}
+          onChange={change}
+          companyId={voiceCompanyId !== undefined ? voiceCompanyId : context.company_id}
+          disabled={Boolean(input.disabled || input.readOnly)}
+          label="Dictate"
+        />
+      ) : null}
     </div>
   );
 }
