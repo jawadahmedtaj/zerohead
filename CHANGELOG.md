@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.25.0] - 2026-12-21
+
+### Added
+
+- **Pure-Rust native managed browser runtime (`crates/browser`):** Drives installed Chrome, Chromium, Edge, or Brave over CDP with isolated per-company profiles under `<data dir>/companies/<id>/browser/`, SSRF/DNS/scheme/domain allow and block lists, read/write approval policy, untrusted-data framing, accessibility-tree `[e1]` snapshots, multi-tab and console/network diagnostics, schema migrations (`instance/0024_browser_config.sql`, `company/0037_browser_policy.sql`), and `zerohead browser check|status|stop` CLI commands.
+- **Governed browser MCP tools, adaptive screencast, and human takeover (API level 62):** 13 governed `browser_*` MCP tools across all 7 adapters and Docker/SSH sandboxes (with per-agent opt-in `browser_enabled`, automatic `attach_media` screenshots, and `browser_request_takeover` wired to `action_needed` Inbox alerts), adaptive `Page.startScreencast` streaming (`10–15 FPS` local / `1–4 FPS` remote over E2EE Connect with zero CSP weakening), interactive `browser.*` takeover/input/handback/stop RPCs, and `zerohead agent browser` CLI parity.
+- **Managed browser Web UI and TUI parity:** Added **Settings → Tools & integrations → Managed browser**, per-agent browser opt-in toggle, and a collapsible Live Browser Viewer & Human Takeover drawer on Task and Run pages with Inbox deep-links, plus matching terminal UI support.
+
+### Changed
+
+- **Documentation:** Added the Managed browser guide (`/docs/using-zerohead/managed-browser`) and updated CLI, Settings, Remote access, Inbox, and Media attachments docs.
+
 ## [0.24.0] - 2026-12-21
 
 ### Added
