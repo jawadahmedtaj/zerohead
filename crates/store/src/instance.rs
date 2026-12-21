@@ -12,7 +12,7 @@ use crate::company::CompanyDb;
 use crate::db::{self, get_id};
 use crate::{Result, StoreError, secret};
 
-const MIGRATIONS: &[&str] = &[
+pub(crate) const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/instance/0001_init.sql"),
     include_str!("../migrations/instance/0002_push_and_usage.sql"),
     include_str!("../migrations/instance/0003_connect.sql"),
@@ -36,6 +36,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/instance/0021_voice_config.sql"),
     include_str!("../migrations/instance/0022_personal_skills_and_slash.sql"),
     include_str!("../migrations/instance/0023_voice_whisper_model.sql"),
+    include_str!("../migrations/instance/0024_browser_config.sql"),
 ];
 
 /// All of zerohead's data under one data directory.

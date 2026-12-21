@@ -4662,6 +4662,7 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "ureq",
+ "zerohead-browser",
  "zerohead-connectors",
  "zerohead-core",
  "zerohead-engine",
@@ -4672,6 +4673,26 @@ dependencies = [
  "zerohead-store",
  "zerohead-tui",
  "zerohead-update",
+]
+
+[[package]]
+name = "zerohead-browser"
+version = "0.24.0"
+dependencies = [
+ "base64 0.22.1",
+ "futures-util",
+ "process-wrap",
+ "serde",
+ "serde_json",
+ "sysinfo",
+ "tempfile",
+ "thiserror",
+ "tokio",
+ "tokio-tungstenite 0.29.0",
+ "tracing",
+ "url",
+ "which",
+ "zerohead-core",
 ]
 
 [[package]]

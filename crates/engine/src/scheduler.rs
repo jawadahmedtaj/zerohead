@@ -1858,6 +1858,7 @@ mod tests {
             fallback_mode: None,
             workspace_mode: None,
             full_subagent_control: None,
+            browser_enabled: false,
             project_ids: vec![],
             default_project_id: None,
             created_at: 1_000_000,

@@ -1,0 +1,29 @@
+[package]
+name = "zerohead-browser"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Pure-Rust native managed browser runtime over Chrome DevTools Protocol (CDP)"
+
+[lints]
+workspace = true
+
+[dependencies]
+zerohead-core.workspace = true
+base64.workspace = true
+futures-util.workspace = true
+process-wrap.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sysinfo = { version = "0.40", default-features = false, features = ["system"] }
+thiserror.workspace = true
+tokio.workspace = true
+tokio-tungstenite.workspace = true
+tracing.workspace = true
+url.workspace = true
+which = "8"
+
+[dev-dependencies]
+tempfile.workspace = true

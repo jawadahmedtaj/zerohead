@@ -71,6 +71,10 @@ use_all_connectors?: boolean,
  */
 full_subagent_control?: boolean, 
 /**
+ * Whether this agent is allowed to use the managed browser (`plan/49`). Off by default.
+ */
+browser_enabled?: boolean, 
+/**
  * The team the agent is in (`plan/22`). While it is in one, `reports_to` is the agent
  * above that team, worked out by the computer. Left out when none.
  */

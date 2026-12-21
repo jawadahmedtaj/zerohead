@@ -12,6 +12,7 @@ publish = false
 
 [workspace.dependencies]
 zerohead-core = { path = "crates/core" }
+zerohead-browser = { path = "crates/browser" }
 zerohead-store = { path = "crates/store" }
 zerohead-runner = { path = "crates/runner" }
 zerohead-memory = { path = "crates/memory" }

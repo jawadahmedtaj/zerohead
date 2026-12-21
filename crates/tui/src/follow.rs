@@ -745,6 +745,7 @@ mod tests {
                 fallback_mode: None,
                 workspace_mode: None,
                 full_subagent_control: None,
+                browser_enabled: false,
                 created_at: 1,
                 updated_at: 1,
             }],

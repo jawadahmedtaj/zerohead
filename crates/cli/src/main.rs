@@ -2,6 +2,7 @@
 //! `disconnect`, and `agent` inside an agent's run.
 
 mod agent;
+mod browser;
 mod chat;
 mod company;
 mod connect;
@@ -143,6 +144,11 @@ enum Command {
     Voice {
         #[command(subcommand)]
         action: voice::VoiceAction,
+    },
+    /// Check Chromium readiness, inspect managed browser profiles and sessions, or stop them.
+    Browser {
+        #[command(subcommand)]
+        action: browser::BrowserAction,
     },
     /// List starter templates, export a company bundle, or import a company from a bundle or
     /// starter template.
@@ -457,6 +463,7 @@ fn main() -> Result<()> {
         },
         Command::Chat { action } => chat::run(&home, action),
         Command::Voice { action } => voice::run(&home, action),
+        Command::Browser { action } => browser::run(&home, action),
         Command::Company { action } => match action {
             CompanyAction::Templates => company::list_templates(),
             CompanyAction::Export {
@@ -945,6 +952,33 @@ mod tests {
                     ref model,
                 }
             } if model == "base.en"
+        ));
+    }
+
+    #[test]
+    fn browser_subcommands_parse_cleanly() {
+        let check = Cli::try_parse_from(["zerohead", "browser", "check"]).unwrap();
+        assert!(matches!(
+            check.command,
+            Command::Browser {
+                action: browser::BrowserAction::Check
+            }
+        ));
+
+        let status = Cli::try_parse_from(["zerohead", "browser", "status"]).unwrap();
+        assert!(matches!(
+            status.command,
+            Command::Browser {
+                action: browser::BrowserAction::Status
+            }
+        ));
+
+        let stop = Cli::try_parse_from(["zerohead", "browser", "stop"]).unwrap();
+        assert!(matches!(
+            stop.command,
+            Command::Browser {
+                action: browser::BrowserAction::Stop
+            }
         ));
     }
 }
