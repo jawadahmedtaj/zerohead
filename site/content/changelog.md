@@ -1,11 +1,23 @@
 ---
 title: Changelog
-description: Shipped releases of zerohead through v0.24.0, including updates to the local server, web app, terminal UI, adapters, and safety controls.
+description: Shipped releases of zerohead through v0.25.0, including updates to the local server, web app, terminal UI, adapters, and safety controls.
 seo:
   title: Changelog · zerohead
 ---
 
 Every shipped release of zerohead is signed and published at zerohead.app. By default, zerohead checks once a day for a newer release and installs it between runs without cutting active work short. Read [Updates](/docs/using-zerohead/updates) to switch to notify-only or turn checks off, or follow the [Install guide](/docs/get-started/install) to install the latest release.
+
+## 0.25.0 — 2026-12-21
+
+### Added
+
+- **Pure-Rust native managed browser runtime:** Drives installed Chrome, Chromium, Edge, or Brave over CDP with isolated per-company profiles under `<data dir>/companies/<id>/browser/`, SSRF, DNS, scheme, and domain allow/block lists, read/write approval policy, untrusted-data framing, accessibility-tree `[e1]` snapshots, multi-tab and console/network diagnostics, and `zerohead browser check|status|stop` CLI commands ([Managed browser](/docs/using-zerohead/managed-browser), [Command line](/docs/reference/command-line)).
+- **Governed browser MCP tools, adaptive screencast, and human takeover:** 13 governed `browser_*` MCP tools across all 7 adapters and Docker/SSH sandboxes (with per-agent opt-in, automatic screenshots in [Media attachments](/docs/using-zerohead/media-attachments), and takeover requests wired to [Inbox](/docs/using-zerohead/inbox) `action_needed` alerts), adaptive screencast streaming (`10–15 FPS` local / `1–4 FPS` remote over E2EE [Remote access](/docs/using-zerohead/remote-access) with zero CSP weakening), interactive takeover/input/handback/stop RPCs, and `zerohead agent browser` CLI parity.
+- **Managed browser Web UI and TUI parity:** Added **Settings → Tools & integrations → Managed browser** ([Settings](/docs/reference/settings)), per-agent browser opt-in toggle, and a collapsible Live Browser Viewer & Human Takeover drawer on Task and Run pages with [Inbox](/docs/using-zerohead/inbox) deep-links, plus matching terminal UI support.
+
+### Changed
+
+- **Documentation:** Added the [Managed browser](/docs/using-zerohead/managed-browser) guide and updated [Command line](/docs/reference/command-line), [Settings](/docs/reference/settings), [Remote access](/docs/using-zerohead/remote-access), [Inbox](/docs/using-zerohead/inbox), and [Media attachments](/docs/using-zerohead/media-attachments) docs.
 
 ## 0.24.0 — 2026-12-21
 
