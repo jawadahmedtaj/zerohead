@@ -2653,6 +2653,7 @@ fn onboard_key(
                 paused: None,
                 independent: None,
                 full_subagent_control: None,
+                browser_enabled: None,
                 project_ids: None,
                 default_project_id: None,
             };
@@ -3388,6 +3389,7 @@ fn submit_agent_form(team: &mut Team, mut form: AgentFormDialog) -> TeamEffect {
             full_subagent_control: form
                 .can_subagent_control
                 .then_some(form.full_subagent_control),
+            browser_enabled: None,
         })
     } else {
         Call::CreateAgent(AgentsCreateParams {
@@ -3414,6 +3416,7 @@ fn submit_agent_form(team: &mut Team, mut form: AgentFormDialog) -> TeamEffect {
             } else {
                 None
             },
+            browser_enabled: None,
         })
     };
 
@@ -3518,6 +3521,7 @@ fn pause_key(
                 fallback_mode: None,
                 workspace_mode: None,
                 full_subagent_control: None,
+                browser_enabled: None,
                 project_ids: None,
                 default_project_id: None,
             };

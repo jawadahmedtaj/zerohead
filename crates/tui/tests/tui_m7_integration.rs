@@ -222,6 +222,7 @@ async fn spending_connectors_and_activity_work_against_a_real_server() {
                 paused: None,
                 independent: None,
                 full_subagent_control: None,
+                browser_enabled: None,
             },
         )
         .await

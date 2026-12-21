@@ -61,4 +61,9 @@ default_project_id?: ProjectId | null,
  * `true` or `false` for this agent; `null` follows the company's setting (`plan/49`,
  * API level 51).
  */
-full_subagent_control?: boolean | null, };
+full_subagent_control?: boolean | null, 
+/**
+ * Opt-in flag allowing this agent to use governed `browser_*` tools (`plan/49`, API level
+ * 62).
+ */
+browser_enabled?: boolean, };

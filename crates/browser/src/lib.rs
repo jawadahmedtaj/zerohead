@@ -15,6 +15,7 @@ pub mod ax;
 pub mod cdp;
 pub mod diagnostics;
 pub mod discovery;
+pub mod input;
 pub mod runtime;
 pub mod security;
 
@@ -27,9 +28,14 @@ pub use diagnostics::{
 pub use discovery::{
     detect_browser_binary, inspect_browser_status, install_hint_for_platform, probe_binary_version,
 };
+pub use input::{
+    CapturedScreenshot, MAX_WAIT_MS, MODIFIER_ALT, MODIFIER_CTRL, MODIFIER_META, MODIFIER_SHIFT,
+    ParsedKeyChord, ScreencastFrame, image_dimensions, parse_key_chord,
+};
 pub use runtime::{
     BrowserManager, BrowserSession, LaunchOptions, StopReport, TabInfo, company_profile_dir,
-    list_company_profiles, list_runtime_processes, runtime_metadata_dir, stop_managed_browsers,
+    list_company_profiles, list_runtime_processes, remove_company_profile_dir,
+    runtime_metadata_dir, stop_managed_browsers, validate_company_id,
 };
 pub use security::{
     BrowserActionKind, BrowserActionRequest, GovernanceDecision, HostResolver, SystemDnsResolver,
@@ -80,6 +86,12 @@ pub enum BrowserError {
 
     #[error("tab `{tab_id}` not found")]
     TabNotFound { tab_id: String },
+
+    #[error("element ref `{ref_id}` not found in the latest snapshot; call browser_snapshot first")]
+    RefNotFound { ref_id: String },
+
+    #[error("invalid browser argument: {0}")]
+    InvalidArgument(String),
 
     #[error("CDP protocol error for `{method}` (code {code}): {message}")]
     CdpProtocol {

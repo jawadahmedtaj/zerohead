@@ -195,9 +195,153 @@ pub(crate) enum AgentAction {
     },
     /// List the skills you and the teams you lead or contain have (`skill_list`).
     Skills,
+    /// Interact with the company's governed managed browser (`browser_*`).
+    Browser {
+        #[command(subcommand)]
+        action: BrowserAgentAction,
+    },
     /// Bridge stdio MCP JSON-RPC to zerohead's `/mcp` endpoint using `ZEROHEAD_AGENT_SESSION`.
     #[command(hide = true)]
     McpStdio,
+}
+
+#[derive(Subcommand)]
+pub(crate) enum BrowserAgentAction {
+    /// Navigate to an http:// or https:// URL (`browser_open`).
+    Open {
+        url: String,
+        #[arg(long = "tab")]
+        tab_id: Option<String>,
+        #[arg(long = "new-tab")]
+        new_tab: bool,
+    },
+    /// Capture a compact accessibility-tree snapshot with `[eN]` refs (`browser_snapshot`).
+    Snapshot {
+        #[arg(long = "tab")]
+        tab_id: Option<String>,
+        #[arg(long = "max-nodes")]
+        max_nodes: Option<usize>,
+        #[arg(long = "max-chars")]
+        max_chars: Option<usize>,
+    },
+    /// Click an element by `[eN]` ref (`browser_click`).
+    Click {
+        #[arg(value_name = "REF")]
+        ref_id: String,
+        #[arg(long = "tab")]
+        tab_id: Option<String>,
+        #[arg(long)]
+        button: Option<String>,
+        #[arg(long = "click-count")]
+        click_count: Option<u32>,
+        #[arg(long)]
+        submit: bool,
+    },
+    /// Focus an element by `[eN]` ref and type text (`browser_type`).
+    Type {
+        #[arg(value_name = "REF")]
+        ref_id: String,
+        text: String,
+        #[arg(long = "tab")]
+        tab_id: Option<String>,
+        #[arg(long)]
+        clear: bool,
+        #[arg(long)]
+        submit: bool,
+    },
+    /// Press a key or chord such as `Enter`, `Tab`, `Escape`, or `Control+a` (`browser_press`).
+    Press {
+        key: String,
+        #[arg(long = "tab")]
+        tab_id: Option<String>,
+        #[arg(long)]
+        submit: bool,
+    },
+    /// Select an option on a `<select>` element by `[eN]` ref (`browser_select`).
+    Select {
+        #[arg(value_name = "REF")]
+        ref_id: String,
+        #[arg(long)]
+        value: Option<String>,
+        #[arg(long)]
+        label: Option<String>,
+        #[arg(long = "tab")]
+        tab_id: Option<String>,
+    },
+    /// Scroll the viewport or an `[eN]` element into view (`browser_scroll`).
+    Scroll {
+        #[arg(long = "ref")]
+        ref_id: Option<String>,
+        #[arg(long)]
+        direction: Option<String>,
+        #[arg(long = "delta-x")]
+        delta_x: Option<f64>,
+        #[arg(long = "delta-y")]
+        delta_y: Option<f64>,
+        #[arg(long = "tab")]
+        tab_id: Option<String>,
+    },
+    /// Wait bounded milliseconds or until text / ref appears (`browser_wait`).
+    Wait {
+        #[arg(long)]
+        ms: Option<u64>,
+        #[arg(long)]
+        text: Option<String>,
+        #[arg(long = "ref")]
+        ref_id: Option<String>,
+        #[arg(long = "timeout-ms")]
+        timeout_ms: Option<u64>,
+        #[arg(long = "tab")]
+        tab_id: Option<String>,
+    },
+    /// Capture a PNG or JPEG screenshot and attach it to the task (`browser_screenshot`).
+    Screenshot {
+        #[arg(long = "tab")]
+        tab_id: Option<String>,
+        #[arg(long)]
+        format: Option<String>,
+        #[arg(long)]
+        quality: Option<u8>,
+        #[arg(long = "full-page")]
+        full_page: bool,
+        #[arg(long)]
+        title: Option<String>,
+        #[arg(long)]
+        caption: Option<String>,
+        #[arg(long = "task")]
+        task_id: Option<String>,
+    },
+    /// List, open, switch, or close browser tabs (`browser_tabs`).
+    Tabs {
+        /// One of: `list`, `new`, `switch`, `close`.
+        action: String,
+        #[arg(long = "tab")]
+        tab_id: Option<String>,
+        #[arg(long)]
+        url: Option<String>,
+    },
+    /// Inspect recent console messages and failed network requests (`browser_console`).
+    Console {
+        #[arg(long = "tab")]
+        tab_id: Option<String>,
+        #[arg(long)]
+        limit: Option<usize>,
+        #[arg(long = "export-trace")]
+        export_trace: bool,
+    },
+    /// Close a tab or stop the company's active managed browser session (`browser_close`).
+    Close {
+        #[arg(long = "tab")]
+        tab_id: Option<String>,
+    },
+    /// Pause agent browsing and request human takeover via the owner's Inbox (`browser_request_takeover`).
+    RequestTakeover {
+        reason: String,
+        #[arg(long)]
+        title: Option<String>,
+        #[arg(long = "task")]
+        task_id: Option<String>,
+    },
 }
 
 #[derive(Subcommand)]
@@ -1218,9 +1362,202 @@ fn outcome(action: AgentAction) -> Result<String, String> {
             RunAction::Cancel { run_id } => ("run_cancel".into(), json!({"run_id": run_id})),
         },
         AgentAction::Skills => ("skill_list".into(), json!({})),
+        AgentAction::Browser { action } => browser_action_to_tool(action),
         AgentAction::McpStdio => unreachable!("handled in run()"),
     };
     session.call(&tool, arguments)
+}
+
+fn browser_action_to_tool(action: BrowserAgentAction) -> (String, Value) {
+    match action {
+        BrowserAgentAction::Open {
+            url,
+            tab_id,
+            new_tab,
+        } => {
+            let mut args = object([("url", Some(url)), ("tab_id", tab_id)]);
+            if new_tab {
+                args["new_tab"] = json!(true);
+            }
+            ("browser_open".into(), args)
+        }
+        BrowserAgentAction::Snapshot {
+            tab_id,
+            max_nodes,
+            max_chars,
+        } => {
+            let mut args = object([("tab_id", tab_id)]);
+            if let Some(n) = max_nodes {
+                args["max_nodes"] = json!(n);
+            }
+            if let Some(c) = max_chars {
+                args["max_chars"] = json!(c);
+            }
+            ("browser_snapshot".into(), args)
+        }
+        BrowserAgentAction::Click {
+            ref_id,
+            tab_id,
+            button,
+            click_count,
+            submit,
+        } => {
+            let mut args = object([
+                ("ref", Some(ref_id)),
+                ("tab_id", tab_id),
+                ("button", button),
+            ]);
+            if let Some(cc) = click_count {
+                args["click_count"] = json!(cc);
+            }
+            if submit {
+                args["submit"] = json!(true);
+            }
+            ("browser_click".into(), args)
+        }
+        BrowserAgentAction::Type {
+            ref_id,
+            text,
+            tab_id,
+            clear,
+            submit,
+        } => {
+            let mut args = object([
+                ("ref", Some(ref_id)),
+                ("text", Some(text)),
+                ("tab_id", tab_id),
+            ]);
+            if clear {
+                args["clear"] = json!(true);
+            }
+            if submit {
+                args["submit"] = json!(true);
+            }
+            ("browser_type".into(), args)
+        }
+        BrowserAgentAction::Press {
+            key,
+            tab_id,
+            submit,
+        } => {
+            let mut args = object([("key", Some(key)), ("tab_id", tab_id)]);
+            if submit {
+                args["submit"] = json!(true);
+            }
+            ("browser_press".into(), args)
+        }
+        BrowserAgentAction::Select {
+            ref_id,
+            value,
+            label,
+            tab_id,
+        } => (
+            "browser_select".into(),
+            object([
+                ("ref", Some(ref_id)),
+                ("value", value),
+                ("label", label),
+                ("tab_id", tab_id),
+            ]),
+        ),
+        BrowserAgentAction::Scroll {
+            ref_id,
+            direction,
+            delta_x,
+            delta_y,
+            tab_id,
+        } => {
+            let mut args = object([
+                ("ref", ref_id),
+                ("direction", direction),
+                ("tab_id", tab_id),
+            ]);
+            if let Some(dx) = delta_x {
+                args["delta_x"] = json!(dx);
+            }
+            if let Some(dy) = delta_y {
+                args["delta_y"] = json!(dy);
+            }
+            ("browser_scroll".into(), args)
+        }
+        BrowserAgentAction::Wait {
+            ms,
+            text,
+            ref_id,
+            timeout_ms,
+            tab_id,
+        } => {
+            let mut args = object([("text", text), ("ref", ref_id), ("tab_id", tab_id)]);
+            if let Some(ms) = ms {
+                args["ms"] = json!(ms);
+            }
+            if let Some(timeout) = timeout_ms {
+                args["timeout_ms"] = json!(timeout);
+            }
+            ("browser_wait".into(), args)
+        }
+        BrowserAgentAction::Screenshot {
+            tab_id,
+            format,
+            quality,
+            full_page,
+            title,
+            caption,
+            task_id,
+        } => {
+            let mut args = object([
+                ("tab_id", tab_id),
+                ("format", format),
+                ("title", title),
+                ("caption", caption),
+                ("task_id", task_id),
+            ]);
+            if let Some(q) = quality {
+                args["quality"] = json!(q);
+            }
+            if full_page {
+                args["full_page"] = json!(true);
+            }
+            ("browser_screenshot".into(), args)
+        }
+        BrowserAgentAction::Tabs {
+            action,
+            tab_id,
+            url,
+        } => (
+            "browser_tabs".into(),
+            object([("action", Some(action)), ("tab_id", tab_id), ("url", url)]),
+        ),
+        BrowserAgentAction::Console {
+            tab_id,
+            limit,
+            export_trace,
+        } => {
+            let mut args = object([("tab_id", tab_id)]);
+            if let Some(limit) = limit {
+                args["limit"] = json!(limit);
+            }
+            if export_trace {
+                args["export_trace"] = json!(true);
+            }
+            ("browser_console".into(), args)
+        }
+        BrowserAgentAction::Close { tab_id } => {
+            ("browser_close".into(), object([("tab_id", tab_id)]))
+        }
+        BrowserAgentAction::RequestTakeover {
+            reason,
+            title,
+            task_id,
+        } => (
+            "browser_request_takeover".into(),
+            object([
+                ("reason", Some(reason)),
+                ("title", title),
+                ("task_id", task_id),
+            ]),
+        ),
+    }
 }
 
 /// Parses one of the CLI routine schedule flags into the MCP `RoutineSchedule` JSON object.
@@ -1560,6 +1897,98 @@ fn is_this_computer(ip: IpAddr) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn browser_agent_cli_subcommands_parse_and_map_to_mcp_tools() {
+        use crate::Cli;
+        use clap::{CommandFactory, Parser};
+
+        let mut command = Cli::command();
+        let browser = command
+            .find_subcommand_mut("agent")
+            .expect("agent subcommand")
+            .find_subcommand_mut("browser")
+            .expect("browser subcommand")
+            .clone();
+
+        for argv in [
+            vec!["browser", "open", "https://example.com", "--new-tab"],
+            vec![
+                "browser",
+                "snapshot",
+                "--max-nodes",
+                "50",
+                "--max-chars",
+                "4000",
+            ],
+            vec!["browser", "click", "e3", "--button", "left", "--submit"],
+            vec!["browser", "type", "e2", "hello", "--clear", "--submit"],
+            vec!["browser", "press", "Control+a"],
+            vec!["browser", "select", "e4", "--value", "us"],
+            vec!["browser", "scroll", "--direction", "down"],
+            vec![
+                "browser",
+                "wait",
+                "--text",
+                "Loaded",
+                "--timeout-ms",
+                "2000",
+            ],
+            vec![
+                "browser",
+                "screenshot",
+                "--format",
+                "jpeg",
+                "--quality",
+                "80",
+                "--full-page",
+            ],
+            vec!["browser", "tabs", "new", "--url", "https://example.com"],
+            vec!["browser", "console", "--limit", "25", "--export-trace"],
+            vec!["browser", "close", "--tab", "tab-1"],
+            vec![
+                "browser",
+                "request-takeover",
+                "Complete 2FA",
+                "--title",
+                "2FA required",
+            ],
+        ] {
+            assert!(
+                browser.clone().try_get_matches_from(&argv).is_ok(),
+                "failed to parse {argv:?}"
+            );
+        }
+
+        let parsed = Cli::try_parse_from([
+            "zerohead",
+            "agent",
+            "browser",
+            "type",
+            "e2",
+            "ada@example.com",
+            "--clear",
+            "--submit",
+        ])
+        .unwrap();
+        let crate::Command::Agent { action } = parsed.command else {
+            panic!("expected agent command");
+        };
+        let AgentAction::Browser { action } = *action else {
+            panic!("expected agent browser command");
+        };
+        let (tool, args) = browser_action_to_tool(action);
+        assert_eq!(tool, "browser_type");
+        assert_eq!(
+            args,
+            json!({
+                "ref": "e2",
+                "text": "ada@example.com",
+                "clear": true,
+                "submit": true
+            })
+        );
+    }
 
     #[test]
     fn task_overrides_cli_flags_are_accepted_and_conflicts_refused() {

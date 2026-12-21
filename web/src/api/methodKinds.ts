@@ -145,6 +145,13 @@ export const MUTATING_METHODS: ReadonlySet<string> = new Set([
   "capture.audio_abort",
   "capture.create",
   "instance.update_settings",
+  "browser.config_set",
+  "browser.policy_set",
+  "browser.profile_reset",
+  "browser.takeover",
+  "browser.input",
+  "browser.handback",
+  "browser.stop",
 ]);
 
 export const READING_METHODS: ReadonlySet<string> = new Set([
@@ -242,6 +249,12 @@ export const READING_METHODS: ReadonlySet<string> = new Set([
   "attachments.read",
   "standalone_chat.attachments",
   "instance.settings",
+  "browser.status",
+  "browser.config_get",
+  "browser.policy_get",
+  "browser.sessions",
+  "browser.watch",
+  "browser.unwatch",
 ]);
 
 export function isMutatingMethod(method: string): boolean {

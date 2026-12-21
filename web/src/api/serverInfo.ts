@@ -615,3 +615,15 @@ export const VOICE_SETUP_API_LEVEL = 61;
 export function hasVoiceSetup(server: ServerInfo | null): boolean {
   return (server?.apiLevel ?? 0) >= VOICE_SETUP_API_LEVEL;
 }
+
+/**
+ * From this level the computer exposes the native managed browser MCP tools, adaptive live
+ * screencast streaming, human takeover/handback/stop RPCs, and per-agent `browser_enabled`
+ * controls (`plan/49`).
+ */
+export const MANAGED_BROWSER_API_LEVEL = 62;
+
+/** Whether the computer supports native managed browser RPCs and live takeover. */
+export function hasManagedBrowser(server: ServerInfo | null): boolean {
+  return (server?.apiLevel ?? 0) >= MANAGED_BROWSER_API_LEVEL;
+}

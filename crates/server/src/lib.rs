@@ -2,6 +2,7 @@
 //! plain HTTP, the agent tool endpoint at `/mcp`, and the web app at everything else.
 
 mod attachments;
+mod browser;
 mod capture;
 mod chat;
 mod composio;
@@ -162,6 +163,8 @@ pub(crate) struct AppState {
     pub voice: Arc<voice::VoiceRuntime>,
     /// In-progress Quick Capture chunked audio uploads.
     pub captures: Arc<capture::CaptureUploadManager>,
+    /// Native managed browser coordinator (`plan/49`, API level 62).
+    pub browser: Arc<browser::BrowserRuntime>,
 }
 
 pub(crate) struct PairingFailures {
@@ -211,6 +214,7 @@ pub struct Server {
     refreshing_models: JoinHandle<()>,
     expiring_uploads: JoinHandle<()>,
     expiring_captures: JoinHandle<()>,
+    reaping_browsers: JoinHandle<()>,
     chat_bridge: JoinHandle<()>,
     mcp_bridges: Arc<tokio::sync::Mutex<HashMap<IpAddr, mcp_bridge::McpBridge>>>,
 }
@@ -423,6 +427,11 @@ impl Server {
             run_timeout,
             install_events.clone(),
         ));
+        let browser_config = store.get_browser_config()?;
+        let browser = Arc::new(browser::BrowserRuntime::new(
+            config.home.clone(),
+            browser_config,
+        ));
         let connect_store = store.clone();
         let state = AppState {
             store,
@@ -465,6 +474,7 @@ impl Server {
             uploads: Arc::new(attachments::AttachmentUploadManager::new()),
             voice: Arc::new(voice::VoiceRuntime::new()),
             captures: Arc::new(capture::CaptureUploadManager::new()),
+            browser,
         };
         let upload_store = state.store.clone();
         match tokio::task::spawn_blocking(move || {
@@ -485,6 +495,25 @@ impl Server {
             state.captures.clone(),
             state.shutdown.clone(),
         ));
+        let reaping_browsers = {
+            let browser = state.browser.clone();
+            let stop = state.shutdown.clone();
+            tokio::spawn(async move {
+                let mut ticker = tokio::time::interval(Duration::from_secs(15));
+                ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+                loop {
+                    tokio::select! {
+                        () = stop.cancelled() => break,
+                        _ = ticker.tick() => {
+                            let stopped = browser.reap_idle_sessions().await;
+                            for company_id in stopped {
+                                tracing::info!(company_id = %company_id, "auto-stopped idle managed browser session");
+                            }
+                        }
+                    }
+                }
+            })
+        };
         let _ = app_state_slot.set(state.clone());
         let updating = tokio::spawn(update::supervise(updates, on_trial));
         let sweeping = tokio::spawn(sweep_archive(state.engine.clone(), state.shutdown.clone()));
@@ -515,6 +544,7 @@ impl Server {
             refreshing_models,
             expiring_uploads,
             expiring_captures,
+            reaping_browsers,
             chat_bridge,
             mcp_bridges,
         })
@@ -653,6 +683,22 @@ impl Server {
             .load(std::sync::atomic::Ordering::Relaxed)
     }
 
+    /// Attaches a mock/external CDP WebSocket session to a company's managed browser runtime
+    /// with a custom [`zerohead_browser::HostResolver`]. Tests only.
+    #[doc(hidden)]
+    pub async fn attach_browser_cdp_session_for_tests(
+        &self,
+        company_id: &zerohead_core::CompanyId,
+        ws_url: &str,
+        policy: zerohead_core::BrowserPolicy,
+        resolver: Arc<dyn zerohead_browser::HostResolver>,
+    ) -> Result<Arc<zerohead_browser::BrowserSession>, zerohead_browser::BrowserError> {
+        self.state
+            .browser
+            .attach_cdp_session_with_resolver(company_id, ws_url, policy, resolver)
+            .await
+    }
+
     /// Stops listening, closes client connections, cancels every run and waits for all of it.
     pub async fn shutdown(self) {
         self.state.shutdown.cancel();
@@ -668,6 +714,8 @@ impl Server {
         let _ = self.refreshing_models.await;
         let _ = self.expiring_uploads.await;
         let _ = self.expiring_captures.await;
+        let _ = self.reaping_browsers.await;
+        self.state.browser.shutdown().await;
         if !self
             .state
             .captures

@@ -455,6 +455,75 @@ pub fn ingest_media_file(
     })
 }
 
+/// Validates raw in-memory media bytes (e.g. a CDP browser screenshot) through the same
+/// magic-byte sniffer, size caps, and atomic SHA-256 storage pipeline as [`ingest_media_file`].
+pub fn ingest_media_bytes(
+    kind: AttachmentKind,
+    data: &[u8],
+    default_title: &str,
+    dest_dir: &Path,
+    remaining_run_bytes: u64,
+) -> Result<StoredMediaFile, String> {
+    if data.is_empty() {
+        return Err("file is empty".to_owned());
+    }
+    let sniff_len = data.len().min(SNIFF_HEADER_LEN);
+    let sniffed = sniff_media(kind, &data[..sniff_len])?;
+    let total = data.len() as u64;
+    if total > sniffed.max_bytes {
+        return Err(format!(
+            "file exceeds maximum size of {} MiB for {}",
+            sniffed.max_bytes / (1024 * 1024),
+            match kind {
+                AttachmentKind::Image => "images",
+                AttachmentKind::Video => "videos",
+                AttachmentKind::Link => "links",
+            }
+        ));
+    }
+    if total > remaining_run_bytes {
+        return Err("attachment would exceed the per-run 100 MiB media limit".to_owned());
+    }
+
+    std::fs::create_dir_all(dest_dir)
+        .map_err(|e| format!("could not create attachments directory: {e}"))?;
+    let id = AttachmentId::new();
+    let file_name = format!("{}.{}", id, sniffed.ext);
+    let tmp_path = dest_dir.join(format!(".tmp-{id}"));
+    let final_path = dest_dir.join(&file_name);
+
+    let write_res = (|| -> Result<String, String> {
+        let mut out = create_private_file(&tmp_path)?;
+        out.write_all(data)
+            .map_err(|e| format!("could not write attachment: {e}"))?;
+        out.sync_all()
+            .map_err(|e| format!("could not flush attachment: {e}"))?;
+        drop(out);
+        std::fs::rename(&tmp_path, &final_path)
+            .map_err(|e| format!("could not finalize attachment: {e}"))?;
+        let mut hasher = Sha256::new();
+        hasher.update(data);
+        Ok(hex_lower(&hasher.finalize()))
+    })();
+
+    let sha256 = match write_res {
+        Ok(digest) => digest,
+        Err(err) => {
+            let _ = std::fs::remove_file(&tmp_path);
+            return Err(err);
+        }
+    };
+
+    Ok(StoredMediaFile {
+        id,
+        mime_type: sniffed.mime_type.to_owned(),
+        file_name,
+        bytes: total,
+        sha256,
+        default_title: default_title.to_owned(),
+    })
+}
+
 fn resolve_and_check_path(raw_path: &str, policy: &PathPolicy<'_>) -> Result<PathBuf, String> {
     let input = Path::new(raw_path);
     match policy {

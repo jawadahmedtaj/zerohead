@@ -3,6 +3,8 @@
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
+use crate::ids::{AgentId, CompanyId, InboxItemId, TaskId};
+
 /// Default maximum concurrent managed browser pages across an install.
 pub const DEFAULT_BROWSER_MAX_CONCURRENT_PAGES: u32 = 4;
 /// Minimum allowed value for `BrowserConfig.max_concurrent_pages`.
@@ -220,4 +222,354 @@ pub struct BrowserStatus {
     pub profiles: Vec<BrowserProfileInfo>,
     #[serde(default)]
     pub active_sessions: Vec<BrowserRuntimeProcessInfo>,
+}
+
+/// Summary of one open tab in an active managed browser session (API level 62).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct BrowserTabSummary {
+    pub tab_id: String,
+    pub url: String,
+    pub title: String,
+    pub active: bool,
+}
+
+/// Human takeover state for a company's managed browser session (API level 62).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(export)]
+pub enum BrowserTakeoverState {
+    #[default]
+    None,
+    /// An agent requested human help (login/2FA/CAPTCHA); waiting for the owner to take over or hand back.
+    Requested,
+    /// The owner actively controls the browser session; agent browser mutations are rejected.
+    Active,
+}
+
+/// Adaptive transport profile selected for live screencast streaming (API level 62).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(export)]
+pub enum BrowserStreamProfile {
+    Local,
+    Remote,
+}
+
+/// Live summary of a company's managed browser session (API level 62).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export, optional_fields)]
+pub struct BrowserSessionSummary {
+    pub company_id: CompanyId,
+    pub active: bool,
+    #[serde(default)]
+    pub tabs: Vec<BrowserTabSummary>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub active_tab_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    pub watcher_count: u32,
+    pub takeover_state: BrowserTakeoverState,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub takeover_reason: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub takeover_agent_id: Option<AgentId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub takeover_task_id: Option<TaskId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub takeover_inbox_item_id: Option<InboxItemId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_activity_at: Option<i64>,
+}
+
+/// Params for `browser.config_set` (`LOCAL_ONLY`, API level 62).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export, optional_fields)]
+pub struct BrowserConfigSetParams {
+    /// Explicit Chromium binary path, or `""` to clear back to auto-discovery.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub binary_path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_concurrent_pages: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub idle_shutdown_secs: Option<u32>,
+}
+
+/// Result for `browser.config_get` and `browser.config_set`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct BrowserConfigResult {
+    pub config: BrowserConfig,
+}
+
+/// Params for `browser.policy_get`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct BrowserPolicyGetParams {
+    pub company_id: CompanyId,
+}
+
+/// Params for `browser.policy_set`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export, optional_fields)]
+pub struct BrowserPolicySetParams {
+    pub company_id: CompanyId,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub allow_localhost: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub allowed_domains: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub blocked_domains: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approval_policy: Option<BrowserApprovalPolicy>,
+}
+
+/// Result for `browser.policy_get` and `browser.policy_set`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct BrowserPolicyResult {
+    pub policy: BrowserPolicy,
+}
+
+/// Params for `browser.profile_reset` (`LOCAL_ONLY`, API level 62).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct BrowserProfileResetParams {
+    pub company_id: CompanyId,
+}
+
+/// Result for `browser.profile_reset`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct BrowserProfileResetResult {
+    pub company_id: CompanyId,
+    pub removed: bool,
+}
+
+/// Params for `browser.sessions`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export, optional_fields)]
+pub struct BrowserSessionsParams {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub company_id: Option<CompanyId>,
+}
+
+/// Result for `browser.sessions`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct BrowserSessionsResult {
+    pub sessions: Vec<BrowserSessionSummary>,
+}
+
+/// Params for `browser.watch`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export, optional_fields)]
+pub struct BrowserWatchParams {
+    pub company_id: CompanyId,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_fps: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quality: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_width: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_height: Option<u32>,
+}
+
+/// Result for `browser.watch`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct BrowserWatchResult {
+    pub session: BrowserSessionSummary,
+    pub profile: BrowserStreamProfile,
+    pub target_fps: u32,
+    pub quality: u32,
+}
+
+/// Params for `browser.unwatch`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct BrowserUnwatchParams {
+    pub company_id: CompanyId,
+}
+
+/// Params for `browser.takeover`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export, optional_fields)]
+pub struct BrowserTakeoverParams {
+    pub company_id: CompanyId,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+}
+
+/// Params for `browser.handback`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export, optional_fields)]
+pub struct BrowserHandbackParams {
+    pub company_id: CompanyId,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+}
+
+/// Result for `browser.unwatch`, `browser.takeover`, and `browser.handback`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct BrowserSessionResult {
+    pub session: BrowserSessionSummary,
+}
+
+/// Params for `browser.stop`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export, optional_fields)]
+pub struct BrowserStopParams {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub company_id: Option<CompanyId>,
+}
+
+/// Result for `browser.stop`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct BrowserStopResult {
+    pub stopped_company_ids: Vec<CompanyId>,
+}
+
+/// Mouse button for human takeover input (`browser.input`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(export)]
+pub enum BrowserMouseButton {
+    #[default]
+    Left,
+    Middle,
+    Right,
+}
+
+impl BrowserMouseButton {
+    pub const fn as_cdp(self) -> &'static str {
+        match self {
+            Self::Left => "left",
+            Self::Middle => "middle",
+            Self::Right => "right",
+        }
+    }
+}
+
+/// One human takeover input or navigation action (`browser.input`, API level 62).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(tag = "type", rename_all = "snake_case")]
+#[ts(export)]
+pub enum BrowserInputEvent {
+    MouseMove {
+        x: f64,
+        y: f64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        buttons: Option<u32>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        modifiers: Option<u32>,
+    },
+    MouseDown {
+        x: f64,
+        y: f64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        button: Option<BrowserMouseButton>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        click_count: Option<u32>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        modifiers: Option<u32>,
+    },
+    MouseUp {
+        x: f64,
+        y: f64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        button: Option<BrowserMouseButton>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        click_count: Option<u32>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        modifiers: Option<u32>,
+    },
+    Click {
+        x: f64,
+        y: f64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        button: Option<BrowserMouseButton>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        click_count: Option<u32>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        modifiers: Option<u32>,
+    },
+    Wheel {
+        x: f64,
+        y: f64,
+        delta_x: f64,
+        delta_y: f64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        modifiers: Option<u32>,
+    },
+    KeyDown {
+        key: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        code: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        text: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        modifiers: Option<u32>,
+    },
+    KeyUp {
+        key: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        code: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        modifiers: Option<u32>,
+    },
+    Char {
+        text: String,
+    },
+    Press {
+        key: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        modifiers: Option<u32>,
+    },
+    Navigate {
+        url: String,
+    },
+    Back {},
+    Forward {},
+    Reload {},
+}
+
+/// Params for `browser.input`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct BrowserInputParams {
+    pub company_id: CompanyId,
+    pub event: BrowserInputEvent,
+}
+
+/// Result for `browser.input`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export, optional_fields)]
+pub struct BrowserInputResult {
+    pub ok: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
 }

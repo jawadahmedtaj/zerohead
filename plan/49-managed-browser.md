@@ -1,6 +1,6 @@
 # 49. Native Managed Browser
 
-> **Status:** PR 1 of 3 in progress (runtime, security/governance, persistence, and CLI; `API_LEVEL` unchanged at 61).
+> **Status:** PR 2 of 3 complete (governed `browser_*` MCP tools, auto-attached screenshots, adaptive CDP screencast streaming, human takeover/handback/stop RPCs, `API_LEVEL = 62`, and regenerated TypeScript bindings). PR 3 (Web UI, TUI parity, and public docs) follows next.
 
 ---
 
@@ -19,7 +19,7 @@ Core architectural principles:
 
 ## 2. Three-PR Delivery Plan
 
-### PR 1 — Runtime, Security, Persistence & CLI *(this PR)*
+### PR 1 — Runtime, Security, Persistence & CLI *(merged into base branch)*
 - **Design spec:** `plan/49-managed-browser.md`.
 - **Pure-Rust CDP crate (`crates/browser` / `zerohead-browser`):**
   - Cross-platform Chromium auto-discovery + `--version` preflight probe (`inspect_browser_status`).
@@ -35,12 +35,12 @@ Core architectural principles:
 - **CLI (`crates/cli`):** `zerohead browser check`, `zerohead browser status`, and `zerohead browser stop` (read-only store open for `check`/`status`).
 - **`API_LEVEL`:** Unchanged at `61` (no RPC methods added yet).
 
-### PR 2 — MCP Tools, Screencast, Takeover & RPC Backend *(follow-up)*
-- **Governed MCP tools (`crates/server/src/mcp.rs`):** `browser_navigate`, `browser_snapshot`, `browser_click`, `browser_type`, `browser_select`, `browser_scroll`, `browser_press_key`, `browser_tabs`, `browser_screenshot`, `browser_diagnostics`, and `browser_request_takeover`.
-- **Approval & media integration:** Consequential/all writes route through the existing approval gate; `browser_screenshot` auto-attaches captures to the active task via `attach_media`.
-- **Adaptive live screencast:** Streams `Page.startScreencast` frames (`10–15 FPS` on local connections, throttled `1–4 FPS` over E2EE zerohead Connect) as binary/base64 event frames rendered to an HTML `<canvas>` with **zero Content-Security-Policy weakening**.
-- **Human Takeover / Hand back / Stop:** Owner can take interactive mouse/keyboard control (or be summoned via an `action_needed` Inbox item for MFA/CAPTCHA/login walls), then hand control back to the agent or stop the session.
-- **RPCs & API level bump:** `browser.status`, `browser.configure` (local-only), `browser.policy_get`, `browser.policy_set`, `browser.sessions`, `browser.stop`, `browser.screencast_subscribe`, `browser.takeover`, `browser.input`, `browser.hand_back`.
+### PR 2 — MCP Tools, Screencast, Takeover & RPC Backend *(this PR)*
+- **Governed MCP tools (`crates/server/src/mcp.rs`, `crates/server/src/browser.rs`):** All 13 governed tools (`browser_open`, `browser_snapshot`, `browser_click`, `browser_type`, `browser_press`, `browser_select`, `browser_scroll`, `browser_wait`, `browser_screenshot`, `browser_tabs`, `browser_console`, `browser_close`, `browser_request_takeover`) exposed uniformly across all 7 adapters and Docker/SSH sandboxes strictly when `agent.browser_enabled == true` (omitted from `tools/list` and rejected on direct `tools/call` when disabled; Standalone Chat preserves `RunSpec.mcp = None`).
+- **Approval, activity log & media integration:** Evaluates actions via `evaluate_action` across `Off`, `ConsequentialWrites`, and `AllWrites`, integrating `RequireApproval` with Zerohead's approval gate and `approval_run`, recording `Actor::Agent` activity-log entries, and auto-attaching `browser_screenshot` captures through `crates/server/src/attachments.rs` (`attach_media` pipeline).
+- **Adaptive live screencast:** Streams CDP `Page.startScreencast` frames on demand while watchers are subscribed (~10–15 FPS on local `/ws`, throttled 1–4 FPS on-change with unchanged-frame deduplication and payload size capping / quality step-down over Connect E2EE) via `browser.frame` events rendered to `<canvas>` with **zero Content-Security-Policy weakening**.
+- **Human Takeover / Hand back / Stop:** Owner can take interactive mouse/keyboard/navigation control (`browser.takeover`, `browser.input`, `browser.handback`, `browser.stop`) or be summoned via `browser_request_takeover` (`action_needed` Inbox item with `wait: true`), pausing agent interaction until handed back and automatically unblocking the waiting task on handback.
+- **RPCs, events & API level 62:** Bumps `API_LEVEL` to `62` (`MANAGED_BROWSER_API_LEVEL = 62`), adds `browser.status`, `browser.config_get`, `browser.config_set` (`LOCAL_ONLY`), `browser.policy_get`, `browser.policy_set`, `browser.profile_reset` (`LOCAL_ONLY`), `browser.sessions`, `browser.watch`, `browser.unwatch`, `browser.takeover`, `browser.input`, `browser.handback`, and `browser.stop`, live events `browser.session_changed` and `browser.frame`, `browser_enabled` on agent create/update RPCs, `zerohead agent browser ...` CLI parity, prompt guidance, runner summaries, and regenerated TypeScript bindings.
 
 ### PR 3 — Web UI, TUI Parity & Public Docs *(follow-up)*
 - **Web UI (`web/`):** Settings → Tools & integrations → Browser card (discovery status, binary override, concurrency/idle limits), Settings → Company → Browser policy card (`allow_localhost` with warning banner, domain allowlist/blocklist, approval tier), per-agent `browser_enabled` toggle, and live `<canvas>` viewer with Takeover / Hand back / Stop controls.

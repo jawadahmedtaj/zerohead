@@ -4866,6 +4866,7 @@ dependencies = [
  "tracing-subscriber",
  "ureq",
  "url",
+ "zerohead-browser",
  "zerohead-connectors",
  "zerohead-core",
  "zerohead-engine",

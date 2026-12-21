@@ -623,6 +623,10 @@ pub struct AgentsCreateParams {
     /// (`plan/49`, API level 51).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub full_subagent_control: Option<bool>,
+    /// Opt-in flag allowing this agent to use governed `browser_*` tools (`plan/49`, API level
+    /// 62). Defaults to `false`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub browser_enabled: Option<bool>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
@@ -727,6 +731,10 @@ pub struct AgentsUpdateParams {
     )]
     #[ts(optional, type = "boolean | null")]
     pub full_subagent_control: Option<Option<bool>>,
+    /// Opt-in flag allowing this agent to use governed `browser_*` tools (`plan/49`, API level
+    /// 62).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub browser_enabled: Option<bool>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
@@ -1997,6 +2005,45 @@ pub struct Methods {
     pub instance_settings: MethodDef<Empty, InstanceSettingsResult>,
     #[ts(rename = "instance.update_settings")]
     pub instance_update_settings: MethodDef<InstanceSettingsUpdateParams, InstanceSettingsResult>,
+    #[ts(rename = "browser.status")]
+    pub browser_status: MethodDef<Empty, crate::browser::BrowserStatus>,
+    #[ts(rename = "browser.config_get")]
+    pub browser_config_get: MethodDef<Empty, crate::browser::BrowserConfigResult>,
+    #[ts(rename = "browser.config_set")]
+    pub browser_config_set:
+        MethodDef<crate::browser::BrowserConfigSetParams, crate::browser::BrowserConfigResult>,
+    #[ts(rename = "browser.policy_get")]
+    pub browser_policy_get:
+        MethodDef<crate::browser::BrowserPolicyGetParams, crate::browser::BrowserPolicyResult>,
+    #[ts(rename = "browser.policy_set")]
+    pub browser_policy_set:
+        MethodDef<crate::browser::BrowserPolicySetParams, crate::browser::BrowserPolicyResult>,
+    #[ts(rename = "browser.profile_reset")]
+    pub browser_profile_reset: MethodDef<
+        crate::browser::BrowserProfileResetParams,
+        crate::browser::BrowserProfileResetResult,
+    >,
+    #[ts(rename = "browser.sessions")]
+    pub browser_sessions:
+        MethodDef<crate::browser::BrowserSessionsParams, crate::browser::BrowserSessionsResult>,
+    #[ts(rename = "browser.watch")]
+    pub browser_watch:
+        MethodDef<crate::browser::BrowserWatchParams, crate::browser::BrowserWatchResult>,
+    #[ts(rename = "browser.unwatch")]
+    pub browser_unwatch:
+        MethodDef<crate::browser::BrowserUnwatchParams, crate::browser::BrowserSessionResult>,
+    #[ts(rename = "browser.takeover")]
+    pub browser_takeover:
+        MethodDef<crate::browser::BrowserTakeoverParams, crate::browser::BrowserSessionResult>,
+    #[ts(rename = "browser.input")]
+    pub browser_input:
+        MethodDef<crate::browser::BrowserInputParams, crate::browser::BrowserInputResult>,
+    #[ts(rename = "browser.handback")]
+    pub browser_handback:
+        MethodDef<crate::browser::BrowserHandbackParams, crate::browser::BrowserSessionResult>,
+    #[ts(rename = "browser.stop")]
+    pub browser_stop:
+        MethodDef<crate::browser::BrowserStopParams, crate::browser::BrowserStopResult>,
 }
 
 #[cfg(test)]

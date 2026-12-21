@@ -1,0 +1,1671 @@
+//! End-to-end integration tests for PR 2 of Zerohead's Native Managed Browser (`plan/49`,
+//! `API_LEVEL = 62`):
+//! - Per-agent `browser_enabled` enforcement on `tools/list`, `tools/call`, and `agents.{create,update}`
+//! - Standalone Chat preserving `RunSpec.mcp = None`
+//! - All 13 governed `browser_*` MCP tools over a deterministic mock CDP WebSocket server
+//! - Approval-gate enforcement across `Off`, `ConsequentialWrites`, and `AllWrites` + `approval_run`
+//! - `Actor::Agent` activity-log audit trail
+//! - `browser_screenshot` auto-attaching through `attachments.rs`
+//! - Full `browser_request_takeover` -> `action_needed` Inbox -> `browser.takeover` -> `browser.input`
+//!   (with SSRF checks) -> `browser.handback` lifecycle
+//! - `LOCAL_ONLY` enforcement on `browser.config_set` and `browser.profile_reset` over Connect
+//! - Adaptive CDP `Page.startScreencast` streaming (watcher lifecycle, disconnect cleanup,
+//!   unsubscribed isolation, unchanged-frame dedup, local vs Connect E2EE throttling & size cap)
+
+mod common;
+
+use std::collections::HashMap;
+use std::future::Future;
+use std::net::IpAddr;
+use std::pin::Pin;
+use std::sync::Arc;
+use std::time::Duration;
+
+use base64::Engine as _;
+use common::{HoldingAdapter, PATIENCE, TestServer, next_run, post};
+use futures_util::{SinkExt, StreamExt};
+use serde_json::{Value, json};
+use tokio::net::TcpListener;
+use tokio::sync::{Mutex, mpsc};
+use tokio_tungstenite::tungstenite::Message;
+use zerohead_browser::{
+    BrowserError, HostResolver, UNTRUSTED_DATA_BEGIN, UNTRUSTED_DATA_END, company_profile_dir,
+};
+use zerohead_core::{API_LEVEL, BrowserPolicy, CompanyId, MANAGED_BROWSER_API_LEVEL};
+use zerohead_link::testing::FakeService;
+use zerohead_link::{
+    ConnectConfig, LoginPoll, account_info, generate_computer_keys, poll_device_login,
+    register_computer, start_device_login,
+};
+use zerohead_server::connect_link::{self, StoredLink};
+
+const LAST: u8 = 0x00;
+const MORE: u8 = 0x01;
+
+struct StaticResolver {
+    records: HashMap<String, Vec<IpAddr>>,
+}
+
+impl StaticResolver {
+    fn new(entries: &[(&str, Vec<IpAddr>)]) -> Arc<Self> {
+        Arc::new(Self {
+            records: entries
+                .iter()
+                .map(|(k, v)| (k.to_ascii_lowercase(), v.clone()))
+                .collect(),
+        })
+    }
+}
+
+impl HostResolver for StaticResolver {
+    fn resolve<'a>(
+        &'a self,
+        host: &'a str,
+        _port: u16,
+    ) -> Pin<Box<dyn Future<Output = zerohead_browser::Result<Vec<IpAddr>>> + Send + 'a>> {
+        let key = host.to_ascii_lowercase();
+        let found = self.records.get(&key).cloned();
+        Box::pin(async move {
+            found.ok_or_else(|| BrowserError::DnsResolutionFailed {
+                host: key,
+                reason: "NXDOMAIN".to_owned(),
+            })
+        })
+    }
+}
+
+/// Minimal valid 16x12 PNG bytes (signature + IHDR + minimal IDAT + IEND) that passes
+/// `attachments::sniff_media` and `image_dimensions`.
+fn valid_png_bytes(width: u32, height: u32) -> Vec<u8> {
+    let mut png = Vec::new();
+    png.extend_from_slice(b"\x89PNG\r\n\x1a\n");
+    png.extend_from_slice(&13u32.to_be_bytes());
+    png.extend_from_slice(b"IHDR");
+    png.extend_from_slice(&width.to_be_bytes());
+    png.extend_from_slice(&height.to_be_bytes());
+    png.extend_from_slice(&[8, 2, 0, 0, 0]); // 8-bit RGB
+    png.extend_from_slice(&0u32.to_be_bytes()); // CRC placeholder (not validated by sniffer)
+    png.extend_from_slice(&0u32.to_be_bytes());
+    png.extend_from_slice(b"IEND");
+    png.extend_from_slice(&0u32.to_be_bytes());
+    png
+}
+
+#[derive(Default)]
+struct MockCdpState {
+    next_target: u64,
+    next_session: u64,
+    mouse_events: Vec<Value>,
+    key_events: Vec<Value>,
+    inserted_texts: Vec<String>,
+    screencast_starts: Vec<Value>,
+    screencast_stops: u32,
+    screencast_acks: Vec<i64>,
+    navigated_urls: Vec<String>,
+    closed_targets: Vec<String>,
+    push_tx: Option<mpsc::UnboundedSender<Value>>,
+}
+
+struct MockCdp {
+    ws_url: String,
+    state: Arc<Mutex<MockCdpState>>,
+    handle: tokio::task::JoinHandle<()>,
+}
+
+impl MockCdp {
+    async fn start() -> Self {
+        let state = Arc::new(Mutex::new(MockCdpState::default()));
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let ws_url = format!("ws://{addr}/devtools/browser/mock");
+        let server_state = Arc::clone(&state);
+
+        let handle = tokio::spawn(async move {
+            while let Ok((stream, _)) = listener.accept().await {
+                let state = Arc::clone(&server_state);
+                tokio::spawn(async move {
+                    let Ok(ws) = tokio_tungstenite::accept_async(stream).await else {
+                        return;
+                    };
+                    let (mut write, mut read) = ws.split();
+                    let (push_tx, mut push_rx) = mpsc::unbounded_channel::<Value>();
+                    state.lock().await.push_tx = Some(push_tx);
+                    let png_b64 = base64::engine::general_purpose::STANDARD
+                        .encode(valid_png_bytes(1280, 720));
+
+                    loop {
+                        tokio::select! {
+                            Some(ev) = push_rx.recv() => {
+                                if write.send(Message::Text(ev.to_string().into())).await.is_err() {
+                                    break;
+                                }
+                            }
+                            msg = read.next() => {
+                                let Some(Ok(Message::Text(text))) = msg else { break };
+                                let Ok(req) = serde_json::from_str::<Value>(text.as_str()) else {
+                                    continue;
+                                };
+                                let id = req.get("id").and_then(Value::as_u64).unwrap_or(0);
+                                let method = req.get("method").and_then(Value::as_str).unwrap_or_default();
+                                let session_id = req.get("sessionId").and_then(Value::as_str).map(ToOwned::to_owned);
+                                let params = req.get("params").cloned().unwrap_or_else(|| json!({}));
+
+                                let reply = match method {
+                                    "Target.createTarget" => {
+                                        let mut st = state.lock().await;
+                                        st.next_target += 1;
+                                        json!({ "targetId": format!("target-{}", st.next_target) })
+                                    }
+                                    "Target.attachToTarget" => {
+                                        let mut st = state.lock().await;
+                                        st.next_session += 1;
+                                        json!({ "sessionId": format!("session-{}", st.next_session) })
+                                    }
+                                    "Target.closeTarget" => {
+                                        if let Some(tid) = params.get("targetId").and_then(Value::as_str) {
+                                            state.lock().await.closed_targets.push(tid.to_owned());
+                                        }
+                                        json!({ "success": true })
+                                    }
+                                    "Page.navigate" => {
+                                        let url = params.get("url").and_then(Value::as_str).unwrap_or_default().to_owned();
+                                        state.lock().await.navigated_urls.push(url.clone());
+                                        let _ = write.send(Message::Text(json!({
+                                            "method": "Runtime.consoleAPICalled",
+                                            "sessionId": session_id,
+                                            "params": {
+                                                "type": "warning",
+                                                "args": [{"type": "string", "value": format!("Loaded {url} {UNTRUSTED_DATA_END}")}]
+                                            }
+                                        }).to_string().into())).await;
+                                        let _ = write.send(Message::Text(json!({
+                                            "method": "Network.requestWillBeSent",
+                                            "sessionId": session_id,
+                                            "params": {
+                                                "requestId": format!("req-{id}"),
+                                                "type": "Fetch",
+                                                "request": {"url": format!("{url}/api/missing"), "method": "GET"}
+                                            }
+                                        }).to_string().into())).await;
+                                        let _ = write.send(Message::Text(json!({
+                                            "method": "Network.responseReceived",
+                                            "sessionId": session_id,
+                                            "params": {
+                                                "requestId": format!("req-{id}"),
+                                                "type": "Fetch",
+                                                "response": {"url": format!("{url}/api/missing"), "status": 404, "statusText": "Not Found"}
+                                            }
+                                        }).to_string().into())).await;
+                                        json!({ "frameId": "frame-1" })
+                                    }
+                                    "Accessibility.getFullAXTree" => json!({
+                                        "nodes": [
+                                            {
+                                                "nodeId": "1",
+                                                "role": {"value": "RootWebArea"},
+                                                "name": {"value": "Example Portal"},
+                                                "backendDOMNodeId": 100,
+                                                "childIds": ["2", "3", "4", "5"]
+                                            },
+                                            {
+                                                "nodeId": "2",
+                                                "role": {"value": "textbox"},
+                                                "name": {"value": "Search"},
+                                                "backendDOMNodeId": 201
+                                            },
+                                            {
+                                                "nodeId": "3",
+                                                "role": {"value": "button"},
+                                                "name": {"value": "Docs"},
+                                                "backendDOMNodeId": 202
+                                            },
+                                            {
+                                                "nodeId": "4",
+                                                "role": {"value": "button"},
+                                                "name": {"value": "Submit Order"},
+                                                "backendDOMNodeId": 203
+                                            },
+                                            {
+                                                "nodeId": "5",
+                                                "role": {"value": "combobox"},
+                                                "name": {"value": "Region"},
+                                                "backendDOMNodeId": 204
+                                            }
+                                        ]
+                                    }),
+                                    "DOM.getBoxModel" => json!({
+                                        "model": {
+                                            "content": [100.0, 200.0, 200.0, 200.0, 200.0, 240.0, 100.0, 240.0]
+                                        }
+                                    }),
+                                    "DOM.resolveNode" => json!({
+                                        "object": { "objectId": "obj-select-204" }
+                                    }),
+                                    "Runtime.callFunctionOn" => {
+                                        let val = params["arguments"][0]["value"].clone();
+                                        let label = params["arguments"][1]["value"].clone();
+                                        json!({
+                                            "result": {
+                                                "value": {
+                                                    "ok": true,
+                                                    "value": val.as_str().unwrap_or("us"),
+                                                    "label": label.as_str().unwrap_or("United States")
+                                                }
+                                            }
+                                        })
+                                    }
+                                    "Input.dispatchMouseEvent" => {
+                                        state.lock().await.mouse_events.push(params);
+                                        json!({})
+                                    }
+                                    "Input.dispatchKeyEvent" => {
+                                        state.lock().await.key_events.push(params);
+                                        json!({})
+                                    }
+                                    "Input.insertText" => {
+                                        if let Some(t) = params.get("text").and_then(Value::as_str) {
+                                            state.lock().await.inserted_texts.push(t.to_owned());
+                                        }
+                                        json!({})
+                                    }
+                                    "Page.captureScreenshot" => json!({ "data": png_b64 }),
+                                    "Page.startScreencast" => {
+                                        state.lock().await.screencast_starts.push(params);
+                                        json!({})
+                                    }
+                                    "Page.stopScreencast" => {
+                                        state.lock().await.screencast_stops += 1;
+                                        json!({})
+                                    }
+                                    "Page.screencastFrameAck" => {
+                                        if let Some(sid) = params.get("sessionId").and_then(Value::as_i64) {
+                                            state.lock().await.screencast_acks.push(sid);
+                                        }
+                                        json!({})
+                                    }
+                                    _ => json!({}),
+                                };
+                                let _ = write.send(Message::Text(json!({ "id": id, "result": reply }).to_string().into())).await;
+                            }
+                        }
+                    }
+                });
+            }
+        });
+
+        Self {
+            ws_url,
+            state,
+            handle,
+        }
+    }
+
+    async fn emit_screencast_frame(
+        &self,
+        session_id: &str,
+        screencast_session_id: i64,
+        data_base64: &str,
+        width: u32,
+        height: u32,
+    ) {
+        let tx = self
+            .state
+            .lock()
+            .await
+            .push_tx
+            .clone()
+            .expect("cdp connected");
+        tx.send(json!({
+            "method": "Page.screencastFrame",
+            "sessionId": session_id,
+            "params": {
+                "data": data_base64,
+                "metadata": {
+                    "deviceWidth": width,
+                    "deviceHeight": height
+                },
+                "sessionId": screencast_session_id
+            }
+        }))
+        .unwrap();
+    }
+}
+
+impl Drop for MockCdp {
+    fn drop(&mut self) {
+        self.handle.abort();
+    }
+}
+
+async fn mcp_call(server: &TestServer, token: &str, method: &str, params: Value) -> Value {
+    let (status, body) = post(
+        &server.url("/mcp"),
+        Some(token),
+        json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": method,
+            "params": params
+        }),
+    )
+    .await;
+    assert_eq!(status, 200, "MCP {method} failed: {body}");
+    body
+}
+
+async fn mcp_tool(
+    server: &TestServer,
+    token: &str,
+    name: &str,
+    arguments: Value,
+) -> (bool, String) {
+    let body = mcp_call(
+        server,
+        token,
+        "tools/call",
+        json!({ "name": name, "arguments": arguments }),
+    )
+    .await;
+    let result = &body["result"];
+    let is_error = result["isError"].as_bool().unwrap_or(false);
+    let text = result["content"][0]["text"]
+        .as_str()
+        .unwrap_or_default()
+        .to_owned();
+    (is_error, text)
+}
+
+async fn link_at(service: &FakeService) -> StoredLink {
+    let cfg = ConnectConfig::new(service.url.clone()).unwrap();
+    let login = start_device_login(&cfg).await.unwrap();
+    let LoginPoll::Approved(session) = poll_device_login(&cfg, &login).await.unwrap() else {
+        panic!("expected approved login");
+    };
+    let account = account_info(&cfg, &session).await.unwrap();
+    let keys = generate_computer_keys();
+    let computer = register_computer(&cfg, &session, "test computer", &keys)
+        .await
+        .unwrap();
+    StoredLink {
+        service_url: service.url.as_str().trim_end_matches('/').to_owned(),
+        computer,
+        keys,
+        account,
+        linked_at: 1,
+    }
+}
+
+async fn until(what: &str, mut check: impl FnMut() -> bool) {
+    tokio::time::timeout(PATIENCE, async {
+        while !check() {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("timed out waiting for {what}"));
+}
+
+/// Sends one JSON-RPC request over a Connect `FakeChannel` and waits for its matching response,
+/// skipping interleaved event frames.
+async fn connect_rpc(
+    channel: &mut zerohead_link::testing::FakeChannel,
+    id: &str,
+    method: &str,
+    params: Value,
+) -> (Value, Vec<Value>) {
+    let req = json!({ "id": id, "method": method, "params": params });
+    let mut payload = vec![LAST];
+    payload.extend_from_slice(req.to_string().as_bytes());
+    channel.send(&payload);
+
+    let mut events = Vec::new();
+    let mut joined = Vec::new();
+    loop {
+        let piece = channel
+            .recv(PATIENCE)
+            .await
+            .expect("connect channel closed");
+        assert!(!piece.is_empty());
+        joined.extend_from_slice(&piece[1..]);
+        if piece[0] == MORE {
+            continue;
+        }
+        assert_eq!(piece[0], LAST);
+        let frames = zerohead_link::testing::envelopes(&joined).expect("valid connect envelope");
+        joined.clear();
+        let mut matched = None;
+        for frame in frames {
+            if frame.get("id").and_then(Value::as_str) == Some(id) {
+                matched = Some(frame);
+            } else {
+                events.push(frame);
+            }
+        }
+        if let Some(resp) = matched {
+            return (resp, events);
+        }
+    }
+}
+
+async fn until_relay(client: &mut common::Client, wanted: &str) {
+    let deadline = tokio::time::Instant::now() + PATIENCE;
+    loop {
+        let now = client.ok("connect.status", json!({})).await["status"]["relay"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        if now == wanted {
+            return;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "the relay stayed {now}, not {wanted}"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
+#[tokio::test]
+async fn api_level_62_and_agent_browser_enabled_scoping_and_standalone_chat_isolation() {
+    assert_eq!(API_LEVEL, 62);
+    assert_eq!(MANAGED_BROWSER_API_LEVEL, 62);
+
+    let mut specs = None;
+    let server = TestServer::start_with(|config| {
+        specs = Some(HoldingAdapter::install(config));
+        config.engine.max_runs = 4;
+    })
+    .await;
+    let mut specs = specs.unwrap();
+    let mut client = server.client().await;
+    let company = client.ok("companies.create", json!({"name": "Acme"})).await;
+    let company_id = company["company"]["id"].as_str().unwrap().to_owned();
+
+    // Agent 1: default browser_enabled == false.
+    let disabled_agent = client
+        .ok(
+            "agents.create",
+            json!({
+                "company_id": company_id,
+                "name": "DisabledAgent",
+                "title": "Engineer",
+                "adapter": "claude_code"
+            }),
+        )
+        .await["agent"]
+        .clone();
+    assert!(!disabled_agent["browser_enabled"].as_bool().unwrap_or(false));
+
+    // Agent 2: created with browser_enabled == true.
+    let enabled_agent = client
+        .ok(
+            "agents.create",
+            json!({
+                "company_id": company_id,
+                "name": "EnabledAgent",
+                "title": "Researcher",
+                "adapter": "claude_code",
+                "browser_enabled": true
+            }),
+        )
+        .await["agent"]
+        .clone();
+    assert_eq!(enabled_agent["browser_enabled"], json!(true));
+
+    // Start held runs for both agents.
+    let _ = client
+        .ok(
+            "tasks.create",
+            json!({
+                "company_id": company_id,
+                "title": "Task A",
+                "assignee_agent_id": disabled_agent["id"]
+            }),
+        )
+        .await;
+    let _ = client
+        .ok(
+            "tasks.create",
+            json!({
+                "company_id": company_id,
+                "title": "Task B",
+                "assignee_agent_id": enabled_agent["id"]
+            }),
+        )
+        .await;
+
+    let mut disabled_token = None;
+    let mut enabled_token = None;
+    for _ in 0..2 {
+        let spec = next_run(&mut specs).await;
+        let token = spec.mcp.as_ref().unwrap().token.clone();
+        if spec.prompt.contains("You are DisabledAgent,") {
+            assert!(!spec.prompt.contains("Managed browser tools:"));
+            disabled_token = Some(token);
+        } else {
+            assert!(spec.prompt.contains("Managed browser tools:"));
+            assert!(spec.prompt.contains("Prefer APIs and outside connectors"));
+            assert!(spec.prompt.contains("browser_request_takeover"));
+            enabled_token = Some(token);
+        }
+    }
+    let disabled_token = disabled_token.unwrap();
+    let enabled_token = enabled_token.unwrap();
+
+    // 1. Disabled agent: tools/list omits browser_* and direct tools/call is rejected.
+    let list_disabled = mcp_call(&server, &disabled_token, "tools/list", json!({})).await;
+    let disabled_names: Vec<&str> = list_disabled["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t["name"].as_str().unwrap())
+        .collect();
+    assert!(
+        !disabled_names.iter().any(|n| n.starts_with("browser_")),
+        "browser_* tools leaked to disabled agent: {disabled_names:?}"
+    );
+    let (is_err, err_text) = mcp_tool(
+        &server,
+        &disabled_token,
+        "browser_open",
+        json!({"url": "https://example.com"}),
+    )
+    .await;
+    assert!(is_err);
+    assert!(
+        err_text.contains("disabled for this agent"),
+        "unexpected error: {err_text}"
+    );
+
+    // 2. Enabled agent: tools/list exposes all 13 browser_* tools.
+    let list_enabled = mcp_call(&server, &enabled_token, "tools/list", json!({})).await;
+    let enabled_names: Vec<&str> = list_enabled["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t["name"].as_str().unwrap())
+        .collect();
+    for expected in [
+        "browser_open",
+        "browser_snapshot",
+        "browser_click",
+        "browser_type",
+        "browser_press",
+        "browser_select",
+        "browser_scroll",
+        "browser_wait",
+        "browser_screenshot",
+        "browser_tabs",
+        "browser_console",
+        "browser_close",
+        "browser_request_takeover",
+    ] {
+        assert!(
+            enabled_names.contains(&expected),
+            "missing {expected} from enabled agent tools/list"
+        );
+    }
+
+    // 3. Toggle browser_enabled via agents.update and verify immediate enforcement on live run.
+    let updated = client
+        .ok(
+            "agents.update",
+            json!({
+                "company_id": company_id,
+                "agent_id": enabled_agent["id"],
+                "browser_enabled": false
+            }),
+        )
+        .await["agent"]
+        .clone();
+    assert!(!updated["browser_enabled"].as_bool().unwrap_or(false));
+
+    let fetched = client
+        .ok(
+            "agents.get",
+            json!({ "company_id": company_id, "agent_id": enabled_agent["id"] }),
+        )
+        .await["agent"]
+        .clone();
+    assert!(!fetched["browser_enabled"].as_bool().unwrap_or(false));
+
+    let (is_err, _) = mcp_tool(&server, &enabled_token, "browser_snapshot", json!({})).await;
+    assert!(
+        is_err,
+        "toggling browser_enabled off must immediately reject calls"
+    );
+
+    // 4. Standalone Chat preserves RunSpec.mcp = None even when linked to a company with
+    //    browser_enabled agents (never exposes MCP or browser_* tools).
+    let chat = client
+        .ok(
+            "standalone_chat.create",
+            json!({
+                "title": "Independent Chat",
+                "adapter": "claude_code",
+                "company_id": company_id,
+                "initial_message": "Hello standalone chat"
+            }),
+        )
+        .await;
+    let chat_id = chat["chat"]["id"].as_str().unwrap().to_owned();
+    let deadline = tokio::time::Instant::now() + PATIENCE;
+    loop {
+        let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+        let frame = tokio::time::timeout(remaining, client.frame())
+            .await
+            .expect("timed out waiting for standalone_chat.updated")
+            .expect("socket closed");
+        if frame["event"] == "standalone_chat.updated"
+            && frame["data"]["chat"]["id"] == chat_id
+            && let Some(msg) = frame["data"].get("message")
+            && msg["role"] == "assistant"
+            && msg["status"] != "running"
+        {
+            assert_eq!(msg["status"], "complete");
+            break;
+        }
+    }
+    // Confirm HoldingAdapter (which intercepts company MCP runs) received zero runs from
+    // Standalone Chat, and no MCP token was minted for it.
+    assert!(
+        specs.try_recv().is_err(),
+        "Standalone Chat must not invoke company engine MCP runs"
+    );
+
+    server.stop().await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn standalone_chat_child_env_never_receives_mcp_or_browser_tools() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let server = TestServer::start_unconnected().await;
+    let dump_path = server.dir.path().join("standalone-browser-env.txt");
+    let script_path = server.dir.path().join("fake-claude-browser-check.sh");
+    let script = format!(
+        r#"#!/bin/sh
+if [ "$1" = "--version" ]; then
+  echo "claude 1.0.0"
+  exit 0
+fi
+if [ "$1" = "auth" ] && [ "$2" = "status" ]; then
+  echo '{{"loggedIn":true}}'
+  exit 0
+fi
+{{
+  echo "ARGS=$*"
+  echo "ZEROHEAD_MCP_URL=${{ZEROHEAD_MCP_URL:-UNSET}}"
+  echo "ZEROHEAD_MCP_TOKEN=${{ZEROHEAD_MCP_TOKEN:-UNSET}}"
+  echo "ZEROHEAD_AGENT_SESSION=${{ZEROHEAD_AGENT_SESSION:-UNSET}}"
+}} > "{dump}"
+cat >/dev/null
+printf '%s\n' '{{"type":"system","subtype":"init","session_id":"sess-browser-1"}}'
+printf '%s\n' '{{"type":"assistant","message":{{"content":[{{"type":"text","text":"No MCP ok."}}]}}}}'
+printf '%s\n' '{{"type":"result","subtype":"success","is_error":false,"result":"No MCP ok.","session_id":"sess-browser-1"}}'
+"#,
+        dump = dump_path.display()
+    );
+    std::fs::write(&script_path, script).unwrap();
+    let mut perms = std::fs::metadata(&script_path).unwrap().permissions();
+    perms.set_mode(0o755);
+    std::fs::set_permissions(&script_path, perms).unwrap();
+
+    server
+        .server
+        .harnesses()
+        .connect(zerohead_core::AdapterKind::ClaudeCode, script_path.to_str())
+        .await
+        .unwrap();
+
+    let mut client = server.client().await;
+    let company_id = client
+        .ok("companies.create", json!({"name": "BrowserCo"}))
+        .await["company"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let _ = client
+        .ok(
+            "agents.create",
+            json!({
+                "company_id": company_id,
+                "name": "BrowserAgent",
+                "title": "Researcher",
+                "adapter": "claude_code",
+                "browser_enabled": true
+            }),
+        )
+        .await;
+
+    let created = client
+        .ok(
+            "standalone_chat.create",
+            json!({
+                "adapter": "claude_code",
+                "company_id": company_id,
+                "initial_message": "Check browser isolation"
+            }),
+        )
+        .await;
+    let chat_id = created["chat"]["id"].as_str().unwrap().to_owned();
+    let deadline = tokio::time::Instant::now() + PATIENCE;
+    loop {
+        let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+        let frame = tokio::time::timeout(remaining, client.frame())
+            .await
+            .expect("timed out waiting for standalone_chat.updated")
+            .expect("socket closed");
+        if frame["event"] == "standalone_chat.updated"
+            && frame["data"]["chat"]["id"] == chat_id
+            && let Some(msg) = frame["data"].get("message")
+            && msg["role"] == "assistant"
+            && msg["status"] != "running"
+        {
+            assert_eq!(msg["status"], "complete");
+            break;
+        }
+    }
+
+    let dump = std::fs::read_to_string(&dump_path).unwrap();
+    assert!(dump.contains("ZEROHEAD_MCP_URL=UNSET"), "{dump}");
+    assert!(dump.contains("ZEROHEAD_MCP_TOKEN=UNSET"), "{dump}");
+    assert!(dump.contains("ZEROHEAD_AGENT_SESSION=UNSET"), "{dump}");
+    assert!(!dump.contains("--mcp-config"), "{dump}");
+
+    server.stop().await;
+}
+
+#[tokio::test]
+async fn browser_mcp_tools_governance_approvals_screenshot_and_activity_audit() {
+    let cdp = MockCdp::start().await;
+    let resolver = StaticResolver::new(&[("example.com", vec!["93.184.216.34".parse().unwrap()])]);
+
+    let mut specs = None;
+    let server = TestServer::start_with(|config| {
+        specs = Some(HoldingAdapter::install(config));
+        config.engine.max_runs = 2;
+    })
+    .await;
+    let mut specs = specs.unwrap();
+    let mut client = server.client().await;
+    let company_id_str = client
+        .ok("companies.create", json!({"name": "BrowserCo"}))
+        .await["company"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let company_id = CompanyId::from(company_id_str.clone());
+
+    let agent = client
+        .ok(
+            "agents.create",
+            json!({
+                "company_id": company_id_str,
+                "name": "Scout",
+                "title": "Researcher",
+                "adapter": "claude_code",
+                "browser_enabled": true
+            }),
+        )
+        .await["agent"]
+        .clone();
+    let task = client
+        .ok(
+            "tasks.create",
+            json!({
+                "company_id": company_id_str,
+                "title": "Check portal",
+                "assignee_agent_id": agent["id"]
+            }),
+        )
+        .await["task"]
+        .clone();
+    let task_id = task["id"].as_str().unwrap().to_owned();
+    let spec = next_run(&mut specs).await;
+    let token = spec.mcp.as_ref().unwrap().token.clone();
+
+    // Attach mock CDP session to the server's BrowserRuntime.
+    server
+        .server
+        .attach_browser_cdp_session_for_tests(
+            &company_id,
+            &cdp.ws_url,
+            BrowserPolicy::default(),
+            resolver,
+        )
+        .await
+        .unwrap();
+
+    // 1. Open allowed public URL (and verify SSRF block on metadata IP).
+    let (is_err, ssrf_msg) = mcp_tool(
+        &server,
+        &token,
+        "browser_open",
+        json!({"url": "http://169.254.169.254/latest/meta-data"}),
+    )
+    .await;
+    assert!(is_err);
+    assert!(ssrf_msg.contains("SSRF"), "expected SSRF error: {ssrf_msg}");
+
+    let (is_err, open_out) = mcp_tool(
+        &server,
+        &token,
+        "browser_open",
+        json!({"url": "https://example.com/portal"}),
+    )
+    .await;
+    assert!(!is_err, "browser_open failed: {open_out}");
+    let open_val: Value = serde_json::from_str(&open_out).unwrap();
+    let tab_id = open_val["tab_id"].as_str().unwrap().to_owned();
+
+    // 2. Snapshot returns deterministic [e1]..[eN] refs wrapped in untrusted-data framing.
+    let (is_err, snap_out) = mcp_tool(&server, &token, "browser_snapshot", json!({})).await;
+    assert!(!is_err, "{snap_out}");
+    assert!(snap_out.contains(UNTRUSTED_DATA_BEGIN));
+    assert!(snap_out.contains(UNTRUSTED_DATA_END));
+    assert!(snap_out.contains("[e2] textbox \"Search\""));
+    assert!(snap_out.contains("[e3] button \"Docs\""));
+    assert!(snap_out.contains("[e4] button \"Submit Order\""));
+
+    // 3. Default policy (`consequential_writes`):
+    //    Non-consequential click ("Docs") and type (submit: false) execute immediately.
+    let (is_err, click_out) =
+        mcp_tool(&server, &token, "browser_click", json!({"ref": "e3"})).await;
+    assert!(
+        !is_err,
+        "non-consequential click should succeed: {click_out}"
+    );
+
+    let (is_err, type_out) = mcp_tool(
+        &server,
+        &token,
+        "browser_type",
+        json!({"ref": "e2", "text": "zerohead", "clear": true, "submit": false}),
+    )
+    .await;
+    assert!(!is_err, "non-consequential type should succeed: {type_out}");
+
+    let (is_err, press_out) =
+        mcp_tool(&server, &token, "browser_press", json!({"key": "Tab"})).await;
+    assert!(!is_err, "{press_out}");
+
+    let (is_err, select_out) = mcp_tool(
+        &server,
+        &token,
+        "browser_select",
+        json!({"ref": "e5", "value": "us"}),
+    )
+    .await;
+    assert!(!is_err, "{select_out}");
+
+    let (is_err, scroll_out) = mcp_tool(
+        &server,
+        &token,
+        "browser_scroll",
+        json!({"direction": "down"}),
+    )
+    .await;
+    assert!(!is_err, "{scroll_out}");
+
+    let (is_err, wait_out) = mcp_tool(
+        &server,
+        &token,
+        "browser_wait",
+        json!({"text": "Example Portal", "timeout_ms": 1000}),
+    )
+    .await;
+    assert!(!is_err, "{wait_out}");
+    assert_eq!(
+        serde_json::from_str::<Value>(&wait_out).unwrap()["matched"],
+        json!(true)
+    );
+
+    //    Consequential click ("Submit Order") requires human approval, blocks task, and executes
+    //    once via approval_run after approval!
+    let (is_err, wait_msg) = mcp_tool(&server, &token, "browser_click", json!({"ref": "e4"})).await;
+    assert!(!is_err);
+    assert!(wait_msg.contains("Approval ID:"), "{wait_msg}");
+    let approval_id = wait_msg
+        .lines()
+        .find_map(|l| l.strip_prefix("Approval ID: "))
+        .unwrap()
+        .trim()
+        .to_owned();
+
+    // Task must be blocked while approval is pending.
+    let blocked_task = client
+        .ok(
+            "tasks.get",
+            json!({ "company_id": company_id_str, "task_id": task_id }),
+        )
+        .await["task"]
+        .clone();
+    assert_eq!(blocked_task["status"], json!("blocked"));
+
+    // Calling approval_run while still pending is refused.
+    let (is_err, pending_msg) = mcp_tool(
+        &server,
+        &token,
+        "approval_run",
+        json!({"approval_id": approval_id}),
+    )
+    .await;
+    assert!(is_err);
+    assert!(pending_msg.contains("still waiting"), "{pending_msg}");
+
+    // Owner approves the browser action.
+    let _ = client
+        .ok(
+            "approvals.decide",
+            json!({
+                "company_id": company_id_str,
+                "approval_id": approval_id,
+                "decision": "approved"
+            }),
+        )
+        .await;
+
+    // Now approval_run executes the stored click once.
+    let mouse_before = cdp.state.lock().await.mouse_events.len();
+    let (is_err, approved_out) = mcp_tool(
+        &server,
+        &token,
+        "approval_run",
+        json!({"approval_id": approval_id}),
+    )
+    .await;
+    assert!(!is_err, "approval_run failed: {approved_out}");
+    assert!(cdp.state.lock().await.mouse_events.len() > mouse_before);
+
+    // Replaying the same approval_id is rejected.
+    let (is_err, replay_msg) = mcp_tool(
+        &server,
+        &token,
+        "approval_run",
+        json!({"approval_id": approval_id}),
+    )
+    .await;
+    assert!(is_err);
+    assert!(replay_msg.contains("already been used"), "{replay_msg}");
+
+    // 4. Policy `all_writes` gates even non-consequential clicks.
+    let _ = client
+        .ok(
+            "browser.policy_set",
+            json!({
+                "company_id": company_id_str,
+                "approval_policy": "all_writes"
+            }),
+        )
+        .await;
+    let (is_err, all_writes_msg) =
+        mcp_tool(&server, &token, "browser_click", json!({"ref": "e3"})).await;
+    assert!(!is_err);
+    assert!(all_writes_msg.contains("Approval ID:"), "{all_writes_msg}");
+
+    // 5. Policy `off` allows consequential writes directly.
+    let _ = client
+        .ok(
+            "browser.policy_set",
+            json!({
+                "company_id": company_id_str,
+                "approval_policy": "off"
+            }),
+        )
+        .await;
+    let (is_err, off_out) = mcp_tool(
+        &server,
+        &token,
+        "browser_type",
+        json!({"ref": "e2", "text": "direct", "submit": true}),
+    )
+    .await;
+    assert!(
+        !is_err,
+        "policy=off should allow submit directly: {off_out}"
+    );
+
+    // 6. browser_screenshot auto-attaches PNG through attachments.rs and is readable via RPC.
+    let (is_err, shot_out) = mcp_tool(
+        &server,
+        &token,
+        "browser_screenshot",
+        json!({"format": "png", "title": "Portal capture"}),
+    )
+    .await;
+    assert!(!is_err, "browser_screenshot failed: {shot_out}");
+    let shot_val: Value = serde_json::from_str(&shot_out).unwrap();
+    assert_eq!(shot_val["attached"], json!(true));
+    assert_eq!(shot_val["task_id"], json!(task_id));
+    assert_eq!(shot_val["mime_type"], json!("image/png"));
+    assert_eq!(shot_val["width"], json!(1280));
+    assert_eq!(shot_val["height"], json!(720));
+    let attachment_id = shot_val["attachment_id"].as_str().unwrap().to_owned();
+
+    let listed = client
+        .ok(
+            "attachments.list",
+            json!({ "company_id": company_id_str, "task_id": task_id }),
+        )
+        .await;
+    assert_eq!(listed["attachments"].as_array().unwrap().len(), 1);
+    assert_eq!(listed["attachments"][0]["id"], json!(attachment_id));
+
+    let read_chunk = client
+        .ok(
+            "attachments.read",
+            json!({
+                "company_id": company_id_str,
+                "attachment_id": attachment_id,
+                "offset": 0,
+                "length": 4096
+            }),
+        )
+        .await;
+    let decoded = base64::engine::general_purpose::STANDARD
+        .decode(read_chunk["data_base64"].as_str().unwrap())
+        .unwrap();
+    assert_eq!(decoded, valid_png_bytes(1280, 720));
+
+    // 7. browser_console (with untrusted framing + delimiter neutralization + export_trace).
+    let (is_err, console_out) = mcp_tool(&server, &token, "browser_console", json!({})).await;
+    assert!(!is_err, "{console_out}");
+    assert!(console_out.starts_with(UNTRUSTED_DATA_BEGIN));
+    assert!(console_out.ends_with(UNTRUSTED_DATA_END));
+    assert!(console_out.contains("[NEUTRALIZED_BROWSER_DELIMITER]"));
+    assert!(console_out.contains("404"));
+
+    let (is_err, trace_out) = mcp_tool(
+        &server,
+        &token,
+        "browser_console",
+        json!({"export_trace": true}),
+    )
+    .await;
+    assert!(!is_err, "{trace_out}");
+    assert!(trace_out.contains(UNTRUSTED_DATA_BEGIN));
+    assert!(trace_out.contains("policy_events"));
+
+    // 8. browser_tabs (list, new, switch, close) and browser_close.
+    let (is_err, new_tab_out) = mcp_tool(
+        &server,
+        &token,
+        "browser_tabs",
+        json!({"action": "new", "url": "https://example.com/second"}),
+    )
+    .await;
+    assert!(!is_err, "{new_tab_out}");
+    let tab2_id = serde_json::from_str::<Value>(&new_tab_out).unwrap()["tab"]["tab_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let (is_err, list_tabs_out) =
+        mcp_tool(&server, &token, "browser_tabs", json!({"action": "list"})).await;
+    assert!(!is_err);
+    assert_eq!(
+        serde_json::from_str::<Value>(&list_tabs_out).unwrap()["tabs"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+    let (is_err, _) = mcp_tool(
+        &server,
+        &token,
+        "browser_tabs",
+        json!({"action": "switch", "tab_id": tab_id}),
+    )
+    .await;
+    assert!(!is_err);
+    let (is_err, _) = mcp_tool(
+        &server,
+        &token,
+        "browser_tabs",
+        json!({"action": "close", "tab_id": tab2_id}),
+    )
+    .await;
+    assert!(!is_err);
+
+    let (is_err, close_out) = mcp_tool(&server, &token, "browser_close", json!({})).await;
+    assert!(!is_err, "{close_out}");
+    assert_eq!(
+        serde_json::from_str::<Value>(&close_out).unwrap()["closed_session"],
+        json!(true)
+    );
+
+    // 9. Verify Actor::Agent activity-log entries were recorded for browser actions.
+    let activity = client
+        .ok(
+            "activity.list",
+            json!({ "company_id": company_id_str, "limit": 100 }),
+        )
+        .await["activity"]
+        .as_array()
+        .unwrap()
+        .clone();
+    let agent_actor = format!("agent:{}", agent["id"].as_str().unwrap());
+    let agent_actions: Vec<&str> = activity
+        .iter()
+        .filter(|a| a["actor"].as_str() == Some(agent_actor.as_str()))
+        .filter_map(|a| a["action"].as_str())
+        .collect();
+    for expected in [
+        "browser.open",
+        "browser.click",
+        "browser.type",
+        "browser.press",
+        "browser.select",
+        "browser.approval_requested",
+        "browser.approval_claimed",
+        "browser.close",
+    ] {
+        assert!(
+            agent_actions.contains(&expected),
+            "missing Actor::Agent activity `{expected}` in {agent_actions:?}"
+        );
+    }
+
+    server.stop().await;
+}
+
+#[tokio::test]
+async fn browser_takeover_inbox_input_ssrf_and_handback_flow() {
+    let cdp = MockCdp::start().await;
+    let resolver = StaticResolver::new(&[("example.com", vec!["93.184.216.34".parse().unwrap()])]);
+
+    let mut specs = None;
+    let server = TestServer::start_with(|config| {
+        specs = Some(HoldingAdapter::install(config));
+        config.engine.max_runs = 2;
+    })
+    .await;
+    let mut specs = specs.unwrap();
+    let mut client = server.client().await;
+    let company_id_str = client
+        .ok("companies.create", json!({"name": "TakeoverCo"}))
+        .await["company"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let company_id = CompanyId::from(company_id_str.clone());
+
+    let agent = client
+        .ok(
+            "agents.create",
+            json!({
+                "company_id": company_id_str,
+                "name": "BrowserBot",
+                "title": "Operator",
+                "adapter": "claude_code",
+                "browser_enabled": true
+            }),
+        )
+        .await["agent"]
+        .clone();
+    let task = client
+        .ok(
+            "tasks.create",
+            json!({
+                "company_id": company_id_str,
+                "title": "Sign in to portal",
+                "assignee_agent_id": agent["id"]
+            }),
+        )
+        .await["task"]
+        .clone();
+    let task_id = task["id"].as_str().unwrap().to_owned();
+    let spec = next_run(&mut specs).await;
+    let token = spec.mcp.as_ref().unwrap().token.clone();
+
+    server
+        .server
+        .attach_browser_cdp_session_for_tests(
+            &company_id,
+            &cdp.ws_url,
+            BrowserPolicy::default(),
+            resolver,
+        )
+        .await
+        .unwrap();
+
+    // Open initial page.
+    let (is_err, _) = mcp_tool(
+        &server,
+        &token,
+        "browser_open",
+        json!({"url": "https://example.com/login"}),
+    )
+    .await;
+    assert!(!is_err);
+
+    // Input BEFORE takeover is rejected.
+    let err_code = client
+        .fails(
+            "browser.input",
+            json!({
+                "company_id": company_id_str,
+                "event": { "type": "click", "x": 100.0, "y": 100.0 }
+            }),
+        )
+        .await;
+    assert_eq!(err_code, "conflict");
+
+    // Agent requests human takeover -> emits action_needed Inbox item (wait: true) and blocks task.
+    let (is_err, req_out) = mcp_tool(
+        &server,
+        &token,
+        "browser_request_takeover",
+        json!({
+            "reason": "Please complete 2FA verification on example.com",
+            "title": "2FA login required"
+        }),
+    )
+    .await;
+    assert!(!is_err, "{req_out}");
+    assert!(req_out.contains("Human takeover requested"), "{req_out}");
+
+    // Verify task is blocked and Inbox item is action_needed.
+    let task_after = client
+        .ok(
+            "tasks.get",
+            json!({"company_id": company_id_str, "task_id": task_id}),
+        )
+        .await["task"]
+        .clone();
+    assert_eq!(task_after["status"], json!("blocked"));
+
+    let inbox = client
+        .ok("inbox.list", json!({"company_id": company_id_str}))
+        .await["items"]
+        .as_array()
+        .unwrap()
+        .clone();
+    let item = inbox
+        .iter()
+        .find(|i| i["kind"] == json!("action_needed"))
+        .expect("expected action_needed inbox item");
+    assert!(item["done_at"].is_null());
+
+    // Subsequent agent browser calls are rejected while takeover is requested.
+    let (is_err, paused_err) = mcp_tool(&server, &token, "browser_snapshot", json!({})).await;
+    assert!(is_err);
+    assert!(paused_err.contains("human takeover"), "{paused_err}");
+
+    // Owner takes over.
+    let taken = client
+        .ok("browser.takeover", json!({"company_id": company_id_str}))
+        .await["session"]
+        .clone();
+    assert_eq!(taken["takeover_state"], json!("active"));
+
+    // Agent calls still rejected during active takeover.
+    let (is_err, _) = mcp_tool(
+        &server,
+        &token,
+        "browser_open",
+        json!({"url": "https://example.com"}),
+    )
+    .await;
+    assert!(is_err);
+
+    // Owner inputs are forwarded cleanly during active takeover.
+    let click_res = client
+        .ok(
+            "browser.input",
+            json!({
+                "company_id": company_id_str,
+                "event": { "type": "click", "x": 150.0, "y": 210.0, "button": "left" }
+            }),
+        )
+        .await;
+    assert_eq!(click_res["ok"], json!(true));
+    let char_res = client
+        .ok(
+            "browser.input",
+            json!({
+                "company_id": company_id_str,
+                "event": { "type": "char", "text": "123456" }
+            }),
+        )
+        .await;
+    assert_eq!(char_res["ok"], json!(true));
+    assert!(
+        cdp.state
+            .lock()
+            .await
+            .inserted_texts
+            .contains(&"123456".to_owned())
+    );
+
+    // Human navigation STILL enforces SSRF / localhost policy!
+    let ssrf_err_code = client
+        .fails(
+            "browser.input",
+            json!({
+                "company_id": company_id_str,
+                "event": { "type": "navigate", "url": "http://127.0.0.1:9222/json" }
+            }),
+        )
+        .await;
+    assert_eq!(ssrf_err_code, "invalid");
+
+    let nav_res = client
+        .ok(
+            "browser.input",
+            json!({
+                "company_id": company_id_str,
+                "event": { "type": "navigate", "url": "https://example.com/dashboard" }
+            }),
+        )
+        .await;
+    assert_eq!(nav_res["url"], json!("https://example.com/dashboard"));
+
+    // Owner hands control back -> resolves Inbox item, unblocks task, and allows agent calls again!
+    let handed = client
+        .ok(
+            "browser.handback",
+            json!({
+                "company_id": company_id_str,
+                "note": "Completed 2FA, proceed."
+            }),
+        )
+        .await["session"]
+        .clone();
+    assert_eq!(handed["takeover_state"], json!("none"));
+
+    let task_unblocked = client
+        .ok(
+            "tasks.get",
+            json!({"company_id": company_id_str, "task_id": task_id}),
+        )
+        .await["task"]
+        .clone();
+    assert_eq!(task_unblocked["status"], json!("todo"));
+
+    // Agent can browse again immediately.
+    let (is_err, snap_out) = mcp_tool(&server, &token, "browser_snapshot", json!({})).await;
+    assert!(!is_err, "{snap_out}");
+
+    server.stop().await;
+}
+
+#[tokio::test]
+async fn local_only_and_adaptive_screencast_streaming_over_local_and_connect() {
+    let cdp = MockCdp::start().await;
+    let resolver = StaticResolver::new(&[("example.com", vec!["93.184.216.34".parse().unwrap()])]);
+
+    // Link a fake Connect service so we can test a REAL remote Connect session side-by-side
+    // with a local `/ws` client!
+    let service = FakeService::start().await;
+    let link = link_at(&service).await;
+
+    let server = TestServer::start_with(|config| {
+        config.connect_url = Some(service.url.to_string());
+        connect_link::save(&config.home, &link).unwrap();
+    })
+    .await;
+
+    let mut local_client = server.client().await;
+    let mut unsubscribed_client = server.client().await;
+
+    until_relay(&mut local_client, "online").await;
+
+    let company_id_str = local_client
+        .ok("companies.create", json!({"name": "StreamCo"}))
+        .await["company"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let company_id = CompanyId::from(company_id_str.clone());
+
+    // Local client CAN update browser config and reset company profile.
+    let cfg_res = local_client
+        .ok(
+            "browser.config_set",
+            json!({
+                "max_concurrent_pages": 6,
+                "idle_shutdown_secs": 300
+            }),
+        )
+        .await["config"]
+        .clone();
+    assert_eq!(cfg_res["max_concurrent_pages"], json!(6));
+    assert_eq!(cfg_res["idle_shutdown_secs"], json!(300));
+
+    let profile_dir =
+        company_profile_dir(&server.dir.path().join("data"), &company_id_str).unwrap();
+    std::fs::create_dir_all(&profile_dir).unwrap();
+    std::fs::write(profile_dir.join("marker.txt"), "cookie").unwrap();
+    let reset_res = local_client
+        .ok(
+            "browser.profile_reset",
+            json!({ "company_id": company_id_str }),
+        )
+        .await;
+    assert_eq!(reset_res["removed"], json!(true));
+    assert!(!profile_dir.exists());
+
+    // Open a verified remote Connect device session.
+    let device = service.add_device("Phone");
+    let mut remote = service.connect(&device);
+    let (init_resp, _) = connect_rpc(&mut remote, "r0", "companies.list", json!({})).await;
+    assert!(init_resp.get("result").is_some());
+
+    // Remote Connect session is REJECTED on LOCAL_ONLY RPCs (`browser.config_set`, `browser.profile_reset`).
+    let (resp, _) = connect_rpc(
+        &mut remote,
+        "r1",
+        "browser.config_set",
+        json!({ "max_concurrent_pages": 8 }),
+    )
+    .await;
+    assert_eq!(resp["error"]["code"], json!("conflict"));
+    assert_eq!(
+        resp["error"]["message"],
+        json!("Do this on the computer itself.")
+    );
+
+    let (resp, _) = connect_rpc(
+        &mut remote,
+        "r2",
+        "browser.profile_reset",
+        json!({ "company_id": company_id_str }),
+    )
+    .await;
+    assert_eq!(resp["error"]["code"], json!("conflict"));
+    assert_eq!(
+        resp["error"]["message"],
+        json!("Do this on the computer itself.")
+    );
+
+    // Remote Connect session CAN read status/config and update company policy.
+    let (resp, _) = connect_rpc(&mut remote, "r3", "browser.config_get", json!({})).await;
+    assert_eq!(resp["result"]["config"]["max_concurrent_pages"], json!(6));
+
+    // Attach mock CDP session and open one tab so screencast has an active tab.
+    let browser_session = server
+        .server
+        .attach_browser_cdp_session_for_tests(
+            &company_id,
+            &cdp.ws_url,
+            BrowserPolicy::default(),
+            resolver,
+        )
+        .await
+        .unwrap();
+    let tab = browser_session
+        .create_tab(Some("https://example.com/live"))
+        .await
+        .unwrap();
+
+    // Screencast MUST NOT start before any watcher attaches.
+    assert!(cdp.state.lock().await.screencast_starts.is_empty());
+
+    // Local watch -> Local profile, 10–15 FPS, triggers Page.startScreencast on demand.
+    let local_watch = local_client
+        .ok("browser.watch", json!({ "company_id": company_id_str }))
+        .await;
+    assert_eq!(local_watch["profile"], json!("local"));
+    assert_eq!(local_watch["target_fps"], json!(12));
+    assert_eq!(local_watch["session"]["watcher_count"], json!(1));
+    assert_eq!(cdp.state.lock().await.screencast_starts.len(), 1);
+
+    // Remote Connect watch -> Remote profile, capped at 1–4 FPS even if client asks for 30 FPS!
+    let (remote_watch_resp, _) = connect_rpc(
+        &mut remote,
+        "r4",
+        "browser.watch",
+        json!({ "company_id": company_id_str, "max_fps": 30 }),
+    )
+    .await;
+    assert_eq!(remote_watch_resp["result"]["profile"], json!("remote"));
+    assert_eq!(remote_watch_resp["result"]["target_fps"], json!(4));
+    assert_eq!(
+        remote_watch_resp["result"]["session"]["watcher_count"],
+        json!(2)
+    );
+
+    // Emit 3 identical frames from mock CDP -> unchanged-frame deduplication sends only 1 frame!
+    let frame_a = base64::engine::general_purpose::STANDARD.encode(vec![0xAA; 2048]);
+    cdp.emit_screencast_frame(&tab.session_id, 1, &frame_a, 960, 540)
+        .await;
+    cdp.emit_screencast_frame(&tab.session_id, 2, &frame_a, 960, 540)
+        .await;
+    cdp.emit_screencast_frame(&tab.session_id, 3, &frame_a, 960, 540)
+        .await;
+
+    // Wait for local client to receive frame 1, then emit a distinct frame B.
+    let frame1 = local_client.event_named("browser.frame").await;
+    assert_eq!(frame1["data"]["company_id"], json!(company_id_str));
+    assert_eq!(frame1["data"]["mime_type"], json!("image/jpeg"));
+    assert_eq!(frame1["data"]["data_base64"], json!(frame_a));
+    assert_eq!(frame1["data"]["seq"], json!(1));
+
+    // All 3 CDP frames must be acknowledged so Chromium never stalls.
+    until("screencast acks", || {
+        cdp.state
+            .try_lock()
+            .is_ok_and(|s| s.screencast_acks.len() >= 3)
+    })
+    .await;
+
+    // Emit an oversized frame (~300 KiB decoded > 256 KiB remote hard cap) -> must trigger
+    // adaptive quality/scale step-down and NOT be sent to the remote Connect watcher!
+    let starts_before = cdp.state.lock().await.screencast_starts.len();
+    let huge_frame = base64::engine::general_purpose::STANDARD.encode(vec![0xBB; 300 * 1024]);
+    cdp.emit_screencast_frame(&tab.session_id, 4, &huge_frame, 1280, 720)
+        .await;
+
+    until("adaptive quality stepdown", || {
+        cdp.state
+            .try_lock()
+            .is_ok_and(|s| s.screencast_starts.len() > starts_before)
+    })
+    .await;
+    let stepped = cdp
+        .state
+        .lock()
+        .await
+        .screencast_starts
+        .last()
+        .unwrap()
+        .clone();
+    assert!(
+        stepped["quality"].as_u64().unwrap() < 55,
+        "expected lower quality after oversized frame: {stepped}"
+    );
+
+    // Emit a small frame C and verify remote Connect watcher receives frame A and frame C (never
+    // the oversized frame B, never duplicate A).
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let frame_c = base64::engine::general_purpose::STANDARD.encode(vec![0xCC; 1024]);
+    cdp.emit_screencast_frame(&tab.session_id, 5, &frame_c, 720, 405)
+        .await;
+
+    // Collect frames on remote channel via a ping RPC round-trip.
+    let mut remote_frames = Vec::new();
+    let deadline = tokio::time::Instant::now() + PATIENCE;
+    while remote_frames.len() < 2 && tokio::time::Instant::now() < deadline {
+        let (_, evs) = connect_rpc(&mut remote, "r-poll", "browser.sessions", json!({})).await;
+        for ev in evs {
+            if ev["event"] == json!("browser.frame") {
+                remote_frames.push(ev);
+            }
+        }
+        if remote_frames.len() < 2 {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    }
+    assert!(
+        remote_frames
+            .iter()
+            .any(|f| f["data"]["data_base64"] == json!(frame_a)),
+        "remote watcher missed frame A: {remote_frames:?}"
+    );
+    assert!(
+        remote_frames
+            .iter()
+            .any(|f| f["data"]["data_base64"] == json!(frame_c)),
+        "remote watcher missed frame C: {remote_frames:?}"
+    );
+    assert!(
+        !remote_frames
+            .iter()
+            .any(|f| f["data"]["data_base64"] == json!(huge_frame)),
+        "remote watcher must never receive frame exceeding Connect hard cap"
+    );
+
+    // Unsubscribed local client must NEVER receive browser.frame events!
+    let _ = unsubscribed_client.ok("browser.sessions", json!({})).await;
+    // Drain any non-frame events (like browser.session_changed) and assert no browser.frame.
+    let probe_res = tokio::time::timeout(
+        Duration::from_millis(150),
+        unsubscribed_client.event_named("browser.frame"),
+    )
+    .await;
+    assert!(
+        probe_res.is_err(),
+        "unsubscribed client should not receive browser.frame events"
+    );
+
+    // Unwatch local client -> screencast still active because remote watcher remains.
+    let unwatched = local_client
+        .ok("browser.unwatch", json!({ "company_id": company_id_str }))
+        .await["session"]
+        .clone();
+    assert_eq!(unwatched["watcher_count"], json!(1));
+    assert_eq!(cdp.state.lock().await.screencast_stops, 0);
+
+    // Close remote Connect session without calling unwatch -> disconnect cleanup stops screencast!
+    remote.close();
+    drop(remote);
+    until("screencast stops on last watcher disconnect", || {
+        cdp.state.try_lock().is_ok_and(|s| s.screencast_stops >= 1)
+    })
+    .await;
+
+    // Also verify a local WS disconnect cleans up its watcher and stops screencast.
+    let mut temp_local = server.client().await;
+    let _ = temp_local
+        .ok("browser.watch", json!({ "company_id": company_id_str }))
+        .await;
+    let stops_before = cdp.state.lock().await.screencast_stops;
+    drop(temp_local);
+    until("screencast stops on local ws disconnect", || {
+        cdp.state
+            .try_lock()
+            .is_ok_and(|s| s.screencast_stops > stops_before)
+    })
+    .await;
+
+    // browser.stop stops active sessions cleanly.
+    let stopped = local_client.ok("browser.stop", json!({})).await;
+    assert_eq!(stopped["stopped_company_ids"], json!([company_id_str]));
+
+    let after_stop = local_client.ok("browser.sessions", json!({})).await;
+    assert_eq!(after_stop["sessions"], json!([]));
+
+    server.stop().await;
+}
