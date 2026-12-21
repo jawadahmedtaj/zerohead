@@ -33,8 +33,8 @@ pub use input::{
     ParsedKeyChord, ScreencastFrame, image_dimensions, parse_key_chord,
 };
 pub use runtime::{
-    BrowserManager, BrowserSession, LaunchOptions, StopReport, TabInfo, company_profile_dir,
-    list_company_profiles, list_runtime_processes, remove_company_profile_dir,
+    BrowserManager, BrowserSession, LaunchOptions, StopReport, TabInfo, build_chromium_launch_args,
+    company_profile_dir, list_company_profiles, list_runtime_processes, remove_company_profile_dir,
     runtime_metadata_dir, stop_managed_browsers, validate_company_id,
 };
 pub use security::{

@@ -356,7 +356,10 @@ pub async fn validate_navigation_url(
             } else {
                 let ips = resolver.resolve(&host_owned, port).await?;
                 for ip in &ips {
-                    check_ip_allowed(*ip, policy.allow_localhost, url.as_str())?;
+                    // Loopback is strictly limited to explicit `localhost`, `*.localhost`,
+                    // `127.0.0.1`, `::1`, and `::ffff:127.0.0.1` (`plan/49` §4.3); never allow
+                    // external domains resolving to loopback (DNS rebinding / `*.nip.io` pivoting).
+                    check_ip_allowed(*ip, false, url.as_str())?;
                 }
                 ips
             }
@@ -832,6 +835,62 @@ mod tests {
                 .await,
             Err(BrowserError::SsrfBlocked { .. })
         ));
+    }
+
+    #[tokio::test]
+    async fn allow_localhost_blocks_external_domains_resolving_to_loopback() {
+        let loopback_v4: IpAddr = "127.0.0.1".parse().unwrap();
+        let loopback_v6: IpAddr = "::1".parse().unwrap();
+        let mapped_v4: IpAddr = "::ffff:127.0.0.1".parse().unwrap();
+        let resolver = StaticResolver::new(&[
+            ("127.0.0.1.nip.io", vec![loopback_v4]),
+            ("rebind-v6.attacker.test", vec![loopback_v6]),
+            ("mapped.attacker.test", vec![mapped_v4]),
+            ("localhost", vec![loopback_v4]),
+            ("dev.localhost", vec![loopback_v6]),
+        ]);
+        let local_policy = BrowserPolicy {
+            allow_localhost: true,
+            ..Default::default()
+        };
+
+        // Explicit localhost / *.localhost / loopback literals still work.
+        assert!(
+            validate_navigation_url("http://localhost:3000", &local_policy, &resolver)
+                .await
+                .is_ok()
+        );
+        assert!(
+            validate_navigation_url("http://dev.localhost:3000", &local_policy, &resolver)
+                .await
+                .is_ok()
+        );
+        assert!(
+            validate_navigation_url("http://127.0.0.1:3000", &local_policy, &resolver)
+                .await
+                .is_ok()
+        );
+        assert!(
+            validate_navigation_url("http://[::1]:3000", &local_policy, &resolver)
+                .await
+                .is_ok()
+        );
+
+        // External domains resolving to loopback (DNS rebinding / *.nip.io) are blocked even
+        // when allow_localhost is enabled.
+        for external in [
+            "http://127.0.0.1.nip.io:8080/",
+            "https://rebind-v6.attacker.test/admin",
+            "http://mapped.attacker.test/",
+        ] {
+            assert!(
+                matches!(
+                    validate_navigation_url(external, &local_policy, &resolver).await,
+                    Err(BrowserError::SsrfBlocked { .. })
+                ),
+                "expected {external} to be SSRF-blocked even with allow_localhost=true"
+            );
+        }
     }
 
     #[test]

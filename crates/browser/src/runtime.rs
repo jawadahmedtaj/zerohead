@@ -678,6 +678,19 @@ impl BrowserSession {
                     }),
                 )
                 .await?;
+            // Auto-attach to popup / child targets (window.open, target="_blank", OOPIFs) paused
+            // on start so Fetch.enable and URL policy checks always run before any request fires.
+            self.cdp
+                .send_to_session(
+                    &session_id,
+                    "Target.setAutoAttach",
+                    json!({
+                        "autoAttach": true,
+                        "waitForDebuggerOnStart": true,
+                        "flatten": true
+                    }),
+                )
+                .await?;
             Ok(())
         }
         .await;
@@ -687,8 +700,11 @@ impl BrowserSession {
             return Err(err);
         }
 
-        if let Some(validated) = validated_initial {
-            self.navigate(&tab_id, validated.url.as_str()).await?;
+        if let Some(validated) = validated_initial
+            && let Err(err) = self.navigate(&tab_id, validated.url.as_str()).await
+        {
+            let _ = self.close_tab(&tab_id).await;
+            return Err(err);
         }
 
         let st = self.state.lock().await;
@@ -1795,6 +1811,25 @@ async fn handle_cdp_event(
     };
 
     match event.method.as_str() {
+        "Target.attachedToTarget" => {
+            let cdp = cdp.clone();
+            let policy = Arc::clone(policy);
+            let resolver = Arc::clone(resolver);
+            let state = Arc::clone(state);
+            let diagnostics = Arc::clone(diagnostics);
+            tokio::spawn(async move {
+                handle_target_attached(
+                    &cdp,
+                    &tab_id,
+                    &event.params,
+                    &policy,
+                    &resolver,
+                    &state,
+                    &diagnostics,
+                )
+                .await;
+            });
+        }
         "Fetch.requestPaused" => {
             let Some(session_id) = event.session_id.clone() else {
                 return;
@@ -1892,6 +1927,140 @@ async fn handle_cdp_event(
                 .ingest_cdp_event(&tab_id, &event.method, &event.params);
         }
         _ => {}
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn handle_target_attached(
+    cdp: &CdpClient,
+    parent_tab_id: &str,
+    params: &Value,
+    policy: &Arc<RwLock<BrowserPolicy>>,
+    resolver: &Arc<dyn HostResolver>,
+    state: &Arc<Mutex<SessionInnerState>>,
+    diagnostics: &Arc<Mutex<DiagnosticsCollector>>,
+) {
+    let Some(child_session_id) = params.get("sessionId").and_then(Value::as_str) else {
+        return;
+    };
+    let target_info = params.get("targetInfo");
+    let target_id = target_info
+        .and_then(|info| info.get("targetId"))
+        .and_then(Value::as_str);
+    let target_type = target_info
+        .and_then(|info| info.get("type"))
+        .and_then(Value::as_str)
+        .unwrap_or("page");
+    let target_url = target_info
+        .and_then(|info| info.get("url"))
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    let waiting_for_debugger = params
+        .get("waitingForDebugger")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+
+    // Ignore targets we already manage directly via `create_tab`.
+    if let Some(tid) = target_id {
+        let already_managed = state
+            .lock()
+            .await
+            .tabs
+            .iter()
+            .any(|tab| tab.target_id == tid);
+        if already_managed {
+            if waiting_for_debugger {
+                let _ = cdp
+                    .send_to_session(
+                        child_session_id,
+                        "Runtime.runIfWaitingForDebugger",
+                        json!({}),
+                    )
+                    .await;
+            }
+            return;
+        }
+    }
+
+    // Fail closed if the popup/child target already carries a disallowed URL.
+    if !target_url.is_empty() && target_url != "about:blank" {
+        let current_policy = policy.read().await.clone();
+        if let Err(err) =
+            validate_navigation_url(target_url, &current_policy, resolver.as_ref()).await
+        {
+            let reason = err.to_string();
+            diagnostics
+                .lock()
+                .await
+                .push_policy_event(parent_tab_id, target_url, false, &reason);
+            if let Some(tid) = target_id {
+                let _ = cdp
+                    .send("Target.closeTarget", json!({ "targetId": tid }))
+                    .await;
+            }
+            return;
+        }
+    }
+
+    // Attach Fetch interception and recursive auto-attach before resuming the child target.
+    let fetch_ok = cdp
+        .send_to_session(
+            child_session_id,
+            "Fetch.enable",
+            json!({
+                "patterns": [{
+                    "urlPattern": "*",
+                    "requestStage": "Request"
+                }]
+            }),
+        )
+        .await
+        .is_ok();
+    if !fetch_ok {
+        diagnostics.lock().await.push_policy_event(
+            parent_tab_id,
+            target_url,
+            false,
+            "failed to enable Fetch interception on child target; closing fail-closed",
+        );
+        if let Some(tid) = target_id {
+            let _ = cdp
+                .send("Target.closeTarget", json!({ "targetId": tid }))
+                .await;
+        }
+        return;
+    }
+
+    let _ = cdp
+        .send_to_session(
+            child_session_id,
+            "Target.setAutoAttach",
+            json!({
+                "autoAttach": true,
+                "waitForDebuggerOnStart": true,
+                "flatten": true
+            }),
+        )
+        .await;
+
+    // For unapproved popup pages (`window.open` / `target="_blank"`), also enforce Fetch checks
+    // (already armed above) and record the session mapping so diagnostics/blocks attribute cleanly.
+    if target_type == "page" || target_type == "iframe" {
+        state
+            .lock()
+            .await
+            .session_to_tab
+            .insert(child_session_id.to_owned(), parent_tab_id.to_owned());
+    }
+
+    if waiting_for_debugger {
+        let _ = cdp
+            .send_to_session(
+                child_session_id,
+                "Runtime.runIfWaitingForDebugger",
+                json!({}),
+            )
+            .await;
     }
 }
 
@@ -2000,6 +2169,33 @@ async fn handle_fetch_request_paused(
                 .await;
         }
     }
+}
+
+/// Builds the Chromium CLI argument list for a Zerohead-managed company profile.
+///
+/// Popup blocking remains enabled (never passes `--disable-popup-blocking`) so webpages cannot
+/// silently open unapproved popup windows.
+pub fn build_chromium_launch_args(profile_arg: &str, options: &LaunchOptions) -> Vec<String> {
+    let mut args = vec![
+        format!("--user-data-dir={profile_arg}"),
+        "--remote-debugging-port=0".to_owned(),
+        "--remote-debugging-address=127.0.0.1".to_owned(),
+        "--no-first-run".to_owned(),
+        "--no-default-browser-check".to_owned(),
+        "--disable-background-networking".to_owned(),
+        "--disable-sync".to_owned(),
+        "--disable-extensions".to_owned(),
+        "--disable-default-apps".to_owned(),
+        "--disable-component-update".to_owned(),
+        "--metrics-recording-only".to_owned(),
+        "--mute-audio".to_owned(),
+    ];
+    if options.headless {
+        args.push("--headless=new".to_owned());
+    }
+    args.extend(options.extra_args.iter().cloned());
+    args.push("about:blank".to_owned());
+    args
 }
 
 /// Unified manager owning at most one managed Chromium process per active company profile,
@@ -2143,26 +2339,9 @@ impl BrowserManager {
         let profile_arg = format_profile_dir_for_binary(&binary_path, &profile_dir);
 
         let mut cmd = Command::new(&binary_path);
-        cmd.arg(format!("--user-data-dir={profile_arg}"))
-            .arg("--remote-debugging-port=0")
-            .arg("--remote-debugging-address=127.0.0.1")
-            .arg("--no-first-run")
-            .arg("--no-default-browser-check")
-            .arg("--disable-background-networking")
-            .arg("--disable-sync")
-            .arg("--disable-extensions")
-            .arg("--disable-default-apps")
-            .arg("--disable-component-update")
-            .arg("--disable-popup-blocking")
-            .arg("--metrics-recording-only")
-            .arg("--mute-audio");
-        if options.headless {
-            cmd.arg("--headless=new");
+        for arg in build_chromium_launch_args(&profile_arg, &options) {
+            cmd.arg(arg);
         }
-        for extra in &options.extra_args {
-            cmd.arg(extra);
-        }
-        cmd.arg("about:blank");
 
         cmd.stdin(Stdio::null())
             .stdout(Stdio::null())
