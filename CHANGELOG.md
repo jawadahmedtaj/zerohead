@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.23.1] - 2026-12-21
+
+### Changed
+
+- **Navigation cleanup:** Removed **Assistants** from the web desktop sidebar, mobile bottom tabs, mobile **More** menu, and terminal UI navigation and hotkey.
+- **Direct independent agent routing:** Independent agents in the sidebar and **Ctrl/Cmd+K** search now route directly to `/agents/:id`.
+- **Mobile Team access:** Kept **Team** reachable in the mobile **More** menu when **Chat** holds the third phone tab slot.
+- **Compatibility preserved:** Preserved `/assistants` deep links, `assistants.*` RPCs, and SQLite schema compatibility.
+
 ## [0.23.0] - 2026-12-20
 
 ### Added
