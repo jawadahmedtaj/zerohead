@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.24.0] - 2026-12-21
+
+### Added
+
+- **App-wide voice dictation across the web app:** Shared microphone dictation control across every primary composer and textarea (Chat, Tasks and comments, Inbox replies, Approval reasons, Quick Capture, Memory and Skills editors, Run feedback, Agent instructions, and Routines) with cursor-aware text insertion, zero-company mode and Connect support, and a setup popover linking directly to **Settings → Tools & integrations → Voice** when voice is not yet configured.
+- **`whisper-cli` GGML model checks, in-app local installer, and CLI parity (API level 61):** First-class `whisper_model_path` (`-m`) support and managed `<data dir>/voice/` auto-discovery, structured voice readiness checks (executable probe, GGML model header validation, optional `ffmpeg`/`ffprobe` status, and end-to-end silent-WAV test transcription), local-only in-app installer for `whisper-cli` and GGML models (`base`, `base.en`, `tiny.en`) with live progress, cancellation, and copyable manual fallbacks, zero-company `capture.audio_*` support, and `zerohead voice check` / `zerohead voice install` CLI commands.
+
+### Changed
+
+- **Documentation:** Added the Voice dictation guide (`/docs/using-zerohead/voice-dictation`) and updated CLI, Settings, Chat, Chat bridge, and Company memory docs.
+
 ## [0.23.1] - 2026-12-21
 
 ### Changed
