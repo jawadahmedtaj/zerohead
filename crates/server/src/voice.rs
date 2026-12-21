@@ -7,11 +7,10 @@
 //! keys under `<data dir>/connector.key` with AAD `["instance", "voice", "transcription_key"]`
 //! (keeping read compatibility with `["instance", "chat_bridge", "transcription_key"]`).
 
-use std::io::Write as _;
+use std::io::{Read as _, Write as _};
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus, Stdio};
-#[cfg(feature = "test-chat")]
-use std::sync::Mutex as StdMutex;
+use std::sync::{Arc, Mutex as StdMutex};
 use std::time::{Duration, Instant};
 
 use serde_json::Value;
@@ -19,14 +18,22 @@ use tokio::sync::broadcast;
 use tokio_util::sync::CancellationToken;
 use zerohead_connectors::{Secret, SecretKey, VaultError, open_zeroizing, seal};
 use zerohead_core::{
-    DEFAULT_VOICE_PROVIDER, RpcError, VoiceConfigureParams, VoiceMode, VoiceStatus, VoiceTestResult,
+    DEFAULT_VOICE_PROVIDER, RpcError, VoiceCheckStatus, VoiceConfigureParams, VoiceDiscoverySource,
+    VoiceInstallCancelResult, VoiceInstallParams, VoiceInstallPhase, VoiceInstallResult,
+    VoiceInstallState, VoiceInstallTarget, VoiceMode, VoiceReadinessCheck, VoiceStatus,
+    VoiceTestResult,
 };
-use zerohead_store::VoiceConfigWrite;
+use zerohead_store::{StoredVoiceConfig, VoiceConfigWrite};
 use zeroize::Zeroizing;
 
 use crate::AppState;
 use crate::composio::blocking;
 use crate::rpc::{self, Outcome};
+pub use crate::voice_install::{
+    DEFAULT_MODEL_PRESET_ID, InstallFailure, InstallUrls, MODEL_PRESETS, ModelPresetSpec,
+    WHISPER_BINARY_NAME, detect_binary_install_support, find_model_preset, list_model_presets,
+    managed_whisper_binary_path, run_install_blocking, voice_bin_dir, voice_dir, voice_models_dir,
+};
 
 /// Maximum accepted voice audio size (10 MiB).
 pub(crate) const MAX_VOICE_BYTES: usize = 10 * 1024 * 1024;
@@ -42,8 +49,20 @@ const LOCAL_WHISPER_TIMEOUT: Duration = Duration::from_secs(120);
 const FFPROBE_TIMEOUT: Duration = Duration::from_secs(10);
 /// Maximum wall-clock time for upstream OpenAI-compatible HTTP transcription.
 const API_VOICE_TIMEOUT: Duration = Duration::from_secs(60);
-/// Maximum wall-clock time for `whisper-cli --help` during `voice.test`.
-const WHISPER_TEST_TIMEOUT: Duration = Duration::from_secs(10);
+/// Maximum wall-clock time for `whisper-cli --help` readiness probe.
+const WHISPER_PROBE_TIMEOUT: Duration = Duration::from_secs(5);
+/// Maximum wall-clock time for end-to-end `voice.test` silent-WAV transcription.
+const WHISPER_TEST_TIMEOUT: Duration = Duration::from_secs(30);
+/// Standard Homebrew binary directories checked in addition to `PATH` on Unix.
+#[cfg(unix)]
+const EXTRA_BIN_DIRS: &[&str] = &[
+    "/opt/homebrew/bin",
+    "/usr/local/bin",
+    "/home/linuxbrew/.linuxbrew/bin",
+];
+/// `whisper.cpp` GGML model file magic (`0x67676d6c`, little-endian `"lmgg"` / big-endian `"ggml"`).
+const GGML_MAGIC_LE: [u8; 4] = 0x67676d6cu32.to_le_bytes();
+const GGML_MAGIC_BE: [u8; 4] = 0x67676d6cu32.to_be_bytes();
 /// Maximum bytes retained from subprocess `stdout` (remaining bytes are drained to EOF).
 const MAX_STDOUT_CAPTURE: usize = 1024 * 1024;
 /// Maximum bytes retained from subprocess `stderr` (remaining bytes are drained to EOF).
@@ -317,13 +336,17 @@ pub(crate) fn check_flac_duration(bytes: &[u8]) -> Result<Option<u32>, VoiceErro
 
 const DURATION_UNVERIFIED_MSG: &str = "could not verify audio duration; install ffprobe or ffmpeg, or send WAV/FLAC with known duration";
 
-fn binary_available(program: &str) -> bool {
+fn resolve_command_path(program: &str) -> Option<PathBuf> {
     let candidate = Path::new(program);
     if candidate.components().count() > 1 {
-        candidate.is_file()
+        candidate.is_file().then(|| candidate.to_path_buf())
     } else {
-        find_in_path(program)
+        find_binary_in_path_and_brew(program)
     }
+}
+
+fn binary_available(program: &str) -> bool {
+    resolve_command_path(program).is_some()
 }
 
 /// Probes duration of a compressed or streamed audio file using `ffprobe_bin`.
@@ -338,9 +361,9 @@ fn probe_compressed_duration_with(
     deadline: Instant,
     cancel: &CancellationToken,
 ) -> Result<Option<f64>, VoiceError> {
-    if !binary_available(ffprobe_bin) {
+    let Some(ffprobe_path) = resolve_command_path(ffprobe_bin) else {
         return Ok(None);
-    }
+    };
     let _owned_temp;
     let probe_path = match existing_path {
         Some(p) => p,
@@ -350,7 +373,7 @@ fn probe_compressed_duration_with(
         }
     };
     let probe_deadline = deadline.min(Instant::now() + FFPROBE_TIMEOUT);
-    let mut cmd = Command::new(ffprobe_bin);
+    let mut cmd = Command::new(&ffprobe_path);
     cmd.arg("-v")
         .arg("error")
         .arg("-show_entries")
@@ -463,19 +486,33 @@ pub(crate) fn open_voice_key(
         .or_else(|_| open_zeroizing(key, &LEGACY_VOICE_KEY_CONTEXT, sealed))
 }
 
-/// Broadcast channel for `voice.changed` install events.
+struct VoiceInstallRuntime {
+    state: Option<VoiceInstallState>,
+    active_cancel: Option<CancellationToken>,
+}
+
+/// Broadcast channel for `voice.changed` install events and active install state.
 pub(crate) struct VoiceRuntime {
     changes: broadcast::Sender<VoiceStatus>,
+    install: Arc<StdMutex<VoiceInstallRuntime>>,
     #[cfg(feature = "test-chat")]
     api_url_override: StdMutex<Option<String>>,
+    #[cfg(feature = "test-chat")]
+    install_urls_override: StdMutex<Option<InstallUrls>>,
 }
 
 impl VoiceRuntime {
     pub(crate) fn new() -> Self {
         Self {
-            changes: broadcast::channel(16).0,
+            changes: broadcast::channel(32).0,
+            install: Arc::new(StdMutex::new(VoiceInstallRuntime {
+                state: None,
+                active_cancel: None,
+            })),
             #[cfg(feature = "test-chat")]
             api_url_override: StdMutex::new(None),
+            #[cfg(feature = "test-chat")]
+            install_urls_override: StdMutex::new(None),
         }
     }
 
@@ -487,12 +524,38 @@ impl VoiceRuntime {
         let _ = self.changes.send(status);
     }
 
+    pub(crate) fn install_state(&self) -> Option<VoiceInstallState> {
+        self.install
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .state
+            .clone()
+    }
+
+    pub(crate) fn cancel_active_install(&self) -> bool {
+        let guard = self.install.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(token) = guard.active_cancel.as_ref() {
+            token.cancel();
+            true
+        } else {
+            false
+        }
+    }
+
     #[cfg(feature = "test-chat")]
     pub(crate) fn point_api_at(&self, base_url: String) {
         *self
             .api_url_override
             .lock()
             .unwrap_or_else(|e| e.into_inner()) = Some(base_url);
+    }
+
+    #[cfg(feature = "test-chat")]
+    pub(crate) fn point_install_at(&self, urls: InstallUrls) {
+        *self
+            .install_urls_override
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = Some(urls);
     }
 
     #[cfg(feature = "test-chat")]
@@ -506,6 +569,20 @@ impl VoiceRuntime {
     #[cfg(not(feature = "test-chat"))]
     pub(crate) fn api_url_override(&self) -> Option<String> {
         None
+    }
+
+    #[cfg(feature = "test-chat")]
+    pub(crate) fn install_urls(&self) -> InstallUrls {
+        self.install_urls_override
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+            .unwrap_or_default()
+    }
+
+    #[cfg(not(feature = "test-chat"))]
+    pub(crate) fn install_urls(&self) -> InstallUrls {
+        InstallUrls::default()
     }
 }
 
@@ -687,36 +764,605 @@ pub(crate) fn check_voice_bounds(
     Ok(())
 }
 
-/// Returns `true` if `whisper_path` (or `whisper-cli` on `PATH`) resolves to an existing file.
-pub(crate) fn detect_whisper(whisper_path: Option<&str>) -> bool {
-    let program = whisper_path
-        .map(str::trim)
-        .filter(|p| !p.is_empty())
-        .unwrap_or("whisper-cli");
-    let candidate = Path::new(program);
-    if candidate.components().count() > 1 {
-        return candidate.is_file();
+/// Searches `PATH` and standard Homebrew binary prefixes on Unix for `program`.
+pub(crate) fn find_binary_in_path_and_brew(program: &str) -> Option<PathBuf> {
+    let mut dirs: Vec<PathBuf> = Vec::new();
+    if let Some(path_var) = std::env::var_os("PATH") {
+        dirs.extend(std::env::split_paths(&path_var));
     }
-    find_in_path(program)
-}
-
-fn find_in_path(program: &str) -> bool {
-    let Some(path_var) = std::env::var_os("PATH") else {
-        return false;
-    };
-    for dir in std::env::split_paths(&path_var) {
-        let full = dir.join(program);
-        if full.is_file() {
-            return true;
-        }
-        #[cfg(windows)]
-        {
-            if full.with_extension("exe").is_file() {
-                return true;
+    #[cfg(unix)]
+    {
+        for extra in EXTRA_BIN_DIRS {
+            let p = PathBuf::from(extra);
+            if !dirs.iter().any(|d| d == &p) {
+                dirs.push(p);
             }
         }
     }
-    false
+    for dir in dirs {
+        let full = dir.join(program);
+        if full.is_file() {
+            return Some(full);
+        }
+        #[cfg(windows)]
+        {
+            if full.extension().is_none() {
+                let exe = full.with_extension("exe");
+                if exe.is_file() {
+                    return Some(exe);
+                }
+            }
+        }
+    }
+    None
+}
+
+/// Resolves the `whisper-cli` binary in priority order:
+/// 1. Explicit `whisper_path` (`VoiceDiscoverySource::Configured`)
+/// 2. Zerohead managed binary `<data dir>/voice/bin/whisper-cli[.exe]` (`VoiceDiscoverySource::Managed`)
+/// 3. System `PATH` + standard Homebrew bin prefixes (`VoiceDiscoverySource::Path`)
+pub fn resolve_whisper_binary(
+    data_dir: &Path,
+    configured: Option<&str>,
+) -> Option<(PathBuf, VoiceDiscoverySource)> {
+    if let Some(raw) = configured.map(str::trim).filter(|p| !p.is_empty()) {
+        let candidate = Path::new(raw);
+        if candidate.components().count() > 1 {
+            return Some((candidate.to_path_buf(), VoiceDiscoverySource::Configured));
+        }
+        if let Some(found) = find_binary_in_path_and_brew(raw) {
+            return Some((found, VoiceDiscoverySource::Configured));
+        }
+        return Some((candidate.to_path_buf(), VoiceDiscoverySource::Configured));
+    }
+
+    let managed = managed_whisper_binary_path(data_dir);
+    if managed.is_file() {
+        return Some((managed, VoiceDiscoverySource::Managed));
+    }
+
+    if let Some(found) = find_binary_in_path_and_brew(WHISPER_BINARY_NAME) {
+        return Some((found, VoiceDiscoverySource::Path));
+    }
+    #[cfg(windows)]
+    if let Some(found) = find_binary_in_path_and_brew("whisper-cli") {
+        return Some((found, VoiceDiscoverySource::Path));
+    }
+    None
+}
+
+/// Validates that `path` is a readable, non-empty regular file starting with the official
+/// `whisper.cpp` GGML magic header (`0x67676d6c`: `"lmgg"` little-endian or `"ggml"` big-endian).
+/// Returns the file size in bytes on success.
+pub fn validate_ggml_model_file(path: &Path) -> Result<u64, String> {
+    let meta = std::fs::metadata(path).map_err(|e| {
+        if e.kind() == std::io::ErrorKind::NotFound {
+            format!("model file not found at `{}`", path.display())
+        } else {
+            format!("could not read model file `{}`: {e}", path.display())
+        }
+    })?;
+    if meta.is_dir() {
+        return Err(format!(
+            "`{}` is a directory, not a GGML `.bin` model file",
+            path.display()
+        ));
+    }
+    if !meta.is_file() {
+        return Err(format!("`{}` is not a regular file", path.display()));
+    }
+    let size = meta.len();
+    if size == 0 {
+        return Err(format!("model file `{}` is empty", path.display()));
+    }
+    if size < 4 {
+        return Err(format!(
+            "model file `{}` is truncated (smaller than 4-byte GGML header)",
+            path.display()
+        ));
+    }
+    let mut file = std::fs::File::open(path)
+        .map_err(|e| format!("could not open model file `{}`: {e}", path.display()))?;
+    let mut magic = [0u8; 4];
+    file.read_exact(&mut magic)
+        .map_err(|e| format!("could not read header of `{}`: {e}", path.display()))?;
+    if magic == GGML_MAGIC_LE || magic == GGML_MAGIC_BE {
+        return Ok(size);
+    }
+    if &magic == b"GGUF" {
+        return Err(
+            "file is a GGUF model, not a whisper.cpp GGML `.bin` model (download a `ggml-*.bin` file)"
+                .into(),
+        );
+    }
+    Err("file does not start with a valid whisper.cpp GGML header (`0x67676d6c`)".into())
+}
+
+/// Resolves the GGML model file in priority order:
+/// 1. Explicit `whisper_model_path` (`VoiceDiscoverySource::Configured`)
+/// 2. Zerohead managed models directory `<data dir>/voice/models/`, preferring `ggml-base.bin`
+///    if valid, otherwise the first valid `.bin` GGML file in sorted order (`VoiceDiscoverySource::Managed`).
+pub fn resolve_whisper_model(
+    data_dir: &Path,
+    configured: Option<&str>,
+) -> Option<(PathBuf, VoiceDiscoverySource)> {
+    if let Some(raw) = configured.map(str::trim).filter(|p| !p.is_empty()) {
+        return Some((PathBuf::from(raw), VoiceDiscoverySource::Configured));
+    }
+
+    let models_dir = voice_models_dir(data_dir);
+    let preferred = models_dir.join("ggml-base.bin");
+    if validate_ggml_model_file(&preferred).is_ok() {
+        return Some((preferred, VoiceDiscoverySource::Managed));
+    }
+
+    let Ok(entries) = std::fs::read_dir(&models_dir) else {
+        return None;
+    };
+    let mut bins: Vec<PathBuf> = entries
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| {
+            p.extension()
+                .and_then(|s| s.to_str())
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("bin"))
+        })
+        .collect();
+    bins.sort();
+    for path in bins {
+        if validate_ggml_model_file(&path).is_ok() {
+            return Some((path, VoiceDiscoverySource::Managed));
+        }
+    }
+    None
+}
+
+/// Ensures co-located shared libraries in Zerohead's managed voice bin directory are visible when
+/// executing a managed `whisper-cli` binary on Linux/macOS.
+pub(crate) fn apply_managed_library_env(cmd: &mut Command, bin_dir: &Path) {
+    #[cfg(target_os = "linux")]
+    {
+        let mut paths = vec![bin_dir.to_path_buf()];
+        if let Some(existing) = std::env::var_os("LD_LIBRARY_PATH") {
+            paths.extend(std::env::split_paths(&existing));
+        }
+        if let Ok(joined) = std::env::join_paths(paths) {
+            cmd.env("LD_LIBRARY_PATH", joined);
+        }
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let mut paths = vec![bin_dir.to_path_buf()];
+        if let Some(existing) = std::env::var_os("DYLD_LIBRARY_PATH") {
+            paths.extend(std::env::split_paths(&existing));
+        }
+        if let Ok(joined) = std::env::join_paths(paths) {
+            cmd.env("DYLD_LIBRARY_PATH", joined);
+        }
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    {
+        let _ = (cmd, bin_dir);
+    }
+}
+
+fn maybe_apply_managed_env(cmd: &mut Command, program: &Path, data_dir: &Path) {
+    let managed_dir = voice_bin_dir(data_dir);
+    if program.parent() == Some(managed_dir.as_path()) {
+        apply_managed_library_env(cmd, &managed_dir);
+    }
+}
+
+/// Verifies a `whisper-cli` binary exists, is a regular executable file, and successfully executes
+/// `--help` under a bounded timeout.
+pub(crate) fn probe_whisper_binary(
+    path: &Path,
+    data_dir: &Path,
+    cancel: &CancellationToken,
+) -> Result<(), String> {
+    let meta = std::fs::metadata(path).map_err(|e| {
+        if e.kind() == std::io::ErrorKind::NotFound {
+            format!("whisper-cli binary not found at `{}`", path.display())
+        } else {
+            format!("could not inspect `{}`: {e}", path.display())
+        }
+    })?;
+    if meta.is_dir() {
+        return Err(format!(
+            "`{}` is a directory, not an executable binary",
+            path.display()
+        ));
+    }
+    if !meta.is_file() {
+        return Err(format!("`{}` is not a regular file", path.display()));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        if meta.permissions().mode() & 0o111 == 0 {
+            return Err(format!(
+                "`{}` is not executable (set execute permission with chmod +x)",
+                path.display()
+            ));
+        }
+    }
+    let mut cmd = Command::new(path);
+    cmd.arg("--help")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped());
+    maybe_apply_managed_env(&mut cmd, path, data_dir);
+    let deadline = Instant::now() + WHISPER_PROBE_TIMEOUT;
+    match run_command_with_deadline(cmd, deadline, cancel, "whisper-cli probe") {
+        Ok(out) if out.status.success() => Ok(()),
+        Ok(out) => {
+            let stderr = String::from_utf8_lossy(&out.stderr);
+            let detail = stderr.trim();
+            if detail.is_empty() {
+                Err(format!(
+                    "`{} --help` exited with status {}",
+                    path.display(),
+                    out.status
+                ))
+            } else {
+                Err(format!(
+                    "`{} --help` failed ({}): {detail}",
+                    path.display(),
+                    out.status
+                ))
+            }
+        }
+        Err(CommandError::Cancelled) => Err("binary probe was cancelled".into()),
+        Err(CommandError::NotFound) => Err(format!(
+            "whisper-cli binary not found at `{}`",
+            path.display()
+        )),
+        Err(CommandError::TimedOut(m) | CommandError::Other(m)) => Err(m),
+    }
+}
+
+fn format_size_human(bytes: u64) -> String {
+    const MIB: f64 = 1024.0 * 1024.0;
+    const KIB: f64 = 1024.0;
+    if bytes as f64 >= MIB {
+        format!("{:.1} MiB", bytes as f64 / MIB)
+    } else if bytes as f64 >= KIB {
+        format!("{:.1} KiB", bytes as f64 / KIB)
+    } else {
+        format!("{bytes} B")
+    }
+}
+
+/// Runs structured readiness checks and builds the full [`VoiceStatus`] snapshot for the install.
+pub fn inspect_voice_status(
+    data_dir: &Path,
+    cfg: &StoredVoiceConfig,
+    install_state: Option<VoiceInstallState>,
+    cancel: &CancellationToken,
+) -> VoiceStatus {
+    // 1. Binary check.
+    let (binary_check, resolved_whisper_path, whisper_source) =
+        match resolve_whisper_binary(data_dir, cfg.whisper_path.as_deref()) {
+            Some((path, source)) => {
+                let path_str = path.to_string_lossy().into_owned();
+                match probe_whisper_binary(&path, data_dir, cancel) {
+                    Ok(()) => (
+                        VoiceReadinessCheck {
+                            id: "binary".into(),
+                            label: "whisper-cli binary".into(),
+                            status: VoiceCheckStatus::Ok,
+                            message: "Executable verified.".into(),
+                            path: Some(path_str.clone()),
+                            source: Some(source),
+                        },
+                        Some(path_str),
+                        source,
+                    ),
+                    Err(reason) => {
+                        let status = if !path.exists() {
+                            VoiceCheckStatus::Missing
+                        } else {
+                            VoiceCheckStatus::Error
+                        };
+                        (
+                            VoiceReadinessCheck {
+                                id: "binary".into(),
+                                label: "whisper-cli binary".into(),
+                                status,
+                                message: reason,
+                                path: Some(path_str.clone()),
+                                source: Some(source),
+                            },
+                            Some(path_str),
+                            source,
+                        )
+                    }
+                }
+            }
+            None => (
+                VoiceReadinessCheck {
+                    id: "binary".into(),
+                    label: "whisper-cli binary".into(),
+                    status: VoiceCheckStatus::Missing,
+                    message:
+                        "Not found in Zerohead's voice folder or PATH. Install whisper-cli or set Binary path."
+                            .into(),
+                    path: None,
+                    source: Some(VoiceDiscoverySource::None),
+                },
+                None,
+                VoiceDiscoverySource::None,
+            ),
+        };
+
+    // 2. GGML model check.
+    let (model_check, resolved_model_path, model_source) = match resolve_whisper_model(
+        data_dir,
+        cfg.whisper_model_path.as_deref(),
+    ) {
+        Some((path, source)) => {
+            let path_str = path.to_string_lossy().into_owned();
+            match validate_ggml_model_file(&path) {
+                Ok(size) => (
+                    VoiceReadinessCheck {
+                        id: "model".into(),
+                        label: "GGML model".into(),
+                        status: VoiceCheckStatus::Ok,
+                        message: format!("Valid GGML model ({}).", format_size_human(size)),
+                        path: Some(path_str.clone()),
+                        source: Some(source),
+                    },
+                    Some(path_str),
+                    source,
+                ),
+                Err(reason) => {
+                    let status = if !path.exists() {
+                        VoiceCheckStatus::Missing
+                    } else {
+                        VoiceCheckStatus::Error
+                    };
+                    (
+                        VoiceReadinessCheck {
+                            id: "model".into(),
+                            label: "GGML model".into(),
+                            status,
+                            message: reason,
+                            path: Some(path_str.clone()),
+                            source: Some(source),
+                        },
+                        Some(path_str),
+                        source,
+                    )
+                }
+            }
+        }
+        None => {
+            let models_dir = voice_models_dir(data_dir);
+            let has_invalid_bin = std::fs::read_dir(&models_dir)
+                .ok()
+                .into_iter()
+                .flatten()
+                .flatten()
+                .any(|e| {
+                    e.path()
+                        .extension()
+                        .and_then(|s| s.to_str())
+                        .is_some_and(|ext| ext.eq_ignore_ascii_case("bin"))
+                });
+            let message = if has_invalid_bin {
+                "Found `.bin` files in Zerohead's models folder, but none have a valid GGML header. Re-download a model or set Model path."
+            } else {
+                "No GGML model found. Download a model below or set Model path."
+            };
+            (
+                VoiceReadinessCheck {
+                    id: "model".into(),
+                    label: "GGML model".into(),
+                    status: VoiceCheckStatus::Missing,
+                    message: message.into(),
+                    path: None,
+                    source: Some(VoiceDiscoverySource::None),
+                },
+                None,
+                VoiceDiscoverySource::None,
+            )
+        }
+    };
+
+    // 3. Optional ffmpeg / ffprobe check.
+    let ffmpeg_path = find_binary_in_path_and_brew("ffmpeg");
+    let ffprobe_path = find_binary_in_path_and_brew("ffprobe");
+    let ffmpeg_check = match (ffmpeg_path, ffprobe_path) {
+        (Some(ff), Some(_)) => VoiceReadinessCheck {
+            id: "ffmpeg".into(),
+            label: "ffmpeg / ffprobe (optional)".into(),
+            status: VoiceCheckStatus::Ok,
+            message:
+                "Available for compressed Chat Bridge audio (Telegram/WhatsApp Ogg/MP4). Web WAV dictation works without it."
+                    .into(),
+            path: Some(ff.to_string_lossy().into_owned()),
+            source: Some(VoiceDiscoverySource::Path),
+        },
+        (Some(ff), None) => VoiceReadinessCheck {
+            id: "ffmpeg".into(),
+            label: "ffmpeg / ffprobe (optional)".into(),
+            status: VoiceCheckStatus::Optional,
+            message:
+                "ffmpeg found, ffprobe missing. Web WAV dictation works without it; compressed Chat Bridge audio (Telegram/WhatsApp Ogg/MP4) uses ffmpeg/ffprobe."
+                    .into(),
+            path: Some(ff.to_string_lossy().into_owned()),
+            source: Some(VoiceDiscoverySource::Path),
+        },
+        (None, Some(fp)) => VoiceReadinessCheck {
+            id: "ffmpeg".into(),
+            label: "ffmpeg / ffprobe (optional)".into(),
+            status: VoiceCheckStatus::Optional,
+            message:
+                "ffprobe found, ffmpeg missing. Web WAV dictation works without it; compressed Chat Bridge audio (Telegram/WhatsApp Ogg/MP4) uses ffmpeg/ffprobe."
+                    .into(),
+            path: Some(fp.to_string_lossy().into_owned()),
+            source: Some(VoiceDiscoverySource::Path),
+        },
+        (None, None) => VoiceReadinessCheck {
+            id: "ffmpeg".into(),
+            label: "ffmpeg / ffprobe (optional)".into(),
+            status: VoiceCheckStatus::Optional,
+            message:
+                "Not found. Web WAV dictation works without ffmpeg; install ffmpeg/ffprobe for compressed Chat Bridge audio (Telegram/WhatsApp Ogg/MP4)."
+                    .into(),
+            path: None,
+            source: Some(VoiceDiscoverySource::None),
+        },
+    };
+
+    let whisper_detected = binary_check.status == VoiceCheckStatus::Ok;
+    let api_url_ok = cfg
+        .api_url
+        .as_deref()
+        .map(str::trim)
+        .filter(|u| !u.is_empty())
+        .is_none_or(|u| validate_api_url(u).is_ok());
+    let ready = match cfg.mode {
+        VoiceMode::Off => false,
+        VoiceMode::Local => {
+            binary_check.status == VoiceCheckStatus::Ok
+                && model_check.status == VoiceCheckStatus::Ok
+        }
+        VoiceMode::Api => cfg.api_key_sealed.is_some() && api_url_ok,
+    };
+
+    VoiceStatus {
+        mode: cfg.mode,
+        provider: cfg.provider.clone(),
+        whisper_path: cfg.whisper_path.clone(),
+        whisper_model_path: cfg.whisper_model_path.clone(),
+        api_url: cfg.api_url.clone(),
+        api_key_set: cfg.api_key_sealed.is_some(),
+        whisper_detected,
+        ready,
+        resolved_whisper_path,
+        whisper_source: Some(whisper_source),
+        resolved_model_path,
+        model_source: Some(model_source),
+        checks: vec![binary_check, model_check, ffmpeg_check],
+        model_presets: list_model_presets(data_dir),
+        binary_install: Some(detect_binary_install_support()),
+        install: install_state,
+    }
+}
+
+/// Builds a valid 1-second silent 16 kHz mono 16-bit PCM WAV payload for end-to-end `voice.test`.
+pub(crate) fn build_silent_test_wav() -> Vec<u8> {
+    const SAMPLE_RATE: u32 = 16_000;
+    const CHANNELS: u16 = 1;
+    const BITS_PER_SAMPLE: u16 = 16;
+    const BLOCK_ALIGN: u16 = CHANNELS * (BITS_PER_SAMPLE / 8);
+    const BYTE_RATE: u32 = SAMPLE_RATE * BLOCK_ALIGN as u32;
+    const DATA_BYTES: u32 = BYTE_RATE; // 1.0 second of silence (32,000 bytes)
+
+    let mut wav = Vec::with_capacity(44 + DATA_BYTES as usize);
+    wav.extend_from_slice(b"RIFF");
+    wav.extend_from_slice(&(36u32 + DATA_BYTES).to_le_bytes());
+    wav.extend_from_slice(b"WAVE");
+    wav.extend_from_slice(b"fmt ");
+    wav.extend_from_slice(&16u32.to_le_bytes());
+    wav.extend_from_slice(&1u16.to_le_bytes()); // PCM
+    wav.extend_from_slice(&CHANNELS.to_le_bytes());
+    wav.extend_from_slice(&SAMPLE_RATE.to_le_bytes());
+    wav.extend_from_slice(&BYTE_RATE.to_le_bytes());
+    wav.extend_from_slice(&BLOCK_ALIGN.to_le_bytes());
+    wav.extend_from_slice(&BITS_PER_SAMPLE.to_le_bytes());
+    wav.extend_from_slice(b"data");
+    wav.extend_from_slice(&DATA_BYTES.to_le_bytes());
+    wav.resize(44 + DATA_BYTES as usize, 0);
+    wav
+}
+
+/// Runs an end-to-end local `whisper-cli` verification against a temporary silent 16 kHz PCM WAV.
+pub fn test_local_whisper(
+    data_dir: &Path,
+    whisper_path: Option<&str>,
+    whisper_model_path: Option<&str>,
+    cancel: &CancellationToken,
+) -> VoiceTestResult {
+    let Some((binary_path, _)) = resolve_whisper_binary(data_dir, whisper_path) else {
+        return VoiceTestResult {
+            ok: false,
+            message:
+                "whisper-cli was not found. Install whisper-cli or set Binary path in Voice settings."
+                    .into(),
+        };
+    };
+    if let Err(msg) = probe_whisper_binary(&binary_path, data_dir, cancel) {
+        return VoiceTestResult {
+            ok: false,
+            message: msg,
+        };
+    }
+
+    let Some((model_path, _)) = resolve_whisper_model(data_dir, whisper_model_path) else {
+        return VoiceTestResult {
+            ok: false,
+            message:
+                "No GGML model found. Download a GGML model or set Model path in Voice settings."
+                    .into(),
+        };
+    };
+    if let Err(msg) = validate_ggml_model_file(&model_path) {
+        return VoiceTestResult {
+            ok: false,
+            message: msg,
+        };
+    }
+
+    let silent_wav = build_silent_test_wav();
+    let temp = match TempAudioFile::create(data_dir, "wav", &silent_wav) {
+        Ok(file) => file,
+        Err(err) => {
+            return VoiceTestResult {
+                ok: false,
+                message: err.to_string(),
+            };
+        }
+    };
+
+    let deadline = Instant::now() + WHISPER_TEST_TIMEOUT;
+    match run_whisper(
+        &binary_path,
+        &model_path,
+        temp.path(),
+        data_dir,
+        true,
+        deadline,
+        cancel,
+    ) {
+        Ok(_) => {
+            let bin_name = binary_path
+                .file_name()
+                .and_then(|s| s.to_str())
+                .unwrap_or(WHISPER_BINARY_NAME);
+            let model_name = model_path
+                .file_name()
+                .and_then(|s| s.to_str())
+                .unwrap_or("model");
+            VoiceTestResult {
+                ok: true,
+                message: format!(
+                    "Verified local transcription with `{bin_name}` and `{model_name}`."
+                ),
+            }
+        }
+        Err(WhisperError::Cancelled) => VoiceTestResult {
+            ok: false,
+            message: "Voice check was cancelled.".into(),
+        },
+        Err(
+            WhisperError::NotFound(msg) | WhisperError::TimedOut(msg) | WhisperError::Failed(msg),
+        ) => VoiceTestResult {
+            ok: false,
+            message: msg,
+        },
+    }
 }
 
 /// Transcribes `audio_bytes` using the given install-level voice settings.
@@ -724,10 +1370,12 @@ fn find_in_path(program: &str) -> bool {
 /// Validates size, magic bytes, and actual media duration before touching `whisper-cli` or
 /// upstream HTTP, enforces a single overall deadline in local mode, honors `cancel`, and always
 /// cleans up any temporary files via RAII drop guards.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn transcribe_audio_with_settings(
     data_dir: &Path,
     mode: VoiceMode,
     whisper_path: Option<&str>,
+    whisper_model_path: Option<&str>,
     api_url: Option<&str>,
     audio_bytes: &[u8],
     api_key: Option<&Zeroizing<String>>,
@@ -748,6 +1396,20 @@ pub(crate) fn transcribe_audio_with_settings(
         VoiceMode::Off => Err(VoiceError::Disabled),
         VoiceMode::Local => {
             let deadline = Instant::now() + LOCAL_WHISPER_TIMEOUT;
+            let (program, _) = resolve_whisper_binary(data_dir, whisper_path).ok_or_else(|| {
+                VoiceError::Failed(
+                    "local transcription binary `whisper-cli` was not found; install it or set Binary path in Voice settings".into(),
+                )
+            })?;
+            let (model_path, _) = resolve_whisper_model(data_dir, whisper_model_path).ok_or_else(
+                || {
+                    VoiceError::Failed(
+                        "no GGML whisper model found; download a model or set Model path in Voice settings".into(),
+                    )
+                },
+            )?;
+            validate_ggml_model_file(&model_path).map_err(VoiceError::Failed)?;
+
             let temp = TempAudioFile::create(data_dir, format.ext(), audio_bytes)?;
             let decoded_wav = verify_duration_and_maybe_decode_with(
                 "ffprobe",
@@ -760,23 +1422,43 @@ pub(crate) fn transcribe_audio_with_settings(
                 deadline,
                 cancel,
             )?;
-            let program = whisper_path
-                .map(str::trim)
-                .filter(|p| !p.is_empty())
-                .unwrap_or("whisper-cli");
 
             if let Some(wav) = decoded_wav {
-                return run_whisper(program, wav.path(), deadline, cancel)
-                    .map_err(WhisperError::into_voice_error);
+                return run_whisper(
+                    &program,
+                    &model_path,
+                    wav.path(),
+                    data_dir,
+                    false,
+                    deadline,
+                    cancel,
+                )
+                .map_err(WhisperError::into_voice_error);
             }
 
             if matches!(format, AudioFormat::Webm | AudioFormat::Mp4) {
                 let wav = transcode_to_wav_with("ffmpeg", data_dir, temp.path(), deadline, cancel)?;
-                return run_whisper(program, wav.path(), deadline, cancel)
-                    .map_err(WhisperError::into_voice_error);
+                return run_whisper(
+                    &program,
+                    &model_path,
+                    wav.path(),
+                    data_dir,
+                    false,
+                    deadline,
+                    cancel,
+                )
+                .map_err(WhisperError::into_voice_error);
             }
 
-            match run_whisper(program, temp.path(), deadline, cancel) {
+            match run_whisper(
+                &program,
+                &model_path,
+                temp.path(),
+                data_dir,
+                false,
+                deadline,
+                cancel,
+            ) {
                 Ok(text) => Ok(text),
                 Err(WhisperError::Failed(msg)) if format != AudioFormat::Wav => {
                     let wav =
@@ -785,8 +1467,16 @@ pub(crate) fn transcribe_audio_with_settings(
                                 VoiceError::TooLong | VoiceError::Cancelled => transcode_err,
                                 _ => VoiceError::Failed(msg),
                             })?;
-                    run_whisper(program, wav.path(), deadline, cancel)
-                        .map_err(WhisperError::into_voice_error)
+                    run_whisper(
+                        &program,
+                        &model_path,
+                        wav.path(),
+                        data_dir,
+                        false,
+                        deadline,
+                        cancel,
+                    )
+                    .map_err(WhisperError::into_voice_error)
                 }
                 Err(err) => Err(err.into_voice_error()),
             }
@@ -905,7 +1595,7 @@ fn build_http_agent(timeout: Duration) -> ureq::Agent {
     builder.build().new_agent()
 }
 
-struct HttpCancelGuard {
+pub(crate) struct HttpCancelGuard {
     done_tx: Option<tokio::sync::oneshot::Sender<()>>,
     done_flag: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
 }
@@ -922,7 +1612,10 @@ impl Drop for HttpCancelGuard {
 }
 
 /// Watches `cancel` and shuts down `agent`'s active sockets immediately via `ureq::Agent::shutdown`.
-fn watch_http_cancel(agent: &ureq::Agent, cancel: &CancellationToken) -> HttpCancelGuard {
+pub(crate) fn watch_http_cancel(
+    agent: &ureq::Agent,
+    cancel: &CancellationToken,
+) -> HttpCancelGuard {
     if cancel.is_cancelled() {
         agent.clone().shutdown();
         return HttpCancelGuard {
@@ -1005,8 +1698,13 @@ fn transcode_to_wav_with(
     deadline: Instant,
     cancel: &CancellationToken,
 ) -> Result<TempAudioFile, VoiceError> {
+    let Some(ffmpeg_path) = resolve_command_path(ffmpeg_bin) else {
+        return Err(VoiceError::Failed(
+            "local transcription needs `ffmpeg` to convert this audio format to WAV; install ffmpeg or upload WAV audio".into(),
+        ));
+    };
     let out = TempAudioFile::create(data_dir, "wav", &[])?;
-    let mut cmd = Command::new(ffmpeg_bin);
+    let mut cmd = Command::new(&ffmpeg_path);
     cmd.arg("-y")
         .arg("-i")
         .arg(input)
@@ -1077,23 +1775,30 @@ impl WhisperError {
 }
 
 fn run_whisper(
-    program: &str,
+    program: &Path,
+    model_path: &Path,
     audio_path: &Path,
+    data_dir: &Path,
+    allow_empty: bool,
     deadline: Instant,
     cancel: &CancellationToken,
 ) -> Result<String, WhisperError> {
     let mut cmd = Command::new(program);
-    cmd.arg("-f")
+    cmd.arg("-m")
+        .arg(model_path)
+        .arg("-f")
         .arg(audio_path)
         .arg("--no-timestamps")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
+    maybe_apply_managed_env(&mut cmd, program, data_dir);
     let output =
         run_command_with_deadline(cmd, deadline, cancel, "local transcription").map_err(|err| {
             match err {
                 CommandError::NotFound => WhisperError::NotFound(format!(
-                    "local transcription binary `{program}` was not found"
+                    "local transcription binary `{}` was not found",
+                    program.display()
                 )),
                 CommandError::Cancelled => WhisperError::Cancelled,
                 CommandError::TimedOut(msg) => WhisperError::TimedOut(msg),
@@ -1102,13 +1807,15 @@ fn run_whisper(
         })?;
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr);
-        return Err(WhisperError::Failed(format!(
-            "local transcription failed: {}",
-            stderr.trim()
-        )));
+        let detail = stderr.trim();
+        return Err(WhisperError::Failed(if detail.is_empty() {
+            format!("local transcription exited with status {}", output.status)
+        } else {
+            format!("local transcription failed: {detail}")
+        }));
     }
     let text = String::from_utf8_lossy(&output.stdout).trim().to_owned();
-    if text.is_empty() {
+    if text.is_empty() && !allow_empty {
         return Err(WhisperError::Failed(
             "transcription returned empty text".into(),
         ));
@@ -1116,13 +1823,13 @@ fn run_whisper(
     Ok(text)
 }
 
-struct CommandOutput {
-    status: ExitStatus,
-    stdout: Vec<u8>,
-    stderr: Vec<u8>,
+pub(crate) struct CommandOutput {
+    pub(crate) status: ExitStatus,
+    pub(crate) stdout: Vec<u8>,
+    pub(crate) stderr: Vec<u8>,
 }
 
-enum CommandError {
+pub(crate) enum CommandError {
     NotFound,
     Cancelled,
     TimedOut(String),
@@ -1244,7 +1951,7 @@ fn recv_pipe_with_deadline(
 /// bounded reader threads so output larger than the OS pipe buffer never deadlocks. Terminates the
 /// entire process group and reaps the child promptly on `deadline` expiry or `cancel`, without ever
 /// blocking indefinitely on reader threads.
-fn run_command_with_deadline(
+pub(crate) fn run_command_with_deadline(
     mut cmd: Command,
     deadline: Instant,
     cancel: &CancellationToken,
@@ -1409,28 +2116,49 @@ pub(crate) async fn dispatch(
     match method {
         "voice.status" => {
             let store = state.store.clone();
+            let install_state = state.voice.install_state();
+            let cancel = cancel.clone();
             let status = blocking(move || {
                 let cfg = store.get_voice_config()?;
-                let detected = detect_whisper(cfg.whisper_path.as_deref());
-                Ok(cfg.to_status(detected))
+                Ok(inspect_voice_status(
+                    store.root(),
+                    &cfg,
+                    install_state,
+                    &cancel,
+                ))
             })
             .await?;
             rpc::result(status)
         }
-        "voice.configure" | "voice.test" if remote => Err(RpcError::conflict(LOCAL_ONLY).into()),
+        "voice.configure" | "voice.test" | "voice.install" | "voice.install_cancel" if remote => {
+            Err(RpcError::conflict(LOCAL_ONLY).into())
+        }
         "voice.configure" => {
-            let status = configure(state, &mut raw).await?;
+            let status = configure(state, &mut raw, cancel).await?;
             rpc::result(status)
         }
         "voice.test" => {
             let res = test_config(state, cancel).await?;
             rpc::result(res)
         }
+        "voice.install" => {
+            let params: VoiceInstallParams = rpc::params(raw)?;
+            let res = start_install(state, params).await?;
+            rpc::result(res)
+        }
+        "voice.install_cancel" => {
+            let res = cancel_install(state).await?;
+            rpc::result(res)
+        }
         _ => Err(RpcError::invalid(format!("unknown method `{method}`")).into()),
     }
 }
 
-async fn configure(state: &AppState, raw: &mut Value) -> Outcome<VoiceStatus> {
+async fn configure(
+    state: &AppState,
+    raw: &mut Value,
+    cancel: &CancellationToken,
+) -> Outcome<VoiceStatus> {
     let key_update = take_voice_api_key(raw)?;
     let params: VoiceConfigureParams = rpc::params(raw.clone())?;
     let has_key_change =
@@ -1438,6 +2166,7 @@ async fn configure(state: &AppState, raw: &mut Value) -> Outcome<VoiceStatus> {
     if params.mode.is_none()
         && params.provider.is_none()
         && params.whisper_path.is_none()
+        && params.whisper_model_path.is_none()
         && params.api_url.is_none()
         && !has_key_change
     {
@@ -1467,8 +2196,16 @@ async fn configure(state: &AppState, raw: &mut Value) -> Outcome<VoiceStatus> {
         return Err(RpcError::invalid("`whisper_path` must not contain NUL bytes").into());
     }
 
+    if let Some(Some(path)) = &params.whisper_model_path
+        && path.contains('\0')
+    {
+        return Err(RpcError::invalid("`whisper_model_path` must not contain NUL bytes").into());
+    }
+
     let store = state.store.clone();
     let connectors = state.connectors.clone();
+    let install_state = state.voice.install_state();
+    let cancel = cancel.clone();
     let status = blocking(move || {
         let existing = store.get_voice_config()?;
         let mode = params.mode.unwrap_or(existing.mode);
@@ -1478,6 +2215,14 @@ async fn configure(state: &AppState, raw: &mut Value) -> Outcome<VoiceStatus> {
             .unwrap_or(existing.provider);
         let whisper_path = match params.whisper_path {
             None => existing.whisper_path,
+            Some(None) => None,
+            Some(Some(s)) => {
+                let t = s.trim();
+                (!t.is_empty()).then(|| t.to_owned())
+            }
+        };
+        let whisper_model_path = match params.whisper_model_path {
+            None => existing.whisper_model_path,
             Some(None) => None,
             Some(Some(s)) => {
                 let t = s.trim();
@@ -1513,16 +2258,204 @@ async fn configure(state: &AppState, raw: &mut Value) -> Outcome<VoiceStatus> {
             mode,
             provider,
             whisper_path,
+            whisper_model_path,
             api_url,
             api_key_sealed,
         })?;
-        let detected = detect_whisper(saved.whisper_path.as_deref());
-        Ok(saved.to_status(detected))
+        Ok(inspect_voice_status(
+            store.root(),
+            &saved,
+            install_state,
+            &cancel,
+        ))
     })
     .await?;
 
     state.voice.notify(status.clone());
     Ok(status)
+}
+
+async fn start_install(
+    state: &AppState,
+    params: VoiceInstallParams,
+) -> Outcome<VoiceInstallResult> {
+    // Validate preset upfront before claiming the install lock.
+    if matches!(
+        params.target,
+        VoiceInstallTarget::Model | VoiceInstallTarget::Both
+    ) {
+        find_model_preset(params.model_preset.as_deref()).map_err(RpcError::invalid)?;
+    }
+    if matches!(
+        params.target,
+        VoiceInstallTarget::Binary | VoiceInstallTarget::Both
+    ) {
+        let support = detect_binary_install_support();
+        if !support.automated {
+            return Err(RpcError::conflict(format!(
+                "Automated whisper-cli installation is not available on this system. {}",
+                support.instructions
+            ))
+            .into());
+        }
+    }
+
+    let initial_install_state = VoiceInstallState {
+        phase: VoiceInstallPhase::Running,
+        target: Some(params.target),
+        step: Some("Starting install…".into()),
+        downloaded_bytes: None,
+        total_bytes: None,
+        percent: None,
+        message: None,
+        instructions: None,
+    };
+
+    let install_cancel = {
+        let mut guard = state
+            .voice
+            .install
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if guard
+            .state
+            .as_ref()
+            .is_some_and(|s| s.phase == VoiceInstallPhase::Running)
+        {
+            return Err(RpcError::conflict("a voice install is already in progress").into());
+        }
+        let token = state.shutdown.child_token();
+        guard.state = Some(initial_install_state.clone());
+        guard.active_cancel = Some(token.clone());
+        token
+    };
+
+    // Snapshot current status so live progress notifications don't re-probe subprocesses every chunk.
+    let store = state.store.clone();
+    let probe_cancel = state.shutdown.child_token();
+    let base_status = blocking({
+        let store = store.clone();
+        let initial_state = initial_install_state.clone();
+        move || {
+            let cfg = store.get_voice_config()?;
+            Ok(inspect_voice_status(
+                store.root(),
+                &cfg,
+                Some(initial_state),
+                &probe_cancel,
+            ))
+        }
+    })
+    .await?;
+
+    state.voice.notify(base_status.clone());
+
+    let bg_state = state.clone();
+    let urls = state.voice.install_urls();
+    let target = params.target;
+    let model_preset = params.model_preset;
+    let progress_base = base_status.clone();
+    tokio::task::spawn_blocking(move || {
+        let data_dir = bg_state.store.root().to_path_buf();
+        let on_progress = |progress: VoiceInstallState| {
+            {
+                let mut guard = bg_state
+                    .voice
+                    .install
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner());
+                guard.state = Some(progress.clone());
+            }
+            let mut snapshot = progress_base.clone();
+            snapshot.install = Some(progress);
+            bg_state.voice.notify(snapshot);
+        };
+
+        let outcome = run_install_blocking(
+            &data_dir,
+            target,
+            model_preset.as_deref(),
+            &urls,
+            &install_cancel,
+            &on_progress,
+        );
+
+        let final_install_state = match outcome {
+            Ok(message) => VoiceInstallState {
+                phase: VoiceInstallPhase::Succeeded,
+                target: Some(target),
+                step: None,
+                downloaded_bytes: None,
+                total_bytes: None,
+                percent: Some(100),
+                message: Some(message),
+                instructions: None,
+            },
+            Err(err) if err.cancelled || install_cancel.is_cancelled() => VoiceInstallState {
+                phase: VoiceInstallPhase::Cancelled,
+                target: Some(target),
+                step: None,
+                downloaded_bytes: None,
+                total_bytes: None,
+                percent: None,
+                message: Some(err.message),
+                instructions: None,
+            },
+            Err(err) => VoiceInstallState {
+                phase: VoiceInstallPhase::Failed,
+                target: Some(target),
+                step: None,
+                downloaded_bytes: None,
+                total_bytes: None,
+                percent: None,
+                message: Some(err.message),
+                instructions: err.instructions,
+            },
+        };
+
+        {
+            let mut guard = bg_state
+                .voice
+                .install
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            guard.state = Some(final_install_state.clone());
+            guard.active_cancel = None;
+        }
+
+        // Refresh full readiness diagnostics now that install completed.
+        if let Ok(cfg) = bg_state.store.get_voice_config() {
+            let refreshed = inspect_voice_status(
+                &data_dir,
+                &cfg,
+                Some(final_install_state),
+                &bg_state.shutdown,
+            );
+            bg_state.voice.notify(refreshed);
+        }
+    });
+
+    Ok(VoiceInstallResult {
+        status: base_status,
+    })
+}
+
+async fn cancel_install(state: &AppState) -> Outcome<VoiceInstallCancelResult> {
+    let cancelled = state.voice.cancel_active_install();
+    let store = state.store.clone();
+    let install_state = state.voice.install_state();
+    let cancel = state.shutdown.child_token();
+    let status = blocking(move || {
+        let cfg = store.get_voice_config()?;
+        Ok(inspect_voice_status(
+            store.root(),
+            &cfg,
+            install_state,
+            &cancel,
+        ))
+    })
+    .await?;
+    Ok(VoiceInstallCancelResult { cancelled, status })
 }
 
 async fn test_config(state: &AppState, cancel: &CancellationToken) -> Outcome<VoiceTestResult> {
@@ -1540,51 +2473,12 @@ async fn test_config(state: &AppState, cancel: &CancellationToken) -> Outcome<Vo
                 ok: false,
                 message: "Voice transcription is turned off.".into(),
             }),
-            VoiceMode::Local => {
-                let program = cfg
-                    .whisper_path
-                    .as_deref()
-                    .map(str::trim)
-                    .filter(|p| !p.is_empty())
-                    .unwrap_or("whisper-cli");
-                let mut cmd = Command::new(program);
-                cmd.arg("--help")
-                    .stdin(Stdio::null())
-                    .stdout(Stdio::null())
-                    .stderr(Stdio::piped());
-                let deadline = Instant::now() + WHISPER_TEST_TIMEOUT;
-                match run_command_with_deadline(cmd, deadline, &cancel, "whisper check") {
-                    Ok(output) if output.status.success() => Ok(VoiceTestResult {
-                        ok: true,
-                        message: format!("Found working local binary `{program}`."),
-                    }),
-                    Ok(output) => {
-                        let stderr = String::from_utf8_lossy(&output.stderr);
-                        Ok(VoiceTestResult {
-                            ok: false,
-                            message: format!(
-                                "`{program} --help` exited with status {}: {}",
-                                output.status,
-                                stderr.trim()
-                            ),
-                        })
-                    }
-                    Err(CommandError::Cancelled) => Ok(VoiceTestResult {
-                        ok: false,
-                        message: "Voice check was cancelled.".into(),
-                    }),
-                    Err(CommandError::NotFound) => Ok(VoiceTestResult {
-                        ok: false,
-                        message: format!("Local binary `{program}` was not found."),
-                    }),
-                    Err(CommandError::TimedOut(msg) | CommandError::Other(msg)) => {
-                        Ok(VoiceTestResult {
-                            ok: false,
-                            message: msg,
-                        })
-                    }
-                }
-            }
+            VoiceMode::Local => Ok(test_local_whisper(
+                store.root(),
+                cfg.whisper_path.as_deref(),
+                cfg.whisper_model_path.as_deref(),
+                &cancel,
+            )),
             VoiceMode::Api => {
                 if cancel.is_cancelled() {
                     return Ok(VoiceTestResult {
@@ -2144,6 +3038,7 @@ mod tests {
             dir.path(),
             VoiceMode::Api,
             None,
+            None,
             Some(&url),
             &wav,
             Some(&key),
@@ -2152,5 +3047,92 @@ mod tests {
         assert!(matches!(res, Err(VoiceError::Cancelled)), "{res:?}");
         assert!(started.elapsed() < Duration::from_secs(5));
         drop(server_thread);
+    }
+
+    #[test]
+    fn validate_ggml_model_file_checks_magic_and_file_type() {
+        let dir = tempfile::tempdir().unwrap();
+
+        // Missing file -> error.
+        assert!(validate_ggml_model_file(&dir.path().join("missing.bin")).is_err());
+
+        // Directory -> error.
+        let sub = dir.path().join("subdir");
+        std::fs::create_dir(&sub).unwrap();
+        assert!(validate_ggml_model_file(&sub).is_err());
+
+        // Empty file -> error.
+        let empty = dir.path().join("empty.bin");
+        std::fs::write(&empty, b"").unwrap();
+        assert!(validate_ggml_model_file(&empty).is_err());
+
+        // Truncated 3-byte file -> error.
+        let short = dir.path().join("short.bin");
+        std::fs::write(&short, b"lmg").unwrap();
+        assert!(validate_ggml_model_file(&short).is_err());
+
+        // GGUF -> clear error.
+        let gguf = dir.path().join("model.gguf");
+        std::fs::write(&gguf, b"GGUF\x03\x00\x00\x00").unwrap();
+        let err = validate_ggml_model_file(&gguf).unwrap_err();
+        assert!(err.contains("GGUF"), "{err}");
+
+        // Random/HTML -> error.
+        let html = dir.path().join("bad.bin");
+        std::fs::write(&html, b"<html>404</html>").unwrap();
+        assert!(validate_ggml_model_file(&html).is_err());
+
+        // Valid little-endian GGML (`0x67676d6c` = "lmgg") -> Ok.
+        let le = dir.path().join("ggml-base.bin");
+        std::fs::write(&le, b"lmgg\x99\xca\x00\x00").unwrap();
+        assert_eq!(validate_ggml_model_file(&le).unwrap(), 8);
+
+        // Valid big-endian GGML (`0x67676d6c` = "ggml") -> Ok.
+        let be = dir.path().join("ggml-be.bin");
+        std::fs::write(&be, b"ggml\x00\x00\xca\x99").unwrap();
+        assert_eq!(validate_ggml_model_file(&be).unwrap(), 8);
+    }
+
+    #[test]
+    fn model_discovery_prefers_configured_then_ggml_base_then_sorted_valid_bin() {
+        let dir = tempfile::tempdir().unwrap();
+        let models = voice_models_dir(dir.path());
+        std::fs::create_dir_all(&models).unwrap();
+
+        // Invalid .bin is ignored in auto-discovery.
+        std::fs::write(models.join("aaa-corrupt.bin"), b"not-ggml").unwrap();
+        assert!(resolve_whisper_model(dir.path(), None).is_none());
+
+        // Sorted valid .bin is discovered.
+        let tiny = models.join("ggml-tiny.en.bin");
+        let small = models.join("ggml-small.bin");
+        std::fs::write(&tiny, b"lmgg\x01\x02\x03\x04").unwrap();
+        std::fs::write(&small, b"lmgg\x01\x02\x03\x04").unwrap();
+        let (found, src) = resolve_whisper_model(dir.path(), None).unwrap();
+        assert_eq!(found, small);
+        assert_eq!(src, VoiceDiscoverySource::Managed);
+
+        // `ggml-base.bin` takes precedence over alphabetically earlier valid `.bin` files.
+        let base = models.join("ggml-base.bin");
+        std::fs::write(&base, b"lmgg\x01\x02\x03\x04").unwrap();
+        let (found2, src2) = resolve_whisper_model(dir.path(), None).unwrap();
+        assert_eq!(found2, base);
+        assert_eq!(src2, VoiceDiscoverySource::Managed);
+
+        // Explicit configured path wins over managed directory.
+        let custom = dir.path().join("custom.bin");
+        std::fs::write(&custom, b"lmgg\x05\x06\x07\x08").unwrap();
+        let (found3, src3) =
+            resolve_whisper_model(dir.path(), Some(custom.to_str().unwrap())).unwrap();
+        assert_eq!(found3, custom);
+        assert_eq!(src3, VoiceDiscoverySource::Configured);
+    }
+
+    #[test]
+    fn silent_test_wav_is_valid_1s_16khz_mono_pcm() {
+        let wav = build_silent_test_wav();
+        assert_eq!(sniff_audio_format(&wav), Some(AudioFormat::Wav));
+        assert_eq!(check_wav_duration(&wav).unwrap(), Some(1));
+        assert_eq!(wav.len(), 44 + 32_000);
     }
 }

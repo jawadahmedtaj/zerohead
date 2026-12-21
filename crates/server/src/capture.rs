@@ -392,6 +392,7 @@ fn voice_config_fingerprint(cfg: &StoredVoiceConfig, url_override: Option<&str>)
     feed_str(&mut hasher, cfg.mode.as_str());
     feed_str(&mut hasher, &cfg.provider);
     feed_opt(&mut hasher, cfg.whisper_path.as_deref());
+    feed_opt(&mut hasher, cfg.whisper_model_path.as_deref());
     feed_opt(&mut hasher, url_override.or(cfg.api_url.as_deref()));
     feed_opt(&mut hasher, cfg.api_key_sealed.as_deref());
     hasher.finalize().into()
@@ -571,6 +572,7 @@ fn audio_finish(
         state.store.root(),
         voice_cfg.mode,
         voice_cfg.whisper_path.as_deref(),
+        voice_cfg.whisper_model_path.as_deref(),
         api_url,
         &audio_bytes,
         api_key.as_ref(),

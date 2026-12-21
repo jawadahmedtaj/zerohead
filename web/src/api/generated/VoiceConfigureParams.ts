@@ -9,7 +9,7 @@ import type { VoiceMode } from "./VoiceMode";
  * `Zeroizing<String>`, and never logged or echoed back. Passing `null` or `""` clears the stored
  * key; omitting it keeps the existing key.
  */
-export type VoiceConfigureParams = { mode?: VoiceMode, provider?: string, whisper_path?: string | null, api_url?: string | null, api_key?: Credential | null, 
+export type VoiceConfigureParams = { mode?: VoiceMode, provider?: string, whisper_path?: string | null, whisper_model_path?: string | null, api_url?: string | null, api_key?: Credential | null, 
 /**
  * Explicitly clears any saved transcription API key when `true`.
  */

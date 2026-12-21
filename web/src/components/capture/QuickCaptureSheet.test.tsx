@@ -251,7 +251,13 @@ async function voice(mode: VoiceMode, overrides: RpcHandlers = {}) {
   const media = mockAudio();
   const view = await open({
     "voice.status": () => ({
-      mode, api_key_set: true, whisper_detected: true, provider: "openai_compatible",
+      mode,
+      api_key_set: true,
+      whisper_detected: true,
+      ready: true,
+      provider: "openai_compatible",
+      checks: [],
+      model_presets: [],
     }),
     "capture.audio_start": () => ({ upload_id: "upload", chunk_size: 40 }),
     "capture.audio_chunk": ({ offset, data_base64 }) => ({

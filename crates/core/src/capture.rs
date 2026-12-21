@@ -69,6 +69,109 @@ impl From<VoiceMode> for ChatVoiceMode {
     }
 }
 
+/// Where a local voice binary or model was discovered.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(export)]
+pub enum VoiceDiscoverySource {
+    Configured,
+    Managed,
+    Path,
+    #[default]
+    None,
+}
+
+/// Outcome of a single voice readiness check.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(export)]
+pub enum VoiceCheckStatus {
+    Ok,
+    Missing,
+    Error,
+    Optional,
+}
+
+/// One structured diagnostic row reported by `voice.status`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export, optional_fields)]
+pub struct VoiceReadinessCheck {
+    /// Stable identifier: `"binary"`, `"model"`, `"ffmpeg"`, or `"api"`.
+    pub id: String,
+    pub label: String,
+    pub status: VoiceCheckStatus,
+    pub message: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<VoiceDiscoverySource>,
+}
+
+/// A selectable managed GGML model preset offered for one-click download.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct VoiceModelPreset {
+    pub id: String,
+    pub file_name: String,
+    pub label: String,
+    pub size_bytes: u64,
+    pub installed: bool,
+}
+
+/// Whether this host OS supports automated `whisper-cli` installation, plus manual fallback steps.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export, optional_fields)]
+pub struct VoiceBinaryInstallSupport {
+    pub automated: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub method: Option<String>,
+    pub instructions: String,
+}
+
+/// What `voice.install` should install.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(export)]
+pub enum VoiceInstallTarget {
+    Binary,
+    Model,
+    Both,
+}
+
+/// Lifecycle phase of a local voice install / model download.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(export)]
+pub enum VoiceInstallPhase {
+    #[default]
+    Idle,
+    Running,
+    Succeeded,
+    Failed,
+    Cancelled,
+}
+
+/// Live progress and outcome of a local voice install or GGML model download.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export, optional_fields)]
+pub struct VoiceInstallState {
+    pub phase: VoiceInstallPhase,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target: Option<VoiceInstallTarget>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub step: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub downloaded_bytes: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub total_bytes: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub percent: Option<u8>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub instructions: Option<String>,
+}
+
 /// `voice.status` result and `voice.changed` install event payload.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[ts(export, optional_fields)]
@@ -78,9 +181,29 @@ pub struct VoiceStatus {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub whisper_path: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub whisper_model_path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub api_url: Option<String>,
     pub api_key_set: bool,
     pub whisper_detected: bool,
+    #[serde(default)]
+    pub ready: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resolved_whisper_path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub whisper_source: Option<VoiceDiscoverySource>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resolved_model_path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model_source: Option<VoiceDiscoverySource>,
+    #[serde(default)]
+    pub checks: Vec<VoiceReadinessCheck>,
+    #[serde(default)]
+    pub model_presets: Vec<VoiceModelPreset>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub binary_install: Option<VoiceBinaryInstallSupport>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub install: Option<VoiceInstallState>,
 }
 
 impl Default for VoiceStatus {
@@ -89,9 +212,19 @@ impl Default for VoiceStatus {
             mode: VoiceMode::Off,
             provider: DEFAULT_VOICE_PROVIDER.to_owned(),
             whisper_path: None,
+            whisper_model_path: None,
             api_url: None,
             api_key_set: false,
             whisper_detected: false,
+            ready: false,
+            resolved_whisper_path: None,
+            whisper_source: None,
+            resolved_model_path: None,
+            model_source: None,
+            checks: Vec::new(),
+            model_presets: Vec::new(),
+            binary_install: None,
+            install: None,
         }
     }
 }
@@ -121,6 +254,13 @@ pub struct VoiceConfigureParams {
         skip_serializing_if = "Option::is_none"
     )]
     #[ts(optional = nullable, as = "Option<String>")]
+    pub whisper_model_path: Option<Option<String>>,
+    #[serde(
+        default,
+        deserialize_with = "crate::rpc::patch",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[ts(optional = nullable, as = "Option<String>")]
     pub api_url: Option<Option<String>>,
     #[serde(
         default,
@@ -140,6 +280,32 @@ pub struct VoiceConfigureParams {
 pub struct VoiceTestResult {
     pub ok: bool,
     pub message: String,
+}
+
+/// `voice.install` params (local-only).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export, optional_fields)]
+pub struct VoiceInstallParams {
+    pub target: VoiceInstallTarget,
+    /// Optional model preset ID or filename (e.g. `"base"`, `"base.en"`, `"tiny.en"`).
+    /// Defaults to `"base"` (`ggml-base.bin`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model_preset: Option<String>,
+}
+
+/// `voice.install` result (local-only).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct VoiceInstallResult {
+    pub status: VoiceStatus,
+}
+
+/// `voice.install_cancel` result (local-only).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct VoiceInstallCancelResult {
+    pub cancelled: bool,
+    pub status: VoiceStatus,
 }
 
 /// `capture.audio_start` params.

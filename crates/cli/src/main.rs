@@ -14,6 +14,7 @@ mod update;
 #[cfg(test)]
 #[path = "../../update/tests/common/mod.rs"]
 mod update_common;
+mod voice;
 
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::path::PathBuf;
@@ -137,6 +138,11 @@ enum Command {
     Chat {
         #[command(subcommand)]
         action: chat::ChatAction,
+    },
+    /// Check voice transcription readiness and install `whisper-cli` or GGML models locally.
+    Voice {
+        #[command(subcommand)]
+        action: voice::VoiceAction,
     },
     /// List starter templates, export a company bundle, or import a company from a bundle or
     /// starter template.
@@ -450,6 +456,7 @@ fn main() -> Result<()> {
             HarnessAction::Disconnect { name } => harness::disconnect(&home, name),
         },
         Command::Chat { action } => chat::run(&home, action),
+        Command::Voice { action } => voice::run(&home, action),
         Command::Company { action } => match action {
             CompanyAction::Templates => company::list_templates(),
             CompanyAction::Export {
@@ -908,5 +915,36 @@ mod tests {
             resolve_max_runs_override(max_runs, source),
             Some(MaxRunsOverride::Flag(7))
         );
+    }
+
+    #[test]
+    fn voice_subcommands_parse_cleanly() {
+        let check = Cli::try_parse_from(["zerohead", "voice", "check", "--test"]).unwrap();
+        assert!(matches!(
+            check.command,
+            Command::Voice {
+                action: voice::VoiceAction::Check { test: true }
+            }
+        ));
+
+        let install = Cli::try_parse_from([
+            "zerohead",
+            "voice",
+            "install",
+            "--model-only",
+            "--model",
+            "base.en",
+        ])
+        .unwrap();
+        assert!(matches!(
+            install.command,
+            Command::Voice {
+                action: voice::VoiceAction::Install {
+                    binary: false,
+                    model_only: true,
+                    ref model,
+                }
+            } if model == "base.en"
+        ));
     }
 }

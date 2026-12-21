@@ -1210,7 +1210,7 @@ async fn handle(
             .await?;
             crate::attachments::dispatch(&state, &method, raw, session.remote).await
         }
-        "voice.status" | "voice.configure" => {
+        "voice.status" | "voice.configure" | "voice.install" | "voice.install_cancel" => {
             let checked = state.clone();
             blocking(move || {
                 if !checked.store.device_exists(&device)? {
