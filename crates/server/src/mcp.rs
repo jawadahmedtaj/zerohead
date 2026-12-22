@@ -216,7 +216,7 @@ struct Tool {
     required: &'static [&'static str],
 }
 
-const TOOLS: [Tool; 49] = [
+const TOOLS: [Tool; 50] = [
     Tool {
         name: "task_get",
         description: "Read a task with its comments and blockers. Only tasks assigned to you \
@@ -509,6 +509,32 @@ const TOOLS: [Tool; 49] = [
         required: &["kind", "title"],
     },
     Tool {
+        name: "present_ui",
+        description: "Present a structured card on this task or assistant turn. At most four per run. Use plain text only. Only a task decision_card can wait_for_owner. Action proposals require owner confirmation.",
+        properties: r#"{
+            "block":{"type":"object","required":["kind"],"properties":{
+                "kind":{"type":"string","enum":["decision_card","action_proposal","entity_snapshot","metric_table","checklist_card"]},
+                "title":{"type":"string","maxLength":140},
+                "summary":{"type":"string","maxLength":600},
+                "fields":{"type":"array","maxItems":6,"items":{"type":"object"},
+                    "description":"Each field has key, label, input (text, toggle, single_choice or multi_choice), optional required, and up to 8 options {value,label,hint?} for choices."},
+                "submit_label":{"type":"string","maxLength":80},
+                "rationale":{"type":"string","maxLength":600},
+                "operations":{"type":"array","maxItems":10,"items":{"type":"object"},
+                    "description":"Use op plus these fields. create_team(name,parent_team_id?,manager_agent_id?), create_agent(name,role,adapter,instructions,model?,effort?,team_id?,paused?) uses normal hire approval, update_agent(agent_id,patch), create_task(title,description?,assignee_agent_id?,assignee_team_id?,project_id?,priority?), update_task(task_id,status?,assignee_agent_id?,assignee_team_id?), create_routine(name,schedule,prompt,assignee_agent_id,notify?) in UTC, toggle_routine(routine_id,paused), set_budget(scope,target_id?,monthly_limit_cents), toggle_connector_tool(connector_id,tool_name,disabled), update_company_policy(field,enabled) only for agents_edit_own_instructions or granular_connector_access."},
+                "refs":{"type":"array","maxItems":8,"items":{"type":"object"},
+                    "description":"Use {kind,id} for a task, agent, team, routine, connector or budget."},
+                "columns":{"type":"array","maxItems":5,"items":{"type":"string"}},
+                "rows":{"type":"array","maxItems":20,"items":{"type":"array","items":{"type":"string"}}},
+                "footnote":{"type":"string","maxLength":600},
+                "items":{"type":"array","maxItems":12,"items":{"type":"object"},"description":"Use {label,checked,note?}."},
+                "interactive":{"type":"boolean"}
+            }},
+            "wait_for_owner":{"type":"boolean"}
+        }"#,
+        required: &["block"],
+    },
+    Tool {
         name: "attach_media",
         description: "Attach an image (PNG, JPEG, WebP, GIF <= 10 MiB), video (MP4, WebM, MOV <= 50 MiB), \
                       or http(s) link directly to a task or assistant chat turn so the owner sees it inline. \
@@ -717,7 +743,7 @@ const FULL_SUBAGENT_TOOLS: [Tool; 11] = [
 ];
 
 /// The names of every zerohead tool, the gated ones after the fixed ones.
-const TOOL_NAMES: [&str; 60] = [
+const TOOL_NAMES: [&str; 61] = [
     "task_get",
     "task_list_mine",
     "task_list_below",
@@ -752,6 +778,7 @@ const TOOL_NAMES: [&str; 60] = [
     "delete_agent",
     "flag_for_owner",
     "report_up",
+    "present_ui",
     "attach_media",
     "routine_list",
     "routine_create",
@@ -971,7 +998,7 @@ fn call_tool(state: &AppState, context: &RunContext, name: &str, arguments: Valu
         .as_str()
         .map(str::to_owned)
         .or_else(|| {
-            if name == "attach_media" {
+            if matches!(name, "attach_media" | "present_ui") {
                 context.task_id.as_ref().map(|id| id.as_str().to_owned())
             } else {
                 None
@@ -1024,6 +1051,7 @@ fn call_tool(state: &AppState, context: &RunContext, name: &str, arguments: Valu
         "delete_agent" => parse(arguments).and_then(|args| caller.delete_agent(args)),
         "flag_for_owner" => parse(arguments).and_then(|args| caller.flag_for_owner(args)),
         "report_up" => parse(arguments).and_then(|args| caller.report_up(args)),
+        "present_ui" => parse(arguments).and_then(|args| caller.present_ui(args)),
         "attach_media" => parse(arguments).and_then(|args| caller.attach_media(args)),
         "routine_list" => parse(arguments).and_then(|args| caller.routine_list(args)),
         "routine_create" => parse(arguments).and_then(|args| caller.routine_create(args)),
@@ -1638,7 +1666,7 @@ fn has_disallowed_control_chars(text: &str) -> bool {
 
 /// Invisible characters that reorder or hide text (bidirectional overrides and isolates, zero
 /// width characters), which `char::is_control` does not cover.
-fn is_format_char(ch: char) -> bool {
+pub(crate) fn is_format_char(ch: char) -> bool {
     matches!(ch, '\u{200B}'..='\u{200F}' | '\u{2028}' | '\u{2029}' | '\u{202A}'..='\u{202E}' | '\u{2060}'..='\u{2069}' | '\u{FEFF}')
 }
 
@@ -1652,6 +1680,23 @@ struct Caller<'a> {
 impl Caller<'_> {
     fn actor(&self) -> Actor {
         Actor::Agent(self.context.agent_id.clone())
+    }
+
+    fn present_ui(&self, args: crate::ui_blocks::Present) -> ToolOutcome {
+        let task = self.task_in_scope(
+            self.context
+                .task_id
+                .as_ref()
+                .ok_or("present_ui needs a task or assistant turn")?,
+        )?;
+        let waiting = args.wait_for_owner;
+        let id = crate::ui_blocks::present(self.state, self.db, self.context, &task, args)
+            .map_err(|e| e.0.message)?;
+        Ok(if waiting {
+            format!("Presented card {id}. Task blocked until the owner replies.")
+        } else {
+            format!("Presented card {id}.")
+        })
     }
 
     fn attach_media(&self, args: AttachMediaArgs) -> ToolOutcome {
@@ -3698,6 +3743,7 @@ impl Caller<'_> {
             None => None,
         };
         let patch = TaskPatch {
+            exclude_personal: true,
             kind: None,
             title: args.title.map(|t| t.trim().to_owned()),
             description: args.description,
@@ -4884,14 +4930,15 @@ mod tests {
             .iter()
             .map(|tool| tool["name"].as_str().unwrap())
             .collect();
-        assert_eq!(names.len(), 49);
+        assert_eq!(names.len(), TOOLS.len());
+        assert!(names.contains(&"present_ui"));
         assert!(
             !names.iter().any(|n| n.starts_with("browser_")),
             "browser_* tools must be hidden when browser_enabled is false"
         );
         let gated = tool_list(true, false);
-        assert_eq!(gated.len(), 60);
-        for tool in &gated[49..] {
+        assert_eq!(gated.len(), names.len() + FULL_SUBAGENT_TOOLS.len());
+        for tool in &gated[names.len()..] {
             assert!(
                 FULL_SUBAGENT_TOOLS
                     .iter()
@@ -4900,8 +4947,8 @@ mod tests {
             );
         }
         let with_browser = tool_list(true, true);
-        assert_eq!(with_browser.len(), 73);
-        for tool in &with_browser[60..] {
+        assert_eq!(with_browser.len(), gated.len() + BROWSER_TOOLS.len());
+        for tool in &with_browser[gated.len()..] {
             let name = tool["name"].as_str().unwrap();
             assert!(crate::browser::is_browser_tool(name), "{tool}");
             assert!(!zerohead_connectors::is_connector_tool(name), "{tool}");

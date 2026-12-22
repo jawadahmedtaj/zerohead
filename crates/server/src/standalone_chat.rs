@@ -67,7 +67,7 @@ const DELETE_WAIT_TIMEOUT: Duration = Duration::from_secs(10);
 const CLAUDE_CHAT_DISALLOWED_TOOLS: &str = "Bash,Edit,Write,NotebookEdit,MultiEdit,Read,Glob,Grep";
 const PI_CHAT_EXCLUDED_TOOLS: &str = "bash,read,write,edit";
 
-const INDEPENDENT_SYSTEM_PROMPT: &str = "You are in a continuous 1-on-1 chat with the owner. Reply directly and clearly. Do not assume any company, task board, or zerohead agent tools exist. To attach an image (PNG, JPEG, WebP, GIF) or video (MP4, WebM, MOV) saved in your current working directory or share a notable http(s) link card, end your reply with a fenced ```zerohead-attach block containing one JSON object per line, e.g. {\"kind\":\"link\",\"url\":\"https://example.com\",\"title\":\"Example\"} or {\"kind\":\"image\",\"path\":\"chart.png\",\"title\":\"Chart\"}.";
+const INDEPENDENT_SYSTEM_PROMPT: &str = "You are in a continuous 1-on-1 chat with the owner. Reply directly and clearly. Do not assume any company, task board, or zerohead agent tools exist. When a card beats prose, use a fenced ```zerohead-ui block containing one JSON object with kind, title and either fields (decision_card, e.g. [{\"key\":\"answer\",\"input\":\"text\",\"label\":\"Answer\"}]), columns and rows of strings (metric_table), or items with label and checked (checklist_card). No other card kinds. At most four cards. To attach an image (PNG, JPEG, WebP, GIF) or video (MP4, WebM, MOV) saved in your current working directory or share a notable http(s) link card, end your reply with a fenced ```zerohead-attach block containing one JSON object per line, e.g. {\"kind\":\"link\",\"url\":\"https://example.com\",\"title\":\"Example\"} or {\"kind\":\"image\",\"path\":\"chart.png\",\"title\":\"Chart\"}.";
 
 struct ActiveTurn {
     message_id: StandaloneChatMessageId,
@@ -248,6 +248,14 @@ pub(crate) async fn dispatch(
     remote: bool,
 ) -> Outcome<Value> {
     match method {
+        "standalone_chat.ui_blocks" => {
+            let p: zerohead_core::StandaloneChatUiBlocksParams = rpc::params(raw)?;
+            let store = state.store.clone();
+            rpc::result(blocking(move || Ok(store.standalone_ui_blocks(&p.chat_id)?)).await?)
+        }
+        "standalone_chat.resolve_ui_block" => {
+            rpc::result(crate::ui_blocks::resolve_chat(state, rpc::params(raw)?).await?)
+        }
         "standalone_chat.list" => {
             let p: StandaloneChatListParams = rpc::params(raw)?;
             rpc::result(list(state, p).await?)
@@ -675,6 +683,7 @@ async fn dispatch_chat_message(
                         state,
                         chat_id,
                         TurnInput {
+                            answer: None,
                             display_content: content,
                             prompt_content,
                             invocation,
@@ -905,6 +914,7 @@ struct CompactionRequest {
 }
 
 struct TurnInput {
+    answer: Option<zerohead_core::StandaloneChatUiBlockRecord>,
     display_content: String,
     prompt_content: String,
     invocation: Option<SlashInvocation>,
@@ -1114,6 +1124,7 @@ pub(crate) async fn start_compaction(
         state,
         chat_id,
         TurnInput {
+            answer: None,
             display_content,
             prompt_content: plan.prompt.clone(),
             invocation: Some(invocation.clone()),
@@ -1138,6 +1149,28 @@ pub(crate) async fn start_compaction(
     })
 }
 
+pub(crate) async fn answer_card(
+    state: &AppState,
+    b: zerohead_core::StandaloneChatUiBlockRecord,
+    text: String,
+) -> Outcome<()> {
+    start_turn_with_input(
+        state,
+        b.chat_id.clone(),
+        TurnInput {
+            display_content: text.clone(),
+            prompt_content: text,
+            answer: Some(b),
+            invocation: None,
+            disable_slash_commands: true,
+            expected_config: None,
+            compaction: None,
+        },
+    )
+    .await?;
+    Ok(())
+}
+
 async fn start_turn(
     state: &AppState,
     chat_id: StandaloneChatId,
@@ -1151,6 +1184,7 @@ async fn start_turn(
         state,
         chat_id,
         TurnInput {
+            answer: None,
             display_content: content.clone(),
             prompt_content: content,
             invocation: None,
@@ -1227,6 +1261,7 @@ async fn start_turn_with_input(
     let store = state.store.clone();
     let id_for_turn = chat_id.clone();
     let content_for_db = input.display_content.clone();
+    let answer = input.answer.clone();
     let invocation_for_db = input.invocation.clone();
     let compaction_snapshot = input.compaction.as_ref().map(|c| {
         (
@@ -1261,11 +1296,12 @@ async fn start_turn_with_input(
                 .map_err(map_store_error)
         } else {
             store
-                .begin_standalone_chat_turn_with_invocation(
+                .begin_standalone_chat_turn_with_invocation_and_ui_block(
                     &id_for_turn,
                     &content_for_db,
                     invocation_for_db.as_ref(),
                     Some(expected_cfg),
+                    answer.as_ref(),
                 )
                 .map_err(map_store_error)
         }
@@ -1868,6 +1904,11 @@ async fn run_turn(
         return;
     }
 
+    let (final_content, blocks) = if status == StandaloneChatMessageStatus::Complete {
+        crate::ui_blocks::extract(&final_content, &chat_id, &assistant_message_id)
+    } else {
+        (final_content, Vec::new())
+    };
     let (final_content, raw_attach_items) = if status == StandaloneChatMessageStatus::Complete {
         crate::attachments::extract_standalone_attach_blocks(&final_content)
     } else {
@@ -1885,10 +1926,20 @@ async fn run_turn(
         output_tokens,
         cost_e7,
     };
-    if let Ok(Ok((summary, message))) =
-        tokio::task::spawn_blocking(move || store.finish_standalone_chat_turn(&cid, &mid, finish))
-            .await
+    if let Ok(Ok((summary, message))) = tokio::task::spawn_blocking({
+        let blocks = blocks.clone();
+        move || store.finish_standalone_chat_turn_and_ui_block(&cid, &mid, finish, &blocks)
+    })
+    .await
     {
+        for block in blocks {
+            state
+                .standalone_chat
+                .emit(InstallEvent::StandaloneChatUiBlockCreated {
+                    chat_id: chat_id.clone(),
+                    block: Box::new(block),
+                });
+        }
         if status == StandaloneChatMessageStatus::Complete && !raw_attach_items.is_empty() {
             let created = ingest_standalone_attachments(
                 state.store.clone(),
