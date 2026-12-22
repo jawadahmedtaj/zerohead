@@ -318,7 +318,8 @@ fn render_approval(
     approval: &Approval,
     palette: &Palette,
 ) {
-    let name = agent_name(app, approval.agent_id.as_str());
+    let known = app.company_data.known_agents();
+    let name = crate::trackers::approval_actor_name(approval, &known);
     let mut lines = vec![
         bold("Approvals", palette),
         Line::raw(""),
@@ -337,9 +338,15 @@ fn render_approval(
             .unwrap_or_else(|| format!("Task {}", short_id(task_id.as_str())));
         lines.push(muted_line(label, palette));
     }
-    lines.push(muted_line("The run that asked", palette));
+    if !approval.run_id.as_str().is_empty() {
+        lines.push(muted_line("The run that asked", palette));
+    }
     lines.push(Line::raw(""));
-    if let Some(external) = &approval.external {
+    if let Some(tracker_req) = crate::trackers::tracker_write_from_approval(approval) {
+        for line in crate::trackers::tracker_write_lines(&tracker_req, &known) {
+            lines.push(text_line(line, palette));
+        }
+    } else if let Some(external) = &approval.external {
         lines.push(text_line(
             format!("Calls {} on {}.", external.tool, external.connector_name),
             palette,
@@ -431,9 +438,19 @@ fn approval_line(
     } else {
         text_style(palette)
     };
-    let name = agent_name(app, approval.agent_id.as_str());
+    let known = app.company_data.known_agents();
+    let name = crate::trackers::approval_actor_name(approval, &known);
     let text = if pending {
-        format!("{name}  {}  {}", approval.kind, approval.title)
+        if let Some(req) = crate::trackers::tracker_write_from_approval(approval) {
+            format!(
+                "{name}  {}  {} · {}",
+                approval.kind,
+                approval.title,
+                crate::trackers::tracker_write_summary(&req)
+            )
+        } else {
+            format!("{name}  {}  {}", approval.kind, approval.title)
+        }
     } else {
         let actor = approval.decided_by.as_deref().unwrap_or("system");
         let reason = approval

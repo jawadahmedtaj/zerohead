@@ -93,6 +93,7 @@ zerohead is a single Rust server with an embedded web app and terminal UI (\`zer
 - [Budgets and approvals](${site}/docs/using-zerohead/budgets-and-approvals): Monthly dollar limits, subscription usage windows, fail-closed budget checks, and human approvals.
 - [Worktrees and sandboxes](${site}/docs/using-zerohead/worktrees): Per-task Git worktrees, diff review, merge/PR actions, and optional Docker or SSH sandboxes.
 - [Connectors](${site}/docs/using-zerohead/connectors): Grant outside MCP servers and Composio apps to agents with per-tool enable/disable switches, per-call approval gates, and audit logs.
+- [Project trackers](${site}/docs/using-zerohead/project-trackers): Direct two-way sync between company work tasks and Linear or ClickUp with approval-gated writes, local-first polling, and optional signed webhooks.
 - [Composio](${site}/docs/using-zerohead/composio): Connect Gmail, Google Calendar, Slack, GitHub, Linear, Notion, and event triggers through your own Composio project.
 - [OpenRouter](${site}/docs/using-zerohead/openrouter): Run Pi and OpenCode agents on OpenRouter models with one locally sealed key.
 - [Fallback models](${site}/docs/using-zerohead/fallback-models): Automatically fall back to a backup model when a primary tool hits a usage window, signs out, or is rate-limited.

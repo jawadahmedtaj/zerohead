@@ -1,14 +1,23 @@
 import { useMemo } from "react";
 import { Link } from "react-router";
 import { AlertTriangle } from "lucide-react";
-import { useKnownAgents, useProjects, useTaskCosts, useTasks, useTeams } from "../api/hooks";
-import type { CompanyId, Task } from "../api/types";
+import {
+  useKnownAgents,
+  useProjects,
+  useTaskCosts,
+  useTasks,
+  useTeams,
+  useTrackerLinks,
+} from "../api/hooks";
+import type { CompanyId, Task, TaskTrackerLinkSummary } from "../api/types";
 import type { useTaskMoves } from "./task/TasksBoard";
 import { PersonalOwner, TodoToggle } from "./task/TodoToggle";
+import { TrackerLinkBadges } from "./task/TrackerLinkBadge";
 import { AgentFace } from "./AgentFace";
 import { LiveStep } from "./run/LiveStep";
 import { asSentence } from "../lib/agentsState";
 import { latestRunsByTask, taskCostWords, taskState, waitingTaskIds } from "../lib/tasks";
+import { trackerWriteActorName, trackerWriteFromApproval } from "../lib/trackers";
 import { useAgentsState } from "../lib/useAgentsState";
 import { useNow } from "../lib/useNow";
 
@@ -22,6 +31,18 @@ export function useTaskRowFacts(companyId: CompanyId | null) {
   const teams = useTeams(companyId).data;
   const teamsById = useMemo(() => new Map((teams ?? []).map((t) => [t.id, t])), [teams]);
   const costs = useTaskCosts(companyId).data;
+  const eligibleWorkTaskIds = useMemo(
+    () =>
+      (tasksQuery.data ?? [])
+        .filter((t) => t.kind !== "personal" && t.kind !== "chat")
+        .map((t) => t.id),
+    [tasksQuery.data],
+  );
+  const trackerLinksQuery = useTrackerLinks(
+    companyId,
+    eligibleWorkTaskIds,
+    tasksQuery.data !== undefined,
+  );
   const state = useAgentsState(companyId);
   const now = useNow(true, 30_000);
   // A finished task keeps its agent's name after it is archived or deleted.
@@ -32,6 +53,14 @@ export function useTaskRowFacts(companyId: CompanyId | null) {
   );
   const projectsById = useMemo(() => new Map((projects ?? []).map((p) => [p.id, p])), [projects]);
   const costsByTask = useMemo(() => new Map((costs ?? []).map((row) => [row.task_id, row])), [costs]);
+  const trackerLinksByTask = useMemo<Map<string, TaskTrackerLinkSummary[]>>(() => {
+    const map = new Map<string, TaskTrackerLinkSummary[]>();
+    if (!companyId || !trackerLinksQuery.data) return map;
+    for (const [taskId, items] of Object.entries(trackerLinksQuery.data)) {
+      if (items.length > 0) map.set(taskId, items);
+    }
+    return map;
+  }, [companyId, trackerLinksQuery.data]);
   const runsByTask = useMemo(() => latestRunsByTask(state.runs), [state.runs]);
   const waiting = useMemo(() => {
     const ids = waitingTaskIds({ approvals: state.approvals, unseenFailed: state.unseenFailed, teamTasks: state.teamTasks });
@@ -60,6 +89,7 @@ export function useTaskRowFacts(companyId: CompanyId | null) {
     projectsById,
     teamsById,
     costsByTask,
+    trackerLinksByTask,
     runsByTask,
     waiting,
     runningIds,
@@ -97,8 +127,9 @@ export function taskPresentation(task: Task, facts: TaskRowFacts) {
  * section already names the agent (or says nobody has it).
  */
 export function TaskRow({ task, facts, moves, showAgent = true }: { moves?: ReturnType<typeof useTaskMoves>; task: Task; facts: TaskRowFacts; showAgent?: boolean }) {
-  const { companyId, state, agentsById, costsByTask, subtasks } = facts;
+  const { companyId, state, agentsById, costsByTask, trackerLinksByTask, subtasks } = facts;
   const { agent, teamName, project, runs, stateOf } = taskPresentation(task, facts);
+  const trackerLinks = task.kind === "personal" ? [] : (trackerLinksByTask.get(task.id) ?? []);
   const cost = taskCostWords(costsByTask.get(task.id));
   const blockers = task.blocked_by.length;
   const children = subtasks.get(task.id) ?? 0;
@@ -123,7 +154,7 @@ export function TaskRow({ task, facts, moves, showAgent = true }: { moves?: Retu
   const asked = task.kind === "personal" ? undefined : state.approvals.find((a) => a.task_id === task.id && a.status === "pending");
   const going = asked ? undefined : runs.find((r) => r.status === "running");
   return (
-    <li data-kind={task.kind}>
+    <li data-kind={task.kind} className={trackerLinks.length > 0 ? "task-list-linked" : undefined}>
       {task.kind === "personal" && moves && (
         <TodoToggle task={task} disabled={moves.update.isPending} onMove={(next) => moves.move(task, next, { restoreFocus: true })} />
       )}
@@ -133,7 +164,13 @@ export function TaskRow({ task, facts, moves, showAgent = true }: { moves?: Retu
           <span className="task-title">{task.title}</span>
           {asked ? (
             <span className="task-sub" data-now="true" title={line}>
-              {agentsById.get(asked.agent_id)?.name ?? "An agent"} asks: {asSentence(asked.title)}
+              {asked.agent_id
+                ? (agentsById.get(asked.agent_id)?.name ?? "An agent")
+                : (() => {
+                    const req = trackerWriteFromApproval(asked);
+                    return req ? trackerWriteActorName(req, agentsById) : "You";
+                  })()}{" "}
+              asks: {asSentence(asked.title)}
             </span>
           ) : going && companyId ? (
             <LiveStep
@@ -169,6 +206,9 @@ export function TaskRow({ task, facts, moves, showAgent = true }: { moves?: Retu
           {cost?.short}
         </span>
       </Link>
+      {trackerLinks.length > 0 ? (
+        <TrackerLinkBadges links={trackerLinks} className="task-list-linked-badges" />
+      ) : null}
     </li>
   );
 }

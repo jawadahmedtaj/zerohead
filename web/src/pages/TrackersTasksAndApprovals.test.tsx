@@ -1,0 +1,544 @@
+import { QueryClient } from "@tanstack/react-query";
+import { fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { applyEventToQueryCache, queryKeys } from "../api/events";
+import { useTrackerLinks } from "../api/hooks";
+import * as provider from "../api/provider";
+import type { Approval, Task, TaskTrackerLinkSummary, TrackerWriteRequest } from "../api/types";
+import { ADA, COMPANY, renderInShell, RpcFailure } from "../test/harness";
+import { ApprovalDetailPage } from "./ApprovalDetailPage";
+import { ApprovalsPage } from "./ApprovalsPage";
+import { InboxPage } from "./InboxPage";
+import { TaskDetailPage } from "./TaskDetailPage";
+import { TasksPage } from "./TasksPage";
+
+function workTask(overrides: Partial<Task> = {}): Task {
+  return {
+    id: "t-work",
+    number: 14,
+    title: "Fix OAuth callback redirect",
+    description: "Ensure callback handles state.",
+    kind: "work",
+    status: "in_progress",
+    priority: "high",
+    project_id: null,
+    assignee_agent_id: ADA.id,
+    parent_task_id: null,
+    blocked_by: [],
+    created_by: "user",
+    checkout_run_id: null,
+    status_version: 0,
+    created_at: 1_000,
+    updated_at: 1_000,
+    ...overrides,
+  };
+}
+
+function personalTask(): Task {
+  return workTask({
+    id: "t-personal",
+    number: 15,
+    title: "Renew passport",
+    kind: "personal",
+    assignee_agent_id: null,
+  });
+}
+
+function linearLink(overrides: Partial<TaskTrackerLinkSummary> = {}): TaskTrackerLinkSummary {
+  return {
+    integration_id: "tr-1",
+    kind: "linear",
+    integration_name: "Engineering Linear",
+    external_id: "lin-1",
+    external_key: "ENG-123",
+    external_url: "https://linear.app/acme/issue/ENG-123",
+    external_status: "In Progress",
+    sync_state: "pending_approval",
+    last_synced_at: Date.now() - 30_000,
+    last_error: null,
+    ...overrides,
+  };
+}
+
+function trackerWriteApproval(overrides: Partial<Approval> = {}): Approval {
+  const req: TrackerWriteRequest = {
+    integration_id: "tr-1",
+    integration_name: "Engineering Linear",
+    kind: "linear",
+    task_id: "t-work",
+    task_number: 14,
+    external_id: "lin-1",
+    external_key: "ENG-123",
+    external_url: "https://linear.app/acme/issue/ENG-123",
+    action: {
+      type: "update_status",
+      from_status: "in_progress",
+      to_status: "done",
+      external_state_id: "st-done",
+      external_state_name: "Done",
+    },
+    actor: "user",
+  };
+  return {
+    id: "ap-tw-1",
+    kind: "tracker_write",
+    title: "Update ENG-123 status to Done",
+    details: JSON.stringify(req),
+    agent_id: "",
+    run_id: "",
+    task_id: "t-work",
+    blocked_task: false,
+    status: "pending",
+    decided_by: null,
+    decided_at: null,
+    reason: null,
+    created_at: Date.now() - 5_000,
+    updated_at: Date.now() - 5_000,
+    ...overrides,
+  };
+}
+
+afterEach(() => {
+  window.localStorage.clear();
+  vi.restoreAllMocks();
+});
+
+describe("Tasks external tracker badges and deep links", () => {
+  it("hydrates tracker links in one batched call on Tasks list & Board, without nested anchors or personal todo badges", async () => {
+    const tasks = [workTask(), personalTask()];
+    const unsafeLink = linearLink({
+      external_id: "lin-bad",
+      external_key: "BAD-1",
+      external_url: "javascript:alert(1)",
+      sync_state: "error",
+      last_error: "Token expired",
+    });
+
+    const { calls } = await renderInShell({
+      entry: "/tasks",
+      routes: [{ path: "/tasks", element: <TasksPage /> }],
+      serverApiLevel: 67,
+      handlers: {
+        "companies.list": () => ({ companies: [COMPANY] }),
+        "agents.list": () => ({ agents: [ADA] }),
+        "tasks.list": () => ({ tasks }),
+        "projects.list": () => ({ projects: [] }),
+        "teams.list": () => ({ teams: [] }),
+        "runs.list": () => ({ runs: [] }),
+        "approvals.list": () => ({ approvals: [] }),
+        "costs.by_task": () => ({ rows: [] }),
+        "trackers.links_list": () => ({
+          links: {
+            "t-work": [linearLink(), unsafeLink],
+            "t-personal": [linearLink({ external_key: "SHOULD-HIDE" })],
+          },
+        }),
+      },
+    });
+
+    const badge = await screen.findByRole("link", { name: /Linear ENG-123/i });
+    expect(badge).toHaveAttribute("href", "https://linear.app/acme/issue/ENG-123");
+    expect(badge).toHaveAttribute("target", "_blank");
+    expect(badge).toHaveAttribute("rel", "noopener noreferrer");
+    // Must not be nested inside another anchor!
+    expect(badge.parentElement?.closest("a")).toBeNull();
+    // Dangerous javascript: URL must render as non-anchor span.
+    expect(screen.getByText(/Linear · BAD-1/)).toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: /BAD-1/ })).toBeNull();
+    // Personal todos never show external tracker badges.
+    expect(screen.queryByText(/SHOULD-HIDE/)).toBeNull();
+
+    // Switch to Board view and confirm hairline badge is present & draggable=false.
+    fireEvent.click(screen.getByRole("button", { name: /Board/i }));
+    const boardBadge = await screen.findByRole("link", { name: /Linear ENG-123/i });
+    expect(boardBadge).toHaveAttribute("draggable", "false");
+    expect(boardBadge.parentElement?.closest("a")).toBeNull();
+
+    const linkCalls = calls.filter((c) => c.method === "trackers.links_list");
+    expect(linkCalls.length).toBe(1);
+    expect(linkCalls[0]?.params?.task_ids).toEqual(["t-work"]);
+  });
+
+  it("batches >1000 eligible work task IDs into <=1000 chunks without unbounded company-wide calls", async () => {
+    const manyIds = Array.from({ length: 2005 }, (_, i) => `t-work-${String(i).padStart(4, "0")}`);
+
+    function BatchProbe() {
+      const { activeCompanyId } = provider.useApi();
+      const query = useTrackerLinks(activeCompanyId, manyIds, true);
+      const first = query.data?.["t-work-0000"]?.[0]?.external_key ?? "none";
+      const last = query.data?.["t-work-2004"]?.[0]?.external_key ?? "none";
+      return (
+        <div data-testid="batch-probe">
+          {first}|{last}
+        </div>
+      );
+    }
+
+    const { calls } = await renderInShell({
+      entry: "/probe",
+      routes: [{ path: "/probe", element: <BatchProbe /> }],
+      serverApiLevel: 67,
+      handlers: {
+        "companies.list": () => ({ companies: [COMPANY] }),
+        "trackers.links_list": (params) => {
+          const ids = (params.task_ids as string[] | undefined) ?? [];
+          const links: Record<string, TaskTrackerLinkSummary[]> = {};
+          if (ids.includes("t-work-0000")) {
+            links["t-work-0000"] = [linearLink({ external_key: "ENG-0001" })];
+          }
+          if (ids.includes("t-work-2004")) {
+            links["t-work-2004"] = [
+              linearLink({
+                external_id: "lin-2005",
+                external_key: "ENG-2005",
+                external_url: "https://linear.app/acme/issue/ENG-2005",
+              }),
+            ];
+          }
+          return { links };
+        },
+      },
+    });
+
+    await waitFor(() =>
+      expect(screen.getByTestId("batch-probe")).toHaveTextContent("ENG-0001|ENG-2005"),
+    );
+
+    const linkCalls = calls.filter((c) => c.method === "trackers.links_list");
+    expect(linkCalls.length).toBe(3);
+    expect((linkCalls[0]?.params?.task_ids as string[]).length).toBe(1000);
+    expect((linkCalls[1]?.params?.task_ids as string[]).length).toBe(1000);
+    expect((linkCalls[2]?.params?.task_ids as string[]).length).toBe(5);
+  });
+
+  it("does not query trackers.links_list on TaskDetailPage for personal tasks and resolves actor names on TaskDetailPage + ApproveSheet", async () => {
+    const pTask = personalTask();
+    const { calls: personalCalls } = await renderInShell({
+      entry: `/tasks/${pTask.id}`,
+      routes: [{ path: "/tasks/:taskId", element: <TaskDetailPage /> }],
+      serverApiLevel: 67,
+      handlers: {
+        "companies.list": () => ({ companies: [COMPANY] }),
+        "agents.list": () => ({ agents: [ADA] }),
+        "tasks.get": () => ({ task: pTask }),
+        "tasks.list": () => ({ tasks: [pTask] }),
+        "tasks.comments": () => ({ comments: [] }),
+        "projects.list": () => ({ projects: [] }),
+        "teams.list": () => ({ teams: [] }),
+        "runs.list": () => ({ runs: [] }),
+        "approvals.list": () => ({ approvals: [] }),
+        "connectors.list": () => ({ connectors: [] }),
+        "memory.list": () => ({ pages: [] }),
+        "costs.by_task": () => ({ rows: [] }),
+        "attachments.list": () => ({ attachments: [] }),
+      },
+    });
+    await screen.findByText("Renew passport");
+    expect(personalCalls.some((c) => c.method === "trackers.links_list")).toBe(false);
+  });
+
+  it("resolves user actor on TaskDetailPage pending card and agent actor inside ApproveSheet TrackerWriteCard", async () => {
+    const task = workTask();
+    const agentApproval = trackerWriteApproval({
+      id: "ap-agent-tw",
+      agent_id: ADA.id,
+      details: JSON.stringify({
+        integration_id: "tr-1",
+        integration_name: "Engineering Linear",
+        kind: "linear",
+        task_id: task.id,
+        task_number: task.number,
+        external_id: "lin-1",
+        external_key: "ENG-123",
+        external_url: "https://linear.app/acme/issue/ENG-123",
+        action: {
+          type: "post_comment",
+          body: "Implemented fix.",
+          comment_id: "c-1",
+        },
+        actor: `agent:${ADA.id}`,
+      }),
+    });
+
+    await renderInShell({
+      entry: `/tasks/${task.id}`,
+      routes: [{ path: "/tasks/:taskId", element: <TaskDetailPage /> }],
+      serverApiLevel: 67,
+      handlers: {
+        "companies.list": () => ({ companies: [COMPANY] }),
+        "agents.list": () => ({ agents: [ADA] }),
+        "tasks.get": () => ({ task }),
+        "tasks.list": () => ({ tasks: [task] }),
+        "tasks.comments": () => ({ comments: [] }),
+        "projects.list": () => ({ projects: [] }),
+        "teams.list": () => ({ teams: [] }),
+        "runs.list": () => ({ runs: [] }),
+        "approvals.list": () => ({ approvals: [agentApproval] }),
+        "connectors.list": () => ({ connectors: [] }),
+        "memory.list": () => ({ pages: [] }),
+        "costs.by_task": () => ({ rows: [] }),
+        "attachments.list": () => ({ attachments: [] }),
+        "trackers.links_list": () => ({ links: { [task.id]: [linearLink()] } }),
+      },
+    });
+
+    fireEvent.click(await screen.findByRole("button", { name: /^Approve$/i }));
+    const writeCard = await screen.findByTestId("tracker-write-card");
+    expect(within(writeCard).getByText(ADA.name)).toBeInTheDocument();
+  });
+
+  it("matches TaskTrackerPanel approval links strictly by task_id, integration_id, and external_id with safe fallback", async () => {
+    const task = workTask();
+    const clickupLink = linearLink({
+      integration_id: "tr-cu",
+      kind: "clickup",
+      integration_name: "Product ClickUp",
+      external_id: "cu-99",
+      external_key: "CU-99",
+      external_url: "https://app.clickup.com/t/cu-99",
+      sync_state: "pending_approval",
+    });
+    const unmatchedLink = linearLink({
+      integration_id: "tr-other",
+      external_id: "lin-other",
+      external_key: "OTH-7",
+      external_url: "https://linear.app/acme/issue/OTH-7",
+      sync_state: "pending_approval",
+    });
+    const clickupApproval = trackerWriteApproval({
+      id: "ap-cu-99",
+      details: JSON.stringify({
+        integration_id: "tr-cu",
+        integration_name: "Product ClickUp",
+        kind: "clickup",
+        task_id: task.id,
+        task_number: task.number,
+        external_id: "cu-99",
+        external_key: "CU-99",
+        external_url: "https://app.clickup.com/t/cu-99",
+        action: {
+          type: "update_status",
+          from_status: "in_progress",
+          to_status: "done",
+          external_state_id: "cu-done",
+          external_state_name: "Closed",
+        },
+        actor: "user",
+      }),
+    });
+    const linearApproval = trackerWriteApproval({ id: "ap-lin-123" });
+
+    await renderInShell({
+      entry: `/tasks/${task.id}`,
+      routes: [{ path: "/tasks/:taskId", element: <TaskDetailPage /> }],
+      serverApiLevel: 67,
+      handlers: {
+        "companies.list": () => ({ companies: [COMPANY] }),
+        "agents.list": () => ({ agents: [ADA] }),
+        "tasks.get": () => ({ task }),
+        "tasks.list": () => ({ tasks: [task] }),
+        "tasks.comments": () => ({ comments: [] }),
+        "projects.list": () => ({ projects: [] }),
+        "teams.list": () => ({ teams: [] }),
+        "runs.list": () => ({ runs: [] }),
+        // ClickUp approval comes FIRST so naive `.find()` would mis-link ENG-123!
+        "approvals.list": () => ({ approvals: [clickupApproval, linearApproval] }),
+        "connectors.list": () => ({ connectors: [] }),
+        "memory.list": () => ({ pages: [] }),
+        "costs.by_task": () => ({ rows: [] }),
+        "attachments.list": () => ({ attachments: [] }),
+        "trackers.links_list": () => ({
+          links: {
+            [task.id]: [linearLink(), clickupLink, unmatchedLink],
+          },
+        }),
+      },
+    });
+
+    const panel = await screen.findByTestId("task-tracker-panel");
+    const reviewLinks = within(panel).getAllByRole("link", { name: /Review in Approvals/i });
+    expect(reviewLinks).toHaveLength(3);
+    expect(reviewLinks[0]).toHaveAttribute("href", "/approvals/ap-lin-123");
+    expect(reviewLinks[1]).toHaveAttribute("href", "/approvals/ap-cu-99");
+    expect(reviewLinks[2]).toHaveAttribute("href", "/approvals");
+  });
+
+  it("shows TaskTrackerPanel on TaskDetailPage and disables Sync now over remote Connect", async () => {
+    const task = workTask();
+    const approval = trackerWriteApproval();
+    const useApiOrig = provider.useApi;
+    vi.spyOn(provider, "useApi").mockImplementation(() => ({
+      ...useApiOrig(),
+      isRemote: true,
+    }));
+
+    await renderInShell({
+      entry: `/tasks/${task.id}`,
+      routes: [{ path: "/tasks/:taskId", element: <TaskDetailPage /> }],
+      serverApiLevel: 67,
+      handlers: {
+        "companies.list": () => ({ companies: [COMPANY] }),
+        "agents.list": () => ({ agents: [ADA] }),
+        "tasks.get": () => ({ task }),
+        "tasks.list": () => ({ tasks: [task] }),
+        "tasks.comments": () => ({ comments: [] }),
+        "projects.list": () => ({ projects: [] }),
+        "teams.list": () => ({ teams: [] }),
+        "runs.list": () => ({ runs: [] }),
+        "approvals.list": () => ({ approvals: [approval] }),
+        "connectors.list": () => ({ connectors: [] }),
+        "memory.list": () => ({ pages: [] }),
+        "costs.by_task": () => ({ rows: [] }),
+        "attachments.list": () => ({ attachments: [] }),
+        "trackers.links_list": () => ({
+          links: {
+            [task.id]: [linearLink()],
+          },
+        }),
+      },
+    });
+
+    const panel = await screen.findByTestId("task-tracker-panel");
+    expect(within(panel).getByText(/Linear · Engineering Linear/)).toBeInTheDocument();
+    expect(within(panel).getByRole("link", { name: /ENG-123/ })).toHaveAttribute(
+      "href",
+      "https://linear.app/acme/issue/ENG-123",
+    );
+    expect(within(panel).getByRole("link", { name: /Review in Approvals/ })).toHaveAttribute(
+      "href",
+      `/approvals/${approval.id}`,
+    );
+    expect(within(panel).getByRole("button", { name: /Sync now/i })).toBeDisabled();
+    expect(within(panel).getByText(/Manual sync runs on this computer itself/i)).toBeInTheDocument();
+  });
+});
+
+describe("tracker_write approvals and Inbox rendering", () => {
+  it("renders status transition clearly in ApprovalDetailPage with empty agent_id/run_id and approves cleanly", async () => {
+    const approval = trackerWriteApproval();
+    const task = workTask();
+    const { calls } = await renderInShell({
+      entry: `/approvals/${approval.id}`,
+      routes: [{ path: "/approvals/:approvalId", element: <ApprovalDetailPage /> }],
+      serverApiLevel: 67,
+      handlers: {
+        "companies.list": () => ({ companies: [COMPANY] }),
+        "agents.list": () => ({ agents: [ADA] }),
+        "tasks.get": () => ({ task }),
+        "memory.list": () => ({ pages: [] }),
+        "projects.list": () => ({ projects: [] }),
+        "approvals.get": () => ({ approval }),
+        "approvals.decide": () => ({
+          approval: { ...approval, status: "approved", decided_by: "user", decided_at: Date.now() },
+        }),
+      },
+    });
+
+    const card = await screen.findByTestId("tracker-write-card");
+    expect(within(card).getByText(/This will update Linear/)).toBeInTheDocument();
+    expect(within(card).getByRole("link", { name: /ENG-123/ })).toHaveAttribute(
+      "href",
+      "https://linear.app/acme/issue/ENG-123",
+    );
+    expect(within(card).getByText("In progress")).toBeInTheDocument();
+    expect(within(card).getAllByText("Done").length).toBe(2);
+    expect(within(card).getByText("You")).toBeInTheDocument();
+    // Raw JSON must never be shown as markdown details, and empty run_id must not link.
+    expect(screen.queryByText(/integration_id/)).toBeNull();
+    expect(screen.queryByText(/The run that asked/)).toBeNull();
+    expect(calls.some((c) => c.method === "agents.get")).toBe(false);
+
+    fireEvent.click(screen.getByRole("button", { name: /^Approve$/i }));
+    fireEvent.click(screen.getByRole("button", { name: /Confirm approval/i }));
+    await waitFor(() =>
+      expect(calls.some((c) => c.method === "approvals.decide")).toBe(true),
+    );
+    expect(await screen.findByText(/Sent the update to Linear \(ENG-123\)/)).toBeInTheDocument();
+  });
+
+  it("renders tracker_write summaries in ApprovalsPage and InboxPage instead of raw JSON", async () => {
+    const approval = trackerWriteApproval();
+    await renderInShell({
+      entry: "/approvals",
+      routes: [
+        { path: "/approvals", element: <ApprovalsPage /> },
+        { path: "/inbox", element: <InboxPage /> },
+      ],
+      serverApiLevel: 67,
+      handlers: {
+        "companies.list": () => ({ companies: [COMPANY] }),
+        "agents.list": () => ({ agents: [ADA] }),
+        "tasks.list": () => ({ tasks: [workTask()] }),
+        "memory.list": () => ({ pages: [] }),
+        "approvals.list": () => ({ approvals: [approval] }),
+      },
+    });
+
+    const line = await screen.findByTestId("tracker-write-line");
+    expect(line).toHaveTextContent(/Update Linear ENG-123 status \(In progress → Done, external: Done\)/);
+  });
+
+  it("reports post-commit tracker delivery conflict distinctly without saying nothing changed and refreshes state", async () => {
+    const approval = trackerWriteApproval();
+    const task = workTask();
+    let getCount = 0;
+    await renderInShell({
+      entry: `/approvals/${approval.id}`,
+      routes: [{ path: "/approvals/:approvalId", element: <ApprovalDetailPage /> }],
+      serverApiLevel: 67,
+      handlers: {
+        "companies.list": () => ({ companies: [COMPANY] }),
+        "agents.list": () => ({ agents: [ADA] }),
+        "tasks.get": () => ({ task }),
+        "memory.list": () => ({ pages: [] }),
+        "projects.list": () => ({ projects: [] }),
+        "approvals.get": () => {
+          getCount += 1;
+          return {
+            approval:
+              getCount === 1
+                ? approval
+                : { ...approval, status: "approved", decided_by: "user", decided_at: Date.now() },
+          };
+        },
+        "approvals.decide": () => {
+          throw new RpcFailure("conflict", "Tracker write failed or is no longer applicable");
+        },
+      },
+    });
+
+    await screen.findByTestId("tracker-write-card");
+    fireEvent.click(screen.getByRole("button", { name: /^Approve$/i }));
+    fireEvent.click(screen.getByRole("button", { name: /Confirm approval/i }));
+
+    const alert = await screen.findByText(/Your approval was recorded, but sending the update to the external tracker failed/i);
+    expect(alert).toBeInTheDocument();
+    expect(screen.queryByText(/Nothing was changed/i)).toBeNull();
+    await waitFor(() => expect(getCount).toBeGreaterThanOrEqual(2));
+  });
+
+  it("invalidates individual approval caches on tracker.updated and tracker.deleted events", () => {
+    const qc = new QueryClient();
+    const key = queryKeys.approval(COMPANY.id, "ap-tw-1");
+    qc.setQueryData(key, trackerWriteApproval());
+    expect(qc.getQueryState(key)?.isInvalidated).toBe(false);
+
+    applyEventToQueryCache(qc, {
+      seq: 1,
+      event: "tracker.updated",
+      company_id: COMPANY.id,
+      data: { integration_id: "tr-1" },
+    });
+    expect(qc.getQueryState(key)?.isInvalidated).toBe(true);
+
+    qc.setQueryData(key, trackerWriteApproval());
+    expect(qc.getQueryState(key)?.isInvalidated).toBe(false);
+    applyEventToQueryCache(qc, {
+      seq: 2,
+      event: "tracker.deleted",
+      company_id: COMPANY.id,
+      data: { integration_id: "tr-1" },
+    });
+    expect(qc.getQueryState(key)?.isInvalidated).toBe(true);
+  });
+});

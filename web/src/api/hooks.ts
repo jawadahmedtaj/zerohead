@@ -44,6 +44,7 @@ import {
   hasTeams, hasTeamTasks,
   hasSeenMark,
   hasTaskCosts,
+  hasTrackers,
   hasTriggers,
   hasUpdates,
   hasWorktrees,
@@ -63,6 +64,16 @@ import type {
   BrowserSessionSummary,
   BrowserStopParams,
   BrowserTakeoverParams,
+  TaskTrackerLinkSummary,
+  TrackerContainer,
+  TrackerIntegrationId,
+  TrackerParams,
+  TrackerSyncReport,
+  TrackerView,
+  TrackerWorkspaceInfo,
+  TrackersCreateParams,
+  TrackersTestParams,
+  TrackersUpdateParams,
   CaptureCreateParams,
   InstanceSettings,
   InstanceSettingsUpdateParams,
@@ -1508,14 +1519,33 @@ export function useDecideApproval() {
       void queryClient.invalidateQueries({
         queryKey: queryKeys.approvalsAll(params.company_id),
       });
+      void queryClient.invalidateQueries({
+        queryKey: queryKeys.trackerLinksAll(params.company_id),
+      });
+      void queryClient.invalidateQueries({
+        queryKey: queryKeys.trackers(params.company_id),
+      });
+      void queryClient.invalidateQueries({
+        queryKey: queryKeys.inbox(params.company_id),
+      });
     },
     onError: (_error, params) => {
-      // "Already decided" and "not found" mean this screen is out of date.
+      // "Already decided", "not found", or a post-commit tracker delivery failure mean this screen
+      // and the task's external link status may have changed on the server.
       void queryClient.invalidateQueries({
         queryKey: queryKeys.approvalsAll(params.company_id),
       });
       void queryClient.invalidateQueries({
         queryKey: queryKeys.approval(params.company_id, params.approval_id),
+      });
+      void queryClient.invalidateQueries({
+        queryKey: queryKeys.trackerLinksAll(params.company_id),
+      });
+      void queryClient.invalidateQueries({
+        queryKey: queryKeys.trackers(params.company_id),
+      });
+      void queryClient.invalidateQueries({
+        queryKey: queryKeys.inbox(params.company_id),
       });
     },
   });
@@ -3769,3 +3799,193 @@ export function useBrowserInput() {
     },
   });
 }
+
+// Direct project trackers (API level 67, plan/50)
+
+export function useTrackers(companyId: CompanyId | null) {
+  const { client, connection } = useApi();
+  return useQuery<TrackerView[]>({
+    queryKey: companyId ? queryKeys.trackers(companyId) : ["trackers", "none"],
+    queryFn: async () =>
+      (await client.rpc("trackers.list", { company_id: companyId! })).integrations,
+    enabled: useIsConnected() && Boolean(companyId) && hasTrackers(connection.server),
+  });
+}
+
+const TRACKER_LINKS_BATCH_SIZE = 1000;
+
+export function useTrackerLinks(
+  companyId: CompanyId | null,
+  taskIds: readonly TaskId[],
+  enabled = true,
+) {
+  const { client, connection } = useApi();
+  const normalizedIds = useMemo(() => {
+    const unique = Array.from(new Set(taskIds)).sort();
+    return unique;
+  }, [taskIds]);
+  const key = normalizedIds.join(",");
+  return useQuery<Record<string, TaskTrackerLinkSummary[]>>({
+    queryKey: companyId ? queryKeys.trackerLinks(companyId, key) : ["tracker-links", "none"],
+    queryFn: async () => {
+      if (normalizedIds.length === 0) return {};
+      const out: Record<string, TaskTrackerLinkSummary[]> = {};
+      for (let i = 0; i < normalizedIds.length; i += TRACKER_LINKS_BATCH_SIZE) {
+        const batch = normalizedIds.slice(i, i + TRACKER_LINKS_BATCH_SIZE);
+        const result = await client.rpc("trackers.links_list", {
+          company_id: companyId!,
+          task_ids: batch,
+        });
+        for (const [taskId, items] of Object.entries(result.links)) {
+          if (items && items.length > 0) {
+            out[taskId] = items;
+          }
+        }
+      }
+      return out;
+    },
+    enabled:
+      useIsConnected() &&
+      enabled &&
+      Boolean(companyId) &&
+      hasTrackers(connection.server) &&
+      normalizedIds.length > 0,
+  });
+}
+
+export function useCreateTracker() {
+  const { client, connection, hosted, isRemote } = useApi();
+  const cache = useQueryClient();
+  return useMutation<TrackerView, Error, TrackersCreateParams>({
+    mutationFn: async (params) => {
+      if (!hasTrackers(connection.server)) {
+        throw new Error("Update zerohead to connect project trackers.");
+      }
+      if (hosted || isRemote) {
+        throw new Error("Do this on the computer itself.");
+      }
+      return client.rpc("trackers.create", params);
+    },
+    onSuccess: (_view, params) => {
+      void cache.invalidateQueries({ queryKey: queryKeys.trackers(params.company_id) });
+      void cache.invalidateQueries({ queryKey: queryKeys.trackerLinksAll(params.company_id) });
+    },
+  });
+}
+
+export function useUpdateTracker() {
+  const { client, connection, hosted, isRemote } = useApi();
+  const cache = useQueryClient();
+  return useMutation<TrackerView, Error, TrackersUpdateParams>({
+    mutationFn: async (params) => {
+      if (!hasTrackers(connection.server)) {
+        throw new Error("Update zerohead to configure project trackers.");
+      }
+      if (hosted || isRemote) {
+        throw new Error("Do this on the computer itself.");
+      }
+      return client.rpc("trackers.update", params);
+    },
+    onSuccess: (_view, params) => {
+      void cache.invalidateQueries({ queryKey: queryKeys.trackers(params.company_id) });
+      void cache.invalidateQueries({
+        queryKey: queryKeys.tracker(params.company_id, params.integration_id),
+      });
+      void cache.invalidateQueries({ queryKey: queryKeys.trackerLinksAll(params.company_id) });
+      void cache.invalidateQueries({ queryKey: queryKeys.approvalsAll(params.company_id) });
+    },
+  });
+}
+
+export function useDeleteTracker() {
+  const { client, connection, hosted, isRemote } = useApi();
+  const cache = useQueryClient();
+  return useMutation({
+    mutationFn: async (params: TrackerParams) => {
+      if (!hasTrackers(connection.server)) {
+        throw new Error("Update zerohead to remove project trackers.");
+      }
+      if (hosted || isRemote) {
+        throw new Error("Do this on the computer itself.");
+      }
+      return client.rpc("trackers.delete", params);
+    },
+    onSuccess: (_res, params) => {
+      void cache.invalidateQueries({ queryKey: queryKeys.trackers(params.company_id) });
+      cache.removeQueries({
+        queryKey: queryKeys.tracker(params.company_id, params.integration_id),
+        exact: true,
+      });
+      void cache.invalidateQueries({ queryKey: queryKeys.trackerLinksAll(params.company_id) });
+      void cache.invalidateQueries({ queryKey: queryKeys.approvalsAll(params.company_id) });
+    },
+  });
+}
+
+export function useTestTracker() {
+  const { client, connection, hosted, isRemote } = useApi();
+  return useMutation<TrackerWorkspaceInfo, Error, TrackersTestParams>({
+    mutationFn: async (params) => {
+      if (!hasTrackers(connection.server)) {
+        throw new Error("Update zerohead to test project trackers.");
+      }
+      // Pre-save credential tests omit `integration_id` and are local-only.
+      if (params.integration_id === undefined) {
+        if (hosted || isRemote) {
+          throw new Error("Do this on the computer itself.");
+        }
+        const payload: TrackersTestParams = {
+          company_id: params.company_id,
+          ...(params.kind !== undefined ? { kind: params.kind } : {}),
+          ...(params.auth_kind !== undefined ? { auth_kind: params.auth_kind } : {}),
+          ...(params.credential !== undefined ? { credential: params.credential } : {}),
+        };
+        return client.rpc("trackers.test", payload);
+      }
+      return client.rpc("trackers.test", {
+        company_id: params.company_id,
+        integration_id: params.integration_id,
+      });
+    },
+  });
+}
+
+export function useDiscoverTracker() {
+  const { client, connection } = useApi();
+  return useMutation<TrackerContainer[], Error, TrackerParams>({
+    mutationFn: async (params) => {
+      if (!hasTrackers(connection.server)) {
+        throw new Error("Update zerohead to discover tracker workspaces.");
+      }
+      return client.rpc("trackers.discover", params);
+    },
+  });
+}
+
+export function useSyncTrackerNow() {
+  const { client, connection, hosted, isRemote } = useApi();
+  const cache = useQueryClient();
+  return useMutation<TrackerSyncReport, Error, TrackerParams>({
+    mutationFn: async (params) => {
+      if (!hasTrackers(connection.server)) {
+        throw new Error("Update zerohead to sync project trackers.");
+      }
+      if (hosted || isRemote) {
+        throw new Error("Do this on the computer itself.");
+      }
+      return client.rpc("trackers.sync_now", params);
+    },
+    onSuccess: (_report, params) => {
+      void cache.invalidateQueries({ queryKey: queryKeys.trackers(params.company_id) });
+      void cache.invalidateQueries({
+        queryKey: queryKeys.tracker(params.company_id, params.integration_id),
+      });
+      void cache.invalidateQueries({ queryKey: queryKeys.trackerLinksAll(params.company_id) });
+      void cache.invalidateQueries({ queryKey: queryKeys.tasksAll(params.company_id) });
+      void cache.invalidateQueries({ queryKey: queryKeys.approvalsAll(params.company_id) });
+      void cache.invalidateQueries({ queryKey: queryKeys.inbox(params.company_id) });
+    },
+  });
+}
+
+export type { TrackerIntegrationId };

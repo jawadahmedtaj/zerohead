@@ -1,5 +1,9 @@
 # Direct project trackers
 
+Status: Complete end to end (core engine, company migration `0039_project_trackers.sql`,
+API level 67 `trackers.*` RPCs & webhooks, `zerohead tracker` CLI, Web Settings/Tasks/Approvals
+UI, TUI Settings/Tasks/Approvals parity, and `site/` docs `28.project-trackers.md`).
+
 The server and owner CLI expose direct trackers at API level 67. Company migration
 0039 supplies the schema. The web client uses `hasTrackers` for capability detection.
 

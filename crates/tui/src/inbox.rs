@@ -658,7 +658,14 @@ pub fn keybar(app: &AppState) -> String {
         Some(item) if !item.body.trim().is_empty() => {
             let names = entity_names_from_app(app);
             let display_title = clean_inbox_text(&item.title, &names, true);
-            let display_body = clean_inbox_text(&item.body, &names, false);
+            let raw_body = if item.kind == InboxItemKind::Approval {
+                crate::trackers::parse_tracker_write(&item.body)
+                    .map(|req| crate::trackers::tracker_write_summary(&req))
+                    .unwrap_or_else(|| item.body.clone())
+            } else {
+                item.body.clone()
+            };
+            let display_body = clean_inbox_text(&raw_body, &names, false);
             let (_, truncated) = body_preview(
                 &display_body,
                 &display_title,
@@ -807,7 +814,14 @@ pub fn render(frame: &mut Frame, area: Rect, app: &AppState, now_ms: i64, palett
     let mut right = Vec::new();
     if let Some(item) = ordered.get(selected_idx) {
         let display_title = clean_inbox_text(&item.title, &names, true);
-        let display_body = clean_inbox_text(&item.body, &names, false);
+        let raw_body = if item.kind == InboxItemKind::Approval {
+            crate::trackers::parse_tracker_write(&item.body)
+                .map(|req| crate::trackers::tracker_write_summary(&req))
+                .unwrap_or_else(|| item.body.clone())
+        } else {
+            item.body.clone()
+        };
+        let display_body = clean_inbox_text(&raw_body, &names, false);
         right.push(bold(&clean(&display_title), palette));
         let who = item
             .agent_id

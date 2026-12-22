@@ -2,6 +2,7 @@ import type { Approval, ApprovalDecision, DeleteRequest, HireRequest, Project } 
 import { specFor } from "./agentSettings";
 import { fallbackTargetLabel } from "./fallback";
 import { ADAPTER_LABELS, formatHeartbeat, getAdapterConfigRecord } from "./format";
+import { parseTrackerWriteRequest, TRACKER_WRITE_KIND, trackerProviderLabel } from "./trackers";
 
 /** The kind of an approval an agent raised with `hire_agent` (`plan/21`). */
 export const HIRE_AGENT_KIND = "hire_agent";
@@ -143,6 +144,15 @@ export function decidedWords(
   agentName: string,
   withReason: boolean,
 ): string {
+  if (saved.kind === TRACKER_WRITE_KIND) {
+    const req = parseTrackerWriteRequest(saved.details);
+    const provider = req ? trackerProviderLabel(req.kind) : "the external tracker";
+    const key = req ? ` (${req.external_key})` : "";
+    if (choice === "approved") {
+      return `Approved. Sent the update to ${provider}${key}.`;
+    }
+    return `Rejected. Nothing was sent to ${provider}${key}.`;
+  }
   const again = `${agentName} will run again once${withReason ? ", and is shown your reason" : ""}.`;
   if (saved.hire && choice === "approved") {
     if (saved.status === "approved") {

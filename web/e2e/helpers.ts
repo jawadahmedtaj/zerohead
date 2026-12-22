@@ -262,13 +262,17 @@ export async function assertScreenLayout(
           tag === "button" ||
           tag === "select" ||
           tag === "textarea" ||
-          (tag === "input" && inputType !== "hidden" && inputType !== "checkbox") ||
+          (tag === "input" &&
+            inputType !== "hidden" &&
+            inputType !== "checkbox" &&
+            inputType !== "radio") ||
           (tag === "a" && htmlEl.closest("nav") !== null) ||
           htmlEl.getAttribute("role") === "menuitem";
-        // A checkbox is its label's tap target, which is checked as a label below.
-        const isCheckboxLabel = tag === "label" && htmlEl.querySelector('input[type="checkbox"]');
+        // Checkboxes and radios use their wrapping label as the tap target.
+        const isChoiceLabel =
+          tag === "label" && htmlEl.querySelector('input[type="checkbox"], input[type="radio"]');
         if (
-          (isTarget || isCheckboxLabel) &&
+          (isTarget || isChoiceLabel) &&
           (rect.height < 43.5 || (targetWidth && rect.width < 43.5))
         ) {
           smallTargets.push({

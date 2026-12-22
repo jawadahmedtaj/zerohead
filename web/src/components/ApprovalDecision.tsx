@@ -4,6 +4,7 @@ import { useDecideApproval } from "../api/hooks";
 import type { Approval, ApprovalDecision as Decision, CompanyId } from "../api/types";
 import { describeDecideError } from "../lib/approvals";
 import { decidedWords } from "../lib/hiring";
+import { TRACKER_WRITE_KIND, trackerProviderLabel, trackerWriteFromApproval } from "../lib/trackers";
 import { useUnsavedGuard } from "./UnsavedGuard";
 import { Button, Card, Field, InlineAlert, Textarea } from "./ui";
 import { VoiceDictateButton } from "./voice/VoiceDictateButton";
@@ -38,6 +39,12 @@ export function ApprovalDecision({
   const [reason, setReason] = useState("");
   const [choice, setChoice] = useState<Decision | null>(initialChoice);
   const [error, setError] = useState<string | null>(null);
+
+  const trackerWrite = trackerWriteFromApproval(approval);
+  const isTrackerWrite = approval.kind === TRACKER_WRITE_KIND;
+  const trackerTarget = trackerWrite
+    ? `${trackerProviderLabel(trackerWrite.kind)} (${trackerWrite.external_key})`
+    : "the external tracker";
 
   // Text typed as a reason is unsaved until the decision is made.
   useEffect(() => {
@@ -78,7 +85,11 @@ export function ApprovalDecision({
       <Field
         label="Reason (optional)"
         htmlFor="approval-reason"
-        hint={`${agentName} is shown this the next time it runs.`}
+        hint={
+          isTrackerWrite
+            ? "Saved in the approval record for your audit trail."
+            : `${agentName} is shown this the next time it runs.`
+        }
         action={
           <VoiceDictateButton
             variant="field"
@@ -120,8 +131,11 @@ export function ApprovalDecision({
           className="space-y-2.5 rounded-lg border border-[var(--border-strong)] bg-[var(--surface-subtle)] p-3"
         >
           <p className="text-sm text-[var(--text)]">
-            {choice === "approved" ? "Approve" : "Reject"} this request? {agentName} will be
-            woken once and told your decision.
+            {isTrackerWrite
+              ? choice === "approved"
+                ? `Approve this request? Zerohead will send this update to ${trackerTarget}.`
+                : `Reject this request? Nothing will be sent to ${trackerTarget}.`
+              : `${choice === "approved" ? "Approve" : "Reject"} this request? ${agentName} will be woken once and told your decision.`}
           </p>
           <div className="grid grid-cols-2 gap-2">
             <Button variant="ghost" disabled={decide.isPending} onClick={() => setChoice(null)}>

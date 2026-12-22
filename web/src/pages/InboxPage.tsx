@@ -20,6 +20,7 @@ import { ErrorState, InlineAlert, OfflineState } from "../components/ui";
 import { VoiceDictateButton } from "../components/voice/VoiceDictateButton";
 import { formatErrorMessage } from "../lib/errors";
 import { formatRelativeTime } from "../lib/format";
+import { parseTrackerWriteRequest, trackerWriteSummary } from "../lib/trackers";
 import {
   INBOX_KIND_LABEL,
   cleanInboxText,
@@ -193,8 +194,11 @@ export function InboxPage() {
       isNeeds &&
       (item.kind === "question" || item.kind === "action_needed" || item.kind === "decision");
     const displayTitle = cleanInboxText(item.title, entityNames, { fallbackIfEmpty: true });
-    const plainBody = cleanInboxText(item.body, entityNames);
-    const displayBody = cleanInboxText(item.body, entityNames, { escapeMarkdown: true });
+    const parsedTrackerWrite =
+      item.kind === "approval" ? parseTrackerWriteRequest(item.body) : null;
+    const rawBody = parsedTrackerWrite ? trackerWriteSummary(parsedTrackerWrite) : item.body;
+    const plainBody = cleanInboxText(rawBody, entityNames);
+    const displayBody = cleanInboxText(rawBody, entityNames, { escapeMarkdown: true });
     const { preview, truncated } = inboxBodyPreview(plainBody, {
       needsAnswer: isNeeds,
       title: displayTitle,

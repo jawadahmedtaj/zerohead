@@ -24,6 +24,7 @@ import {
   hasSkills,
   hasSubagentControl,
   hasTemplates,
+  hasTrackers,
   hasWorktrees,
 } from "../api/serverInfo";
 import { ChatBridgeCard } from "../components/ChatBridgeCard";
@@ -56,6 +57,7 @@ import {
 } from "../lib/settings";
 import { VoiceCard } from "./settings/VoiceCard";
 import { BrowserCard } from "./settings/BrowserCard";
+import { TrackersCard } from "./settings/TrackersCard";
 import { AgentToolsSummaryCard } from "./settings/AgentToolsSummaryCard";
 import {
   ConnectionCard,
@@ -152,6 +154,7 @@ export function SettingsPage({ section: propSection }: SettingsPageProps = {}) {
   const hasToolsCards =
     hasHarnesses(server) ||
     hasManagedBrowser(server) ||
+    hasTrackers(server) ||
     hasOpenRouter(server) ||
     hasComposio(server) ||
     hasQuickCapture(server);
@@ -265,6 +268,7 @@ export function SettingsPage({ section: propSection }: SettingsPageProps = {}) {
                 <div className="settings-cards">
                   <AgentToolsSummaryCard />
                   <BrowserCard />
+                  <TrackersCard />
                   <OpenRouterCard />
                   <ComposioCard />
                   <VoiceCard />

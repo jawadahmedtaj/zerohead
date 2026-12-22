@@ -19,7 +19,7 @@ const shots = process.argv[2] && resolve(process.argv[2])
 if (shots) await mkdir(shots, { recursive: true })
 
 const pagesOfBuild = report.paths
-assert.equal(pagesOfBuild.length, 52)
+assert.equal(pagesOfBuild.length, 53)
 const { policy, buildId, rules, longest } = await run(output, true, exportedRoutes(pagesOfBuild))
 assert.equal(buildId, report.buildId)
 assert.equal(rules, report.csp.rules)

@@ -163,6 +163,8 @@ const DEFAULT_RESULTS: Record<string, unknown> = {
     },
   },
   "browser.sessions": { sessions: [] },
+  "trackers.list": { integrations: [] },
+  "trackers.links_list": { links: {} },
 };
 
 /** A computer that updates itself (API level 8): the answer of `update.status` unless a test changes it. */

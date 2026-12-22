@@ -25,6 +25,7 @@ import {
   useTaskComments,
   useTaskCosts,
   useTasks,
+  useTrackerLinks,
   useUpdateTask,
   useTaskTeams,
   useHarnessModels,
@@ -47,6 +48,7 @@ import { DelegateTodo, TaskMetadataCard, type TaskPatchFields } from "../compone
 import { TaskRelationsSection } from "../components/task/TaskRelationsSection";
 import { TaskRunsCard } from "../components/task/TaskRunsCard";
 import { TaskSubtasksCard } from "../components/task/TaskSubtasksCard";
+import { TaskTrackerPanel } from "../components/task/TrackerLinkBadge";
 import { TaskWorktreePanel } from "../components/task/TaskWorktreePanel";
 import { BrowserViewerDrawer } from "../components/browser/BrowserViewerDrawer";
 import {
@@ -63,6 +65,7 @@ import {
 import { asSentence, clockTime } from "../lib/agentsState";
 import { useAgentsState } from "../lib/useAgentsState";
 import { approvalAsk } from "../lib/approvals";
+import { trackerWriteActorName, trackerWriteFromApproval } from "../lib/trackers";
 import { formatErrorMessage } from "../lib/errors";
 import { memoryPageHref } from "../lib/memory";
 import { taskLinks } from "../lib/taskLinks";
@@ -151,6 +154,15 @@ export function TaskDetailPage() {
   const pagesQuery = useMemoryPages(activeCompanyId, undefined, ownAgentId);
   const connectorsQuery = useConnectors(activeCompanyId);
   const costsQuery = useTaskCosts(activeCompanyId);
+  const trackerLinksQuery = useTrackerLinks(
+    activeCompanyId,
+    taskId ? [taskId] : [],
+    taskQuery.data?.kind === "work",
+  );
+  const externalTrackerLinks =
+    taskQuery.data?.kind === "work" && taskId
+      ? (trackerLinksQuery.data?.[taskId] ?? [])
+      : [];
   // Opening a task is opening its runs and its Inbox items.
   useMarkFailedRunsSeen(activeCompanyId, runsQuery.data);
   useMarkInboxReadForTarget(activeCompanyId, taskId ? { task_id: taskId } : {});
@@ -378,6 +390,11 @@ export function TaskDetailPage() {
   const hasHandoff = (pageList ?? []).some((p) => p.path === handoffPath);
   const pending = taskApprovals.filter((a) => a.status === "pending");
   const nameOf = (id: string) => agentsById.get(id)?.name ?? "An agent";
+  const approvalActorName = (approval: Approval) => {
+    if (approval.agent_id) return nameOf(approval.agent_id);
+    const req = trackerWriteFromApproval(approval);
+    return req ? trackerWriteActorName(req, agentsById) : "You";
+  };
   const cost = taskCostWords(costsQuery.data?.find((row) => row.task_id === task.id));
 
   const stateOf = taskState(task, {
@@ -635,7 +652,9 @@ export function TaskDetailPage() {
   const asks = (inReview || blockedOnYou) && newestRound?.output ? needsFromYou(newestRound.output.text) : null;
   // A task its agent blocked with an answer waits for the owner's reply, asks or not.
   const card = onNewest && (pending.length > 0 || asks !== null || (blockedOnYou && !!newestRound?.output));
-  const askerName = pending[0] ? nameOf(pending[0].agent_id) : (assignee?.name ?? newestRound?.output?.by ?? "the agent");
+  const askerName = pending[0]
+    ? approvalActorName(pending[0])
+    : (assignee?.name ?? newestRound?.output?.by ?? "the agent");
 
   // The answer in the middle: the shown round's, else (while the newest round runs, or when nothing
   // ran in it) the last one given. A newest round that has not run yet shows what the owner asked.
@@ -891,6 +910,14 @@ export function TaskDetailPage() {
             {activeCompanyId && !personal ? (
               <TaskWorktreePanel key={task.id} companyId={activeCompanyId} task={task} />
             ) : null}
+            {activeCompanyId && !personal && externalTrackerLinks.length > 0 ? (
+              <TaskTrackerPanel
+                companyId={activeCompanyId}
+                taskId={task.id}
+                links={externalTrackerLinks}
+                pendingApprovals={pending}
+              />
+            ) : null}
             {!onNewest && shown ? (
               <p className="round-back">
                 <span>
@@ -904,16 +931,19 @@ export function TaskDetailPage() {
               <section className="needs" aria-labelledby="needs-title">
                 <h2 id="needs-title">
                   <span className="dot" data-tone="you" aria-hidden="true" />
-                  What {askerName} needs from you
+                  {askerName === "You"
+                    ? "Waiting for your approval"
+                    : `What ${askerName} needs from you`}
                 </h2>
                 {pending.length > 0 ? (
                   <ul className="needs-asks">
                     {pending.map((approval, index) => {
                       const ask = approvalAsk(approval);
+                      const actor = approvalActorName(approval);
                       return (
                         <li key={approval.id} className="needs-ask">
                           <p className="slip-say">
-                            <b>{nameOf(approval.agent_id)}</b> asks: {asSentence(approval.title)}
+                            <b>{actor}</b> {actor === "You" ? "ask" : "asks"}: {asSentence(approval.title)}
                           </p>
                           <p className="slip-meta">{ask.reason}</p>
                           {ask.command ? <pre className="cmd">{ask.command}</pre> : null}
@@ -945,7 +975,9 @@ export function TaskDetailPage() {
                     ))}
                   </ol>
                 ) : null}
-                <div className="needs-reply">{writeBox(`Reply to ${askerName}`)}</div>
+                <div className="needs-reply">
+                  {writeBox(askerName === "You" ? writeLabel : `Reply to ${askerName}`)}
+                </div>
               </section>
             ) : null}
 
@@ -1263,7 +1295,8 @@ export function TaskDetailPage() {
         <ApproveSheet
           companyId={companyId}
           approval={approving}
-          agentName={nameOf(approving.agent_id)}
+          agentName={approvalActorName(approving)}
+          agentsById={agentsById}
           task={task}
           now={now}
           onClose={() => setApproving(null)}

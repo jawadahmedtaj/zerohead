@@ -10,6 +10,7 @@ import { formatErrorMessage } from "../../lib/errors";
 import { TASK_PRIORITY_LABELS, TASK_STATUS_LABELS, TASK_STATUS_ORDER } from "../../lib/format";
 import { NO_PROJECT, isOpenTask, taskSubtree, type ExtraFilters, type TaskFilter } from "../../lib/tasks";
 import { TodoToggle, PersonalOwner } from "./TodoToggle";
+import { TrackerLinkBadges } from "./TrackerLinkBadge";
 import { AgentFace } from "../AgentFace";
 import { Sheet } from "../Sheet";
 import { taskPresentation, type TaskRowFacts } from "../TaskRow";
@@ -221,7 +222,10 @@ export function TasksBoard({ companyId, facts, moves, shown, filter, extra }: Bo
               </p>
             ) : (
               <ul>
-                {cards.map((task) => (
+                {cards.map((task) => {
+                  const trackerLinks =
+                    task.kind === "personal" ? [] : (facts.trackerLinksByTask.get(task.id) ?? []);
+                  return (
                   <li
                     className="board-card"
                     data-kind={task.kind}
@@ -229,10 +233,16 @@ export function TasksBoard({ companyId, facts, moves, shown, filter, extra }: Bo
                     draggable={!update.isPending}
                     aria-busy={pendingId === task.id}
                     onPointerDownCapture={(event) => {
-                      pressedControl.current = Boolean((event.target as Element).closest("button"));
+                      pressedControl.current = Boolean(
+                        (event.target as Element).closest("button, [data-tracker-link]"),
+                      );
                     }}
                     onDragStart={(event) => {
-                      if (pressedControl.current || update.isPending || (event.target as HTMLElement).closest("button")) {
+                      if (
+                        pressedControl.current ||
+                        update.isPending ||
+                        (event.target as HTMLElement).closest("button, [data-tracker-link]")
+                      ) {
                         event.preventDefault();
                         return;
                       }
@@ -245,9 +255,13 @@ export function TasksBoard({ companyId, facts, moves, shown, filter, extra }: Bo
                       <TodoToggle task={task} disabled={update.isPending} onMove={(next) => move(task, next, { restoreFocus: true })} />
                     )}
                     <CardLink task={task} facts={facts} />
+                    {trackerLinks.length > 0 ? (
+                      <TrackerLinkBadges links={trackerLinks} className="board-tracker-badges" />
+                    ) : null}
                     <MoveMenu task={task} pendingId={pendingId} onMove={(next) => move(task, next, { restoreFocus: true })} />
                   </li>
-                ))}
+                  );
+                })}
               </ul>
             )}
           </section>

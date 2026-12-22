@@ -1,12 +1,14 @@
 import { useState } from "react";
 import { Link } from "react-router";
-import type { Approval, CompanyId, Task } from "../api/types";
+import type { Agent, AgentId, Approval, CompanyId, Task } from "../api/types";
 import { agoWords } from "../lib/agentsState";
 import { ApprovalDecision } from "./ApprovalDecision";
 import { ExternalActionCard } from "./connectors/ExternalActionCard";
 import { DeleteCard } from "./DeleteCard";
 import { HireCard } from "./HireCard";
+import { TrackerWriteCard } from "./TrackerWriteCard";
 import { SafeMarkdown } from "./memory/SafeMarkdown";
+import { trackerWriteFromApproval } from "../lib/trackers";
 import { Sheet } from "./Sheet";
 import { InlineAlert } from "./ui";
 
@@ -23,6 +25,7 @@ export function ApproveSheet({
   companyId,
   approval,
   agentName,
+  agentsById,
   task,
   now,
   onClose,
@@ -31,6 +34,7 @@ export function ApproveSheet({
   companyId: CompanyId;
   approval: Approval;
   agentName: string;
+  agentsById?: ReadonlyMap<AgentId, Agent>;
   task: Task | undefined;
   now: number;
   onClose: () => void;
@@ -38,6 +42,7 @@ export function ApproveSheet({
   onDecided: (message: string) => void;
 }) {
   const [stale, setStale] = useState<string | null>(null);
+  const trackerWrite = trackerWriteFromApproval(approval);
   return (
     <Sheet
       open
@@ -54,7 +59,9 @@ export function ApproveSheet({
           {taskLabel(task) ? (
             <p className="text-xs text-[var(--text-muted)]">{taskLabel(task)}</p>
           ) : null}
-          {approval.external ? (
+          {trackerWrite ? (
+            <TrackerWriteCard request={trackerWrite} agentsById={agentsById} />
+          ) : approval.external ? (
             <ExternalActionCard approval={approval} />
           ) : approval.hire ? (
             <HireCard hire={approval.hire} askedBy={agentName} />

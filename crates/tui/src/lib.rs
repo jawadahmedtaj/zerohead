@@ -40,6 +40,7 @@ pub mod team;
 pub mod team_ui;
 pub mod teams;
 pub mod theme;
+pub mod trackers;
 pub mod triggers;
 pub mod ui;
 pub mod updates;

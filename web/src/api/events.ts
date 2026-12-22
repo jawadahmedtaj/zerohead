@@ -121,6 +121,7 @@ export const queryKeys = {
   /** `status` is "pending" or "all" (every status, newest first). */
   approvals: (companyId: CompanyId, status: "pending" | "all") =>
     ["approvals", companyId, status] as const,
+  approvalAll: (companyId: CompanyId) => ["approval", companyId] as const,
   approval: (companyId: CompanyId, approvalId: string) =>
     ["approval", companyId, approvalId] as const,
   budgets: (companyId: CompanyId) => ["budgets", companyId] as const,
@@ -213,6 +214,12 @@ export const queryKeys = {
   browserSessionsAll: () => ["browser-sessions"] as const,
   browserSessions: (companyId?: CompanyId | null) =>
     ["browser-sessions", companyId ?? "all"] as const,
+  trackers: (companyId: CompanyId) => ["trackers", companyId] as const,
+  tracker: (companyId: CompanyId, integrationId: string) =>
+    ["tracker", companyId, integrationId] as const,
+  trackerLinksAll: (companyId: CompanyId) => ["tracker-links", companyId] as const,
+  trackerLinks: (companyId: CompanyId, taskIdsKey = "all") =>
+    ["tracker-links", companyId, taskIdsKey] as const,
 };
 
 /**
@@ -595,6 +602,50 @@ export function applyEventToQueryCache(
       void queryClient.invalidateQueries({
         queryKey: queryKeys.activityAll(companyId),
       });
+      return;
+    }
+
+    case "approval.updated": {
+      const { approval_id } = frame.data;
+      void queryClient.invalidateQueries({ queryKey: queryKeys.approvalsAll(companyId) });
+      void queryClient.invalidateQueries({ queryKey: queryKeys.approval(companyId, approval_id) });
+      void queryClient.invalidateQueries({ queryKey: queryKeys.inbox(companyId) });
+      void queryClient.invalidateQueries({ queryKey: queryKeys.trackerLinksAll(companyId) });
+      return;
+    }
+
+    case "tracker.updated": {
+      const { integration_id } = frame.data;
+      void queryClient.invalidateQueries({ queryKey: queryKeys.trackers(companyId) });
+      void queryClient.invalidateQueries({ queryKey: queryKeys.tracker(companyId, integration_id) });
+      void queryClient.invalidateQueries({ queryKey: queryKeys.trackerLinksAll(companyId) });
+      void queryClient.invalidateQueries({ queryKey: queryKeys.approvalsAll(companyId) });
+      void queryClient.invalidateQueries({ queryKey: queryKeys.approvalAll(companyId) });
+      void queryClient.invalidateQueries({ queryKey: queryKeys.inbox(companyId) });
+      return;
+    }
+
+    case "tracker.deleted": {
+      const { integration_id } = frame.data;
+      void queryClient.invalidateQueries({ queryKey: queryKeys.trackers(companyId) });
+      queryClient.removeQueries({ queryKey: queryKeys.tracker(companyId, integration_id), exact: true });
+      void queryClient.invalidateQueries({ queryKey: queryKeys.trackerLinksAll(companyId) });
+      void queryClient.invalidateQueries({ queryKey: queryKeys.approvalsAll(companyId) });
+      void queryClient.invalidateQueries({ queryKey: queryKeys.approvalAll(companyId) });
+      void queryClient.invalidateQueries({ queryKey: queryKeys.inbox(companyId) });
+      return;
+    }
+
+    case "tracker.synced": {
+      const { integration_id } = frame.data;
+      void queryClient.invalidateQueries({ queryKey: queryKeys.trackers(companyId) });
+      void queryClient.invalidateQueries({ queryKey: queryKeys.tracker(companyId, integration_id) });
+      void queryClient.invalidateQueries({ queryKey: queryKeys.trackerLinksAll(companyId) });
+      void queryClient.invalidateQueries({ queryKey: queryKeys.tasksAll(companyId) });
+      void queryClient.invalidateQueries({ queryKey: queryKeys.approvalsAll(companyId) });
+      void queryClient.invalidateQueries({ queryKey: queryKeys.approvalAll(companyId) });
+      void queryClient.invalidateQueries({ queryKey: queryKeys.inbox(companyId) });
+      void queryClient.invalidateQueries({ queryKey: queryKeys.activityAll(companyId) });
       return;
     }
 

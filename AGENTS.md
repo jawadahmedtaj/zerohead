@@ -152,11 +152,18 @@ Only an owner can convert between work and personal via `tasks.update.kind`. Qui
 `personal_todo` saves a separate note in company memory. Run the isolated browser audit with
 `pnpm --dir web e2e personal-todos.spec.ts` after the web build.
 
-Direct project trackers (API level 67, no further migration) expose nine `trackers.*` RPCs
-and `zerohead tracker list|status|test|sync`. Setup, changes, raw tests and manual sync
-are local-only. The signed webhook queues a hint for the existing engine poller.
-Only setup and rotation return the path. Disabling clears all directions, so re-enabling
-requires an explicit direction. The server's `test-trackers` feature is loopback-only.
+Direct project trackers (API level 67, company migration `0039_project_trackers.sql`, `hasTrackers`)
+are built end to end: direct Linear and ClickUp providers (`crates/trackers`), nine `trackers.*`
+RPCs, `zerohead tracker list|status|test|sync`, signed webhook hints, Web UI (`TrackersCard.tsx`
+at `/settings/tools#trackers`, batched `trackers.links_list` hairline badges on `TaskRow` and
+`TasksBoard`, `TaskTrackerPanel` on `TaskDetailPage`, and `TrackerWriteCard` for `tracker_write`
+approvals across Approvals/Inbox/Home), TUI parity (`crates/tui`: Settings → Project trackers `x`
+with local-only `s` Sync now, `[ENG-123]` badges on work tasks, and `tracker_write` approval
+rendering), and public `site/` docs (`28.project-trackers.md`). Setup, changes, pre-save raw
+tests (omitting `integration_id`) and manual sync are local-only; remote sessions view status,
+mappings, and linked tasks with Sync now disabled. Only setup and rotation return the one-time
+webhook path. Disabling clears all directions, so re-enabling requires an explicit direction.
+The server's `test-trackers` feature is loopback-only.
 
 ## Repo layout
 

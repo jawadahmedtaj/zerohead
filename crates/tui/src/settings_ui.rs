@@ -21,7 +21,7 @@ use crate::memory_ui::{
 };
 use crate::settings::{
     AddKind, CHAT_VOICE_NOTES_API_LEVEL, FieldKind, Form, Load, MANAGED_BROWSER_API_LEVEL,
-    ON_THE_COMPUTER, Overlay, Section, Settings, SettingsView, overview_rows,
+    ON_THE_COMPUTER, Overlay, Section, Settings, SettingsView, TRACKERS_API_LEVEL, overview_rows,
 };
 use crate::state::{AppState, ConnectionStatus, ago_words};
 use crate::theme::Palette;
@@ -103,6 +103,7 @@ pub fn render(frame: &mut Frame, area: Rect, app: &AppState, now_ms: i64, palett
         Section::Export => export_bundle(&mut lines, s, &view, width, palette),
         Section::ChatBridge => chat_bridge(&mut lines, s, &view, width, palette),
         Section::Browser => managed_browser(&mut lines, s, &view, width, palette),
+        Section::Trackers => project_trackers(&mut lines, s, &view, width, now_ms, palette),
     };
     paint_scrolled(frame, area, lines, selected_row, palette);
     match s.overlay.as_ref() {
@@ -197,6 +198,8 @@ pub fn keybar(app: &AppState) -> String {
             "a Approval  l Localhost  d Allowlist  b Blocklist  s Stop  x Reset profile  r Reload  Esc Back"
                 .into()
         }
+        Section::Trackers if app.computers.is_remote() => "j/k Move  t Test  r Reload  Esc Back".into(),
+        Section::Trackers => "j/k Move  s Sync now  t Test  r Reload  Esc Back".into(),
     }
 }
 
@@ -350,6 +353,16 @@ fn overview(
                     zerohead_core::BrowserCheckStatus::Ok => "ready".into(),
                     zerohead_core::BrowserCheckStatus::Missing => "needs setup".into(),
                     zerohead_core::BrowserCheckStatus::Error => "needs attention".into(),
+                })
+                .unwrap_or_default(),
+            Section::Trackers => s
+                .trackers
+                .data
+                .as_ref()
+                .map(|list| match list.len() {
+                    0 => "none connected".into(),
+                    1 => "1 connected".into(),
+                    n => format!("{n} connected"),
                 })
                 .unwrap_or_default(),
             Section::Overview => String::new(),
@@ -1459,6 +1472,139 @@ fn managed_browser(
         lines.push(muted_line("Working…", palette));
     }
     0
+}
+
+fn project_trackers(
+    lines: &mut Vec<Line<'static>>,
+    s: &Settings,
+    view: &SettingsView<'_>,
+    width: usize,
+    now_ms: i64,
+    palette: &Palette,
+) -> usize {
+    if view.api_level < TRACKERS_API_LEVEL {
+        lines.push(muted_line(
+            "Update zerohead on this computer to use project trackers.",
+            palette,
+        ));
+        return lines.len().saturating_sub(1);
+    }
+    if s.export_company.is_none() {
+        lines.push(muted_line(
+            "Select a company to view its connected project trackers.",
+            palette,
+        ));
+        return lines.len().saturating_sub(1);
+    }
+    for part in wrap_plain(
+        "Direct two-way sync for company work tasks with Linear and ClickUp. Personal todos never sync externally.",
+        width.max(1),
+    ) {
+        lines.push(muted_line(part, palette));
+    }
+    lines.push(Line::raw(""));
+    if load_note(lines, &s.trackers, "project trackers", palette) {
+        return lines.len().saturating_sub(1);
+    }
+    let Some(list) = s.trackers.data.as_ref() else {
+        return 0;
+    };
+    if list.is_empty() {
+        lines.push(muted_line(
+            "No project trackers connected for this company yet. Connect Linear or ClickUp in the web app on this computer.",
+            palette,
+        ));
+        if view.remote {
+            lines.push(Line::raw(""));
+            lines.push(muted_line(ON_THE_COMPUTER, palette));
+        }
+        return lines.len().saturating_sub(1);
+    }
+    let mut selected = lines.len();
+    for (idx, item) in list.iter().enumerate() {
+        let i = &item.integration;
+        let is_selected = idx == s.index;
+        if is_selected {
+            selected = lines.len();
+        }
+        let status = if !item.enabled {
+            "Disabled"
+        } else {
+            crate::trackers::sync_status_label(i.last_sync_status)
+        };
+        let label = format!(
+            "{} · {}  ({})  {}",
+            crate::trackers::provider_label(i.kind),
+            clean(&i.name),
+            clean(&i.workspace_name),
+            status
+        );
+        lines.push(row(
+            is_selected,
+            fit(&label, width.saturating_sub(2)),
+            palette,
+        ));
+
+        let synced = i
+            .last_synced_at
+            .map(|ts| format!("synced {}", ago_words(ts, now_ms)))
+            .unwrap_or_else(|| "never synced".into());
+        let meta = format!(
+            "    {} · {} linked · {} pending · {} failed · {}",
+            crate::trackers::sync_mode_label(i.sync_mode),
+            item.linked_task_count,
+            item.pending_task_count,
+            item.failed_task_count,
+            synced
+        );
+        lines.push(muted_line(fit(&meta, width), palette));
+
+        if !item.mappings.is_empty() {
+            let names: Vec<String> = item
+                .mappings
+                .iter()
+                .map(|m| clean(&m.external_container_name))
+                .collect();
+            let mapped = format!("    Mappings: {}", names.join(", "));
+            lines.push(muted_line(fit(&mapped, width), palette));
+        }
+        if let Some(err) = i.last_error.as_deref().filter(|e| !e.trim().is_empty()) {
+            lines.push(text_line(
+                fit(&format!("    ▲ {}", clean(err)), width),
+                palette,
+            ));
+        }
+        if let Some(report) = item.last_report.as_ref() {
+            lines.push(muted_line(
+                fit(
+                    &format!(
+                        "    Last pass: {}",
+                        crate::trackers::format_sync_report(report)
+                    ),
+                    width,
+                ),
+                palette,
+            ));
+        }
+    }
+
+    if let Some(note) = s.tracker_notice.as_deref() {
+        lines.push(Line::raw(""));
+        lines.push(text_line(fit(&clean(note), width), palette));
+    }
+    if view.remote {
+        lines.push(Line::raw(""));
+        for part in wrap_plain(
+            "Connect, edit, or sync project trackers on this computer itself. Remote sessions can view status and mappings.",
+            width.max(1),
+        ) {
+            lines.push(muted_line(part, palette));
+        }
+    } else if s.trackers_busy {
+        lines.push(Line::raw(""));
+        lines.push(muted_line("Syncing…", palette));
+    }
+    selected
 }
 
 // ---- A form ------------------------------------------------------------------------

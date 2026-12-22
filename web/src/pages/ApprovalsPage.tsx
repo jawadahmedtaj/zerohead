@@ -18,9 +18,18 @@ import { capOutsideText } from "../lib/connectors";
 import { deleteSummary, hireSummary } from "../lib/hiring";
 import { memoryPageHref } from "../lib/memory";
 import { NOTIFICATIONS_SETTINGS_PATH } from "../lib/settings";
+import {
+  trackerWriteActorName,
+  trackerWriteFromApproval,
+  trackerWriteSummary,
+} from "../lib/trackers";
 
-function agentName(agents: Map<AgentId, Agent>, id: AgentId): string {
-  return agents.get(id)?.name ?? `Agent ${id.slice(0, 8)}`;
+function approvalActor(agents: Map<AgentId, Agent>, approval: Approval): string {
+  if (approval.agent_id) {
+    return agents.get(approval.agent_id)?.name ?? `Agent ${approval.agent_id.slice(0, 8)}`;
+  }
+  const tracker = trackerWriteFromApproval(approval);
+  return tracker ? trackerWriteActorName(tracker, agents) : "You";
 }
 
 function TaskLink({ approval, tasks }: { approval: Approval; tasks: Map<TaskId, Task> }) {
@@ -111,7 +120,9 @@ export function ApprovalsPage() {
             />
           ) : (
             <ul className="space-y-2.5">
-              {pending.map((approval) => (
+              {pending.map((approval) => {
+                const trackerWrite = trackerWriteFromApproval(approval);
+                return (
                 <li
                   key={approval.id}
                   className="rounded-xl border border-[var(--border)] bg-[var(--surface)] p-3.5"
@@ -122,7 +133,7 @@ export function ApprovalsPage() {
                     </span>
                     <span>
                       <span className="font-medium text-[var(--text-secondary)]">
-                        {agentName(agentsById, approval.agent_id)}
+                        {approvalActor(agentsById, approval)}
                       </span>{" "}
                       asked{" "}
                       <time
@@ -139,7 +150,14 @@ export function ApprovalsPage() {
                   >
                     {approval.title}
                   </Link>
-                  {approval.external ? (
+                  {trackerWrite ? (
+                    <p
+                      data-testid="tracker-write-line"
+                      className="text-xs break-words text-[var(--text-secondary)]"
+                    >
+                      {trackerWriteSummary(trackerWrite)}
+                    </p>
+                  ) : approval.external ? (
                     <p
                       data-testid="external-line"
                       className="text-xs break-words text-[var(--text-secondary)]"
@@ -161,7 +179,8 @@ export function ApprovalsPage() {
                     <TaskLink approval={approval} tasks={tasksById} />
                   </div>
                 </li>
-              ))}
+                );
+              })}
             </ul>
           )}
         </section>
@@ -224,7 +243,7 @@ export function ApprovalsPage() {
                     {approval.title}
                   </Link>
                   <p className="text-xs text-[var(--text-muted)] break-words">
-                    {agentName(agentsById, approval.agent_id)} · {approval.kind}
+                    {approvalActor(agentsById, approval)} · {approval.kind}
                     {approval.reason ? ` · Reason: ${approval.reason}` : ""}
                   </p>
                   {decisionPath ? (

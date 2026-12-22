@@ -34,7 +34,8 @@ use zerohead_core::{
     BrowserStopParams, BrowserStopResult, ChatBridgeStatus, ChatPairCode, ChatPairStartResult,
     ChatPlatform, ChatPlatformParams, ChatSetOptionsParams, ChatTestResult, ChatVoiceTarget,
     CompaniesExportParams, CompaniesExportResult, CompanyId, ComposioStatus, Device, DeviceId,
-    OpenRouterStatus, RemoteComputer, RemoteId,
+    OpenRouterStatus, RemoteComputer, RemoteId, TrackerIntegrationId, TrackerSyncReport,
+    TrackersListResult,
 };
 
 use crate::client::RpcClient;
@@ -65,6 +66,8 @@ pub const CHAT_VOICE_NOTES_API_LEVEL: u32 = zerohead_core::CHAT_VOICE_NOTES_API_
 /// From this level the computer exposes the native managed browser (`browser.*` RPCs and
 /// `browser.session_changed`; `plan/49`).
 pub const MANAGED_BROWSER_API_LEVEL: u32 = zerohead_core::MANAGED_BROWSER_API_LEVEL;
+/// From this level the computer supports direct project trackers (`trackers.*` RPCs; `plan/50`).
+pub const TRACKERS_API_LEVEL: u32 = crate::trackers::TRACKERS_API_LEVEL;
 
 /// What the server says for a remote session that asks to pair (`plan/08` §4.4).
 pub const ON_THE_COMPUTER: &str = "Do this on the computer itself.";
@@ -414,6 +417,18 @@ pub enum SettingsCall {
     StopBrowser(Option<CompanyId>),
     /// `browser.profile_reset` (local-only, API level 62).
     ResetBrowserProfile(CompanyId),
+    /// `trackers.list` (API level 67).
+    LoadTrackers(CompanyId),
+    /// `trackers.sync_now` (local-only, API level 67).
+    SyncTracker {
+        company_id: CompanyId,
+        integration_id: TrackerIntegrationId,
+    },
+    /// `trackers.test` for a saved integration identity (local and remote, API level 67).
+    TestTracker {
+        company_id: CompanyId,
+        integration_id: TrackerIntegrationId,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -492,6 +507,12 @@ pub enum SettingsResult {
     },
     BrowserStopped(Result<BrowserStopResult, String>),
     BrowserProfileReset(Result<BrowserProfileResetResult, String>),
+    Trackers(Result<Vec<crate::trackers::TrackerSummary>, String>),
+    TrackerSynced {
+        integration_id: TrackerIntegrationId,
+        result: Result<TrackerSyncReport, String>,
+    },
+    TrackerTested(Result<String, String>),
 }
 
 #[derive(Debug, Clone)]
@@ -736,6 +757,53 @@ pub async fn execute(client: &RpcClient, call: SettingsCall) -> SettingsResult {
                 .await
                 .map_err(words),
         ),
+        SettingsCall::LoadTrackers(company_id) => SettingsResult::Trackers(
+            client
+                .call::<_, TrackersListResult>(
+                    "trackers.list",
+                    &json!({ "company_id": company_id }),
+                )
+                .await
+                .map(|r| r.integrations.into_iter().map(Into::into).collect())
+                .map_err(words),
+        ),
+        SettingsCall::SyncTracker {
+            company_id,
+            integration_id,
+        } => SettingsResult::TrackerSynced {
+            result: client
+                .call_slow::<_, TrackerSyncReport>(
+                    "trackers.sync_now",
+                    &json!({
+                        "company_id": company_id,
+                        "integration_id": integration_id,
+                    }),
+                )
+                .await
+                .map_err(words),
+            integration_id,
+        },
+        SettingsCall::TestTracker {
+            company_id,
+            integration_id,
+        } => SettingsResult::TrackerTested(
+            client
+                .call_slow::<_, zerohead_core::TrackerWorkspaceInfo>(
+                    "trackers.test",
+                    &json!({
+                        "company_id": company_id,
+                        "integration_id": integration_id,
+                    }),
+                )
+                .await
+                .map(|info| match info.viewer_label {
+                    Some(viewer) if !viewer.trim().is_empty() => {
+                        format!("Verified {} ({viewer}).", info.name)
+                    }
+                    _ => format!("Verified {}.", info.name),
+                })
+                .map_err(words),
+        ),
         SettingsCall::InstallTool { harness, command } => tool(
             harness,
             ToolAction::Install,
@@ -863,6 +931,7 @@ pub enum Section {
     Export,
     ChatBridge,
     Browser,
+    Trackers,
 }
 
 impl Section {
@@ -880,6 +949,7 @@ impl Section {
             Section::Export => "Company bundle",
             Section::ChatBridge => "Chat bridge",
             Section::Browser => "Managed browser",
+            Section::Trackers => "Project trackers",
         }
     }
 
@@ -887,9 +957,11 @@ impl Section {
         match self {
             Section::Overview | Section::Updates => SettingsGroup::General,
             Section::Export => SettingsGroup::Company,
-            Section::Tools | Section::Browser | Section::OpenRouter | Section::Composio => {
-                SettingsGroup::Tools
-            }
+            Section::Tools
+            | Section::Browser
+            | Section::Trackers
+            | Section::OpenRouter
+            | Section::Composio => SettingsGroup::Tools,
             Section::ChatBridge => SettingsGroup::Notifications,
             Section::Device | Section::Access | Section::Pair | Section::Computers => {
                 SettingsGroup::Devices
@@ -1076,6 +1148,10 @@ pub struct Settings {
     /// `browser.policy_get` for the active company (`export_company`, API level 62).
     pub browser_policy: Load<BrowserPolicy>,
     pub browser_busy: bool,
+    /// `trackers.list` for the active company (`export_company`, API level 67).
+    pub trackers: Load<Vec<crate::trackers::TrackerSummary>>,
+    pub trackers_busy: bool,
+    pub tracker_notice: Option<String>,
 }
 
 impl Default for Settings {
@@ -1113,6 +1189,9 @@ impl Default for Settings {
             browser_status: Load::default(),
             browser_policy: Load::default(),
             browser_busy: false,
+            trackers: Load::default(),
+            trackers_busy: false,
+            tracker_notice: None,
         }
     }
 }
@@ -1135,6 +1214,9 @@ pub fn overview_rows(view: &SettingsView<'_>) -> Vec<(Section, char)> {
     }
     if view.api_level >= MANAGED_BROWSER_API_LEVEL {
         rows.push((Section::Browser, 'w'));
+    }
+    if view.api_level >= TRACKERS_API_LEVEL {
+        rows.push((Section::Trackers, 'x'));
     }
     if view.api_level >= OPENROUTER_API_LEVEL {
         // Not `k`: `walk` takes it as Up.
@@ -1283,6 +1365,7 @@ impl Settings {
             view.api_level >= crate::actions::TEMPLATES_API_LEVEL,
             view.api_level >= CHAT_BRIDGE_API_LEVEL,
             view.api_level >= MANAGED_BROWSER_API_LEVEL,
+            view.api_level >= TRACKERS_API_LEVEL,
         )
     }
 
@@ -1292,6 +1375,7 @@ impl Settings {
         self.connect.asked = false;
         self.open_calls_for(
             self.section,
+            false,
             false,
             false,
             false,
@@ -1315,6 +1399,7 @@ impl Settings {
         export_ok: bool,
         chat_ok: bool,
         browser_ok: bool,
+        trackers_ok: bool,
     ) -> Vec<SettingsCall> {
         let mut calls = Vec::new();
         let wants_devices = matches!(section, Section::Overview | Section::Device);
@@ -1386,6 +1471,15 @@ impl Settings {
             self.browser_policy.begin();
             calls.push(SettingsCall::LoadBrowserPolicy(company_id.clone()));
         }
+        let wants_trackers =
+            matches!(section, Section::Overview | Section::Trackers) && trackers_ok;
+        if wants_trackers
+            && !self.trackers.asked
+            && let Some((company_id, _)) = &self.export_company
+        {
+            self.trackers.begin();
+            calls.push(SettingsCall::LoadTrackers(company_id.clone()));
+        }
         calls
     }
 
@@ -1401,6 +1495,7 @@ impl Settings {
         self.chat.asked = false;
         self.browser_status.asked = false;
         self.browser_policy.asked = false;
+        self.trackers.asked = false;
         self.export_preview.clear();
         self.open_calls(self.section, view)
     }
@@ -1897,6 +1992,57 @@ impl Settings {
                     }
                 }
             }
+            SettingsResult::Trackers(result) => {
+                self.trackers.done(result, "project trackers");
+                let len = self.trackers.data.as_ref().map_or(0, Vec::len);
+                if self.section == Section::Trackers && len > 0 {
+                    self.index = self.index.min(len - 1);
+                } else if self.section == Section::Trackers {
+                    self.index = 0;
+                }
+            }
+            SettingsResult::TrackerSynced {
+                integration_id: _,
+                result,
+            } => {
+                self.trackers_busy = false;
+                if matches!(self.latch, Some(KeyCode::Char('s'))) {
+                    self.latch = None;
+                }
+                match result {
+                    Ok(report) => {
+                        let summary = crate::trackers::format_sync_report(&report);
+                        self.tracker_notice = Some(summary.clone());
+                        applied.notice = Some(summary);
+                        if let Some((company_id, _)) = self.export_company.clone() {
+                            self.trackers.asked = false;
+                            applied.calls.push(SettingsCall::LoadTrackers(company_id));
+                        }
+                    }
+                    Err(message) => {
+                        let msg = or_words(message, "Could not sync project tracker.");
+                        self.tracker_notice = Some(msg.clone());
+                        applied.notice = Some(msg);
+                    }
+                }
+            }
+            SettingsResult::TrackerTested(result) => {
+                self.trackers_busy = false;
+                if matches!(self.latch, Some(KeyCode::Char('t'))) {
+                    self.latch = None;
+                }
+                match result {
+                    Ok(summary) => {
+                        self.tracker_notice = Some(summary.clone());
+                        applied.notice = Some(summary);
+                    }
+                    Err(message) => {
+                        let msg = or_words(message, "Connection test failed.");
+                        self.tracker_notice = Some(msg.clone());
+                        applied.notice = Some(msg);
+                    }
+                }
+            }
         }
         applied
     }
@@ -2038,6 +2184,7 @@ impl Settings {
             (Section::Export, _) => self.export_key(key, view),
             (Section::ChatBridge, _) => self.chat_key(key, view),
             (Section::Browser, _) => self.browser_key(key, view),
+            (Section::Trackers, _) => self.trackers_key(key, view),
         }
     }
 
@@ -2799,6 +2946,80 @@ impl Settings {
                     "Resetting…",
                 )));
                 Some(SettingsEffect::Handled)
+            }
+            _ => None,
+        }
+    }
+
+    fn trackers_key(&mut self, key: KeyEvent, view: &SettingsView<'_>) -> Option<SettingsEffect> {
+        if view.api_level < TRACKERS_API_LEVEL {
+            return None;
+        }
+        let len = self.trackers.data.as_ref().map_or(0, Vec::len);
+        if self.walk(key.code, len) {
+            return Some(SettingsEffect::Handled);
+        }
+        match key.code {
+            KeyCode::Char('t') => {
+                if self.trackers_busy {
+                    return Some(SettingsEffect::Handled);
+                }
+                let Some((company_id, _)) = self.export_company.clone() else {
+                    return Some(SettingsEffect::Notice("Pick a company first.".into()));
+                };
+                let Some(selected) = self
+                    .trackers
+                    .data
+                    .as_ref()
+                    .and_then(|list| list.get(self.index))
+                else {
+                    return Some(SettingsEffect::Notice(
+                        "No project tracker is selected.".into(),
+                    ));
+                };
+                if !selected.enabled {
+                    return Some(SettingsEffect::Notice(
+                        "Enable a sync direction before testing this tracker.".into(),
+                    ));
+                }
+                self.trackers_busy = true;
+                self.latch = Some(key.code);
+                Some(SettingsEffect::Calls(vec![SettingsCall::TestTracker {
+                    company_id,
+                    integration_id: selected.integration.id.clone(),
+                }]))
+            }
+            KeyCode::Char('s') => {
+                if view.remote {
+                    return Some(SettingsEffect::Notice(ON_THE_COMPUTER.into()));
+                }
+                if self.trackers_busy {
+                    return Some(SettingsEffect::Handled);
+                }
+                let Some((company_id, _)) = self.export_company.clone() else {
+                    return Some(SettingsEffect::Notice("Pick a company first.".into()));
+                };
+                let Some(selected) = self
+                    .trackers
+                    .data
+                    .as_ref()
+                    .and_then(|list| list.get(self.index))
+                else {
+                    return Some(SettingsEffect::Notice(
+                        "No project tracker is selected.".into(),
+                    ));
+                };
+                if !selected.enabled {
+                    return Some(SettingsEffect::Notice(
+                        "Enable a sync direction before syncing this tracker.".into(),
+                    ));
+                }
+                self.trackers_busy = true;
+                self.latch = Some(key.code);
+                Some(SettingsEffect::Calls(vec![SettingsCall::SyncTracker {
+                    company_id,
+                    integration_id: selected.integration.id.clone(),
+                }]))
             }
             _ => None,
         }
@@ -5175,5 +5396,117 @@ mod tests {
             Some(SettingsEffect::Handled)
         );
         assert!(matches!(s.overlay, Some(Overlay::Confirm(_))));
+    }
+
+    #[test]
+    fn trackers_section_gated_on_api_67_and_sync_now_local_only() {
+        use zerohead_core::{
+            TrackerAuthKind, TrackerIntegration, TrackerKind, TrackerSyncMode, TrackerSyncStatus,
+        };
+
+        let old = view_at(TRACKERS_API_LEVEL - 1, false);
+        assert!(
+            !overview_rows(&old)
+                .iter()
+                .any(|(s, _)| *s == Section::Trackers)
+        );
+
+        let local = view_at(TRACKERS_API_LEVEL, false);
+        assert!(
+            overview_rows(&local)
+                .iter()
+                .any(|(s, ch)| *s == Section::Trackers && *ch == 'x')
+        );
+
+        let mut s = Settings::default();
+        s.export_company = Some((CompanyId::from("comp-1"), "Acme".into()));
+        let calls = s.go(Section::Trackers, &local);
+        assert!(
+            calls
+                .iter()
+                .any(|c| matches!(c, SettingsCall::LoadTrackers(id) if id.as_str() == "comp-1"))
+        );
+
+        let view = crate::trackers::TrackerSummary {
+            integration: TrackerIntegration {
+                id: TrackerIntegrationId::from("tr-1"),
+                kind: TrackerKind::Linear,
+                name: "Linear Eng".into(),
+                auth_kind: TrackerAuthKind::ApiToken,
+                has_credentials: true,
+                has_webhook_secret: false,
+                webhook_enabled: false,
+                webhook_path_hint: None,
+                workspace_id: "ws-1".into(),
+                workspace_name: "Acme".into(),
+                sync_mode: TrackerSyncMode::ApprovalRequired,
+                poll_interval_s: 120,
+                pull_enabled: true,
+                push_status_enabled: true,
+                push_comments_enabled: true,
+                status_map: vec![],
+                last_synced_at: None,
+                last_sync_status: TrackerSyncStatus::Idle,
+                last_error: None,
+                created_at: 1,
+                updated_at: 1,
+            },
+            enabled: true,
+            linked_task_count: 2,
+            pending_task_count: 1,
+            failed_task_count: 0,
+            last_report: None,
+            mappings: vec![],
+        };
+        s.apply(SettingsResult::Trackers(Ok(vec![view])));
+
+        // Remote sessions cannot invoke sync_now, but can run saved-identity test.
+        let remote = view_at(TRACKERS_API_LEVEL, true);
+        assert_eq!(
+            s.on_key(press(KeyCode::Char('s')), &remote),
+            Some(SettingsEffect::Notice(ON_THE_COMPUTER.into()))
+        );
+        assert_eq!(
+            s.on_key(press(KeyCode::Char('t')), &remote),
+            Some(SettingsEffect::Calls(vec![SettingsCall::TestTracker {
+                company_id: CompanyId::from("comp-1"),
+                integration_id: TrackerIntegrationId::from("tr-1"),
+            }]))
+        );
+        let tested = s.apply(SettingsResult::TrackerTested(Ok("Verified Acme.".into())));
+        assert_eq!(tested.notice.as_deref(), Some("Verified Acme."));
+
+        // Local sessions trigger trackers.sync_now.
+        assert_eq!(
+            s.on_key(press(KeyCode::Char('s')), &local),
+            Some(SettingsEffect::Calls(vec![SettingsCall::SyncTracker {
+                company_id: CompanyId::from("comp-1"),
+                integration_id: TrackerIntegrationId::from("tr-1"),
+            }]))
+        );
+        let applied = s.apply(SettingsResult::TrackerSynced {
+            integration_id: TrackerIntegrationId::from("tr-1"),
+            result: Ok(TrackerSyncReport {
+                pulled_created: 1,
+                pulled_updated: 0,
+                pushed_count: 0,
+                queued_approvals: 1,
+                skipped_echoes: 0,
+                synced_at: 2_000,
+                error: None,
+            }),
+        });
+        assert!(
+            applied
+                .notice
+                .as_deref()
+                .is_some_and(|n| n.contains("1 new") && n.contains("1 queued for approval"))
+        );
+        assert!(
+            applied
+                .calls
+                .iter()
+                .any(|c| matches!(c, SettingsCall::LoadTrackers(id) if id.as_str() == "comp-1"))
+        );
     }
 }

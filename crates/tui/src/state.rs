@@ -331,6 +331,8 @@ pub struct CompanyData {
     /// Live managed browser session for this company (`browser.sessions` / `browser.session_changed`,
     /// API level 62).
     pub browser_session: Option<zerohead_core::BrowserSessionSummary>,
+    /// Linked external tracker summaries per work task (`trackers.links_list`, API level 67).
+    pub tracker_links: HashMap<TaskId, Vec<zerohead_core::TaskTrackerLinkSummary>>,
     /// False until `projects.list` succeeds. An empty list with this true is "No project".
     pub projects_known: bool,
     /// One unfiltered `approvals.list`. Kept apart from Home's pending-only list.
@@ -398,6 +400,7 @@ impl Default for CompanyData {
             full_subagent_control_company: None,
             default_fallback_chain: Vec::new(),
             browser_session: None,
+            tracker_links: HashMap::new(),
             projects_known: false,
             decided: None,
             decided_loaded: false,
@@ -2032,10 +2035,15 @@ impl AppState {
                     ActionPostEffect::None
                 }
                 Err((code, msg)) => {
+                    let refresh = crate::actions::is_tracker_write_delivery_conflict(code, &msg);
                     if let Some(Dialog::Approve(d)) = self.dialog.as_mut() {
                         d.fail(code, &msg);
                     }
-                    ActionPostEffect::None
+                    if refresh {
+                        ActionPostEffect::RefreshCompanySummary
+                    } else {
+                        ActionPostEffect::None
+                    }
                 }
             },
             ActionResult::AcknowledgeFault(Ok(())) => {
@@ -3555,13 +3563,8 @@ impl AppState {
         let Some(company_id) = self.active_company_id.clone() else {
             return;
         };
-        let agent_name = self
-            .company_data
-            .agents
-            .iter()
-            .find(|a| a.id == approval.agent_id)
-            .map(|a| a.name.clone())
-            .unwrap_or_else(|| "An agent".into());
+        let known = self.company_data.known_agents();
+        let agent_name = crate::trackers::approval_actor_name(&approval, &known);
         let task = approval
             .task_id
             .as_ref()
@@ -5967,6 +5970,8 @@ impl AppState {
             self.settings.export_preview.clear();
             self.settings.export_last_path = None;
             self.settings.browser_policy.clear();
+            self.settings.trackers.clear();
+            self.settings.tracker_notice = None;
         }
     }
 
@@ -5985,6 +5990,8 @@ impl AppState {
             self.settings.export_preview.clear();
             self.settings.export_last_path = None;
             self.settings.browser_policy.clear();
+            self.settings.trackers.clear();
+            self.settings.tracker_notice = None;
         }
     }
 
@@ -6526,6 +6533,21 @@ impl AppState {
                 EventSideEffect::RefreshHarnessModels(*harness)
             }
             Event::OpenRouterModelsUpdated {} => EventSideEffect::RefreshOpenRouterModels,
+            Event::TrackerUpdated { .. }
+            | Event::TrackerDeleted { .. }
+            | Event::TrackerSynced { .. }
+            | Event::ApprovalUpdated { .. } => {
+                self.settings.trackers.asked = false;
+                if self.screen == Screen::Settings
+                    && self.settings.section == crate::settings::Section::Trackers
+                    && let Some(company_id) = self.active_company_id.clone()
+                {
+                    return EventSideEffect::RefreshCompanyAndCalls(vec![Call::Settings(
+                        crate::settings::SettingsCall::LoadTrackers(company_id),
+                    )]);
+                }
+                EventSideEffect::RefreshCompanySummary
+            }
             Event::FallbackChanged { cooldowns } => {
                 self.spending.cooldowns = cooldowns.clone();
                 EventSideEffect::None
@@ -11736,6 +11758,54 @@ mod tests {
         assert_eq!(
             app.status_notice.as_deref(),
             Some("Managed browser stopped.")
+        );
+    }
+
+    #[test]
+    fn tracker_write_delivery_conflict_refreshes_company_summary() {
+        let mut app = AppState::default();
+        let approval = zerohead_core::Approval {
+            id: ApprovalId::from("ap-tw-1"),
+            kind: zerohead_core::TRACKER_WRITE_KIND.into(),
+            title: "Update ENG-123".into(),
+            details: "{}".into(),
+            agent_id: AgentId::from(""),
+            run_id: RunId::from(""),
+            task_id: Some(TaskId::from("t-1")),
+            blocked_task: false,
+            status: ApprovalStatus::Pending,
+            decided_by: None,
+            decided_at: None,
+            reason: None,
+            external: None,
+            hire: None,
+            delete: None,
+            created_at: 1,
+            updated_at: 1,
+        };
+        app.dialog = Some(Dialog::Approve(Box::new(
+            crate::actions::ApproveDialog::new(CompanyId::from("c1"), approval, "You".into(), None),
+        )));
+
+        let effect = app.apply_action_result(ActionResult::DecideApproval(Box::new(Err((
+            Some(ErrorCode::Conflict),
+            "Tracker write failed or is no longer applicable".into(),
+        )))));
+        assert!(matches!(effect, ActionPostEffect::RefreshCompanySummary));
+        let Some(Dialog::Approve(d)) = &app.dialog else {
+            panic!("expected approve dialog to remain open with stale notice");
+        };
+        assert!(
+            d.stale
+                .as_deref()
+                .unwrap_or_default()
+                .contains("approval was recorded")
+        );
+        assert!(
+            !d.stale
+                .as_deref()
+                .unwrap_or_default()
+                .contains("Nothing was changed")
         );
     }
 }

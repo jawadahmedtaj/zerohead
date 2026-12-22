@@ -24,6 +24,7 @@ export const SETTINGS_PATHS = {
 
 export const VOICE_SETTINGS_PATH = `${SETTINGS_PATHS.tools}#voice`;
 export const BROWSER_SETTINGS_PATH = `${SETTINGS_PATHS.tools}#browser`;
+export const TRACKERS_SETTINGS_PATH = `${SETTINGS_PATHS.tools}#trackers`;
 export const COMPOSIO_SETTINGS_PATH = `${SETTINGS_PATHS.tools}#composio`;
 export const CONNECTORS_SETTINGS_PATH = `${SETTINGS_PATHS.company}#connectors`;
 export const NOTIFICATIONS_SETTINGS_PATH = SETTINGS_PATHS.notifications;
@@ -50,7 +51,7 @@ export const SETTINGS_SECTIONS: readonly SettingsSectionMeta[] = [
     id: "tools",
     path: SETTINGS_PATHS.tools,
     label: "Tools & integrations",
-    description: "Agent tools, browser, voice, OpenRouter and Composio.",
+    description: "Agent tools, browser, project trackers, voice, OpenRouter and Composio.",
     scope: "install",
   },
   {
@@ -88,6 +89,7 @@ export const SETTINGS_HASH_SECTIONS: Readonly<Record<string, SettingsSection>> =
   "company-bundle": "company",
   "agent-tools": "tools",
   browser: "tools",
+  trackers: "tools",
   openrouter: "tools",
   composio: "tools",
   voice: "tools",

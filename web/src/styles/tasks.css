@@ -1625,3 +1625,321 @@ a.rel-row:focus-visible {
     padding-left: 36px;
   }
 }
+
+/* External project tracker hairline badges & TaskDetail panel (DESIGN.md tokens only). */
+.task-list > li.task-list-linked {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0 10px;
+  border-bottom: 1px solid var(--line);
+}
+[data-design="alpine"] .task-list > li.task-list-linked:last-child {
+  border-bottom: 0;
+}
+.task-list > li.task-list-linked .task-row {
+  flex: 1 1 320px;
+  min-width: 0;
+  border-bottom: 0;
+}
+.tracker-badges {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.task-list-linked-badges {
+  flex: none;
+  padding: 6px 2px;
+}
+.board-tracker-badges {
+  padding: 0 12px 10px;
+}
+.tracker-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-height: 24px;
+  padding: 2px 7px;
+  border: 1px solid var(--line);
+  border-radius: var(--rounded-control);
+  background: transparent;
+  font-family: var(--font-code);
+  font-size: 11.5px;
+  line-height: 1.3;
+  color: var(--text-muted);
+  text-decoration: none;
+  max-width: 100%;
+}
+a.tracker-badge:hover {
+  border-color: var(--field-line);
+  color: var(--text);
+  background: var(--hover);
+}
+.tracker-badge[data-state="pending_approval"],
+.tracker-badge[data-state="error"] {
+  color: var(--text-secondary);
+}
+.tracker-badge-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--light);
+  flex: none;
+}
+.tracker-badge-error-icon {
+  color: var(--text);
+  flex: none;
+}
+.tracker-badge-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.tracker-badge-ext {
+  flex: none;
+  opacity: 0.75;
+}
+
+.tracker-detail-panel {
+  margin-top: 14px;
+  padding: 12px 14px;
+  border: 1px solid var(--line);
+  border-radius: var(--rounded-card);
+  background: var(--raised);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.tracker-detail-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 6px;
+}
+.tracker-detail-title {
+  margin: 0;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text-secondary);
+}
+.tracker-detail-local-note {
+  font-size: 12px;
+  color: var(--text-muted);
+}
+.tracker-detail-notice {
+  margin: 0;
+  font-size: 12.5px;
+  color: var(--text-secondary);
+}
+.tracker-detail-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.tracker-detail-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+  padding-top: 8px;
+  border-top: 1px solid var(--line);
+}
+.tracker-detail-row:first-child {
+  padding-top: 0;
+  border-top: 0;
+}
+.tracker-detail-main {
+  min-width: 0;
+  flex: 1 1 240px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.tracker-detail-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.tracker-detail-provider {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text);
+}
+.tracker-detail-key {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 1px 7px;
+  border: 1px solid var(--line);
+  border-radius: var(--rounded-control);
+  font-family: var(--font-code);
+  font-size: 12px;
+  color: var(--text);
+  text-decoration: none;
+}
+a.tracker-detail-key:hover {
+  border-color: var(--field-line);
+  background: var(--hover);
+}
+.tracker-detail-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+  font-size: 12.5px;
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+}
+.tracker-detail-state {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.tracker-detail-state[data-state="pending_approval"] {
+  color: var(--light);
+}
+.tracker-detail-state[data-state="error"] {
+  color: var(--text);
+}
+.tracker-detail-approval-link {
+  color: var(--text);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+.tracker-detail-error {
+  margin: 2px 0 0;
+  font-size: 12.5px;
+  color: var(--text);
+  overflow-wrap: anywhere;
+}
+.tracker-detail-actions {
+  flex: none;
+}
+
+/* TrackerWriteCard (token-only CSS). */
+.tracker-write-card {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 16px;
+  border: 1px solid var(--line);
+  border-radius: var(--rounded-card);
+  background: var(--raised);
+  color: var(--text);
+}
+.tracker-write-heading {
+  margin: 0;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--text);
+}
+.tracker-write-grid {
+  margin: 0;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+  font-size: 14px;
+}
+.tracker-write-label {
+  margin: 0;
+  font-size: 12px;
+  color: var(--text-muted);
+}
+.tracker-write-value {
+  margin: 2px 0 0;
+  font-weight: 500;
+  color: var(--text);
+  overflow-wrap: anywhere;
+}
+.tracker-write-code {
+  font-family: var(--font-code);
+}
+.tracker-write-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--text);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+.tracker-write-section {
+  padding-top: 12px;
+  border-top: 1px solid var(--line);
+}
+.tracker-write-status {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.tracker-write-transition {
+  margin: 0;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  font-size: 14px;
+  font-weight: 550;
+  color: var(--text);
+}
+.tracker-write-sub {
+  margin: 0;
+  font-size: 12.5px;
+  color: var(--text-secondary);
+}
+.tracker-write-strong {
+  font-weight: 600;
+  color: var(--text);
+}
+.tracker-write-comment {
+  margin: 0;
+  max-height: 240px;
+  overflow: auto;
+  padding: 10px;
+  border: 1px solid var(--line);
+  border-radius: var(--rounded-control);
+  background: var(--hover);
+  font-family: var(--font-code);
+  font-size: 12.5px;
+  line-height: 1.5;
+  color: var(--text);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.tracker-write-footnote {
+  margin: 0;
+  font-size: 12.5px;
+  color: var(--text-muted);
+}
+
+@media (max-width: 599.98px) {
+  .tracker-badge {
+    min-height: 44px;
+    min-width: 44px;
+    padding: 6px 10px;
+  }
+  .tracker-detail-actions button,
+  a.tracker-detail-key,
+  .tracker-detail-approval-link,
+  .tracker-write-link {
+    display: inline-flex;
+    align-items: center;
+    min-height: 44px;
+  }
+  .voice-dictate-btn {
+    min-width: 44px;
+    min-height: 44px;
+  }
+  .tracker-write-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}

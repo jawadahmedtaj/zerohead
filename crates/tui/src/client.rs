@@ -1033,6 +1033,30 @@ impl RpcClient {
             });
         }
 
+        // Linked external tracker tickets for eligible work tasks in batches <= 1,000 (API level 67).
+        if api_level >= crate::trackers::TRACKERS_API_LEVEL {
+            let work_ids: Vec<&zerohead_core::TaskId> = data
+                .tasks
+                .iter()
+                .filter(|t| t.kind == zerohead_core::TaskKind::Work)
+                .map(|t| &t.id)
+                .collect();
+            for chunk in work_ids.chunks(1000) {
+                if let Ok(res) = self
+                    .call::<_, zerohead_core::TrackerLinksResult>(
+                        "trackers.links_list",
+                        &serde_json::json!({
+                            "company_id": company_id,
+                            "task_ids": chunk,
+                        }),
+                    )
+                    .await
+                {
+                    data.tracker_links.extend(res.links);
+                }
+            }
+        }
+
         // Load logs for currently running runs so Home can show each run's latest step.
         let running_ids: Vec<RunId> = data
             .runs
