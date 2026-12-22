@@ -257,15 +257,16 @@ fn issue_url(value: &Value) -> Result<String> {
 }
 
 fn priority(value: &Value) -> Option<TaskPriority> {
+    // Linear can encode whole priorities as JSON floats. Match exactly so
+    // fractional or out-of-range numbers never round into a priority.
     match value
-        .as_str()
-        .and_then(|s| s.parse().ok())
-        .or_else(|| value.as_u64())?
+        .as_f64()
+        .or_else(|| value.as_str()?.parse::<u8>().ok().map(f64::from))?
     {
-        1 => Some(TaskPriority::Urgent),
-        2 => Some(TaskPriority::High),
-        3 => Some(TaskPriority::Medium),
-        4 => Some(TaskPriority::Low),
+        1.0 => Some(TaskPriority::Urgent),
+        2.0 => Some(TaskPriority::High),
+        3.0 => Some(TaskPriority::Medium),
+        4.0 => Some(TaskPriority::Low),
         _ => None,
     }
 }

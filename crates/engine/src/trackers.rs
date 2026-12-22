@@ -343,6 +343,33 @@ impl Session<'_> {
             .chain(&self.stored.integration.status_map)
     }
 
+    // ClickUp task snapshots can omit the ID supplied by list discovery. Resolve
+    // each layer independently so a list's name match wins over a workspace default.
+    fn mapped_state<'a>(
+        &'a self,
+        m: &'a TrackerMapping,
+        id: &str,
+        name: &str,
+    ) -> Option<&'a TrackerStatusMapping> {
+        let i = &self.stored.integration;
+        [
+            m.status_map_override.as_deref().unwrap_or_default(),
+            &i.status_map,
+        ]
+        .into_iter()
+        .find_map(|states| {
+            states
+                .iter()
+                .find(|s| s.external_state_id == id)
+                .or_else(|| {
+                    states.iter().find(|s| {
+                        i.kind == TrackerKind::ClickUp
+                            && s.external_state_name.eq_ignore_ascii_case(name)
+                    })
+                })
+        })
+    }
+
     fn import(&self, m: &TrackerMapping, t: TrackerTicket) -> Result<()> {
         let i = &self.stored.integration;
         let now = now_ms();
@@ -351,6 +378,8 @@ impl Session<'_> {
         if create && self.db.tracker_excluded(&i.id, &t.id)? {
             return Ok(());
         }
+        let mapped = self.mapped_state(m, &t.state.id, &t.state.name);
+        let external_status = mapped.map_or(t.state.id, |s| s.external_state_id.clone());
         // A read replica can lag a successful write. Keep the previous snapshot
         // for comparison until the push is observed, but still reconcile comments.
         let stale_snapshot = existing.as_ref().is_some_and(|l| {
@@ -358,23 +387,18 @@ impl Session<'_> {
                 || (t.updated_at == l.external_updated_at
                     && l.last_pushed_status
                         .as_ref()
-                        .is_some_and(|id| id != &t.state.id))
+                        .is_some_and(|id| id != &external_status))
         });
-        let status = self
-            .states(m)
-            .find(|s| {
-                s.external_state_id == t.state.id
-                    || (i.kind == TrackerKind::ClickUp
-                        && s.external_state_name.eq_ignore_ascii_case(&t.state.name))
-            })
-            .map(|s| s.task_status)
-            .unwrap_or_else(|| match t.state.state_type.as_deref() {
-                Some("completed" | "closed" | "done") => TaskStatus::Done,
-                Some("canceled" | "cancelled") => TaskStatus::Cancelled,
-                Some("started") => TaskStatus::InProgress,
-                Some("unstarted" | "open") => TaskStatus::Todo,
-                _ => TaskStatus::Backlog,
-            });
+        let status =
+            mapped
+                .map(|s| s.task_status)
+                .unwrap_or_else(|| match t.state.state_type.as_deref() {
+                    Some("completed" | "closed" | "done") => TaskStatus::Done,
+                    Some("canceled" | "cancelled") => TaskStatus::Cancelled,
+                    Some("started") => TaskStatus::InProgress,
+                    Some("unstarted" | "open") => TaskStatus::Todo,
+                    _ => TaskStatus::Backlog,
+                });
         let title = bounded(
             &t.title.split_whitespace().collect::<Vec<_>>().join(" "),
             256,
@@ -419,22 +443,20 @@ impl Session<'_> {
             let same_content = title == current.title
                 && description == current.description
                 && priority == current.priority;
-            let pushed = link.last_pushed_status.as_ref() == Some(&t.state.id);
+            let prior = self.mapped_state(m, &link.external_status, &link.external_status);
+            let observed = prior.map_or(&link.external_status, |s| &s.external_state_id);
+            let pushed = link.last_pushed_status.as_ref() == Some(&external_status);
             // The owner may have changed the local title since the last import. Compare
             // with the previous remote snapshot too, so a status echo cannot undo that edit.
             let status_echo = pushed
                 && (same_content
-                    || self
-                        .states(m)
-                        .find(|s| s.external_state_id == link.external_status)
-                        .is_some_and(|s| {
-                            link.last_inbound_hash.as_ref()
-                                == Some(&task_hash(&title, &description, s.task_status, priority))
-                        }));
+                    || prior.is_some_and(|s| {
+                        link.last_inbound_hash.as_ref()
+                            == Some(&task_hash(&title, &description, s.task_status, priority))
+                    }));
             // A newer remote change supersedes the unobserved write even if it
             // returns to the exact snapshot from before the write.
-            if !pushed && (link.last_pushed_status.is_some() || link.external_status != t.state.id)
-            {
+            if !pushed && (link.last_pushed_status.is_some() || observed != &external_status) {
                 link.last_outbound_hash = None;
                 if link.last_pushed_status.is_some() {
                     link.last_inbound_hash = None;
@@ -448,7 +470,7 @@ impl Session<'_> {
             link.external_key = t.key;
             link.external_url = t.url;
             link.external_container_id = t.container_id;
-            link.external_status = t.state.id;
+            link.external_status = external_status;
             link.external_updated_at = t.updated_at;
             link.last_inbound_hash = Some(hash);
         }
@@ -530,8 +552,20 @@ impl Session<'_> {
                 let Some(state) = self.states(m).find(|s| s.task_status == t.status) else {
                     return Ok(None);
                 };
-                let effective = l.last_pushed_status.as_ref().unwrap_or(&l.external_status);
+                let observed = self
+                    .mapped_state(m, &l.external_status, &l.external_status)
+                    .map_or(&l.external_status, |s| &s.external_state_id);
+                let effective = l.last_pushed_status.as_ref().unwrap_or(observed);
                 if &state.external_state_id == effective {
+                    return Ok(None);
+                }
+                // A deliberate reversal may revisit the pre-push inbound hash.
+                let hash = task_hash(&t.title, &t.description, t.status, t.priority);
+                let reversal =
+                    l.last_pushed_status.is_some() && &state.external_state_id == observed;
+                if l.last_outbound_hash.as_ref() == Some(&hash)
+                    || (!reversal && l.last_inbound_hash.as_ref() == Some(&hash))
+                {
                     return Ok(None);
                 }
                 (
@@ -541,7 +575,7 @@ impl Session<'_> {
                         external_state_id: state.external_state_id.clone(),
                         external_state_name: state.external_state_name.clone(),
                     },
-                    task_hash(&t.title, &t.description, t.status, t.priority),
+                    hash,
                 )
             }
             (None, Some(id)) if i.push_comments_enabled => {
@@ -562,15 +596,6 @@ impl Session<'_> {
             }
             _ => return Ok(None),
         };
-        // Only a reversal can deliberately revisit the pre-push inbound hash.
-        // The last outbound hash remains protected in every case.
-        let reversal = matches!(&action, TrackerWriteAction::UpdateStatus { external_state_id, .. }
-            if l.last_pushed_status.is_some() && external_state_id == &l.external_status);
-        if l.last_outbound_hash.as_ref() == Some(&hash)
-            || (!reversal && l.last_inbound_hash.as_ref() == Some(&hash))
-        {
-            return Ok(None);
-        }
         Ok(Some((
             TrackerWriteRequest {
                 integration_id: i.id.clone(),

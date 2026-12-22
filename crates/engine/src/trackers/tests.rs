@@ -16,6 +16,7 @@ struct Remote {
     writes: usize,
     fail: bool,
     lose_comment_receipt: bool,
+    name_only: bool,
     updated: i64,
     status: String,
     comments: Vec<Value>,
@@ -45,7 +46,7 @@ async fn endpoint(
     let data = match (method, uri.path()) {
         (Method::GET, "/list/1/task") => json!({"last_page":true,"tasks":[{
             "name":r.title,"description":"é".repeat(20_000),"id":"item","date_updated":r.updated.to_string(),"url":"https://app.clickup.com/t/item",
-            "status":{"id":r.status,"status":r.status}
+            "status": if r.name_only { json!({"status":r.status}) } else { json!({"id":r.status,"status":r.status}) }
         }]}),
         (Method::GET, "/task/item/comment") => json!({"comments":r.comments}),
         (Method::PUT, "/task/item") => {
@@ -461,10 +462,17 @@ async fn non_work_links_fail_and_conversion_revokes_queued_writes() {
         )
         .unwrap();
     assert!(f.db.tracker_summaries(&owner.id).unwrap().is_empty());
-    assert_eq!(
-        f.db.get_approval(&pending.id).unwrap().status,
-        ApprovalStatus::Rejected
-    );
+    let revoked = f.db.get_approval(&pending.id).unwrap();
+    assert_eq!(revoked.status, ApprovalStatus::Rejected);
+    assert_eq!(Some(revoked.updated_at), revoked.decided_at);
+    let item =
+        f.db.list_inbox_items(true, now_ms())
+            .unwrap()
+            .items
+            .into_iter()
+            .find(|i| i.approval_id.as_ref() == Some(&pending.id))
+            .unwrap();
+    assert_eq!(Some(item.updated_at), item.done_at);
     assert!(f.db.save_tracker_link(&link).is_err());
     let chat = f.db.create_empty_chat_thread(&f.agent).unwrap();
     link.task_id = chat.id.clone();
@@ -759,4 +767,136 @@ async fn approval_and_echo_reservation_commit_together_even_without_finish() {
     assert_eq!(f.link().sync_state, TrackerLinkSyncState::Synced);
     assert_eq!(f.count("comment.created"), 1);
     assert_eq!(lock(&f.remote).writes, 0);
+}
+
+#[tokio::test]
+async fn clickup_name_only_echo_uses_the_list_state_id_at_and_after_receipt_time() {
+    for updated in [12346, 12347] {
+        let f = Fixture::new(TrackerSyncMode::AutoSync).await;
+        lock(&f.remote).name_only = true;
+        f.snapshot("OPEN", 12345);
+        let mut mapping = f.db.tracker_mappings(&f.id).unwrap().remove(0);
+        let mut open = state("p1_open", TaskStatus::Todo);
+        open.external_state_name = "open".into();
+        let mut active = state("p1_active", TaskStatus::InProgress);
+        active.external_state_name = "in progress".into();
+        mapping.status_map_override = Some(vec![open, active]);
+        f.db.save_tracker_mapping(&mapping).unwrap();
+        f.sync().await;
+        let task = f.link().task_id;
+        assert_eq!(f.db.get_task(&task).unwrap().status, TaskStatus::Todo);
+        assert_eq!(f.link().external_status, "p1_open");
+        f.engine
+            .update_task(
+                &f.company,
+                &Actor::User,
+                &task,
+                TaskPatch {
+                    title: Some("Local title".into()),
+                    status: Some(TaskStatus::InProgress),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        let wakeups = f.db.pending_wakeups().unwrap().len();
+        f.engine.poll_trackers().await;
+        assert_eq!(lock(&f.remote).status, "in progress");
+        assert_eq!(f.link().last_pushed_status.as_deref(), Some("p1_active"));
+        f.snapshot("open", 12346);
+        f.webhook().await.unwrap();
+        assert_eq!(f.link().last_pushed_status.as_deref(), Some("p1_active"));
+        f.snapshot("In Progress", updated);
+        f.sync().await;
+        assert!(f.link().last_pushed_status.is_none());
+        f.snapshot("IN PROGRESS", updated + 1);
+        f.webhook().await.unwrap();
+        assert_eq!(f.db.get_task(&task).unwrap().title, "Local title");
+        assert_eq!(f.link().external_status, "p1_active");
+        assert_eq!(f.count("task.updated"), 1);
+        assert_eq!(f.db.pending_wakeups().unwrap().len(), wakeups);
+        // A different title defeats both hash guards. The mapped state alone
+        // should suppress a PUT when the local status returns before dispatch.
+        f.status(TaskStatus::Todo);
+        f.engine
+            .update_task(
+                &f.company,
+                &Actor::User,
+                &task,
+                TaskPatch {
+                    title: Some("Revised local title".into()),
+                    status: Some(TaskStatus::InProgress),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        f.sync().await;
+        assert_eq!(lock(&f.remote).writes, 1);
+        assert_eq!(f.db.get_task(&task).unwrap().title, "Revised local title");
+    }
+}
+
+#[tokio::test]
+async fn comments_leave_the_status_snapshot_intact_on_receipt_and_recovery() {
+    let f = Fixture::new(TrackerSyncMode::AutoSync).await;
+    f.sync().await;
+    f.status(TaskStatus::InProgress);
+    f.sync().await;
+    let task = f.db.get_task(&f.link().task_id).unwrap();
+    let snapshot = task_hash(&task.title, &task.description, task.status, task.priority);
+    f.comment();
+    f.sync().await;
+    assert_eq!(f.link().last_outbound_hash.as_ref(), Some(&snapshot));
+    lock(&f.remote).lose_comment_receipt = true;
+    f.engine
+        .add_comment(&f.company, &Actor::User, &task.id, "Lost receipt")
+        .unwrap();
+    f.engine.sync_tracker(&f.company, &f.id).await.unwrap_err();
+    assert_eq!(f.link().sync_state, TrackerLinkSyncState::Synced);
+    assert_eq!(f.link().last_outbound_hash.as_ref(), Some(&snapshot));
+    assert_eq!(f.db.list_comments(&task.id).unwrap().len(), 2);
+}
+
+#[tokio::test]
+async fn capped_approvals_wait_without_starving_later_owner_edits() {
+    let f = Fixture::new(TrackerSyncMode::ApprovalRequired).await;
+    f.sync().await;
+    let task = f.link().task_id;
+    let actor = Actor::Agent(f.agent.clone());
+    let post = |n| {
+        f.engine
+            .add_comment(&f.company, &actor, &task, &format!("Comment {n}"))
+            .unwrap()
+    };
+    // The final edit hits the transactional guard after the batch was selected.
+    for n in 0..=MAX_PENDING_APPROVALS {
+        post(n);
+    }
+    f.sync().await;
+    let pending = f.approvals();
+    assert_eq!(pending.len(), MAX_PENDING_APPROVALS as usize);
+    assert!(f.db.tracker_edits(&f.id).unwrap().is_empty());
+    for n in 1..100 {
+        post(MAX_PENDING_APPROVALS + n);
+    }
+    f.comment();
+    f.sync().await;
+    assert_eq!(f.approvals().len(), pending.len() + 1);
+    assert!(f.db.tracker_edits(&f.id).unwrap().is_empty());
+    f.engine
+        .decide_approval(&f.company, &pending[0].id, ApprovalDecision::Rejected, None)
+        .unwrap();
+    assert_eq!(f.db.tracker_edits(&f.id).unwrap().len(), 100);
+    f.sync().await;
+    assert_eq!(f.approvals().len(), pending.len() + 1);
+    assert!(f.db.tracker_edits(&f.id).unwrap().is_empty());
+    assert_eq!(lock(&f.remote).writes, 0);
+
+    // Older intents still require approval. A new auto-sync edit can proceed.
+    let mut config = f.db.stored_tracker(&f.id).unwrap();
+    config.integration.sync_mode = TrackerSyncMode::AutoSync;
+    f.db.save_tracker(&config, None).unwrap();
+    post(200);
+    f.sync().await;
+    assert_eq!(lock(&f.remote).writes, 1);
+    assert_eq!(lock(&f.remote).comments[0]["comment_text"], "Comment 200");
 }

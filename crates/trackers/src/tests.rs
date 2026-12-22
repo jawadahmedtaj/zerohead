@@ -52,6 +52,7 @@ async fn linear(headers: HeaderMap, Json(req): Json<Value>) -> Json<Value> {
         assert_eq!(vars, &json!({"issueId":"i","body":"Hello"}));
         json!({"commentCreate":{"success":true,"comment":{"id":"c"}}})
     } else {
+        assert!(query.contains("comments(first:20,orderBy:createdAt)"));
         assert_eq!(vars["filter"]["updatedAt"]["gte"], "1970-01-01T00:00:01Z");
         assert_eq!(vars["filter"]["or"][0]["team"]["id"]["in"][0], "t");
         if vars["after"].is_null() {
@@ -59,7 +60,7 @@ async fn linear(headers: HeaderMap, Json(req): Json<Value>) -> Json<Value> {
         } else {
             assert_eq!(vars["after"], "next");
             json!({"issues":page(json!([{"id":"i","identifier":"ENG-123","title":"Example","url":"https://linear.app/example","team":{"id":"t"},
-                "state":{"id":"s","name":"Open"},"priority":2,"updatedAt":"1970-01-01T00:00:02Z","comments":{"nodes":[{"id":"c","body":"Hello"}]}}]))})
+                "state":{"id":"s","name":"Open"},"priority":2.0,"updatedAt":"1970-01-01T00:00:02Z","comments":{"nodes":[{"id":"c","body":"Hello"}]}}]))})
         }
     };
     Json(json!({"data":data}))
@@ -239,4 +240,12 @@ async fn error_and_success_responses_cannot_reflect_credentials_or_exceed_limit(
             .unwrap_err();
         assert!(!format!("{error:?}{error}").contains("stand-in-credential"));
     }
+}
+
+#[test]
+fn priorities_require_an_exact_supported_value() {
+    assert_eq!(priority(&json!(2)), Some(TaskPriority::High));
+    assert_eq!(priority(&json!(2.5)), None);
+    assert_eq!(priority(&json!(-1.0)), None);
+    assert_eq!(priority(&json!(1e30)), None);
 }

@@ -150,8 +150,10 @@ END;
 CREATE INDEX tracker_pending ON approvals(tracker_link_id, status) WHERE tracker_link_id IS NOT NULL;
 CREATE TRIGGER tracker_revoke BEFORE DELETE ON tracker_task_links
 BEGIN
-    UPDATE inbox_items SET done_at = CAST(unixepoch('subsec') * 1000 AS INTEGER)
+    UPDATE inbox_items SET done_at = CAST(unixepoch('subsec') * 1000 AS INTEGER),
+        updated_at = CAST(unixepoch('subsec') * 1000 AS INTEGER)
         WHERE approval_id IN (SELECT id FROM approvals WHERE tracker_link_id = OLD.id AND status = 'pending');
     UPDATE approvals SET status = 'rejected', decided_by = 'system', decided_at = CAST(unixepoch('subsec') * 1000 AS INTEGER),
+        updated_at = CAST(unixepoch('subsec') * 1000 AS INTEGER),
         reason = 'Tracker link removed' WHERE tracker_link_id = OLD.id AND status = 'pending';
 END;

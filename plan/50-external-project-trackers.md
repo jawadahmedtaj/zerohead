@@ -36,7 +36,9 @@ The company migration array is sequential by SQLite `user_version`. Append
   project, agent or team assignment, default priority and status overrides. Linear
   projects take precedence over teams. ClickUp lists can be in folders or directly
   in spaces. Resolve each status in either direction through the override first,
-  then the integration map. Use the external priority when set.
+  then the integration map. ClickUp tasks may omit the status ID. Match the
+  name case-insensitively and use the mapped ID for storage and echo checks,
+  including snapshots at the receipt timestamp. Use the external priority when set.
 - `tracker_task_links` is unique on both the external and local task within an
   integration. Links own their comment ledger and queued edits. Only work tasks
   qualify. Conversion to personal detaches links and revokes pending writes.
@@ -52,6 +54,8 @@ uses the same async mutex keyed by company and integration. Verify the exact raw
 body with HMAC-SHA256 and the provider's hex signature header before using the
 delivery as a hint to pull. Never apply webhook data directly. The receiver must
 limit body size and rate. Linear pages by `after` with inclusive `updatedAt`.
+Each Linear issue pull deliberately includes only the 20 most recent comments
+to bound the response. Older comments outside that window are never backfilled.
 ClickUp pages by list with closed tasks included and a one-millisecond overlap.
 Commit the high-water mark only after every ticket succeeds. Adding a mapping
 resets the cursor for backfill.
@@ -67,8 +71,10 @@ Allow a deliberate reversal to the earlier status. Use the provider's update tim
 when supplied to ignore delayed snapshots. A newer, divergent remote status
 supersedes the push even if it returns to the previous inbound hash.
 
-Skip a comment on either an external ID or normalized SHA-256 body match. Imported
-comments never wake an agent. Preserve the normal task closure and unblock rules.
+Skip a comment on either an external ID or normalized SHA-256 body match. Store
+comment fingerprints in the echo ledger and preserve the last outbound task hash
+through delivery and reconciliation. Imported comments never wake an agent.
+Preserve the normal task closure and unblock rules.
 
 ## Outside writes
 
@@ -76,6 +82,9 @@ The default is `approval_required`. Only explicitly enabled `auto_sync` can send
 directly. A later policy change cannot turn an approval-required edit into an
 automatic write. Check the work kind, link, direction, mapped target, version,
 author and echo records before sending. Only statuses and local comments go out.
+When an agent reaches the pending approval cap, leave its approval-required edits
+queued until capacity returns. Filter before selecting the batch so other actors
+and eligible automatic writes can proceed. Recheck the cap in the approval transaction.
 
 A pending `tracker_write` approval stores the exact typed `TrackerWriteRequest` in
 `details`. Deduplicate per link. Owner edits may have no agent or run, so SQLite

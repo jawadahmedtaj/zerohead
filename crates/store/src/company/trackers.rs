@@ -428,17 +428,10 @@ fn reconcile_comment(
         // A late receipt must not clear a newer failure or replace a later success.
         let changed = conn.execute(
             "UPDATE tracker_task_links SET last_pushed_comment_id=?2,last_pushed_at=?3,
-             last_outbound_hash=?4,last_error=NULL WHERE id=?1 AND last_error=?5
+             last_error=NULL WHERE id=?1 AND last_error=?4
              AND NOT EXISTS (SELECT 1 FROM tracker_comment_echoes
-                WHERE link_id=?1 AND external_comment_id IS NULL AND id>?6)",
-            params![
-                link.as_str(),
-                source,
-                claimed_at,
-                hash,
-                UNCONFIRMED_COMMENT,
-                id
-            ],
+                WHERE link_id=?1 AND external_comment_id IS NULL AND id>?5)",
+            params![link.as_str(), source, claimed_at, UNCONFIRMED_COMMENT, id],
         )?;
         if changed != 0 {
             refresh_tracker_state(conn, link)?;
@@ -608,8 +601,18 @@ impl CompanyDb {
     pub fn tracker_edits(&self, id: &TrackerIntegrationId) -> Result<Vec<TrackerEdit>> {
         let conn = self.conn();
         Ok(conn
-            .prepare("SELECT o.* FROM tracker_outbox o JOIN tracker_task_links l ON l.id=o.link_id WHERE l.integration_id=? ORDER BY o.id LIMIT 100")?
-            .query_map([id.as_str()], |r| {
+            // Filter before LIMIT so a capped agent cannot starve other actors.
+            .prepare(
+                "SELECT o.* FROM tracker_outbox o JOIN tracker_task_links l ON l.id=o.link_id
+                JOIN tracker_integrations i ON i.id=l.integration_id
+                WHERE l.integration_id=?1 AND (
+                    (o.requires_approval=0 AND i.sync_mode='auto_sync') OR
+                    o.actor NOT IN (SELECT 'agent:' || agent_id FROM approvals
+                        WHERE status='pending' AND agent_id IS NOT NULL
+                        GROUP BY agent_id HAVING count(*) >= ?2))
+                ORDER BY o.id LIMIT 100",
+            )?
+            .query_map(params![id.as_str(), MAX_PENDING_APPROVALS], |r| {
                 Ok(TrackerEdit {
                     id: r.get("id")?,
                     link_id: get_id(r, "link_id")?,
@@ -695,7 +698,10 @@ impl CompanyDb {
                 |r| r.get(0),
             )?;
             if count >= MAX_PENDING_APPROVALS {
-                return Err(StoreError::Conflict("too many pending approvals".into()));
+                // An earlier edit in this batch may have taken the last slot.
+                // Leave this intent queued until a decision frees capacity.
+                tx.rollback()?;
+                return Ok(None);
             }
         }
         let title = format!(
@@ -836,11 +842,11 @@ impl CompanyDb {
                     }
                 };
                 changed(tx.execute(
-                    "UPDATE tracker_task_links SET last_outbound_hash=?2,last_pushed_at=?3,last_synced_at=?3,
+                    "UPDATE tracker_task_links SET last_outbound_hash=coalesce(?2,last_outbound_hash),last_pushed_at=?3,last_synced_at=?3,
                     last_pushed_status=coalesce(?4,last_pushed_status),last_pushed_comment_id=coalesce(?5,last_pushed_comment_id),
                     external_updated_at=max(external_updated_at,coalesce(?6,external_updated_at)),
                     last_error=NULL WHERE id=?1",
-                    params![id.as_str(), hash, now, status, comment, external_updated_at],
+                    params![id.as_str(), status.map(|_| hash), now, status, comment, external_updated_at],
                 )?)?;
                 refresh_tracker_state(&tx, id)?;
                 "tracker.write_sent"
