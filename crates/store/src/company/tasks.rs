@@ -769,7 +769,7 @@ impl CompanyDb {
         body: &str,
     ) -> Result<TaskComment> {
         Ok(self
-            .add_comment_bundle(task_id, actor, body, None, &[], None)?
+            .add_comment_bundle(task_id, actor, body, None, &[], None, None)?
             .0)
     }
 
@@ -783,7 +783,7 @@ impl CompanyDb {
         tool_run: Option<&RunId>,
     ) -> Result<(TaskComment, Option<super::ReportReplyPropagation>)> {
         let (comment, reply, _) =
-            self.add_comment_bundle(task_id, actor, body, tool_run, &[], None)?;
+            self.add_comment_bundle(task_id, actor, body, tool_run, &[], None, None)?;
         Ok((comment, reply))
     }
 
@@ -795,7 +795,7 @@ impl CompanyDb {
         run_id: &RunId,
     ) -> Result<TaskComment> {
         Ok(self
-            .add_comment_bundle(task_id, actor, body, Some(run_id), &[], None)?
+            .add_comment_bundle(task_id, actor, body, Some(run_id), &[], None, None)?
             .0)
     }
 
@@ -806,7 +806,7 @@ impl CompanyDb {
         body: &str,
         uploads: &[OwnerUpload],
     ) -> Result<CommentBundle> {
-        self.add_comment_bundle(task_id, actor, body, None, uploads, None)
+        self.add_comment_bundle(task_id, actor, body, None, uploads, None, None)
     }
 
     pub fn add_comment_with_uploads_and_invocation(
@@ -817,9 +817,18 @@ impl CompanyDb {
         uploads: &[OwnerUpload],
         invocation: Option<&SlashInvocation>,
     ) -> Result<CommentBundle> {
-        self.add_comment_bundle(task_id, actor, body, None, uploads, invocation)
+        self.add_comment_bundle(task_id, actor, body, None, uploads, invocation, None)
     }
 
+    pub fn add_ui_answer(
+        &self,
+        task_id: &TaskId,
+        body: &str,
+        block: &zerohead_core::UiBlockRecord,
+    ) -> Result<CommentBundle> {
+        self.add_comment_bundle(task_id, &Actor::User, body, None, &[], None, Some(block))
+    }
+    #[allow(clippy::too_many_arguments)]
     fn add_comment_bundle(
         &self,
         task_id: &TaskId,
@@ -828,10 +837,14 @@ impl CompanyDb {
         tool_run: Option<&RunId>,
         uploads: &[OwnerUpload],
         invocation: Option<&SlashInvocation>,
+        block: Option<&zerohead_core::UiBlockRecord>,
     ) -> Result<CommentBundle> {
         let invocation_json = serialize_invocation(invocation)?;
         let mut conn = self.conn();
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        if let Some(block) = block {
+            super::ui_blocks::finish(&tx, block)?;
+        }
         let task = get_task(&tx, task_id)?;
         if task.kind == TaskKind::Personal
             && (actor != &Actor::User || tool_run.is_some() || invocation.is_some())

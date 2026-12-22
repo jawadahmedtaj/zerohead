@@ -19,6 +19,7 @@ mod personal_skills;
 mod push;
 mod secret;
 mod standalone_chat;
+mod ui_blocks;
 mod update;
 mod usage;
 mod voice;

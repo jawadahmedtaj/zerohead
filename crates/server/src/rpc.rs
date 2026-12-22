@@ -171,6 +171,9 @@ pub(crate) fn dispatch(
         "agents.archive" => call(raw, |p| agents_archive(state, p)),
         "agents.restore" => call(raw, |p| agents_restore(state, p)),
         "agents.delete" => call(raw, |p| agents_delete(state, p)),
+        "ui_blocks.list" => call(raw, |p| crate::ui_blocks::list(state, p)),
+        "ui_blocks.resolve" => call(raw, |p| crate::ui_blocks::resolve(state, p, remote)),
+        "ui_blocks.toggle_check" => call(raw, |p| crate::ui_blocks::toggle(state, p)),
         "tasks.list" => call(raw, |p| tasks_list(state, p)),
         "tasks.get" => call(raw, |p| tasks_get(state, p)),
         "tasks.create" | "tasks.update"
@@ -488,7 +491,7 @@ fn companies_settings(
 }
 
 /// The company's own settings are company data: a remote session changes them like any other.
-fn companies_update_settings(
+pub(crate) fn companies_update_settings(
     state: &AppState,
     p: CompanySettingsUpdateParams,
 ) -> Outcome<CompanySettingsResult> {
@@ -923,7 +926,7 @@ fn agents_create(state: &AppState, p: AgentsCreateParams) -> Outcome<AgentResult
     })
 }
 
-fn agents_update(state: &AppState, p: AgentsUpdateParams) -> Outcome<AgentResult> {
+pub(crate) fn agents_update(state: &AppState, p: AgentsUpdateParams) -> Outcome<AgentResult> {
     if let Some(status) = p.status
         && p.name.is_none()
         && p.title.is_none()
@@ -1082,7 +1085,7 @@ fn teams_list(state: &AppState, p: TeamsListParams) -> Outcome<TeamsListResult> 
     Ok(TeamsListResult { teams })
 }
 
-fn teams_create(state: &AppState, p: TeamsCreateParams) -> Outcome<TeamResult> {
+pub(crate) fn teams_create(state: &AppState, p: TeamsCreateParams) -> Outcome<TeamResult> {
     let team = state
         .engine
         .create_team(&p.company_id, None, &p.name, p.place.as_ref())?;
@@ -1176,7 +1179,7 @@ fn routines_list(state: &AppState, p: RoutinesListParams) -> Outcome<RoutinesLis
     })
 }
 
-fn routines_create(state: &AppState, p: RoutinesCreateParams) -> Outcome<RoutineResult> {
+pub(crate) fn routines_create(state: &AppState, p: RoutinesCreateParams) -> Outcome<RoutineResult> {
     Ok(RoutineResult {
         routine: state.engine.create_routine(p, now_ms())?,
     })
@@ -1188,7 +1191,7 @@ fn routines_update(state: &AppState, p: RoutinesUpdateParams) -> Outcome<Routine
     })
 }
 
-fn routines_pause(state: &AppState, p: RoutineParams) -> Outcome<RoutineResult> {
+pub(crate) fn routines_pause(state: &AppState, p: RoutineParams) -> Outcome<RoutineResult> {
     Ok(RoutineResult {
         routine: state
             .engine
@@ -1196,7 +1199,7 @@ fn routines_pause(state: &AppState, p: RoutineParams) -> Outcome<RoutineResult> 
     })
 }
 
-fn routines_resume(state: &AppState, p: RoutineParams) -> Outcome<RoutineResult> {
+pub(crate) fn routines_resume(state: &AppState, p: RoutineParams) -> Outcome<RoutineResult> {
     Ok(RoutineResult {
         routine: state
             .engine
@@ -1457,7 +1460,11 @@ fn tasks_get(state: &AppState, p: TasksGetParams) -> Outcome<TaskResult> {
     })
 }
 
-fn tasks_create(state: &AppState, p: TasksCreateParams, remote: bool) -> Outcome<TaskResult> {
+pub(crate) fn tasks_create(
+    state: &AppState,
+    p: TasksCreateParams,
+    remote: bool,
+) -> Outcome<TaskResult> {
     if p.kind == Some(TaskKind::Chat) {
         return Err(
             RpcError::invalid("Use assistants.create_thread to start a chat thread.").into(),
@@ -1526,7 +1533,7 @@ fn tasks_create(state: &AppState, p: TasksCreateParams, remote: bool) -> Outcome
     Ok(TaskResult { task })
 }
 
-fn tasks_update(state: &AppState, p: TasksUpdateParams) -> Outcome<TaskResult> {
+pub(crate) fn tasks_update(state: &AppState, p: TasksUpdateParams) -> Outcome<TaskResult> {
     let patch = TaskPatch {
         kind: p.kind,
         title: p.title.map(|title| title.trim().to_owned()),
@@ -2054,15 +2061,20 @@ fn inbox_answer(state: &AppState, p: InboxAnswerParams) -> Outcome<InboxAnswerRe
     let db = state.store.company(&p.company_id)?;
     let answered =
         db.answer_inbox_item(&p.item_id, p.choice.as_deref(), p.body.as_deref(), now_ms())?;
+    publish_answer(state, &p.company_id, &answered);
+    Ok(answered)
+}
+
+pub(crate) fn publish_answer(state: &AppState, company: &CompanyId, answered: &InboxAnswerResult) {
     state.engine.publish(
-        &p.company_id,
+        company,
         Event::InboxUpdated {
             item: Box::new(answered.item.clone()),
         },
     );
     if let Some(comment) = &answered.comment {
         state.engine.publish(
-            &p.company_id,
+            company,
             Event::CommentCreated {
                 comment: comment.clone(),
             },
@@ -2071,9 +2083,8 @@ fn inbox_answer(state: &AppState, p: InboxAnswerParams) -> Outcome<InboxAnswerRe
     if let Some(task) = &answered.task {
         state
             .engine
-            .publish(&p.company_id, Event::TaskUpdated { task: task.clone() });
+            .publish(company, Event::TaskUpdated { task: task.clone() });
     }
-    Ok(answered)
 }
 
 // Fallback cooldowns (`plan/32`, API level 33)

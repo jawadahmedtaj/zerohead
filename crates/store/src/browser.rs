@@ -170,7 +170,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("instance.sqlite");
         // Apply all instance migrations prior to 0024.
-        let pre_migrations = &crate::instance::MIGRATIONS[..crate::instance::MIGRATIONS.len() - 1];
+        let pre_migrations = &crate::instance::MIGRATIONS[..23];
         drop(db::open(&path, pre_migrations).unwrap());
 
         let store = Store::open(dir.path()).unwrap();

@@ -755,7 +755,7 @@ impl Store {
         StandaloneChatMessage,
         StoredStandaloneChat,
     )> {
-        self.begin_standalone_chat_turn_inner(chat_id, user_content, None, expected, None)
+        self.begin_standalone_chat_turn_inner(chat_id, user_content, None, expected, None, None)
     }
 
     /// Like [`Self::begin_standalone_chat_turn`], optionally persisting `invocation` on the user message.
@@ -771,12 +771,35 @@ impl Store {
         StandaloneChatMessage,
         StoredStandaloneChat,
     )> {
+        self.begin_standalone_chat_turn_with_invocation_and_ui_block(
+            chat_id,
+            user_content,
+            user_invocation,
+            expected,
+            None,
+        )
+    }
+
+    pub fn begin_standalone_chat_turn_with_invocation_and_ui_block(
+        &self,
+        chat_id: &StandaloneChatId,
+        user_content: &str,
+        user_invocation: Option<&SlashInvocation>,
+        expected: Option<ExpectedStandaloneChatConfig<'_>>,
+        block: Option<&zerohead_core::StandaloneChatUiBlockRecord>,
+    ) -> Result<(
+        StandaloneChatSummary,
+        StandaloneChatMessage,
+        StandaloneChatMessage,
+        StoredStandaloneChat,
+    )> {
         self.begin_standalone_chat_turn_inner(
             chat_id,
             user_content,
             user_invocation,
             expected,
             None,
+            block,
         )
     }
 
@@ -800,6 +823,7 @@ impl Store {
             Some(user_invocation),
             None,
             Some(expected),
+            None,
         )
     }
 
@@ -810,6 +834,7 @@ impl Store {
         user_invocation: Option<&SlashInvocation>,
         expected: Option<ExpectedStandaloneChatConfig<'_>>,
         expected_compaction: Option<ExpectedStandaloneChatCompaction<'_>>,
+        block: Option<&zerohead_core::StandaloneChatUiBlockRecord>,
     ) -> Result<(
         StandaloneChatSummary,
         StandaloneChatMessage,
@@ -820,6 +845,9 @@ impl Store {
         let invocation_json = serialize_invocation(user_invocation)?;
         let mut conn = self.conn();
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        if let Some(block) = block {
+            crate::ui_blocks::finish(&tx, chat_id, block)?;
+        }
         let stored = query_stored(&tx, chat_id)?;
         if let Some(exp) = expected
             && (stored.chat.adapter != exp.adapter
@@ -1193,9 +1221,20 @@ impl Store {
         message_id: &StandaloneChatMessageId,
         finish: StandaloneChatFinish,
     ) -> Result<(StandaloneChatSummary, StandaloneChatMessage)> {
+        self.finish_standalone_chat_turn_and_ui_block(chat_id, message_id, finish, &[])
+    }
+
+    pub fn finish_standalone_chat_turn_and_ui_block(
+        &self,
+        chat_id: &StandaloneChatId,
+        message_id: &StandaloneChatMessageId,
+        finish: StandaloneChatFinish,
+        block: &[zerohead_core::StandaloneChatUiBlockRecord],
+    ) -> Result<(StandaloneChatSummary, StandaloneChatMessage)> {
         self.writable()?;
         let mut conn = self.conn();
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        crate::ui_blocks::insert_cards(&tx, chat_id, message_id, block)?;
         let now = now_ms();
         let status_str = enum_str(&finish.status);
         let updated = tx.execute(

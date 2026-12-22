@@ -71,6 +71,7 @@ id!(
     StandaloneChatId,
     StandaloneChatMessageId,
     AttachmentId,
+    UiBlockId,
 );
 
 #[cfg(test)]
