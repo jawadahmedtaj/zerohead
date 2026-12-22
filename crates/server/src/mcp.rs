@@ -3743,6 +3743,7 @@ impl Caller<'_> {
             None => None,
         };
         let patch = TaskPatch {
+            exclude_personal: true,
             kind: None,
             title: args.title.map(|t| t.trim().to_owned()),
             description: args.description,

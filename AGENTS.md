@@ -155,7 +155,9 @@ Only an owner can convert between work and personal via `tasks.update.kind`. Qui
 Agentic GUI Phase 1 backend (`plan/46` §§2, 4.1–4.5, API level 64, company migration
 `0039_ui_blocks.sql`, instance migration `0025_standalone_chat_ui_blocks.sql`) adds `present_ui`,
 `ui_blocks.{list,resolve,toggle_check}` and `standalone_chat.{ui_blocks,resolve_ui_block}`.
-Only task decisions can wait through Inbox. Standalone Chat accepts decision cards, tables
+Snapshots and proposals treat personal todos as missing, including during forced apply.
+Only the proposing agent can manage a proposed hire. Only task decisions can wait
+through Inbox. Standalone Chat accepts decision cards, tables
 and checklists in `zerohead-ui` fences with MCP disabled. Proposal steps commit separately
 after a durable claim. Interrupted claims expire at restart and must never be replayed.
 Run `cargo test -p zerohead-server --test ui_blocks` for the MCP and WebSocket paths.

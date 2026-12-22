@@ -178,10 +178,10 @@ impl CompanyDb {
                 read,
             )
             .map_err(crate::ui_blocks::missing)?;
-        crate::ui_blocks::toggle(&mut b.payload, p.item_index, p.checked)?;
+        let payload_json = crate::ui_blocks::toggle_json(&mut b.payload, p.item_index, p.checked)?;
         tx.execute(
             "UPDATE ui_blocks SET payload_json=? WHERE id=?",
-            params![serde_json::json!(b.payload).to_string(), b.id.as_str()],
+            params![payload_json, b.id.as_str()],
         )?;
         tx.commit()?;
         Ok(b)

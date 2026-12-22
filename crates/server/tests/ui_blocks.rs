@@ -2,7 +2,7 @@
 mod common;
 use common::{Client, HoldingAdapter, TestServer, next_run, post};
 use serde_json::{Value, json};
-use zerohead_core::{API_LEVEL, UI_BLOCKS_API_LEVEL};
+use zerohead_core::{API_LEVEL, UI_BLOCK_BYTES, UI_BLOCKS_API_LEVEL};
 
 async fn emit(server: &TestServer, token: &str, block: Value, wait: bool) -> Result<(), String> {
     let body = json!({
@@ -72,6 +72,18 @@ fn decision() -> Value {
 fn checklist() -> Value {
     json!({"kind":"checklist_card","title":"Steps","interactive":true,
            "items":[{"label":"Read","checked":false}]})
+}
+
+fn full_checklist() -> Value {
+    // Stay within character limits while filling the UTF-8 byte budget exactly.
+    let item = json!({"label":"🟢".repeat(80),"checked":true,"note":"🟢".repeat(600)});
+    let mut card = json!({"kind":"checklist_card","title":"Steps","interactive":true,
+                          "items":vec![item;12]});
+    card["items"][11]["note"] = json!("");
+    let remaining = UI_BLOCK_BYTES - card.to_string().len();
+    card["items"][11]["note"] = json!("🟢".repeat(remaining / 4) + &"x".repeat(remaining % 4));
+    assert_eq!(card.to_string().len(), UI_BLOCK_BYTES);
+    card
 }
 
 async fn event(client: &mut Client, name: &str) -> Value {
@@ -172,6 +184,118 @@ async fn assistant_card_is_thread_scoped_and_cannot_block() {
             .iter()
             .any(|r| r["body"].as_str().unwrap().contains("Basic"))
     );
+    server.stop().await;
+}
+
+#[tokio::test]
+async fn personal_tasks_are_indistinguishable_from_missing_references() {
+    let (server, mut client, c, _, _, token) = setup(false).await;
+    let personal = client
+        .ok(
+            "tasks.create",
+            json!({
+                "company_id":c,"title":"Owner reminder","kind":"personal"
+            }),
+        )
+        .await["task"]
+        .clone();
+    assert_eq!(personal["kind"], "personal");
+    let snapshot = |id: &Value| json!({"kind":"entity_snapshot","refs":[{"kind":"task","id":id}]});
+    let update = |id: &Value| {
+        json!({"kind":"action_proposal","title":"Finish task",
+        "operations":[{"op":"update_task","task_id":id,"status":"done"}]})
+    };
+    let missing = json!(zerohead_core::TaskId::new());
+    for block in [snapshot, update] {
+        let error = emit(&server, &token, block(&personal["id"]), false)
+            .await
+            .unwrap_err();
+        assert!(error.contains("Unknown company reference."), "{error}");
+        assert_eq!(
+            error,
+            emit(&server, &token, block(&missing), false)
+                .await
+                .unwrap_err()
+        );
+    }
+    assert_eq!(
+        client.ok("ui_blocks.list", json!({"company_id":c})).await,
+        json!([])
+    );
+
+    let work = client
+        .ok("tasks.create", json!({"company_id":c,"title":"Draft"}))
+        .await["task"]["id"]
+        .clone();
+    emit(&server, &token, update(&work), false).await.unwrap();
+    let card = event(&mut client, "ui_block.created").await;
+    client
+        .ok(
+            "tasks.update",
+            json!({"company_id":c,"task_id":work,"kind":"personal"}),
+        )
+        .await;
+    let mut apply = json!({"company_id":c,"block_id":card["id"],"action":"apply"});
+    let drift = client.ok("ui_blocks.resolve", apply.clone()).await;
+    assert_eq!(drift["drift"]["entries"][0]["missing"], true);
+    apply["force_on_drift"] = json!(true);
+    let error = client.call("ui_blocks.resolve", apply).await.unwrap_err();
+    assert_eq!(error.message, "Referenced entity no longer exists.");
+    let task = client
+        .ok("tasks.get", json!({"company_id":c,"task_id":work}))
+        .await;
+    assert_eq!(task["task"]["kind"], "personal");
+    assert_eq!(task["task"]["status"], "todo");
+    server.stop().await;
+}
+
+#[tokio::test]
+async fn hire_proposals_require_the_proposing_manager_before_persistence() {
+    let (server, mut client, c, agent, _, token) = setup(false).await;
+    let other = client
+        .ok(
+            "agents.create",
+            json!({
+                "company_id":c,"name":"Other","title":"Manager","adapter":"claude_code"
+            }),
+        )
+        .await["agent"]["id"]
+        .clone();
+    let hire = |manager: Value| {
+        json!({"kind":"action_proposal","title":"Hire writer",
+        "operations":[{"op":"create_agent","name":"Writer","role":"Writer",
+            "instructions":"Write reviews","adapter":"claude_code","manager_agent_id":manager}]})
+    };
+    let error = emit(&server, &token, hire(other), false).await.unwrap_err();
+    assert!(
+        error.contains("Only the proposing agent can request this hire."),
+        "{error}"
+    );
+    emit(&server, &token, hire(agent), false).await.unwrap();
+    let blocks = client.ok("ui_blocks.list", json!({"company_id":c})).await;
+    assert_eq!(blocks.as_array().unwrap().len(), 1);
+    server.stop().await;
+}
+
+#[tokio::test]
+async fn unchecking_a_full_card_returns_a_validation_error_and_preserves_the_card() {
+    let (server, mut client, c, _, _, token) = setup(false).await;
+    emit(&server, &token, full_checklist(), false)
+        .await
+        .unwrap();
+    let card = event(&mut client, "ui_block.created").await;
+    let mut toggle = json!({"company_id":c,"block_id":card["id"],"item_index":0,"checked":false});
+    let error = client
+        .call("ui_blocks.toggle_check", toggle.clone())
+        .await
+        .unwrap_err();
+    assert_eq!(error.message, "Card exceeds 32 KiB.");
+    assert_eq!(
+        client.ok("ui_blocks.list", json!({"company_id":c})).await[0],
+        card
+    );
+    toggle["checked"] = json!(true);
+    assert_eq!(client.ok("ui_blocks.toggle_check", toggle).await, card);
     server.stop().await;
 }
 
@@ -344,9 +468,10 @@ async fn standalone_chat_is_non_mutating_and_commits_answers_with_turns() {
     let table =
         fence(json!({"kind":"metric_table","title":"Scores","columns":["Test"],"rows":[["Pass"]]}));
     let reply = format!(
-        "Summary\n{forbidden}{}{}{table}{table}{table}",
+        "Summary\n{forbidden}{}{}{}{table}{table}",
         fence(decision()),
-        fence(checklist())
+        fence(checklist()),
+        fence(full_checklist())
     );
     let result = json!({"type":"result","subtype":"success","is_error":false,"result":reply,"session_id":"test"});
     let script = server.dir.path().join("card-chat.sh");
@@ -395,6 +520,14 @@ printf '%s\n' '{result}'
         json!([])
     );
     let method = "standalone_chat.resolve_ui_block";
+    let error = client.call(method, json!({
+        "chat_id":chat,"block_id":cards[2]["id"],"action":"toggle_check","item_index":0,"checked":false
+    })).await.unwrap_err();
+    assert_eq!(error.message, "Card exceeds 32 KiB.");
+    assert_eq!(
+        client.ok("standalone_chat.ui_blocks", query.clone()).await[2],
+        cards[2]
+    );
     let toggled=client.ok(method,json!({"chat_id":chat,"block_id":cards[1]["id"],"action":"toggle_check","item_index":0,"checked":true})).await;
     assert_eq!(toggled["payload"]["items"][0]["checked"], true);
     assert_eq!(
