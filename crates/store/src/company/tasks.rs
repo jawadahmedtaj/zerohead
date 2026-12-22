@@ -81,6 +81,8 @@ impl NewTask {
 /// `Some(None)` clears them.
 #[derive(Debug, Clone, Default)]
 pub struct TaskPatch {
+    /// An owner applying an agent proposal must still respect personal task isolation.
+    pub exclude_personal: bool,
     pub kind: Option<TaskKind>,
     pub title: Option<String>,
     pub description: Option<String>,
@@ -108,6 +110,9 @@ impl TaskPatch {
     // Checked before looking up agent settings and again under the task write lock.
     pub fn validate_kind(&self, before: &Task, actor: &Actor, tool: bool) -> Result<()> {
         use TaskKind::{Personal, Work};
+        if self.exclude_personal && before.kind == Personal {
+            return Err(StoreError::NotFound("Task".into()));
+        }
         if (self.kind.is_some() || before.kind == Personal) && (tool || actor != &Actor::User) {
             return Err(StoreError::Invalid(
                 "Only the owner can edit personal todos or change task kind.".into(),
@@ -1974,6 +1979,15 @@ pub(crate) mod tests {
         new.assignee_agent_id = None;
         let task = db.create_task_with_side_effects(new).unwrap();
         let owner = &Actor::User;
+        let proposed = TaskPatch {
+            exclude_personal: true,
+            status: Some(TaskStatus::Done),
+            ..Default::default()
+        };
+        assert!(matches!(
+            db.update_task_with_side_effects(&task.id, proposed, owner),
+            Err(StoreError::NotFound(_))
+        ));
         let assign = TaskPatch {
             assignee_agent_id: Some(Some(agent.id.clone())),
             ..Default::default()

@@ -22,6 +22,21 @@ fn budget(db: &CompanyDb, scope: BudgetScope, target: Option<&str>) -> Outcome<O
     }))
 }
 
+fn visible_task(db: &CompanyDb, id: &TaskId) -> Result<Task, StoreError> {
+    let task = db.get_task(id)?;
+    if task.kind == TaskKind::Personal {
+        return Err(StoreError::NotFound("Task".into()));
+    }
+    Ok(task)
+}
+
+fn check_hiring_manager(b: &UiBlockRecord, manager: Option<&AgentId>) -> Outcome<()> {
+    if manager.is_some_and(|id| id != &b.agent_id) {
+        return Err(RpcError::invalid("Only the proposing agent can request this hire.").into());
+    }
+    Ok(())
+}
+
 struct Snapshot<'a> {
     db: &'a CompanyDb,
     hashes: Hashes,
@@ -69,7 +84,7 @@ impl Snapshot<'_> {
 
     fn entity(&mut self, r: &EntityRef) -> Outcome<()> {
         match r {
-            EntityRef::Task { id } => self.add(format!("task:{id}"), self.db.get_task(id)),
+            EntityRef::Task { id } => self.add(format!("task:{id}"), visible_task(self.db, id)),
             EntityRef::Agent { id } => self.agent(id),
             EntityRef::Team { id } => self.team(id),
             EntityRef::Routine { id } => self.add(format!("routine:{id}"), self.db.get_routine(id)),
@@ -99,8 +114,11 @@ impl Snapshot<'_> {
                 paused,
                 ..
             } => {
-                self.assignment(manager_agent_id, team_id)?;
+                check_hiring_manager(b, manager_agent_id.as_ref())?;
                 self.agent(&b.agent_id)?;
+                if let Some(id) = team_id {
+                    self.team(id)?;
+                }
                 self.add("company:settings".into(), db.company_settings())?;
                 format!(
                     "Requests a {}hire for {name} under the company hiring policy.",
@@ -361,14 +379,7 @@ fn execute(
             instructions,
             paused,
         } => {
-            if manager_agent_id
-                .as_ref()
-                .is_some_and(|id| id != &b.agent_id)
-            {
-                return Err(
-                    RpcError::invalid("Only the proposing agent can request this hire.").into(),
-                );
-            }
+            check_hiring_manager(b, manager_agent_id.as_ref())?;
             let request = HireAsk {
                 agent_id: b.agent_id.clone(),
                 run_id: b.run_id.clone(),
@@ -450,12 +461,13 @@ fn execute(
             assignee_agent_id,
             assignee_team_id,
         } => {
+            visible_task(db, task_id)?;
             let mut params: zerohead_core::rpc::TasksUpdateParams =
                 rpc::params(json!({"company_id":c,"task_id":task_id,"status":status}))?;
             params.assignee_agent_id = assignee_agent_id.clone().map(Some);
             params.assignee_team_id = assignee_team_id.clone().map(Some);
             EntityRef::Task {
-                id: rpc::tasks_update(state, params)?.task.id,
+                id: rpc::tasks_update(state, params, true)?.task.id,
             }
         }
         CreateRoutine {

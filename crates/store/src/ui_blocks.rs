@@ -39,7 +39,7 @@ pub(crate) fn changed(n: usize) -> Result<()> {
     }
 }
 
-pub(crate) fn toggle(payload: &mut UiBlockPayload, i: u32, value: bool) -> Result<()> {
+pub(crate) fn toggle_json(payload: &mut UiBlockPayload, i: u32, value: bool) -> Result<String> {
     if let UiBlockPayload::ChecklistCard {
         interactive: true,
         items,
@@ -48,7 +48,12 @@ pub(crate) fn toggle(payload: &mut UiBlockPayload, i: u32, value: bool) -> Resul
         && let Some(item) = items.get_mut(i as usize)
     {
         item.checked = value;
-        Ok(())
+        // Changing true to false grows the JSON by one byte.
+        let json = serde_json::json!(payload).to_string();
+        if json.len() > UI_BLOCK_BYTES {
+            return Err(StoreError::Invalid("Card exceeds 32 KiB.".into()));
+        }
+        Ok(json)
     } else {
         Err(StoreError::Invalid(
             "Expected an interactive checklist item.".into(),
@@ -166,10 +171,10 @@ impl Store {
                 read,
             )
             .map_err(missing)?;
-        toggle(&mut b.payload, index, checked)?;
+        let payload_json = toggle_json(&mut b.payload, index, checked)?;
         tx.execute(
             "UPDATE standalone_chat_ui_blocks SET payload_json=? WHERE id=?",
-            params![serde_json::json!(b.payload).to_string(), id.as_str()],
+            params![payload_json, id.as_str()],
         )?;
         tx.commit()?;
         Ok(b)

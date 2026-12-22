@@ -182,7 +182,7 @@ pub(crate) fn dispatch(
             Err(RpcError::invalid("Team routing and routine IDs are managed by the server.").into())
         }
         "tasks.create" => call(raw, |p| tasks_create(state, p, remote)),
-        "tasks.update" => call(raw, |p| tasks_update(state, p)),
+        "tasks.update" => call(raw, |p| tasks_update(state, p, false)),
         "tasks.comment" => call(raw, |p| tasks_comment(state, p, remote)),
         "tasks.comments" => call(raw, |p| tasks_comments(state, p)),
         "runs.list" => call(raw, |p| runs_list(state, p)),
@@ -1533,8 +1533,13 @@ pub(crate) fn tasks_create(
     Ok(TaskResult { task })
 }
 
-pub(crate) fn tasks_update(state: &AppState, p: TasksUpdateParams) -> Outcome<TaskResult> {
+pub(crate) fn tasks_update(
+    state: &AppState,
+    p: TasksUpdateParams,
+    exclude_personal: bool,
+) -> Outcome<TaskResult> {
     let patch = TaskPatch {
+        exclude_personal,
         kind: p.kind,
         title: p.title.map(|title| title.trim().to_owned()),
         description: p.description,

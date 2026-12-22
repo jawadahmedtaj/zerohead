@@ -619,6 +619,7 @@ pub(crate) fn handle_inbound_callback(
                 }));
             };
             let patch = TaskPatch {
+                exclude_personal: false,
                 kind: None,
                 title: None,
                 description: None,
