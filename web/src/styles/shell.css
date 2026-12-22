@@ -67,7 +67,7 @@
   display: flex;
   flex-direction: column;
   min-width: 0;
-  padding: 14px 10px 12px;
+  padding: 8px;
   background: var(--side);
   transition: background-color 0.5s var(--ease);
 }
@@ -114,18 +114,19 @@
 .brand {
   display: inline-flex;
   align-items: center;
-  gap: 8px;
-  padding: 4px 8px;
+  gap: 7px;
+  padding: 2px 8px;
   border-radius: var(--rounded-control);
   font-family: var(--font-title);
-  font-size: 20px;
+  font-size: 19px;
+  line-height: 1.2;
   font-weight: 500;
   letter-spacing: -0.01em;
   color: var(--text);
 }
 .mark {
-  width: 21px;
-  height: 21px;
+  width: 19px;
+  height: 19px;
   flex: none;
   fill: none;
   stroke: var(--text);
@@ -147,8 +148,8 @@
   align-items: center;
   gap: 8px;
   width: 100%;
-  height: 32px;
-  margin-top: 4px;
+  height: 28px;
+  margin-top: 2px;
   padding: 0 8px;
   border-radius: var(--rounded-control);
   background: transparent;
@@ -169,8 +170,8 @@
   text-overflow: ellipsis;
 }
 .computer-btn .icon {
-  width: 15px;
-  height: 15px;
+  width: 14px;
+  height: 14px;
   color: var(--text-muted);
 }
 
@@ -179,8 +180,8 @@
   align-items: center;
   gap: 8px;
   width: 100%;
-  height: 36px;
-  margin-top: 4px;
+  height: 30px;
+  margin-top: 2px;
   padding: 0 8px;
   border-radius: var(--rounded-control);
   background: transparent;
@@ -197,11 +198,11 @@
   display: grid;
   place-items: center;
   flex: none;
-  width: 20px;
-  height: 20px;
-  border-radius: 5px;
+  width: 18px;
+  height: 18px;
+  border-radius: 4px;
   background: var(--raised);
-  font-size: 10px;
+  font-size: 9.5px;
   font-weight: 700;
   color: var(--text-secondary);
 }
@@ -213,32 +214,49 @@
   text-overflow: ellipsis;
 }
 .company-btn .icon {
-  width: 15px;
-  height: 15px;
+  width: 14px;
+  height: 14px;
   color: var(--text-muted);
 }
 
 .nav {
-  margin-top: 6px;
+  margin-top: 2px;
   display: grid;
-  gap: 2px;
+  gap: 1px;
+}
+.nav-personal {
+  padding-bottom: 4px;
+  margin-bottom: 4px;
+  border-bottom: 1px solid var(--line);
+}
+.nav-personal + .company-btn,
+.nav-personal + .side-no-company {
+  margin-top: 0;
+}
+.side-no-company {
+  margin-top: 2px;
 }
 .nav-item {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 8px;
   width: 100%;
-  height: 34px;
+  height: 28px;
   padding: 0 8px;
   border-radius: var(--rounded-control);
   background: transparent;
-  font-size: 14px;
+  font-size: 13.5px;
+  line-height: 1.25;
   color: var(--text-secondary);
   text-align: left;
   cursor: pointer;
 }
 .nav-item .icon {
   color: var(--text-muted);
+}
+.side .nav-item .icon {
+  width: 15px;
+  height: 15px;
 }
 .nav-item:hover {
   background: var(--hover);
@@ -256,7 +274,7 @@
 }
 .nav-count {
   margin-left: auto;
-  font-size: 12.5px;
+  font-size: 12px;
   font-weight: 500;
   color: var(--text-muted);
 }
@@ -275,7 +293,7 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
-  margin: 12px 0 6px;
+  margin: 8px 0 2px;
 }
 .side-head .side-label {
   margin: 0 8px;
@@ -284,45 +302,55 @@
 .side-add {
   display: grid;
   place-items: center;
-  width: 24px;
-  height: 24px;
+  width: 22px;
+  height: 22px;
   margin-right: 4px;
   border-radius: var(--rounded-control);
   color: var(--text-muted);
 }
 .side-add .icon {
-  width: 15px;
-  height: 15px;
+  width: 14px;
+  height: 14px;
 }
 .side-add:hover {
   background: var(--hover);
   color: var(--text);
 }
 .side-label {
-  margin: 22px 8px 6px;
-  font-size: 12.5px;
+  margin: 10px 8px 2px;
+  font-size: 11.5px;
+  line-height: 1.3;
   font-weight: 500;
   color: var(--text-muted);
+}
+.nav > .side-label:first-child {
+  margin-top: 4px;
 }
 .agents {
   min-height: 0;
   overflow-y: auto;
+  padding: 4px;
+  margin: 0 -4px;
   /* In a short window only this list scrolls; its bar is thin and quiet, with no arrows. */
   scrollbar-width: thin;
   scrollbar-color: var(--field-line) transparent;
 }
 /* Agents grouped by team (plan/22): the team's name above its agents. */
 .side-team-label {
-  margin: 10px 8px 2px;
-  font-size: 12px;
+  margin: 6px 8px 1px;
+  font-size: 11.5px;
+  line-height: 1.3;
   font-weight: 500;
   color: var(--text-muted);
+}
+.side-team:first-child .side-team-label {
+  margin-top: 2px;
 }
 .agent-row {
   display: flex;
   align-items: center;
-  gap: 10px;
-  padding: 6px 8px;
+  gap: 8px;
+  padding: 3px 8px;
   border-radius: var(--rounded-control);
 }
 .agent-row:hover {
@@ -331,10 +359,10 @@
 .agent-text {
   min-width: 0;
   display: grid;
-  line-height: 1.3;
+  line-height: 1.2;
 }
 .agent-name {
-  font-size: 13.5px;
+  font-size: 13px;
   font-weight: 600;
   color: var(--text);
   overflow: hidden;
@@ -342,7 +370,7 @@
   text-overflow: ellipsis;
 }
 .doing {
-  font-size: 12.5px;
+  font-size: 11.5px;
   color: var(--text-muted);
   white-space: nowrap;
   overflow: hidden;
@@ -353,7 +381,7 @@
 }
 .side-empty {
   padding: 2px 8px;
-  font-size: 12.5px;
+  font-size: 12px;
   color: var(--text-muted);
 }
 
@@ -373,6 +401,11 @@
   font-weight: 700;
   color: var(--text-secondary);
   transition: background-color 0.5s var(--ease);
+}
+.side .agents .face {
+  width: 22px;
+  height: 22px;
+  font-size: 11px;
 }
 .face[data-ring="working"] {
   color: var(--text);
@@ -413,16 +446,17 @@
 
 .side-foot {
   margin-top: auto;
-  padding-top: 16px;
+  padding-top: 8px;
   display: grid;
-  gap: 2px;
+  gap: 1px;
 }
 .foot-link {
   display: block;
-  padding: 3px 8px;
+  padding: 2px 8px;
   border-radius: 6px;
   background: transparent;
-  font-size: 12.5px;
+  font-size: 12px;
+  line-height: 1.3;
   color: var(--text-muted);
   text-align: left;
   cursor: pointer;
@@ -441,7 +475,7 @@
     flex-shrink: 0;
   }
   .side-agents {
-    min-height: 112px;
+    min-height: 96px;
   }
 }
 
@@ -1131,26 +1165,29 @@
   font-size: 15px;
 }
 [data-design="alpine"] .brand {
-  font: 750 24px var(--font-body);
+  font: 750 21px/1.2 var(--font-body);
   letter-spacing: -0.04em;
 }
 [data-design="alpine"] .mark {
-  width: 30px;
-  height: 30px;
+  width: 24px;
+  height: 24px;
 }
 [data-design="alpine"] .mark:not([data-running="true"]) .life {
   fill: var(--sun);
 }
 [data-design="alpine"] .nav-item {
-  height: 36px;
-  padding: 0 10px;
-  font-size: 15px;
+  height: 30px;
+  padding: 0 8px;
+  font-size: 14px;
 }
 [data-design="alpine"] .side-label {
-  margin: 10px 8px 4px;
-  font: 12px/1.5 var(--font-code);
+  margin: 8px 8px 2px;
+  font: 11px/1.35 var(--font-code);
   text-transform: uppercase;
   letter-spacing: 0.075em;
+}
+[data-design="alpine"] .nav > .side-label:first-child {
+  margin-top: 4px;
 }
 [data-design="alpine"] .side-head .side-label {
   margin: 0 8px;
@@ -1240,6 +1277,14 @@
     height: 44px;
     margin: 0 0 0 auto;
   }
+  .side-no-company {
+    margin: 0 0 0 auto;
+  }
+  .side-no-company .nav-item {
+    width: auto;
+    height: 44px;
+    padding: 0 10px;
+  }
   .computer-btn,
   .nav,
   .side-agents,
@@ -1254,8 +1299,12 @@
   }
   .strip-agents .agent-row {
     min-height: 44px;
+    gap: 10px;
     padding: 6px 10px 6px 6px;
     flex: none;
+  }
+  .strip-agents .agent-name {
+    font-size: 13.5px;
   }
   .runline {
     top: auto;
