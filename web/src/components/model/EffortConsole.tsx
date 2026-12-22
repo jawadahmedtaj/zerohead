@@ -329,19 +329,26 @@ export function EffortConsole({
       return;
     }
     if (disabled || !hasLevels) return;
+    const hasUnknownDefaultPos = defaultIndex < 0;
+    const minVal = hasUnknownDefaultPos ? -1 : 0;
+    const currentVal = activeIndex >= 0 ? activeIndex : minVal;
     let nextIdx: number | null = null;
     if (e.key === "ArrowRight" || e.key === "ArrowUp") {
-      nextIdx = activeIndex < 0 ? 0 : Math.min(maxIndex, activeIndex + 1);
+      nextIdx = Math.min(maxIndex, currentVal + 1);
     } else if (e.key === "ArrowLeft" || e.key === "ArrowDown") {
-      nextIdx = activeIndex < 0 ? 0 : Math.max(0, activeIndex - 1);
+      nextIdx = Math.max(minVal, currentVal - 1);
     } else if (e.key === "Home") {
-      nextIdx = 0;
+      nextIdx = minVal;
     } else if (e.key === "End") {
       nextIdx = maxIndex;
     }
     if (nextIdx === null) return;
     e.preventDefault();
     e.stopPropagation();
+    if (nextIdx < 0) {
+      onChange(null);
+      return;
+    }
     const chosen = supportedLevels[nextIdx];
     if (chosen) onChange(chosen);
   }
@@ -410,7 +417,9 @@ export function EffortConsole({
           <p className="ems-console-copy">
             Inherited effort <strong>{effortLabel(incompatibleInheritedEffort)}</strong> is not
             supported by this model
-            {hasLevels ? " — pick an effort or runs will use this model's default." : "."}
+            {hasLevels
+              ? " — the agent's configured effort remains active and may be rejected unless you pick a supported effort."
+              : " — the agent's configured effort remains active and may be rejected on this model."}
           </p>
         </div>
       ) : null}
@@ -422,9 +431,9 @@ export function EffortConsole({
             role="slider"
             tabIndex={disabled ? -1 : 0}
             aria-label="Reasoning effort"
-            aria-valuemin={0}
+            aria-valuemin={defaultIndex < 0 ? -1 : 0}
             aria-valuemax={maxIndex}
-            aria-valuenow={activeIndex >= 0 ? activeIndex : undefined}
+            aria-valuenow={activeIndex >= 0 ? activeIndex : -1}
             aria-valuetext={valueText}
             aria-disabled={disabled || undefined}
             className="ems-segbar"

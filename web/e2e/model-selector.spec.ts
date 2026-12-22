@@ -268,7 +268,7 @@ test.describe("Editorial Instrument Sheet model and effort selector", () => {
     const consoleHighBox = (await consoleHigh.boundingBox())!;
     await page.mouse.move(opusBox.x + 60, opusBox.y + opusBox.height / 2);
     await expect(consoleRegion).toContainText("Opus");
-    await page.mouse.move(consoleHighBox.x + consoleHighBox.width / 2, consoleHighBox.y + consoleHighBox.height / 2, { steps: 2 });
+    await page.mouse.move(consoleHighBox.x + consoleHighBox.width / 2, consoleHighBox.y + consoleHighBox.height / 2, { steps: 10 });
     await expect(consoleRegion).toContainText("Opus");
     await consoleHigh.click();
     await expect(popover).toBeHidden();
@@ -317,8 +317,8 @@ test.describe("Editorial Instrument Sheet model and effort selector", () => {
               el.tagName.toLowerCase(),
             tag: el.tagName.toLowerCase(),
             cls: el.className?.toString().slice(0, 40) || "",
-            width: Math.round(r.width * 10) / 10,
-            height: Math.round(r.height * 10) / 10,
+            width: r.width,
+            height: r.height,
           });
         }
         return {
@@ -377,6 +377,20 @@ test.describe("Editorial Instrument Sheet model and effort selector", () => {
     await page.mouse.up();
     await page.keyboard.press("Escape");
     await expect(page.locator(".ems-split-right")).toContainText("Max");
+
+    // Detached-trigger transition: open right Split-Cap effort sheet -> Switch model -> pick
+    // Claude Haiku (no effort levels -> right segment unmounts) -> focus must fall back to left cap!
+    await page.locator(".ems-split-right").click();
+    const effortForSwitch = page.getByRole("dialog", { name: "Reasoning effort" });
+    await expect(effortForSwitch).toBeVisible();
+    await effortForSwitch.getByRole("button", { name: /Switch model/ }).click();
+    const switchedFull = page.getByRole("dialog", { name: "Select model" });
+    await expect(switchedFull).toBeVisible();
+    await switchedFull.getByRole("tab", { name: "Claude", exact: true }).click();
+    await switchedFull.getByRole("option", { name: /^Claude Haiku/ }).click();
+    await expect(switchedFull).toBeHidden();
+    await expect(page.locator(".ems-split-right")).toHaveCount(0);
+    await expect(page.locator(".ems-split-left")).toBeFocused();
 
     watcher.assertClean();
   });
@@ -490,16 +504,13 @@ test.describe("Editorial Instrument Sheet model and effort selector", () => {
         const val = el.getAttribute("style");
         if (val === null) return;
         const cls = typeof el.className === "string" ? el.className : "";
-        const isRadixDialogSurface =
-          (cls.includes("ems-sheet") || el.getAttribute("role") === "dialog") &&
-          val.trim() === "pointer-events: auto;";
         w.__zhStyleMutations.push({
           phase: w.__zhPhase,
           tag: el.tagName.toLowerCase(),
           role: el.getAttribute("role") ?? "",
           cls: cls.slice(0, 80),
           value: val,
-          isEms: (cls.includes("ems-") || el.hasAttribute("data-ums-popover")) && !isRadixDialogSurface,
+          isEms: cls.includes("ems-") || el.hasAttribute("data-ums-popover"),
         });
       };
 
@@ -554,26 +565,36 @@ test.describe("Editorial Instrument Sheet model and effort selector", () => {
     await page.goto(`${server.baseUrl}/pair#code=${server.pairingCode}`);
     await expect(page.getByText("Create your first company")).toBeVisible();
 
-    // Confirm production main.tsx nonce path populated window.__webpack_nonce__.
-    const appliedNonce = await page.evaluate(
-      () => (window as unknown as { __webpack_nonce__?: string }).__webpack_nonce__ ?? null,
-    );
-    expect(appliedNonce, "web/src/main.tsx populated __webpack_nonce__ from <meta name='csp-nonce'>").toBe(nonce);
-
     await page.goto(`${server.baseUrl}/chat`);
     const newChatBtn = page.getByRole("button", { name: /New chat/i });
     await expect(newChatBtn).toBeVisible();
     await newChatBtn.click();
 
+    // Reset audit buffers right before exercising the selector so any baseline page boot is separated.
+    await page.evaluate(() => {
+      const w = window as unknown as {
+        __zhStyleMutations: StyleMutation[];
+        __zhInjectedStyles: InjectedStyleTag[];
+      };
+      w.__zhStyleMutations = [];
+      w.__zhInjectedStyles = [];
+    });
+
     const leftCap = page.locator(".ems-split-left");
     const rightCap = page.locator(".ems-split-right");
     await expect(leftCap).toBeVisible();
 
-    // Full Mobile Sheet cycle 1: open -> interact (filter + switch model) -> close
+    // Full Mobile Sheet cycle 1: open -> verify static CSS :modal scroll lock -> interact -> close
     await setPhase("full-open-1");
     await leftCap.click();
     const fullSheet = page.getByRole("dialog", { name: "Select model" });
     await expect(fullSheet).toBeVisible();
+    const bodyWhileFullOpen = await page.evaluate(() => ({
+      styleAttr: document.body.getAttribute("style"),
+      overflow: getComputedStyle(document.body).overflow,
+    }));
+    expect(bodyWhileFullOpen.styleAttr, "scroll lock uses static CSS, never body.style").toBeNull();
+    expect(bodyWhileFullOpen.overflow, "body scroll locked via :has(dialog.ems-sheet:modal)").toBe("hidden");
 
     await setPhase("full-interact-1");
     await fullSheet.getByLabel("Filter models").fill("opus");
@@ -590,7 +611,9 @@ test.describe("Editorial Instrument Sheet model and effort selector", () => {
       pointerEvents: getComputedStyle(document.body).pointerEvents,
       overflow: getComputedStyle(document.body).overflow,
     }));
+    expect(bodyAfterFullClose.styleAttr).toBeNull();
     expect(bodyAfterFullClose.pointerEvents).not.toBe("none");
+    expect(bodyAfterFullClose.overflow).not.toBe("hidden");
 
     // Full Mobile Sheet cycle 2: reopen -> close via Escape -> verify focus & body restoration
     await setPhase("full-reopen-2");
@@ -600,11 +623,17 @@ test.describe("Editorial Instrument Sheet model and effort selector", () => {
     await expect(fullSheet).toBeHidden();
     await expect(leftCap).toBeFocused();
 
-    // Compact Tuning Sheet cycle 1: open -> pointer click High -> close -> reopen -> Escape
+    // Compact Tuning Sheet cycle 1: open -> verify scroll lock -> pointer click High -> close -> reopen -> Escape
     await setPhase("compact-open-1");
     await rightCap.click();
     const compactSheet = page.getByRole("dialog", { name: "Reasoning effort" });
     await expect(compactSheet).toBeVisible();
+    const bodyWhileCompactOpen = await page.evaluate(() => ({
+      styleAttr: document.body.getAttribute("style"),
+      overflow: getComputedStyle(document.body).overflow,
+    }));
+    expect(bodyWhileCompactOpen.styleAttr).toBeNull();
+    expect(bodyWhileCompactOpen.overflow).toBe("hidden");
 
     await setPhase("compact-interact-1");
     await compactSheet.getByRole("button", { name: "High", exact: true }).click();
@@ -625,9 +654,11 @@ test.describe("Editorial Instrument Sheet model and effort selector", () => {
       pointerEvents: getComputedStyle(document.body).pointerEvents,
       overflow: getComputedStyle(document.body).overflow,
     }));
+    expect(bodyAfterCompactClose.styleAttr).toBeNull();
     expect(bodyAfterCompactClose.pointerEvents).not.toBe("none");
+    expect(bodyAfterCompactClose.overflow).not.toBe("hidden");
 
-    // Audit all recorded CSP violations, [style] mutations, and injected <style> tags.
+    // Audit all recorded CSP violations, [style] mutations, and injected <style> tags (ZERO exemptions!).
     const audit = await page.evaluate(() => {
       const w = window as unknown as {
         __zhStyleMutations: StyleMutation[];
@@ -639,38 +670,25 @@ test.describe("Editorial Instrument Sheet model and effort selector", () => {
       };
     });
 
-    // Zero CSP violations across the entire mobile open/interact/close/reopen lifecycle!
     expect(cspViolations, `Connect CSP violations: ${JSON.stringify(cspViolations)}`).toEqual([]);
+    expect(
+      audit.styleMutations,
+      `Zero runtime [style] mutations permitted during Full/Compact mobile sheets: ${JSON.stringify(audit.styleMutations)}`,
+    ).toEqual([]);
+    expect(
+      audit.injectedStyles,
+      `Zero runtime <style> injections permitted during Full/Compact mobile sheets: ${JSON.stringify(audit.injectedStyles)}`,
+    ).toEqual([]);
 
-    // Zero custom inline [style] attributes on ANY `.ems-*` or `[data-ums-popover]` element!
-    const emsStyleMutations = audit.styleMutations.filter((m) => m.isEms);
-    expect(emsStyleMutations, `Unexpected .ems-* inline style mutations: ${JSON.stringify(emsStyleMutations)}`).toEqual([]);
-
-    // Every runtime-injected <style> tag (from Radix react-remove-scroll / react-style-singleton)
-    // MUST carry the page's CSP nonce so strict `style-src 'self' 'nonce-...'` allows it.
-    for (const tag of audit.injectedStyles) {
-      const effectiveNonce = tag.nonceProp || tag.nonceAttr || "";
-      expect(effectiveNonce, `Injected <style> (${tag.phase}: ${tag.preview}) must carry CSP nonce`).toBe(nonce);
-    }
-
-    // Emit structured summary to test output for explicit verification accounting.
     console.log(
       JSON.stringify({
         cspAudit: {
           violations: cspViolations.length,
-          emsInlineStyleMutations: emsStyleMutations.length,
-          libraryStyleMutations: audit.styleMutations.map((m) => ({
-            phase: m.phase,
-            tag: m.tag,
-            cls: m.cls,
-            value: m.value,
-          })),
-          injectedStyleTags: audit.injectedStyles.map((s) => ({
-            phase: s.phase,
-            nonceMatches: (s.nonceProp || s.nonceAttr) === nonce,
-            preview: s.preview.slice(0, 60),
-          })),
+          styleMutations: audit.styleMutations.length,
+          injectedStyleTags: audit.injectedStyles.length,
+          bodyWhileFullOpen,
           bodyAfterFullClose,
+          bodyWhileCompactOpen,
           bodyAfterCompactClose,
         },
       }),
@@ -738,15 +756,7 @@ test.describe("Editorial Instrument Sheet model and effort selector", () => {
 
             expect(metrics.overflowX, `${vp.name}/${design}/${theme}/${state}: zero horizontal overflow`).toBe(false);
             expect(metrics.boxShadow, `${vp.name}/${design}/${theme}/${state}: zero drop shadow`).toBe("none");
-            if (vp.name === "desktop") {
-              expect(metrics.surfaceStyleAttr, `${vp.name}/${design}/${theme}/${state}: zero inline style`).toBeNull();
-            } else {
-              // Radix Dialog.Content applies `pointer-events: auto;` via DismissableLayer while open.
-              expect(
-                metrics.surfaceStyleAttr === null || metrics.surfaceStyleAttr.trim() === "pointer-events: auto;",
-                `${vp.name}/${design}/${theme}/${state}: only Radix pointer-events style permitted (got ${metrics.surfaceStyleAttr})`,
-              ).toBe(true);
-            }
+            expect(metrics.surfaceStyleAttr, `${vp.name}/${design}/${theme}/${state}: zero inline style`).toBeNull();
             expect(
               metrics.childInlineStyles,
               `${vp.name}/${design}/${theme}/${state}: zero inline styles on sheet descendants`,
@@ -777,6 +787,162 @@ test.describe("Editorial Instrument Sheet model and effort selector", () => {
 
     expect(matrixResults).toHaveLength(32); // 2 viewports × 2 designs × 2 themes × 4 company states
     expect(cspViolations, `Connect CSP violations after 32-cell matrix: ${JSON.stringify(cspViolations)}`).toEqual([]);
+
+    watcher.assertClean();
+  });
+
+  test("handles nested mobile Model & Effort sheets inside TaskCreateSheet with zero selector style mutations, clean Escape isolation, and backdrop dismissal", async ({
+    page,
+  }) => {
+    const watcher = watchPage(page);
+    watcher.setAllowedHost(new URL(server.baseUrl).host);
+    await page.setViewportSize({ width: 390, height: 844 });
+
+    await pairAndCreateCompany(page, server, "Acme");
+    const agentId = await createAgent(page, {
+      name: "Ada",
+      title: "Engineer",
+      command: FAKE_AGENT_BIN,
+    });
+
+    await page.goto(`${server.baseUrl}/tasks`);
+    await page.getByRole("button", { name: "New task" }).click();
+    const taskSheet = page.getByRole("dialog", { name: "New task" });
+    await expect(taskSheet).toBeVisible();
+
+    const titleInput = taskSheet.getByRole("textbox", { name: "Title" });
+    await titleInput.fill("Keep mobile draft safe");
+    await taskSheet.getByLabel("Assignee").selectOption(agentId);
+    await taskSheet.getByText("More options").click();
+
+    // Start observing AFTER the parent Radix TaskCreateSheet is already open so baseline parent
+    // mutations are separated from any mutations caused by our selector sheets.
+    await page.evaluate(() => {
+      const w = window as unknown as {
+        __nestedStyleMutations: Array<{ tag: string; cls: string; value: string | null }>;
+        __nestedInjectedStyles: string[];
+      };
+      w.__nestedStyleMutations = [];
+      w.__nestedInjectedStyles = [];
+      const obs = new MutationObserver((records) => {
+        for (const rec of records) {
+          if (rec.type === "attributes" && rec.attributeName === "style" && rec.target instanceof Element) {
+            w.__nestedStyleMutations.push({
+              tag: rec.target.tagName.toLowerCase(),
+              cls: typeof rec.target.className === "string" ? rec.target.className.slice(0, 60) : "",
+              value: rec.target.getAttribute("style"),
+            });
+          } else if (rec.type === "childList") {
+            for (const node of Array.from(rec.addedNodes)) {
+              if (node instanceof HTMLStyleElement) {
+                w.__nestedInjectedStyles.push((node.textContent ?? "").slice(0, 80));
+              } else if (node instanceof Element) {
+                if (node.getAttribute("style") !== null) {
+                  w.__nestedStyleMutations.push({
+                    tag: node.tagName.toLowerCase(),
+                    cls: typeof node.className === "string" ? node.className.slice(0, 60) : "",
+                    value: node.getAttribute("style"),
+                  });
+                }
+                for (const s of Array.from(node.querySelectorAll("style"))) {
+                  w.__nestedInjectedStyles.push((s.textContent ?? "").slice(0, 80));
+                }
+                for (const styled of Array.from(node.querySelectorAll("[style]"))) {
+                  w.__nestedStyleMutations.push({
+                    tag: styled.tagName.toLowerCase(),
+                    cls: typeof styled.className === "string" ? styled.className.slice(0, 60) : "",
+                    value: styled.getAttribute("style"),
+                  });
+                }
+              }
+            }
+          }
+        }
+      });
+      obs.observe(document, { subtree: true, childList: true, attributes: true, attributeFilter: ["style"] });
+    });
+
+    // Nested Model override mobile sheet: open -> filter -> Escape closes ONLY nested sheet, preserving draft.
+    const modelBtn = taskSheet.getByLabel("Model override");
+    await modelBtn.scrollIntoViewIfNeeded();
+    await modelBtn.click();
+    const modelSheet = page.getByRole("dialog", { name: "Select model" });
+    await expect(modelSheet).toBeVisible();
+    await modelSheet.getByLabel("Filter models").fill("sonnet");
+    await page.keyboard.press("Escape");
+    await expect(modelSheet).toBeHidden();
+    await expect(taskSheet).toBeVisible();
+    await expect(titleInput).toHaveValue("Keep mobile draft safe");
+    await expect(modelBtn).toBeFocused();
+
+    // Nested Effort override mobile sheet: open -> pick High -> Escape -> reopen -> backdrop click dismiss.
+    const effortBtn = taskSheet.getByLabel("Effort override");
+    await effortBtn.scrollIntoViewIfNeeded();
+    await effortBtn.click();
+    const effortSheet = page.getByRole("dialog", { name: "Reasoning effort" });
+    await expect(effortSheet).toBeVisible();
+    await effortSheet.getByRole("button", { name: "High", exact: true }).click();
+    await page.keyboard.press("Escape");
+    await expect(effortSheet).toBeHidden();
+    await expect(taskSheet).toBeVisible();
+    await expect(titleInput).toHaveValue("Keep mobile draft safe");
+    await expect(effortBtn).toContainText("High");
+    await expect(effortBtn).toBeFocused();
+
+    // Reopen Effort sheet and dismiss by clicking the ::backdrop area above the bottom sheet.
+    await effortBtn.click();
+    await expect(effortSheet).toBeVisible();
+    await page.mouse.click(195, 24);
+    await expect(effortSheet).toBeHidden();
+    await expect(taskSheet).toBeVisible();
+    await expect(effortBtn).toBeFocused();
+
+    // Audit mobile TaskCreateSheet reset control ("Reset override to default") has strict >=44x44 raw box.
+    const createResetBtn = taskSheet.getByRole("button", { name: "Reset override to default" });
+    await createResetBtn.scrollIntoViewIfNeeded();
+    const createResetBox = await createResetBtn.boundingBox();
+    expect(createResetBox, "Reset override to default visible").not.toBeNull();
+    expect(createResetBox!.width, "TaskCreateSheet reset width >= 44").toBeGreaterThanOrEqual(44);
+    expect(createResetBox!.height, "TaskCreateSheet reset height >= 44").toBeGreaterThanOrEqual(44);
+
+    // Close TaskCreateSheet, open a TaskDetailPage on mobile, set an override, and audit "Clear override" >= 44x44.
+    const companies = await rpc<{ companies: { id: string }[] }>(page, "companies.list");
+    const madeTask = await rpc<{ task: { id: string } }>(page, "tasks.create", {
+      company_id: companies.companies[0]!.id,
+      title: "Mobile task reset target audit",
+      assignee_agent_id: agentId,
+      status: "todo",
+      priority: "high",
+      model_override: "sonnet",
+    });
+
+    const nestedAudit = await page.evaluate(() => {
+      const w = window as unknown as {
+        __nestedStyleMutations: Array<{ tag: string; cls: string; value: string | null }>;
+        __nestedInjectedStyles: string[];
+      };
+      return {
+        styleMutations: w.__nestedStyleMutations,
+        injectedStyles: w.__nestedInjectedStyles,
+      };
+    });
+    expect(
+      nestedAudit.styleMutations,
+      `Nested mobile sheets caused zero [style] mutations: ${JSON.stringify(nestedAudit.styleMutations)}`,
+    ).toEqual([]);
+    expect(
+      nestedAudit.injectedStyles,
+      `Nested mobile sheets caused zero <style> injections: ${JSON.stringify(nestedAudit.injectedStyles)}`,
+    ).toEqual([]);
+
+    await page.goto(`${server.baseUrl}/tasks/${madeTask.task.id}`);
+    await page.locator("summary", { hasText: "Details" }).click();
+    const detailClearBtn = page.getByRole("button", { name: "Clear override" });
+    await detailClearBtn.scrollIntoViewIfNeeded();
+    const detailClearBox = await detailClearBtn.boundingBox();
+    expect(detailClearBox, "TaskDetailPage Clear override visible").not.toBeNull();
+    expect(detailClearBox!.width, "TaskDetailPage Clear override width >= 44").toBeGreaterThanOrEqual(44);
+    expect(detailClearBox!.height, "TaskDetailPage Clear override height >= 44").toBeGreaterThanOrEqual(44);
 
     watcher.assertClean();
   });

@@ -1192,30 +1192,38 @@
   color: var(--text-secondary);
 }
 
-/* --- Mobile Bottom Sheet (<640px) with guaranteed >=44x44 touch targets --- */
-.ems-sheet-overlay {
-  position: fixed;
-  inset: 0;
-  z-index: 60;
-  background: var(--overlay);
+/* --- Mobile Bottom Sheet (<640px) via Radix Dialog + native <dialog>.showModal() --- */
+html:has(dialog.ems-sheet:modal),
+body:has(dialog.ems-sheet:modal) {
+  overflow: hidden;
 }
 
-.ems-sheet {
+dialog.ems-sheet {
   position: fixed;
-  left: 0;
-  right: 0;
-  bottom: 0;
-  z-index: 61;
-  display: flex;
-  flex-direction: column;
+  inset: auto 0 0 0;
+  margin: 0;
+  padding: 0 0 env(safe-area-inset-bottom);
+  width: 100%;
+  max-width: 100%;
   max-height: 88dvh;
+  border: 0;
+  border-top: 1px solid var(--field-line);
   border-top-left-radius: var(--rounded-card);
   border-top-right-radius: var(--rounded-card);
-  border-top: 1px solid var(--field-line);
   background: var(--raised);
   color: var(--text);
+  box-shadow: none;
   overflow: hidden;
-  padding-bottom: env(safe-area-inset-bottom);
+  pointer-events: auto;
+}
+
+dialog.ems-sheet[open] {
+  display: flex;
+  flex-direction: column;
+}
+
+dialog.ems-sheet::backdrop {
+  background: var(--overlay);
 }
 
 .ems-sheet-handle {

@@ -117,6 +117,8 @@ export function ModelPicker({
       </div>
     ) : null;
 
+  const effectiveDraftValue = draft.other !== null ? draft.other : draft.value;
+
   return (
     <div className="model-combo">
       <UnifiedModelSelector
@@ -124,7 +126,7 @@ export function ModelPicker({
         label={label}
         harness={harness}
         models={visibleModels}
-        value={draft.value}
+        value={effectiveDraftValue}
         isOther={draft.other !== null}
         effort={effort}
         showEffortPane={showEffortPane}
@@ -137,11 +139,22 @@ export function ModelPicker({
         align="start"
         ariaInvalid={ariaInvalid}
         ariaDescribedBy={ariaDescribedBy}
+        onEffortChange={
+          onModelAndEffortChange || onEffortChange
+            ? (nextEffort) => {
+                if (onModelAndEffortChange) {
+                  onModelAndEffortChange(draft, nextEffort);
+                } else {
+                  onEffortChange?.(nextEffort);
+                }
+              }
+            : undefined
+        }
         onSelect={(selection) => {
           if (selection.other) {
             onChange({
               value: draft.value,
-              other: isCustomValue ? draft.value : "",
+              other: draft.other !== null ? draft.other : isCustomValue ? draft.value : "",
             });
             return;
           }

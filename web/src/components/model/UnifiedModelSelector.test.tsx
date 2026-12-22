@@ -1,5 +1,6 @@
 import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { useState } from "react";
 import { MemoryRouter } from "react-router";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ModelOption } from "../../api/types";
@@ -932,7 +933,8 @@ describe("EffortSliderPopover (Calibrated Effort Console)", () => {
     expect(within(dialog).getByTestId("effort-console-active-label")).toHaveTextContent("Medium");
     expect(within(dialog).getAllByText("Default")).toHaveLength(1);
 
-    // Without a known default_effort, Default appears once (never "Default Default").
+    // Without a known default_effort, slider exposes distinct numeric Default position (-1) with
+    // aria-valuetext="Default" while keeping all visual stops neutral until user chooses one.
     rerender(
       <EffortSliderPopover
         variant="chip"
@@ -944,8 +946,11 @@ describe("EffortSliderPopover (Calibrated Effort Console)", () => {
         onChange={vi.fn()}
       />,
     );
-    expect(within(dialog).getByRole("slider")).toHaveAttribute("aria-valuetext", "Default");
-    expect(within(dialog).getByRole("slider")).not.toHaveAttribute("aria-valuenow");
+    const unknownSlider = within(dialog).getByRole("slider");
+    expect(unknownSlider).toHaveAttribute("aria-valuemin", "-1");
+    expect(unknownSlider).toHaveAttribute("aria-valuemax", "2");
+    expect(unknownSlider).toHaveAttribute("aria-valuenow", "-1");
+    expect(unknownSlider).toHaveAttribute("aria-valuetext", "Default");
     expect(within(dialog).getByTestId("effort-console-active-label")).toHaveTextContent("Default");
     expect(within(dialog).getAllByText("Default")).toHaveLength(1);
     // All stops remain neutral (no fabricated Medium/midpoint selected) until user chooses one.
@@ -953,6 +958,107 @@ describe("EffortSliderPopover (Calibrated Effort Console)", () => {
     for (const stop of stops) {
       expect(stop).toHaveAttribute("data-state", "empty");
       expect(stop).toHaveAttribute("aria-pressed", "false");
+    }
+  });
+
+  it("restarts downward hover dwell during slow continuous movement across multiple timer intervals and commits only after a genuine pause", async () => {
+    vi.useFakeTimers();
+    const onSelect = vi.fn();
+
+    render(
+      <MemoryRouter>
+        <UnifiedModelSelector
+          variant="split"
+          harness="claude_code"
+          adapters={MULTI_ADAPTERS}
+          value="opus"
+          showEffortPane
+          onSelect={onSelect}
+        />
+      </MemoryRouter>,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: /Model: Claude Opus/ }));
+    const listbox = screen.getByRole("listbox", { name: "Model" });
+    const opusRow = within(listbox).getByRole("option", { name: /^Claude Opus/ }).closest(".ems-row")!;
+    const sonnetRow = within(listbox).getByRole("option", { name: /^Claude Sonnet/ }).closest(".ems-row")!;
+    const consoleEl = screen.getByRole("region", { name: "Reasoning effort" });
+
+    // Hover Opus initially -> console previews Opus.
+    fireEvent(opusRow, new MouseEvent("pointerover", { bubbles: true, clientY: 100 }));
+    expect(within(consoleEl).getByText("Opus")).toBeInTheDocument();
+
+    // Cross into Sonnet and move slowly downward (2px every 60ms across 10 steps = 600ms > 3x dwell).
+    fireEvent(sonnetRow, new MouseEvent("pointerover", { bubbles: true, clientY: 140 }));
+    for (let step = 1; step <= 10; step += 1) {
+      act(() => {
+        vi.advanceTimersByTime(60);
+      });
+      fireEvent(listbox, new MouseEvent("pointermove", { bubbles: true, clientY: 140 + step * 2 }));
+      expect(within(consoleEl).getByText("Opus")).toBeInTheDocument();
+    }
+
+    // Genuine pause (> 180ms with no further downward motion) commits the Sonnet preview.
+    act(() => {
+      vi.advanceTimersByTime(200);
+    });
+    expect(within(consoleEl).getByText("Sonnet")).toBeInTheDocument();
+  });
+
+  it("falls back to the primary trigger on mobile when switching from effort segment to a model without effort support", async () => {
+    const origMatchMedia = window.matchMedia;
+    window.matchMedia = ((query: string) => ({
+      matches: query.includes("639.98"),
+      media: query,
+      onchange: null,
+      addEventListener: () => {},
+      removeEventListener: () => {},
+      addListener: () => {},
+      removeListener: () => {},
+      dispatchEvent: () => false,
+    })) as typeof window.matchMedia;
+
+    try {
+      const user = userEvent.setup();
+      function StatefulSplit() {
+        const [model, setModel] = useState("opus");
+        const [effort, setEffort] = useState<string | null>("high");
+        return (
+          <UnifiedModelSelector
+            variant="split"
+            harness="claude_code"
+            adapters={MULTI_ADAPTERS}
+            value={model}
+            effort={effort}
+            showEffortPane
+            onSelect={(sel) => {
+              setModel(sel.modelId);
+              if (sel.effort !== undefined) setEffort(sel.effort);
+            }}
+            onEffortChange={(next) => setEffort(next)}
+          />
+        );
+      }
+
+      render(
+        <MemoryRouter>
+          <StatefulSplit />
+        </MemoryRouter>,
+      );
+
+      // Open Compact Tuning Mode via right Split-Cap trigger.
+      await user.click(screen.getByRole("button", { name: /Reasoning effort: High/ }));
+      const compactSheet = await screen.findByRole("dialog", { name: "Reasoning effort" });
+      // Click Switch model -> expands to Full sheet -> pick Haiku (effort_levels: []).
+      await user.click(within(compactSheet).getByRole("button", { name: /Switch model/ }));
+      const fullSheet = await screen.findByRole("dialog", { name: "Select model" });
+      await user.click(within(fullSheet).getByRole("option", { name: /^Claude Haiku/ }));
+
+      // Right trigger unmounted because Haiku has no effort levels; focus must land on primary trigger.
+      expect(screen.queryByRole("button", { name: /^Reasoning effort:/ })).toBeNull();
+      expect(screen.getByRole("button", { name: /Model: Claude Haiku/ })).toHaveFocus();
+    } finally {
+      window.matchMedia = origMatchMedia;
     }
   });
 

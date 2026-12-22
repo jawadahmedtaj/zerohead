@@ -1,10 +1,10 @@
-import * as Dialog from "@radix-ui/react-dialog";
-import { ChevronDown, ChevronRight, X } from "lucide-react";
+import { ChevronDown, ChevronRight } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import type { EffortLevel } from "../../api/types";
 import { effortLabel, shortModelLabel } from "../../lib/models";
 import { EffortConsole, EffortMicroMeter } from "./EffortConsole";
+import { MobileSheetDialog } from "./MobileSheetDialog";
 import { useAnchoredPopover, useIsMobile } from "./useAnchoredPopover";
 
 export interface EffortSliderPopoverProps {
@@ -191,37 +191,21 @@ export function EffortSliderPopover({
       )}
 
       {isMobile ? (
-        <Dialog.Root
+        <MobileSheetDialog
           open={open}
-          onOpenChange={(next) => {
-            if (!next) close();
+          onClose={close}
+          title="Reasoning effort"
+          description={`Adjust reasoning effort for ${modelName}`}
+          anchorRef={triggerRef}
+          onOpenFocus={(dialogEl) => {
+            dialogEl.querySelector<HTMLElement>('[role="slider"]')?.focus();
+          }}
+          onAfterClose={() => {
+            triggerRef.current?.focus();
           }}
         >
-          <Dialog.Portal>
-            <Dialog.Overlay className="ems-sheet-overlay" />
-            <Dialog.Content
-              className="ems-sheet"
-              onCloseAutoFocus={(e) => {
-                e.preventDefault();
-                triggerRef.current?.focus();
-              }}
-            >
-              <div className="ems-sheet-handle" aria-hidden="true" />
-              <div className="ems-sheet-head">
-                <Dialog.Title className="ems-sheet-title">Reasoning effort</Dialog.Title>
-                <Dialog.Description className="sr-only">
-                  Adjust reasoning effort for {modelName}
-                </Dialog.Description>
-                <Dialog.Close asChild>
-                  <button type="button" className="ems-sheet-close" aria-label="Close">
-                    <X className="ems-icon-md" strokeWidth={1.75} aria-hidden="true" />
-                  </button>
-                </Dialog.Close>
-              </div>
-              {compactBody}
-            </Dialog.Content>
-          </Dialog.Portal>
-        </Dialog.Root>
+          {compactBody}
+        </MobileSheetDialog>
       ) : null}
 
       {desktopPopoverMounted && portalContainer

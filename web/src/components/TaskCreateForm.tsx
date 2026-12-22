@@ -24,7 +24,7 @@ import {
   fallbackHarnessCatalog,
   fallbackOpenRouterCatalog,
   modelLabel,
-  resolveModelOption,
+  reconcileModelOverrideForAssignee,
   savedEffortValue,
   validEffortLevels,
 } from "../lib/models";
@@ -212,55 +212,94 @@ export function TaskCreateForm({
     ? (rawAgentConfiguredEffort as EffortLevel)
     : (effectiveModel?.default_effort ?? null);
 
-  // Revalidate/reset incompatible model & effort overrides whenever the task assignee changes.
-  const prevAssigneeRef = useRef<{ id: string; adapter: Agent["adapter"] | undefined }>({
-    id: assigneeId,
-    adapter: assignee?.adapter,
-  });
-  useEffect(() => {
-    const prev = prevAssigneeRef.current;
-    const nextAdapter = assignee?.adapter;
-    prevAssigneeRef.current = { id: assigneeId, adapter: nextAdapter };
-    if (prev.id === assigneeId && prev.adapter === nextAdapter) return;
-
-    const adapterChanged = prev.adapter !== nextAdapter;
+  // Reconcile model & effort overrides synchronously when changing assignees (so no transient
+  // render ever pairs the old wire model with the new assignee's provider or clears valid effort).
+  const prevAssigneeRef = useRef<Agent | undefined>(assignee);
+  function reconcileForAssigneeChange(prev: Agent | undefined, next: Agent | undefined) {
     const currentModel = (modelOther !== null ? modelOther : modelOverride).trim();
-    const parsedCurrent = nextAdapter
-      ? parseStoredModelId({
-          adapter: nextAdapter,
-          stored: currentModel,
-          explicitProvider,
-        })
-      : { slug: currentModel, openrouter: false };
-    const nextPool = currentModel
-      ? parsedCurrent.openrouter
-        ? openRouterModels
-        : assigneeModels
-      : inheritedPool;
-    const lookupModel = parsedCurrent.slug;
-    const modelCompatible =
-      !currentModel || (nextPool.length > 0 && resolveModelOption(lookupModel, nextPool) !== null);
-    if (adapterChanged && (!nextAdapter || !modelCompatible)) {
-      setModelOverride("");
+    const nextNativeCatalog =
+      next && next.adapter !== "http" && next.adapter !== "process"
+        ? next.adapter === overrideHarness
+          ? assigneeModels
+          : fallbackHarnessCatalog(next.adapter).models
+        : [];
+    const nextModel = reconcileModelOverrideForAssignee({
+      sourceAgent: prev ?? null,
+      nextAgent: next ?? null,
+      modelOverride: currentModel || null,
+      nextNativeCatalog,
+      openRouterCatalog: openRouterModels,
+    });
+
+    const adapterChanged = prev?.adapter !== next?.adapter;
+    const modelWasCleared = Boolean(currentModel) && !nextModel;
+
+    if ((nextModel ?? "") !== currentModel) {
+      setModelOverride(nextModel ?? "");
       setModelOther(null);
+    }
+
+    if (adapterChanged && modelWasCleared) {
       setEffortOverride("");
       return;
     }
-    const targetForEffort = currentModel ? lookupModel : inherited.modelId;
-    const poolForEffort = currentModel ? nextPool : inheritedPool;
+
+    const nextExplicit = next ? agentExplicitProvider(next.adapter, next.adapter_config) : null;
+    const nextInherited = agentConfiguredModel(next);
+    const nextInheritedPool = nextInherited.openrouter ? openRouterModels : nextNativeCatalog;
+    const parsedNext =
+      nextModel && next
+        ? parseStoredModelId({
+            adapter: next.adapter,
+            stored: nextModel,
+            explicitProvider: nextExplicit,
+          })
+        : null;
+    const poolForEffort =
+      parsedNext && nextModel
+        ? parsedNext.openrouter && (next?.adapter === "pi" || next?.adapter === "opencode")
+          ? openRouterModels
+          : nextNativeCatalog
+        : nextInheritedPool;
+    const targetForEffort = parsedNext && nextModel ? parsedNext.slug : nextInherited.modelId;
     const nextLevels =
       poolForEffort.length > 0
         ? validEffortLevels(targetForEffort, poolForEffort)
-        : assignee
+        : next
           ? []
           : EFFORT_LEVELS;
     if (effortOverride && !nextLevels.includes(effortOverride as EffortLevel)) {
       setEffortOverride("");
     }
-  }, [assigneeId, assignee, assigneeModels, openRouterModels, inheritedPool, inherited.modelId, inherited.openrouter, explicitProvider, modelOverride, modelOther, effortOverride]);
+  }
 
-  // Clear effort override if changing model makes it unsupported.
+  function handleAssigneeChange(nextId: string) {
+    const nextAgent = agents.find((a) => a.id === nextId);
+    const prevAgent = assignee;
+    prevAssigneeRef.current = nextAgent;
+    setAssigneeId(nextId);
+    reconcileForAssigneeChange(prevAgent, nextAgent);
+  }
+
+  // Fallback reconciliation if `assignee` changes externally via props rather than the select control.
   useEffect(() => {
+    const prev = prevAssigneeRef.current;
+    prevAssigneeRef.current = assignee;
+    if (
+      prev?.id === assignee?.id &&
+      prev?.adapter === assignee?.adapter &&
+      agentExplicitProvider(prev?.adapter ?? "claude_code", prev?.adapter_config) ===
+        agentExplicitProvider(assignee?.adapter ?? "claude_code", assignee?.adapter_config)
+    ) {
+      return;
+    }
+    reconcileForAssigneeChange(prev, assignee);
+  });
+
+  // Clear effort override if changing model makes it unsupported (skip if an external assignee
+  // prop change is still pending reconciliation on this commit).
+  useEffect(() => {
+    if (prevAssigneeRef.current?.id !== assignee?.id) return;
     if (
       effortOverride &&
       activePool.length > 0 &&
@@ -268,7 +307,7 @@ export function TaskCreateForm({
     ) {
       setEffortOverride("");
     }
-  }, [effortOverride, assigneeModels.length, availableEffortLevels]);
+  }, [assignee?.id, effortOverride, activePool.length, availableEffortLevels]);
 
   const [parentTaskId, setParentTaskId] = useState<string>(
     defaultParentTaskId ?? "",
@@ -406,7 +445,7 @@ export function TaskCreateForm({
         <Select
           id="task-create-assignee"
           value={assigneeId}
-          onChange={(e) => setAssigneeId(e.target.value)}
+          onChange={(e) => handleAssigneeChange(e.target.value)}
           disabled={submitting}
         >
           <option value="">Unassigned</option>
@@ -595,7 +634,7 @@ export function TaskCreateForm({
                 <div className="flex justify-end">
                   <button
                     type="button"
-                    className="text-xs text-[var(--text-muted)] underline underline-offset-2 hover:text-[var(--text)]"
+                    className="inline-flex min-h-11 min-w-11 items-center justify-center px-2 text-xs text-[var(--text-muted)] underline underline-offset-2 hover:text-[var(--text)] sm:min-h-0 sm:min-w-0 sm:px-0"
                     disabled={submitting}
                     onClick={() => {
                       setModelOverride("");

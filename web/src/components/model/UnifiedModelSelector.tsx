@@ -1,4 +1,3 @@
-import * as Dialog from "@radix-ui/react-dialog";
 import {
   ArrowLeft,
   Check,
@@ -40,6 +39,7 @@ import {
 } from "../../lib/models";
 import { ToolIcon } from "../agent/toolIcons";
 import { EffortConsole, EffortMicroMeter } from "./EffortConsole";
+import { MobileSheetDialog } from "./MobileSheetDialog";
 import { useAnchoredPopover, useIsMobile } from "./useAnchoredPopover";
 
 export interface AdapterCatalogEntry {
@@ -278,12 +278,15 @@ export function UnifiedModelSelector({
   const tabListRef = useRef<HTMLDivElement>(null);
   const tabRefs = useRef<Record<string, HTMLButtonElement | null>>({});
   const highlightFromKeyboardRef = useRef(false);
+  const suppressOptionFocusPreviewRef = useRef(false);
 
-  // Multi-sample downward-traversal dwell state so continuous 1px downward motion across rows
-  // toward the docked Effort Console never hijacks the intended previewed model.
+  // Multi-sample downward-traversal dwell state so continuous downward motion (even slow movement
+  // spanning multiple dwell intervals) across rows toward the docked Effort Console never hijacks
+  // the intended previewed model until the pointer genuinely pauses.
   const pointerHistoryRef = useRef<Array<{ y: number; t: number }>>([]);
   const previewRowEntryYRef = useRef<number | null>(null);
   const hoverDwellTimerRef = useRef<number | null>(null);
+  const pendingHoverEntryRef = useRef<{ entry: ListEntry; clientY: number } | null>(null);
 
   const [tabsOverflow, setTabsOverflow] = useState<{ left: boolean; right: boolean }>({
     left: false,
@@ -303,6 +306,7 @@ export function UnifiedModelSelector({
       window.clearTimeout(hoverDwellTimerRef.current);
       hoverDwellTimerRef.current = null;
     }
+    pendingHoverEntryRef.current = null;
   }, []);
 
   useEffect(() => () => cancelHoverDwell(), [cancelHoverDwell]);
@@ -1018,8 +1022,23 @@ export function UnifiedModelSelector({
     close();
   }
 
+  function scheduleHoverDwell(entry: ListEntry, currentY: number) {
+    if (hoverDwellTimerRef.current !== null) {
+      window.clearTimeout(hoverDwellTimerRef.current);
+    }
+    pendingHoverEntryRef.current = { entry, clientY: currentY };
+    hoverDwellTimerRef.current = window.setTimeout(() => {
+      hoverDwellTimerRef.current = null;
+      const pending = pendingHoverEntryRef.current;
+      pendingHoverEntryRef.current = null;
+      if (!pending) return;
+      previewRowEntryYRef.current = pending.clientY;
+      setHoveredKey(pending.entry.key);
+    }, HOVER_DWELL_MS);
+  }
+
   function handleRowPointerEnter(entry: ListEntry, e: PointerEvent<HTMLDivElement>) {
-    if (entry.kind === "other") return;
+    if (isMobile || entry.kind === "other") return;
     const currentY = e.clientY;
     const now = Date.now();
     const history = pointerHistoryRef.current.filter((p) => now - p.t <= POINTER_HISTORY_WINDOW_MS);
@@ -1033,16 +1052,12 @@ export function UnifiedModelSelector({
     pointerHistoryRef.current = history.slice(-24);
 
     // Detect downward traversal across multi-sample pointer history / row entry anchor so
-    // continuous 1px downward motion toward the docked Effort Console never hijacks the preview.
+    // continuous downward motion (even slow movement spanning multiple intervals) toward the
+    // docked Effort Console never hijacks the preview until the pointer genuinely pauses.
     const movingDownward =
       refY !== null && currentY > refY + 2 && hoveredKey !== null && hoveredKey !== entry.key;
     if (movingDownward && showDockedConsole) {
-      cancelHoverDwell();
-      hoverDwellTimerRef.current = window.setTimeout(() => {
-        hoverDwellTimerRef.current = null;
-        previewRowEntryYRef.current = currentY;
-        setHoveredKey(entry.key);
-      }, HOVER_DWELL_MS);
+      scheduleHoverDwell(entry, currentY);
       return;
     }
 
@@ -1053,9 +1068,17 @@ export function UnifiedModelSelector({
 
   function handleListPointerMove(e: PointerEvent<HTMLDivElement>) {
     const now = Date.now();
+    const prevSample = pointerHistoryRef.current[pointerHistoryRef.current.length - 1];
     const history = pointerHistoryRef.current.filter((p) => now - p.t <= POINTER_HISTORY_WINDOW_MS);
     history.push({ y: e.clientY, t: now });
     pointerHistoryRef.current = history.slice(-24);
+
+    // Restart the dwell timer during continued downward movement so a slow traversal across an
+    // intervening row only activates that row after a genuine pause.
+    const pending = pendingHoverEntryRef.current;
+    if (pending && showDockedConsole && prevSample && e.clientY > prevSample.y) {
+      scheduleHoverDwell(pending.entry, e.clientY);
+    }
   }
 
   function handleListPointerLeave() {
@@ -1220,12 +1243,24 @@ export function UnifiedModelSelector({
           role="option"
           aria-selected={selected}
           className="ems-option"
+          onPointerDown={() => {
+            // Avoid collapsing/shifting the docked Effort Console mid-tap on pointerdown->focus
+            // when tapping a model without effort levels (e.g. Haiku on bottom-anchored mobile sheet).
+            suppressOptionFocusPreviewRef.current = true;
+          }}
           onFocus={() => {
+            if (suppressOptionFocusPreviewRef.current) {
+              suppressOptionFocusPreviewRef.current = false;
+              return;
+            }
             cancelHoverDwell();
             setHighlightedKey(entry.key);
             setHoveredKey(null);
           }}
-          onClick={() => handlePickEntry(entry)}
+          onClick={() => {
+            suppressOptionFocusPreviewRef.current = false;
+            handlePickEntry(entry);
+          }}
           onKeyDown={handleSearchOrOptionKeyDown}
         >
           <span className="ems-option-body">
@@ -1762,54 +1797,46 @@ export function UnifiedModelSelector({
         </button>
       )}
 
-      {/* Mobile bottom sheet (<640px): keep Dialog.Root mounted on mobile so open->false transitions
-          cleanly release body scroll lock and run onCloseAutoFocus back to the active trigger. */}
+      {/* Mobile bottom sheet (<640px): Radix Dialog + native <dialog>.showModal() with static CSS
+          backdrop and scroll lock (zero runtime <style> tags, zero inline [style] mutations). */}
       {isMobile ? (
-        <Dialog.Root
+        <MobileSheetDialog
           open={open}
-          onOpenChange={(next) => {
-            if (!next) close();
+          onClose={close}
+          title={density === "compact" ? "Reasoning effort" : "Select model"}
+          description={
+            density === "compact"
+              ? `Adjust reasoning effort for ${triggerModelLabel}`
+              : "Choose a model and reasoning effort"
+          }
+          anchorRef={variant === "field" ? primaryTriggerRef : triggerWrapRef}
+          onOpenFocus={(dialogEl) => {
+            if (density === "compact") {
+              dialogEl.querySelector<HTMLElement>('[role="slider"]')?.focus();
+            } else {
+              searchRef.current?.focus();
+            }
+          }}
+          onAfterClose={() => {
+            if (skipCloseFocusRestoreRef.current) {
+              skipCloseFocusRestoreRef.current = false;
+              const otherEl =
+                (id ? document.getElementById(`${id}-other`) : null) ??
+                document.querySelector<HTMLInputElement>('input[aria-label="Other model"]');
+              if (otherEl instanceof HTMLElement) {
+                otherEl.focus();
+              }
+              return;
+            }
+            const target =
+              activeTriggerRef.current && activeTriggerRef.current.isConnected
+                ? activeTriggerRef.current
+                : primaryTriggerRef.current;
+            target?.focus();
           }}
         >
-          <Dialog.Portal>
-            <Dialog.Overlay className="ems-sheet-overlay" />
-            <Dialog.Content
-              className="ems-sheet"
-              onCloseAutoFocus={(e) => {
-                e.preventDefault();
-                if (skipCloseFocusRestoreRef.current) {
-                  skipCloseFocusRestoreRef.current = false;
-                  const otherEl =
-                    (id ? document.getElementById(`${id}-other`) : null) ??
-                    document.querySelector<HTMLInputElement>('input[aria-label="Other model"]');
-                  if (otherEl instanceof HTMLElement) {
-                    otherEl.focus();
-                  }
-                  return;
-                }
-                (activeTriggerRef.current ?? primaryTriggerRef.current)?.focus();
-              }}
-            >
-              <div className="ems-sheet-handle" aria-hidden="true" />
-              <div className="ems-sheet-head">
-                <Dialog.Title className="ems-sheet-title">
-                  {density === "compact" ? "Reasoning effort" : "Select model"}
-                </Dialog.Title>
-                <Dialog.Description className="sr-only">
-                  {density === "compact"
-                    ? `Adjust reasoning effort for ${triggerModelLabel}`
-                    : "Choose a model and reasoning effort"}
-                </Dialog.Description>
-                <Dialog.Close asChild>
-                  <button type="button" className="ems-sheet-close" aria-label="Close">
-                    <X className="ems-icon-md" strokeWidth={1.75} aria-hidden="true" />
-                  </button>
-                </Dialog.Close>
-              </div>
-              {sheetBody}
-            </Dialog.Content>
-          </Dialog.Portal>
-        </Dialog.Root>
+          {sheetBody}
+        </MobileSheetDialog>
       ) : null}
 
       {/* Desktop anchored popover (100% static CSS Anchor Positioning, zero inline styles) */}

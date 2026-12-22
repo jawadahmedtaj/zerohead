@@ -5,7 +5,12 @@ import type {
   ModelOption,
   OpenRouterModelsResult,
 } from "../api/types";
-import { modelSlug } from "./openrouter";
+import {
+  agentExplicitProvider,
+  modelSlug,
+  parseStoredModelId,
+  serializeOpenRouterModelId,
+} from "./openrouter";
 
 /** Canonical ascending order of reasoning effort levels (`plan/30` §3.1). */
 export const EFFORT_LEVELS: readonly EffortLevel[] = [
@@ -500,4 +505,78 @@ function formatRelativeTime(timestampMs: number, nowMs: number): string {
   if (diffHr < 24) return `${diffHr}h ago`;
   const diffDay = Math.floor(diffHr / 24);
   return `${diffDay}d ago`;
+}
+
+/**
+ * Re-encodes or clears a task's `model_override` when moving between assignees whose adapter
+ * or explicit Pi `provider` differs.
+ *
+ * - Parses `modelOverride` using `sourceAgent`'s adapter and explicit provider so Pi-to-Pi
+ *   provider switches (`provider: "openrouter"` <-> provider-less Pi) and Pi <-> OpenCode
+ *   switches preserve the true provider and catalog slug (`openrouter/auto`, etc.).
+ * - Returns `null` when the destination assignee cannot run the override's provider or model.
+ * - When `sourceAgent` and `nextAgent` have identical adapter & explicit provider (including
+ *   queue failure recovery where the desired value is already in destination format), returns
+ *   `modelOverride` unchanged without double-encoding.
+ */
+export function reconcileModelOverrideForAssignee(options: {
+  sourceAgent: { adapter: AdapterKind; adapter_config: unknown } | null;
+  nextAgent: { adapter: AdapterKind; adapter_config: unknown } | null;
+  modelOverride: string | null;
+  nextNativeCatalog: readonly ModelOption[];
+  openRouterCatalog: readonly ModelOption[];
+}): string | null {
+  const { sourceAgent, nextAgent, modelOverride, nextNativeCatalog, openRouterCatalog } = options;
+  if (!nextAgent || nextAgent.adapter === "http" || nextAgent.adapter === "process") {
+    return null;
+  }
+  const trimmed = (modelOverride ?? "").trim();
+  if (!trimmed) return null;
+
+  const sourceAdapter = sourceAgent?.adapter ?? nextAgent.adapter;
+  const sourceExplicit = sourceAgent
+    ? agentExplicitProvider(sourceAgent.adapter, sourceAgent.adapter_config)
+    : agentExplicitProvider(nextAgent.adapter, nextAgent.adapter_config);
+  const nextExplicit = agentExplicitProvider(nextAgent.adapter, nextAgent.adapter_config);
+
+  const adapterChanged = sourceAdapter !== nextAgent.adapter;
+  const providerChanged = sourceExplicit !== nextExplicit;
+  if (!adapterChanged && !providerChanged) {
+    return modelOverride;
+  }
+
+  const parsed = parseStoredModelId({
+    adapter: sourceAdapter,
+    stored: trimmed,
+    explicitProvider: sourceExplicit,
+  });
+
+  const nextSupportsOr = nextAgent.adapter === "pi" || nextAgent.adapter === "opencode";
+  const nextHasExplicitOr = nextExplicit === "openrouter";
+  const nextHasExplicitNonOr = nextExplicit !== null && nextExplicit !== "openrouter";
+
+  if (parsed.openrouter) {
+    // Destination cannot run OpenRouter models (different harness or Pi locked to a non-OpenRouter provider).
+    if (!nextSupportsOr || nextHasExplicitNonOr) return null;
+    if (adapterChanged && resolveModelOption(parsed.slug, openRouterCatalog) === null) {
+      return null;
+    }
+    return serializeOpenRouterModelId({
+      adapter: nextAgent.adapter,
+      slug: parsed.slug,
+      openrouter: true,
+      hasExplicitProvider: nextHasExplicitOr,
+    });
+  }
+
+  // Source override was a native model: cannot silently reinterpret as OpenRouter on a Pi agent
+  // locked to `provider: "openrouter"`.
+  if (nextHasExplicitOr) return null;
+  if (
+    (adapterChanged || providerChanged) &&
+    resolveModelOption(parsed.slug, nextNativeCatalog) === null
+  ) {
+    return null;
+  }
+  return parsed.slug;
 }

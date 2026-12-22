@@ -422,4 +422,48 @@ describe("Model catalog & Effort (plan/30)", () => {
     });
     expect(await screen.findByText(/This changed on another device/i)).toBeInTheDocument();
   });
+
+  it("preserves a custom Other model draft when reopening the sheet to adjust effort and submits both together", async () => {
+    const sent: unknown[] = [];
+    const { user } = await openAgent({
+      agent: { ...ADA, adapter: "claude_code", adapter_config: { model: "sonnet", effort: "low" } },
+      handlers: {
+        "harness.models": () => ({ catalogs: [CLAUDE_DISCOVERED] }),
+        "agents.update": (params) => {
+          sent.push(params);
+          return {
+            agent: {
+              ...ADA,
+              adapter_config: (params as { adapter_config: Record<string, unknown> }).adapter_config,
+            },
+          };
+        },
+      },
+    });
+
+    await user.click(await findLine("Model"));
+    // Pick "Other model…" and type a custom model slug matching a catalog model with effort levels.
+    await user.click(screen.getByRole("button", { name: "Model" }));
+    await user.click(await screen.findByRole("option", { name: "Other model…" }));
+    const otherInput = await screen.findByLabelText("Other model");
+    await user.clear(otherInput);
+    await user.type(otherInput, "claude-opus-4-5-20260401");
+
+    // Reopen Model sheet and pick High in the docked Effort Console -> must preserve custom draft!
+    await user.click(screen.getByRole("button", { name: "Model" }));
+    const consoleEl = await screen.findByRole("region", { name: "Reasoning effort" });
+    await user.click(within(consoleEl).getByRole("button", { name: "High" }));
+    expect(screen.getByLabelText("Other model")).toHaveValue("claude-opus-4-5-20260401");
+
+    await user.click(save());
+    await waitFor(() => expect(sent).toHaveLength(1));
+    expect(sent[0]).toEqual({
+      company_id: "comp-1",
+      agent_id: ADA.id,
+      adapter_config: {
+        model: "claude-opus-4-5-20260401",
+        effort: "high",
+      },
+    });
+  });
 });

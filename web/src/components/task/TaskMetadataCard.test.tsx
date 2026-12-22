@@ -797,6 +797,105 @@ describe("Per-task model & effort overrides (Phase 1B)", () => {
     await waitFor(() => expect(onPatch2).toHaveBeenCalledTimes(1));
     expect(onPatch2).toHaveBeenLastCalledWith({ effort_override: "low" });
   });
+
+  it("re-encodes or clears task overrides when reassigning between Pi explicit providers and Pi -> OpenCode", async () => {
+    const user = userEvent.setup();
+    const orCatalog: ModelOption[] = [
+      {
+        id: "anthropic/claude-sonnet-4-5",
+        label: "OpenRouter Sonnet",
+        effort_levels: ["low", "medium", "high"],
+        default_effort: "medium",
+        effort_model_ids: {},
+        is_default: false,
+        secondary: false,
+        source: "discovered",
+      },
+    ];
+    const piProviderless: Agent = {
+      ...BASE_AGENT,
+      id: "agent-pi-plain",
+      name: "Pia",
+      adapter: "pi",
+      adapter_config: { model: "claude-sonnet-4-5" },
+    };
+    const piExplicitOr: Agent = {
+      ...BASE_AGENT,
+      id: "agent-pi-or",
+      name: "Pio",
+      adapter: "pi",
+      adapter_config: { provider: "openrouter", model: "anthropic/claude-sonnet-4-5" },
+    };
+    const opencodeAgent: Agent = {
+      ...BASE_AGENT,
+      id: "agent-oc",
+      name: "Ocie",
+      adapter: "opencode",
+      adapter_config: { model: "claude-sonnet-4-5" },
+    };
+
+    const patches: Array<Record<string, unknown>> = [];
+    const onPatch = vi.fn(async (p: Record<string, unknown>) => {
+      patches.push(p);
+      return true;
+    });
+
+    // 1. Reassign `openrouter/anthropic/claude-sonnet-4-5` from provider-less Pi -> Pi with `provider: "openrouter"`
+    const { rerender } = render(
+      <TaskMetadataCard
+        task={{
+          ...BASE_TASK,
+          id: "task-pi-1",
+          assignee_agent_id: piProviderless.id,
+          model_override: "openrouter/anthropic/claude-sonnet-4-5",
+        }}
+        agents={[piProviderless, piExplicitOr, opencodeAgent]}
+        projects={[]}
+        parentCandidates={[]}
+        assignee={piProviderless}
+        runningNow={false}
+        canOverrideModel
+        openRouterCatalog={orCatalog}
+        onPatch={onPatch}
+        onRunAssignee={vi.fn().mockResolvedValue(undefined)}
+      />,
+    );
+
+    await user.selectOptions(screen.getByLabelText("Assignee"), piExplicitOr.id);
+    await waitFor(() => expect(patches).toHaveLength(1));
+    expect(patches[0]).toEqual({
+      assignee_agent_id: piExplicitOr.id,
+      model_override: "anthropic/claude-sonnet-4-5",
+    });
+
+    // 2. Reassign `anthropic/claude-sonnet-4-5` from Pi (`provider: "openrouter"`) -> OpenCode
+    rerender(
+      <TaskMetadataCard
+        task={{
+          ...BASE_TASK,
+          id: "task-pi-2",
+          assignee_agent_id: piExplicitOr.id,
+          model_override: "anthropic/claude-sonnet-4-5",
+        }}
+        agents={[piProviderless, piExplicitOr, opencodeAgent]}
+        projects={[]}
+        parentCandidates={[]}
+        assignee={piExplicitOr}
+        runningNow={false}
+        canOverrideModel
+        openRouterCatalog={orCatalog}
+        onPatch={onPatch}
+        onRunAssignee={vi.fn().mockResolvedValue(undefined)}
+      />,
+    );
+
+    await user.selectOptions(screen.getByLabelText("Assignee"), opencodeAgent.id);
+    await waitFor(() => expect(patches).toHaveLength(2));
+    expect(patches[1]).toEqual({
+      assignee_agent_id: opencodeAgent.id,
+      model_override: "openrouter/anthropic/claude-sonnet-4-5",
+    });
+  });
 });
 
 it("keeps direct assignment and overrides off personal todo metadata", () => {

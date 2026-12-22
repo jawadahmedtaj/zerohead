@@ -24,7 +24,7 @@ import {
   fallbackHarnessCatalog,
   fallbackOpenRouterCatalog,
   modelLabel,
-  resolveModelOption,
+  reconcileModelOverrideForAssignee,
   savedEffortValue,
   validEffortLevels,
 } from "../../lib/models";
@@ -113,7 +113,7 @@ function resolveOverridePool(
 
 /** Reconciles model & effort overrides for a target agent (used on reassignment and failure recovery). */
 function reconcileOverridesForAgent(
-  prevAgent: Agent | null,
+  sourceAgent: Agent | null,
   nextAgent: Agent | null,
   modelOverride: string | null,
   effortOverride: string | null,
@@ -130,16 +130,14 @@ function reconcileOverridesForAgent(
   }
 
   const nativeOptions = catalogForAgent(nextAgent, primaryAgentId, primaryCatalog);
-  const adapterChanged = prevAgent?.adapter !== nextAgent.adapter;
-  let nextModel = modelOverride;
+  const nextModel = reconcileModelOverrideForAssignee({
+    sourceAgent,
+    nextAgent,
+    modelOverride,
+    nextNativeCatalog: nativeOptions,
+    openRouterCatalog: orOptions,
+  });
   let nextEffort = effortOverride;
-
-  if (nextModel && adapterChanged) {
-    const resolved = resolveOverridePool(nextAgent, nextModel, nativeOptions, orOptions);
-    if (resolveModelOption(resolved.lookupId, resolved.pool) === null) {
-      nextModel = null;
-    }
-  }
 
   if (nextEffort) {
     const resolved = resolveOverridePool(nextAgent, nextModel ?? "", nativeOptions, orOptions);
@@ -389,7 +387,7 @@ function OverrideControls({
           </p>
           <button
             type="button"
-            className="shrink-0 underline underline-offset-2 hover:text-[var(--text)]"
+            className="inline-flex min-h-11 min-w-11 shrink-0 items-center justify-center px-2 underline underline-offset-2 hover:text-[var(--text)] sm:min-h-0 sm:min-w-0 sm:px-0"
             onClick={() => onEnqueue({ model_override: null, effort_override: null })}
           >
             Clear override
@@ -589,11 +587,10 @@ export function TaskMetadataCard({
             const desiredAgent = queue.desired.assignee_agent_id
               ? (agentsRef.current.find((a) => a.id === queue.desired.assignee_agent_id) ?? null)
               : null;
-            const committedAgent = queue.committed.assignee_agent_id
-              ? (agentsRef.current.find((a) => a.id === queue.committed.assignee_agent_id) ?? null)
-              : null;
+            // `queue.desired.model_override` is already serialized for `desiredAgent`, so pass
+            // `desiredAgent` as both source and target to revalidate effort without double-encoding.
             const reconciled = reconcileOverridesForAgent(
-              committedAgent,
+              desiredAgent,
               desiredAgent,
               queue.desired.model_override,
               queue.desired.effort_override,

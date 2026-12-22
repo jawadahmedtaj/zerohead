@@ -603,6 +603,116 @@ describe("TaskCreateForm", () => {
     );
   });
 
+  it("preserves re-encoded OpenRouter slug AND high effort when reassigning explicit OpenRouter Pi -> provider-less Pi whose native same-slug only supports low", async () => {
+    const user = userEvent.setup();
+    const sharedSlug = "anthropic/claude-sonnet-4-5";
+    const piExplicitOr: Agent = {
+      ...AGENTS[0]!,
+      id: "agent-pi-or",
+      name: "Pio",
+      adapter: "pi",
+      adapter_config: { provider: "openrouter", model: "openai/gpt-5" },
+    };
+    const piProviderless: Agent = {
+      ...AGENTS[0]!,
+      id: "agent-pi-plain",
+      name: "Pia",
+      adapter: "pi",
+      adapter_config: { model: sharedSlug },
+    };
+    const onSubmit = vi.fn().mockResolvedValue(undefined);
+
+    await renderInShell({
+      entry: "/create",
+      serverApiLevel: 50,
+      handlers: {
+        "harness.models": () => ({
+          catalogs: [
+            {
+              harness: "pi",
+              source: "discovered",
+              models: [
+                {
+                  id: sharedSlug,
+                  label: "Native Sonnet",
+                  effort_levels: ["low"],
+                  default_effort: "low",
+                  effort_model_ids: {},
+                  is_default: true,
+                  secondary: false,
+                  source: "discovered",
+                },
+              ],
+            },
+          ],
+        }),
+        "openrouter.models": () => ({
+          source: "discovered",
+          models: [
+            {
+              id: sharedSlug,
+              label: "OpenRouter Sonnet",
+              effort_levels: ["low", "medium", "high"],
+              default_effort: "medium",
+              effort_model_ids: {},
+              is_default: false,
+              secondary: false,
+              source: "discovered",
+            },
+          ],
+        }),
+      },
+      routes: [{
+        path: "create",
+        element: (
+          <TaskCreateForm
+            companyId="comp-1"
+            agents={[piExplicitOr, piProviderless]}
+            projects={PROJECTS}
+            tasks={[]}
+            defaultAssigneeId="agent-pi-or"
+            defaultTitle="Pi provider switch keeps high effort"
+            onSubmit={onSubmit}
+          />
+        ),
+      }],
+    });
+
+    await user.click(screen.getByText("More options"));
+
+    // Select raw OpenRouter slug `anthropic/claude-sonnet-4-5` + `high` effort on explicit OpenRouter Pi.
+    await user.click(screen.getByLabelText("Model override"));
+    await user.click(await screen.findByRole("option", { name: /^OpenRouter Sonnet/ }));
+    await user.click(screen.getByLabelText("Effort override"));
+    const effortDlg = await screen.findByRole("dialog", { name: "Reasoning effort" });
+    await user.click(within(effortDlg).getByRole("button", { name: "High" }));
+
+    // Reassign to provider-less Pi (whose native same-slug only supports `low`, while OpenRouter supports `high`).
+    await user.selectOptions(screen.getByLabelText("Assignee"), "agent-pi-plain");
+
+    // Must re-encode to `openrouter/anthropic/claude-sonnet-4-5` AND preserve `high` effort!
+    await user.click(screen.getByRole("button", { name: "Create task" }));
+    expect(onSubmit).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        assignee_agent_id: "agent-pi-plain",
+        model_override: `openrouter/${sharedSlug}`,
+        effort_override: "high",
+      }),
+    );
+
+    // Switching to the native model (which only supports `low`) still clears unsupported `high` effort.
+    await user.click(screen.getByLabelText("Model override"));
+    await user.click(await screen.findByRole("option", { name: /^Native Sonnet/ }));
+    await user.click(screen.getByRole("button", { name: "Create task" }));
+    expect(onSubmit).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        assignee_agent_id: "agent-pi-plain",
+        model_override: sharedSlug,
+      }),
+    );
+    expect(onSubmit.mock.lastCall?.[0]).not.toHaveProperty("effort_override");
+  });
+
 });
 
 it("hides agent options and drops inherited settings for an owner todo", async () => {

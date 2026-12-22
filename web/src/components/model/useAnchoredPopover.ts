@@ -242,7 +242,11 @@ export function useAnchoredPopover({
         e.stopPropagation();
         e.stopImmediatePropagation();
         onClose();
-        (focusReturnRef?.current ?? triggerRef.current)?.focus();
+        const focusTarget =
+          focusReturnRef?.current && focusReturnRef.current.isConnected
+            ? focusReturnRef.current
+            : triggerRef.current;
+        focusTarget?.focus();
       }
     }
 
