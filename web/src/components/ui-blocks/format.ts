@@ -120,10 +120,36 @@ export function entityRefLabel(ref: EntityRef, lookup: ProposalEntityLookup = {}
   }
 }
 
+export interface ProposedActionTextField {
+  label: string;
+  value: string;
+  clearsWhenEmpty?: boolean;
+}
+
+export interface ProposedActionDescription {
+  summary: string;
+  detail?: string;
+  textFields?: ProposedActionTextField[];
+}
+
+export function unicodeCharCount(text: string): number {
+  return Array.from(text).length;
+}
+
+const ROUTINE_NOTIFY_LABELS: Record<string, string> = {
+  each_time: "notify each time",
+  only_when_needed: "notify only when needed",
+  never: "no routine notifications",
+};
+
+function describeStringChange(fieldName: string, value: string): string {
+  return value.length === 0 ? `${fieldName} (empty)` : `${fieldName} ${value}`;
+}
+
 export function describeProposedAction(
   op: ProposedAction,
   lookup: ProposalEntityLookup = {},
-): { summary: string; detail?: string } {
+): ProposedActionDescription {
   const agentName = (id: string | null | undefined) =>
     id ? (lookup.agentsById?.get(id)?.name ?? id) : null;
   const teamName = (id: string | null | undefined) =>
@@ -152,7 +178,9 @@ export function describeProposedAction(
     case "create_agent": {
       const adapterLabel = ADAPTER_LABELS[op.adapter] ?? op.adapter;
       const bits = [op.role, adapterLabel];
-      if (op.model) bits.push(op.model);
+      if (op.model !== null && op.model !== undefined) {
+        bits.push(op.model.length === 0 ? "model (empty)" : op.model);
+      }
       if (op.effort) bits.push(`${op.effort} effort`);
       const team = teamName(op.team_id);
       if (team) bits.push(`team ${team}`);
@@ -162,21 +190,41 @@ export function describeProposedAction(
       return {
         summary: `Hire agent ${op.name}`,
         detail: bits.filter(Boolean).join(" · "),
+        textFields: [{ label: "Instructions", value: op.instructions }],
       };
     }
     case "update_agent": {
       const target = agentName(op.agent_id) ?? op.agent_id;
       const changes: string[] = [];
-      if (op.patch.name) changes.push(`rename to ${op.patch.name}`);
-      if (op.patch.role) changes.push(`role ${op.patch.role}`);
-      if (op.patch.model) changes.push(`model ${op.patch.model}`);
-      if (op.patch.effort) changes.push(`${op.patch.effort} effort`);
-      if (op.patch.team_id) changes.push(`team ${teamName(op.patch.team_id) ?? op.patch.team_id}`);
+      const textFields: ProposedActionTextField[] = [];
+      if (op.patch.name !== undefined) {
+        changes.push(describeStringChange("rename to", op.patch.name));
+      }
+      if (op.patch.role !== undefined) {
+        changes.push(describeStringChange("role", op.patch.role));
+      }
+      if (op.patch.model !== undefined) {
+        changes.push(describeStringChange("model", op.patch.model));
+      }
+      if (op.patch.effort !== undefined) changes.push(`${op.patch.effort} effort`);
+      if (op.patch.team_id !== undefined) {
+        changes.push(`team ${teamName(op.patch.team_id) ?? op.patch.team_id}`);
+      }
       if (op.patch.paused !== undefined) changes.push(op.patch.paused ? "pause" : "resume");
-      if (op.patch.instructions) changes.push("update instructions");
+      if (op.patch.instructions !== undefined) {
+        changes.push(
+          op.patch.instructions.length === 0 ? "clear instructions" : "replace instructions",
+        );
+        textFields.push({
+          label: "Instructions",
+          value: op.patch.instructions,
+          clearsWhenEmpty: true,
+        });
+      }
       return {
         summary: `Update agent ${target}`,
         detail: changes.length > 0 ? changes.join(" · ") : undefined,
+        textFields: textFields.length > 0 ? textFields : undefined,
       };
     }
     case "create_task": {
@@ -188,9 +236,14 @@ export function describeProposedAction(
       else if (team) bits.push(`for team ${team}`);
       if (project) bits.push(`project ${project}`);
       if (op.priority) bits.push(`${op.priority} priority`);
+      const textFields =
+        op.description !== null && op.description !== undefined
+          ? [{ label: "Description", value: op.description }]
+          : undefined;
       return {
         summary: `Create task: ${op.title}`,
         detail: bits.length > 0 ? bits.join(" · ") : undefined,
+        textFields,
       };
     }
     case "update_task": {
@@ -207,9 +260,14 @@ export function describeProposedAction(
     }
     case "create_routine": {
       const who = agentName(op.assignee_agent_id) ?? op.assignee_agent_id;
+      const bits = [formatRoutineSchedule(op.schedule), who];
+      if (op.notify) {
+        bits.push(ROUTINE_NOTIFY_LABELS[op.notify] ?? op.notify);
+      }
       return {
         summary: `Create routine ${op.name}`,
-        detail: `${formatRoutineSchedule(op.schedule)} · ${who}`,
+        detail: bits.join(" · "),
+        textFields: [{ label: "Routine prompt", value: op.prompt }],
       };
     }
     case "toggle_routine":
@@ -267,11 +325,13 @@ export function summarizeDecisionAnswers(
   if (!answers) return "Answered";
   const parts: string[] = [];
   for (const field of fields) {
+    if (!Object.prototype.hasOwnProperty.call(answers, field.key)) continue;
     const val = answers[field.key];
     if (val === undefined) continue;
     const formatted = formatDecisionAnswerValue(field, val);
     if (!formatted || formatted === "—") continue;
-    const clipped = formatted.length > 48 ? `${formatted.slice(0, 47)}…` : formatted;
+    const chars = Array.from(formatted);
+    const clipped = chars.length > 48 ? `${chars.slice(0, 47).join("")}…` : formatted;
     parts.push(fields.length === 1 ? clipped : `${field.label}: ${clipped}`);
     if (parts.length >= 2) break;
   }

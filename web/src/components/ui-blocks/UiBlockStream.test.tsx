@@ -890,4 +890,251 @@ describe("UiBlockStream and 5 card renderers", () => {
       "Weekly spend comparison",
     );
   });
+
+  it("collapses an auto-expanded Inbox decision card on the first click of Hide details", async () => {
+    const inboxItem: InboxItem = {
+      id: "inbox-dec-toggle",
+      kind: "decision",
+      source: "agent",
+      title: "Choose rollout region",
+      body: "Pick where to deploy.",
+      options: [],
+      agent_id: ADA.id,
+      task_id: TASK.id,
+      run_id: RUN.id,
+      created_at: NOW - 60_000,
+      updated_at: NOW - 60_000,
+    };
+    const dec = decisionBlock({
+      id: "blk-inbox-toggle",
+      inbox_item_id: inboxItem.id,
+    });
+
+    await renderInShell({
+      entry: "/inbox",
+      routes: [{ path: "/inbox", element: <InboxPage /> }],
+      handlers: {
+        "companies.list": () => ({ companies: [COMPANY] }),
+        "agents.list": () => ({ agents: [ADA] }),
+        "agents.archived": () => ({ agents: [] }),
+        "assistants.list_threads": () => ({ threads: [] }),
+        "inbox.list": () => ({
+          items: [inboxItem],
+          unread_count: 1,
+          needs_count: 1,
+        }),
+        "ui_blocks.list": () => [dec],
+      },
+      serverApiLevel: 64,
+    });
+
+    // Auto-expanded on initial render
+    expect(await screen.findByTestId("ui-block-blk-inbox-toggle")).toBeInTheDocument();
+    const toggleBtn = screen.getByRole("button", { name: "Hide details" });
+    expect(toggleBtn).toHaveAttribute("aria-expanded", "true");
+
+    // First click must collapse immediately (regression test for `!prev[item.id]` bug)
+    fireEvent.click(toggleBtn);
+    await waitFor(() => {
+      expect(screen.queryByTestId("ui-block-blk-inbox-toggle")).toBeNull();
+    });
+    const reopenBtn = screen.getByRole("button", { name: "Details" });
+    expect(reopenBtn).toHaveAttribute("aria-expanded", "false");
+
+    // Clicking Details re-expands it
+    fireEvent.click(reopenBtn);
+    expect(await screen.findByTestId("ui-block-blk-inbox-toggle")).toBeInTheDocument();
+  });
+
+  it("shows full literal proposed fields (instructions, empty replacements, descriptions, routine prompts) before Apply", async () => {
+    const richProposal = proposalBlock({
+      id: "blk-prop-rich",
+      payload: {
+        kind: "action_proposal",
+        title: "Update instructions and create routine",
+        rationale: "Keep prompt transparent.",
+        operations: [
+          {
+            op: "create_agent",
+            name: "Sam",
+            role: "QA",
+            adapter: "claude_code",
+            model: null,
+            effort: null,
+            manager_agent_id: ADA.id,
+            team_id: TEAM.id,
+            instructions: "Always run full regression tests before signing off.",
+            paused: true,
+          },
+          {
+            op: "update_agent",
+            agent_id: ADA.id,
+            patch: { instructions: "" },
+          },
+          {
+            op: "create_task",
+            title: "Audit metrics",
+            description: "Check p99 latency across regions.",
+            assignee_agent_id: ADA.id,
+            assignee_team_id: null,
+            project_id: null,
+            priority: "high",
+          },
+          {
+            op: "create_routine",
+            name: "Daily digest",
+            schedule: { kind: "daily", at: "08:00" },
+            prompt: "Summarize open blockers in three bullet points.",
+            assignee_agent_id: ADA.id,
+            notify: "only_when_needed",
+          },
+        ],
+        impact_notes: [],
+      },
+    });
+
+    await mountTask([richProposal]);
+    const card = await screen.findByTestId("ui-block-blk-prop-rich");
+    expect(within(card).getByText("Always run full regression tests before signing off.")).toBeInTheDocument();
+    expect(within(card).getByText("(empty — clears existing)")).toBeInTheDocument();
+    expect(within(card).getByText("Check p99 latency across regions.")).toBeInTheDocument();
+    expect(within(card).getByText("Summarize open blockers in three bullet points.")).toBeInTheDocument();
+    expect(within(card).getByText(/notify only when needed/)).toBeInTheDocument();
+    expect(card.textContent).not.toContain('"op"');
+  });
+
+  it("preserves opaque single_choice values, handles special keys safely, and uses Unicode char counts", async () => {
+    let submitted: unknown = null;
+    const tricky = decisionBlock({
+      id: "blk-dec-tricky",
+      payload: {
+        kind: "decision_card",
+        title: "Edge decision",
+        summary: null,
+        fields: [
+          {
+            input: "single_choice",
+            key: "__proto__",
+            label: "Opaque choice",
+            options: [
+              { value: " x", label: "Leading space X", hint: null },
+              { value: "x", label: "Plain X", hint: null },
+            ],
+            default_value: null,
+            required: true,
+          },
+          {
+            input: "text",
+            key: "constructor",
+            label: "Emoji note",
+            placeholder: null,
+            multiline: false,
+            max_len: 3,
+            required: true,
+          },
+        ],
+        submit_label: "Send",
+      },
+    });
+
+    await mountTask([tricky], {
+      "ui_blocks.resolve": (params) => {
+        submitted = params;
+        return {
+          block: {
+            ...tricky,
+            status: "resolved",
+            resolution: {
+              action: "submit",
+              answers: (params as { answers: Record<string, unknown> }).answers,
+            },
+            resolved_at: NOW,
+          },
+          drifted: false,
+          drift: null,
+        };
+      },
+    });
+
+    const card = await screen.findByTestId("ui-block-blk-dec-tricky");
+    fireEvent.click(within(card).getByLabelText("Leading space X"));
+
+    // 3 emojis = 3 Unicode chars (6 UTF-16 code units) -> must pass Rust-aligned cap of 3!
+    const input = within(card).getByLabelText(/Emoji note/);
+    fireEvent.change(input, { target: { value: "🚀🔥✨" } });
+    expect(within(card).getByText("3 / 3")).toBeInTheDocument();
+
+    fireEvent.click(within(card).getByRole("button", { name: "Send" }));
+    await waitFor(() => expect(submitted).not.toBeNull());
+    const answers = (submitted as { answers: Record<string, unknown> }).answers;
+    expect(Object.prototype.hasOwnProperty.call(answers, "__proto__")).toBe(true);
+    expect(Object.getOwnPropertyDescriptor(answers, "__proto__")?.value).toBe(" x");
+    expect(Object.getOwnPropertyDescriptor(answers, "constructor")?.value).toBe("🚀🔥✨");
+  });
+
+  it("computes EntitySnapshot team budgets via teamPeople including nested teams, renders native progress bar, and omits water dot for queued runs", async () => {
+    const parentTeam: Team = { id: "team-root", name: "Engineering", created_at: 1, updated_at: 1 };
+    const childTeam: Team = {
+      id: "team-sub",
+      name: "Backend",
+      parent_team_id: parentTeam.id,
+      created_at: 1,
+      updated_at: 1,
+    };
+    const rootAgent = { ...ADA, id: "agent-root", name: "Ada", team_id: parentTeam.id };
+    const subAgent = { ...ADA, id: "agent-sub", name: "Bo", team_id: childTeam.id };
+    const archivedAgent = {
+      ...ADA,
+      id: "agent-arch",
+      name: "Old",
+      team_id: parentTeam.id,
+      archived_at: NOW - 10_000,
+    };
+    const teamBudget: Budget = {
+      ...BUDGET,
+      id: "budget-team",
+      scope: "team",
+      team_id: parentTeam.id,
+      limit_e7: 1_000_000_000, // $100.00
+    };
+    const snap = snapshotBlock({
+      id: "blk-snap-team",
+      payload: {
+        kind: "entity_snapshot",
+        title: "Team & queue state",
+        refs: [
+          { kind: "agent", id: rootAgent.id },
+          { kind: "budget", id: teamBudget.id },
+        ],
+      },
+    });
+
+    await mountTask([snap], {
+      "agents.list": () => ({ agents: [rootAgent, subAgent] }),
+      "agents.archived": () => ({ agents: [archivedAgent] }),
+      "teams.list": () => ({ teams: [parentTeam, childTeam] }),
+      "runs.list": () => ({
+        runs: [{ ...RUN, agent_id: rootAgent.id, status: "queued", finished_at: null }],
+      }),
+      "budgets.list": () => ({ budgets: [teamBudget], fault: null }),
+      "costs.summary": () => ({
+        rows: [
+          { agent_id: rootAgent.id, cost_e7: 100_000_000, estimated_cost_e7: 0, input_tokens: 0, output_tokens: 0, cached_input_tokens: 0, unpriced_input_tokens: 0, unpriced_output_tokens: 0 },
+          { agent_id: subAgent.id, cost_e7: 250_000_000, estimated_cost_e7: 0, input_tokens: 0, output_tokens: 0, cached_input_tokens: 0, unpriced_input_tokens: 0, unpriced_output_tokens: 0 },
+          { agent_id: archivedAgent.id, cost_e7: 500_000_000, estimated_cost_e7: 0, input_tokens: 0, output_tokens: 0, cached_input_tokens: 0, unpriced_input_tokens: 0, unpriced_output_tokens: 0 },
+        ],
+      }),
+    });
+
+    const card = await screen.findByTestId("ui-block-blk-snap-team");
+    // Queued agent must NOT show water dot!
+    expect(within(card).getByText("Queued")).toBeInTheDocument();
+    expect(card.querySelector('.ui-block-dot[data-tone="water"]')).toBeNull();
+    // Team budget sums live root ($10) + nested child ($25) = $35, excluding archived ($50)
+    expect(within(card).getByText(/\$35\.00 \/ \$100\.00/)).toBeInTheDocument();
+    const bar = within(card).getByRole("progressbar");
+    expect(bar.getAttribute("style")).toBeNull();
+    expect(bar).toHaveAttribute("value", "350000000");
+    expect(bar).toHaveAttribute("max", "1000000000");
+  });
 });

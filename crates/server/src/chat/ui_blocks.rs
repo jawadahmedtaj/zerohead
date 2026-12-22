@@ -13,10 +13,11 @@ use std::collections::BTreeMap;
 
 use serde_json::{Value, json};
 use zerohead_core::{
-    BudgetScope, CompanyId, CompanyPolicyField, DecisionAnswer, DecisionAnswers, DecisionField,
-    EntityRef, InboxItemId, ProposedAction, RoutineSchedule, TaskStatus, UiBlockAction, UiBlockId,
-    UiBlockPayload, UiBlockRecord, UiBlockStatus, UiBlocksListParams, UiBlocksResolveParams,
-    Weekday, now_ms,
+    BudgetScope, ChatPlatform, CompanyId, CompanyPolicyField, DecisionAnswer, DecisionAnswers,
+    DecisionField, EntityRef, InboxItemId, ProposedAction, ProposedActionStepStatus,
+    RoutineSchedule, RunId, TaskId, TaskStatus, UiBlockAction, UiBlockId, UiBlockKind,
+    UiBlockPayload, UiBlockRecord, UiBlockResolution, UiBlockStatus, UiBlocksListParams,
+    UiBlocksResolveParams, Weekday, now_ms,
 };
 use zerohead_store::{
     CHAT_CALLBACK_RETENTION_MS, CompanyDb, NewChatCallback, StoredChatBridge, StoredChatCallback,
@@ -28,8 +29,114 @@ use crate::chat::InlineButton;
 use crate::chat::router::{CallbackOutcome, append_footer};
 
 const MAX_INLINE_CHOICE_BUTTONS: usize = 4;
+const MAX_ATTACHED_INFO_BLOCKS: usize = 3;
 const CLIP_LABEL: usize = 32;
 const CLIP_TEXT: usize = 160;
+pub(crate) const PROPOSAL_WEB_FOOTER: &str =
+    "Review and apply this proposal in the zerohead web app.";
+pub(crate) const MULTI_FIELD_DECISION_REPLY: &str =
+    "This decision has multiple fields — open zerohead to answer it, or tap Dismiss.";
+
+/// Safe per-platform outbound character budget (leaving headroom for status edit footers,
+/// Slack's 3000-char Block Kit section text cap, WhatsApp's 1024-char interactive body cap,
+/// and Telegram's 4096-char cap).
+pub(crate) fn platform_message_limit(platform: ChatPlatform, has_buttons: bool) -> usize {
+    match (platform, has_buttons) {
+        (ChatPlatform::Whatsapp, true) => 1_000,
+        (ChatPlatform::Whatsapp, false) => 3_900,
+        (ChatPlatform::Slack, _) => 2_900,
+        (ChatPlatform::Telegram, _) => 3_900,
+    }
+}
+
+/// Bounds `body` + optional `footer` to the platform's safe character limit while ALWAYS
+/// preserving `footer` verbatim (such as the web-review guidance on action proposals or
+/// decision reply instructions).
+pub(crate) fn bound_message_with_footer(
+    platform: ChatPlatform,
+    has_buttons: bool,
+    body: &str,
+    footer: Option<&str>,
+) -> String {
+    let limit = platform_message_limit(platform, has_buttons);
+    let body = body.trim_end();
+    let Some(footer) = footer.map(str::trim).filter(|f| !f.is_empty()) else {
+        if body.chars().count() <= limit {
+            return body.to_owned();
+        }
+        let clipped: String = body.chars().take(limit.saturating_sub(1)).collect();
+        return format!("{}…", clipped.trim_end());
+    };
+
+    let full = if body.is_empty() {
+        footer.to_owned()
+    } else {
+        format!("{body}\n\n{footer}")
+    };
+    if full.chars().count() <= limit {
+        return full;
+    }
+
+    let suffix = format!("\n…\n\n{footer}");
+    let suffix_chars = suffix.chars().count();
+    if suffix_chars >= limit {
+        return footer.chars().take(limit).collect();
+    }
+    let budget = limit - suffix_chars;
+    let mut head: String = body.chars().take(budget).collect();
+    if let Some(last_nl) = head.rfind('\n')
+        && last_nl >= budget / 2
+    {
+        head.truncate(last_nl);
+    }
+    format!("{}{suffix}", head.trim_end())
+}
+
+/// Finds informational UI blocks (`EntitySnapshot`, `MetricTable`, `ChecklistCard`) emitted
+/// during `run_id` and renders them as concise plain text for attachment onto a real mirrored
+/// Inbox / decision bridge delivery. Never returns anything when `titles_only` is enabled.
+pub(crate) fn format_run_informational_blocks(
+    db: &CompanyDb,
+    company_id: &CompanyId,
+    run_id: &RunId,
+    task_id: Option<&TaskId>,
+    exclude_block_id: Option<&UiBlockId>,
+    titles_only: bool,
+) -> Option<String> {
+    if titles_only {
+        return None;
+    }
+    let list = db
+        .list_ui_blocks(&UiBlocksListParams {
+            company_id: company_id.clone(),
+            task_id: task_id.cloned(),
+            assistant_thread_id: None,
+            status: None,
+        })
+        .ok()?;
+    let mut parts = Vec::new();
+    for block in list.into_iter().filter(|b| {
+        b.run_id == *run_id
+            && exclude_block_id.is_none_or(|ex| b.id != *ex)
+            && matches!(
+                b.kind,
+                UiBlockKind::EntitySnapshot | UiBlockKind::MetricTable | UiBlockKind::ChecklistCard
+            )
+    }) {
+        if parts.len() >= MAX_ATTACHED_INFO_BLOCKS {
+            break;
+        }
+        let formatted = format_ui_block_plain(Some(db), &block, false);
+        if !formatted.trim().is_empty() {
+            parts.push(formatted);
+        }
+    }
+    if parts.is_empty() {
+        None
+    } else {
+        Some(parts.join("\n\n"))
+    }
+}
 
 pub(crate) fn delivery_kind_for_block(block_id: &UiBlockId) -> String {
     format!("ui_block:{}", block_id.as_str())
@@ -39,6 +146,23 @@ pub(crate) fn block_id_from_delivery_kind(kind: &str) -> Option<UiBlockId> {
     kind.strip_prefix("ui_block:")
         .filter(|s| !s.is_empty())
         .map(|s| UiBlockId::from(s.to_owned()))
+}
+
+pub(crate) fn find_block_for_inbox(
+    db: &CompanyDb,
+    company_id: &CompanyId,
+    item_id: &InboxItemId,
+) -> Option<UiBlockRecord> {
+    let list = db
+        .list_ui_blocks(&UiBlocksListParams {
+            company_id: company_id.clone(),
+            task_id: None,
+            assistant_thread_id: None,
+            status: None,
+        })
+        .ok()?;
+    list.into_iter()
+        .find(|b| b.inbox_item_id.as_ref() == Some(item_id))
 }
 
 pub(crate) fn find_active_block_for_inbox(
@@ -371,9 +495,17 @@ pub(crate) fn format_ui_block_plain(
                                 }
                             }
                             DecisionField::MultiChoice { label, options, .. } => {
-                                let opts: Vec<&str> =
-                                    options.iter().map(|o| o.label.as_str()).collect();
-                                out.push_str(&format!("\n{label}: {}", opts.join(", ")));
+                                out.push_str(&format!(
+                                    "\n{label} (reply with numbers, e.g. 1, 2):"
+                                ));
+                                for (idx, opt) in options.iter().enumerate() {
+                                    out.push_str(&format!("\n{}. {}", idx + 1, opt.label));
+                                    if let Some(hint) = &opt.hint
+                                        && !hint.trim().is_empty()
+                                    {
+                                        out.push_str(&format!(" — {}", clip(hint, 60)));
+                                    }
+                                }
                             }
                             DecisionField::Text { label, .. } => {
                                 out.push_str(&format!("\n{label}: (reply with text)"));
@@ -425,7 +557,8 @@ pub(crate) fn format_ui_block_plain(
                     }
                 }
             }
-            out.push_str("\n\nReview and apply this proposal in the zerohead web app.");
+            out.push_str("\n\n");
+            out.push_str(PROPOSAL_WEB_FOOTER);
             out
         }
         UiBlockPayload::EntitySnapshot { title, refs } => {
@@ -518,6 +651,39 @@ fn single_choice_button_field(
     choice
 }
 
+/// Checks if a `DecisionCard` consists solely of one `Toggle` field so it can be answered
+/// directly with `Yes` / `No` inline buttons.
+fn single_toggle_button_field(fields: &[DecisionField]) -> Option<&str> {
+    if fields.len() == 1
+        && let DecisionField::Toggle { key, .. } = &fields[0]
+    {
+        return Some(key.as_str());
+    }
+    None
+}
+
+/// Whether a plain-text chat reply can uniquely resolve this `DecisionCard` (single non-toggle
+/// required/editable field, or a single toggle-only field).
+fn can_reply_resolve_decision(fields: &[DecisionField]) -> bool {
+    let non_toggle: Vec<&DecisionField> = fields
+        .iter()
+        .filter(|f| !matches!(f, DecisionField::Toggle { .. }))
+        .collect();
+    if non_toggle.is_empty() {
+        return fields.len() == 1 && matches!(fields[0], DecisionField::Toggle { .. });
+    }
+    let required_non_toggle = non_toggle
+        .iter()
+        .filter(|f| match f {
+            DecisionField::SingleChoice { required, .. }
+            | DecisionField::MultiChoice { required, .. }
+            | DecisionField::Text { required, .. } => *required,
+            DecisionField::Toggle { .. } => false,
+        })
+        .count();
+    required_non_toggle == 1 || (required_non_toggle == 0 && non_toggle.len() == 1)
+}
+
 /// Formats an outbound chat bridge message and opaque `chat_callbacks` buttons for `block`.
 /// Never creates execute/apply callbacks for `ActionProposal` (preserving `plan/35`).
 pub(crate) fn format_ui_block_outbound(
@@ -534,14 +700,40 @@ pub(crate) fn format_ui_block_outbound(
         .map(|a| format!(" ({})", a.name))
         .unwrap_or_default();
 
-    let body = format_ui_block_plain(db.as_deref(), block, bridge.config.titles_only);
-    let mut text = if agent_suffix.is_empty() {
-        format!("{company_prefix}{body}")
-    } else if let Some((first, rest)) = body.split_once('\n') {
+    let raw_body = format_ui_block_plain(db.as_deref(), block, bridge.config.titles_only);
+    let (plain_body, preserved_footer) = if block.kind == UiBlockKind::ActionProposal {
+        let stripped = raw_body
+            .strip_suffix(PROPOSAL_WEB_FOOTER)
+            .map(str::trim_end)
+            .unwrap_or(&raw_body);
+        (stripped.to_owned(), Some(PROPOSAL_WEB_FOOTER))
+    } else {
+        (raw_body, None)
+    };
+
+    let mut body = if agent_suffix.is_empty() {
+        format!("{company_prefix}{plain_body}")
+    } else if let Some((first, rest)) = plain_body.split_once('\n') {
         format!("{company_prefix}{first}{agent_suffix}\n{rest}")
     } else {
-        format!("{company_prefix}{body}{agent_suffix}")
+        format!("{company_prefix}{plain_body}{agent_suffix}")
     };
+
+    // Attach concise plain-text summaries of companion informational blocks (EntitySnapshot,
+    // MetricTable, ChecklistCard) from the same run when titles_only is off.
+    if let Some(d) = db.as_ref()
+        && let Some(extra) = format_run_informational_blocks(
+            d,
+            company_id,
+            &block.run_id,
+            block.task_id.as_ref(),
+            Some(&block.id),
+            bridge.config.titles_only,
+        )
+    {
+        body.push_str("\n\n");
+        body.push_str(&extra);
+    }
 
     let expires_at = now_ms().saturating_add(CHAT_CALLBACK_RETENTION_MS);
     let mut buttons = Vec::new();
@@ -562,6 +754,7 @@ pub(crate) fn format_ui_block_outbound(
         Some(token)
     };
 
+    let mut footer: Option<&str> = preserved_footer;
     if let UiBlockPayload::DecisionCard { fields, .. } = &block.payload
         && block.status == UiBlockStatus::Active
     {
@@ -583,8 +776,32 @@ pub(crate) fn format_ui_block_outbound(
                     });
                 }
             }
+        } else if !bridge.config.titles_only
+            && let Some(field_key) = single_toggle_button_field(fields)
+        {
+            for (val, label) in [(true, "Yes"), (false, "No")] {
+                if let Some(tok) = make_cb(
+                    "ui_block_decision",
+                    json!({
+                        "field": field_key,
+                        "toggle": val,
+                        "label": label,
+                    }),
+                ) {
+                    buttons.push(InlineButton {
+                        label: label.into(),
+                        callback_data: tok,
+                    });
+                }
+            }
+        } else if can_reply_resolve_decision(fields) {
+            footer = if single_toggle_button_field(fields).is_some() {
+                Some("Reply Yes or No, or open zerohead.")
+            } else {
+                Some("Reply with your choice number or answer, or open zerohead.")
+            };
         } else {
-            text.push_str("\n\nReply with your choice number or answer, or open zerohead.");
+            footer = Some(MULTI_FIELD_DECISION_REPLY);
         }
         if let Some(tok) = make_cb("ui_block_dismiss", json!({})) {
             buttons.push(InlineButton {
@@ -594,6 +811,7 @@ pub(crate) fn format_ui_block_outbound(
         }
     }
 
+    let text = bound_message_with_footer(bridge.platform, !buttons.is_empty(), &body, footer);
     (text, buttons)
 }
 
@@ -610,25 +828,113 @@ fn default_toggle_answers(fields: &[DecisionField]) -> BTreeMap<String, Decision
     map
 }
 
+pub(crate) fn proposal_status_footer(block: &UiBlockRecord) -> String {
+    match block.status {
+        UiBlockStatus::Dismissed => "✓ Dismissed".into(),
+        UiBlockStatus::Expired => "Expired".into(),
+        UiBlockStatus::Active => "Pending".into(),
+        UiBlockStatus::Resolved => match &block.resolution {
+            Some(UiBlockResolution::Apply { result }) => {
+                let mut applied = 0usize;
+                let mut approvals = 0usize;
+                let mut failed = 0usize;
+                for step in &result.steps {
+                    match step.status {
+                        ProposedActionStepStatus::Succeeded => {
+                            if step.approval_id.is_some() {
+                                approvals += 1;
+                            } else {
+                                applied += 1;
+                            }
+                        }
+                        ProposedActionStepStatus::Failed => failed += 1,
+                        ProposedActionStepStatus::Skipped => {}
+                    }
+                }
+                if failed == 0 && approvals == 0 && applied > 0 {
+                    return format!(
+                        "✓ Applied {applied} {}",
+                        if applied == 1 { "change" } else { "changes" }
+                    );
+                }
+                let mut parts = Vec::new();
+                if applied > 0 {
+                    parts.push(format!("{applied} applied"));
+                }
+                if approvals > 0 {
+                    parts.push(format!(
+                        "{approvals} {} pending",
+                        if approvals == 1 {
+                            "approval"
+                        } else {
+                            "approvals"
+                        }
+                    ));
+                }
+                if failed > 0 {
+                    parts.push(format!("{failed} failed"));
+                }
+                if parts.is_empty() {
+                    "No changes applied".into()
+                } else if failed > 0 {
+                    format!("! {}", parts.join(" · "))
+                } else {
+                    format!("• {}", parts.join(" · "))
+                }
+            }
+            _ => "Resolved".into(),
+        },
+    }
+}
+
+pub(crate) fn closed_block_status_message(status: UiBlockStatus) -> &'static str {
+    match status {
+        UiBlockStatus::Resolved => "Already answered.",
+        UiBlockStatus::Dismissed => "Already dismissed.",
+        UiBlockStatus::Expired => "Already expired.",
+        UiBlockStatus::Active => "Card is still open.",
+    }
+}
+
+pub(crate) fn closed_block_edit_footer(status: UiBlockStatus) -> &'static str {
+    match status {
+        UiBlockStatus::Resolved => "✓ Answered",
+        UiBlockStatus::Dismissed => "✓ Dismissed",
+        UiBlockStatus::Expired => "Expired",
+        UiBlockStatus::Active => "",
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum DecisionReplyResult {
+    Submitted(String),
+    AlreadyClosed(&'static str),
+    NeedsWebUi,
+}
+
 /// Attempts to parse a plain-text reply (number `1..=N`, option label/value, or text response)
 /// against an active `DecisionCard` and resolve it via `crate::ui_blocks::resolve`.
-/// Returns `Ok(Some(summary))` when resolved, `Ok(None)` when the card requires multi-field input
-/// in the web app, or `Err(msg)` on error.
+/// Verifies the actual returned resolution (never claiming success if the card was already
+/// closed differently) and respects `titles_only` so hidden option labels or user answers are
+/// never echoed.
 pub(crate) fn resolve_decision_from_reply(
     state: &AppState,
     company_id: &CompanyId,
     block: &UiBlockRecord,
     reply_text: &str,
-) -> Result<Option<String>, String> {
+    titles_only: bool,
+) -> Result<DecisionReplyResult, String> {
     if block.status != UiBlockStatus::Active {
-        return Ok(None);
+        return Ok(DecisionReplyResult::AlreadyClosed(
+            closed_block_status_message(block.status),
+        ));
     }
     let UiBlockPayload::DecisionCard { fields, .. } = &block.payload else {
-        return Ok(None);
+        return Ok(DecisionReplyResult::NeedsWebUi);
     };
     let trimmed = reply_text.trim();
     if trimmed.is_empty() {
-        return Ok(None);
+        return Ok(DecisionReplyResult::NeedsWebUi);
     }
 
     // Identify required non-toggle fields (or the single editable field if all are optional).
@@ -651,13 +957,15 @@ pub(crate) fn resolve_decision_from_reply(
         required_non_toggle[0]
     } else if required_non_toggle.is_empty() && non_toggle.len() == 1 {
         non_toggle[0]
+    } else if non_toggle.is_empty() && fields.len() == 1 {
+        &fields[0]
     } else {
-        return Ok(None);
+        return Ok(DecisionReplyResult::NeedsWebUi);
     };
 
     let mut answers = default_toggle_answers(fields);
 
-    let summary_label = match target_field {
+    let (target_key, expected_answer, summary_label) = match target_field {
         DecisionField::SingleChoice { key, options, .. } => {
             let picked = if let Ok(num) = trimmed.parse::<usize>()
                 && num >= 1
@@ -668,18 +976,22 @@ pub(crate) fn resolve_decision_from_reply(
                 o.value.eq_ignore_ascii_case(trimmed) || o.label.eq_ignore_ascii_case(trimmed)
             }) {
                 opt
+            } else if titles_only {
+                return Err("Reply with a valid choice number, or open zerohead.".into());
             } else {
                 return Err(format!(
                     "Reply with a number from 1 to {} (or the exact option label).",
                     options.len()
                 ));
             };
-            answers.insert(key.clone(), DecisionAnswer::Text(picked.value.clone()));
-            picked.label.clone()
+            let ans = DecisionAnswer::Text(picked.value.clone());
+            answers.insert(key.clone(), ans.clone());
+            (key.clone(), ans, picked.label.clone())
         }
         DecisionField::Text { key, .. } => {
-            answers.insert(key.clone(), DecisionAnswer::Text(trimmed.to_owned()));
-            clip(trimmed, 80)
+            let ans = DecisionAnswer::Text(trimmed.to_owned());
+            answers.insert(key.clone(), ans.clone());
+            (key.clone(), ans, clip(trimmed, 80))
         }
         DecisionField::MultiChoice { key, options, .. } => {
             let mut chosen_values = Vec::new();
@@ -698,6 +1010,8 @@ pub(crate) fn resolve_decision_from_reply(
                     o.value.eq_ignore_ascii_case(token) || o.label.eq_ignore_ascii_case(token)
                 }) {
                     opt
+                } else if titles_only {
+                    return Err("Unknown option. Reply with option numbers (e.g. `1, 2`).".into());
                 } else {
                     return Err(format!(
                         "Unknown option \"{token}\". Reply with option numbers (e.g. `1, 2`)."
@@ -709,15 +1023,31 @@ pub(crate) fn resolve_decision_from_reply(
                 }
             }
             if chosen_values.is_empty() {
-                return Ok(None);
+                return Ok(DecisionReplyResult::NeedsWebUi);
             }
-            answers.insert(key.clone(), DecisionAnswer::Choices(chosen_values));
-            chosen_labels.join(", ")
+            let ans = DecisionAnswer::Choices(chosen_values);
+            answers.insert(key.clone(), ans.clone());
+            (key.clone(), ans, chosen_labels.join(", "))
         }
-        DecisionField::Toggle { .. } => return Ok(None),
+        DecisionField::Toggle { key, .. } => {
+            let parsed = match trimmed.to_ascii_lowercase().as_str() {
+                "yes" | "y" | "true" | "on" | "1" => true,
+                "no" | "n" | "false" | "off" | "0" => false,
+                _ => {
+                    return Err("Reply Yes or No (or tap a button).".into());
+                }
+            };
+            let ans = DecisionAnswer::Toggle(parsed);
+            answers.insert(key.clone(), ans.clone());
+            (
+                key.clone(),
+                ans,
+                if parsed { "Yes".into() } else { "No".into() },
+            )
+        }
     };
 
-    crate::ui_blocks::resolve(
+    let res = crate::ui_blocks::resolve(
         state,
         UiBlocksResolveParams {
             company_id: company_id.clone(),
@@ -729,12 +1059,44 @@ pub(crate) fn resolve_decision_from_reply(
         },
         true,
     )
-    .map_err(|e| e.0.message)?;
+    .map_err(|e| {
+        if titles_only {
+            "Could not submit your answer.".to_owned()
+        } else {
+            e.0.message
+        }
+    })?;
 
-    Ok(Some(summary_label))
+    // Verify actual returned resolution; backend idempotently returns existing state for closed cards.
+    if res.block.status != UiBlockStatus::Resolved {
+        return Ok(DecisionReplyResult::AlreadyClosed(
+            closed_block_status_message(res.block.status),
+        ));
+    }
+    let matches_submitted = matches!(
+        &res.block.resolution,
+        Some(UiBlockResolution::Submit { answers })
+            if answers.0.get(&target_key) == Some(&expected_answer)
+    );
+    if !matches_submitted {
+        return Ok(DecisionReplyResult::AlreadyClosed(if titles_only {
+            "Already answered."
+        } else {
+            "Already answered differently."
+        }));
+    }
+
+    if titles_only {
+        Ok(DecisionReplyResult::Submitted("Answered.".into()))
+    } else {
+        Ok(DecisionReplyResult::Submitted(format!(
+            "Answered: {summary_label}."
+        )))
+    }
 }
 
 /// Handles `ui_block_decision`, `ui_block_dismiss`, and explicitly refuses `ui_block_apply`.
+/// Verifies the actual returned resolution before reporting success and respects `titles_only`.
 pub(crate) fn handle_ui_block_callback(
     state: &AppState,
     stored: &StoredChatCallback,
@@ -742,9 +1104,15 @@ pub(crate) fn handle_ui_block_callback(
     delivery: Option<&StoredChatDelivery>,
     original_text: &str,
     now: i64,
+    titles_only: bool,
 ) -> Option<CallbackOutcome> {
     let company_id = &stored.company_id;
     let target_id = stored.target_id.as_str();
+    let edit_base = if titles_only {
+        original_text.lines().next().unwrap_or("")
+    } else {
+        original_text
+    };
     match stored.action_kind.as_str() {
         "ui_block_apply" => Some(CallbackOutcome {
             toast: "Action proposals must be reviewed and applied in the zerohead web app.".into(),
@@ -766,19 +1134,45 @@ pub(crate) fn handle_ui_block_callback(
                 },
                 true,
             ) {
-                Ok(_) => {
-                    if let Some(del) = delivery {
-                        let _ = state.store.mark_chat_delivery_resolved(&del.id, now);
+                Ok(res) => {
+                    if res.block.status == UiBlockStatus::Dismissed
+                        && matches!(res.block.resolution, Some(UiBlockResolution::Dismiss))
+                    {
+                        if let Some(del) = delivery {
+                            let _ = state.store.mark_chat_delivery_resolved(&del.id, now);
+                        }
+                        Some(CallbackOutcome {
+                            toast: "Dismissed.".into(),
+                            edit_text: Some(append_footer(edit_base, "✓ Dismissed")),
+                            follow_up: None,
+                            follow_up_link_task: None,
+                        })
+                    } else if res.block.status != UiBlockStatus::Active {
+                        if let Some(del) = delivery {
+                            let _ = state.store.mark_chat_delivery_resolved(&del.id, now);
+                        }
+                        let footer = closed_block_edit_footer(res.block.status);
+                        Some(CallbackOutcome {
+                            toast: closed_block_status_message(res.block.status).into(),
+                            edit_text: Some(append_footer(edit_base, footer)),
+                            follow_up: None,
+                            follow_up_link_task: None,
+                        })
+                    } else {
+                        Some(CallbackOutcome {
+                            toast: "Could not dismiss.".into(),
+                            edit_text: None,
+                            follow_up: None,
+                            follow_up_link_task: None,
+                        })
                     }
-                    Some(CallbackOutcome {
-                        toast: "Dismissed.".into(),
-                        edit_text: Some(append_footer(original_text, "✓ Dismissed")),
-                        follow_up: None,
-                        follow_up_link_task: None,
-                    })
                 }
                 Err(err) => Some(CallbackOutcome {
-                    toast: clip(&err.0.message, CLIP_TEXT),
+                    toast: if titles_only {
+                        "Could not dismiss.".into()
+                    } else {
+                        clip(&err.0.message, CLIP_TEXT)
+                    },
                     edit_text: None,
                     follow_up: None,
                     follow_up_link_task: None,
@@ -795,18 +1189,26 @@ pub(crate) fn handle_ui_block_callback(
                     follow_up_link_task: None,
                 });
             };
-            let Some(value) = payload.get("value").and_then(Value::as_str) else {
-                return Some(CallbackOutcome {
-                    toast: "Missing decision choice.".into(),
-                    edit_text: None,
-                    follow_up: None,
-                    follow_up_link_task: None,
-                });
-            };
+            let (answer, fallback_label): (DecisionAnswer, String) =
+                if let Some(toggle_val) = payload.get("toggle").and_then(Value::as_bool) {
+                    (
+                        DecisionAnswer::Toggle(toggle_val),
+                        if toggle_val { "Yes" } else { "No" }.to_owned(),
+                    )
+                } else if let Some(value) = payload.get("value").and_then(Value::as_str) {
+                    (DecisionAnswer::Text(value.to_owned()), value.to_owned())
+                } else {
+                    return Some(CallbackOutcome {
+                        toast: "Missing decision choice.".into(),
+                        edit_text: None,
+                        follow_up: None,
+                        follow_up_link_task: None,
+                    });
+                };
             let label = payload
                 .get("label")
                 .and_then(Value::as_str)
-                .unwrap_or(value);
+                .unwrap_or(&fallback_label);
 
             let mut answers = state
                 .store
@@ -818,7 +1220,7 @@ pub(crate) fn handle_ui_block_callback(
                     _ => BTreeMap::new(),
                 })
                 .unwrap_or_default();
-            answers.insert(field.to_owned(), DecisionAnswer::Text(value.to_owned()));
+            answers.insert(field.to_owned(), answer.clone());
 
             match crate::ui_blocks::resolve(
                 state,
@@ -832,22 +1234,73 @@ pub(crate) fn handle_ui_block_callback(
                 },
                 true,
             ) {
-                Ok(_) => {
+                Ok(res) => {
+                    if res.block.status != UiBlockStatus::Resolved {
+                        if res.block.status != UiBlockStatus::Active
+                            && let Some(del) = delivery
+                        {
+                            let _ = state.store.mark_chat_delivery_resolved(&del.id, now);
+                        }
+                        let edit_text = if res.block.status != UiBlockStatus::Active {
+                            Some(append_footer(
+                                edit_base,
+                                closed_block_edit_footer(res.block.status),
+                            ))
+                        } else {
+                            None
+                        };
+                        return Some(CallbackOutcome {
+                            toast: closed_block_status_message(res.block.status).into(),
+                            edit_text,
+                            follow_up: None,
+                            follow_up_link_task: None,
+                        });
+                    }
+                    let matches_submitted = matches!(
+                        &res.block.resolution,
+                        Some(UiBlockResolution::Submit { answers })
+                            if answers.0.get(field) == Some(&answer)
+                    );
                     if let Some(del) = delivery {
                         let _ = state.store.mark_chat_delivery_resolved(&del.id, now);
                     }
-                    Some(CallbackOutcome {
-                        toast: format!("Answered: {}", clip(label, 80)),
-                        edit_text: Some(append_footer(
-                            original_text,
-                            &format!("✓ Answered: {}", clip(label, 80)),
-                        )),
-                        follow_up: None,
-                        follow_up_link_task: None,
-                    })
+                    if !matches_submitted {
+                        return Some(CallbackOutcome {
+                            toast: if titles_only {
+                                "Already answered.".into()
+                            } else {
+                                "Already answered differently.".into()
+                            },
+                            edit_text: Some(append_footer(edit_base, "✓ Answered")),
+                            follow_up: None,
+                            follow_up_link_task: None,
+                        });
+                    }
+                    if titles_only {
+                        Some(CallbackOutcome {
+                            toast: "Answered.".into(),
+                            edit_text: Some(append_footer(edit_base, "✓ Answered")),
+                            follow_up: None,
+                            follow_up_link_task: None,
+                        })
+                    } else {
+                        Some(CallbackOutcome {
+                            toast: format!("Answered: {}", clip(label, 80)),
+                            edit_text: Some(append_footer(
+                                edit_base,
+                                &format!("✓ Answered: {}", clip(label, 80)),
+                            )),
+                            follow_up: None,
+                            follow_up_link_task: None,
+                        })
+                    }
                 }
                 Err(err) => Some(CallbackOutcome {
-                    toast: clip(&err.0.message, CLIP_TEXT),
+                    toast: if titles_only {
+                        "Could not submit answer.".into()
+                    } else {
+                        clip(&err.0.message, CLIP_TEXT)
+                    },
                     edit_text: None,
                     follow_up: None,
                     follow_up_link_task: None,
@@ -977,5 +1430,123 @@ mod tests {
         assert!(check.contains("Release (1/2)"));
         assert!(check.contains("[x] Tag build"));
         assert!(check.contains("[ ] Verify smoke"));
+    }
+
+    #[test]
+    fn numbers_multichoice_options_and_bounds_lengths_preserving_web_footer() {
+        let multi = sample_block(UiBlockPayload::DecisionCard {
+            title: "Select targets".into(),
+            summary: None,
+            fields: vec![DecisionField::MultiChoice {
+                key: "envs".into(),
+                label: "Environments".into(),
+                options: vec![
+                    ChoiceOption {
+                        value: "staging".into(),
+                        label: "Staging".into(),
+                        hint: Some("Pre-prod".into()),
+                    },
+                    ChoiceOption {
+                        value: "prod".into(),
+                        label: "Production".into(),
+                        hint: None,
+                    },
+                ],
+                required: true,
+            }],
+            submit_label: None,
+        });
+        let plain = format_ui_block_plain(None, &multi, false);
+        assert!(plain.contains("1. Staging — Pre-prod"), "plain: {plain}");
+        assert!(plain.contains("2. Production"), "plain: {plain}");
+
+        // Long ActionProposal body is truncated to each platform's limit while preserving
+        // the web-review guidance footer verbatim.
+        let huge_body = format!(
+            "Action proposal: Bulk migration\n\n{}",
+            (1..=200)
+                .map(|i| format!("{i}. Create task: Migrate cluster partition segment number {i:03} with verification"))
+                .collect::<Vec<_>>()
+                .join("\n")
+        );
+        for (platform, has_buttons) in [
+            (ChatPlatform::Telegram, false),
+            (ChatPlatform::Slack, true),
+            (ChatPlatform::Whatsapp, true),
+            (ChatPlatform::Whatsapp, false),
+        ] {
+            let limit = platform_message_limit(platform, has_buttons);
+            let bounded = bound_message_with_footer(
+                platform,
+                has_buttons,
+                &huge_body,
+                Some(PROPOSAL_WEB_FOOTER),
+            );
+            assert!(
+                bounded.chars().count() <= limit,
+                "{platform:?} buttons={has_buttons}: len {} > {limit}",
+                bounded.chars().count()
+            );
+            assert!(
+                bounded.ends_with(PROPOSAL_WEB_FOOTER),
+                "{platform:?} must preserve web review footer: {bounded}"
+            );
+        }
+    }
+
+    #[test]
+    fn proposal_status_footer_reflects_actual_step_outcomes() {
+        let make = |steps: Vec<zerohead_core::ProposedActionStepResult>| {
+            let mut b = sample_block(UiBlockPayload::ActionProposal {
+                title: "Changes".into(),
+                rationale: None,
+                operations: Vec::new(),
+                impact_notes: Vec::new(),
+            });
+            b.status = UiBlockStatus::Resolved;
+            b.resolution = Some(UiBlockResolution::Apply {
+                result: zerohead_core::ActionProposalExecutionResult { steps },
+            });
+            b
+        };
+
+        let applied = make(vec![zerohead_core::ProposedActionStepResult {
+            index: 0,
+            status: ProposedActionStepStatus::Succeeded,
+            entity: None,
+            approval_id: None,
+            message: None,
+        }]);
+        assert_eq!(proposal_status_footer(&applied), "✓ Applied 1 change");
+
+        let pending_approval = make(vec![
+            zerohead_core::ProposedActionStepResult {
+                index: 0,
+                status: ProposedActionStepStatus::Succeeded,
+                entity: None,
+                approval_id: None,
+                message: None,
+            },
+            zerohead_core::ProposedActionStepResult {
+                index: 1,
+                status: ProposedActionStepStatus::Succeeded,
+                entity: None,
+                approval_id: Some(zerohead_core::ApprovalId::from("ap-1")),
+                message: None,
+            },
+        ]);
+        assert_eq!(
+            proposal_status_footer(&pending_approval),
+            "• 1 applied · 1 approval pending"
+        );
+
+        let failed = make(vec![zerohead_core::ProposedActionStepResult {
+            index: 0,
+            status: ProposedActionStepStatus::Failed,
+            entity: None,
+            approval_id: None,
+            message: Some("conflict".into()),
+        }]);
+        assert_eq!(proposal_status_footer(&failed), "! 1 failed");
     }
 }

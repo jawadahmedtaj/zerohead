@@ -1974,6 +1974,7 @@ impl AppState {
                 self.memory = crate::memory::Memory::default();
                 self.skills.reset_company();
                 self.slash.invalidate();
+                self.ui_blocks_overlay.close();
                 self.screen = Screen::Home;
                 self.scroll = 0;
                 self.selected_need = 0;
@@ -2005,6 +2006,7 @@ impl AppState {
                 self.memory = crate::memory::Memory::default();
                 self.skills.reset_company();
                 self.slash.invalidate();
+                self.ui_blocks_overlay.close();
                 self.screen = Screen::Home;
                 self.scroll = 0;
                 self.selected_need = 0;
@@ -2309,17 +2311,40 @@ impl AppState {
                         result: Ok(blocks),
                     } if self.same_company(&company_id) => match scope {
                         crate::ui_blocks::UiBlockListScope::Task(task_id) => {
-                            self.browse.ui_blocks.insert(task_id.to_string(), blocks);
+                            let scoped: Vec<_> = blocks
+                                .into_iter()
+                                .filter(|b| b.task_id.as_ref() == Some(&task_id))
+                                .collect();
+                            if self.browse.open_id.as_deref() == Some(task_id.as_str()) {
+                                self.ui_blocks_overlay
+                                    .sync_company_list(&company_id, &scoped);
+                            }
+                            self.browse.ui_blocks.insert(task_id.to_string(), scoped);
                         }
                         crate::ui_blocks::UiBlockListScope::Inbox => {
+                            self.ui_blocks_overlay
+                                .sync_company_list(&company_id, &blocks);
                             self.inbox.ui_blocks = blocks;
                         }
                         crate::ui_blocks::UiBlockListScope::AssistantThread(thread_id) => {
                             if self.assistants.active_thread_id() == Some(&thread_id) {
-                                self.assistants.ui_blocks = blocks;
+                                let scoped: Vec<_> = blocks
+                                    .into_iter()
+                                    .filter(|b| b.assistant_thread_id.as_ref() == Some(&thread_id))
+                                    .collect();
+                                self.ui_blocks_overlay
+                                    .sync_company_list(&company_id, &scoped);
+                                self.assistants.ui_blocks = scoped;
                             }
                         }
                     },
+                    crate::ui_blocks::UiBlockResult::CompanyList {
+                        company_id,
+                        scope: crate::ui_blocks::UiBlockListScope::Task(task_id),
+                        result: Err(_),
+                    } if self.same_company(&company_id) => {
+                        self.browse.ui_blocks_asked.remove(task_id.as_str());
+                    }
                     crate::ui_blocks::UiBlockResult::CompanyResolved {
                         company_id,
                         result: Ok(resolved),
@@ -2343,7 +2368,13 @@ impl AppState {
                         .as_ref()
                         .is_some_and(|c| c.id == chat_id) =>
                     {
-                        self.standalone_chat.ui_blocks = blocks;
+                        let scoped: Vec<_> = blocks
+                            .into_iter()
+                            .filter(|b| b.chat_id == chat_id)
+                            .collect();
+                        self.ui_blocks_overlay
+                            .sync_standalone_list(&chat_id, &scoped);
+                        self.standalone_chat.ui_blocks = scoped;
                     }
                     crate::ui_blocks::UiBlockResult::StandaloneResolved {
                         chat_id,
@@ -2784,7 +2815,22 @@ impl AppState {
                 if !self.same_company(&company_id) {
                     return ActionPostEffect::None;
                 }
+                let thread_before = self.assistants.active_thread_id().cloned();
                 let follow_up = self.assistants.apply(result, Some(&company_id));
+                if self.assistants.active_thread_id().cloned() != thread_before {
+                    self.ui_blocks_overlay.close();
+                }
+                if let Some(tid) = self.assistants.active_thread_id() {
+                    let blocks: Vec<_> = self
+                        .assistants
+                        .ui_blocks
+                        .iter()
+                        .filter(|b| b.assistant_thread_id.as_ref() == Some(tid))
+                        .cloned()
+                        .collect();
+                    self.ui_blocks_overlay
+                        .sync_company_list(&company_id, &blocks);
+                }
                 if follow_up.is_empty() {
                     ActionPostEffect::None
                 } else {
@@ -2800,7 +2846,29 @@ impl AppState {
                 }
             }
             ActionResult::StandaloneChat(result) => {
+                let chat_before = self
+                    .standalone_chat
+                    .active_chat
+                    .as_ref()
+                    .map(|c| c.id.clone());
                 let follow_up = self.standalone_chat.apply(*result);
+                let chat_after = self
+                    .standalone_chat
+                    .active_chat
+                    .as_ref()
+                    .map(|c| c.id.clone());
+                if chat_before != chat_after {
+                    self.ui_blocks_overlay.close();
+                } else if let Some(cid) = chat_after.as_ref() {
+                    let blocks: Vec<_> = self
+                        .standalone_chat
+                        .ui_blocks
+                        .iter()
+                        .filter(|b| &b.chat_id == cid)
+                        .cloned()
+                        .collect();
+                    self.ui_blocks_overlay.sync_standalone_list(cid, &blocks);
+                }
                 if follow_up.is_empty() {
                     ActionPostEffect::None
                 } else {
@@ -3023,6 +3091,42 @@ impl AppState {
                 follow::reload_open_run(&mut self.browse, &view, &run_id)
             };
             calls.extend(extra);
+        }
+        if self.screen == Screen::Inbox
+            && let Some(company_id) = self.active_company_id.clone()
+            && self.api_level >= crate::inbox::INBOX_API_LEVEL
+        {
+            calls.push(Call::Inbox {
+                company_id: company_id.clone(),
+                call: crate::inbox::InboxCall::List {
+                    company_id: company_id.clone(),
+                },
+            });
+            if self.api_level >= crate::ui_blocks::UI_BLOCKS_API_LEVEL {
+                calls.push(Call::UiBlocks(crate::ui_blocks::UiBlockCall::ListCompany {
+                    params: zerohead_core::UiBlocksListParams {
+                        company_id,
+                        task_id: None,
+                        assistant_thread_id: None,
+                        status: None,
+                    },
+                    scope: crate::ui_blocks::UiBlockListScope::Inbox,
+                }));
+            }
+        }
+        if self.screen == Screen::Assistants
+            && let Some(company_id) = self.active_company_id.clone()
+            && self.api_level >= crate::assistants::ASSISTANTS_API_LEVEL
+        {
+            calls.extend(
+                self.assistants
+                    .reload_calls(&company_id, self.api_level)
+                    .into_iter()
+                    .map(|call| Call::Assistants {
+                        company_id: company_id.clone(),
+                        call,
+                    }),
+            );
         }
         if self.screen == Screen::Skills
             && crate::skills::SkillsState::is_supported(
@@ -3977,6 +4081,7 @@ impl AppState {
             self.scroll_rows.set(0);
             self.tail_follow = self.task_has_running_run();
             self.invalidate_slash();
+            self.ui_blocks_overlay.close();
         } else if comment_armed_before && !self.browse.comment_armed {
             self.invalidate_slash();
         }
@@ -4338,6 +4443,7 @@ impl AppState {
         if self.screen != screen {
             self.status_notice = None;
             self.invalidate_slash();
+            self.ui_blocks_overlay.close();
         }
         self.screen = screen;
         self.scroll = 0;
@@ -4685,7 +4791,22 @@ impl AppState {
                 return Some(KeyAction::None);
             }
         }
+        let selected_before = {
+            let ordered = crate::inbox::ordered_items(&self.inbox.items);
+            ordered
+                .get(self.inbox.index.min(ordered.len().saturating_sub(1)))
+                .map(|i| i.id.clone())
+        };
         let effect = self.inbox.on_key(key, &company_id, self.api_level)?;
+        let selected_after = {
+            let ordered = crate::inbox::ordered_items(&self.inbox.items);
+            ordered
+                .get(self.inbox.index.min(ordered.len().saturating_sub(1)))
+                .map(|i| i.id.clone())
+        };
+        if selected_before != selected_after {
+            self.ui_blocks_overlay.close();
+        }
         Some(match effect {
             crate::inbox::InboxEffect::Handled => KeyAction::None,
             crate::inbox::InboxEffect::Calls(calls) => calls_action(
@@ -4826,6 +4947,9 @@ impl AppState {
         {
             self.invalidate_slash();
         }
+        if thread_before != self.assistants.active_thread_id().cloned() {
+            self.ui_blocks_overlay.close();
+        }
         let mut extra_calls = Vec::new();
         if !was_composing
             && let Some(
@@ -4878,6 +5002,10 @@ impl AppState {
                     .get(open_id)
                     .map(|list| {
                         list.iter()
+                            .filter(|b| {
+                                b.company_id == *company_id
+                                    && b.task_id.as_ref().map(TaskId::as_str) == Some(open_id)
+                            })
                             .cloned()
                             .map(|block| crate::ui_blocks::UiBlockTarget::Company {
                                 company_id: company_id.clone(),
@@ -4900,7 +5028,10 @@ impl AppState {
                 self.inbox
                     .ui_blocks
                     .iter()
-                    .filter(|b| b.inbox_item_id.as_ref() == Some(&selected.id))
+                    .filter(|b| {
+                        b.company_id == *company_id
+                            && b.inbox_item_id.as_ref() == Some(&selected.id)
+                    })
                     .cloned()
                     .map(|block| crate::ui_blocks::UiBlockTarget::Company {
                         company_id: company_id.clone(),
@@ -4908,13 +5039,20 @@ impl AppState {
                     })
                     .collect()
             }
-            Screen::Assistants if self.assistants.active_thread_id().is_some() => {
-                let Some(company_id) = self.active_company_id.as_ref() else {
+            Screen::Assistants => {
+                let (Some(company_id), Some(thread_id)) = (
+                    self.active_company_id.as_ref(),
+                    self.assistants.active_thread_id(),
+                ) else {
                     return Vec::new();
                 };
                 self.assistants
                     .ui_blocks
                     .iter()
+                    .filter(|b| {
+                        b.company_id == *company_id
+                            && b.assistant_thread_id.as_ref() == Some(thread_id)
+                    })
                     .cloned()
                     .map(|block| crate::ui_blocks::UiBlockTarget::Company {
                         company_id: company_id.clone(),
@@ -4922,18 +5060,24 @@ impl AppState {
                     })
                     .collect()
             }
-            Screen::StandaloneChat
-                if matches!(
-                    self.standalone_chat.view,
-                    crate::standalone_chat::StandaloneChatView::Chat { .. }
-                ) =>
-            {
-                let Some(chat_id) = self.standalone_chat.active_chat.as_ref().map(|c| &c.id) else {
+            Screen::StandaloneChat => {
+                let crate::standalone_chat::StandaloneChatView::Chat { chat_id, .. } =
+                    &self.standalone_chat.view
+                else {
                     return Vec::new();
                 };
+                if self
+                    .standalone_chat
+                    .active_chat
+                    .as_ref()
+                    .is_none_or(|c| &c.id != chat_id)
+                {
+                    return Vec::new();
+                }
                 self.standalone_chat
                     .ui_blocks
                     .iter()
+                    .filter(|b| &b.chat_id == chat_id)
                     .cloned()
                     .map(|block| crate::ui_blocks::UiBlockTarget::StandaloneChat {
                         chat_id: chat_id.clone(),
@@ -5128,6 +5272,14 @@ impl AppState {
         );
         if chat_before != chat_after || (was_compose && !now_compose) {
             self.invalidate_slash();
+        }
+        if chat_before != chat_after
+            || !matches!(
+                self.standalone_chat.view,
+                crate::standalone_chat::StandaloneChatView::Chat { .. }
+            )
+        {
+            self.ui_blocks_overlay.close();
         }
         let mut extra_calls = Vec::new();
         if !was_compose
@@ -6025,6 +6177,7 @@ impl AppState {
                                         tid,
                                         notice,
                                     );
+                                    self.ui_blocks_overlay.close();
                                     follow_up.extend(calls.into_iter().map(|call| {
                                         Call::Assistants {
                                             company_id: company_id.clone(),
@@ -6855,9 +7008,12 @@ impl AppState {
                     return vec![Call::Slash(call)];
                 }
             }
-            InstallEvent::StandaloneChatDelta { .. }
-            | InstallEvent::StandaloneChatDeleted { .. } => {
+            InstallEvent::StandaloneChatDelta { .. } => {
                 self.standalone_chat.apply_install_event(&frame.event);
+            }
+            InstallEvent::StandaloneChatDeleted { chat_id } => {
+                self.standalone_chat.apply_install_event(&frame.event);
+                self.ui_blocks_overlay.close_for_standalone_chat(chat_id);
             }
             InstallEvent::StandaloneChatUiBlockCreated { block, .. }
             | InstallEvent::StandaloneChatUiBlockUpdated { block, .. } => {

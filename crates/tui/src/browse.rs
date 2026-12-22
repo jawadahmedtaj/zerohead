@@ -398,6 +398,8 @@ pub fn reload_open(browse: &mut Browse, view: &View<'_>) -> Vec<Call> {
     }
     browse.comments_asked.clear();
     browse.comments_failed.clear();
+    browse.attachments_asked.clear();
+    browse.ui_blocks_asked.clear();
     browse.logs_asked.clear();
     let Some(task_id) = browse
         .open_id
@@ -673,6 +675,8 @@ impl Browse {
         self.overlay = None;
         self.comments_asked.clear();
         self.comments_failed.clear();
+        self.attachments_asked.clear();
+        self.ui_blocks_asked.clear();
         self.logs_asked.clear();
         self.seen_failed.clear();
     }
@@ -815,12 +819,14 @@ fn open_selected(browse: &mut Browse, view: &View<'_>) -> Effect {
     };
     let task_id = task.id.clone();
     browse.open_id = Some(task_id.to_string());
+    browse.ui_blocks_asked.remove(task_id.as_str());
     Effect::Calls(loads_for_open(browse, view, &task_id))
 }
 
 /// Open one task by its id (Home's "Pick an agent in Design" opens its task).
 pub fn open_task(browse: &mut Browse, view: &View<'_>, task_id: &TaskId) -> Vec<Call> {
     browse.open_id = Some(task_id.to_string());
+    browse.ui_blocks_asked.remove(task_id.as_str());
     loads_for_open(browse, view, task_id)
 }
 

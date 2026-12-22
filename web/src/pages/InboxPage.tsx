@@ -384,7 +384,10 @@ export function InboxPage() {
                 aria-expanded={isExpanded}
                 aria-controls={`inbox-details-${item.id}`}
                 onClick={() =>
-                  setExpanded((prev) => ({ ...prev, [item.id]: !prev[item.id] }))
+                  setExpanded((prev) => ({
+                    ...prev,
+                    [item.id]: !(prev[item.id] ?? hasActiveDecisionCard),
+                  }))
                 }
               >
                 {isExpanded ? "Hide details" : "Details"}

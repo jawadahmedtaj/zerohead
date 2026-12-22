@@ -875,10 +875,25 @@ async fn sync_company_inbox(state: &AppState, company_id: &CompanyId) {
                 if open_ids.contains(item_id) {
                     continue;
                 }
+                let item_created_at = list
+                    .items
+                    .iter()
+                    .find(|i| &i.id == item_id)
+                    .map(|i| i.created_at)
+                    .unwrap_or(delivery.created_at);
+                if !can_edit_delivery(&bridge, &chat_id, &delivery, item_created_at) {
+                    continue;
+                }
+                let linked_status =
+                    ui_blocks::find_block_for_inbox(&db, company_id, item_id).map(|b| b.status);
                 let footer = if let Some(ap_id) = &delivery.approval_id
                     && let Ok(ap) = db.get_approval(ap_id)
                 {
                     approval_footer(&ap)
+                } else if linked_status == Some(zerohead_core::UiBlockStatus::Dismissed) {
+                    "✓ Dismissed"
+                } else if linked_status == Some(zerohead_core::UiBlockStatus::Expired) {
+                    "Expired"
                 } else if matches!(
                     delivery.kind.as_str(),
                     "question" | "action_needed" | "decision" | "team_task"
@@ -887,7 +902,8 @@ async fn sync_company_inbox(state: &AppState, company_id: &CompanyId) {
                 } else {
                     "✓ Read"
                 };
-                let edited = append_footer(&delivery.text_snapshot, footer);
+                let base = edit_base_text(&delivery.text_snapshot, bridge.config.titles_only);
+                let edited = append_footer(base, footer);
                 let _ = edit_platform_message(
                     state,
                     &bridge,
@@ -958,6 +974,33 @@ async fn mirror_open_inbox_item(
     }
 }
 
+/// Guard for outbound resolution edits: never edit when the bridge is paused/disabled,
+/// when the paired destination changed (re-paired to a different chat), or when the
+/// delivery/record predates the current pairing timestamp.
+fn can_edit_delivery(
+    bridge: &StoredChatBridge,
+    current_chat_id: &str,
+    delivery: &zerohead_store::StoredChatDelivery,
+    entity_created_at: i64,
+) -> bool {
+    bridge.enabled
+        && bridge.config.enabled
+        && delivery.external_chat_id == current_chat_id
+        && bridge.paired_at.is_none_or(|paired_at| {
+            delivery.created_at >= paired_at && entity_created_at >= paired_at
+        })
+}
+
+/// Returns the base text for an in-place resolution edit, stripping any detailed body when
+/// `titles_only` was turned on after the original message was sent.
+fn edit_base_text(snapshot: &str, titles_only: bool) -> &str {
+    if titles_only {
+        snapshot.lines().next().unwrap_or("")
+    } else {
+        snapshot
+    }
+}
+
 async fn handle_inbox_event(state: &AppState, company_id: &CompanyId, item: &InboxItem) {
     for platform in ChatPlatform::ALL {
         let Ok(Some(bridge)) = state.store.get_chat_bridge(platform) else {
@@ -973,12 +1016,23 @@ async fn handle_inbox_event(state: &AppState, company_id: &CompanyId, item: &Inb
                 .find_chat_delivery_by_inbox(platform, company_id, &item.id)
                 && delivery.resolved_at.is_none()
             {
-                let footer = if item.kind.needs_answer() {
-                    "✓ Answered"
-                } else {
-                    "✓ Read"
+                if !can_edit_delivery(&bridge, &chat_id, &delivery, item.created_at) {
+                    continue;
+                }
+                let linked_status = state
+                    .store
+                    .company(company_id)
+                    .ok()
+                    .and_then(|db| ui_blocks::find_block_for_inbox(&db, company_id, &item.id))
+                    .map(|b| b.status);
+                let footer = match linked_status {
+                    Some(zerohead_core::UiBlockStatus::Dismissed) => "✓ Dismissed",
+                    Some(zerohead_core::UiBlockStatus::Expired) => "Expired",
+                    _ if item.kind.needs_answer() => "✓ Answered",
+                    _ => "✓ Read",
                 };
-                let edited = append_footer(&delivery.text_snapshot, footer);
+                let base = edit_base_text(&delivery.text_snapshot, bridge.config.titles_only);
+                let edited = append_footer(base, footer);
                 let _ = edit_platform_message(
                     state,
                     &bridge,
@@ -1004,13 +1058,20 @@ async fn handle_approval_decided(state: &AppState, company_id: &CompanyId, appro
         let Ok(Some(bridge)) = state.store.get_chat_bridge(platform) else {
             continue;
         };
+        let Some(chat_id) = bridge.paired_chat_id.clone() else {
+            continue;
+        };
         if let Ok(Some(delivery)) =
             state
                 .store
                 .find_chat_delivery_by_approval(platform, company_id, &approval.id)
             && delivery.resolved_at.is_none()
         {
-            let edited = append_footer(&delivery.text_snapshot, footer);
+            if !can_edit_delivery(&bridge, &chat_id, &delivery, approval.created_at) {
+                continue;
+            }
+            let base = edit_base_text(&delivery.text_snapshot, bridge.config.titles_only);
+            let edited = append_footer(base, footer);
             let _ = edit_platform_message(
                 state,
                 &bridge,
@@ -1051,16 +1112,22 @@ async fn handle_ui_block_event(
                     .find_chat_delivery_by_kind(platform, company_id, &delivery_kind)
                 && delivery.resolved_at.is_none()
             {
-                let footer = match block.status {
-                    zerohead_core::UiBlockStatus::Resolved => match block.kind {
-                        zerohead_core::UiBlockKind::ActionProposal => "✓ Applied",
-                        _ => "✓ Answered",
+                if !can_edit_delivery(&bridge, &chat_id, &delivery, block.created_at) {
+                    continue;
+                }
+                let footer: String = match block.kind {
+                    zerohead_core::UiBlockKind::ActionProposal => {
+                        ui_blocks::proposal_status_footer(block)
+                    }
+                    _ => match block.status {
+                        zerohead_core::UiBlockStatus::Resolved => "✓ Answered".into(),
+                        zerohead_core::UiBlockStatus::Dismissed => "✓ Dismissed".into(),
+                        zerohead_core::UiBlockStatus::Expired => "Expired".into(),
+                        zerohead_core::UiBlockStatus::Active => unreachable!(),
                     },
-                    zerohead_core::UiBlockStatus::Dismissed => "✓ Dismissed",
-                    zerohead_core::UiBlockStatus::Expired => "Expired",
-                    zerohead_core::UiBlockStatus::Active => unreachable!(),
                 };
-                let edited = append_footer(&delivery.text_snapshot, footer);
+                let base = edit_base_text(&delivery.text_snapshot, bridge.config.titles_only);
+                let edited = append_footer(base, &footer);
                 let _ = edit_platform_message(
                     state,
                     &bridge,

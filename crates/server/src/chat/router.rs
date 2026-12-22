@@ -203,6 +203,26 @@ pub(crate) fn format_inbox_outbound(
         }
     }
 
+    // Attach concise plain-text renderings of any informational UI blocks (`EntitySnapshot`,
+    // `MetricTable`, `ChecklistCard`) emitted by this run when `titles_only` is off.
+    let mut attached_info_blocks = false;
+    if let (Some(d), Some(run_id)) = (db.as_ref(), item.run_id.as_ref())
+        && let Some(info_text) = crate::chat::ui_blocks::format_run_informational_blocks(
+            d,
+            company_id,
+            run_id,
+            item.task_id.as_ref(),
+            None,
+            bridge.config.titles_only,
+        )
+    {
+        text.push_str("\n\n");
+        text.push_str(&info_text);
+        attached_info_blocks = true;
+    }
+
+    let mut action_footer: Option<String> = None;
+
     let expires_at = now_ms().saturating_add(CHAT_CALLBACK_RETENTION_MS);
     let mut buttons = Vec::new();
     let make_cb = |action_kind: &str, target_id: &str, payload: Value| -> Option<String> {
@@ -238,12 +258,13 @@ pub(crate) fn format_inbox_outbound(
                     && let Some(target_name) =
                         approval.as_ref().and_then(approval_target_agent_name)
                 {
-                    text.push_str(&format!(
-                        "\n\nHigh-risk action: open zerohead to approve, or reply `DELETE {target_name}`."
+                    action_footer = Some(format!(
+                        "High-risk action: open zerohead to approve, or reply `DELETE {target_name}`."
                     ));
                 } else {
-                    text.push_str(
-                        "\n\nHigh-risk action: open zerohead on your computer or web app to approve or reject.",
+                    action_footer = Some(
+                        "High-risk action: open zerohead on your computer or web app to approve or reject."
+                            .into(),
                     );
                 }
             } else if bridge.config.confirm_approvals {
@@ -251,8 +272,8 @@ pub(crate) fn format_inbox_outbound(
                     .as_ref()
                     .map(|a| short_confirm_code(a.id.as_str()))
                     .unwrap_or_else(|| "OK".into());
-                text.push_str(&format!(
-                    "\n\nReply `APPROVE {code}` to approve, or `REJECT {code}` to reject."
+                action_footer = Some(format!(
+                    "Reply `APPROVE {code}` to approve, or `REJECT {code}` to reject."
                 ));
             } else if let Some(ap_id) = &item.approval_id {
                 if let Some(tok) = make_cb("approve", ap_id.as_str(), json!({})) {
@@ -270,7 +291,7 @@ pub(crate) fn format_inbox_outbound(
             }
         }
         InboxItemKind::Question | InboxItemKind::ActionNeeded => {
-            text.push_str("\n\nReply to this message to answer.");
+            action_footer = Some("Reply to this message to answer.".into());
         }
         InboxItemKind::Decision => {
             for (idx, option) in item.options.iter().take(4).enumerate() {
@@ -319,7 +340,8 @@ pub(crate) fn format_inbox_outbound(
                         }
                     }
                 } else {
-                    text.push_str("\n\nOpen zerohead to pick an agent for this team task.");
+                    action_footer =
+                        Some("Open zerohead to pick an agent for this team task.".into());
                 }
             }
         }
@@ -341,7 +363,20 @@ pub(crate) fn format_inbox_outbound(
         InboxItemKind::Note => {}
     }
 
-    (text, buttons)
+    let final_text = if attached_info_blocks {
+        crate::chat::ui_blocks::bound_message_with_footer(
+            bridge.platform,
+            !buttons.is_empty(),
+            &text,
+            action_footer.as_deref(),
+        )
+    } else if let Some(footer) = action_footer {
+        format!("{text}\n\n{footer}")
+    } else {
+        text
+    };
+
+    (final_text, buttons)
 }
 
 fn approval_target_agent_name(approval: &Approval) -> Option<String> {
@@ -878,6 +913,7 @@ pub(crate) fn handle_inbound_callback(
                 delivery.as_ref(),
                 original_text,
                 now,
+                bridge.config.titles_only,
             )
             .unwrap_or(CallbackOutcome {
                 toast: "Unknown action.".into(),
@@ -966,9 +1002,13 @@ pub(crate) fn handle_reply_to_delivery(
         } else {
             None
         };
-        if let Some(block) = linked_block
-            && block.status == zerohead_core::UiBlockStatus::Active
-        {
+        if let Some(block) = linked_block {
+            if block.status != zerohead_core::UiBlockStatus::Active {
+                return Ok(plain_reply(
+                    crate::chat::ui_blocks::closed_block_status_message(block.status).into(),
+                    Some(reply_msg_id.to_owned()),
+                ));
+            }
             match block.kind {
                 zerohead_core::UiBlockKind::ActionProposal => {
                     return Ok(plain_reply(
@@ -990,24 +1030,24 @@ pub(crate) fn handle_reply_to_delivery(
                         &delivery.company_id,
                         &block,
                         text,
+                        bridge.config.titles_only,
                     ) {
-                        Ok(Some(summary)) => {
-                            return Ok(plain_reply(
-                                format!("Answered: {summary}."),
-                                Some(reply_msg_id.to_owned()),
-                            ));
+                        Ok(crate::chat::ui_blocks::DecisionReplyResult::Submitted(msg)) => {
+                            return Ok(plain_reply(msg, Some(reply_msg_id.to_owned())));
+                        }
+                        Ok(crate::chat::ui_blocks::DecisionReplyResult::AlreadyClosed(msg)) => {
+                            return Ok(plain_reply(msg.into(), Some(reply_msg_id.to_owned())));
                         }
                         Err(err) => {
                             return Ok(plain_reply(err, Some(reply_msg_id.to_owned())));
                         }
-                        Ok(None) if delivery.inbox_item_id.is_none() => {
+                        Ok(crate::chat::ui_blocks::DecisionReplyResult::NeedsWebUi) => {
+                            // Never fall through to generic Inbox resolution (which would expire
+                            // the structured card without capturing structured answers).
                             return Ok(plain_reply(
-                                "Open zerohead to fill out this multi-field decision.".into(),
+                                crate::chat::ui_blocks::MULTI_FIELD_DECISION_REPLY.into(),
                                 Some(reply_msg_id.to_owned()),
                             ));
-                        }
-                        Ok(None) => {
-                            // Fall through to standard inbox reply (which answers and expires the card).
                         }
                     }
                 }

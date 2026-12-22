@@ -129,6 +129,7 @@ pub enum StandaloneChatCall {
         chat_id: StandaloneChatId,
     },
     LoadUiBlocks {
+        nav_gen: u64,
         chat_id: StandaloneChatId,
     },
 }
@@ -162,6 +163,7 @@ pub enum StandaloneChatResult {
         result: Result<Vec<zerohead_core::Attachment>, String>,
     },
     LoadedUiBlocks {
+        nav_gen: u64,
         chat_id: StandaloneChatId,
         result: Result<Vec<zerohead_core::StandaloneChatUiBlockRecord>, String>,
     },
@@ -274,7 +276,7 @@ pub async fn execute(client: &RpcClient, call: StandaloneChatCall) -> Standalone
                 .map_err(|e| e.to_string());
             StandaloneChatResult::LoadedAttachments { chat_id, result }
         }
-        StandaloneChatCall::LoadUiBlocks { chat_id } => {
+        StandaloneChatCall::LoadUiBlocks { nav_gen, chat_id } => {
             let result = client
                 .call::<_, Vec<zerohead_core::StandaloneChatUiBlockRecord>>(
                     "standalone_chat.ui_blocks",
@@ -284,7 +286,11 @@ pub async fn execute(client: &RpcClient, call: StandaloneChatCall) -> Standalone
                 )
                 .await
                 .map_err(crate::format_tui_error);
-            StandaloneChatResult::LoadedUiBlocks { chat_id, result }
+            StandaloneChatResult::LoadedUiBlocks {
+                nav_gen,
+                chat_id,
+                result,
+            }
         }
     }
 }
@@ -411,17 +417,29 @@ impl StandaloneChatState {
     }
 
     /// Calls to issue after a WebSocket reconnect while the user is on the Standalone Chat screen.
-    pub fn reload_calls(&mut self) -> Vec<StandaloneChatCall> {
+    pub fn reload_calls(&mut self, api_level: u32) -> Vec<StandaloneChatCall> {
         self.loading = true;
         let mut calls = vec![StandaloneChatCall::List {
             include_archived: self.include_archived,
         }];
         if let Some(chat) = &self.active_chat {
+            let chat_id = chat.id.clone();
             calls.push(StandaloneChatCall::Get {
                 nav_gen: self.nav_gen,
-                chat_id: chat.id.clone(),
+                chat_id: chat_id.clone(),
                 before_message_id: None,
             });
+            if api_level >= crate::attachments::ATTACHMENTS_API_LEVEL {
+                calls.push(StandaloneChatCall::LoadAttachments {
+                    chat_id: chat_id.clone(),
+                });
+            }
+            if api_level >= crate::ui_blocks::UI_BLOCKS_API_LEVEL {
+                calls.push(StandaloneChatCall::LoadUiBlocks {
+                    nav_gen: self.nav_gen,
+                    chat_id,
+                });
+            }
         }
         calls
     }
@@ -489,6 +507,8 @@ impl StandaloneChatState {
                     self.active_chat = Some(res.chat);
                     if !same_chat {
                         self.messages.clear();
+                        self.attachments.clear();
+                        self.ui_blocks.clear();
                         self.has_more = false;
                     }
                     if let Some(u) = res.user_message {
@@ -603,8 +623,11 @@ impl StandaloneChatState {
                         self.selected = self.chats.len().saturating_sub(1);
                     }
                     if self.active_chat.as_ref().is_some_and(|c| c.id == chat_id) {
+                        self.bump_nav_gen();
                         self.active_chat = None;
                         self.messages.clear();
+                        self.attachments.clear();
+                        self.ui_blocks.clear();
                         self.has_more = false;
                     }
                     self.view = StandaloneChatView::List;
@@ -620,11 +643,16 @@ impl StandaloneChatState {
                     self.attachments = list;
                 }
             }
-            StandaloneChatResult::LoadedUiBlocks { chat_id, result } => {
-                if self.active_chat.as_ref().is_some_and(|c| c.id == chat_id)
+            StandaloneChatResult::LoadedUiBlocks {
+                nav_gen,
+                chat_id,
+                result,
+            } => {
+                if nav_gen == self.nav_gen
+                    && self.active_chat.as_ref().is_some_and(|c| c.id == chat_id)
                     && let Ok(list) = result
                 {
-                    self.ui_blocks = list;
+                    self.ui_blocks = list.into_iter().filter(|b| b.chat_id == chat_id).collect();
                 }
             }
         }
@@ -671,6 +699,7 @@ impl StandaloneChatState {
                     self.selected = self.chats.len().saturating_sub(1);
                 }
                 if self.active_chat.as_ref().is_some_and(|c| c.id == *chat_id) {
+                    self.bump_nav_gen();
                     self.active_chat = None;
                     self.messages.clear();
                     self.attachments.clear();
@@ -720,8 +749,16 @@ impl StandaloneChatState {
         self.error = None;
         if let Some(chat) = updated_chat {
             let chat_id = chat.id.clone();
+            let switched = self.active_chat.as_ref().is_some_and(|c| c.id != chat_id);
             self.upsert_chat(chat.clone());
             self.active_chat = Some(chat);
+            if switched {
+                self.bump_nav_gen();
+                self.messages.clear();
+                self.attachments.clear();
+                self.ui_blocks.clear();
+                self.has_more = false;
+            }
             if let Some(msg) = message {
                 self.merge_message(msg);
                 self.notice = None;
@@ -824,6 +861,7 @@ impl StandaloneChatState {
                     self.active_chat = Some(chat);
                     self.messages.clear();
                     self.attachments.clear();
+                    self.ui_blocks.clear();
                     self.has_more = false;
                     self.notice = None;
                     self.view = StandaloneChatView::Chat {
@@ -842,7 +880,7 @@ impl StandaloneChatState {
                         });
                     }
                     if api_level >= crate::ui_blocks::UI_BLOCKS_API_LEVEL {
-                        calls.push(StandaloneChatCall::LoadUiBlocks { chat_id });
+                        calls.push(StandaloneChatCall::LoadUiBlocks { nav_gen, chat_id });
                     }
                     Some(StandaloneChatEffect::Calls(calls))
                 }
@@ -907,6 +945,11 @@ impl StandaloneChatState {
                 match key.code {
                     KeyCode::Esc | KeyCode::Backspace => {
                         self.bump_nav_gen();
+                        self.active_chat = None;
+                        self.messages.clear();
+                        self.attachments.clear();
+                        self.ui_blocks.clear();
+                        self.has_more = false;
                         self.view = StandaloneChatView::List;
                         Some(StandaloneChatEffect::Handled)
                     }
@@ -1037,7 +1080,10 @@ impl StandaloneChatState {
                             });
                         }
                         if api_level >= crate::ui_blocks::UI_BLOCKS_API_LEVEL {
-                            calls.push(StandaloneChatCall::LoadUiBlocks { chat_id });
+                            calls.push(StandaloneChatCall::LoadUiBlocks {
+                                nav_gen: self.nav_gen,
+                                chat_id,
+                            });
                         }
                         Some(StandaloneChatEffect::Calls(calls))
                     }
@@ -1504,9 +1550,9 @@ pub fn render(frame: &mut Frame, area: Rect, app: &AppState, _now_ms: i64, palet
             }
         }
         StandaloneChatView::Chat {
+            chat_id,
             scroll,
             follow_tail,
-            ..
         } => {
             if state.has_more {
                 lines.push(Line::from(Span::styled(
@@ -1605,7 +1651,11 @@ pub fn render(frame: &mut Frame, area: Rect, app: &AppState, _now_ms: i64, palet
                             )));
                         }
                     }
-                    for block in state.ui_blocks.iter().filter(|b| b.turn_id == msg.id) {
+                    for block in state
+                        .ui_blocks
+                        .iter()
+                        .filter(|b| b.chat_id == *chat_id && b.turn_id == msg.id)
+                    {
                         lines.extend(crate::ui_blocks::render_standalone_block_lines(
                             block, palette,
                         ));

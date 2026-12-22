@@ -5,12 +5,14 @@ import { assertScreenLayout, rpc, watchPage } from "./helpers";
 import { startZeroheadServer } from "./server";
 
 /**
- * Writes a tiny executable stub harness into `dir` that:
+ * Writes a tiny executable local stub harness into `dir` that:
  * - Answers `--version` and `auth` for `zerohead harness connect`
- * - In company runs (`ZEROHEAD_MCP_URL` + `ZEROHEAD_MCP_TOKEN` set), calls `present_ui` via MCP
- * - In Standalone Chat (`ZEROHEAD_MCP_URL` unset), returns fenced `zerohead-ui` JSON blocks
+ * - In company runs (`--mcp-config`), optionally waits for a local gate file so tests can
+ *   verify the `working` company state and live WebSocket UI block creation without refresh,
+ *   then calls `present_ui` via local MCP
+ * - In Standalone Chat (no MCP), returns fenced `zerohead-ui` JSON blocks
  */
-function writeUiBlockStubScript(dir: string, agentId: string): string {
+function writeUiBlockStubScript(dir: string, agentId: string, gateFile: string): string {
   const scriptPath = path.join(dir, "ui-block-stub.mjs");
   const nodeBin = process.execPath;
   const source = `#!${nodeBin}
@@ -59,13 +61,29 @@ async function callPresentUi(block, waitForOwner = false) {
   if (!res.ok) {
     throw new Error("MCP call failed: " + res.status);
   }
+  const payload = await res.json();
+  if (payload.error) {
+    throw new Error("MCP JSON-RPC error: " + JSON.stringify(payload.error));
+  }
+  if (payload.result && payload.result.isError) {
+    throw new Error("MCP tool error: " + JSON.stringify(payload.result));
+  }
+}
+
+async function waitForGate(filePath) {
+  const deadline = Date.now() + 20000;
+  while (!fs.existsSync(filePath) && Date.now() < deadline) {
+    await new Promise((r) => setTimeout(r, 50));
+  }
 }
 
 if (mcpUrl && mcpAuth) {
   if (prompt.includes("E2E_WORK_TASK")) {
+    await waitForGate(${JSON.stringify(gateFile)});
+
     await callPresentUi({
       kind: "decision_card",
-      title: "Choose rollout region",
+      title: "Choose rollout region for cluster_production_east_primary_superlongtoken_2026",
       summary: "Select the target cluster for deployment.",
       fields: [
         {
@@ -91,7 +109,7 @@ if (mcpUrl && mcpAuth) {
 
     await callPresentUi({
       kind: "action_proposal",
-      title: "Spin up QA team",
+      title: "Spin up QA team and hire reviewer",
       rationale: "Dedicated QA before launch.",
       operations: [
         {
@@ -100,8 +118,22 @@ if (mcpUrl && mcpAuth) {
           parent_team_id: null,
           manager_agent_id: ${JSON.stringify(agentId)},
         },
+        {
+          op: "create_agent",
+          name: "Lin",
+          role: "QA Reviewer",
+          adapter: "claude_code",
+          model: null,
+          effort: null,
+          manager_agent_id: ${JSON.stringify(agentId)},
+          team_id: null,
+          instructions: "Review all launch checks carefully.",
+          paused: false,
+        },
       ],
-      impact_notes: [],
+      impact_notes: [
+        "Creates team QA and requests approval to hire Lin for deployment_cluster_superlongidentifier_check.",
+      ],
     }, false);
 
     await callPresentUi({
@@ -119,7 +151,11 @@ if (mcpUrl && mcpAuth) {
       kind: "checklist_card",
       title: "Launch checklist",
       items: [
-        { label: "Verify staging health", checked: false, note: "All green" },
+        {
+          label: "Verify staging health on release_pipeline_unspaced_identifier_01",
+          checked: false,
+          note: "All green",
+        },
         { label: "Tag release commit", checked: true, note: null },
       ],
       interactive: true,
@@ -203,11 +239,18 @@ console.log(JSON.stringify({
   return scriptPath;
 }
 
+interface CspViolationRecord {
+  url: string;
+  directive: string;
+  blocked: string;
+  source: string;
+}
+
 /**
  * Rewrites the test's isolated `server.webDir/index.html` to enforce the exact strict Connect CSP
  * (`connect/src/hosted-app.ts`: `script-src 'self'; style-src 'self' 'nonce-...'`, no `'unsafe-inline'`,
  * no `data:` images, no `eval`) natively from the real local server without `route.fulfill`, and
- * records every `securitypolicyviolation` event fired in the page.
+ * accumulates every `securitypolicyviolation` across ALL navigations via `exposeFunction`.
  */
 async function installConnectCspCheck(page: Page, webDir: string) {
   const nonce = "e2etestnonce123456";
@@ -237,47 +280,77 @@ async function installConnectCspCheck(page: Page, webDir: string) {
   }
   fs.writeFileSync(indexPath, patched, "utf8");
 
+  const accumulated: CspViolationRecord[] = [];
+  await page.exposeFunction("__recordUiBlockCspViolation", (entry: CspViolationRecord) => {
+    accumulated.push(entry);
+  });
+
   await page.addInitScript(() => {
-    (window as unknown as { __cspViolations: unknown[] }).__cspViolations = [];
+    (window as unknown as { __cspViolations: CspViolationRecord[] }).__cspViolations = [];
     document.addEventListener("securitypolicyviolation", (e) => {
-      (window as unknown as { __cspViolations: unknown[] }).__cspViolations.push({
+      const entry = {
+        url: window.location.pathname,
         directive: e.violatedDirective,
         blocked: e.blockedURI,
         source: e.sourceFile,
-      });
+      };
+      (window as unknown as { __cspViolations: CspViolationRecord[] }).__cspViolations.push(entry);
+      const record = (
+        window as unknown as {
+          __recordUiBlockCspViolation?: (v: CspViolationRecord) => void;
+        }
+      ).__recordUiBlockCspViolation;
+      if (record) record(entry);
     });
   });
 
   return {
-    async assertNoCspViolations() {
-      const found = await page.evaluate(
+    async assertNoCspViolations(surface: string) {
+      const docViolations = await page.evaluate(
         () =>
           (
             window as unknown as {
-              __cspViolations?: Array<{ directive: string; blocked: string; source: string }>;
+              __cspViolations?: CspViolationRecord[];
             }
           ).__cspViolations ?? [],
       );
-      expect(found, `Connect CSP violations detected: ${JSON.stringify(found)}`).toEqual([]);
+      expect(
+        docViolations,
+        `Connect CSP violations on ${surface}: ${JSON.stringify(docViolations)}`,
+      ).toEqual([]);
+      expect(
+        accumulated,
+        `Accumulated Connect CSP violations through ${surface}: ${JSON.stringify(accumulated)}`,
+      ).toEqual([]);
     },
   };
 }
 
-async function assertMobileUiBlockMetrics(page: Page) {
+/**
+ * Verifies actual clickable targets (labels, links, buttons, inputs, summaries — never just
+ * wrapper `<li>` containers), horizontal-scroll safety on tables, and zero viewport overflow
+ * on mobile (`390×844`).
+ */
+async function assertMobileUiBlockMetrics(page: Page, surface: string) {
   const metrics = await page.evaluate(() => {
     const docOverflow = document.documentElement.scrollWidth - window.innerWidth;
-    const targets: Array<{ label: string; height: number }> = [];
+    const targets: Array<{ tag: string; cls: string; label: string; height: number }> = [];
     const selector = [
       ".ui-block-card button",
-      ".ui-block-option",
-      ".ui-block-toggle-row",
-      ".ui-block-check-item",
+      "label.ui-block-option",
+      "label.ui-block-toggle-row",
+      "label.ui-block-check-label",
+      "a.ui-block-receipt-link",
+      "a.ui-block-row-link",
       ".ui-block-details > summary",
+      "input.ui-block-input",
     ].join(", ");
     for (const el of Array.from(document.querySelectorAll(selector))) {
       const rect = el.getBoundingClientRect();
       if (rect.width === 0 || rect.height === 0) continue;
       targets.push({
+        tag: el.tagName.toLowerCase(),
+        cls: (el as HTMLElement).className,
         label: (el.textContent ?? "").trim().slice(0, 40),
         height: Math.round(rect.height),
       });
@@ -292,12 +365,12 @@ async function assertMobileUiBlockMetrics(page: Page) {
 
   expect(
     metrics.docOverflow,
-    `Viewport horizontal overflow on mobile: ${metrics.docOverflow}px`,
+    `Viewport horizontal overflow on mobile (${surface}): ${metrics.docOverflow}px`,
   ).toBeLessThanOrEqual(1);
   for (const t of metrics.targets) {
     expect(
       t.height,
-      `Mobile touch target "${t.label}" height ${t.height}px < 44px`,
+      `Mobile clickable target <${t.tag} class="${t.cls}"> "${t.label}" on ${surface}: ${t.height}px < 44px`,
     ).toBeGreaterThanOrEqual(44);
   }
   for (const w of metrics.tableWraps) {
@@ -308,14 +381,16 @@ async function assertMobileUiBlockMetrics(page: Page) {
 
 async function assertAssistantsNavAbsent(page: Page, isPhone: boolean) {
   if (isPhone) {
-    const navLinks = await page
-      .locator("nav.bar a, nav.bar button")
-      .allTextContents();
+    const nav = page.locator('nav[aria-label="Primary navigation"]');
+    await expect(nav).toBeVisible();
+    const navLinks = await nav.locator("a, button").allTextContents();
+    expect(navLinks.length).toBeGreaterThan(0);
     expect(navLinks.some((t) => t.trim() === "Assistants")).toBe(false);
   } else {
-    const sideLinks = await page
-      .locator('aside[aria-label="Sidebar"] a')
-      .allTextContents();
+    const nav = page.locator('nav[aria-label="Main navigation"]');
+    await expect(nav).toBeVisible();
+    const sideLinks = await nav.locator("a, button").allTextContents();
+    expect(sideLinks.length).toBeGreaterThan(0);
     expect(sideLinks.some((t) => t.trim() === "Assistants")).toBe(false);
   }
 }
@@ -326,12 +401,15 @@ for (const design of ["classic", "alpine"] as const) {
       const size = isPhone ? { width: 390, height: 844 } : { width: 1280, height: 800 };
       const label = `${design} ${colorScheme} ${size.width}x${size.height}`;
 
-      test(`UI blocks across Tasks, Inbox, Chat, and Assistants (${label})`, async ({ page }) => {
+      test(`UI blocks across Tasks, Inbox, Chat, Assistants, and all 4 states (${label})`, async ({
+        page,
+      }) => {
         const server = await startZeroheadServer({ connectHarnesses: false });
         const watch = watchPage(page);
         try {
           watch.setAllowedHost(new URL(server.baseUrl).host);
           const cspCheck = await installConnectCspCheck(page, server.webDir);
+          const gateFile = path.join(server.homeDir, "release-work.flag");
 
           await page.setViewportSize(size);
           await page.emulateMedia({ colorScheme, reducedMotion: "reduce" });
@@ -345,7 +423,10 @@ for (const design of ["classic", "alpine"] as const) {
           await page.getByRole("button", { name: "Create company" }).click();
           await expect(page.getByRole("heading", { name: "All quiet." })).toBeVisible();
 
+          // Company state 1: quiet
+          await expect(page.locator("html")).toHaveAttribute("data-agents-state", "quiet");
           await assertAssistantsNavAbsent(page, isPhone);
+          await cspCheck.assertNoCspViolations("home-quiet");
 
           const { companies } = await rpc<{ companies: { id: string }[] }>(page, "companies.list");
           const companyId = companies[0]!.id;
@@ -373,8 +454,8 @@ for (const design of ["classic", "alpine"] as const) {
             },
           );
 
-          // Connect stub claude_code harness that emits real UI blocks via MCP & zerohead-ui fences.
-          const stubPath = writeUiBlockStubScript(server.homeDir, workAgent.id);
+          // Connect local stub claude_code harness that emits real UI blocks via MCP & zerohead-ui fences.
+          const stubPath = writeUiBlockStubScript(server.homeDir, workAgent.id, gateFile);
           await rpc(page, "harness.connect", { harness: "claude_code", path: stubPath });
           await rpc(page, "agents.update", {
             company_id: companyId,
@@ -389,7 +470,8 @@ for (const design of ["classic", "alpine"] as const) {
             adapter_config: { command: stubPath },
           });
 
-          // 1. Work task emitting DecisionCard (wait_for_owner), ActionProposal, wide MetricTable, interactive ChecklistCard
+          // 1. Work task: open /tasks/:id while run is actively waiting on gateFile ->
+          //    verifies company state 2 (`working`) AND live WebSocket block creation without refresh!
           const { task } = await rpc<{ task: { id: string } }>(page, "tasks.create", {
             company_id: companyId,
             title: "E2E_WORK_TASK rollout",
@@ -397,19 +479,20 @@ for (const design of ["classic", "alpine"] as const) {
             assignee_agent_id: workAgent.id,
           });
 
-          await expect
-            .poll(async () => {
-              const blocks = await rpc<Array<{ id: string }>>(page, "ui_blocks.list", {
-                company_id: companyId,
-                task_id: task.id,
-              });
-              return blocks.length;
-            }, { timeout: 15_000 })
-            .toBe(4);
-
           await page.goto(`${server.baseUrl}/tasks/${task.id}`);
-          await expect(page.getByText("Choose rollout region")).toBeVisible();
-          await expect(page.getByText("Spin up QA team")).toBeVisible();
+          await expect(page.locator("html")).toHaveAttribute("data-agents-state", "working", {
+            timeout: 15_000,
+          });
+          await cspCheck.assertNoCspViolations("tasks-working");
+
+          // Release the stub run without navigating or reloading — blocks must appear LIVE via WS.
+          fs.writeFileSync(gateFile, "go", "utf8");
+
+          await expect(
+            page.getByText(/Choose rollout region for cluster_production_east_primary/),
+          ).toBeVisible({ timeout: 15_000 });
+          await expect(page.getByText("Spin up QA team and hire reviewer")).toBeVisible();
+          await expect(page.getByText("Review all launch checks carefully.")).toBeVisible();
           await expect(page.getByText("Wide benchmark matrix")).toBeVisible();
           await expect(page.getByText("Launch checklist")).toBeVisible();
 
@@ -421,36 +504,75 @@ for (const design of ["classic", "alpine"] as const) {
           await expect(page.locator('[data-kind="checklist_card"][data-waiting="true"]')).toHaveCount(0);
 
           if (isPhone) {
-            await assertMobileUiBlockMetrics(page);
+            await assertMobileUiBlockMetrics(page, "tasks-active");
           } else {
             await assertScreenLayout(page, `tasks-${label}`, { ...size, isPhone });
           }
 
-          // Apply ActionProposal on Tasks -> collapses to neutral stone receipt without data-waiting.
+          // Apply ActionProposal on Tasks -> collapses to neutral stone receipt with clickable
+          // receipt links AND requests a hire approval -> company state 3 (`needs`)!
           const proposal = page.locator('[data-kind="action_proposal"]');
-          await proposal.getByRole("button", { name: "Apply 1 change" }).click();
+          await proposal.getByRole("button", { name: "Apply 2 changes" }).click();
           await expect(proposal).toHaveAttribute("data-status", "resolved");
           await expect(proposal).not.toHaveAttribute("data-waiting", "true");
           await expect(proposal).toContainText("Applied 1 change");
+          await expect(proposal).toContainText("1 approval requested");
+          await expect(proposal.locator("a.ui-block-receipt-link")).toHaveCount(2);
 
-          // Toggle ChecklistCard item on Tasks.
+          // Company state 3: needs (from pending hire approval)
+          await expect(page.locator("html")).toHaveAttribute("data-agents-state", "needs", {
+            timeout: 10_000,
+          });
+
+          if (isPhone) {
+            // Re-check mobile touch targets now that collapsed receipt links & Details summary exist.
+            await assertMobileUiBlockMetrics(page, "tasks-receipt");
+          }
+
+          // Toggle ChecklistCard item via UI, then verify live WS update from an out-of-band RPC
+          // without any page refresh.
           const checklist = page.locator('[data-kind="checklist_card"]');
           await checklist.getByLabel(/Verify staging health/).click();
           await expect(checklist).toContainText("2 / 2");
 
-          // 2. Inbox: waiting DecisionCard renders inside Inbox item expansion and can be submitted inline.
+          const taskBlocks = await rpc<Array<{ id: string; kind: string }>>(page, "ui_blocks.list", {
+            company_id: companyId,
+            task_id: task.id,
+          });
+          const checklistId = taskBlocks.find((b) => b.kind === "checklist_card")!.id;
+          await rpc(page, "ui_blocks.toggle_check", {
+            company_id: companyId,
+            block_id: checklistId,
+            item_index: 0,
+            checked: false,
+          });
+          await expect(checklist).toContainText("1 / 2");
+          await cspCheck.assertNoCspViolations("tasks-needs");
+
+          // 2. Inbox: waiting DecisionCard auto-expands; first click on "Hide details" must
+          //    collapse it immediately, "Details" re-expands, then inline submit resolves it.
           await page.goto(`${server.baseUrl}/inbox`);
           const inboxDecision = page.locator('.inbox-item-expanded [data-kind="decision_card"]');
           await expect(inboxDecision).toBeVisible();
           await expect(inboxDecision).toHaveAttribute("data-waiting", "true");
+
+          const decisionInboxItem = page.locator("li.inbox-item", {
+            hasText: /Choose rollout region for cluster_production_east_primary/,
+          });
+          await decisionInboxItem.getByRole("button", { name: "Hide details" }).click();
+          await expect(inboxDecision).toBeHidden();
+          await decisionInboxItem.getByRole("button", { name: "Details" }).click();
+          await expect(inboxDecision).toBeVisible();
+
           if (isPhone) {
-            await assertMobileUiBlockMetrics(page);
+            await assertMobileUiBlockMetrics(page, "inbox");
           }
           await inboxDecision.getByLabel(/US East/).click();
           await inboxDecision.getByRole("button", { name: "Confirm region" }).click();
           await expect(
             page.locator('.inbox-item-expanded [data-kind="decision_card"][data-waiting="true"]'),
           ).toHaveCount(0);
+          await cspCheck.assertNoCspViolations("inbox");
 
           // 3. Standalone Chat (/chat): non-mutating MetricTable & interactive ChecklistCard.
           const createdChat = await rpc<{ chat: { id: string } }>(page, "standalone_chat.create", {
@@ -470,11 +592,12 @@ for (const design of ["classic", "alpine"] as const) {
           await expect(page.getByText("Standalone latency matrix")).toBeVisible();
           await expect(page.getByText("Standalone steps")).toBeVisible();
           if (isPhone) {
-            await assertMobileUiBlockMetrics(page);
+            await assertMobileUiBlockMetrics(page, "standalone-chat");
           }
           const chatChecklist = page.locator('[data-kind="checklist_card"]');
           await chatChecklist.getByLabel(/Run local verification/).click();
           await expect(chatChecklist).toContainText("2 / 2");
+          await cspCheck.assertNoCspViolations("standalone-chat");
 
           // 4. Assistants deep link (/assistants): EntitySnapshot & MetricTable under assistant run.
           const createdThread = await rpc<{ thread: { id: string } }>(
@@ -500,11 +623,31 @@ for (const design of ["classic", "alpine"] as const) {
           await expect(page.getByText("Live team overview")).toBeVisible();
           await expect(page.getByText("Assistant summary")).toBeVisible();
           if (isPhone) {
-            await assertMobileUiBlockMetrics(page);
+            await assertMobileUiBlockMetrics(page, "assistants");
+          }
+          await cspCheck.assertNoCspViolations("assistants");
+
+          // Company state 4: stopped ($0.00 company budget with hard stop holds all agents).
+          await rpc(page, "budgets.set", {
+            company_id: companyId,
+            scope: "company",
+            limit_e7: 0,
+            warn_percent: 80,
+            hard_stop: true,
+          });
+          await page.goto(`${server.baseUrl}/tasks/${task.id}`);
+          await expect(page.locator("html")).toHaveAttribute("data-agents-state", "stopped", {
+            timeout: 15_000,
+          });
+          await expect(page.getByText("Wide benchmark matrix")).toBeVisible();
+          if (isPhone) {
+            await assertMobileUiBlockMetrics(page, "tasks-stopped");
+          } else {
+            await assertScreenLayout(page, `tasks-stopped-${label}`, { ...size, isPhone });
           }
 
           await assertAssistantsNavAbsent(page, isPhone);
-          await cspCheck.assertNoCspViolations();
+          await cspCheck.assertNoCspViolations("tasks-stopped");
           watch.assertClean();
         } finally {
           await server.stop();
