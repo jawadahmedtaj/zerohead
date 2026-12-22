@@ -262,7 +262,9 @@ export function TaskDetailPage() {
   const overrideCatalog = useHarnessModels(undefined, canOverrideModel);
   const overrideOpenRouter = useOpenRouterModels(
     canOverrideModel &&
-      agents.some((a) => a.adapter === "pi" || a.adapter === "opencode"),
+      (assigneeAgent?.adapter === "pi" ||
+        assigneeAgent?.adapter === "opencode" ||
+        agents.some((a) => a.adapter === "pi" || a.adapter === "opencode")),
   );
   const overrideCatalogsByAdapter = useMemo<Partial<Record<AdapterKind, readonly ModelOption[]>>>(() => {
     const map: Partial<Record<AdapterKind, readonly ModelOption[]>> = {};
@@ -271,9 +273,9 @@ export function TaskDetailPage() {
     }
     return map;
   }, [overrideCatalog.data]);
-  const overrideModels =
-    (assigneeAgent ? overrideCatalogsByAdapter[assigneeAgent.adapter] : undefined) ??
-    overrideCatalog.data?.[0]?.models;
+  const overrideModels = assigneeAgent
+    ? overrideCatalogsByAdapter[assigneeAgent.adapter]
+    : undefined;
   const overrideOpenRouterModels =
     overrideOpenRouter.data?.models && overrideOpenRouter.data.models.length > 0
       ? overrideOpenRouter.data.models
@@ -1254,6 +1256,8 @@ export function TaskDetailPage() {
                 modelCatalog={overrideModels}
                 modelCatalogs={overrideCatalogsByAdapter}
                 openRouterCatalog={overrideOpenRouterModels}
+                harnessCatalogsLoading={overrideCatalog.isLoading}
+                openRouterCatalogLoading={overrideOpenRouter.isLoading}
                 canOverrideModel={canOverrideModel}
               />
 

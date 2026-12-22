@@ -139,10 +139,15 @@ export function TaskCreateForm({
   // Fetch all connected harness catalogs so cross-adapter and same-adapter assignee switches
   // validate against the destination adapter's live discovered models rather than static fallbacks.
   const harnessModelsQuery = useHarnessModels(undefined, canQueryOverrideCatalogs);
+  const openRouterRelevant =
+    assignee?.adapter === "pi" ||
+    assignee?.adapter === "opencode" ||
+    agents.some((a) => a.adapter === "pi" || a.adapter === "opencode");
   const openRouterQuery = useOpenRouterModels(
-    canQueryOverrideCatalogs &&
-      agents.some((a) => a.adapter === "pi" || a.adapter === "opencode"),
+    canQueryOverrideCatalogs && openRouterRelevant,
   );
+  const harnessCatalogsLoading = harnessModelsQuery.isLoading;
+  const openRouterCatalogLoading = openRouterQuery.isLoading;
   const openRouterModels = useMemo(() => {
     const discovered = openRouterQuery.data?.models;
     return discovered && discovered.length > 0
@@ -279,7 +284,23 @@ export function TaskCreateForm({
     }
   }
 
+  const hasPendingOverrides = Boolean(effectiveModelOverride.trim() || effortOverride);
+  const assigneeWaitingOnCatalogs =
+    canQueryOverrideCatalogs &&
+    hasPendingOverrides &&
+    (harnessCatalogsLoading || (openRouterCatalogLoading && openRouterRelevant));
+  const activePoolLoading =
+    canQueryOverrideCatalogs &&
+    (overrideRaw
+      ? overrideUsesOpenRouter
+        ? openRouterCatalogLoading
+        : harnessCatalogsLoading
+      : inherited.openrouter
+        ? openRouterCatalogLoading
+        : harnessCatalogsLoading);
+
   function handleAssigneeChange(nextId: string) {
+    if (assigneeWaitingOnCatalogs) return;
     const nextAgent = agents.find((a) => a.id === nextId);
     const prevAgent = assignee;
     prevAssigneeRef.current = nextAgent;
@@ -289,9 +310,9 @@ export function TaskCreateForm({
 
   // Consolidated reconciliation & effort-invalidation effect:
   // If `assignee` changed externally via props (including the SAME agent ID refreshed with a
-  // different explicit Pi provider), reconcile and return immediately so we never clear a valid
-  // effort against the transient pre-re-encoding catalog; once the reconciled model commits, the
-  // next pass validates effort against the true pool.
+  // different explicit Pi provider), defer destructive reconciliation until relevant enabled
+  // catalog queries settle, then reconcile and return immediately so we never clear a valid
+  // effort against a transient pre-re-encoding or fallback catalog.
   useEffect(() => {
     const prev = prevAssigneeRef.current;
     const prevExplicit = prev ? agentExplicitProvider(prev.adapter, prev.adapter_config) : null;
@@ -301,12 +322,31 @@ export function TaskCreateForm({
       prevExplicit !== explicitProvider;
 
     if (assigneeChanged) {
+      const nextNeedsValidation =
+        assignee != null &&
+        assignee.adapter !== "http" &&
+        assignee.adapter !== "process";
+      const needsOr =
+        nextNeedsValidation &&
+        (prev?.adapter === "pi" ||
+          prev?.adapter === "opencode" ||
+          assignee.adapter === "pi" ||
+          assignee.adapter === "opencode");
+      if (
+        canQueryOverrideCatalogs &&
+        hasPendingOverrides &&
+        nextNeedsValidation &&
+        (harnessCatalogsLoading || (needsOr && openRouterCatalogLoading))
+      ) {
+        return;
+      }
       prevAssigneeRef.current = assignee;
       reconcileForAssigneeChange(prev, assignee);
       return;
     }
 
     if (
+      !activePoolLoading &&
       effortOverride &&
       activePool.length > 0 &&
       !availableEffortLevels.includes(effortOverride as EffortLevel)
@@ -446,13 +486,17 @@ export function TaskCreateForm({
       {kind !== "personal" && <Field
         label="Assignee"
         htmlFor="task-create-assignee"
-        hint="Assigning an active agent wakes it up."
+        hint={
+          assigneeWaitingOnCatalogs
+            ? "Loading model catalogs…"
+            : "Assigning an active agent wakes it up."
+        }
       >
         <Select
           id="task-create-assignee"
           value={assigneeId}
           onChange={(e) => handleAssigneeChange(e.target.value)}
-          disabled={submitting}
+          disabled={submitting || assigneeWaitingOnCatalogs}
         >
           <option value="">Unassigned</option>
           <AssigneeOptions agents={agents} teams={teams} />

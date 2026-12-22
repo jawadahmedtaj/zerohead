@@ -1056,6 +1056,97 @@ describe("Per-task model & effort overrides (Phase 1B)", () => {
       resolvers[1]!(true);
     });
   });
+
+  it("guards assignee reassignment while enabled catalogs are loading only when overrides need validation", () => {
+    const cursorA: Agent = {
+      ...BASE_AGENT,
+      id: "agent-cursor-a",
+      name: "Cura",
+      adapter: "cursor",
+      adapter_config: { model: "gpt-5.3-codex" },
+    };
+    const cursorB: Agent = {
+      ...BASE_AGENT,
+      id: "agent-cursor-b",
+      name: "Curb",
+      adapter: "cursor",
+      adapter_config: { model: "gpt-5.3-codex" },
+    };
+    const onPatch = vi.fn().mockResolvedValue(true);
+
+    // With overrides + harnessCatalogsLoading -> disabled & fireEvent.change blocked.
+    const { rerender } = render(
+      <TaskMetadataCard
+        task={{
+          ...BASE_TASK,
+          id: "task-load-1",
+          assignee_agent_id: cursorA.id,
+          model_override: "gpt-5.3-codex",
+          effort_override: "high",
+        }}
+        agents={[cursorA, cursorB]}
+        projects={[]}
+        parentCandidates={[]}
+        assignee={cursorA}
+        runningNow={false}
+        canOverrideModel
+        harnessCatalogsLoading
+        onPatch={onPatch}
+        onRunAssignee={vi.fn().mockResolvedValue(undefined)}
+      />,
+    );
+    const select = screen.getByLabelText("Assignee");
+    expect(select).toBeDisabled();
+    fireEvent.change(select, { target: { value: cursorB.id } });
+    expect(onPatch).not.toHaveBeenCalled();
+
+    // openRouterCatalogLoading alone does NOT block when no Pi/OpenCode agent is relevant.
+    rerender(
+      <TaskMetadataCard
+        task={{
+          ...BASE_TASK,
+          id: "task-load-1",
+          assignee_agent_id: cursorA.id,
+          model_override: "gpt-5.3-codex",
+          effort_override: "high",
+        }}
+        agents={[cursorA, cursorB]}
+        projects={[]}
+        parentCandidates={[]}
+        assignee={cursorA}
+        runningNow={false}
+        canOverrideModel
+        harnessCatalogsLoading={false}
+        openRouterCatalogLoading
+        onPatch={onPatch}
+        onRunAssignee={vi.fn().mockResolvedValue(undefined)}
+      />,
+    );
+    expect(screen.getByLabelText("Assignee")).toBeEnabled();
+
+    // Task WITHOUT overrides is never blocked even while harnessCatalogsLoading is true.
+    rerender(
+      <TaskMetadataCard
+        task={{
+          ...BASE_TASK,
+          id: "task-load-2",
+          assignee_agent_id: cursorA.id,
+          model_override: undefined,
+          effort_override: undefined,
+        }}
+        agents={[cursorA, cursorB]}
+        projects={[]}
+        parentCandidates={[]}
+        assignee={cursorA}
+        runningNow={false}
+        canOverrideModel
+        harnessCatalogsLoading
+        onPatch={onPatch}
+        onRunAssignee={vi.fn().mockResolvedValue(undefined)}
+      />,
+    );
+    expect(screen.getByLabelText("Assignee")).toBeEnabled();
+  });
 });
 
 it("keeps direct assignment and overrides off personal todo metadata", () => {

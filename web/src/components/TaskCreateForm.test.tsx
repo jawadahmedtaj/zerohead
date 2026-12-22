@@ -1,6 +1,6 @@
-import { act, cleanup, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { useState } from "react";
-import { COMPANY, renderInShell, renderWithApi as render } from "../test/harness";
+import { COMPANY, NEVER_ANSWERED, renderInShell, renderWithApi as render } from "../test/harness";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import type { Agent, Project, Task } from "../api/types";
@@ -924,6 +924,137 @@ describe("TaskCreateForm", () => {
         effort_override: "high",
       }),
     );
+  });
+
+  it("defers destructive reassignment reconciliation while delayed harness.models is pending in TaskCreateForm and preserves overrides after resolution", async () => {
+    const user = userEvent.setup();
+    const cursorA: Agent = {
+      ...AGENTS[0]!,
+      id: "agent-cursor-a",
+      name: "Cura",
+      adapter: "cursor",
+      adapter_config: { model: "gpt-5.3-codex" },
+    };
+    const cursorB: Agent = {
+      ...AGENTS[0]!,
+      id: "agent-cursor-b",
+      name: "Curb",
+      adapter: "cursor",
+      adapter_config: { model: "gpt-5.3-codex" },
+    };
+    const claudeA: Agent = {
+      ...AGENTS[0]!,
+      id: "agent-claude-a",
+      name: "Clau",
+      adapter: "claude_code",
+      adapter_config: { model: "sonnet" },
+    };
+    const onSubmit = vi.fn().mockResolvedValue(undefined);
+
+    const { sockets } = await renderInShell({
+      entry: "/create",
+      serverApiLevel: 50,
+      handlers: {
+        "harness.models": () => NEVER_ANSWERED,
+      },
+      routes: [{
+        path: "create",
+        element: (
+          <TaskCreateForm
+            companyId="comp-1"
+            agents={[cursorA, cursorB, claudeA]}
+            projects={PROJECTS}
+            tasks={[]}
+            defaultAssigneeId={cursorA.id}
+            defaultTitle="Cold load create override"
+            onSubmit={onSubmit}
+          />
+        ),
+      }],
+    });
+
+    // Without overrides, Assignee is immediately enabled even while harness.models is pending.
+    const assigneeSelect = screen.getByLabelText("Assignee");
+    expect(assigneeSelect).toBeEnabled();
+
+    // Enter a custom Cursor override (`gpt-5.3-codex`) while harness.models is still pending.
+    await user.click(screen.getByText("More options"));
+    await user.click(screen.getByLabelText("Model override"));
+    await user.click(await screen.findByRole("option", { name: "Other model…" }));
+    await user.type(await screen.findByLabelText("Other model"), "gpt-5.3-codex");
+
+    // Once an override exists while harness.models is pending, Assignee is guarded.
+    expect(assigneeSelect).toBeDisabled();
+    fireEvent.change(assigneeSelect, { target: { value: claudeA.id } });
+    expect(assigneeSelect).toHaveValue(cursorA.id);
+
+    // Resolve delayed harness.models -> Assignee unlocks, live Cursor effort High is selectable,
+    // Cursor-to-Cursor preserves both, and switching to Claude clears both.
+    const harnessFrame = sockets[0]!.sent.find((f) => f.method === "harness.models");
+    expect(harnessFrame).toBeDefined();
+    await act(async () => {
+      sockets[0]!.replyOk(harnessFrame!.id, {
+        catalogs: [
+          {
+            harness: "cursor",
+            source: "discovered",
+            models: [
+              {
+                id: "gpt-5.3-codex",
+                label: "GPT-5.3 Codex",
+                effort_levels: ["low", "medium", "high"],
+                default_effort: "medium",
+                effort_model_ids: { high: "gpt-5.3-codex-high" },
+                is_default: true,
+                secondary: false,
+                source: "discovered",
+              },
+            ],
+          },
+          {
+            harness: "claude_code",
+            source: "discovered",
+            models: [
+              {
+                id: "sonnet",
+                label: "Claude Sonnet",
+                effort_levels: ["low", "medium", "high"],
+                default_effort: "medium",
+                effort_model_ids: {},
+                is_default: true,
+                secondary: false,
+                source: "discovered",
+              },
+            ],
+          },
+        ],
+      });
+    });
+
+    await waitFor(() => expect(assigneeSelect).toBeEnabled());
+
+    // Pick High effort now that live Cursor catalog arrived, then switch Cursor A -> Cursor B.
+    await user.click(await screen.findByLabelText("Effort override"));
+    const dlg = await screen.findByRole("dialog", { name: "Reasoning effort" });
+    await user.click(within(dlg).getByRole("button", { name: "High" }));
+
+    await user.selectOptions(assigneeSelect, cursorB.id);
+    await user.click(screen.getByRole("button", { name: "Create task" }));
+    expect(onSubmit).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        assignee_agent_id: cursorB.id,
+        model_override: "gpt-5.3-codex",
+        effort_override: "high",
+      }),
+    );
+
+    // Switching to incompatible Claude clears both model_override and effort_override.
+    await user.selectOptions(assigneeSelect, claudeA.id);
+    await user.click(screen.getByRole("button", { name: "Create task" }));
+    const claudePayload = onSubmit.mock.calls[onSubmit.mock.calls.length - 1]![0] as Record<string, unknown>;
+    expect(claudePayload.assignee_agent_id).toBe(claudeA.id);
+    expect(claudePayload).not.toHaveProperty("model_override");
+    expect(claudePayload).not.toHaveProperty("effort_override");
   });
 
 });

@@ -430,6 +430,10 @@ export interface TaskMetadataCardProps {
   modelCatalogs?: Partial<Record<AdapterKind, readonly ModelOption[]>> | undefined;
   /** OpenRouter catalog when the assignee runs on Pi or OpenCode with OpenRouter. */
   openRouterCatalog?: readonly ModelOption[] | undefined;
+  /** True while the initial enabled `harness.models` query has not yet settled. */
+  harnessCatalogsLoading?: boolean;
+  /** True while the initial enabled `openrouter.models` query has not yet settled. */
+  openRouterCatalogLoading?: boolean;
   /** False on an older computer or a chat task; the override controls are left out then. */
   canOverrideModel?: boolean;
 }
@@ -447,6 +451,8 @@ export function TaskMetadataCard({
   modelCatalog,
   modelCatalogs,
   openRouterCatalog,
+  harnessCatalogsLoading = false,
+  openRouterCatalogLoading = false,
   canOverrideModel = false,
 }: TaskMetadataCardProps) {
   const [optimisticByTask, setOptimisticByTask] = useState<Record<string, TaskQueueSnapshot>>({});
@@ -459,6 +465,10 @@ export function TaskMetadataCard({
   catalogsByAdapterRef.current = modelCatalogs;
   const assigneeAdapterRef = useRef<AdapterKind | null>(assignee?.adapter ?? null);
   assigneeAdapterRef.current = assignee?.adapter ?? null;
+  const harnessCatalogsLoadingRef = useRef(harnessCatalogsLoading);
+  harnessCatalogsLoadingRef.current = harnessCatalogsLoading;
+  const openRouterCatalogLoadingRef = useRef(openRouterCatalogLoading);
+  openRouterCatalogLoadingRef.current = openRouterCatalogLoading;
 
   const orOptions = useMemo<readonly ModelOption[]>(
     () =>
@@ -600,28 +610,39 @@ export function TaskMetadataCard({
             break;
           } else {
             // A newer change arrived while this patch failed. Revalidate dependent effort against
-            // the complete desired model/assignee so effort is never applied to a mismatched model.
+            // the complete desired model/assignee once relevant catalogs have settled so effort is
+            // neither applied to a mismatched model nor prematurely cleared against static fallbacks.
             const desiredAgent = queue.desired.assignee_agent_id
               ? (agentsRef.current.find((a) => a.id === queue.desired.assignee_agent_id) ?? null)
               : null;
-            // `queue.desired.model_override` is already serialized for `desiredAgent`, so pass
-            // `desiredAgent` as both source and target to revalidate effort without double-encoding.
-            const reconciled = reconcileOverridesForAgent(
-              desiredAgent,
-              desiredAgent,
-              queue.desired.model_override,
-              queue.desired.effort_override,
-              assigneeAdapterRef.current,
-              catalogRef.current,
-              catalogsByAdapterRef.current,
-              orOptionsRef.current,
-            );
-            queue.desired = {
-              ...queue.desired,
-              model_override: reconciled.model_override,
-              effort_override: reconciled.effort_override,
-            };
-            setOptimisticByTask((prev) => ({ ...prev, [targetTaskId]: queue!.desired }));
+            const desiredNeedsOr =
+              desiredAgent?.adapter === "pi" || desiredAgent?.adapter === "opencode";
+            const canRevalidateDesired =
+              !desiredAgent ||
+              desiredAgent.adapter === "http" ||
+              desiredAgent.adapter === "process" ||
+              (!harnessCatalogsLoadingRef.current &&
+                (!desiredNeedsOr || !openRouterCatalogLoadingRef.current));
+            if (canRevalidateDesired) {
+              // `queue.desired.model_override` is already serialized for `desiredAgent`, so pass
+              // `desiredAgent` as both source and target to revalidate effort without double-encoding.
+              const reconciled = reconcileOverridesForAgent(
+                desiredAgent,
+                desiredAgent,
+                queue.desired.model_override,
+                queue.desired.effort_override,
+                assigneeAdapterRef.current,
+                catalogRef.current,
+                catalogsByAdapterRef.current,
+                orOptionsRef.current,
+              );
+              queue.desired = {
+                ...queue.desired,
+                model_override: reconciled.model_override,
+                effort_override: reconciled.effort_override,
+              };
+              setOptimisticByTask((prev) => ({ ...prev, [targetTaskId]: queue!.desired }));
+            }
           }
         }
       } finally {
@@ -639,7 +660,23 @@ export function TaskMetadataCard({
     })();
   }
 
+  const hasPendingOverrides = Boolean(
+    currentSnapshot.model_override?.trim() || currentSnapshot.effort_override?.trim(),
+  );
+  const openRouterRelevant =
+    assignee?.adapter === "pi" ||
+    assignee?.adapter === "opencode" ||
+    agents.some((a) => a.adapter === "pi" || a.adapter === "opencode");
+  const reassignmentWaitingOnCatalogs =
+    canOverrideModel &&
+    task.kind !== "chat" &&
+    task.kind !== "personal" &&
+    hasPendingOverrides &&
+    (harnessCatalogsLoading || (openRouterCatalogLoading && openRouterRelevant));
+
   function handleAssigneeChange(rawValue: string) {
+    if (reassignmentWaitingOnCatalogs) return;
+
     const fields = assigneeFields(rawValue, includeTeams);
     const nextAgentId = fields.assignee_agent_id ?? null;
     const nextTeamId = includeTeams ? (fields.assignee_team_id ?? null) : null;
@@ -736,10 +773,15 @@ export function TaskMetadataCard({
         </Select>
       </Field>
 
-      {task.kind !== "personal" && <Field label="Assignee" htmlFor="task-field-assignee">
+      {task.kind !== "personal" && <Field
+        label="Assignee"
+        htmlFor="task-field-assignee"
+        hint={reassignmentWaitingOnCatalogs ? "Loading model catalogs…" : undefined}
+      >
         <Select
           id="task-field-assignee"
           value={assigneeSelectValue}
+          disabled={reassignmentWaitingOnCatalogs}
           onChange={(e) => handleAssigneeChange(e.target.value)}
         >
           <option value="">Unassigned</option>
