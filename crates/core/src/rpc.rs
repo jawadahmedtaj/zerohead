@@ -19,6 +19,7 @@ use crate::ids::*;
 use crate::instance::*;
 use crate::model::*;
 use crate::openrouter::*;
+use crate::operator::*;
 use crate::run_event::RunLogEntry;
 use crate::slash::*;
 use crate::standalone_chat::*;
@@ -139,7 +140,7 @@ impl RpcError {
 }
 
 /// Every method name, in the order of the design's table.
-pub const METHODS: [&str; 210] = [
+pub const METHODS: [&str; 216] = [
     "auth.login",
     "events.subscribe",
     "events.unsubscribe",
@@ -319,6 +320,12 @@ pub const METHODS: [&str; 210] = [
     "chat.unpair",
     "chat.set_options",
     "chat.test",
+    "operator.config_get",
+    "operator.config_set",
+    "operator.ask",
+    "operator.apply_plan",
+    "operator.cancel",
+    "operator.promote",
     "standalone_chat.list",
     "standalone_chat.get",
     "standalone_chat.create",
@@ -1943,6 +1950,18 @@ pub struct Methods {
     #[ts(rename = "standalone_chat.resolve_ui_block")]
     pub standalone_chat_resolve_ui_block:
         MethodDef<StandaloneChatResolveUiBlockParams, StandaloneChatUiBlockRecord>,
+    #[ts(rename = "operator.config_get")]
+    pub operator_config_get: MethodDef<Empty, OperatorConfigView>,
+    #[ts(rename = "operator.config_set")]
+    pub operator_config_set: MethodDef<OperatorConfig, OperatorConfigView>,
+    #[ts(rename = "operator.ask")]
+    pub operator_ask: MethodDef<OperatorAskParams, OperatorAskResult>,
+    #[ts(rename = "operator.apply_plan")]
+    pub operator_apply_plan: MethodDef<OperatorApplyPlanParams, UiBlocksResolveResult>,
+    #[ts(rename = "operator.cancel")]
+    pub operator_cancel: MethodDef<OperatorCancelParams, Empty>,
+    #[ts(rename = "operator.promote")]
+    pub operator_promote: MethodDef<OperatorPromoteParams, StandaloneChatSummary>,
     #[ts(rename = "standalone_chat.list")]
     pub standalone_chat_list: MethodDef<StandaloneChatListParams, StandaloneChatListResult>,
     #[ts(rename = "standalone_chat.get")]

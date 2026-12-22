@@ -114,7 +114,17 @@ fn probe(args: &[String]) -> Option<ExitCode> {
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     match args.as_slice() {
         ["--version"] => {
-            println!("fake-agent 1.0.0 (stand-in)");
+            if std::env::current_exe()
+                .ok()
+                .and_then(|p| p.file_stem().map(|s| s == "operator-pi"))
+                == Some(true)
+            {
+                assert!(std::env::var_os("OPENROUTER_API_KEY").is_none());
+                assert!(std::env::var_os("ZEROHEAD_MCP_TOKEN").is_none());
+                println!("1.7.0");
+            } else {
+                println!("fake-agent 1.0.0 (stand-in)");
+            }
             Some(ExitCode::SUCCESS)
         }
         ["auth" | "login", "status" | "--status"] | ["status"] => {
@@ -155,6 +165,9 @@ fn main() -> ExitCode {
     } else {
         Format::Claude
     };
+    if args.iter().any(|s| s == "--no-builtin-tools") {
+        return operator(&args).unwrap_or(ExitCode::FAILURE);
+    }
     write_report(&args, format);
     let prompt = match format {
         Format::Opencode | Format::Pi => args.last().cloned().unwrap_or_default(),
@@ -2481,4 +2494,256 @@ fn expand_cursor_env(input: &str) -> Result<String, String> {
     }
     out.push_str(rest);
     Ok(out)
+}
+
+/// Exercise the inspector over its actual private transport without a provider.
+fn operator(args: &[String]) -> Result<ExitCode, String> {
+    let prompt = read_prompt();
+    let tools = [
+        "inspect_overview",
+        "inspect_agents",
+        "inspect_tasks",
+        "inspect_spend",
+        "inspect_routines",
+        "inspect_connectors",
+        "inspect_settings",
+        "emit_operator_plan",
+    ];
+    let allowed = tools.map(|name| format!("mcp__zerohead__{name}")).join(",");
+    let private = value_of(args, "--agent-dir").unwrap();
+    let dir = std::path::Path::new(private);
+    let system = value_of(args, "--system-prompt").unwrap();
+    assert!(system.starts_with("Answer the owner's question"));
+    let expected = [
+        "--mode",
+        "json",
+        "--print",
+        "--offline",
+        "--no-session",
+        "--no-approve",
+        "--no-builtin-tools",
+        "--no-extensions",
+        "--extension",
+        "builtin:mcp",
+        "--exclude-tools",
+        "codemode,tool_search",
+        "--no-skills",
+        "--no-prompt-templates",
+        "--no-themes",
+        "--no-context-files",
+        "--tools",
+        &allowed,
+        "--agent-dir",
+        private,
+        "--model",
+        "openrouter/vendor/model",
+        "--system-prompt",
+        system,
+    ];
+    assert!(args == expected);
+    let paths = [
+        "HOME",
+        "USERPROFILE",
+        "XDG_CONFIG_HOME",
+        "XDG_CACHE_HOME",
+        "XDG_DATA_HOME",
+        "APPDATA",
+        "LOCALAPPDATA",
+        "TMPDIR",
+        "TMP",
+        "TEMP",
+        "PI_CODING_AGENT_DIR",
+    ];
+    for name in paths {
+        assert!(std::env::var(name).as_deref() == Ok(private));
+    }
+    for (key, _) in std::env::vars_os() {
+        let key = key.to_str().unwrap();
+        assert!(
+            paths.contains(&key)
+                || matches!(key, "PATH" | "OPENROUTER_API_KEY" | "ZEROHEAD_MCP_TOKEN")
+                || cfg!(windows) && key.eq_ignore_ascii_case("SystemRoot")
+        );
+    }
+    let path = std::env::var_os("PATH").unwrap();
+    assert_eq!(std::env::split_paths(&path).count(), 1);
+    assert_eq!(
+        std::fs::canonicalize(path).unwrap(),
+        std::env::current_exe()
+            .unwrap()
+            .parent()
+            .unwrap()
+            .canonicalize()
+            .unwrap()
+    );
+    assert_eq!(
+        std::env::current_dir().unwrap().canonicalize().unwrap(),
+        dir.join("work").canonicalize().unwrap()
+    );
+    assert_eq!(std::fs::read_dir(".").unwrap().count(), 0);
+    let read = |name: &str| -> Value {
+        serde_json::from_slice(&std::fs::read(dir.join(name)).unwrap()).unwrap()
+    };
+    assert!(
+        read("settings.json")
+            == json!({
+                "defaultTools": [], "packages": [], "compaction": {"enabled": false},
+                "retry": {"enabled": false, "maxRetries": 0, "provider": {"maxRetries": 0}}
+            })
+    );
+    let mcp = Mcp::from_pi_args(args)?;
+    let mut exposure = json!({"*":"hidden"});
+    for name in tools {
+        exposure[name] = json!("direct");
+    }
+    assert!(mcp.url.starts_with("http://127.0.0.1:") && mcp.url.ends_with("/inspector"));
+    assert!(
+        read("mcp.json")
+            == json!({
+                "autoEnableCodemode":false,
+                "mcpServers":{"zerohead":{
+                    "type":"http","url":mcp.url,"headers":{"Authorization":"Bearer ${ZEROHEAD_MCP_TOKEN}"},
+                    "exposure":"direct","toolExposure":exposure
+                }}
+            })
+    );
+    assert!(mcp.token().starts_with("oi_"));
+    for secret in [mcp.token(), std::env::var("OPENROUTER_API_KEY").unwrap()] {
+        assert!(!secret.is_empty() && args.iter().all(|arg| !arg.contains(&secret)));
+    }
+    let wrong = Mcp {
+        url: mcp.url.clone(),
+        authorization: "Bearer wrong".into(),
+    };
+    assert!(wrong.request("tools/list", json!({})).is_err());
+    mcp.request("initialize", json!({}))?;
+    mcp.notify("notifications/initialized")?;
+    let tools = mcp.request("tools/list", json!({}))?;
+    let names = tools["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t["name"].as_str().unwrap())
+        .collect::<Vec<_>>();
+    assert_eq!(names.len(), 8);
+    assert_eq!(
+        value_of(args, "--tools").unwrap(),
+        names
+            .iter()
+            .map(|s| format!("mcp__zerohead__{s}"))
+            .collect::<Vec<_>>()
+            .join(",")
+    );
+    let call = |name: &str, arguments: Value| {
+        mcp.request("tools/call", json!({"name":name,"arguments":arguments}))
+    };
+    for name in [
+        "task_create",
+        "present_ui",
+        "operator.apply_plan",
+        "memory_write",
+        "browser_open",
+    ] {
+        assert_eq!(call(name, json!({}))?["isError"], true);
+    }
+    let mut output = String::new();
+    for name in names.iter().take(7) {
+        let r = call(name, json!({}))?;
+        assert_eq!(r["isError"], false);
+        output.push_str(r["content"][0]["text"].as_str().unwrap());
+    }
+    for secret in [mcp.token(), std::env::var("OPENROUTER_API_KEY").unwrap()] {
+        let reflected =
+            json!({"kind":"metric_table","title":"Report","columns":["value"],"rows":[[secret]]});
+        assert_eq!(
+            call("emit_operator_plan", json!({"block":reflected}))?["isError"],
+            true
+        );
+    }
+    let question = prompt.rsplit("Owner question:\n").next().unwrap().trim();
+    pi_start();
+    match question {
+        "unknown-tool" => {
+            emit(json!({"type":"tool_execution_start","toolName":"mcp__zerohead__task_create"}))
+        }
+        "unknown-result" => emit(json!({"type":"tool_execution_end","toolName":"tool_search"})),
+        "unapproved-call" => emit(
+            json!({"type":"message_end","message":{"role":"assistant","content":[{"type":"toolCall","name":"bash"}]}}),
+        ),
+        "retry-start" => emit(json!({"type":"auto_retry_start"})),
+        "retry-end" => emit(json!({"type":"auto_retry_end","success":true})),
+        "will-retry" => emit(json!({"type":"agent_end","willRetry":true})),
+        "split-token" | "split-key" => {
+            let secret = if question == "split-token" {
+                mcp.token()
+            } else {
+                std::env::var("OPENROUTER_API_KEY").unwrap()
+            };
+            let (first, second) = secret.split_at(secret.len() / 2);
+            std::thread::sleep(Duration::from_millis(110));
+            for delta in [format!("{}{first}", "x".repeat(512)), second.into()] {
+                emit(
+                    json!({"type":"message_update","assistantMessageEvent":{"type":"text_delta","delta":delta}}),
+                );
+            }
+        }
+        _ => {}
+    }
+    if matches!(question, "mixed" | "hang" | "reject") {
+        emit(
+            json!({"type":"message_end","message":{"role":"assistant","stopReason":"toolUse",
+            "content":[],"usage":{"input":10,"output":2,"cost":{"total":0.0123}}}}),
+        );
+        if question == "reject" {
+            // Rejection of this text must still drain its paired usage event.
+            emit(
+                json!({"type":"message_end","message":{"role":"assistant","stopReason":"stop",
+                "content":"x".repeat(33000),"usage":{"input":3,"output":1,"cost":{"total":0.001}}}}),
+            );
+            return Ok(hang(Format::Pi));
+        }
+        if question == "mixed" {
+            std::thread::sleep(Duration::from_millis(110));
+            emit(json!({"type":"message_update","assistantMessageEvent":{
+                "type":"text_delta","delta":"draft ".repeat(100)}}));
+            emit(
+                json!({"type":"message_end","message":{"role":"assistant","stopReason":"stop",
+                "content":[{"type":"text","text":"Final answer"}],"usage":{"input":11,"output":5}}}),
+            );
+            pi_settle(false);
+            return Ok(ExitCode::SUCCESS);
+        }
+    }
+    if question == "hang" {
+        std::thread::sleep(Duration::from_millis(100));
+        pi_text(
+            &format!("{}\n{}\n{}", dir.display(), mcp.url, ".".repeat(512)),
+            false,
+        );
+        return Ok(hang(Format::Pi));
+    }
+    if question == "fail" {
+        eprintln!("{}", mcp.token());
+        return Ok(ExitCode::FAILURE);
+    }
+    if let Some(foreign) = question.strip_prefix("foreign ") {
+        assert_eq!(
+            call(
+                "emit_operator_plan",
+                json!({"block":{"kind":"entity_snapshot","refs":[{"kind":"team","id":foreign}]}})
+            )?["isError"],
+            true
+        );
+    }
+    let block = json!({"kind":"action_proposal","title":"Draft","operations":[{"op":"set_budget","scope":"company","monthly_limit_cents":1500},{"op":"create_team","name":"Studio"}],"impact_notes":["spoofed"]});
+    assert_eq!(
+        call("emit_operator_plan", json!({"block":block}))?["isError"],
+        false
+    );
+    if question == "refine" {
+        assert!(prompt.contains("monthly_limit_cents"));
+    }
+    pi_text(&output, true);
+    pi_settle(false);
+    Ok(ExitCode::SUCCESS)
 }

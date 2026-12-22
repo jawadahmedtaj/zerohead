@@ -488,8 +488,17 @@ impl Store {
     }
 
     pub fn create_standalone_chat(&self, new: NewStandaloneChat) -> Result<StandaloneChatSummary> {
+        self.create_chat_with_reference(new, None)
+    }
+    /// Promotion inserts a literal reference. Never execute a command or start a turn.
+    pub fn create_chat_with_reference(
+        &self,
+        new: NewStandaloneChat,
+        reference: Option<&str>,
+    ) -> Result<StandaloneChatSummary> {
         self.writable()?;
-        let conn = self.conn();
+        let mut guard = self.conn();
+        let conn = guard.transaction()?;
         if let Some(ref company_id) = new.company_id {
             ensure_company_exists(&conn, company_id)?;
         }
@@ -512,7 +521,12 @@ impl Store {
                 now,
             ],
         )?;
-        query_summary(&conn, &id)
+        if let Some(text) = reference {
+            conn.execute("INSERT INTO standalone_chat_messages(id,chat_id,role,content,status,created_at,finished_at) VALUES(?1,?2,'assistant',?3,'complete',?4,?4)",params![StandaloneChatMessageId::new().as_str(),id.as_str(),text,now])?;
+        }
+        let chat = query_summary(&conn, &id)?;
+        conn.commit()?;
+        Ok(chat)
     }
 
     pub fn get_standalone_chat_internal(

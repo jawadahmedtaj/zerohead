@@ -173,6 +173,15 @@ async fn assistant_card_is_thread_scoped_and_cannot_block() {
     assert_eq!(cards[0]["agent_id"], agent);
     assert_eq!(cards[0]["assistant_thread_id"], t);
     assert!(cards[0]["run_id"].is_string());
+    // A company assistant may still refer to its own chat thread.
+    emit(
+        &server,
+        &token,
+        json!({"kind":"entity_snapshot","refs":[{"kind":"task","id":t}]}),
+        false,
+    )
+    .await
+    .unwrap();
     client.ok("ui_blocks.resolve",json!({"company_id":c,"block_id":cards[0]["id"],"action":"submit","answers":{"plan":"b"}})).await;
     let comments = client
         .ok("tasks.comments", json!({"company_id":c,"task_id":t}))

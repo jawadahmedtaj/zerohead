@@ -15,6 +15,7 @@ pub mod hiring;
 pub mod managers;
 pub mod memory;
 pub mod openrouter;
+pub mod operator;
 mod prompt;
 pub use prompt::SKILLS_NOTICE;
 mod routines;
@@ -218,6 +219,7 @@ struct Inner {
     /// Runs that left `active` and whose end is not yet recorded (`scheduler.rs` `finish`). An
     /// update counts them as going (`update.rs`).
     ending: std::sync::atomic::AtomicUsize,
+    operators: AtomicUsize,
     /// The threads pumping events of active runs.
     pumps: Mutex<Vec<JoinHandle<()>>>,
     /// One scheduler pass at a time. An update's hold is taken under it (`update.rs`).
@@ -269,6 +271,7 @@ impl Engine {
                 memory: Mutex::default(),
                 active: Mutex::default(),
                 ending: std::sync::atomic::AtomicUsize::new(0),
+                operators: AtomicUsize::new(0),
                 pumps: Mutex::default(),
                 tick_lock: tokio::sync::Mutex::default(),
                 gate: Mutex::default(),
@@ -448,5 +451,8 @@ impl Engine {
             run.cancel.cancel();
         }
         self.idle().await;
+        while self.inner.operators.load(Ordering::Acquire) > 0 {
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
     }
 }

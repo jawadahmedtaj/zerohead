@@ -21,6 +21,7 @@ mod mcp_file;
 pub mod models;
 mod opencode;
 pub mod opencode_stream;
+pub mod operator;
 mod pi;
 pub mod pi_stream;
 pub mod platform;

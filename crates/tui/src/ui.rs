@@ -4136,6 +4136,7 @@ mod tests {
             updated_at: 1,
         });
         app.company_data.costs = Some(vec![CostSummaryRow {
+            source: None,
             agent_id: Some(AgentId::from("a1")),
             day: None,
             cost_e7: 42_500_000,
@@ -5026,6 +5027,7 @@ mod tests {
         });
         let cost = |agent: Option<&str>, day: Option<&str>, c: i64, e: i64, tin: i64, tout: i64| {
             CostSummaryRow {
+                source: None,
                 agent_id: agent.map(AgentId::from),
                 day: day.map(str::to_owned),
                 cost_e7: c,
@@ -6792,6 +6794,7 @@ mod tests {
         // Spending: costs by agent, and incidents of both.
         app.screen = Screen::Spending;
         let cost = |agent: &str| CostSummaryRow {
+            source: None,
             agent_id: Some(AgentId::from(agent)),
             day: None,
             cost_e7: 10_000_000,

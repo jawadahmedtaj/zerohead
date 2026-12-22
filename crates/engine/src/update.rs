@@ -71,7 +71,9 @@ impl Engine {
         // Read under the lock `finish` moves a run from `active` to `ending` under, so a run is
         // never in neither.
         let active = lock(&self.inner.active);
-        active.len() + self.inner.ending.load(Ordering::Acquire)
+        active.len()
+            + self.inner.ending.load(Ordering::Acquire)
+            + self.inner.operators.load(Ordering::Acquire)
     }
 
     /// Whether the server is on trial after an update.

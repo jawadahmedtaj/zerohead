@@ -22,9 +22,20 @@ fn budget(db: &CompanyDb, scope: BudgetScope, target: Option<&str>) -> Outcome<O
     }))
 }
 
-fn visible_task(db: &CompanyDb, id: &TaskId) -> Result<Task, StoreError> {
+/// Chosen by the server entry point. Never infer authority from a card ID.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Origin {
+    Agent,
+    Operator,
+}
+
+fn visible_task(db: &CompanyDb, id: &TaskId, origin: Origin) -> Result<Task, StoreError> {
     let task = db.get_task(id)?;
-    if task.kind == TaskKind::Personal {
+    let visible = match origin {
+        Origin::Agent => task.kind != TaskKind::Personal,
+        Origin::Operator => crate::operator::visible(&task),
+    };
+    if !visible {
         return Err(StoreError::NotFound("Task".into()));
     }
     Ok(task)
@@ -38,6 +49,7 @@ fn check_hiring_manager(b: &UiBlockRecord, manager: Option<&AgentId>) -> Outcome
 }
 
 struct Snapshot<'a> {
+    origin: Origin,
     db: &'a CompanyDb,
     hashes: Hashes,
 }
@@ -84,7 +96,9 @@ impl Snapshot<'_> {
 
     fn entity(&mut self, r: &EntityRef) -> Outcome<()> {
         match r {
-            EntityRef::Task { id } => self.add(format!("task:{id}"), visible_task(self.db, id)),
+            EntityRef::Task { id } => {
+                self.add(format!("task:{id}"), visible_task(self.db, id, self.origin))
+            }
             EntityRef::Agent { id } => self.agent(id),
             EntityRef::Team { id } => self.team(id),
             EntityRef::Routine { id } => self.add(format!("routine:{id}"), self.db.get_routine(id)),
@@ -114,6 +128,9 @@ impl Snapshot<'_> {
                 paused,
                 ..
             } => {
+                if self.origin == Origin::Operator {
+                    return Err(RpcError::invalid("Hiring requires a proposing agent.").into());
+                }
                 check_hiring_manager(b, manager_agent_id.as_ref())?;
                 self.agent(&b.agent_id)?;
                 if let Some(id) = team_id {
@@ -232,8 +249,13 @@ impl Snapshot<'_> {
     }
 }
 
-pub(super) fn snapshot(db: &CompanyDb, b: &UiBlockRecord) -> Outcome<(Hashes, Vec<String>)> {
+pub(super) fn snapshot(
+    db: &CompanyDb,
+    b: &UiBlockRecord,
+    origin: Origin,
+) -> Outcome<(Hashes, Vec<String>)> {
     let mut s = Snapshot {
+        origin,
         db,
         hashes: Hashes::new(),
     };
@@ -261,6 +283,7 @@ pub(super) fn apply(
     original: Hashes,
     p: &UiBlocksResolveParams,
     remote: bool,
+    origin: Origin,
 ) -> Outcome<Result<ActionProposalExecutionResult, UiBlockDriftSummary>> {
     let UiBlockPayload::ActionProposal { operations, .. } = &b.payload else {
         return Err(RpcError::invalid("Expected an action proposal.").into());
@@ -275,7 +298,7 @@ pub(super) fn apply(
     {
         return Err(RpcError::invalid("Select distinct operation indices in range.").into());
     }
-    let (current, _) = snapshot(db, b)?;
+    let (current, _) = snapshot(db, b, origin)?;
     if b.state_hash.as_ref() != Some(&hash(&current)) && !p.force_on_drift.unwrap_or(false) {
         let entries = current
             .iter()
@@ -290,7 +313,10 @@ pub(super) fn apply(
     if current.values().any(String::is_empty) {
         return Err(RpcError::invalid("Referenced entity no longer exists.").into());
     }
-    db.claim_ui_proposal(&b.id)?;
+    match origin {
+        Origin::Agent => db.claim_ui_proposal(&b.id)?,
+        Origin::Operator => state.store.claim_operator_plan(b)?,
+    }
     let mut steps = Vec::new();
     for (i, op) in operations.iter().enumerate() {
         let index = i as u32;
@@ -305,7 +331,7 @@ pub(super) fn apply(
             .as_ref()
             .is_none_or(|v| v.contains(&index))
         {
-            match execute(state, db, b, op, remote) {
+            match execute(state, db, b, op, remote, origin) {
                 Ok((entity, approval_id)) => {
                     step.status = ProposedActionStepStatus::Succeeded;
                     step.entity = entity;
@@ -347,6 +373,7 @@ fn execute(
     b: &UiBlockRecord,
     op: &ProposedAction,
     remote: bool,
+    origin: Origin,
 ) -> Outcome<(Option<EntityRef>, Option<ApprovalId>)> {
     let c = &b.company_id;
     let entity = match op {
@@ -461,7 +488,7 @@ fn execute(
             assignee_agent_id,
             assignee_team_id,
         } => {
-            visible_task(db, task_id)?;
+            visible_task(db, task_id, origin)?;
             let mut params: zerohead_core::rpc::TasksUpdateParams =
                 rpc::params(json!({"company_id":c,"task_id":task_id,"status":status}))?;
             params.assignee_agent_id = assignee_agent_id.clone().map(Some);

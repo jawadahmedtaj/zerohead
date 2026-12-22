@@ -51,15 +51,7 @@ pub(crate) fn present(
         created_at: now_ms(),
         resolved_at: None,
     };
-    let (hashes, notes) = proposals::snapshot(db, &b)?;
-    if hashes.values().any(String::is_empty) {
-        return Err(RpcError::invalid("Unknown company reference.").into());
-    }
-    if let UiBlockPayload::ActionProposal { impact_notes, .. } = &mut b.payload {
-        *impact_notes = notes;
-        b.state_hash = Some(proposals::hash(&hashes));
-        validation::size(&b.payload)?;
-    }
+    let hashes = prepare(db, &mut b, proposals::Origin::Agent)?;
     if let Some(flag) = db.insert_ui_block(&mut b, &hashes, args.wait_for_owner)? {
         state.engine.publish(
             &ctx.company_id,
@@ -154,16 +146,26 @@ pub(crate) fn resolve(
                 let (r, text) = validation::answer(&b.payload, p.answers)?;
                 (r, Some(text))
             }
-            UiBlockAction::Apply => match proposals::apply(state, &db, &b, hashes, &p, remote)? {
-                Ok(result) => (UiBlockResolution::Apply { result }, None),
-                Err(drift) => {
-                    return Ok(UiBlocksResolveResult {
-                        block: b,
-                        drifted: true,
-                        drift: Some(drift),
-                    });
+            UiBlockAction::Apply => {
+                match proposals::apply(
+                    state,
+                    &db,
+                    &b,
+                    hashes,
+                    &p,
+                    remote,
+                    proposals::Origin::Agent,
+                )? {
+                    Ok(result) => (UiBlockResolution::Apply { result }, None),
+                    Err(drift) => {
+                        return Ok(UiBlocksResolveResult {
+                            block: b,
+                            drifted: true,
+                            drift: Some(drift),
+                        });
+                    }
                 }
-            },
+            }
         };
         b.resolution = Some(resolution);
         b.status = if p.action == UiBlockAction::Dismiss {
@@ -288,4 +290,116 @@ pub(crate) async fn resolve_chat(
             });
     }
     Ok(b)
+}
+
+fn prepare(
+    db: &CompanyDb,
+    b: &mut UiBlockRecord,
+    origin: proposals::Origin,
+) -> Outcome<proposals::Hashes> {
+    let (hashes, notes) = proposals::snapshot(db, b, origin)?;
+    if hashes.values().any(String::is_empty) {
+        return Err(RpcError::invalid("Unknown company reference.").into());
+    }
+    if let UiBlockPayload::ActionProposal { impact_notes, .. } = &mut b.payload {
+        *impact_notes = notes;
+        b.state_hash = Some(proposals::hash(&hashes));
+        validation::size(&b.payload)?;
+    }
+    Ok(hashes)
+}
+
+/// Kept only by the requesting connection. Never put these cards into
+/// company lists, broadcasts, Inbox or the general ui_blocks.resolve path.
+pub(crate) struct Plan {
+    pub block: UiBlockRecord,
+    hashes: proposals::Hashes,
+}
+impl Plan {
+    pub fn new(
+        db: &CompanyDb,
+        company: &CompanyId,
+        turn: &RunId,
+        mut payload: UiBlockPayload,
+    ) -> Outcome<Self> {
+        validation::validate(&mut payload)?;
+        match &payload {
+            UiBlockPayload::EntitySnapshot { .. } | UiBlockPayload::MetricTable { .. } => {}
+            UiBlockPayload::ActionProposal { .. } => {}
+            _ => return Err(RpcError::invalid("Unsupported operator card.").into()),
+        }
+        let mut block = UiBlockRecord {
+            id: UiBlockId::new(),
+            company_id: company.clone(),
+            run_id: turn.clone(),
+            agent_id: "operator".into(),
+            task_id: None,
+            assistant_thread_id: None,
+            comment_id: None,
+            assistant_message_id: None,
+            inbox_item_id: None,
+            kind: payload.kind(),
+            status: UiBlockStatus::Active,
+            payload,
+            state_hash: None,
+            resolution: None,
+            created_at: now_ms(),
+            resolved_at: None,
+        };
+        let hashes = prepare(db, &mut block, proposals::Origin::Operator)?;
+        Ok(Self { block, hashes })
+    }
+
+    pub fn apply(
+        &mut self,
+        state: &AppState,
+        p: OperatorApplyPlanParams,
+        remote: bool,
+    ) -> Outcome<UiBlocksResolveResult> {
+        let b = &mut self.block;
+        if b.kind != UiBlockKind::ActionProposal
+            || p.company_id != b.company_id
+            || p.plan_id != b.id
+        {
+            return Err(RpcError::not_found("Plan").into());
+        }
+        let db = state.store.company(&p.company_id)?;
+        if b.status == UiBlockStatus::Active {
+            let params = UiBlocksResolveParams {
+                company_id: p.company_id,
+                block_id: p.plan_id,
+                action: UiBlockAction::Apply,
+                answers: None,
+                selected_op_indices: Some(p.selected_op_indices),
+                force_on_drift: p.force_on_drift,
+            };
+            match proposals::apply(
+                state,
+                &db,
+                b,
+                self.hashes.clone(),
+                &params,
+                remote,
+                proposals::Origin::Operator,
+            )? {
+                Ok(result) => {
+                    b.resolution = Some(UiBlockResolution::Apply { result });
+                    b.status = UiBlockStatus::Resolved;
+                    b.resolved_at = Some(now_ms());
+                }
+                Err(drift) => {
+                    return Ok(UiBlocksResolveResult {
+                        block: b.clone(),
+                        drifted: true,
+                        drift: Some(drift),
+                    });
+                }
+            }
+        }
+        Ok(UiBlocksResolveResult {
+            block: b.clone(),
+            drifted: false,
+            drift: None,
+        })
+    }
 }

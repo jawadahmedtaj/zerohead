@@ -709,6 +709,7 @@ fn costs_body(app: &AppState, width: usize, palette: &Palette) -> Vec<Line<'stat
                     || format!("Agent {}", id.as_str().chars().take(8).collect::<String>()),
                     |a| clean(&a.name),
                 ),
+                None if row.source.as_deref() == Some("operator") => "Operator".into(),
                 None => "No agent".into(),
             };
             (name, row)
@@ -720,7 +721,13 @@ fn costs_body(app: &AppState, width: usize, palette: &Palette) -> Vec<Line<'stat
     days.sort_by(|a, b| b.day.cmp(&a.day));
     let day_entries = days
         .into_iter()
-        .map(|row| (row.day.clone().unwrap_or_else(|| "Unknown day".into()), row))
+        .map(|row| {
+            let mut label = row.day.clone().unwrap_or_else(|| "Unknown day".into());
+            if row.source.as_deref() == Some("operator") {
+                label.push_str(" · Operator");
+            }
+            (label, row)
+        })
         .collect();
     lines.extend(cost_table("By day (UTC)", day_entries, width, palette));
     lines
@@ -927,5 +934,42 @@ fn append_cooldowns_section(
             ),
             palette,
         ));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn operator_and_other_spend_on_the_same_utc_day_are_distinct() {
+        let mut app = AppState::default();
+        let sp = &mut app.spending;
+        sp.costs_for = Some(sp.period);
+        let ordinary = CostSummaryRow {
+            source: None,
+            agent_id: None,
+            day: Some("2026-11-27".into()),
+            cost_e7: 2000000,
+            estimated_cost_e7: 0,
+            unpriced_input_tokens: 0,
+            unpriced_output_tokens: 0,
+        };
+        let operator = CostSummaryRow {
+            source: Some("operator".into()),
+            cost_e7: 5000000,
+            ..ordinary.clone()
+        };
+        sp.by_day = vec![ordinary, operator];
+        sp.by_agent = sp.by_day.clone();
+        let palette = Palette::for_state(crate::theme::ColorMode::Plain, None);
+        let rows: Vec<_> = costs_body(&app, 80, &palette)
+            .into_iter()
+            .map(|line| line.to_string())
+            .filter(|line| line.contains("2026-11-27"))
+            .collect();
+        assert_eq!(rows.len(), 2);
+        assert!(!rows[0].contains("Operator") && rows[0].contains("$0.20"));
+        assert!(rows[1].contains("2026-11-27 · Operator") && rows[1].contains("$0.50"));
     }
 }

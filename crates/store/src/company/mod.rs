@@ -100,6 +100,7 @@ pub(crate) const MIGRATIONS: &[&str] = &[
 ];
 
 pub struct CompanyDb {
+    ledger: Option<crate::operator::Ledger>,
     conn: Mutex<Connection>,
 }
 
@@ -279,14 +280,33 @@ impl CompanyDb {
         Ok(Self::from_conn(conn))
     }
 
+    pub(crate) fn with_ledger(
+        mut self,
+        conn: std::sync::Arc<Mutex<Connection>>,
+        id: zerohead_core::CompanyId,
+    ) -> Self {
+        self.ledger = Some(crate::operator::Ledger(conn, id));
+        self
+    }
     pub(crate) fn from_conn(conn: Connection) -> Self {
         Self {
             conn: Mutex::new(conn),
+            ledger: None,
         }
     }
 
     fn conn(&self) -> MutexGuard<'_, Connection> {
         self.conn.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Counts only. No approval bodies or owner messages enter the inspector.
+    pub fn inspector_counts(&self) -> Result<(u32, u32)> {
+        Ok(self.conn().query_row(
+            "SELECT (SELECT count(*) FROM approvals WHERE status='pending'),
+                    (SELECT count(*) FROM inbox_items WHERE done_at IS NULL AND read_at IS NULL)",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?)
     }
 
     // Projects

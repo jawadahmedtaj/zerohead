@@ -15,6 +15,7 @@ mod harness;
 mod instance;
 mod models;
 mod openrouter;
+mod operator;
 mod personal_skills;
 mod push;
 mod secret;
@@ -53,6 +54,7 @@ pub use connect::{StoredConnectDevice, UNNAMED_CONNECT_DEVICE};
 pub use instance::Store;
 pub use models::CachedModelCatalog;
 pub use openrouter::StoredOpenRouterConfig;
+pub use operator::OperatorUsage;
 pub use push::{StoredSubscription, VAPID_PRIVATE_SETTING};
 pub use secret::new_token;
 pub use standalone_chat::{
