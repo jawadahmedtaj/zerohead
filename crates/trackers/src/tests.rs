@@ -46,7 +46,8 @@ async fn linear(headers: HeaderMap, Json(req): Json<Value>) -> Json<Value> {
         json!({"teams":page(json!([{"id":"t","name":"Team"}]))})
     } else if query.contains("issueUpdate") {
         assert_eq!(vars, &json!({"id":"i","stateId":"s"}));
-        json!({"issueUpdate":{"success":true}})
+        assert!(query.contains("issue{updatedAt}"));
+        json!({"issueUpdate":{"success":true,"issue":{"updatedAt":"1970-01-01T00:00:03Z"}}})
     } else if query.contains("commentCreate") {
         assert_eq!(vars, &json!({"issueId":"i","body":"Hello"}));
         json!({"commentCreate":{"success":true,"comment":{"id":"c"}}})
@@ -101,7 +102,7 @@ async fn clickup(headers: HeaderMap, method: Method, uri: Uri, body: Bytes) -> J
                 serde_json::from_slice::<Value>(&body).unwrap()["status"],
                 "Open"
             );
-            json!({"id":"i"})
+            json!({"id":"i","date_updated":"3000"})
         }
         _ => panic!("unexpected endpoint {uri}"),
     })
@@ -144,9 +145,11 @@ async fn direct_discovery_incremental_pages_comments_and_mutations() {
         assert_eq!(ticket.key, "ENG-123");
         assert_eq!(ticket.priority, Some(TaskPriority::High));
         assert_eq!(ticket.comments[0].body, "Hello");
-        p.push_status(&auth_api, &ticket.id, &c.states[0])
+        let receipt = p
+            .push_status(&auth_api, &ticket.id, &c.states[0])
             .await
             .unwrap();
+        assert_eq!(receipt.external_updated_at, Some(3000));
         assert_eq!(
             p.push_comment(&auth_api, &ticket.id, "Hello")
                 .await

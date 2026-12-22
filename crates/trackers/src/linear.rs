@@ -230,7 +230,7 @@ impl TrackerProvider for Linear {
         let data = self
             .query(
                 auth,
-                "mutation Status($id:String!,$stateId:String!){issueUpdate(id:$id,input:{stateId:$stateId}){success}}",
+                "mutation Status($id:String!,$stateId:String!){issueUpdate(id:$id,input:{stateId:$stateId}){success issue{updatedAt}}}",
                 json!({"id":external_id,"stateId":state.id}),
                 &mut budget,
             )
@@ -239,6 +239,10 @@ impl TrackerProvider for Linear {
             return Err(TrackerError::Invalid);
         }
         Ok(TrackerPushReceipt {
+            external_updated_at: data["issueUpdate"]["issue"]["updatedAt"]
+                .as_str()
+                .and_then(|s| s.parse::<jiff::Timestamp>().ok())
+                .map(|t| t.as_millisecond()),
             external_comment_id: None,
         })
     }
@@ -262,6 +266,7 @@ impl TrackerProvider for Linear {
             return Err(TrackerError::Invalid);
         }
         Ok(TrackerPushReceipt {
+            external_updated_at: None,
             external_comment_id: Some(field(&data["commentCreate"]["comment"], "id")?),
         })
     }

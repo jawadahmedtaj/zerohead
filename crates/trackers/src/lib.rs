@@ -96,6 +96,8 @@ pub struct TrackerPullBatch {
 
 #[derive(Debug)]
 pub struct TrackerPushReceipt {
+    /// Provider clock, in milliseconds. A delayed pull may predate a successful status write.
+    pub external_updated_at: Option<i64>,
     pub external_comment_id: Option<String>,
 }
 

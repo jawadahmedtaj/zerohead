@@ -242,6 +242,9 @@ impl TrackerProvider for ClickUp {
             return Err(TrackerError::Invalid);
         }
         Ok(TrackerPushReceipt {
+            external_updated_at: field(&task, "date_updated")
+                .ok()
+                .and_then(|s| s.parse().ok()),
             external_comment_id: None,
         })
     }
@@ -262,6 +265,7 @@ impl TrackerProvider for ClickUp {
             .json(&json!({"comment_text":body,"notify_all":false}));
         let data = self.0.send(auth, req, &mut budget).await?;
         Ok(TrackerPushReceipt {
+            external_updated_at: None,
             external_comment_id: Some(field(&data, "id")?),
         })
     }

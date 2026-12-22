@@ -307,7 +307,7 @@ impl CompanyDb {
     pub fn tracker_summaries(&self, task: &TaskId) -> Result<Vec<TaskTrackerLinkSummary>> {
         let conn = self.conn();
         Ok(conn
-            .prepare("SELECT l.*,i.name,i.kind FROM tracker_task_links l JOIN tracker_integrations i ON i.id=l.integration_id WHERE l.task_id=? ORDER BY l.id")?
+            .prepare("SELECT l.*,coalesce(l.last_pushed_status,l.external_status) AS effective_status,i.name,i.kind FROM tracker_task_links l JOIN tracker_integrations i ON i.id=l.integration_id WHERE l.task_id=? ORDER BY l.id")?
             .query_map([task.as_str()], |r| {
                 Ok(TaskTrackerLinkSummary {
                     integration_id: get_id(r, "integration_id")?,
@@ -316,7 +316,7 @@ impl CompanyDb {
                     external_id: r.get("external_id")?,
                     external_key: r.get("external_key")?,
                     external_url: r.get("external_url")?,
-                    external_status: r.get("external_status")?,
+                    external_status: r.get("effective_status")?,
                     sync_state: get_enum(r, "sync_state")?,
                     last_error: r.get("last_error")?,
                     last_synced_at: r.get("last_synced_at")?,
@@ -406,6 +406,47 @@ fn insert_echo(
     Ok(())
 }
 
+const UNCONFIRMED_COMMENT: &str = "Tracker comment delivery unconfirmed";
+
+/// A pull can supply a lost receipt. Bind the provider ID once so subsequent
+/// edits to the same remote comment are still recognized as echoes.
+fn reconcile_comment(
+    conn: &Connection,
+    link: &TrackerTaskLinkId,
+    external: &str,
+    hash: &str,
+) -> Result<()> {
+    let recovered = conn.query_row(
+        "UPDATE tracker_comment_echoes SET external_comment_id=?2
+         WHERE link_id=?1 AND content_hash=?3 AND external_comment_id IS NULL
+         AND NOT EXISTS (SELECT 1 FROM tracker_comment_echoes WHERE link_id=?1 AND external_comment_id=?2)
+         RETURNING id,source_comment_id,created_at",
+        params![link.as_str(),external,hash],
+        |r| Ok((r.get::<_,i64>(0)?, r.get::<_,String>(1)?, r.get::<_,i64>(2)?)),
+    ).optional()?;
+    if let Some((id, source, claimed_at)) = recovered {
+        // A late receipt must not clear a newer failure or replace a later success.
+        let changed = conn.execute(
+            "UPDATE tracker_task_links SET last_pushed_comment_id=?2,last_pushed_at=?3,
+             last_outbound_hash=?4,last_error=NULL WHERE id=?1 AND last_error=?5
+             AND NOT EXISTS (SELECT 1 FROM tracker_comment_echoes
+                WHERE link_id=?1 AND external_comment_id IS NULL AND id>?6)",
+            params![
+                link.as_str(),
+                source,
+                claimed_at,
+                hash,
+                UNCONFIRMED_COMMENT,
+                id
+            ],
+        )?;
+        if changed != 0 {
+            refresh_tracker_state(conn, link)?;
+        }
+    }
+    Ok(())
+}
+
 /// One ticket and its bounded comments, committed with all deduplication records.
 pub struct TrackerImport {
     pub revision: i64,
@@ -488,6 +529,7 @@ impl CompanyDb {
         let mut comments = Vec::new();
         for (external, hash, body) in input.comments {
             if echo(&tx, &l.id, Some(&external), &hash)? {
+                reconcile_comment(&tx, &l.id, &external, &hash)?;
                 continue;
             }
             let comment = TaskComment {
@@ -723,6 +765,7 @@ impl CompanyDb {
         approval: Option<&ApprovalId>,
         status_version: Option<i64>,
         revision: i64,
+        comment: Option<(&CommentId, &str)>,
     ) -> Result<()> {
         let mut conn = self.conn();
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -740,14 +783,27 @@ impl CompanyDb {
             )?)?,
             _ => return Err(StoreError::Invalid("missing tracker authorization".into())),
         }
+        let unknown = match (status_version, comment) {
+            (None, Some((source, hash))) => {
+                if echo(&tx, id, None, hash)? {
+                    return Err(StoreError::Conflict(
+                        "tracker comment already claimed".into(),
+                    ));
+                }
+                insert_echo(&tx, id, None, hash, source)?;
+                UNCONFIRMED_COMMENT
+            }
+            (Some(_), None) => "Tracker write outcome unknown",
+            _ => return Err(StoreError::Invalid("invalid tracker write".into())),
+        };
         changed(tx.execute(
-            "UPDATE tracker_task_links SET sync_state='error',last_error='Tracker write outcome unknown',updated_at=?1
+            "UPDATE tracker_task_links SET sync_state='error',last_error=?5,updated_at=?1
             WHERE id=?2 AND EXISTS(SELECT 1 FROM tasks WHERE id=task_id AND kind='work' AND (?3 IS NULL OR status_version=?3))
             AND EXISTS(SELECT 1 FROM tracker_integrations i JOIN tracker_mappings m ON i.id=m.integration_id
                 WHERE i.id=tracker_task_links.integration_id AND i.updated_at=?4
                 AND m.external_container_id=tracker_task_links.external_container_id
                 AND CASE WHEN ?3 IS NULL THEN i.push_comments_enabled ELSE i.push_status_enabled END=1)",
-            params![now, id.as_str(), status_version, revision],
+            params![now, id.as_str(), status_version, revision, unknown],
         )?)?;
         tx.commit()?;
         Ok(())
@@ -759,6 +815,7 @@ impl CompanyDb {
         request: &TrackerWriteRequest,
         hash: &str,
         receipt: std::result::Result<Option<&str>, &str>,
+        external_updated_at: Option<i64>,
     ) -> Result<()> {
         let mut conn = self.conn();
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -770,20 +827,29 @@ impl CompanyDb {
                         external_state_id, ..
                     } => (Some(external_state_id.as_str()), None),
                     TrackerWriteAction::PostComment { comment_id, .. } => {
-                        insert_echo(&tx, id, external, hash, comment_id)?;
+                        changed(tx.execute(
+                            "UPDATE tracker_comment_echoes SET external_comment_id=?1
+                             WHERE link_id=?2 AND content_hash=?3 AND source_comment_id=?4 AND external_comment_id IS NULL",
+                            params![external,id.as_str(),hash,comment_id.as_str()],
+                        )?)?;
                         (None, Some(comment_id.as_str()))
                     }
                 };
                 changed(tx.execute(
                     "UPDATE tracker_task_links SET last_outbound_hash=?2,last_pushed_at=?3,last_synced_at=?3,
                     last_pushed_status=coalesce(?4,last_pushed_status),last_pushed_comment_id=coalesce(?5,last_pushed_comment_id),
+                    external_updated_at=max(external_updated_at,coalesce(?6,external_updated_at)),
                     last_error=NULL WHERE id=?1",
-                    params![id.as_str(), hash, now, status, comment],
+                    params![id.as_str(), hash, now, status, comment, external_updated_at],
                 )?)?;
                 refresh_tracker_state(&tx, id)?;
                 "tracker.write_sent"
             }
             Err(error) => {
+                let error = match request.action {
+                    TrackerWriteAction::PostComment { .. } => UNCONFIRMED_COMMENT,
+                    TrackerWriteAction::UpdateStatus { .. } => error,
+                };
                 changed(tx.execute(
                     "UPDATE tracker_task_links SET sync_state='error',last_error=?,updated_at=? WHERE id=?",
                     params![error, now, id.as_str()],

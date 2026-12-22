@@ -15,6 +15,8 @@ struct Remote {
     peak: usize,
     writes: usize,
     fail: bool,
+    lose_comment_receipt: bool,
+    updated: i64,
     status: String,
     comments: Vec<Value>,
     title: String,
@@ -42,7 +44,7 @@ async fn endpoint(
     }
     let data = match (method, uri.path()) {
         (Method::GET, "/list/1/task") => json!({"last_page":true,"tasks":[{
-            "name":r.title,"description":"é".repeat(20_000),"id":"item","date_updated":"12345","url":"https://app.clickup.com/t/item",
+            "name":r.title,"description":"é".repeat(20_000),"id":"item","date_updated":r.updated.to_string(),"url":"https://app.clickup.com/t/item",
             "status":{"id":r.status,"status":r.status}
         }]}),
         (Method::GET, "/task/item/comment") => json!({"comments":r.comments}),
@@ -52,14 +54,19 @@ async fn endpoint(
                 .unwrap()
                 .into();
             r.writes += 1;
-            json!({"id":"item"})
+            r.updated += 1;
+            json!({"id":"item","date_updated":r.updated.to_string()})
         }
         (Method::POST, "/task/item/comment") => {
             let text = serde_json::from_slice::<Value>(&body).unwrap()["comment_text"].clone();
             r.writes += 1;
             let id = r.writes.to_string();
             r.comments.push(json!({"id":id,"comment_text":text}));
-            json!({"id":id})
+            if r.lose_comment_receipt {
+                json!({})
+            } else {
+                json!({"id":id})
+            }
         }
         _ => panic!("unexpected request {uri}"),
     };
@@ -178,6 +185,7 @@ impl Fixture {
         let engine = Engine::new(store, Default::default());
         let remote = Arc::new(Mutex::new(Remote {
             title: "First".into(),
+            updated: 12345,
             status: "open".into(),
             ..Default::default()
         }));
@@ -200,6 +208,28 @@ impl Fixture {
     async fn sync(&self) {
         self.engine
             .sync_tracker(&self.company, &self.id)
+            .await
+            .unwrap();
+    }
+    fn enable_pull(&self, enabled: bool) {
+        let mut config = self.db.stored_tracker(&self.id).unwrap();
+        config.integration.pull_enabled = enabled;
+        self.db.save_tracker(&config, None).unwrap();
+    }
+    fn snapshot(&self, status: &str, updated: i64) {
+        let mut r = lock(&self.remote);
+        r.status = status.to_owned();
+        r.updated = updated;
+    }
+    async fn approve_status(&self) {
+        let approvals = self.approvals();
+        assert_eq!(approvals.len(), 1);
+        let id = &approvals[0].id;
+        self.engine
+            .decide_approval(&self.company, id, ApprovalDecision::Approved, None)
+            .unwrap();
+        self.engine
+            .execute_approved_tracker_write(&self.company, id)
             .await
             .unwrap();
     }
@@ -586,4 +616,147 @@ async fn mapping_and_credential_changes_fail_closed_and_preserve_company_data() 
     f.db.delete_tracker(&f.id).unwrap();
     assert!(f.db.tracker_summaries(&task.id).unwrap().is_empty());
     assert!(f.db.get_task(&task.id).is_ok());
+}
+
+#[tokio::test]
+async fn saved_comment_with_lost_receipt_reconciles_by_fingerprint_then_id() {
+    let f = Fixture::new(TrackerSyncMode::AutoSync).await;
+    f.sync().await;
+    f.enable_pull(false);
+    let link = f.link();
+    f.comment();
+    let source = f.db.list_comments(&link.task_id).unwrap().remove(0);
+    let wakeups = f.db.pending_wakeups().unwrap().len();
+    lock(&f.remote).lose_comment_receipt = true;
+    f.engine.sync_tracker(&f.company, &f.id).await.unwrap_err();
+    assert_eq!(lock(&f.remote).comments.len(), 1);
+    assert_eq!(f.link().sync_state, TrackerLinkSyncState::Error);
+    assert!(
+        f.db.tracker_echo(&link.id, None, &comment_hash("Hello world"))
+            .unwrap()
+    );
+    f.sync().await;
+    f.enable_pull(true);
+    lock(&f.remote).comments[0]["comment_text"] = json!("Hello world");
+    f.webhook().await.unwrap();
+    assert_eq!(f.link().last_pushed_comment_id, Some(source.id));
+    assert_eq!(f.link().sync_state, TrackerLinkSyncState::Synced);
+    assert!(f.link().last_error.is_none());
+    lock(&f.remote).comments[0]["comment_text"] = json!("edited after recovery");
+    f.sync().await;
+    assert_eq!(lock(&f.remote).writes, 1);
+    assert_eq!(f.db.list_comments(&link.task_id).unwrap().len(), 1);
+    assert_eq!(f.count("comment.created"), 1);
+    assert_eq!(f.db.pending_wakeups().unwrap().len(), wakeups);
+}
+
+#[tokio::test]
+async fn status_reversal_before_pull_is_sent_once_and_stale_snapshots_are_ignored() {
+    for mode in [TrackerSyncMode::AutoSync, TrackerSyncMode::ApprovalRequired] {
+        let f = Fixture::new(mode).await;
+        f.sync().await;
+        let task = f.link().task_id;
+        f.enable_pull(false);
+        for (status, target) in [
+            (TaskStatus::InProgress, "active"),
+            (TaskStatus::Todo, "open"),
+        ] {
+            f.status(status);
+            f.sync().await;
+            if mode == TrackerSyncMode::ApprovalRequired {
+                f.approve_status().await;
+            }
+            assert_eq!(lock(&f.remote).status, target);
+            assert_eq!(
+                f.db.tracker_summaries(&task).unwrap()[0].external_status,
+                target
+            );
+        }
+        f.enable_pull(true);
+        let wakeups = f.db.pending_wakeups().unwrap().len();
+        // A delayed copy of the first push can be newer than the last actual pull.
+        for (status, updated) in [("active", 12346), ("open", 12347), ("active", 12346)] {
+            f.snapshot(status, updated);
+            f.webhook().await.unwrap();
+            assert_eq!(f.db.get_task(&task).unwrap().status, TaskStatus::Todo);
+        }
+        f.snapshot("open", 12347);
+        f.sync().await;
+        assert_eq!(f.count("task.updated"), 2);
+        assert_eq!(f.db.pending_wakeups().unwrap().len(), wakeups);
+        assert_eq!(lock(&f.remote).writes, 2);
+        assert!(f.approvals().is_empty());
+    }
+}
+
+#[tokio::test]
+async fn newer_remote_reversal_invalidates_unobserved_push_and_both_hashes() {
+    let f = Fixture::new(TrackerSyncMode::AutoSync).await;
+    f.sync().await;
+    let task = f.link().task_id;
+    f.status(TaskStatus::InProgress);
+    f.engine.poll_trackers().await;
+    assert_eq!(lock(&f.remote).writes, 1);
+    // First a stale copy of the original ticket, then a real remote change back.
+    f.snapshot("open", 12345);
+    f.webhook().await.unwrap();
+    assert_eq!(f.db.get_task(&task).unwrap().status, TaskStatus::InProgress);
+    f.snapshot("open", 12347);
+    f.sync().await;
+    assert_eq!(f.db.get_task(&task).unwrap().status, TaskStatus::Todo);
+    assert!(f.link().last_pushed_status.is_none());
+    assert!(f.link().last_outbound_hash.is_none());
+    f.snapshot("active", 12348);
+    f.sync().await;
+    assert_eq!(f.db.get_task(&task).unwrap().status, TaskStatus::InProgress);
+    f.snapshot("open", 12349);
+    f.sync().await;
+    assert_eq!(f.db.get_task(&task).unwrap().status, TaskStatus::Todo);
+    f.sync().await;
+    assert_eq!(f.count("task.updated"), 4);
+    assert_eq!(lock(&f.remote).writes, 1);
+}
+
+#[tokio::test]
+async fn approval_and_echo_reservation_commit_together_even_without_finish() {
+    let f = Fixture::new(TrackerSyncMode::ApprovalRequired).await;
+    f.sync().await;
+    f.comment();
+    f.sync().await;
+    let approval = f.approvals().pop().unwrap().id;
+    f.engine
+        .decide_approval(&f.company, &approval, ApprovalDecision::Approved, None)
+        .unwrap();
+    let (link, version, request) = f.db.approved_tracker_write(&approval).unwrap();
+    let TrackerWriteAction::PostComment { body, comment_id } = request.action else {
+        panic!("expected comment approval");
+    };
+    let hash = comment_hash(&body);
+    let revision = f.db.stored_tracker(&f.id).unwrap().integration.updated_at;
+    let claim = |revision| {
+        f.db.claim_tracker_write(
+            &link,
+            None,
+            Some(&approval),
+            version,
+            revision,
+            Some((&comment_id, &hash)),
+        )
+    };
+    // A stale configuration must roll back both the approval claim and the reservation.
+    assert!(claim(revision - 1).is_err());
+    assert!(!f.db.tracker_echo(&link, None, &hash).unwrap());
+    claim(revision).unwrap();
+    assert!(f.db.tracker_echo(&link, None, &hash).unwrap());
+    assert!(f.db.approved_tracker_write(&approval).is_err());
+
+    // Simulate exiting after delivery, before either success or failure was recorded.
+    lock(&f.remote)
+        .comments
+        .push(json!({"id":"saved","comment_text":body}));
+    f.sync().await;
+    assert_eq!(f.link().last_pushed_comment_id, Some(comment_id));
+    assert_eq!(f.link().sync_state, TrackerLinkSyncState::Synced);
+    assert_eq!(f.count("comment.created"), 1);
+    assert_eq!(lock(&f.remote).writes, 0);
 }

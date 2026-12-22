@@ -351,12 +351,15 @@ impl Session<'_> {
         if create && self.db.tracker_excluded(&i.id, &t.id)? {
             return Ok(());
         }
-        if existing
-            .as_ref()
-            .is_some_and(|l| l.external_updated_at > t.updated_at)
-        {
-            return Ok(());
-        }
+        // A read replica can lag a successful write. Keep the previous snapshot
+        // for comparison until the push is observed, but still reconcile comments.
+        let stale_snapshot = existing.as_ref().is_some_and(|l| {
+            t.updated_at < l.external_updated_at
+                || (t.updated_at == l.external_updated_at
+                    && l.last_pushed_status
+                        .as_ref()
+                        .is_some_and(|id| id != &t.state.id))
+        });
         let status = self
             .states(m)
             .find(|s| {
@@ -408,7 +411,7 @@ impl Session<'_> {
             if let Some(agent) = &m.assignee_agent_id {
                 self.db.get_working_agent(agent)?;
             }
-        } else {
+        } else if !stale_snapshot {
             let current = self.db.get_task(&link.task_id)?;
             if current.kind != TaskKind::Work {
                 return Err(stale());
@@ -428,19 +431,27 @@ impl Session<'_> {
                             link.last_inbound_hash.as_ref()
                                 == Some(&task_hash(&title, &description, s.task_status, priority))
                         }));
+            // A newer remote change supersedes the unobserved write even if it
+            // returns to the exact snapshot from before the write.
+            if !pushed && (link.last_pushed_status.is_some() || link.external_status != t.state.id)
+            {
+                link.last_outbound_hash = None;
+                if link.last_pushed_status.is_some() {
+                    link.last_inbound_hash = None;
+                }
+            }
+            link.last_pushed_status = None;
             update =
                 !seen(&link, &hash) && !status_echo && !(same_content && current.status == status);
-            if !pushed && link.external_status != t.state.id {
-                link.last_pushed_status = None;
-                link.last_outbound_hash = None;
-            }
         }
-        link.external_key = t.key;
-        link.external_url = t.url;
-        link.external_container_id = t.container_id;
-        link.external_status = t.state.id;
-        link.external_updated_at = t.updated_at;
-        link.last_inbound_hash = Some(hash);
+        if !stale_snapshot {
+            link.external_key = t.key;
+            link.external_url = t.url;
+            link.external_container_id = t.container_id;
+            link.external_status = t.state.id;
+            link.external_updated_at = t.updated_at;
+            link.last_inbound_hash = Some(hash);
+        }
         link.last_synced_at = Some(now);
         let task = NewTask {
             title,
@@ -519,9 +530,8 @@ impl Session<'_> {
                 let Some(state) = self.states(m).find(|s| s.task_status == t.status) else {
                     return Ok(None);
                 };
-                if state.external_state_id == l.external_status
-                    || l.last_pushed_status.as_ref() == Some(&state.external_state_id)
-                {
+                let effective = l.last_pushed_status.as_ref().unwrap_or(&l.external_status);
+                if &state.external_state_id == effective {
                     return Ok(None);
                 }
                 (
@@ -552,7 +562,13 @@ impl Session<'_> {
             }
             _ => return Ok(None),
         };
-        if seen(l, &hash) {
+        // Only a reversal can deliberately revisit the pre-push inbound hash.
+        // The last outbound hash remains protected in every case.
+        let reversal = matches!(&action, TrackerWriteAction::UpdateStatus { external_state_id, .. }
+            if l.last_pushed_status.is_some() && external_state_id == &l.external_status);
+        if l.last_outbound_hash.as_ref() == Some(&hash)
+            || (!reversal && l.last_inbound_hash.as_ref() == Some(&hash))
+        {
             return Ok(None);
         }
         Ok(Some((
@@ -618,6 +634,10 @@ impl Session<'_> {
                 approval,
                 version,
                 self.stored.integration.updated_at,
+                match &request.action {
+                    TrackerWriteAction::PostComment { comment_id, .. } => Some((comment_id, hash)),
+                    TrackerWriteAction::UpdateStatus { .. } => None,
+                },
             )?;
         }
         let result = match &request.action {
@@ -649,6 +669,7 @@ impl Session<'_> {
                 .as_ref()
                 .map(|r| r.external_comment_id.as_deref())
                 .map_err(|_| "Tracker write failed"),
+            result.as_ref().ok().and_then(|r| r.external_updated_at),
         )?;
         result
             .map(|_| ())

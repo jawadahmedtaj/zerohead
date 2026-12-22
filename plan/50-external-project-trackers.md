@@ -61,6 +61,12 @@ Quote external text as untrusted data and bound titles, descriptions and comment
 Hash the JSON array of whitespace-normalized title and description, mapped status
 and priority with SHA-256 in both directions. Skip edits for either recorded hash,
 a pushed status returning alone or an unchanged local task. Still inspect comments.
+A successful status push takes precedence over the last pull until observed.
+Retain the pulled hash to recognize status-only echoes after a local title edit.
+Allow a deliberate reversal to the earlier status. Use the provider's update time
+when supplied to ignore delayed snapshots. A newer, divergent remote status
+supersedes the push even if it returns to the previous inbound hash.
+
 Skip a comment on either an external ID or normalized SHA-256 body match. Imported
 comments never wake an agent. Preserve the normal task closure and unblock rules.
 
@@ -77,10 +83,11 @@ allows null origins only for tracker requests. The level 63 approval view uses
 empty IDs for absent references. Decisions create no run or agent memory page.
 After `approvals.decide` commits approval, call `execute_approved_tracker_write`
 with the approval ID. It revalidates the stored change and claims it once before
-HTTP. Rejections and stale requests send nothing. An interrupted write stays
-ambiguous and requires reconciliation. Never automatically retry a comment whose
-delivery is uncertain. Commit the receipt, hashes, echo entry, link state and
-activity together. Activity retains the triggering user or agent and IDs only.
+HTTP. Rejections and stale requests send nothing. For both write modes the claim
+transaction reserves the local comment ID and fingerprint before sending. Bind the
+provider ID on receipt or on a later matching pull. Never automatically retry a
+comment whose delivery is uncertain. Commit the receipt, hashes, echo entry, link
+state and activity together. Activity retains the triggering user or agent and IDs only.
 
 ## Extending providers
 
