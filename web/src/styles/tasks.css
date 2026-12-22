@@ -168,6 +168,9 @@
   border-bottom: 1px solid var(--line);
   color: inherit;
 }
+.tasks-page .task-list {
+  container-type: inline-size;
+}
 .tasks-page .task-row {
   display: grid;
   grid-template-columns: 26px minmax(0, 1fr) 168px 76px;
@@ -180,15 +183,16 @@
   max-width: none;
 }
 .runs-page .task-list {
-  --run-state-col: 152px;
-  --run-cost-col: 64px;
-  --run-at-col: 46px;
+  container-type: inline-size;
+  --run-state-col: 172px;
+  --run-cost-col: 68px;
+  --run-at-col: 48px;
 }
 .runs-page .task-list[data-wide-cost="true"] {
-  --run-cost-col: 108px;
+  --run-cost-col: 124px;
 }
 .runs-page .task-list[data-wide-at="true"] {
-  --run-at-col: 94px;
+  --run-at-col: 96px;
 }
 .runs-page .task-row {
   display: grid;
@@ -200,11 +204,13 @@
 .runs-page .task-state {
   min-width: 0;
   max-width: none;
-  white-space: nowrap;
+  overflow-wrap: break-word;
 }
 .runs-page .task-cost,
 .runs-page .task-at {
   min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 .task-centre {
   min-width: 0;
@@ -288,7 +294,13 @@
 /* ---------- one task ---------- */
 .page-state-stack {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 16px;
+  min-width: 0;
+}
+.page-state-stack > * {
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 .back-link {
   justify-self: start;
@@ -311,9 +323,11 @@
 }
 .crumb {
   margin-bottom: 4px;
+  min-width: 0;
   font-size: 13px;
   font-variant-numeric: tabular-nums;
   color: var(--text-muted);
+  overflow-wrap: anywhere;
 }
 .crumb a:hover {
   color: var(--text-secondary);
@@ -330,6 +344,11 @@
   font-size: 13.5px;
   font-variant-numeric: tabular-nums;
   color: var(--text-secondary);
+}
+.meta-row > * {
+  min-width: 0;
+  max-width: 100%;
+  overflow-wrap: anywhere;
 }
 .meta-state {
   display: inline-flex;
@@ -435,8 +454,15 @@
   display: inline-flex;
   align-items: center;
   gap: 8px;
+  min-width: 0;
+  max-width: 100%;
   color: var(--text);
   font-weight: 600;
+  overflow-wrap: anywhere;
+}
+.who-name {
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 .face-sm {
   width: 22px;
@@ -734,12 +760,45 @@ details[open] > summary > .fold-icon {
   .task-state {
     min-width: 120px;
   }
-  .tasks-page .task-row {
-    grid-template-columns: 26px minmax(0, 1fr) 140px 68px;
+  .tasks-page .task-state,
+  .runs-page .task-state {
+    min-width: 0;
   }
 }
 
-@media (max-width: 840px) {
+@container (max-width: 560px) {
+  .tasks-page .task-row {
+    grid-template-columns: 26px minmax(0, 1fr) auto;
+    grid-template-rows: auto auto;
+    align-items: start;
+    column-gap: 12px;
+    row-gap: 4px;
+    padding-block: 12px;
+  }
+  .tasks-page .task-row > .face {
+    grid-column: 1;
+    grid-row: 1;
+    margin-top: 2px;
+  }
+  .tasks-page .task-row > .task-main {
+    grid-column: 2 / -1;
+    grid-row: 1;
+  }
+  .tasks-page .task-row > .task-state {
+    grid-column: 2;
+    grid-row: 2;
+    min-width: 0;
+    max-width: none;
+  }
+  .tasks-page .task-row > .task-cost {
+    grid-column: 3;
+    grid-row: 2;
+    align-self: center;
+    min-width: 0;
+  }
+}
+
+@container (max-width: 660px) {
   .runs-page .task-row {
     grid-template-columns: 26px minmax(0, 1fr) auto auto;
     grid-template-rows: auto auto;
@@ -759,17 +818,44 @@ details[open] > summary > .fold-icon {
   .runs-page .task-row > .task-state {
     grid-column: 2;
     grid-row: 2;
+    min-width: 0;
+    max-width: none;
     white-space: normal;
   }
   .runs-page .task-row > .task-cost {
     grid-column: 3;
     grid-row: 2;
     align-self: center;
+    min-width: 0;
+    overflow: visible;
+    text-overflow: clip;
   }
   .runs-page .task-row > .task-at {
     grid-column: 4;
     grid-row: 2;
     align-self: center;
+    min-width: 0;
+    overflow: visible;
+    text-overflow: clip;
+  }
+}
+
+@container (max-width: 480px) {
+  .runs-page .task-row {
+    grid-template-columns: 26px minmax(0, 1fr) auto;
+    grid-template-rows: auto auto auto;
+  }
+  .runs-page .task-row > .task-at {
+    grid-column: 3;
+    grid-row: 2;
+  }
+  .runs-page .task-row > .task-cost {
+    grid-column: 2 / -1;
+    grid-row: 3;
+    text-align: left;
+  }
+  .runs-page .task-row > .task-cost:empty {
+    display: none;
   }
 }
 
@@ -787,14 +873,11 @@ details[open] > summary > .fold-icon {
   [data-design="alpine"] .task-row {
     padding: 13px 14px;
   }
-  .tasks-page .task-row {
-    grid-template-columns: 26px minmax(0, 1fr) minmax(0, auto);
-  }
-  .tasks-page .task-state {
-    max-width: 136px;
+  .tasks-page .task-row > .task-state {
+    grid-column: 2 / -1;
+    max-width: none;
   }
   .runs-page .task-row {
-    grid-template-columns: 26px minmax(0, 1fr) auto;
     min-height: 60px;
   }
   .runs-page .task-row > .task-state {
@@ -802,8 +885,6 @@ details[open] > summary > .fold-icon {
   }
   .runs-page .task-row > .task-at {
     display: block;
-    grid-column: 3;
-    grid-row: 2;
   }
   /* A row's second line wraps on a phone (plan/17 §4): a question or a live step is not cut
      short. Three lines at most, as Home's rows, since an answer on Runs can be long. */
@@ -814,6 +895,20 @@ details[open] > summary > .fold-icon {
     -webkit-box-orient: vertical;
     -webkit-line-clamp: 3;
     line-clamp: 3;
+  }
+  .crumb {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    column-gap: 4px;
+    row-gap: 0;
+  }
+  .crumb a {
+    display: inline-flex;
+    align-items: center;
+    min-height: 44px;
+    padding: 0 4px;
+    margin: -11px -4px;
   }
   .filter {
     height: 44px;
@@ -1189,6 +1284,7 @@ details[open] > summary > .fold-icon {
 }
 /* The raw log: what was said and each call, one line each. A call and its result are one line. */
 .rawlog {
+  container-type: inline-size;
   padding-top: 8px;
   font: 13px/1.5 var(--font-code);
   font-variant-numeric: tabular-nums;
@@ -1249,6 +1345,22 @@ details[open] > summary > .fold-icon {
   line-height: 1.45;
   color: var(--text);
 }
+@container (max-width: 540px) {
+  .ev {
+    grid-template-columns: 64px minmax(0, 1fr);
+    column-gap: 10px;
+  }
+  .ev .s,
+  .ev .o,
+  .ev .res {
+    grid-column: 2;
+  }
+  .ev .o {
+    text-align: left;
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+}
 .rawlog-more {
   margin-top: 10px;
   display: flex;
@@ -1308,10 +1420,12 @@ details[open] > summary > .fold-icon {
   color: var(--text-secondary);
   overflow-wrap: anywhere;
 }
-@media (max-width: 599.98px) {
+@media (max-width: 840px) {
   [data-design="alpine"] .rawlog {
     padding: 10px 12px;
   }
+}
+@media (max-width: 599.98px) {
   .ev {
     grid-template-columns: 64px minmax(0, 1fr);
     column-gap: 10px;
@@ -1323,6 +1437,8 @@ details[open] > summary > .fold-icon {
   }
   .ev .o {
     text-align: left;
+    white-space: normal;
+    overflow-wrap: anywhere;
   }
   .tech > summary {
     min-height: 44px;
@@ -1336,6 +1452,10 @@ details[open] > summary > .fold-icon {
   .run-page .meta-row .btn {
     min-height: 44px;
     min-width: 44px;
+  }
+  .run-page [data-testid="run-feedback-bar"] .voice-dictate-btn {
+    width: 44px;
+    height: 44px;
   }
   /* A link that is the whole line (not one inside a sentence) is a full target. */
   .lead-link {

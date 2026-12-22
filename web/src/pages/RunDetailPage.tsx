@@ -242,7 +242,7 @@ export function RunDetailPage() {
             <div className="meta-row">
               <Link to={`/agents/${run.agent_id}`} className="who">
                 <AgentFace name={agentName} ring={run.status === "running" ? "working" : asked ? "you" : null} small />
-                {agentName}
+                <span className="who-name">{agentName}</span>
               </Link>
               <span className="meta-state">
                 {facts.live ? null : facts.alert ? (
