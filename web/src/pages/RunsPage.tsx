@@ -1,6 +1,6 @@
 import { useMemo } from "react";
 import { Link, useSearchParams } from "react-router";
-import { AlertTriangle } from "lucide-react";
+import { AlertTriangle, ChevronRight } from "lucide-react";
 import { useApprovals, useKnownAgents, useProjects, useRuns, useTasks } from "../api/hooks";
 import { useApi } from "../api/provider";
 import { hasSeenMark } from "../api/serverInfo";
@@ -65,11 +65,18 @@ export function RunsPage() {
   };
 
   const offline = runs === undefined && !runsQuery.isError && connection.state !== "connected";
+  const loading = runs === undefined && !runsQuery.isError && !offline;
   const sentence = runs
     ? runsSentence(runs, now, { seenMark, asked: new Set(askedBy.keys()), filtered: hasExtra })
     : null;
+  let sub: string | undefined = sentence?.sub;
+  if (loading) sub = "Loading your runs.";
+  if (offline) sub = "Not connected to zerohead yet, so there is nothing to show.";
   const counts = runs ? runCounts(runs) : null;
   const shown = runs ? filterRuns(runs, filter) : [];
+  const today = new Date(now).toDateString();
+  const wideAt = shown.some((run) => new Date(run.started_at ?? run.created_at).toDateString() !== today);
+  const wideCost = shown.some((run) => run.cost_e7 == null && run.estimated_cost_e7 != null);
 
   if (!companyId) return null;
 
@@ -85,13 +92,13 @@ export function RunsPage() {
                   {sentence.underlined ? <u>{sentence.underlined}</u> : null}
                   {sentence.after}
                 </>
-              ) : runsQuery.isError ? (
-                "Runs"
-              ) : (
+              ) : loading ? (
                 "One moment."
+              ) : (
+                "Runs"
               )}
             </h1>
-            {sentence ? <p className="sub">{sentence.sub}</p> : null}
+            {sub ? <p className="sub">{sub}</p> : null}
           </header>
 
           <nav className="filters" aria-label="Show runs">
@@ -109,7 +116,10 @@ export function RunsPage() {
           </nav>
 
           <details className="more-filters" open={hasExtra || undefined}>
-            <summary>More filters{hasExtra ? " (on)" : ""}</summary>
+            <summary>
+              <ChevronRight className="fold-icon" aria-hidden="true" />
+              More filters{hasExtra ? " (on)" : ""}
+            </summary>
             <div className="more-filters-body">
               <label>
                 <span>Agent</span>
@@ -167,7 +177,11 @@ export function RunsPage() {
               {filter === "failed" ? "No run failed." : "No run is going."}
             </p>
           ) : (
-            <ul className="task-list">
+            <ul
+              className="task-list"
+              data-wide-at={wideAt || undefined}
+              data-wide-cost={wideCost || undefined}
+            >
               {shown.map((run) => {
                 const agent = agentsById.get(run.agent_id);
                 const name = agent?.name ?? "An agent";
@@ -216,7 +230,9 @@ export function RunsPage() {
                         {state.text}
                       </span>
                       {/* Always there, so the states line up whether or not a cost is known. */}
-                      <span className="task-cost">{cost}</span>
+                      <span className="task-cost" aria-hidden={cost ? undefined : true}>
+                        {cost}
+                      </span>
                       <span className="task-at">{clockTime(run.started_at ?? run.created_at, now)}</span>
                     </Link>
                   </li>
