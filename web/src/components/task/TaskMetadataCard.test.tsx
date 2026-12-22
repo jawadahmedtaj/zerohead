@@ -2,7 +2,7 @@ import { act, fireEvent, render, screen, waitFor, within } from "@testing-librar
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import { hasTaskModelOverride, TASK_MODEL_OVERRIDE_API_LEVEL } from "../../api/serverInfo";
-import type { Agent, Run, Task } from "../../api/types";
+import type { Agent, ModelOption, Run, Task } from "../../api/types";
 import { formatFallbackRunSentence, formatTaskOverrideRunSentence } from "../../lib/fallback";
 import { TaskMetadataCard } from "./TaskMetadataCard";
 
@@ -500,6 +500,179 @@ describe("Per-task model & effort overrides (Phase 1B)", () => {
       model_override: null,
       effort_override: null,
     });
+  });
+
+  it("disables Run while task settings save queue is busy and re-enables only after settlement", async () => {
+    const user = userEvent.setup();
+    let resolvePatch: ((ok: boolean) => void) | null = null;
+    const onPatch = vi.fn(
+      () =>
+        new Promise<boolean>((resolve) => {
+          resolvePatch = resolve;
+        }),
+    );
+    const onRunAssignee = vi.fn().mockResolvedValue(undefined);
+
+    render(
+      <TaskMetadataCard
+        task={{ ...BASE_TASK, model_override: "sonnet" }}
+        agents={[BASE_AGENT]}
+        projects={[]}
+        parentCandidates={[]}
+        assignee={BASE_AGENT}
+        runningNow={false}
+        canOverrideModel
+        onPatch={onPatch}
+        onRunAssignee={onRunAssignee}
+      />,
+    );
+
+    const runBtn = screen.getByRole("button", { name: /Run Ada on this task/i });
+    expect(runBtn).toBeEnabled();
+
+    // Start delayed model override save -> Run must disable immediately with "Saving changes…".
+    await user.click(screen.getByLabelText("Model override"));
+    await user.click(await screen.findByRole("option", { name: /^Claude Opus/ }));
+
+    const savingBtn = screen.getByRole("button", { name: /Saving changes/i });
+    expect(savingBtn).toBeDisabled();
+    await user.click(savingBtn);
+    expect(onRunAssignee).not.toHaveBeenCalled();
+
+    // Resolve patch -> Run re-enables cleanly.
+    await act(async () => {
+      resolvePatch?.(true);
+    });
+    expect(await screen.findByRole("button", { name: /Run Ada on this task/i })).toBeEnabled();
+  });
+
+  it("keeps raw catalog slugs (including openrouter/auto) for Pi with explicit provider: openrouter, and prefixes OpenCode", async () => {
+    const user = userEvent.setup();
+    const orAutoCatalog: ModelOption[] = [
+      {
+        id: "openrouter/auto",
+        label: "OpenRouter: Auto",
+        effort_levels: ["low", "medium", "high"],
+        default_effort: "medium",
+        effort_model_ids: {},
+        is_default: false,
+        secondary: false,
+        source: "discovered",
+      },
+    ];
+
+    const piAgent: Agent = {
+      ...BASE_AGENT,
+      id: "agent-pi-or",
+      name: "Piper",
+      adapter: "pi",
+      adapter_config: { provider: "openrouter", model: "anthropic/claude-sonnet-4-5" },
+    };
+    const onPatchPi = vi.fn().mockResolvedValue(true);
+
+    const { rerender } = render(
+      <TaskMetadataCard
+        task={{ ...BASE_TASK, assignee_agent_id: piAgent.id }}
+        agents={[piAgent]}
+        projects={[]}
+        parentCandidates={[]}
+        assignee={piAgent}
+        runningNow={false}
+        canOverrideModel
+        openRouterCatalog={orAutoCatalog}
+        onPatch={onPatchPi}
+        onRunAssignee={vi.fn().mockResolvedValue(undefined)}
+      />,
+    );
+
+    await user.click(screen.getByLabelText("Model override"));
+    await user.click(await screen.findByRole("option", { name: /^OpenRouter: Auto/ }));
+    await waitFor(() => expect(onPatchPi).toHaveBeenCalledTimes(1));
+    expect(onPatchPi).toHaveBeenLastCalledWith({ model_override: "openrouter/auto" });
+
+    // OpenCode has no separate provider field -> must prefix `openrouter/openrouter/auto`.
+    const ocAgent: Agent = {
+      ...BASE_AGENT,
+      id: "agent-oc-or",
+      name: "Ocie",
+      adapter: "opencode",
+      adapter_config: { model: "openrouter/anthropic/claude-sonnet-4-5" },
+    };
+    const onPatchOc = vi.fn().mockResolvedValue(true);
+    rerender(
+      <TaskMetadataCard
+        task={{ ...BASE_TASK, id: "task-oc", assignee_agent_id: ocAgent.id }}
+        agents={[ocAgent]}
+        projects={[]}
+        parentCandidates={[]}
+        assignee={ocAgent}
+        runningNow={false}
+        canOverrideModel
+        openRouterCatalog={orAutoCatalog}
+        onPatch={onPatchOc}
+        onRunAssignee={vi.fn().mockResolvedValue(undefined)}
+      />,
+    );
+
+    await user.click(screen.getByLabelText("Model override"));
+    await user.click(await screen.findByRole("option", { name: /^OpenRouter: Auto/ }));
+    await waitFor(() => expect(onPatchOc).toHaveBeenCalledTimes(1));
+    expect(onPatchOc).toHaveBeenLastCalledWith({ model_override: "openrouter/openrouter/auto" });
+  });
+
+  it("surfaces incompatible inherited Pi thinking effort explicitly when previewing or overriding with a narrower model", async () => {
+    const user = userEvent.setup();
+    const piAgent: Agent = {
+      ...BASE_AGENT,
+      id: "agent-pi-xhigh",
+      name: "Piper",
+      adapter: "pi",
+      adapter_config: { model: "wide-model", thinking: "xhigh" },
+    };
+    const piCatalog: ModelOption[] = [
+      {
+        id: "wide-model",
+        label: "Wide Model",
+        effort_levels: ["low", "medium", "high", "xhigh"],
+        default_effort: "medium",
+        effort_model_ids: {},
+        is_default: true,
+        secondary: false,
+        source: "discovered",
+      },
+      {
+        id: "narrow-model",
+        label: "Narrow Model",
+        effort_levels: ["low", "medium"],
+        default_effort: "medium",
+        effort_model_ids: {},
+        is_default: false,
+        secondary: false,
+        source: "discovered",
+      },
+    ];
+
+    render(
+      <TaskMetadataCard
+        task={{ ...BASE_TASK, assignee_agent_id: piAgent.id, model_override: "narrow-model" }}
+        agents={[piAgent]}
+        projects={[]}
+        parentCandidates={[]}
+        assignee={piAgent}
+        runningNow={false}
+        canOverrideModel
+        modelCatalog={piCatalog}
+        onPatch={vi.fn().mockResolvedValue(true)}
+        onRunAssignee={vi.fn().mockResolvedValue(undefined)}
+      />,
+    );
+
+    // Compact Effort popover for narrow-model should explicitly flag the incompatible inherited "Extra high" effort.
+    await user.click(screen.getByLabelText("Effort override"));
+    const dialog = await screen.findByRole("dialog", { name: "Reasoning effort" });
+    expect(within(dialog).getByRole("status")).toHaveTextContent(
+      /Inherited effort Extra high is not supported by this model/i,
+    );
   });
 });
 

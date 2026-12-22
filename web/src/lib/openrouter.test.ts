@@ -1,10 +1,13 @@
 import { describe, expect, it } from "vitest";
 import {
   OPENROUTER_SETTINGS_PATH,
+  agentExplicitProvider,
   configForOpenRouter,
   hasOwnKey,
   modelSlug,
   needsInstallKey,
+  parseStoredModelId,
+  serializeOpenRouterModelId,
   slugProblem,
   usesOpenRouter,
 } from "./openrouter";
@@ -57,5 +60,77 @@ describe("which agents use OpenRouter (the engine's rules, crates/engine/src/ope
       model: "openrouter/anthropic/x",
     });
     expect(OPENROUTER_SETTINGS_PATH).toBe("/settings/tools#openrouter");
+  });
+
+  it("serializes and round-trips openrouter/auto, identical native/OpenRouter slugs, and Pi explicit-provider overrides", () => {
+    expect(agentExplicitProvider("pi", { provider: "openrouter" })).toBe("openrouter");
+    expect(agentExplicitProvider("pi", { model: "openrouter/auto" })).toBeNull();
+    expect(agentExplicitProvider("opencode", { provider: "openrouter" })).toBeNull();
+
+    // OpenCode and provider-less Pi (e.g. Standalone Chat) always prepend one routing prefix,
+    // so catalog slug `openrouter/auto` serializes to `openrouter/openrouter/auto` and round-trips.
+    for (const adapter of ["opencode", "pi"] as const) {
+      const wireAuto = serializeOpenRouterModelId({
+        adapter,
+        slug: "openrouter/auto",
+        openrouter: true,
+        hasExplicitProvider: false,
+      });
+      expect(wireAuto).toBe("openrouter/openrouter/auto");
+      expect(parseStoredModelId({ adapter, stored: wireAuto })).toEqual({
+        slug: "openrouter/auto",
+        openrouter: true,
+      });
+
+      const wireSharedOr = serializeOpenRouterModelId({
+        adapter,
+        slug: "anthropic/claude-sonnet-4-5",
+        openrouter: true,
+        hasExplicitProvider: false,
+      });
+      expect(wireSharedOr).toBe("openrouter/anthropic/claude-sonnet-4-5");
+      expect(parseStoredModelId({ adapter, stored: wireSharedOr })).toEqual({
+        slug: "anthropic/claude-sonnet-4-5",
+        openrouter: true,
+      });
+
+      // Native route with identical slug stays unprefixed and round-trips as native.
+      const wireSharedNative = serializeOpenRouterModelId({
+        adapter,
+        slug: "anthropic/claude-sonnet-4-5",
+        openrouter: false,
+      });
+      expect(wireSharedNative).toBe("anthropic/claude-sonnet-4-5");
+      expect(parseStoredModelId({ adapter, stored: wireSharedNative })).toEqual({
+        slug: "anthropic/claude-sonnet-4-5",
+        openrouter: false,
+      });
+    }
+
+    // Pi with explicit `provider: "openrouter"` preserves raw catalog slugs without double-prefixing.
+    expect(
+      serializeOpenRouterModelId({
+        adapter: "pi",
+        slug: "openrouter/auto",
+        openrouter: true,
+        hasExplicitProvider: true,
+      }),
+    ).toBe("openrouter/auto");
+    expect(
+      parseStoredModelId({
+        adapter: "pi",
+        stored: "openrouter/auto",
+        explicitProvider: "openrouter",
+      }),
+    ).toEqual({ slug: "openrouter/auto", openrouter: true });
+
+    // configForOpenRouter on OpenCode also preserves `openrouter/auto` as `openrouter/openrouter/auto`.
+    expect(configForOpenRouter("opencode", "openrouter/auto")).toEqual({
+      model: "openrouter/openrouter/auto",
+    });
+    expect(configForOpenRouter("pi", "openrouter/auto")).toEqual({
+      provider: "openrouter",
+      model: "openrouter/auto",
+    });
   });
 });

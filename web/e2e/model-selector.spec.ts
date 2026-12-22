@@ -170,9 +170,28 @@ test.describe("Editorial Instrument Sheet model and effort selector", () => {
     await expect(popover.getByRole("tab", { name: "Claude" })).toBeVisible();
     await expect(popover.getByRole("tab", { name: "Codex" })).toBeVisible();
 
+    // Tool strip overflow affordance & roving keyboard navigation:
+    // If the strip overflows horizontally (5+ tools), Scroll tools right reveals OpenCode/Pi,
+    // and End / ArrowLeft navigate across tabs with roving tabIndex.
+    const scrollRightBtn = popover.getByRole("button", { name: "Scroll tools right" });
+    if (await scrollRightBtn.isVisible()) {
+      await scrollRightBtn.click();
+    }
+    const claudeTab = popover.getByRole("tab", { name: "Claude" });
+    await claudeTab.focus();
+    await page.keyboard.press("End");
+    const piTab = popover.getByRole("tab", { name: "Pi", exact: true });
+    await expect(piTab).toBeFocused();
+    await expect(piTab).toHaveAttribute("aria-selected", "true");
+    // Return to Claude tab before filter input checks.
+    await page.keyboard.press("Home");
+    await page.keyboard.press("ArrowRight");
+    await expect(claudeTab).toHaveAttribute("aria-selected", "true");
+
     // Grouped cross-tool search finds models across multiple tools and uses a single
     // borderless hairline focus state (zero inner input outline, monochrome clear button).
     const filterInput = popover.getByLabel("Filter models");
+    await filterInput.focus();
     await expect(filterInput).toBeFocused();
     const focusAudit = await filterInput.evaluate((input) => {
       const inputStyle = getComputedStyle(input);
@@ -257,7 +276,7 @@ test.describe("Editorial Instrument Sheet model and effort selector", () => {
     watcher.assertClean();
   });
 
-  test("renders >=44x44px touch targets with zero overflow on mobile effort sheet (including Pi 7 stops)", async ({
+  test("renders >=44x44px touch targets with zero overflow across complete full and compact mobile sheets (including Pi 7 stops)", async ({
     page,
   }) => {
     const watcher = watchPage(page);
@@ -272,44 +291,78 @@ test.describe("Editorial Instrument Sheet model and effort selector", () => {
     await expect(newChatBtn).toBeVisible();
     await newChatBtn.click();
 
-    // Open unified model bottom sheet, switch to Pi, and pick its default model (7 effort stops).
+    async function auditInteractiveControls(sheetLocator: ReturnType<Page["getByRole"]>, label: string) {
+      const result = await sheetLocator.evaluate((sheetEl) => {
+        const els = Array.from(
+          sheetEl.querySelectorAll<HTMLElement>(
+            'button, a[href], input, [role="tab"], [role="option"], [role="slider"]',
+          ),
+        );
+        const items: Array<{ name: string; tag: string; cls: string; width: number; height: number }> = [];
+        for (const el of els) {
+          const style = getComputedStyle(el);
+          if (style.display === "none" || style.visibility === "hidden") continue;
+          const r = el.getBoundingClientRect();
+          if (r.width === 0 && r.height === 0) continue;
+          // Skip elements scrolled fully outside the sheet viewport horizontally
+          const sheetRect = sheetEl.getBoundingClientRect();
+          if (r.right < sheetRect.left || r.left > sheetRect.right) continue;
+          items.push({
+            name:
+              el.getAttribute("aria-label") ||
+              el.textContent?.trim().slice(0, 40) ||
+              el.getAttribute("placeholder") ||
+              el.tagName.toLowerCase(),
+            tag: el.tagName.toLowerCase(),
+            cls: el.className?.toString().slice(0, 40) || "",
+            width: Math.round(r.width * 10) / 10,
+            height: Math.round(r.height * 10) / 10,
+          });
+        }
+        return {
+          items,
+          scrollWidth: document.documentElement.scrollWidth,
+          innerWidth: window.innerWidth,
+        };
+      });
+      expect(result.items.length, `${label}: audited interactive controls`).toBeGreaterThan(3);
+      expect(result.scrollWidth, `${label}: zero horizontal page overflow`).toBeLessThanOrEqual(
+        result.innerWidth,
+      );
+      for (const item of result.items) {
+        expect(item.name, `${label}: accessible name never '·'`).not.toBe("·");
+        expect(item.width, `${label} -> ${item.name} (${item.cls}) width >= 44px`).toBeGreaterThanOrEqual(43.5);
+        expect(item.height, `${label} -> ${item.name} (${item.cls}) height >= 44px`).toBeGreaterThanOrEqual(43.5);
+      }
+    }
+
+    // Open Full Model Sheet on mobile and audit every visible interactive control (default view + Clear filter).
     await page.locator(".ems-split-left").click();
     const modelSheet = page.getByRole("dialog", { name: "Select model" });
     await expect(modelSheet).toBeVisible();
+    await auditInteractiveControls(modelSheet, "Full mobile sheet (default)");
+
+    // Type into filter so the Clear filter button becomes visible, then audit it too.
+    const mobileFilter = modelSheet.getByLabel("Filter models");
+    await mobileFilter.fill("opus");
+    const clearFilterBtn = modelSheet.getByRole("button", { name: "Clear filter" });
+    await expect(clearFilterBtn).toBeVisible();
+    await auditInteractiveControls(modelSheet, "Full mobile sheet (filtered)");
+    await clearFilterBtn.click();
+
+    // Switch to Pi and pick its default model (7 effort stops).
     await modelSheet.getByRole("tab", { name: "Pi", exact: true }).click();
     await modelSheet.getByRole("option").nth(1).click();
     await expect(modelSheet).toBeHidden();
 
-    // Open Compact Tuning Mode bottom sheet via right Split-Cap segment and audit every stop box.
+    // Open Compact Tuning Mode bottom sheet via right Split-Cap segment and audit ALL interactive controls.
     await page.locator(".ems-split-right").click();
     const effortSheet = page.getByRole("dialog", { name: "Reasoning effort" });
     await expect(effortSheet).toBeVisible();
+    await auditInteractiveControls(effortSheet, "Compact mobile effort sheet (Pi 7 stops)");
 
-    const audit = await effortSheet.evaluate((sheetEl) => {
-      const stops = Array.from(sheetEl.querySelectorAll<HTMLButtonElement>(".ems-seg"));
-      const boxes = stops.map((btn) => {
-        const r = btn.getBoundingClientRect();
-        return {
-          name: btn.getAttribute("aria-label") || btn.textContent?.trim() || "",
-          width: Math.round(r.width * 10) / 10,
-          height: Math.round(r.height * 10) / 10,
-        };
-      });
-      return {
-        count: stops.length,
-        boxes,
-        scrollWidth: document.documentElement.scrollWidth,
-        innerWidth: window.innerWidth,
-      };
-    });
-
-    expect(audit.count).toBeGreaterThanOrEqual(5);
-    expect(audit.scrollWidth).toBeLessThanOrEqual(audit.innerWidth);
-    for (const box of audit.boxes) {
-      expect(box.name, "stop has full accessible name, never '·'").not.toBe("·");
-      expect(box.width, `${box.name} width >= 44px`).toBeGreaterThanOrEqual(43.5);
-      expect(box.height, `${box.name} height >= 44px`).toBeGreaterThanOrEqual(43.5);
-    }
+    const stopCount = await effortSheet.locator(".ems-seg").count();
+    expect(stopCount).toBeGreaterThanOrEqual(5);
 
     // 2D drag across wrapped rows on 390px mobile: drag from "Off" (row 1) down to "Max" (row 2).
     const offBox = (await effortSheet.getByRole("button", { name: "Off" }).boundingBox())!;

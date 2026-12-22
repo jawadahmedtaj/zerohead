@@ -3,6 +3,7 @@ import {
   ArrowLeft,
   Check,
   ChevronDown,
+  ChevronLeft,
   ChevronRight,
   Pin,
   Plus,
@@ -103,6 +104,12 @@ export interface UnifiedModelSelectorProps {
   refreshing?: boolean;
   /** Enable `⌘1`–`⌘4` / `Ctrl+1`–`4` shortcuts strictly while the sheet is open. */
   enableFavoriteShortcuts?: boolean;
+  /**
+   * Optional inherited effort from a parent entity (e.g. a task assignee's configured effort,
+   * including legacy Pi `thinking`). Evaluated per previewed model: highlights the matching stop
+   * when supported and surfaces an explicit notice when incompatible with a previewed model.
+   */
+  inheritedEffort?: EffortLevel | string | null;
   /** Optional label for the right segment of the Split-Cap Trigger when effort is unset. */
   effortDefaultLabel?: string;
   /** Called when the user commits an effort change from Compact Tuning Mode (Split-Cap Trigger). */
@@ -141,7 +148,8 @@ interface ListEntry {
   pinnedOrder?: number;
 }
 
-const HOVER_DWELL_MS = 150;
+const HOVER_DWELL_MS = 180;
+const POINTER_HISTORY_WINDOW_MS = 300;
 
 function isMacPlatform(): boolean {
   if (typeof navigator === "undefined") return false;
@@ -192,6 +200,7 @@ export function UnifiedModelSelector({
   onRefresh,
   refreshing = false,
   enableFavoriteShortcuts = false,
+  inheritedEffort = null,
   effortDefaultLabel,
   onEffortChange,
   variant = "field",
@@ -259,12 +268,20 @@ export function UnifiedModelSelector({
   const activeTriggerRef = useRef<HTMLElement | null>(null);
   const popoverRef = useRef<HTMLDivElement>(null);
   const searchRef = useRef<HTMLInputElement>(null);
+  const tabListRef = useRef<HTMLDivElement>(null);
+  const tabRefs = useRef<Record<string, HTMLButtonElement | null>>({});
   const highlightFromKeyboardRef = useRef(false);
 
-  // Safe downward-traversal dwell state so moving straight down toward the docked Effort Console
-  // never hijacks the preview to intermediate rows.
-  const lastPointerYRef = useRef<number | null>(null);
+  // Multi-sample downward-traversal dwell state so continuous 1px downward motion across rows
+  // toward the docked Effort Console never hijacks the intended previewed model.
+  const pointerHistoryRef = useRef<Array<{ y: number; t: number }>>([]);
+  const previewRowEntryYRef = useRef<number | null>(null);
   const hoverDwellTimerRef = useRef<number | null>(null);
+
+  const [tabsOverflow, setTabsOverflow] = useState<{ left: boolean; right: boolean }>({
+    left: false,
+    right: false,
+  });
 
   const listboxId = useId();
   const isMobile = useIsMobile();
@@ -299,10 +316,82 @@ export function UnifiedModelSelector({
       setPinnedOnly(false);
       setHighlightedKey(null);
       setHoveredKey(null);
-      lastPointerYRef.current = null;
+      pointerHistoryRef.current = [];
+      previewRowEntryYRef.current = null;
       cancelHoverDwell();
     }
   }, [open, harness, cancelHoverDwell]);
+
+  const tabOrder = useMemo<Array<"pinned" | AdapterKind>>(
+    () => (isMultiAdapter ? ["pinned", ...activeCatalogs.map((c) => c.harness)] : []),
+    [isMultiAdapter, activeCatalogs],
+  );
+
+  const syncTabsOverflow = useCallback(() => {
+    const el = tabListRef.current;
+    if (!el) return;
+    const left = el.scrollLeft > 2;
+    const right = el.scrollLeft + el.clientWidth < el.scrollWidth - 2;
+    setTabsOverflow((prev) => (prev.left === left && prev.right === right ? prev : { left, right }));
+  }, []);
+
+  // Auto-reveal active tool tab on open or tab change and keep overflow indicators fresh.
+  useEffect(() => {
+    if (!open || !isMultiAdapter || density !== "full") return;
+    const reveal = () => {
+      const activeEl = tabRefs.current[activeTab];
+      if (activeEl && typeof activeEl.scrollIntoView === "function") {
+        activeEl.scrollIntoView({ block: "nearest", inline: "nearest" });
+      }
+      syncTabsOverflow();
+    };
+    reveal();
+    const raf = typeof requestAnimationFrame === "function" ? requestAnimationFrame(reveal) : 0;
+    window.addEventListener("resize", syncTabsOverflow);
+    return () => {
+      if (raf && typeof cancelAnimationFrame === "function") cancelAnimationFrame(raf);
+      window.removeEventListener("resize", syncTabsOverflow);
+    };
+  }, [open, isMultiAdapter, density, activeTab, activeCatalogs.length, syncTabsOverflow]);
+
+  function handleTabKeyDown(e: KeyboardEvent<HTMLButtonElement>, currentId: "pinned" | AdapterKind) {
+    if (tabOrder.length === 0) return;
+    const curIdx = tabOrder.indexOf(currentId);
+    let nextIdx: number | null = null;
+    if (e.key === "ArrowRight") {
+      nextIdx = (curIdx + 1) % tabOrder.length;
+    } else if (e.key === "ArrowLeft") {
+      nextIdx = (curIdx - 1 + tabOrder.length) % tabOrder.length;
+    } else if (e.key === "Home") {
+      nextIdx = 0;
+    } else if (e.key === "End") {
+      nextIdx = tabOrder.length - 1;
+    }
+    if (nextIdx === null) return;
+    e.preventDefault();
+    e.stopPropagation();
+    const nextTab = tabOrder[nextIdx]!;
+    setActiveTab(nextTab);
+    setViewOlder(false);
+    setHighlightedKey(null);
+    const nextEl = tabRefs.current[nextTab];
+    nextEl?.focus();
+    if (nextEl && typeof nextEl.scrollIntoView === "function") {
+      nextEl.scrollIntoView({ block: "nearest", inline: "nearest" });
+    }
+    syncTabsOverflow();
+  }
+
+  function scrollTabsBy(delta: number) {
+    const el = tabListRef.current;
+    if (!el) return;
+    if (typeof el.scrollBy === "function") {
+      el.scrollBy({ left: delta, behavior: "smooth" });
+    } else {
+      el.scrollLeft += delta;
+    }
+    syncTabsOverflow();
+  }
 
   const close = useCallback(() => {
     cancelHoverDwell();
@@ -752,6 +841,43 @@ export function UnifiedModelSelector({
     [harness, normalizedValue, isOther, effectiveValueOpenRouter],
   );
 
+  // Independent representation of the currently saved model (even when hidden under Older models
+  // or stored as a versioned `resolved_id` / `effort_model_ids` variant), so opening the sheet and
+  // adjusting effort never falls back to the first visible row or replaces a saved secondary/versioned ID.
+  const currentSavedEntry = useMemo<ListEntry>(() => {
+    if (normalizedValue === "") {
+      const defOpt = defaultOption !== undefined ? defaultOption : activeModelOpt;
+      return {
+        key: `saved-current:${harness}:default`,
+        kind: "default",
+        harness,
+        modelId: "",
+        label: defaultLabel ?? (defOpt ? defOpt.label : "Default"),
+        description: null,
+        option: defOpt,
+        openrouter: false,
+      };
+    }
+    return {
+      key: `saved-current:${harness}:${effectiveValueOpenRouter ? "or" : "native"}:${normalizedValue}`,
+      kind: "model",
+      harness,
+      modelId: normalizedValue,
+      label: activeModelOpt?.label ?? modelLabel(normalizedValue, activeHarnessPool),
+      description: null,
+      option: activeModelOpt,
+      openrouter: effectiveValueOpenRouter,
+    };
+  }, [
+    harness,
+    normalizedValue,
+    effectiveValueOpenRouter,
+    defaultOption,
+    activeModelOpt,
+    defaultLabel,
+    activeHarnessPool,
+  ]);
+
   // Entry currently previewed in the docked Effort Console.
   const previewEntry = useMemo<ListEntry | null>(() => {
     const pick = (k: string | null) =>
@@ -760,10 +886,26 @@ export function UnifiedModelSelector({
     if (hovered && hovered.kind !== "other") return hovered;
     const highlighted = pick(highlightedKey);
     if (highlighted && highlighted.kind !== "other") return highlighted;
+    if (!isMultiAdapter || activeTab === harness) {
+      return currentSavedEntry;
+    }
     const selected = orderedEntries.find((e) => isEntrySelected(e) && e.kind !== "other");
     if (selected) return selected;
     return orderedEntries.find((e) => e.kind !== "other") ?? null;
-  }, [hoveredKey, highlightedKey, orderedEntries, isEntrySelected]);
+  }, [
+    hoveredKey,
+    highlightedKey,
+    orderedEntries,
+    isMultiAdapter,
+    activeTab,
+    harness,
+    currentSavedEntry,
+    isEntrySelected,
+  ]);
+
+  const isPreviewingSavedModel =
+    previewEntry !== null &&
+    (previewEntry.key === currentSavedEntry.key || isEntrySelected(previewEntry));
 
   const previewEffortLevels = useMemo<readonly EffortLevel[]>(() => {
     if (!previewEntry) return [];
@@ -775,11 +917,28 @@ export function UnifiedModelSelector({
     return validEffortLevels(previewEntry.modelId, pool);
   }, [previewEntry, activeCatalogs]);
 
+  const normalizedInheritedEffort =
+    inheritedEffort && inheritedEffort.trim() !== "" ? inheritedEffort.trim() : null;
+
+  const previewInheritedCompatible =
+    normalizedInheritedEffort !== null &&
+    previewEffortLevels.includes(normalizedInheritedEffort as EffortLevel);
+
+  const previewIncompatibleInheritedEffort =
+    normalizedInheritedEffort !== null && !previewInheritedCompatible
+      ? normalizedInheritedEffort
+      : null;
+
+  const previewDefaultEffort: EffortLevel | null = previewInheritedCompatible
+    ? (normalizedInheritedEffort as EffortLevel)
+    : (previewEntry?.option?.default_effort ?? null);
+
   const showDockedConsole =
     showEffortPane &&
     previewEntry !== null &&
     (previewEffortLevels.length > 0 ||
-      (isEntrySelected(previewEntry) && normalizedEffort !== null));
+      (isPreviewingSavedModel && normalizedEffort !== null) ||
+      previewIncompatibleInheritedEffort !== null);
 
   const preferredPopoverWidth = density === "compact" ? 360 : 412;
 
@@ -836,28 +995,45 @@ export function UnifiedModelSelector({
   function handleRowPointerEnter(entry: ListEntry, e: PointerEvent<HTMLDivElement>) {
     if (entry.kind === "other") return;
     const currentY = e.clientY;
-    const prevY = lastPointerYRef.current;
-    lastPointerYRef.current = currentY;
+    const now = Date.now();
+    const history = pointerHistoryRef.current.filter((p) => now - p.t <= POINTER_HISTORY_WINDOW_MS);
+    const earliestY = history.length > 0 ? history[0]!.y : null;
+    const refY =
+      previewRowEntryYRef.current !== null && earliestY !== null
+        ? Math.min(previewRowEntryYRef.current, earliestY)
+        : (previewRowEntryYRef.current ?? earliestY);
 
-    // If moving downward from an already-previewed entry with effort levels, use a short dwell
-    // so moving straight down toward the docked Effort Console never hijacks the intended model.
+    history.push({ y: currentY, t: now });
+    pointerHistoryRef.current = history.slice(-24);
+
+    // Detect downward traversal across multi-sample pointer history / row entry anchor so
+    // continuous 1px downward motion toward the docked Effort Console never hijacks the preview.
     const movingDownward =
-      prevY !== null && currentY > prevY + 2 && hoveredKey !== null && hoveredKey !== entry.key;
+      refY !== null && currentY > refY + 2 && hoveredKey !== null && hoveredKey !== entry.key;
     if (movingDownward && showDockedConsole) {
       cancelHoverDwell();
       hoverDwellTimerRef.current = window.setTimeout(() => {
         hoverDwellTimerRef.current = null;
+        previewRowEntryYRef.current = currentY;
         setHoveredKey(entry.key);
       }, HOVER_DWELL_MS);
       return;
     }
 
     cancelHoverDwell();
+    previewRowEntryYRef.current = currentY;
     setHoveredKey(entry.key);
   }
 
   function handleListPointerMove(e: PointerEvent<HTMLDivElement>) {
-    lastPointerYRef.current = e.clientY;
+    const now = Date.now();
+    const history = pointerHistoryRef.current.filter((p) => now - p.t <= POINTER_HISTORY_WINDOW_MS);
+    history.push({ y: e.clientY, t: now });
+    pointerHistoryRef.current = history.slice(-24);
+  }
+
+  function handleListPointerLeave() {
+    cancelHoverDwell();
   }
 
   function moveHighlight(delta: number, moveDomFocus = false) {
@@ -1127,14 +1303,41 @@ export function UnifiedModelSelector({
     <div className="ems-shell">
       {/* Top strip: horizontal tool tabs (multi-harness) or clean hairline header (single-harness) */}
       {isMultiAdapter ? (
-        <div className="ems-topstrip">
-          <div className="ems-tabs" role="tablist" aria-label="Agent tools">
+        <div
+          className="ems-topstrip"
+          data-overflow-left={tabsOverflow.left ? "true" : undefined}
+          data-overflow-right={tabsOverflow.right ? "true" : undefined}
+        >
+          {tabsOverflow.left ? (
             <button
               type="button"
+              className="ems-tabs-scroll"
+              data-dir="left"
+              tabIndex={-1}
+              aria-label="Scroll tools left"
+              onClick={() => scrollTabsBy(-120)}
+            >
+              <ChevronLeft className="ems-icon-xs" strokeWidth={1.75} aria-hidden="true" />
+            </button>
+          ) : null}
+          <div
+            ref={tabListRef}
+            className="ems-tabs"
+            role="tablist"
+            aria-label="Agent tools"
+            onScroll={syncTabsOverflow}
+          >
+            <button
+              ref={(el) => {
+                tabRefs.current.pinned = el;
+              }}
+              type="button"
               role="tab"
+              tabIndex={activeTab === "pinned" ? 0 : -1}
               aria-selected={activeTab === "pinned"}
               className="ems-tab"
               data-active={activeTab === "pinned" ? "true" : undefined}
+              onKeyDown={(e) => handleTabKeyDown(e, "pinned")}
               onClick={() => {
                 setActiveTab("pinned");
                 setViewOlder(false);
@@ -1147,11 +1350,16 @@ export function UnifiedModelSelector({
             {activeCatalogs.map((cat) => (
               <button
                 key={cat.harness}
+                ref={(el) => {
+                  tabRefs.current[cat.harness] = el;
+                }}
                 type="button"
                 role="tab"
+                tabIndex={activeTab === cat.harness ? 0 : -1}
                 aria-selected={activeTab === cat.harness}
                 className="ems-tab"
                 data-active={activeTab === cat.harness ? "true" : undefined}
+                onKeyDown={(e) => handleTabKeyDown(e, cat.harness)}
                 onClick={() => {
                   setActiveTab(cat.harness);
                   setViewOlder(false);
@@ -1163,6 +1371,18 @@ export function UnifiedModelSelector({
               </button>
             ))}
           </div>
+          {tabsOverflow.right ? (
+            <button
+              type="button"
+              className="ems-tabs-scroll"
+              data-dir="right"
+              tabIndex={-1}
+              aria-label="Scroll tools right"
+              onClick={() => scrollTabsBy(120)}
+            >
+              <ChevronRight className="ems-icon-xs" strokeWidth={1.75} aria-hidden="true" />
+            </button>
+          ) : null}
           <Link
             to="/settings/tools"
             className="ems-tools-link"
@@ -1283,6 +1503,7 @@ export function UnifiedModelSelector({
         aria-activedescendant={highlightedOptionId}
         className="ems-list"
         onPointerMove={handleListPointerMove}
+        onPointerLeave={handleListPointerLeave}
       >
         {isCrossToolSearch ? (
           groupedSearchSections.length > 0 ? (
@@ -1393,14 +1614,39 @@ export function UnifiedModelSelector({
       {/* Docked Calibrated Effort Console (stepped --side surface, zero shadow) */}
       {showDockedConsole && previewEntry ? (
         <EffortConsole
-          value={isEntrySelected(previewEntry) ? normalizedEffort : null}
+          value={isPreviewingSavedModel ? normalizedEffort : null}
           levels={previewEffortLevels}
-          defaultEffort={previewEntry.option?.default_effort ?? null}
-          defaultLabel={defaultEffortLabel(previewEntry.option)}
+          defaultEffort={previewDefaultEffort}
+          defaultLabel={
+            previewInheritedCompatible && normalizedInheritedEffort
+              ? `Default (${effortLabel(normalizedInheritedEffort)})`
+              : defaultEffortLabel(previewEntry.option)
+          }
+          incompatibleInheritedEffort={previewIncompatibleInheritedEffort}
           modelName={previewEntry.option?.label ?? previewEntry.label}
           disabled={disabled}
           onConsolePointerEnter={cancelHoverDwell}
-          onChange={(nextEffort) => handlePickEntry(previewEntry, nextEffort)}
+          onChange={(nextEffort) => {
+            if (disabled) return;
+            // Effort-only change on the already-saved model: preserve the exact stored model ID
+            // (including secondary models and versioned `resolved_id` aliases).
+            if (isPreviewingSavedModel) {
+              cancelHoverDwell();
+              if (onEffortChange) {
+                onEffortChange(nextEffort);
+              } else {
+                onSelect({
+                  harness,
+                  modelId: normalizedValue,
+                  ...(effectiveValueOpenRouter ? { openrouter: true } : {}),
+                  effort: nextEffort,
+                });
+              }
+              close();
+              return;
+            }
+            handlePickEntry(previewEntry, nextEffort);
+          }}
         />
       ) : null}
     </div>

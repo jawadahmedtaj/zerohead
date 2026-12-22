@@ -1181,3 +1181,124 @@ it("supports Other model… custom ID entry for the active tool in Standalone Ch
     });
   });
 });
+
+it("serializes OpenRouter catalog slug openrouter/auto as openrouter/openrouter/auto in Standalone Chat and round-trips it", async () => {
+  const user = userEvent.setup();
+  const updates: Array<Record<string, unknown>> = [];
+  let currentChat = makeChat({ adapter: "pi", model: null, effort: null });
+
+  await renderInShell({
+    entry: "/chat/sc-1",
+    serverApiLevel: STANDALONE_CHAT_API_LEVEL,
+    routes: [
+      { path: "chat", element: <StandaloneChatPage /> },
+      { path: "chat/:chatId", element: <StandaloneChatPage /> },
+    ],
+    handlers: {
+      "harness.list": () => ({
+        harnesses: [
+          {
+            ...CONNECTED_HARNESSES[0]!,
+            harness: "pi",
+            label: "Pi",
+            program: "pi",
+          },
+        ],
+      }),
+      "openrouter.models": () => ({
+        source: "discovered",
+        models: [
+          {
+            id: "openrouter/auto",
+            label: "OpenRouter: Auto",
+            description: "Automatic routing across OpenRouter models",
+            effort_levels: ["low", "medium", "high"],
+            default_effort: "medium",
+            effort_model_ids: {},
+            is_default: false,
+            secondary: false,
+            source: "discovered",
+          },
+        ],
+      }),
+      "standalone_chat.list": () => ({ chats: [currentChat] }),
+      "standalone_chat.get": () => ({ chat: currentChat, messages: [], has_more: false }),
+      "standalone_chat.update": (params) => {
+        const p = params as Record<string, unknown>;
+        updates.push(p);
+        currentChat = { ...currentChat, model: (p.model as string | null) ?? currentChat.model };
+        return { chat: currentChat };
+      },
+    },
+  });
+
+  await user.click(await screen.findByRole("button", { name: /^Model:/ }));
+  const listbox = await screen.findByRole("listbox", { name: "Model" });
+  await user.click(within(listbox).getByRole("option", { name: /^OpenRouter: Auto/ }));
+
+  await waitFor(() => {
+    expect(updates[0]).toMatchObject({
+      chat_id: "sc-1",
+      model: "openrouter/openrouter/auto",
+    });
+  });
+  expect(
+    await screen.findByRole("button", { name: /Model: OpenRouter: Auto \(OpenRouter\)/ }),
+  ).toBeInTheDocument();
+});
+
+it("preserves newer composer edits made while send awaits a pending settings save", async () => {
+  const user = userEvent.setup();
+  let currentChat = makeChat({ adapter: "claude_code", model: "sonnet", effort: "low" });
+  const { sockets } = await renderInShell({
+    entry: "/chat/sc-1",
+    serverApiLevel: STANDALONE_CHAT_API_LEVEL,
+    routes: [
+      { path: "chat", element: <StandaloneChatPage /> },
+      { path: "chat/:chatId", element: <StandaloneChatPage /> },
+    ],
+    handlers: {
+      "harness.list": () => ({ harnesses: CONNECTED_HARNESSES }),
+      "standalone_chat.list": () => ({ chats: [currentChat] }),
+      "standalone_chat.get": () => ({ chat: currentChat, messages: [], has_more: false }),
+      "standalone_chat.update": () => NEVER_ANSWERED,
+      "standalone_chat.send": () => NEVER_ANSWERED,
+    },
+  });
+
+  // Start delayed effort save (Low -> High).
+  await user.click(await screen.findByRole("button", { name: "Reasoning effort: Low" }));
+  const dialog = await screen.findByRole("dialog", { name: "Reasoning effort" });
+  await user.click(within(dialog).getByRole("button", { name: "High" }));
+
+  const socket = sockets[0]!;
+  await waitFor(() =>
+    expect(socket.sent.filter((f) => f.method === "standalone_chat.update")).toHaveLength(1),
+  );
+  const updateReq = socket.sent.find((f) => f.method === "standalone_chat.update")!;
+
+  // Submit "First message" while settings save is in flight, then edit composer to "Newer draft".
+  const composer = screen.getByLabelText("Chat message");
+  fireEvent.change(composer, { target: { value: "First message" } });
+  fireEvent.keyDown(composer, { key: "Enter" });
+  fireEvent.change(composer, { target: { value: "Newer draft" } });
+
+  // Settings save resolves -> send dispatches "First message", and "Newer draft" is NOT wiped.
+  currentChat = { ...currentChat, effort: "high" };
+  await act(async () => {
+    socket.replyOk(updateReq.id, { chat: currentChat });
+  });
+  await waitFor(() =>
+    expect(socket.sent.filter((f) => f.method === "standalone_chat.send")).toHaveLength(1),
+  );
+  const sendReq = socket.sent.find((f) => f.method === "standalone_chat.send")!;
+  expect(sendReq.params).toMatchObject({ content: "First message" });
+  expect(composer).toHaveValue("Newer draft");
+
+  // Even if send fails, error recovery must NOT overwrite "Newer draft" with "First message".
+  await act(async () => {
+    socket.replyError(sendReq.id, "internal", "Send failed");
+  });
+  expect(await screen.findByText(/Send failed/i)).toBeInTheDocument();
+  expect(composer).toHaveValue("Newer draft");
+});

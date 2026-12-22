@@ -335,6 +335,206 @@ describe("UnifiedModelSelector (Editorial Instrument Sheet)", () => {
     });
   });
 
+  it("protects preview across continuous 1px downward pointermove steps and cancels pending dwell on list leave", async () => {
+    const onSelect = vi.fn();
+
+    render(
+      <MemoryRouter>
+        <UnifiedModelSelector
+          variant="split"
+          harness="claude_code"
+          adapters={MULTI_ADAPTERS}
+          value="sonnet"
+          effort="medium"
+          showEffortPane
+          onSelect={onSelect}
+        />
+      </MemoryRouter>,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: /Model: Claude Sonnet/ }));
+    const listbox = screen.getByRole("listbox", { name: "Model" });
+    const opusRow = within(listbox).getByRole("option", { name: /^Claude Opus/ }).closest(".ems-row")!;
+    const sonnetRow = within(listbox).getByRole("option", { name: /^Claude Sonnet/ }).closest(".ems-row")!;
+    const haikuRow = within(listbox).getByRole("option", { name: /^Claude Haiku/ }).closest(".ems-row")!;
+    const consoleEl = screen.getByRole("region", { name: "Reasoning effort" });
+
+    // Hover Opus at y=100 -> preview switches to Opus.
+    fireEvent(opusRow, new MouseEvent("pointerover", { bubbles: true, clientY: 100 }));
+    expect(within(consoleEl).getByText("Opus")).toBeInTheDocument();
+
+    // Simulate continuous 1px downward pointer moves across Opus -> Sonnet -> Haiku -> exit list.
+    for (let y = 101; y <= 140; y += 1) {
+      fireEvent(listbox, new MouseEvent("pointermove", { bubbles: true, clientY: y }));
+    }
+    fireEvent(sonnetRow, new MouseEvent("pointerover", { bubbles: true, clientY: 141 }));
+    for (let y = 142; y <= 180; y += 1) {
+      fireEvent(listbox, new MouseEvent("pointermove", { bubbles: true, clientY: y }));
+    }
+    fireEvent(haikuRow, new MouseEvent("pointerover", { bubbles: true, clientY: 181 }));
+    fireEvent(listbox, new MouseEvent("pointerout", { bubbles: true, clientY: 220 }));
+    fireEvent(consoleEl, new MouseEvent("pointerover", { bubbles: true, clientY: 240 }));
+
+    // Even after waiting past HOVER_DWELL_MS, leaving the list cancelled the dwell so Opus remains targeted.
+    await new Promise((r) => setTimeout(r, 220));
+    expect(within(consoleEl).getByText("Opus")).toBeInTheDocument();
+    fireEvent.click(within(consoleEl).getByRole("button", { name: "Max" }));
+    expect(onSelect).toHaveBeenCalledWith({
+      harness: "claude_code",
+      modelId: "opus",
+      effort: "max",
+    });
+  });
+
+  it("preserves secondary (Older models) and versioned resolved_id saved models on full-sheet effort-only changes", async () => {
+    const user = userEvent.setup();
+    const onSelect = vi.fn();
+
+    // Case A: saved model is secondary (`claude-opus-4-6`, hidden under Older models).
+    const { rerender } = render(
+      <MemoryRouter>
+        <UnifiedModelSelector
+          variant="field"
+          label="Model"
+          harness="claude_code"
+          models={CLAUDE_MODELS}
+          value="claude-opus-4-6"
+          effort="low"
+          showEffortPane
+          allowDefault
+          onSelect={onSelect}
+        />
+      </MemoryRouter>,
+    );
+
+    await user.click(screen.getByRole("button"));
+    const consoleA = screen.getByRole("region", { name: "Reasoning effort" });
+    expect(within(consoleA).getByText("Opus 4.6")).toBeInTheDocument();
+    await user.click(within(consoleA).getByRole("button", { name: "High" }));
+    expect(onSelect).toHaveBeenCalledWith({
+      harness: "claude_code",
+      modelId: "claude-opus-4-6",
+      effort: "high",
+    });
+
+    // Case B: saved model is a versioned ID matching `resolved_id` of `opus`.
+    onSelect.mockClear();
+    rerender(
+      <MemoryRouter>
+        <UnifiedModelSelector
+          variant="field"
+          label="Model"
+          harness="claude_code"
+          models={CLAUDE_MODELS}
+          value="claude-opus-5-5-20260401"
+          effort="low"
+          showEffortPane
+          allowDefault
+          onSelect={onSelect}
+        />
+      </MemoryRouter>,
+    );
+
+    await user.click(screen.getByRole("button"));
+    const consoleB = screen.getByRole("region", { name: "Reasoning effort" });
+    await user.click(within(consoleB).getByRole("button", { name: "Max" }));
+    expect(onSelect).toHaveBeenCalledWith({
+      harness: "claude_code",
+      modelId: "claude-opus-5-5-20260401",
+      effort: "max",
+    });
+  });
+
+  it("supports roving tabIndex and ArrowLeft/Right/Home/End navigation across tool tabs", async () => {
+    const user = userEvent.setup();
+    const threeAdapters: AdapterCatalogEntry[] = [
+      ...MULTI_ADAPTERS,
+      { harness: "pi", label: "Pi", models: CODEX_MODELS },
+    ];
+
+    render(
+      <MemoryRouter>
+        <UnifiedModelSelector
+          variant="split"
+          harness="claude_code"
+          adapters={threeAdapters}
+          value="opus"
+          showEffortPane
+          onSelect={vi.fn()}
+        />
+      </MemoryRouter>,
+    );
+
+    await user.click(screen.getByRole("button", { name: /Model: Claude Opus/ }));
+    const tablist = screen.getByRole("tablist", { name: "Agent tools" });
+    const pinnedTab = within(tablist).getByRole("tab", { name: "Pinned" });
+    const claudeTab = within(tablist).getByRole("tab", { name: "Claude" });
+    const codexTab = within(tablist).getByRole("tab", { name: "Codex" });
+    const piTab = within(tablist).getByRole("tab", { name: "Pi" });
+
+    // Roving tabIndex: only active tab (Claude) is tabbable.
+    expect(claudeTab).toHaveAttribute("tabindex", "0");
+    expect(pinnedTab).toHaveAttribute("tabindex", "-1");
+    expect(codexTab).toHaveAttribute("tabindex", "-1");
+    expect(piTab).toHaveAttribute("tabindex", "-1");
+
+    claudeTab.focus();
+    await user.keyboard("{ArrowRight}");
+    expect(codexTab).toHaveFocus();
+    expect(codexTab).toHaveAttribute("aria-selected", "true");
+    expect(codexTab).toHaveAttribute("tabindex", "0");
+    expect(claudeTab).toHaveAttribute("tabindex", "-1");
+
+    await user.keyboard("{End}");
+    expect(piTab).toHaveFocus();
+    expect(piTab).toHaveAttribute("aria-selected", "true");
+
+    await user.keyboard("{Home}");
+    expect(pinnedTab).toHaveFocus();
+    expect(pinnedTab).toHaveAttribute("aria-selected", "true");
+
+    await user.keyboard("{ArrowLeft}");
+    expect(piTab).toHaveFocus();
+    expect(piTab).toHaveAttribute("aria-selected", "true");
+  });
+
+  it("evaluates inheritedEffort per previewed model and surfaces incompatible inherited effort explicitly", async () => {
+    const user = userEvent.setup();
+
+    render(
+      <MemoryRouter>
+        <UnifiedModelSelector
+          variant="field"
+          label="Model override"
+          harness="claude_code"
+          models={CLAUDE_MODELS}
+          value=""
+          effort={null}
+          inheritedEffort="max"
+          showEffortPane
+          allowDefault
+          defaultLabel="Default (Follow Ada)"
+          defaultOption={CLAUDE_MODELS[0]!}
+          onSelect={vi.fn()}
+        />
+      </MemoryRouter>,
+    );
+
+    await user.click(screen.getByRole("button"));
+    const listbox = screen.getByRole("listbox", { name: "Model override" });
+    const consoleEl = screen.getByRole("region", { name: "Reasoning effort" });
+
+    // On Default (Opus, which supports max), inherited effort highlights Max cleanly.
+    expect(within(consoleEl).getByTestId("effort-console-active-label")).toHaveTextContent("Max");
+    expect(within(consoleEl).queryByText(/is not supported by this model/i)).toBeNull();
+
+    // Hover Haiku (effort_levels: []) -> incompatible inherited effort Max is explicitly surfaced!
+    await user.hover(within(listbox).getByRole("option", { name: /^Claude Haiku/ }));
+    expect(within(consoleEl).getByRole("status")).toHaveTextContent(
+      /Inherited effort Max is not supported by this model/i,
+    );
+  });
+
   it("supports keyboard navigation (ArrowDown/Up/Enter/Escape)", async () => {
     const user = userEvent.setup();
     const onSelect = vi.fn();

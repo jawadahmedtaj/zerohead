@@ -16,6 +16,8 @@ export interface EffortSliderPopoverProps {
   defaultEffort?: EffortLevel | null;
   /** Label shown when effort is unset/default (e.g. `"Default"` or `"Follow Ada"`). */
   defaultLabel?: string;
+  /** Optional inherited effort that is incompatible with this model's supported `levels`. */
+  incompatibleInheritedEffort?: EffortLevel | string | null;
   /** Human-readable name of the active model. */
   modelName: string;
   /** Called with the chosen effort level, or `null` when reset to default. */
@@ -45,6 +47,7 @@ export function EffortSliderPopover({
   levels,
   defaultEffort = null,
   defaultLabel = "Default",
+  incompatibleInheritedEffort = null,
   modelName,
   onChange,
   onSelectModelClick,
@@ -127,6 +130,7 @@ export function EffortSliderPopover({
         levels={levels}
         defaultEffort={defaultEffort}
         defaultLabel={defaultLabel}
+        incompatibleInheritedEffort={incompatibleInheritedEffort}
         autoFocusSlider={desktopPopoverMounted}
         disabled={disabled}
         onChange={safeChange}

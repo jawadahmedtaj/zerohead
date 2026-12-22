@@ -30,7 +30,7 @@ import {
   modelLabel,
   validEffortLevels,
 } from "../../lib/models";
-import { slugProblem } from "../../lib/openrouter";
+import { serializeOpenRouterModelId, slugProblem } from "../../lib/openrouter";
 import { formatErrorMessage } from "../../lib/errors";
 
 export interface FallbackChainEditorProps {
@@ -135,9 +135,20 @@ export function FallbackChainEditor({
     if (useOpenRouter && canUseOpenRouterForAdapter) {
       if (newAdapter === "pi") {
         provider = "openrouter";
-        model = model?.replace(/^openrouter\//, "");
-      } else if (newAdapter === "opencode" && model && !model.startsWith("openrouter/")) {
-        model = `openrouter/${model}`;
+        model = model
+          ? serializeOpenRouterModelId({
+              adapter: "pi",
+              slug: model,
+              openrouter: true,
+              hasExplicitProvider: true,
+            })
+          : undefined;
+      } else if (newAdapter === "opencode" && model) {
+        model = serializeOpenRouterModelId({
+          adapter: "opencode",
+          slug: model,
+          openrouter: true,
+        });
       }
     }
     return {

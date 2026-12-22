@@ -21,7 +21,7 @@ import {
   Trash2,
   Unlink,
 } from "lucide-react";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router";
 import { queryKeys, subscribeStandaloneChatDelta } from "../api/events";
 import {
@@ -72,6 +72,7 @@ import {
   fallbackHarnessCatalog,
   validEffortLevels,
 } from "../lib/models";
+import { parseStoredModelId, serializeOpenRouterModelId } from "../lib/openrouter";
 import { formatMoneyE7 } from "../lib/money";
 import { useNow } from "../lib/useNow";
 
@@ -137,6 +138,11 @@ export function StandaloneChatPage() {
   const [showArchived, setShowArchived] = useState(false);
   const [search, setSearch] = useState("");
   const [draft, setDraft] = useState("");
+  const draftRevRef = useRef(0);
+  const updateDraft = useCallback((next: string) => {
+    draftRevRef.current += 1;
+    setDraft(next);
+  }, []);
   const [editingTitle, setEditingTitle] = useState(false);
   const [titleInput, setTitleInput] = useState("");
   const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false);
@@ -275,14 +281,15 @@ export function StandaloneChatPage() {
     ? (activeOptimistic ? activeOptimistic.effort : activeChat.effort)
     : newEffort || null;
 
-  const supportsOpenRouter = effectiveAdapter === "pi" || effectiveAdapter === "opencode";
-  const currentIsOpenRouter = Boolean(
-    supportsOpenRouter && currentModelId?.startsWith("openrouter/"),
+  const parsedCurrentModel = useMemo(
+    () =>
+      effectiveAdapter
+        ? parseStoredModelId({ adapter: effectiveAdapter, stored: currentModelId })
+        : { slug: "", openrouter: false },
+    [effectiveAdapter, currentModelId],
   );
-  const currentDisplayModelId =
-    currentIsOpenRouter && currentModelId
-      ? currentModelId.slice("openrouter/".length)
-      : (currentModelId ?? "");
+  const currentIsOpenRouter = parsedCurrentModel.openrouter;
+  const currentDisplayModelId = parsedCurrentModel.slug;
 
   const nativeModelOptions = useMemo(
     () => (effectiveAdapter ? (nativeModelsForHarness.get(effectiveAdapter) ?? []) : []),
@@ -356,7 +363,7 @@ export function StandaloneChatPage() {
   // Reset per-chat local UI state and bump async generation when switching chats.
   useEffect(() => {
     chatGenRef.current += 1;
-    setDraft("");
+    updateDraft("");
     setContextNotice(null);
     setActionError(null);
     setEditingTitle(false);
@@ -474,6 +481,14 @@ export function StandaloneChatPage() {
     const query = dispatch && isChatQuery(text);
     if (chatHarnessDisconnected && !query) return;
     const gen = chatGenRef.current;
+    const submittedDraftRev = draftRevRef.current;
+    let clearedDraftRev: number | null = null;
+    const clearSubmittedDraftIfUnchanged = () => {
+      if (!retry && chatGenRef.current === gen && draftRevRef.current === submittedDraftRev) {
+        updateDraft("");
+        clearedDraftRev = draftRevRef.current;
+      }
+    };
     setActionError(null);
     nearBottomRef.current = true;
     sendingRef.current = true;
@@ -489,19 +504,19 @@ export function StandaloneChatPage() {
         }
       }
       if (!activeChat && query && /^\/(skills|help)$/.test(text)) {
-        setDraft("");
+        clearSubmittedDraftIfUnchanged();
         void navigate("/skills");
         return;
       }
       // Compaction needs the ordered user and assistant pair returned by send.
       const compact = /^\/(compact|compress)(?:\s|$)/.test(text);
       if ((activeChat || query) && !compact && await slash.resolve(text)) {
-        if (chatGenRef.current === gen) setDraft("");
+        clearSubmittedDraftIfUnchanged();
         return;
       }
       if (chatGenRef.current !== gen) return;
       if (activeChat) {
-        if (!retry) setDraft("");
+        clearSubmittedDraftIfUnchanged();
         await sendMessage.mutateAsync({ chat_id: activeChat.id, content: text });
       } else {
         const adapter = effectiveAdapter;
@@ -509,7 +524,7 @@ export function StandaloneChatPage() {
           setActionError("Connect an agent tool in Settings → Agent tools first.");
           return;
         }
-        if (!retry) setDraft("");
+        clearSubmittedDraftIfUnchanged();
         const res = await createChat.mutateAsync({
           adapter,
           model: newModel.trim() || undefined,
@@ -525,7 +540,9 @@ export function StandaloneChatPage() {
     } catch (err) {
       if (chatGenRef.current === gen) {
         setActionError(formatErrorMessage(err, "Could not send message."));
-        if (!retry) setDraft(text);
+        if (!retry && clearedDraftRev !== null && draftRevRef.current === clearedDraftRev) {
+          updateDraft(text);
+        }
       }
     } finally {
       sendingRef.current = false;
@@ -716,7 +733,10 @@ export function StandaloneChatPage() {
     })();
   }
 
-  function handleSelectModelAndEffort(selection: ModelSelectionPayload) {
+  function handleSelectModelAndEffort(
+    selection: ModelSelectionPayload,
+    options?: { rawCustom?: boolean },
+  ) {
     if (isRunning) return;
     if (selection.other) {
       setCustomModelHarness(selection.harness);
@@ -728,18 +748,32 @@ export function StandaloneChatPage() {
     setActionError(null);
     const nextAdapter = selection.harness;
     const rawInput = selection.modelId.trim();
-    const explicitOrPrefix =
-      (nextAdapter === "pi" || nextAdapter === "opencode") && rawInput.startsWith("openrouter/");
-    const nextIsOpenRouter = Boolean(
-      (selection.openrouter || explicitOrPrefix) &&
-        (nextAdapter === "pi" || nextAdapter === "opencode"),
-    );
-    const rawSlug = explicitOrPrefix ? rawInput.slice("openrouter/".length) : rawInput;
-    const nextModel = rawSlug ? (nextIsOpenRouter ? `openrouter/${rawSlug}` : rawSlug) : null;
+
+    let nextModel: string | null;
+    let lookupSlug: string;
+    let nextIsOpenRouter: boolean;
+    if (options?.rawCustom) {
+      nextModel = rawInput || null;
+      const parsed = parseStoredModelId({ adapter: nextAdapter, stored: nextModel });
+      lookupSlug = parsed.slug;
+      nextIsOpenRouter = parsed.openrouter;
+    } else {
+      nextIsOpenRouter = Boolean(
+        selection.openrouter && (nextAdapter === "pi" || nextAdapter === "opencode"),
+      );
+      lookupSlug = rawInput;
+      nextModel =
+        serializeOpenRouterModelId({
+          adapter: nextAdapter,
+          slug: rawInput,
+          openrouter: nextIsOpenRouter,
+          hasExplicitProvider: false,
+        }) || null;
+    }
     const nextPool = nextIsOpenRouter
       ? openRouterModels
       : (nativeModelsForHarness.get(nextAdapter) ?? fallbackHarnessCatalog(nextAdapter).models);
-    const nextSupportedEfforts = validEffortLevels(rawSlug, nextPool);
+    const nextSupportedEfforts = validEffortLevels(lookupSlug, nextPool);
 
     const existingQueue = activeChat ? saveQueuesRef.current.get(activeChat.id) : undefined;
     const baseAdapter = activeChat
@@ -1047,10 +1081,13 @@ export function StandaloneChatPage() {
                 onSubmit={(e) => {
                   e.preventDefault();
                   const targetHarness = customModelHarness ?? effectiveAdapter;
-                  handleSelectModelAndEffort({
-                    harness: targetHarness,
-                    modelId: customModelDraft.trim(),
-                  });
+                  handleSelectModelAndEffort(
+                    {
+                      harness: targetHarness,
+                      modelId: customModelDraft.trim(),
+                    },
+                    { rawCustom: true },
+                  );
                 }}
               >
                 <input
@@ -1397,7 +1434,7 @@ export function StandaloneChatPage() {
                 voiceCompanyId={activeChat?.company_id ?? null}
                 model={currentModelId}
                 value={draft}
-                onValueChange={setDraft}
+                onValueChange={updateDraft}
                 onRun={text => void handleSend(text)}
                 onKeyDown={handleComposerKeyDown}
                 disabled={(chatHarnessDisconnected && !dispatch) || activeChat?.archived_at != null}

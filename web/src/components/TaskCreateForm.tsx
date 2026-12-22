@@ -28,6 +28,11 @@ import {
   savedEffortValue,
   validEffortLevels,
 } from "../lib/models";
+import {
+  agentExplicitProvider,
+  parseStoredModelId,
+  serializeOpenRouterModelId,
+} from "../lib/openrouter";
 import { MediaUploads, useMediaUploads } from "./attachments/MediaUploads";
 import { formatErrorMessage } from "../lib/errors";
 import {
@@ -150,21 +155,34 @@ export function TaskCreateForm({
 
   const effectiveModelOverride = modelOther !== null ? modelOther : modelOverride;
   const inherited = useMemo(() => agentConfiguredModel(assignee), [assignee]);
+  const explicitProvider = useMemo(
+    () => (assignee ? agentExplicitProvider(assignee.adapter, assignee.adapter_config) : null),
+    [assignee],
+  );
+  const hasExplicitOrProvider = explicitProvider === "openrouter";
   const inheritedPool = inherited.openrouter ? openRouterModels : assigneeModels;
   const inheritedModelOption = useMemo(
     () => (inheritedPool.length > 0 ? effectiveModelOption(inherited.modelId, inheritedPool) : null),
     [inheritedPool, inherited.modelId],
   );
   const overrideRaw = effectiveModelOverride.trim();
+  const parsedOverride = useMemo(
+    () =>
+      overrideHarness
+        ? parseStoredModelId({
+            adapter: overrideHarness,
+            stored: overrideRaw,
+            explicitProvider,
+          })
+        : { slug: overrideRaw, openrouter: false },
+    [overrideHarness, overrideRaw, explicitProvider],
+  );
   const overrideUsesOpenRouter = Boolean(
     overrideRaw &&
       (overrideHarness === "pi" || overrideHarness === "opencode") &&
-      (overrideRaw.startsWith("openrouter/") ||
-        (inherited.openrouter && resolveModelOption(overrideRaw, openRouterModels) !== null)),
+      parsedOverride.openrouter,
   );
-  const overrideLookupId = overrideRaw.startsWith("openrouter/")
-    ? overrideRaw.slice("openrouter/".length)
-    : overrideRaw;
+  const overrideLookupId = parsedOverride.slug;
   const activePool = overrideRaw
     ? overrideUsesOpenRouter
       ? openRouterModels
@@ -179,22 +197,20 @@ export function TaskCreateForm({
     () => effectiveModelOption(effectiveTargetModelId, activePool),
     [effectiveTargetModelId, activePool],
   );
-  const agentConfiguredEffort = useMemo<EffortLevel | null>(() => {
-    if (!assignee) return null;
+  const rawAgentConfiguredEffort = useMemo<string>(() => {
+    if (!assignee) return "";
     const cfg = assignee.adapter_config;
-    if (typeof cfg !== "object" || cfg === null || Array.isArray(cfg)) return null;
-    const raw = savedEffortValue(assignee.adapter, cfg as Record<string, unknown>);
-    if (!raw) return null;
-    return availableEffortLevels.includes(raw as EffortLevel) ? (raw as EffortLevel) : null;
-  }, [assignee, availableEffortLevels]);
-  const inheritedDefaultEffort = agentConfiguredEffort ?? effectiveModel?.default_effort ?? null;
-  const inheritedOptionWithEffort = useMemo(
-    () =>
-      inheritedModelOption
-        ? { ...inheritedModelOption, default_effort: inheritedDefaultEffort }
-        : null,
-    [inheritedModelOption, inheritedDefaultEffort],
-  );
+    if (typeof cfg !== "object" || cfg === null || Array.isArray(cfg)) return "";
+    return savedEffortValue(assignee.adapter, cfg as Record<string, unknown>);
+  }, [assignee]);
+  const agentEffortCompatible =
+    rawAgentConfiguredEffort !== "" &&
+    availableEffortLevels.includes(rawAgentConfiguredEffort as EffortLevel);
+  const incompatibleInheritedEffort =
+    rawAgentConfiguredEffort !== "" && !agentEffortCompatible ? rawAgentConfiguredEffort : null;
+  const inheritedDefaultEffort: EffortLevel | null = agentEffortCompatible
+    ? (rawAgentConfiguredEffort as EffortLevel)
+    : (effectiveModel?.default_effort ?? null);
 
   // Revalidate/reset incompatible model & effort overrides whenever the task assignee changes.
   const prevAssigneeRef = useRef<{ id: string; adapter: Agent["adapter"] | undefined }>({
@@ -209,17 +225,20 @@ export function TaskCreateForm({
 
     const adapterChanged = prev.adapter !== nextAdapter;
     const currentModel = (modelOther !== null ? modelOther : modelOverride).trim();
+    const parsedCurrent = nextAdapter
+      ? parseStoredModelId({
+          adapter: nextAdapter,
+          stored: currentModel,
+          explicitProvider,
+        })
+      : { slug: currentModel, openrouter: false };
     const nextPool =
-      currentModel &&
-      (nextAdapter === "pi" || nextAdapter === "opencode") &&
-      currentModel.startsWith("openrouter/")
+      currentModel && parsedCurrent.openrouter
         ? openRouterModels
         : inherited.openrouter
           ? openRouterModels
           : assigneeModels;
-    const lookupModel = currentModel.startsWith("openrouter/")
-      ? currentModel.slice("openrouter/".length)
-      : currentModel;
+    const lookupModel = parsedCurrent.slug;
     const modelCompatible =
       !currentModel || (nextPool.length > 0 && resolveModelOption(lookupModel, nextPool) !== null);
     if (adapterChanged && (!nextAdapter || !modelCompatible)) {
@@ -239,7 +258,7 @@ export function TaskCreateForm({
     if (effortOverride && !nextLevels.includes(effortOverride as EffortLevel)) {
       setEffortOverride("");
     }
-  }, [assigneeId, assignee, assigneeModels, openRouterModels, inheritedPool, inherited.modelId, inherited.openrouter, modelOverride, modelOther, effortOverride]);
+  }, [assigneeId, assignee, assigneeModels, openRouterModels, inheritedPool, inherited.modelId, inherited.openrouter, explicitProvider, modelOverride, modelOther, effortOverride]);
 
   // Clear effort override if changing model makes it unsupported.
   useEffect(() => {
@@ -489,13 +508,17 @@ export function TaskCreateForm({
                     openrouter={inherited.openrouter}
                     models={inherited.openrouter ? openRouterModels : assigneeModels}
                     value={
-                      (overrideHarness === "pi" || overrideHarness === "opencode") &&
-                      modelOverride.startsWith("openrouter/")
-                        ? modelOverride.slice("openrouter/".length)
+                      overrideHarness
+                        ? parseStoredModelId({
+                            adapter: overrideHarness,
+                            stored: modelOverride,
+                            explicitProvider,
+                          }).slug
                         : modelOverride
                     }
                     isOther={modelOther !== null}
                     effort={effortOverride || null}
+                    inheritedEffort={rawAgentConfiguredEffort || null}
                     showEffortPane={(inherited.openrouter ? openRouterModels : assigneeModels).length > 0}
                     allowDefault
                     defaultLabel={assignee ? `Default (Follow ${assignee.name})` : "Default (Follow agent)"}
@@ -506,7 +529,7 @@ export function TaskCreateForm({
                           : `Follows ${assignee.name}'s configured model`
                         : "Use the assigned agent's configured model"
                     }
-                    defaultOption={inheritedOptionWithEffort}
+                    defaultOption={inheritedModelOption}
                     allowOther
                     variant="field"
                     align="start"
@@ -518,14 +541,14 @@ export function TaskCreateForm({
                         setModelOther(modelOverride);
                         return;
                       }
-                      const trimmed = selection.modelId.trim();
-                      const supportsOr =
-                        overrideHarness === "pi" || overrideHarness === "opencode";
-                      const nextModel = trimmed
-                        ? selection.openrouter && supportsOr && !trimmed.startsWith("openrouter/")
-                          ? `openrouter/${trimmed}`
-                          : trimmed
-                        : "";
+                      const nextModel = overrideHarness
+                        ? serializeOpenRouterModelId({
+                            adapter: overrideHarness,
+                            slug: selection.modelId,
+                            openrouter: Boolean(selection.openrouter),
+                            hasExplicitProvider: hasExplicitOrProvider,
+                          })
+                        : selection.modelId.trim();
                       setModelOverride(nextModel);
                       setModelOther(null);
                       if (selection.effort !== undefined) {
@@ -546,7 +569,9 @@ export function TaskCreateForm({
                     />
                   ) : null}
                 </Field>
-                {availableEffortLevels.length > 0 || effortOverride !== "" ? (
+                {availableEffortLevels.length > 0 ||
+                effortOverride !== "" ||
+                incompatibleInheritedEffort !== null ? (
                   <Field label="Effort override" htmlFor="task-create-effort">
                     <EffortSliderPopover
                       id="task-create-effort"
@@ -556,6 +581,7 @@ export function TaskCreateForm({
                       levels={availableEffortLevels}
                       defaultEffort={inheritedDefaultEffort}
                       defaultLabel={assignee ? `Follow ${assignee.name}` : "Follow the agent"}
+                      incompatibleInheritedEffort={incompatibleInheritedEffort}
                       modelName={
                         effectiveModelOverride.trim()
                           ? modelLabel(overrideLookupId, activePool)

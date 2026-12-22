@@ -28,6 +28,11 @@ import {
   savedEffortValue,
   validEffortLevels,
 } from "../../lib/models";
+import {
+  agentExplicitProvider,
+  parseStoredModelId,
+  serializeOpenRouterModelId,
+} from "../../lib/openrouter";
 import { assigneeFields, assigneeValue, TEAM_ASSIGNEE, teamPath, teamsInOrder } from "../../lib/teams";
 import { EffortSliderPopover } from "../model/EffortSliderPopover";
 import { UnifiedModelSelector } from "../model/UnifiedModelSelector";
@@ -86,27 +91,21 @@ function resolveOverridePool(
       isOpenRouter: inherited.openrouter && supportsOr,
     };
   }
-  if (supportsOr && trimmed.startsWith("openrouter/")) {
+  const explicitProvider = agentExplicitProvider(agent.adapter, agent.adapter_config);
+  const parsed = parseStoredModelId({
+    adapter: agent.adapter,
+    stored: trimmed,
+    explicitProvider,
+  });
+  if (parsed.openrouter && supportsOr) {
     return {
-      lookupId: trimmed.slice("openrouter/".length),
-      pool: orOptions,
-      isOpenRouter: true,
-    };
-  }
-  if (
-    supportsOr &&
-    inherited.openrouter &&
-    resolveModelOption(trimmed, orOptions) !== null &&
-    resolveModelOption(trimmed, nativeOptions) === null
-  ) {
-    return {
-      lookupId: trimmed,
+      lookupId: parsed.slug,
       pool: orOptions,
       isOpenRouter: true,
     };
   }
   return {
-    lookupId: trimmed,
+    lookupId: parsed.slug,
     pool: nativeOptions,
     isOpenRouter: false,
   };
@@ -226,28 +225,28 @@ function OverrideControls({
   );
 
   // Inherited effort honors the agent's own configured effort (including legacy Pi `thinking`),
-  // falling back to the resolved model's default effort only when the agent leaves effort unset.
-  const agentConfiguredEffort = useMemo<EffortLevel | null>(() => {
+  // evaluated against the active/previewed model; incompatible inherited values are surfaced explicitly.
+  const rawAgentConfiguredEffort = useMemo<string>(() => {
     const cfg = agent.adapter_config;
-    if (typeof cfg !== "object" || cfg === null || Array.isArray(cfg)) return null;
-    const raw = savedEffortValue(agent.adapter, cfg as Record<string, unknown>);
-    if (!raw) return null;
-    return levels.includes(raw as EffortLevel) ? (raw as EffortLevel) : null;
-  }, [agent.adapter, agent.adapter_config, levels]);
-  const inheritedDefaultEffort = agentConfiguredEffort ?? effectiveModel?.default_effort ?? null;
-  const inheritedOptionWithEffort = useMemo(
-    () =>
-      inheritedModelOption
-        ? { ...inheritedModelOption, default_effort: inheritedDefaultEffort }
-        : null,
-    [inheritedModelOption, inheritedDefaultEffort],
-  );
+    if (typeof cfg !== "object" || cfg === null || Array.isArray(cfg)) return "";
+    return savedEffortValue(agent.adapter, cfg as Record<string, unknown>);
+  }, [agent.adapter, agent.adapter_config]);
+  const agentEffortCompatible =
+    rawAgentConfiguredEffort !== "" && levels.includes(rawAgentConfiguredEffort as EffortLevel);
+  const incompatibleInheritedEffort =
+    rawAgentConfiguredEffort !== "" && !agentEffortCompatible ? rawAgentConfiguredEffort : null;
+  const inheritedDefaultEffort: EffortLevel | null = agentEffortCompatible
+    ? (rawAgentConfiguredEffort as EffortLevel)
+    : (effectiveModel?.default_effort ?? null);
 
+  const explicitProvider = agentExplicitProvider(agent.adapter, agent.adapter_config);
+  const hasExplicitOrProvider = explicitProvider === "openrouter";
   const selectorModels = inherited.openrouter && supportsOr ? orOptions : nativeOptions;
-  const selectorValue =
-    supportsOr && savedModel.startsWith("openrouter/")
-      ? savedModel.slice("openrouter/".length)
-      : savedModel;
+  const selectorValue = parseStoredModelId({
+    adapter: harness,
+    stored: savedModel,
+    explicitProvider,
+  }).slug;
 
   function commitModel(next: string | null, nextEffort?: EffortLevel | null) {
     const patch: Partial<TaskQueueSnapshot> = { model_override: next };
@@ -297,6 +296,7 @@ function OverrideControls({
           value={selectorValue}
           isOther={otherOpen}
           effort={savedEffort || null}
+          inheritedEffort={rawAgentConfiguredEffort || null}
           showEffortPane
           allowDefault
           defaultLabel={followLabel}
@@ -305,7 +305,7 @@ function OverrideControls({
               ? `Follows ${name} · ${inheritedModelOption.label}`
               : `Follows ${name}'s configured model`
           }
-          defaultOption={inheritedOptionWithEffort}
+          defaultOption={inheritedModelOption}
           allowOther
           variant="field"
           align="end"
@@ -317,13 +317,13 @@ function OverrideControls({
               setModelDraft(savedModel);
               return;
             }
-            const trimmed = selection.modelId.trim();
-            const nextModel = trimmed
-              ? selection.openrouter && supportsOr && !trimmed.startsWith("openrouter/")
-                ? `openrouter/${trimmed}`
-                : trimmed
-              : null;
-            commitModel(nextModel, selection.effort);
+            const serialized = serializeOpenRouterModelId({
+              adapter: harness,
+              slug: selection.modelId,
+              openrouter: Boolean(selection.openrouter),
+              hasExplicitProvider: hasExplicitOrProvider,
+            });
+            commitModel(serialized || null, selection.effort);
           }}
         />
         {otherOpen ? (
@@ -349,7 +349,7 @@ function OverrideControls({
         ) : null}
       </Field>
 
-      {levels.length > 0 || savedEffort !== "" ? (
+      {levels.length > 0 || savedEffort !== "" || incompatibleInheritedEffort !== null ? (
         <Field
           label="Effort override"
           htmlFor="task-field-effort"
@@ -365,6 +365,7 @@ function OverrideControls({
             levels={levels}
             defaultEffort={inheritedDefaultEffort}
             defaultLabel={`Follow ${name}`}
+            incompatibleInheritedEffort={incompatibleInheritedEffort}
             modelName={activeModelLabel}
             onChange={(next) => onEnqueue({ effort_override: next })}
             onSelectModelClick={() => setModelOpen(true)}
@@ -455,7 +456,8 @@ export function TaskMetadataCard({
       : null;
 
   const activeQueue = queuesRef.current.get(task.id);
-  const isQueueIdle = !activeQueue || (!activeQueue.inFlight && !activeQueue.dirty);
+  const isQueueIdle =
+    activeOptimistic === null && (!activeQueue || (!activeQueue.inFlight && !activeQueue.dirty));
 
   const includeTeams = teams !== undefined;
 
@@ -761,21 +763,26 @@ export function TaskMetadataCard({
 
       {overrideFields}
 
-      {task.kind !== "personal" && assignee ? (
+      {task.kind !== "personal" && effectiveAgent ? (
         <div className="pt-1">
           <Button
             variant="secondary"
             size="sm"
             className="w-full"
-            disabled={assignee.status === "paused" || runningNow}
-            onClick={() => void onRunAssignee(assignee)}
+            disabled={effectiveAgent.status === "paused" || runningNow || !isQueueIdle}
+            onClick={() => {
+              if (!isQueueIdle) return;
+              void onRunAssignee(effectiveAgent);
+            }}
           >
             <Play className="h-3.5 w-3.5" aria-hidden="true" />
-            {assignee.status === "paused"
-              ? `${assignee.name} is paused`
-              : runningNow
-                ? "Waking agent…"
-                : `Run ${assignee.name} on this task`}
+            {!isQueueIdle
+              ? "Saving changes…"
+              : effectiveAgent.status === "paused"
+                ? `${effectiveAgent.name} is paused`
+                : runningNow
+                  ? "Waking agent…"
+                  : `Run ${effectiveAgent.name} on this task`}
           </Button>
         </div>
       ) : null}

@@ -405,6 +405,39 @@
   outline-offset: -2px;
 }
 
+.ems-tabs-scroll {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  min-height: 36px;
+  padding: 0;
+  border: 0;
+  background: var(--side);
+  color: var(--text-muted);
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: color var(--motion-fast), background var(--motion-fast);
+}
+
+.ems-tabs-scroll[data-dir="left"] {
+  border-right: 1px solid var(--line);
+}
+
+.ems-tabs-scroll[data-dir="right"] {
+  border-left: 1px solid var(--line);
+}
+
+.ems-tabs-scroll:hover {
+  color: var(--text);
+  background: var(--hover);
+}
+
+.ems-tabs-scroll:focus-visible {
+  outline: 2px solid var(--text);
+  outline-offset: -2px;
+}
+
 .ems-tools-link {
   display: inline-flex;
   align-items: center;
@@ -1255,13 +1288,22 @@
   }
 
   .ems-tab,
-  .ems-tools-link {
+  .ems-tools-link,
+  .ems-tabs-scroll {
     min-height: 44px;
+    min-width: 44px;
   }
 
   .ems-filter-input {
     min-height: 44px;
     font-size: 16px;
+  }
+
+  .ems-filter-clear {
+    width: 44px;
+    height: 44px;
+    min-width: 44px;
+    min-height: 44px;
   }
 
   .ems-option {
@@ -1278,9 +1320,11 @@
   .ems-back-btn,
   .ems-compact-switch,
   .ems-head-toggle,
-  .ems-console-reset {
+  .ems-console-reset,
+  .ems-inline-link {
     min-height: 44px;
     min-width: 44px;
+    padding: 0 10px;
     justify-content: center;
   }
 

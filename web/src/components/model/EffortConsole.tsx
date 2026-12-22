@@ -72,10 +72,15 @@ export interface EffortConsoleProps {
   value: EffortLevel | string | null;
   /** Supported effort levels for the previewed/active model. Empty means unsupported. */
   levels: readonly EffortLevel[];
-  /** The model's built-in default effort level, if known. */
+  /** The model's built-in default effort level (or compatible inherited effort), if known. */
   defaultEffort?: EffortLevel | null;
   /** Label shown when effort is unset/default (e.g. `"Default"` or `"Follow Ada"`). */
   defaultLabel?: string;
+  /**
+   * When an inherited effort (e.g. from the task's assignee) is incompatible with the
+   * previewed/selected model's supported `levels`, surface it explicitly.
+   */
+  incompatibleInheritedEffort?: EffortLevel | string | null;
   /** Optional model name shown quietly in the console header (e.g. while previewing a model). */
   modelName?: string;
   /** Whether to auto-focus the slider track on mount (used in desktop Compact Tuning Mode). */
@@ -98,6 +103,7 @@ export function EffortConsole({
   levels,
   defaultEffort = null,
   defaultLabel = "Default",
+  incompatibleInheritedEffort = null,
   modelName,
   autoFocusSlider = false,
   disabled = false,
@@ -396,6 +402,16 @@ export function EffortConsole({
           >
             Reset to default
           </button>
+        </div>
+      ) : null}
+
+      {normalizedValue === null && incompatibleInheritedEffort ? (
+        <div className="ems-console-unsupported" role="status">
+          <p className="ems-console-copy">
+            Inherited effort <strong>{effortLabel(incompatibleInheritedEffort)}</strong> is not
+            supported by this model
+            {hasLevels ? " — pick an effort or runs will use this model's default." : "."}
+          </p>
         </div>
       ) : null}
 
