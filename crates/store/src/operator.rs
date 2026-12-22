@@ -1,6 +1,6 @@
 //! Install-wide rate gate and reservations. Never hold the install lock while
 //! querying a company database.
-use crate::{Result, Store, StoreError};
+use crate::{BudgetPosition, Result, Store, StoreError};
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use zerohead_core::*;
 
@@ -83,12 +83,23 @@ impl Store {
             ));
         }
         tx.execute(
-            "INSERT INTO operator_usage(turn_id,company_id,started_at,cost_e7) VALUES(?,?,?,?)",
+            "INSERT INTO operator_usage(turn_id,company_id,started_at,cost_e7,outcome)
+             VALUES(?,?,?,?,'running')",
             params![turn, company.as_str(), now, reservation],
         )?;
         tx.commit()?;
         Ok(())
     }
+    /// Only the server holding the data directory lock may recover abandoned
+    /// reservations. Preserve the original amount, month and hourly admission.
+    pub fn recover_orphaned_operators(&self) -> Result<()> {
+        self.conn().execute(
+            "UPDATE operator_usage SET outcome='interrupted', estimate=1 WHERE outcome='running'",
+            [],
+        )?;
+        Ok(())
+    }
+
     pub fn settle_operator(
         &self,
         turn: &str,
@@ -102,7 +113,7 @@ impl Store {
                 SET outcome=?1, input_tokens=?2, output_tokens=?3, estimate=?4,
                     cost_e7=CASE WHEN ?4 THEN cost_e7 ELSE ?5 END,
                     unpriced_input=?7, unpriced_output=?8
-              WHERE turn_id=?6 AND outcome='interrupted'",
+              WHERE turn_id=?6 AND outcome='running'",
             params![
                 enum_str(&outcome),
                 usage.input,
@@ -127,6 +138,27 @@ pub(crate) struct Ledger(
     pub CompanyId,
 );
 impl Ledger {
+    /// Read both sides of settlement in one snapshot. A turn is attributed
+    /// to the month it started in, including after interruption.
+    pub fn position(&self, from: i64, to: i64) -> Result<BudgetPosition> {
+        let conn = self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        Ok(conn.query_row(
+            "SELECT COALESCE(SUM(cost_e7) FILTER (WHERE outcome <> 'running'), 0),
+                    COUNT(*) FILTER (WHERE outcome = 'running')
+             FROM operator_usage WHERE company_id=?1 AND started_at>=?2 AND started_at<?3",
+            params![self.1.as_str(), from, to],
+            |row| {
+                Ok(BudgetPosition {
+                    spend_e7: row.get(0)?,
+                    unsettled_runs: row.get(1)?,
+                })
+            },
+        )?)
+    }
+
     pub fn summary(&self, from: i64, to: i64, group: CostGroup) -> Result<Vec<CostSummaryRow>> {
         let conn = self
             .0
@@ -136,7 +168,8 @@ impl Ledger {
             "SELECT CASE WHEN ?4 THEN strftime('%Y-%m-%d', started_at / 1000, 'unixepoch') END AS day,
                     COALESCE(sum(cost_e7) FILTER(WHERE estimate=0),0), COALESCE(sum(cost_e7) FILTER(WHERE estimate=1),0),
                     COALESCE(sum(unpriced_input),0), COALESCE(sum(unpriced_output),0)
-             FROM operator_usage WHERE company_id=?1 AND started_at>=?2 AND started_at<?3 GROUP BY day",
+             FROM operator_usage WHERE company_id=?1 AND started_at>=?2 AND started_at<?3
+               AND outcome <> 'running' GROUP BY day",
         )?;
         let rows = q.query_map(
             params![self.1.as_str(), from, to, group == CostGroup::Day],
@@ -206,14 +239,119 @@ mod tests {
         let reopened = Store::open(dir.path()).unwrap();
         assert_eq!(reopened.operator_count(now + 3599999).unwrap(), 1);
         assert_eq!(reopened.operator_count(now + 3600000).unwrap(), 0);
+        let db = reopened.company(&company.id).unwrap();
+        let position = || db.budget_position(None, 0, i64::MAX).unwrap();
         assert_eq!(
-            reopened
-                .company(&company.id)
+            position(),
+            BudgetPosition {
+                spend_e7: 0,
+                unsettled_runs: 1
+            }
+        );
+        assert!(
+            db.cost_summary(0, i64::MAX, CostGroup::Agent)
                 .unwrap()
-                .budget_position(None, 0, i64::MAX)
-                .unwrap()
-                .spend_e7,
+                .is_empty()
+        );
+        reopened.recover_orphaned_operators().unwrap();
+        reopened.recover_orphaned_operators().unwrap();
+        assert_eq!(
+            position(),
+            BudgetPosition {
+                spend_e7: 42,
+                unsettled_runs: 0
+            }
+        );
+        assert_eq!(
+            db.cost_summary(0, i64::MAX, CostGroup::Agent).unwrap()[0].estimated_cost_e7,
             42
         );
+        assert_eq!(reopened.operator_count(now).unwrap(), 1);
+        assert!(
+            reopened
+                .reserve_operator(&c, &company.id, "c", now, 42)
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn operator_position_and_summary_follow_start_month_and_company_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path()).unwrap();
+        let company = store.create_company("One").unwrap();
+        let other = store.create_company("Two").unwrap();
+        let db = store.company(&company.id).unwrap();
+        let c = OperatorConfig {
+            enabled: true,
+            ..Default::default()
+        };
+        store.set_operator_config(&c).unwrap();
+        for (id, turn, time) in [
+            (&company.id, "previous", 99),
+            (&company.id, "this", 100),
+            (&company.id, "next", 200),
+            (&other.id, "other", 100),
+        ] {
+            store.reserve_operator(&c, id, turn, time, 42).unwrap();
+        }
+        let position = || db.budget_position(None, 100, 200).unwrap();
+        assert_eq!(
+            position(),
+            BudgetPosition {
+                spend_e7: 0,
+                unsettled_runs: 1
+            }
+        );
+        assert!(
+            db.cost_summary(100, 200, CostGroup::Day)
+                .unwrap()
+                .is_empty()
+        );
+        let scoped = || {
+            db.budget_position(Some(&[AgentId::new()]), 100, 200)
+                .unwrap()
+        };
+        assert_eq!(
+            scoped(),
+            BudgetPosition {
+                spend_e7: 0,
+                unsettled_runs: 0
+            }
+        );
+        let mut usage = OperatorUsage::default();
+        usage.record(4, 5, Some(7));
+        store
+            .settle_operator("this", RunOutcome::Succeeded, Some(usage))
+            .unwrap();
+        assert_eq!(
+            position(),
+            BudgetPosition {
+                spend_e7: 7,
+                unsettled_runs: 0
+            }
+        );
+        assert_eq!(
+            scoped(),
+            BudgetPosition {
+                spend_e7: 0,
+                unsettled_runs: 0
+            }
+        );
+        assert!(
+            store
+                .settle_operator("this", RunOutcome::Cancelled, None)
+                .is_err()
+        );
+        store.recover_orphaned_operators().unwrap();
+        assert_eq!(
+            position(),
+            BudgetPosition {
+                spend_e7: 7,
+                unsettled_runs: 0
+            }
+        );
+        let rows = db.cost_summary(100, 200, CostGroup::Day).unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!((rows[0].cost_e7, rows[0].estimated_cost_e7), (7, 0));
     }
 }

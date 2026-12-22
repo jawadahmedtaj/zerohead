@@ -28,25 +28,41 @@ pub struct Inspector {
     plans: Mutex<Vec<Plan>>,
 }
 
-impl Inspector {
-    pub async fn serve(
+/// Finish all fallible socket setup before the turn is admitted.
+pub(super) struct Listener {
+    socket: tokio::net::TcpListener,
+    addr: std::net::SocketAddr,
+}
+
+impl Listener {
+    pub(super) async fn bind(port: u16) -> Outcome<Self> {
+        let error = |_| RpcError::conflict("Could not open the operator inspector.");
+        let socket = tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, port))
+            .await
+            .map_err(error)?;
+        let addr = socket.local_addr().map_err(error)?;
+        Ok(Self { socket, addr })
+    }
+
+    pub(super) fn serve(
+        self,
         state: AppState,
         company: CompanyId,
         device: DeviceId,
         turn: RunId,
         cancel: CancellationToken,
         deadline: Instant,
-    ) -> Outcome<(Arc<Self>, McpEndpoint, tokio::task::JoinHandle<()>)> {
-        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
-            .await
-            .map_err(|_| unavailable())?;
-        let addr = listener.local_addr().map_err(|_| unavailable())?;
+    ) -> (Arc<Inspector>, McpEndpoint, tokio::task::JoinHandle<()>) {
+        let Self {
+            socket: listener,
+            addr,
+        } = self;
         let token = format!("oi_{}", zerohead_store::new_token());
         let endpoint = McpEndpoint {
             url: format!("http://{addr}/inspector"),
             token: token.clone(),
         };
-        let inspector = Arc::new(Self {
+        let inspector = Arc::new(Inspector {
             state,
             company,
             device,
@@ -68,8 +84,11 @@ impl Inspector {
             ()=tokio::time::sleep_until(deadline)=>{},
             }
         });
-        Ok((inspector, endpoint, listener))
+        (inspector, endpoint, listener)
     }
+}
+
+impl Inspector {
     pub fn take(&self) -> Vec<Plan> {
         std::mem::take(
             &mut *self
@@ -264,9 +283,6 @@ impl Inspector {
         self.check_output(&result)?;
         Ok(result)
     }
-}
-fn visible(t: &Task) -> bool {
-    matches!(t.kind, TaskKind::Work | TaskKind::RoutineRun)
 }
 fn short(s: &str) -> String {
     s.chars().take(160).collect()

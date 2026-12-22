@@ -231,7 +231,7 @@ export function CostsPage() {
             caption="By agent"
             firstColumn="Agent"
             rows={(byAgent.data ?? []).map((row) => ({
-              key: row.agent_id ?? "none",
+              key: `${row.agent_id ?? "none"}:${row.source ?? ""}`,
               row,
             }))}
             label={(row) =>

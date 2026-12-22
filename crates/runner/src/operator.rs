@@ -191,18 +191,26 @@ struct Bounded {
 impl StreamParser for Bounded {
     fn on_line(&mut self, line: &str) -> Vec<RunEvent> {
         self.bytes = self.bytes.saturating_add(line.len() + 1);
-        // A retry request, like any unauthorized tool, interrupts the turn.
-        let retry = line.contains("auto_retry")
-            && serde_json::from_str::<serde_json::Value>(line)
-                .is_ok_and(|v| v["type"] == "auto_retry_start");
-        if retry || self.bytes > 2 * 1024 * 1024 {
+        let v = serde_json::from_str::<serde_json::Value>(line).unwrap_or_default();
+        let retry = matches!(
+            v["type"].as_str(),
+            Some("auto_retry_start" | "auto_retry_end")
+        ) || v["type"] == "agent_end" && v["willRetry"] == true;
+        let assistant_end = v["type"] == "message_end" && v["message"]["role"] == "assistant";
+        let unauthorized = assistant_end
+            && v["message"]["content"].as_array().is_some_and(|blocks| {
+                blocks.iter().any(|b| {
+                    b["type"] == "toolCall" && !b["name"].as_str().is_some_and(allowed_tool)
+                })
+            });
+        if retry || unauthorized || self.bytes > 2 * 1024 * 1024 {
             let mut events = vec![RunEvent::ToolCall {
                 name: String::new(),
                 summary: String::new(),
             }];
             // Stop accumulating text, but keep metering terminal messages
             // read from the pipe before the process exits.
-            if line.contains("message_end") {
+            if assistant_end {
                 events.extend(
                     pi_stream::Parser::default()
                         .on_line(line)
@@ -213,12 +221,7 @@ impl StreamParser for Bounded {
             return events;
         }
         // Even an explicitly empty final answer supersedes provisional deltas.
-        if line.contains("message_end")
-            && let Ok(v) = serde_json::from_str::<serde_json::Value>(line)
-            && v["type"] == "message_end"
-            && v["message"]["role"] == "assistant"
-            && !v["message"]["content"].is_null()
-        {
+        if assistant_end && !v["message"]["content"].is_null() {
             self.final_text = Some(pi_stream::assistant_text(&v["message"]).unwrap_or_default());
         }
         self.parser.on_line(line)
@@ -234,6 +237,11 @@ impl StreamParser for Bounded {
     fn zero_exit_succeeds(&self) -> bool {
         self.bytes <= 2 * 1024 * 1024 && self.parser.zero_exit_succeeds()
     }
+}
+
+pub fn allowed_tool(name: &str) -> bool {
+    name.strip_prefix("mcp__zerohead__")
+        .is_some_and(|tool| TOOLS.contains(&tool))
 }
 
 fn allowlist() -> String {

@@ -29,10 +29,15 @@ pub struct Turn {
     config: OperatorConfig,
     deadline: Instant,
     meter: Meter,
+    settled: bool,
 }
 
 impl Drop for Turn {
     fn drop(&mut self) {
+        if !self.settled {
+            // A dropped future must not leave an in-flight slot until restart.
+            self.settle(RunOutcome::Cancelled);
+        }
         self.engine.inner.operators.fetch_sub(1, Ordering::AcqRel);
     }
 }
@@ -134,6 +139,7 @@ impl Engine {
             config: c,
             deadline: Instant::now() + TIMEOUT,
             meter: Meter::default(),
+            settled: false,
         })
     }
 }
@@ -156,6 +162,14 @@ impl Turn {
             .err()
             .copied()
             .unwrap_or(RunOutcome::Succeeded);
+        if !self.settle(outcome) {
+            return Err(RunOutcome::Failed);
+        }
+        result
+    }
+
+    fn settle(&mut self, outcome: RunOutcome) -> bool {
+        self.settled = true;
         if self
             .engine
             .inner
@@ -169,9 +183,9 @@ impl Turn {
                 None,
                 "Operator spend could not be settled.".into(),
             );
-            return Err(RunOutcome::Failed);
+            return false;
         }
-        result
+        true
     }
 
     async fn attempt(
@@ -262,10 +276,8 @@ impl Turn {
                         }
                     }
                 }
-                RunEvent::ToolCall { name, .. }
-                    if !runner::TOOLS
-                        .iter()
-                        .any(|t| name == format!("mcp__zerohead__{t}")) =>
+                RunEvent::ToolCall { name, .. } | RunEvent::ToolResult { name, .. }
+                    if !runner::allowed_tool(&name) =>
                 {
                     return self.meter.abort(&mut run, Failed).await;
                 }

@@ -2662,6 +2662,33 @@ fn operator(args: &[String]) -> Result<ExitCode, String> {
     }
     let question = prompt.rsplit("Owner question:\n").next().unwrap().trim();
     pi_start();
+    match question {
+        "unknown-tool" => {
+            emit(json!({"type":"tool_execution_start","toolName":"mcp__zerohead__task_create"}))
+        }
+        "unknown-result" => emit(json!({"type":"tool_execution_end","toolName":"tool_search"})),
+        "unapproved-call" => emit(
+            json!({"type":"message_end","message":{"role":"assistant","content":[{"type":"toolCall","name":"bash"}]}}),
+        ),
+        "retry-start" => emit(json!({"type":"auto_retry_start"})),
+        "retry-end" => emit(json!({"type":"auto_retry_end","success":true})),
+        "will-retry" => emit(json!({"type":"agent_end","willRetry":true})),
+        "split-token" | "split-key" => {
+            let secret = if question == "split-token" {
+                mcp.token()
+            } else {
+                std::env::var("OPENROUTER_API_KEY").unwrap()
+            };
+            let (first, second) = secret.split_at(secret.len() / 2);
+            std::thread::sleep(Duration::from_millis(110));
+            for delta in [format!("{}{first}", "x".repeat(512)), second.into()] {
+                emit(
+                    json!({"type":"message_update","assistantMessageEvent":{"type":"text_delta","delta":delta}}),
+                );
+            }
+        }
+        _ => {}
+    }
     if matches!(question, "mixed" | "hang" | "reject") {
         emit(
             json!({"type":"message_end","message":{"role":"assistant","stopReason":"toolUse",

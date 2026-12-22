@@ -14,6 +14,10 @@ use tokio_util::sync::CancellationToken;
 use zerohead_core::*;
 use zerohead_runner::operator as runner;
 
+pub(crate) fn visible(t: &Task) -> bool {
+    matches!(t.kind, TaskKind::Work | TaskKind::RoutineRun)
+}
+
 fn unavailable() -> RpcError {
     RpcError::conflict("Operator session or plan unavailable.")
 }
@@ -138,7 +142,7 @@ impl Drawer {
                 state.store.set_operator_config(&c)?;
                 view()
             }
-            "operator.ask" => self.ask(state, device, params(raw)?).await,
+            "operator.ask" => self.ask(state, device, params(raw)?, 0).await,
             "operator.cancel" => {
                 let p: OperatorCancelParams = params(raw)?;
                 let (_, cancel) = self
@@ -202,6 +206,7 @@ impl Drawer {
         state: &AppState,
         device: DeviceId,
         p: OperatorAskParams,
+        inspector_port: u16,
     ) -> Outcome<Value> {
         if p.prompt.trim().is_empty() || p.prompt.len() > 8192 || p.prompt.contains('\0') {
             return Err(RpcError::invalid("Enter a question up to 8192 bytes.").into());
@@ -243,6 +248,7 @@ impl Drawer {
             };
             (zerohead_store::new_token(), company, String::new())
         };
+        let bound = inspector::Listener::bind(inspector_port).await?;
         let id = RunId::new();
         let turn_id = id.to_string();
         let turn = state
@@ -250,15 +256,14 @@ impl Drawer {
             .reserve_operator(c.clone(), &company_id, turn_id.clone())
             .await?;
         let cancel = state.shutdown.child_token();
-        let (inspector, endpoint, listener) = inspector::Inspector::serve(
+        let (inspector, endpoint, listener) = bound.serve(
             state.clone(),
             company_id.clone(),
             device,
             id,
             cancel.clone(),
             turn.deadline(),
-        )
-        .await?;
+        );
         let session = self
             .sessions
             .entry(session_id.clone())
@@ -353,5 +358,246 @@ mod tests {
         assert_eq!(s.matches("<operator-data>").count(), 1);
         assert_eq!(s.matches("</operator-data>").count(), 1);
         assert!(s.contains("\\u003c"));
+    }
+
+    fn config(home: &std::path::Path) -> crate::Config {
+        crate::Config {
+            home: home.into(),
+            bind: std::net::Ipv4Addr::LOCALHOST.into(),
+            port: 0,
+            web_dir: None,
+            allowed_hosts: vec![],
+            engine: Default::default(),
+            max_runs_override: None,
+            push: None,
+            connect_url: None,
+            harness: crate::harness::HarnessOptions {
+                home: Some(home.join("tools")),
+                search: Some(vec![]),
+                ..Default::default()
+            },
+            update: Default::default(),
+            composio_cli: crate::ComposioCliOptions {
+                search_path: false,
+                ..Default::default()
+            },
+        }
+    }
+
+    #[tokio::test]
+    async fn failed_inspector_bind_never_reserves_a_turn() {
+        let dir = tempfile::tempdir().unwrap();
+        let server = crate::Server::start(config(dir.path())).await.unwrap();
+        let store = server.store();
+        let company = store.create_company("Company").unwrap().id;
+        let taken = tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))
+            .await
+            .unwrap();
+        let mut drawer = Drawer::default();
+        let err = drawer
+            .ask(
+                &server.state,
+                DeviceId::new(),
+                OperatorAskParams {
+                    session_id: None,
+                    company_id: Some(company.clone()),
+                    prompt: "Inspect".into(),
+                },
+                taken.local_addr().unwrap().port(),
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(err.0.message, "Could not open the operator inspector.");
+        assert!(drawer.sessions.is_empty());
+        assert_eq!(store.operator_count(now_ms()).unwrap(), 0);
+        assert_eq!(server.engine().runs_going(), 0);
+        let db = store.company(&company).unwrap();
+        assert_eq!(
+            db.budget_position(None, 0, i64::MAX).unwrap(),
+            zerohead_store::BudgetPosition {
+                spend_e7: 0,
+                unsettled_runs: 0
+            }
+        );
+        server.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn only_exclusive_server_startup_recovers_interrupted_turns() {
+        let dir = tempfile::tempdir().unwrap();
+        let server = crate::Server::start(config(dir.path())).await.unwrap();
+        let store = server.store();
+        let company = store.create_company("Company").unwrap().id;
+        let c = OperatorConfig {
+            enabled: true,
+            max_turns_per_hour: 1,
+            ..Default::default()
+        };
+        store.set_operator_config(&c).unwrap();
+        let now = now_ms();
+        store
+            .reserve_operator(&c, &company, "abandoned", now, 42)
+            .unwrap();
+        let observer = zerohead_store::Store::open(dir.path()).unwrap();
+        let db = observer.company(&company).unwrap();
+        let position = || db.budget_position(None, 0, i64::MAX).unwrap();
+        assert!(matches!(
+            crate::Server::start(config(dir.path())).await,
+            Err(crate::ServerError::Store(
+                zerohead_store::StoreError::Conflict(_)
+            ))
+        ));
+        assert_eq!(
+            position(),
+            zerohead_store::BudgetPosition {
+                spend_e7: 0,
+                unsettled_runs: 1
+            }
+        );
+        server.shutdown().await;
+        let restarted = crate::Server::start(config(dir.path())).await.unwrap();
+        assert_eq!(
+            position(),
+            zerohead_store::BudgetPosition {
+                spend_e7: 42,
+                unsettled_runs: 0
+            }
+        );
+        assert_eq!(observer.operator_count(now).unwrap(), 1);
+        assert!(
+            observer
+                .reserve_operator(&c, &company, "again", now, 42)
+                .is_err()
+        );
+        restarted.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn plan_task_scope_is_checked_at_creation_and_forced_apply() {
+        let dir = tempfile::tempdir().unwrap();
+        let server = crate::Server::start(config(dir.path())).await.unwrap();
+        let store = server.store();
+        let company = store.create_company("Company").unwrap().id;
+        let db = store.company(&company).unwrap();
+        let other = store
+            .company(&store.create_company("Other").unwrap().id)
+            .unwrap();
+        let agent = rpc::dispatch(
+            &server.state,
+            &DeviceId::new(),
+            "agents.create",
+            json!({"company_id":company,"name":"Reviewer","title":"Review","adapter":"pi",
+                "independent":true,"paused":true}),
+            false,
+        )
+        .map_err(|e| e.0)
+        .unwrap();
+        let chat = db
+            .create_empty_chat_thread(
+                &serde_json::from_value(agent["agent"]["id"].clone()).unwrap(),
+            )
+            .unwrap()
+            .id;
+        let task = |db: &zerohead_store::CompanyDb, kind| {
+            db.create_task(zerohead_store::NewTask {
+                title: "Review".into(),
+                description: String::new(),
+                status: TaskStatus::Todo,
+                kind,
+                priority: TaskPriority::Medium,
+                project_id: None,
+                inherit_default_project: false,
+                assignee_agent_id: None,
+                assignee_team_id: None,
+                parent_task_id: None,
+                created_by: Actor::User,
+                blocked_by: vec![],
+                workspace_mode: None,
+                model_override: None,
+                effort_override: None,
+                model_override_set_by: None,
+                invoked_skill_path: None,
+                invocation: None,
+            })
+            .unwrap()
+            .id
+        };
+        let work = task(&db, TaskKind::Work);
+        let routine = task(&db, TaskKind::RoutineRun);
+        let private = task(&db, TaskKind::Personal);
+        let foreign = task(&other, TaskKind::Work);
+        let turn = RunId::new();
+        let plan = |payload| Plan::new(&db, &company, &turn, payload).map_err(|e| e.0);
+        let snapshot = |id: &TaskId| UiBlockPayload::EntitySnapshot {
+            title: None,
+            refs: vec![EntityRef::Task { id: id.clone() }],
+        };
+        let update = |id: &TaskId| {
+            serde_json::from_value(json!({"kind":"action_proposal","title":"Finish",
+            "operations":[{"op":"update_task","task_id":id,"status":"done"}]}))
+            .unwrap()
+        };
+        for id in [&chat, &private, &foreign] {
+            for payload in [snapshot(id), update(id)] {
+                assert_eq!(
+                    plan(payload).err().unwrap().message,
+                    "Unknown company reference."
+                );
+            }
+        }
+        for id in [&work, &routine] {
+            assert!(plan(snapshot(id)).is_ok());
+            assert!(plan(update(id)).is_ok());
+        }
+        let hire = serde_json::from_value(json!({"kind":"action_proposal","title":"Hire",
+            "operations":[{"op":"create_agent","name":"Analyst","role":"Research","adapter":"pi","instructions":"Review"}]})).unwrap();
+        assert_eq!(
+            plan(hire).err().unwrap().message,
+            "Hiring requires a proposing agent."
+        );
+        let mut draft = plan(update(&work)).unwrap();
+        let c = OperatorConfig {
+            enabled: true,
+            ..Default::default()
+        };
+        store.set_operator_config(&c).unwrap();
+        store
+            .reserve_operator(&c, &company, turn.as_str(), now_ms(), 42)
+            .unwrap();
+        store
+            .settle_operator(turn.as_str(), RunOutcome::Succeeded, None)
+            .unwrap();
+        server
+            .engine()
+            .update_task(
+                &company,
+                &Actor::User,
+                &work,
+                zerohead_store::TaskPatch {
+                    kind: Some(TaskKind::Personal),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        // Also exercise the executor with a stale draft pointing to a chat.
+        for id in [&work, &chat] {
+            draft.block.payload = update(id);
+            let mut params = OperatorApplyPlanParams {
+                company_id: company.clone(),
+                plan_id: draft.block.id.clone(),
+                selected_op_indices: vec![0],
+                force_on_drift: None,
+            };
+            let drift = draft
+                .apply(&server.state, params.clone(), false)
+                .map_err(|e| e.0)
+                .unwrap();
+            assert!(drift.drift.unwrap().entries[0].missing);
+            params.force_on_drift = Some(true);
+            let error = draft.apply(&server.state, params, false).unwrap_err();
+            assert_eq!(error.0.message, "Referenced entity no longer exists.");
+            assert_ne!(db.get_task(id).unwrap().status, TaskStatus::Done);
+        }
+        server.shutdown().await;
     }
 }

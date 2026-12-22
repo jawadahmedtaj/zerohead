@@ -1,6 +1,6 @@
 import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type {
   Agent,
   Budget,
@@ -582,13 +582,19 @@ describe("Costs screen", () => {
     window.localStorage.clear();
   });
 
-  it("labels operator spend in both breakdowns and includes it once in the total", async () => {
+  it("keeps operator and unattributed spend distinct in both breakdowns", async () => {
+    const errors = vi.spyOn(console, "error");
     await renderInShell({
       entry: "/budgets/costs",
       routes: ROUTES,
       handlers: handlers({
         "costs.summary": (params) => ({
           rows: [
+            row({
+              agent_id: null,
+              day: params.group_by === "day" ? "2026-11-27" : null,
+              cost_e7: 2_000_000,
+            }),
             row({
               source: "operator",
               agent_id: null,
@@ -599,9 +605,14 @@ describe("Costs screen", () => {
         }),
       }),
     });
-    expect(await screen.findByTestId("costs-total")).toHaveTextContent("$0.50");
-    expect(screen.getByText("Operator")).toBeInTheDocument();
-    expect(screen.getByText("2026-11-27 · Operator")).toBeInTheDocument();
+    expect(await screen.findByTestId("costs-total")).toHaveTextContent("$0.70");
+    expect(screen.getByText("No agent").closest("tr")).toHaveTextContent("$0.20");
+    expect(screen.getByText("Operator").closest("tr")).toHaveTextContent("$0.50");
+    expect((await screen.findByText("2026-11-27 · Operator")).closest("tr")).toHaveTextContent("$0.50");
+    expect(screen.getByText("2026-11-27").closest("tr")).toHaveTextContent("$0.20");
+    const warnings = errors.mock.calls.flat().join(" ");
+    errors.mockRestore();
+    expect(warnings).not.toMatch(/same key/i);
   });
 
   it("splits priced cost, estimates, and unpriced tokens into separate columns, by agent and by day, and never shows unpriced as $0.00", async () => {

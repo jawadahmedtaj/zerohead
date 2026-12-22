@@ -181,8 +181,11 @@ exact direct tool list in both the launch arguments and private MCP config,
 with codemode, tool search and both retry layers disabled. Meter usage through
 process shutdown. Drawer sessions, plans and events belong to one socket and company.
 Only `operator.apply_plan` claims and executes proposals. Hiring requires an
-employee proposer. Reservations count toward company budgets and the rolling
-install limit even after cancellation. Test with
+employee proposer. Operator task references allow only Work and RoutineRun
+at staging and application. Bind the inspector before admission. Running turns
+reserve company budget without appearing in Spending. Only server startup
+holding `<data dir>/server.lock` recovers abandoned turns as estimates. Every
+admission counts toward the rolling install limit, including cancellation. Test with
 `cargo test -p zerohead-server --test operator` (includes a 45-second timeout)
 and `cargo test -p zerohead-engine --lib operator::` (controlled clock).
 

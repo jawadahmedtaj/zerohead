@@ -139,7 +139,7 @@ impl CompanyDb {
         let agents = agents.map(|ids| {
             serde_json::Value::from(ids.iter().map(AgentId::as_str).collect::<Vec<_>>()).to_string()
         });
-        let (mut spend_e7, unsettled_runs): (i64, i64) = self.conn().query_row(
+        let (mut spend_e7, mut unsettled_runs): (i64, i64) = self.conn().query_row(
             "SELECT
                  (SELECT COALESCE(SUM(cost_e7), 0) FROM costs
                    WHERE created_at >= ?1 AND created_at < ?2
@@ -155,11 +155,9 @@ impl CompanyDb {
         if agents.is_none()
             && let Some(ledger) = &self.ledger
         {
-            for row in ledger.summary(from, to, CostGroup::Agent)? {
-                spend_e7 = spend_e7
-                    .saturating_add(row.cost_e7)
-                    .saturating_add(row.estimated_cost_e7);
-            }
+            let operator = ledger.position(from, to)?;
+            spend_e7 = spend_e7.saturating_add(operator.spend_e7);
+            unsettled_runs = unsettled_runs.saturating_add(operator.unsettled_runs);
         }
         Ok(BudgetPosition {
             spend_e7,

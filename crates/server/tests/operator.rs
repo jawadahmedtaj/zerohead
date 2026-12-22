@@ -393,3 +393,48 @@ async fn projections_exclude_seeded_credentials_and_private_settings() {
     }
     server.stop().await;
 }
+
+#[tokio::test]
+async fn forbidden_tools_retries_and_split_secrets_fail_without_disclosure() {
+    let cases = [
+        "unknown-tool",
+        "unknown-result",
+        "unapproved-call",
+        "retry-start",
+        "retry-end",
+        "will-retry",
+        "split-token",
+        "split-key",
+    ];
+    let (server, mut c, id) = setup(cases.len() as u32).await;
+    for prompt in cases {
+        let turn = c
+            .ok("operator.ask", json!({"company_id":id,"prompt":prompt}))
+            .await;
+        let mut streamed = String::new();
+        loop {
+            let event = c.event().await;
+            match event["event"].as_str() {
+                Some("operator.delta") => {
+                    streamed.push_str(event["data"]["text"].as_str().unwrap());
+                    assert!(streamed.bytes().all(|b| b == b'x') && streamed.len() <= 512);
+                }
+                Some("operator.completed") => panic!("{prompt} must not complete"),
+                Some("operator.failed") => {
+                    assert_eq!(event["data"]["turn_id"], turn["turn_id"]);
+                    assert_eq!(event["data"]["message"], "Operator turn failed.");
+                    break;
+                }
+                _ => {}
+            }
+        }
+        if prompt.starts_with("split-") {
+            assert!(!streamed.is_empty());
+        }
+    }
+    assert_eq!(
+        server.server.store().operator_count(now_ms()).unwrap(),
+        cases.len() as u32
+    );
+    server.stop().await;
+}
