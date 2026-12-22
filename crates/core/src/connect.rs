@@ -169,7 +169,9 @@ use crate::ids::{AttachmentId, DeviceId, RemoteId, StandaloneChatId, StandaloneC
 /// 63: owner-only personal tasks, explicit work delegation and personal todo capture.
 /// 64: typed UI blocks for tasks, assistant threads and standalone chat, owner resolutions
 /// and live creation/update events.
-pub const API_LEVEL: u32 = 64;
+/// 65: private operator turns, reviewed plans and operator spend.
+pub const API_LEVEL: u32 = 65;
+pub const OPERATOR_API_LEVEL: u32 = 65;
 
 pub const UI_BLOCKS_API_LEVEL: u32 = 64;
 
@@ -360,8 +362,8 @@ pub struct RemoteBinding {
     pub connect_device_id: String,
 }
 
-/// An event that concerns the whole install rather than one company. It reaches every
-/// signed-in connection, and its frame has no `company_id`:
+/// An install frame has no top-level `company_id`. Operator events go only
+/// to the requesting connection. General install events reach signed-in connections:
 /// `{"event":"connect.changed","seq":43,"data":{"status":{…}}}`.
 /// `remotes.changed` is the list of remembered computers, and it is sent only to connections
 /// that are not themselves remote.
@@ -370,6 +372,13 @@ pub struct RemoteBinding {
 #[serde(tag = "event", content = "data")]
 #[ts(export)]
 pub enum InstallEvent {
+    #[serde(rename = "operator.delta")]
+    OperatorDelta(crate::OperatorDeltaEvent),
+    #[serde(rename = "operator.completed")]
+    OperatorCompleted(crate::OperatorCompletedEvent),
+    #[serde(rename = "operator.failed")]
+    OperatorFailed(crate::OperatorFailedEvent),
+
     /// The relay state, the account or the Connect devices changed.
     #[serde(rename = "connect.changed")]
     ConnectChanged { status: Box<ConnectStatus> },

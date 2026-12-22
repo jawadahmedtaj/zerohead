@@ -875,3 +875,31 @@ One line is read up to 64 KiB. Only a line longer than that is truncated. The st
 After a cancel or timeout the supervisor waits at most 10 seconds for the process to exit, then emits `Finished` and drops the wait. It does not wait again. The prompt writer is aborted if it is still blocked when the run ends, the same way the output readers are. `tokio::process::Child::wait` is reactor-based and drops cleanly; it does not block a worker thread.
 
 `runner::platform::process_start_time(pid)` reads the start time of a running process. `ProcessStartedAt::to_persist` is the decimal text a server stores, and `from_persist` is how that text is passed back to `kill_process_tree`. `0` and `unknown` are not usable start times. `kill_process_tree(pid, started_at)` kills that process and the processes it started only when a process with that id and start time still exists, and returns whether it killed it. A process that has already exited is `Ok(false)` for that process and does not stop the rest of the tree from being killed. A start time of 0 never matches, so nothing is killed on a guess. One real failure is returned after the remaining processes have been signalled. A signal that is refused is sent once more, and a process that is then gone within one second counts as gone, not as a failure: on Windows the signal is the `taskkill` program, which can report failure for a process that is gone a moment later. On Linux the start time is clock ticks from `/proc/<pid>/stat` field 22. Elsewhere it is seconds since the unix epoch, from sysinfo; a reported start time of 0 is treated as unknown. The id is checked again immediately before the signal. A reuse in that gap that lands on the same tick (Linux) or the same second (macOS and Windows) can still be killed. The start time is not a field of `RunEvent`.
+
+## Operator eligibility
+
+The operator has its own launch path in `src/operator.rs`. The install must
+already have a connected `pi` 1.7.0 executable and a key for the selected
+`openrouter/vendor/model`. A private, credential-free `--version` probe checks
+the executable again before each turn. See `tests/fixtures/pi/help/help.txt`
+for the switches and the MCP naming convention.
+
+- `--no-builtin-tools --no-extensions` removes built-ins and extensions.
+  `--tools` names each of the eight `mcp__zerohead__<tool>` entries explicitly.
+  An allowlist without an MCP entry would retain every MCP tool.
+- `--agent-dir` selects a fresh private directory containing only the inspector
+  MCP configuration and settings disabling retry and compaction. The working
+  directory is an empty child. `--no-approve --no-skills --no-context-files
+  --no-prompt-templates --no-themes --offline --no-session` disables project
+  trust, resource discovery, startup requests and persistence.
+- `--mode json --print` receives the question on stdin. The environment starts
+  empty. Home, config and temporary paths are private, the program directory
+  supplies the interpreter search path, and Windows retains its system root.
+  Only the model key and the turn's inspector bearer are added. The normal
+  agent session and the main MCP endpoint are absent.
+
+The other launchers cannot guarantee this boundary. `claude_code` can still
+load hooks and plugin servers under strict MCP configuration. `codex` and
+`antigravity` sandbox switches leave built-in tools. `opencode` can load user
+configuration and plugins. `cursor` uses shared MCP settings and ask mode.
+`http` and `process` delegate tool control to the configured endpoint or program.

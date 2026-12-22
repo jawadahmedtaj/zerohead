@@ -18,6 +18,7 @@ mod live;
 mod mcp;
 pub mod mcp_bridge;
 mod openrouter;
+mod operator;
 mod personal_skills;
 mod push;
 mod rpc;

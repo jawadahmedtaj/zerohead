@@ -90,7 +90,7 @@ pub(super) enum StartCheck {
 }
 
 /// A budget with hard stop off only warns, so it never holds a run.
-fn judge(budget: &Budget, position: BudgetPosition) -> StartCheck {
+pub(super) fn judge(budget: &Budget, position: BudgetPosition) -> StartCheck {
     if !budget.hard_stop {
         return StartCheck::Go;
     }

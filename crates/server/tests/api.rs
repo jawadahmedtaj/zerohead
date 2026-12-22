@@ -589,6 +589,7 @@ async fn every_method_in_the_design_is_implemented() {
                 | "fallback.cooldowns"
                 | "templates.list"
                 | "chat.status"
+                | "operator.config_get"
                 | "standalone_chat.list"
                 | "fs.list_dirs"
                 | "personal_skills.list"
@@ -620,7 +621,7 @@ async fn every_method_in_the_design_is_implemented() {
             }
         }
     }
-    assert_eq!(METHODS.len(), 210);
+    assert_eq!(METHODS.len(), 216);
     server.stop().await;
 }
 

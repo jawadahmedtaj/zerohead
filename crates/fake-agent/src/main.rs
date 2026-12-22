@@ -114,7 +114,15 @@ fn probe(args: &[String]) -> Option<ExitCode> {
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     match args.as_slice() {
         ["--version"] => {
-            println!("fake-agent 1.0.0 (stand-in)");
+            if std::env::current_exe()
+                .ok()
+                .and_then(|p| p.file_stem().map(|s| s == "operator-pi"))
+                == Some(true)
+            {
+                println!("1.7.0");
+            } else {
+                println!("fake-agent 1.0.0 (stand-in)");
+            }
             Some(ExitCode::SUCCESS)
         }
         ["auth" | "login", "status" | "--status"] | ["status"] => {
@@ -155,6 +163,9 @@ fn main() -> ExitCode {
     } else {
         Format::Claude
     };
+    if args.iter().any(|s| s == "--no-builtin-tools") {
+        return operator(&args).unwrap_or(ExitCode::FAILURE);
+    }
     write_report(&args, format);
     let prompt = match format {
         Format::Opencode | Format::Pi => args.last().cloned().unwrap_or_default(),
@@ -2481,4 +2492,119 @@ fn expand_cursor_env(input: &str) -> Result<String, String> {
     }
     out.push_str(rest);
     Ok(out)
+}
+
+/// Exercise the inspector over its actual private transport without a provider.
+fn operator(args: &[String]) -> Result<ExitCode, String> {
+    let prompt = read_prompt();
+    for flag in [
+        "--no-approve",
+        "--no-context-files",
+        "--no-themes",
+        "--no-skills",
+        "--no-extensions",
+        "--no-prompt-templates",
+        "--no-session",
+        "--offline",
+    ] {
+        assert!(args.iter().any(|s| s == flag));
+    }
+    for key in [
+        "ZEROHEAD_AGENT_SESSION",
+        "ZEROHEAD_BIN",
+        "HTTP_PROXY",
+        "NODE_OPTIONS",
+        "CARGO_HOME",
+    ] {
+        assert!(std::env::var_os(key).is_none());
+    }
+    assert_eq!(std::fs::read_dir(".").unwrap().count(), 0);
+    let dir = std::path::Path::new(value_of(args, "--agent-dir").unwrap());
+    let settings: Value =
+        serde_json::from_str(&std::fs::read_to_string(dir.join("settings.json")).unwrap()).unwrap();
+    assert_eq!(settings["retry"]["enabled"], false);
+    let mcp = Mcp::from_pi_args(args)?;
+    let wrong = Mcp {
+        url: mcp.url.clone(),
+        authorization: "Bearer wrong".into(),
+    };
+    assert!(wrong.request("tools/list", json!({})).is_err());
+    mcp.request("initialize", json!({}))?;
+    mcp.notify("notifications/initialized")?;
+    let tools = mcp.request("tools/list", json!({}))?;
+    let names = tools["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t["name"].as_str().unwrap())
+        .collect::<Vec<_>>();
+    assert_eq!(names.len(), 8);
+    assert_eq!(
+        value_of(args, "--tools").unwrap(),
+        names
+            .iter()
+            .map(|s| format!("mcp__zerohead__{s}"))
+            .collect::<Vec<_>>()
+            .join(",")
+    );
+    let call = |name: &str, arguments: Value| {
+        mcp.request("tools/call", json!({"name":name,"arguments":arguments}))
+    };
+    for name in [
+        "task_create",
+        "present_ui",
+        "operator.apply_plan",
+        "memory_write",
+        "browser_open",
+    ] {
+        assert_eq!(call(name, json!({}))?["isError"], true);
+    }
+    let mut output = String::new();
+    for name in names.iter().take(7) {
+        let r = call(name, json!({}))?;
+        assert_eq!(r["isError"], false);
+        output.push_str(r["content"][0]["text"].as_str().unwrap());
+    }
+    for secret in [mcp.token(), std::env::var("OPENROUTER_API_KEY").unwrap()] {
+        let reflected =
+            json!({"kind":"metric_table","title":"Report","columns":["value"],"rows":[[secret]]});
+        assert_eq!(
+            call("emit_operator_plan", json!({"block":reflected}))?["isError"],
+            true
+        );
+    }
+    let question = prompt.rsplit("Owner question:\n").next().unwrap().trim();
+    pi_start();
+    if question == "hang" {
+        std::thread::sleep(Duration::from_millis(100));
+        pi_text(
+            &format!("{}\n{}\n{}", dir.display(), mcp.url, ".".repeat(512)),
+            false,
+        );
+        return Ok(hang(Format::Pi));
+    }
+    if question == "fail" {
+        eprintln!("{}", mcp.token());
+        return Ok(ExitCode::FAILURE);
+    }
+    if let Some(foreign) = question.strip_prefix("foreign ") {
+        assert_eq!(
+            call(
+                "emit_operator_plan",
+                json!({"block":{"kind":"entity_snapshot","refs":[{"kind":"team","id":foreign}]}})
+            )?["isError"],
+            true
+        );
+    }
+    let block = json!({"kind":"action_proposal","title":"Draft","operations":[{"op":"set_budget","scope":"company","monthly_limit_cents":1500},{"op":"create_team","name":"Studio"}],"impact_notes":["spoofed"]});
+    assert_eq!(
+        call("emit_operator_plan", json!({"block":block}))?["isError"],
+        false
+    );
+    if question == "refine" {
+        assert!(prompt.contains("monthly_limit_cents"));
+    }
+    pi_text(&output, true);
+    pi_settle(false);
+    Ok(ExitCode::SUCCESS)
 }

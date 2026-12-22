@@ -162,6 +162,7 @@ impl Drop for UnauthenticatedSocket {
 /// One connection's state.
 #[derive(Default)]
 pub(crate) struct Session {
+    operator: crate::operator::Drawer,
     /// Set by a successful `auth.login`.
     device: Option<DeviceId>,
     subscriptions: HashSet<CompanyId>,
@@ -592,6 +593,12 @@ async fn serve_inner<T: Transport>(
                 if send(transport, &frame).await.is_err() {
                     return Stop::Ended(Ended::Gone);
                 }
+            }
+            Some(event)=session.operator.event()=>{
+                let Some(device)=&session.device else{continue};
+                if !device_exists(state,device).await{return Stop::Ended(Ended::Revoked)}
+                session.seq+=1;
+                if send(transport,&InstallEventFrame{seq:session.seq,event}).await.is_err(){return Stop::Ended(Ended::Gone)}
             }
             event = install_events.recv() => match event {
                 Ok(ev) => {
@@ -1237,6 +1244,17 @@ async fn handle(
             .await?;
             let cancel = state.shutdown.child_token();
             crate::chat::dispatch(&state, &method, raw, session.remote, &cancel).await
+        }
+        "operator.config_get"
+        | "operator.config_set"
+        | "operator.ask"
+        | "operator.cancel"
+        | "operator.apply_plan"
+        | "operator.promote" => {
+            session
+                .operator
+                .dispatch(&state, device, &method, raw, session.remote)
+                .await
         }
         "standalone_chat.ui_blocks"
         | "standalone_chat.resolve_ui_block"

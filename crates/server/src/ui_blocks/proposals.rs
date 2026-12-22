@@ -261,6 +261,7 @@ pub(super) fn apply(
     original: Hashes,
     p: &UiBlocksResolveParams,
     remote: bool,
+    claim: impl FnOnce() -> zerohead_store::Result<()>,
 ) -> Outcome<Result<ActionProposalExecutionResult, UiBlockDriftSummary>> {
     let UiBlockPayload::ActionProposal { operations, .. } = &b.payload else {
         return Err(RpcError::invalid("Expected an action proposal.").into());
@@ -290,7 +291,7 @@ pub(super) fn apply(
     if current.values().any(String::is_empty) {
         return Err(RpcError::invalid("Referenced entity no longer exists.").into());
     }
-    db.claim_ui_proposal(&b.id)?;
+    claim()?;
     let mut steps = Vec::new();
     for (i, op) in operations.iter().enumerate() {
         let index = i as u32;

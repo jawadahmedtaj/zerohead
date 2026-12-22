@@ -3022,7 +3022,10 @@ impl AppState {
             | InstallEvent::VoiceChanged { .. }
             | InstallEvent::InstanceSettingsChanged { .. }
             | InstallEvent::BrowserSessionChanged { .. }
-            | InstallEvent::BrowserFrame { .. } => false,
+            | InstallEvent::BrowserFrame { .. }
+            | InstallEvent::OperatorDelta(_)
+            | InstallEvent::OperatorCompleted(_)
+            | InstallEvent::OperatorFailed(_) => false,
         }
     }
 
@@ -7253,7 +7256,11 @@ impl AppState {
                     self.company_data.browser_session = is_live.then(|| session.as_ref().clone());
                 }
             }
-            InstallEvent::InstanceSettingsChanged { .. } | InstallEvent::BrowserFrame { .. } => {}
+            InstallEvent::InstanceSettingsChanged { .. }
+            | InstallEvent::BrowserFrame { .. }
+            | InstallEvent::OperatorDelta(_)
+            | InstallEvent::OperatorCompleted(_)
+            | InstallEvent::OperatorFailed(_) => {}
         }
         Vec::new()
     }

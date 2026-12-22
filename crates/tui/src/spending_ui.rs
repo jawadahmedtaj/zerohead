@@ -709,6 +709,7 @@ fn costs_body(app: &AppState, width: usize, palette: &Palette) -> Vec<Line<'stat
                     || format!("Agent {}", id.as_str().chars().take(8).collect::<String>()),
                     |a| clean(&a.name),
                 ),
+                None if row.source.as_deref() == Some("operator") => "Operator".into(),
                 None => "No agent".into(),
             };
             (name, row)

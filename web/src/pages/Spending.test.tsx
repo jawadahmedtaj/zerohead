@@ -582,6 +582,28 @@ describe("Costs screen", () => {
     window.localStorage.clear();
   });
 
+  it("labels operator spend in both breakdowns and includes it once in the total", async () => {
+    await renderInShell({
+      entry: "/budgets/costs",
+      routes: ROUTES,
+      handlers: handlers({
+        "costs.summary": (params) => ({
+          rows: [
+            row({
+              source: "operator",
+              agent_id: null,
+              day: params.group_by === "day" ? "2026-11-27" : null,
+              cost_e7: 5_000_000,
+            }),
+          ],
+        }),
+      }),
+    });
+    expect(await screen.findByTestId("costs-total")).toHaveTextContent("$0.50");
+    expect(screen.getByText("Operator")).toBeInTheDocument();
+    expect(screen.getByText("2026-11-27 · Operator")).toBeInTheDocument();
+  });
+
   it("splits priced cost, estimates, and unpriced tokens into separate columns, by agent and by day, and never shows unpriced as $0.00", async () => {
     const { calls } = await renderInShell({
       entry: "/budgets/costs",
