@@ -369,6 +369,24 @@ describe("the app shell", () => {
     expect(await screen.findByText("Assistants detail")).toBeInTheDocument();
     expect(document.querySelector("#content .page-wrap")).toBeNull();
   });
+
+  it("renders the personal nav divider and no-company fallback with sidebar nav classes", async () => {
+    await renderInShell({
+      entry: "/chat",
+      companies: [],
+      routes: [
+        ...ROUTES,
+        { path: "chat", element: <div>Chat page</div> },
+      ],
+      serverApiLevel: STANDALONE_CHAT_API_LEVEL,
+      handlers: {},
+    });
+    const personalNav = screen.getByRole("navigation", { name: "Computer navigation" });
+    expect(personalNav).toHaveClass("nav", "nav-personal");
+    const createLink = screen.getByRole("link", { name: "Create a company" });
+    expect(createLink).toHaveClass("nav-item");
+    expect(createLink.parentElement).toHaveClass("side-no-company");
+  });
 });
 
 describe("data-agents-state", () => {

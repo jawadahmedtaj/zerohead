@@ -350,7 +350,7 @@ export function AppShell({ companies }: { companies: Company[] }) {
           <ComputerSwitcher onAddComputer={() => setAddComputerOpen(true)} />
           {standaloneChatOn ? (
             <nav
-              className="nav pb-2 mb-2 border-b border-[var(--line)]"
+              className="nav nav-personal"
               aria-label="Computer navigation"
             >
               <NavLink to="/chat" className="nav-item">
@@ -464,12 +464,9 @@ export function AppShell({ companies }: { companies: Company[] }) {
               </div>
             </>
           ) : (
-            <div className="mt-2 px-2">
-              <Link
-                to="/"
-                className="flex items-center gap-2 rounded-[var(--rounded-control)] px-2.5 py-2 text-xs text-[var(--text-secondary)] hover:bg-[var(--hover)] hover:text-[var(--text)] transition-colors"
-              >
-                <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+            <div className="side-no-company">
+              <Link to="/" className="nav-item">
+                <Plus className="icon" aria-hidden="true" />
                 Create a company
               </Link>
             </div>
