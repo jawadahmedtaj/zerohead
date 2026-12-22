@@ -16,6 +16,8 @@ mod runs;
 mod skills;
 mod tasks;
 mod teams;
+mod trackers;
+pub use trackers::*;
 mod triggers;
 mod worktrees;
 
@@ -95,6 +97,7 @@ pub(crate) const MIGRATIONS: &[&str] = &[
     include_str!("../../migrations/company/0036_skill_invocations.sql"),
     include_str!("../../migrations/company/0037_browser_policy.sql"),
     include_str!("../../migrations/company/0038_personal_todos.sql"),
+    include_str!("../../migrations/company/0039_project_trackers.sql"),
 ];
 
 pub struct CompanyDb {

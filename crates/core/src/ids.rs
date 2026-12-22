@@ -71,6 +71,9 @@ id!(
     StandaloneChatId,
     StandaloneChatMessageId,
     AttachmentId,
+    TrackerIntegrationId,
+    TrackerMappingId,
+    TrackerTaskLinkId,
 );
 
 #[cfg(test)]

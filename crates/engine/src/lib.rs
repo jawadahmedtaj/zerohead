@@ -23,6 +23,7 @@ mod scheduler;
 pub mod skills;
 mod tasks;
 pub mod templates;
+pub mod trackers;
 pub mod tree;
 mod triggers;
 mod update;
@@ -225,6 +226,7 @@ struct Inner {
     /// The update's hold and trial.
     gate: Mutex<update::Gate>,
     ticker: Mutex<Option<JoinHandle<()>>>,
+    trackers: trackers::TrackerRuntime,
     stop: CancellationToken,
     /// Spend faults that could not be stored in their company's database. Each one still holds
     /// its company, and is stored as soon as that database accepts a write.
@@ -273,6 +275,7 @@ impl Engine {
                 tick_lock: tokio::sync::Mutex::default(),
                 gate: Mutex::default(),
                 ticker: Mutex::default(),
+                trackers: trackers::TrackerRuntime::default(),
                 stop: CancellationToken::new(),
                 spend_faults: Mutex::default(),
                 announced_faults: Mutex::default(),
@@ -411,6 +414,7 @@ impl Engine {
 
     /// Starts the scheduler loop.
     pub fn start(&self) {
+        self.start_trackers();
         let engine = self.clone();
         let ticker = tokio::spawn(async move {
             let mut interval = tokio::time::interval(engine.inner.config.tick);
@@ -440,6 +444,7 @@ impl Engine {
     /// Stops the scheduler loop, cancels every active run and waits for them to finish.
     pub async fn shutdown(&self) {
         self.inner.stop.cancel();
+        self.stop_trackers().await;
         let ticker = lock(&self.inner.ticker).take();
         if let Some(ticker) = ticker {
             let _ = ticker.await;

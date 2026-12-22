@@ -550,3 +550,37 @@ pub struct PushUnsubscribeParams {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub endpoint: Option<String>,
 }
+
+/// Reserved for the exact outbound change captured by the tracker engine.
+pub const TRACKER_WRITE_KIND: &str = "tracker_write";
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct TrackerWriteRequest {
+    pub integration_id: TrackerIntegrationId,
+    pub integration_name: String,
+    pub kind: crate::TrackerKind,
+    pub task_id: TaskId,
+    pub task_number: i64,
+    pub external_id: String,
+    pub external_key: String,
+    pub external_url: String,
+    pub action: TrackerWriteAction,
+    pub actor: crate::Actor,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(tag = "type", rename_all = "snake_case")]
+#[ts(export)]
+pub enum TrackerWriteAction {
+    UpdateStatus {
+        from_status: crate::TaskStatus,
+        to_status: crate::TaskStatus,
+        external_state_id: String,
+        external_state_name: String,
+    },
+    PostComment {
+        body: String,
+        comment_id: CommentId,
+    },
+}

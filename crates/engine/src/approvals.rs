@@ -91,6 +91,14 @@ impl Engine {
     /// ask for it: the owner reads that kind as "this exact call will run".
     pub fn request_approval(&self, company_id: &CompanyId, ask: ApprovalAsk) -> Result<Approval> {
         let request = checked_request(ask)?;
+        if request
+            .kind
+            .eq_ignore_ascii_case(zerohead_core::TRACKER_WRITE_KIND)
+        {
+            return Err(EngineError::Invalid(
+                "tracker_write is reserved for tracker changes".into(),
+            ));
+        }
         if request.kind.eq_ignore_ascii_case(EXTERNAL_ACTION_KIND) {
             return Err(EngineError::Invalid(format!(
                 "the kind `{EXTERNAL_ACTION_KIND}` is reserved for calls to outside tools; \
@@ -277,7 +285,9 @@ impl Engine {
         {
             self.publish(company_id, Event::TaskUpdated { task });
         }
-        self.write_decision_page(company_id, &db, &approval);
+        if approval.kind != zerohead_core::TRACKER_WRITE_KIND {
+            self.write_decision_page(company_id, &db, &approval);
+        }
         Ok(crate::agent_config::mask_approval(approval))
     }
 
