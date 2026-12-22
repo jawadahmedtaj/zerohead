@@ -163,7 +163,7 @@ pub enum DecisionField {
    - Indexes cover task, thread, status, run and Inbox lookups.
 2. **Instance DB (`instance/0025_standalone_chat_ui_blocks.sql`):**
    - Table `standalone_chat_ui_blocks`: `id TEXT PRIMARY KEY`, `chat_id TEXT NOT NULL REFERENCES standalone_chats(id) ON DELETE CASCADE`, `turn_id TEXT NOT NULL`, `kind TEXT NOT NULL`, `status TEXT NOT NULL`, `payload_json TEXT NOT NULL`, `resolution_json TEXT`, `created_at INTEGER NOT NULL`, `resolved_at INTEGER`.
-   - Note: Standalone Chats (`RunSpec.mcp = None`) allow only non-mutating `zerohead-ui` blocks (`DecisionCard`, `MetricTable`, `ChecklistCard`), regardless of whether read-only company context is attached. `ActionProposal` and `EntitySnapshot` are rejected in Standalone Chat so `RunSpec.mcp = None` never becomes a mutation channel.
+   - Note: Standalone Chats allow only non-mutating `zerohead-ui` blocks (`DecisionCard`, `MetricTable`, `ChecklistCard`), regardless of whether read-only company context is attached. `ActionProposal` and `EntitySnapshot` are rejected in Standalone Chat. The optional read-only memory grant excludes `present_ui`.
 
 ### 4.4 Agent Emission Paths
 
@@ -172,7 +172,7 @@ pub enum DecisionField {
   - Arguments: `{ block: UiBlockPayload, wait_for_owner?: bool }`.
   - When `wait_for_owner: true` on a `DecisionCard` during a task run, integrates with the existing `flag_for_owner` / `blocked` inbox pipeline so the card automatically surfaces on **Home** and **Inbox** as a single actionable amber item (respecting the existing 1-open-question-per-task limit).
   - Prompt guidance added to `crates/engine/src/prompt.rs`: use `present_ui` sparingly when structured choices, compact tables, or multi-step proposals beat prose; never emit decorative cards.
-- **Standalone Chat (`plan/42` compatibility — preserving `RunSpec.mcp = None`):**
+- **Standalone Chat (`plan/42`):**
   - Follows the exact pattern established in `plan/44` (`zerohead-attach`): fenced ```` ```zerohead-ui ```` JSON blocks in the assistant's output are parsed, stripped from raw markdown, strictly validated against the non-mutating allowlist, and stored in `standalone_chat_ui_blocks`. Invalid JSON falls back safely to plain text with zero crash.
 
 ### 4.5 Protocol & RPCs (`API_LEVEL = 64`)

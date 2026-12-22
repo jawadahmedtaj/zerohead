@@ -845,10 +845,29 @@ impl Store {
         let invocation_json = serialize_invocation(user_invocation)?;
         let mut conn = self.conn();
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let stored = query_stored(&tx, chat_id)?;
         if let Some(block) = block {
+            // Answers quote card titles and labels. Only a card from the current context
+            // can start a turn. Compaction alone does not invalidate an open decision.
+            if let Some(reset) = &stored.context_reset_before_message_id {
+                let current: bool = tx.query_row(
+                    "SELECT EXISTS (
+                        SELECT 1 FROM standalone_chat_messages m
+                        JOIN standalone_chat_messages boundary ON boundary.chat_id = m.chat_id
+                        WHERE m.chat_id = ?1 AND m.id = ?2 AND boundary.id = ?3
+                          AND (m.created_at, m.id) > (boundary.created_at, boundary.id)
+                     )",
+                    params![chat_id.as_str(), block.turn_id.as_str(), reset.as_str()],
+                    |row| row.get(0),
+                )?;
+                if !current {
+                    return Err(StoreError::Conflict(
+                        "This card belongs to an earlier chat context.".into(),
+                    ));
+                }
+            }
             crate::ui_blocks::finish(&tx, chat_id, block)?;
         }
-        let stored = query_stored(&tx, chat_id)?;
         if let Some(exp) = expected
             && (stored.chat.adapter != exp.adapter
                 || stored.chat.model.as_deref() != exp.model
@@ -1073,26 +1092,7 @@ impl Store {
                 "Stop the reply before starting a new context.".to_owned(),
             ));
         }
-        let latest_id: Option<String> = tx
-            .query_row(
-                "SELECT id FROM standalone_chat_messages
-                  WHERE chat_id = ?1
-                  ORDER BY created_at DESC, id DESC
-                  LIMIT 1",
-                params![chat_id.as_str()],
-                |r| r.get(0),
-            )
-            .optional()?;
-        tx.execute(
-            "UPDATE standalone_chats
-                SET harness_session_id = NULL,
-                    compaction_summary = NULL,
-                    compacted_up_to_message_id = NULL,
-                    context_reset_before_message_id = ?1,
-                    updated_at = ?2
-              WHERE id = ?3",
-            params![latest_id, now_ms(), chat_id.as_str()],
-        )?;
+        reset_context(&tx, chat_id, now_ms())?;
         let summary = query_summary(&tx, chat_id)?;
         tx.commit()?;
         Ok(summary)
@@ -1284,6 +1284,7 @@ impl Store {
 
     /// Updates a standalone chat. Changing `adapter`, `model`, `effort`, or `company_id` is
     /// refused while a turn is running and atomically clears `harness_session_id = NULL`.
+    /// Only a company change also excludes the previous transcript and summary from future turns.
     pub fn update_standalone_chat(
         &self,
         chat_id: &StandaloneChatId,
@@ -1309,10 +1310,11 @@ impl Store {
             None => existing.chat.company_id.clone(),
         };
 
+        let company_changed = new_company_id != existing.chat.company_id;
         let runtime_config_changed = new_adapter != existing.chat.adapter
             || new_model != existing.chat.model
             || new_effort != existing.chat.effort
-            || new_company_id != existing.chat.company_id;
+            || company_changed;
 
         if runtime_config_changed && has_running_turn(&tx, chat_id)? {
             return Err(StoreError::Conflict(
@@ -1360,6 +1362,9 @@ impl Store {
                 chat_id.as_str(),
             ],
         )?;
+        if company_changed {
+            reset_context(&tx, chat_id, now)?;
+        }
 
         let summary = query_summary(&tx, chat_id)?;
         tx.commit()?;
@@ -1391,6 +1396,31 @@ impl Store {
         )?;
         Ok(count)
     }
+}
+
+/// Shared by `/new` and company changes. Keep history visible, but exclude it from
+/// transcript replay, follow-up recall and future compaction in the same transaction.
+fn reset_context(
+    tx: &rusqlite::Transaction<'_>,
+    chat_id: &StandaloneChatId,
+    now: i64,
+) -> Result<()> {
+    let latest = latest_message_id(tx, chat_id)?;
+    tx.execute(
+        "UPDATE standalone_chats
+            SET harness_session_id = NULL,
+                compaction_summary = NULL,
+                compacted_up_to_message_id = NULL,
+                context_reset_before_message_id = ?1,
+                updated_at = ?2
+          WHERE id = ?3",
+        params![
+            latest.as_ref().map(StandaloneChatMessageId::as_str),
+            now,
+            chat_id.as_str()
+        ],
+    )?;
+    Ok(())
 }
 
 fn latest_message_id(
@@ -1643,6 +1673,80 @@ mod tests {
         let after_delete = store.get_standalone_chat_internal(&chat.id).unwrap();
         assert!(after_delete.chat.company_id.is_none());
         assert!(after_delete.harness_session_id.is_none());
+    }
+
+    #[test]
+    fn only_company_changes_move_the_chat_context_boundary() {
+        let dir = tempdir().unwrap();
+        let store = Store::open(dir.path()).unwrap();
+        let first = store.create_company("North").unwrap();
+        let second = store.create_company("South").unwrap();
+        let chat = store
+            .create_standalone_chat(NewStandaloneChat {
+                title: "Research".into(),
+                adapter: AdapterKind::ClaudeCode,
+                model: None,
+                effort: None,
+                company_id: None,
+            })
+            .unwrap();
+        let mut current = None;
+        for next in [Some(first.id), Some(second.id), None] {
+            let (_, user, reply, _) = store
+                .begin_standalone_chat_turn(&chat.id, "Question", None)
+                .unwrap();
+            store
+                .finish_standalone_chat_turn(
+                    &chat.id,
+                    &reply.id,
+                    StandaloneChatFinish {
+                        content: "Answer".into(),
+                        status: StandaloneChatMessageStatus::Complete,
+                        error: None,
+                        input_tokens: None,
+                        output_tokens: None,
+                        cost_e7: None,
+                    },
+                )
+                .unwrap();
+            store
+                .set_standalone_chat_session(&chat.id, Some("session"))
+                .unwrap();
+            let change = |company_id| {
+                store
+                    .update_standalone_chat(
+                        &chat.id,
+                        StandaloneChatPatch {
+                            company_id: Some(company_id),
+                            ..Default::default()
+                        },
+                    )
+                    .unwrap();
+            };
+            change(current);
+            let (unchanged, rows, _) = store
+                .standalone_chat_compaction_snapshot(&chat.id, 10)
+                .unwrap();
+            assert_eq!(unchanged.harness_session_id.as_deref(), Some("session"));
+            assert_eq!(rows.len(), 2);
+            assert_eq!(rows[0].id, user.id);
+
+            change(next.clone());
+            let (changed, rows, _) = store
+                .standalone_chat_compaction_snapshot(&chat.id, 10)
+                .unwrap();
+            assert!(changed.harness_session_id.is_none());
+            assert_eq!(
+                changed.context_reset_before_message_id.as_ref(),
+                Some(&reply.id)
+            );
+            assert!(rows.is_empty());
+            current = next;
+        }
+        let (visible, _) = store
+            .list_standalone_chat_messages(&chat.id, 10, None)
+            .unwrap();
+        assert_eq!(visible.len(), 6);
     }
 
     #[test]

@@ -396,6 +396,7 @@ impl Server {
             max_runs_source,
             config.max_runs_override,
         ));
+        let chat_mcp_url = engine_config.mcp_url.clone();
         let engine = Engine::new(store.clone(), engine_config);
         engine.recover()?;
         store.recover_orphaned_standalone_chats()?;
@@ -425,6 +426,7 @@ impl Server {
         let chat = Arc::new(chat::ChatRuntime::new());
 
         let standalone_chat = Arc::new(standalone_chat::StandaloneChatRuntime::new(
+            chat_mcp_url,
             run_timeout,
             install_events.clone(),
         ));

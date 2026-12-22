@@ -477,7 +477,7 @@ export function StandaloneChatPage() {
         );
       } else if (res.chat.company_name) {
         setContextNotice(
-          `Connected to ${res.chat.company_name} (read-only context). Next message starts a fresh session.`,
+          `Connected to ${res.chat.company_name} with read-only access to company memory. Next message starts a fresh session.`,
         );
       }
     } catch (err) {
@@ -828,7 +828,9 @@ export function StandaloneChatPage() {
                     title={
                       isRunning
                         ? "Stop the reply before changing company context."
-                        : "Choose whether this chat is independent or connected to a company"
+                        : selectedCompanyName
+                          ? `Read-only access to ${selectedCompanyName} memory. Change or disconnect company.`
+                          : "Connect a company for read-only access to its memory"
                     }
                     data-testid="company-context-pill"
                     className="inline-flex min-h-11 md:min-h-8 items-center gap-1.5 rounded-[var(--rounded-control)] border border-[var(--line)] bg-[var(--raised)] px-2.5 py-1 text-xs text-[var(--text-secondary)] hover:bg-[var(--hover)] hover:text-[var(--text)] disabled:opacity-50 cursor-pointer"
@@ -837,6 +839,9 @@ export function StandaloneChatPage() {
                       <>
                         <Building2 className="h-3.5 w-3.5 text-[var(--water)]" aria-hidden="true" />
                         <span className="max-w-[140px] truncate">{selectedCompanyName}</span>
+                        <span className="whitespace-nowrap text-[var(--text-muted)]">
+                          <span className="sr-only md:not-sr-only">Memory · </span>Read-only
+                        </span>
                       </>
                     ) : (
                       <>
@@ -992,11 +997,12 @@ export function StandaloneChatPage() {
                       aria-hidden="true"
                     />
                     <h2 className="text-base font-medium text-[var(--text)]">
-                      Start an independent chat
+                      {selectedCompanyName ? `Chat with ${selectedCompanyName} memory` : "Start an independent chat"}
                     </h2>
                     <p className="mx-auto max-w-md text-sm text-[var(--text-muted)]">
-                      Talk directly with your connected AI tool without creating a company or mixing
-                      in company memory. Attach a company above any time for read-only context.
+                      {selectedCompanyName
+                        ? "Ask about company decisions, notes, people, teams, or skills. This chat can read company memory and cannot change it."
+                        : "Talk directly with your connected AI tool. Attach a company above for read-only access to its memory."}
                     </p>
                   </div>
                 ) : null}

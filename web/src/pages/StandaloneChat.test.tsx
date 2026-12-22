@@ -238,7 +238,10 @@ describe("StandaloneChatPage", () => {
     });
 
     await waitFor(() => {
-      expect(screen.getByTestId("company-context-pill")).toHaveTextContent("Acme");
+      expect(screen.getByTestId("company-context-pill")).toHaveTextContent(/Acme.*Memory · Read-only/);
+      expect(screen.getByTestId("context-notice")).toHaveTextContent(
+        "Connected to Acme with read-only access to company memory. Next message starts a fresh session.",
+      );
     });
 
     await user.click(screen.getByTestId("company-context-pill"));
@@ -247,6 +250,8 @@ describe("StandaloneChatPage", () => {
     await waitFor(() => {
       expect(updates).toContainEqual({ chat_id: "sc-1", company_id: null });
     });
+    await waitFor(() => expect(screen.getByTestId("company-context-pill")).toHaveTextContent("Independent"));
+    expect(screen.getByTestId("company-context-pill")).not.toHaveTextContent("Read-only");
     expect(await screen.findByTestId("context-notice")).toHaveTextContent(
       /Disconnected from Acme\. Next message starts a fresh independent session\./i,
     );

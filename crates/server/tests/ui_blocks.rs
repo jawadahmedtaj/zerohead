@@ -467,8 +467,9 @@ async fn standalone_chat_is_non_mutating_and_commits_answers_with_turns() {
     );
     let table =
         fence(json!({"kind":"metric_table","title":"Scores","columns":["Test"],"rows":[["Pass"]]}));
+    let link = json!({"kind":"link","url":"https://example.com/report","title":"Report"});
     let reply = format!(
-        "Summary\n{forbidden}{}{}{}{table}{table}",
+        "Summary\n{forbidden}{}{}{}{table}{table}```zerohead-attach\n{link}\n```",
         fence(decision()),
         fence(checklist()),
         fence(full_checklist())
@@ -481,7 +482,11 @@ async fn standalone_chat_is_non_mutating_and_commits_answers_with_turns() {
             r#"#!/bin/sh
 if [ "$1" = "--version" ]; then echo "claude 1.0.0"; exit 0; fi
 if [ "$1" = "auth" ]; then echo '{{"loggedIn":true}}'; exit 0; fi
-test -z "$ZEROHEAD_MCP_TOKEN$ZEROHEAD_MCP_URL" || exit 1
+test -n "$ZEROHEAD_AGENT_SESSION" || exit 1
+case "$*" in
+  *zerohead-ui*zerohead-attach*) ;;
+  *) exit 1 ;;
+esac
 cat >/dev/null
 printf '%s\n' '{result}'
 "#
@@ -507,6 +512,13 @@ printf '%s\n' '{result}'
     let cards = client.ok("standalone_chat.ui_blocks", query.clone()).await;
     assert_eq!(cards.as_array().unwrap().len(), 4);
     assert_eq!(cards[0], first);
+    let attached = tokio::time::timeout(
+        std::time::Duration::from_secs(10),
+        client.event_named("standalone_chat.attachment_created"),
+    )
+    .await
+    .unwrap();
+    assert_eq!(attached["data"]["attachment"]["url"], link["url"]);
     let transcript = client.ok("standalone_chat.get", query.clone()).await;
     assert_eq!(
         transcript["messages"][1]["content"]
@@ -553,6 +565,31 @@ printf '%s\n' '{result}'
             .as_str()
             .unwrap()
             .contains("Plan: Basic")
+    );
+    // Answering a decision quotes the old title and field labels in a new user turn.
+    // Keep the card visible after disconnect without sending that text to the new context.
+    let next = event(&mut client, "standalone_chat.ui_block_created").await;
+    assert_eq!(next["kind"], "decision_card");
+    client
+        .ok(
+            "standalone_chat.update",
+            json!({"chat_id":chat,"company_id":null}),
+        )
+        .await;
+    let stale =
+        json!({"chat_id":chat,"block_id":next["id"],"action":"submit","answers":{"plan":"b"}});
+    let error = client.call(method, stale).await.unwrap_err();
+    assert_eq!(error.code, zerohead_core::ErrorCode::Conflict);
+    assert_eq!(
+        client.ok("standalone_chat.ui_blocks", query.clone()).await[4],
+        next
+    );
+    assert_eq!(
+        client.ok("standalone_chat.get", query.clone()).await["messages"]
+            .as_array()
+            .unwrap()
+            .len(),
+        4
     );
     client.ok("standalone_chat.delete", query).await;
     assert!(
