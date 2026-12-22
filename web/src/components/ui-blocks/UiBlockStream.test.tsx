@@ -398,6 +398,15 @@ describe("describeProposedAction", () => {
       { op: "set_budget", scope: "agent", target_id: ADA.id, monthly_limit_cents: 2550 },
       { op: "toggle_connector_tool", connector_id: CONNECTOR.id, tool_name: "delete_repo", disabled: true },
       { op: "update_company_policy", field: "granular_connector_access", enabled: true },
+      {
+        op: "save_lens", title: "Support", description: "Morning checks",
+        sections: [
+          { kind: "filtered_tasks", status: ["blocked"], team_id: TEAM.id, limit: 3 },
+          { kind: "team_budget_summary", team_ids: [TEAM.id] },
+          { kind: "agent_roster", filter: "held" },
+          { kind: "routine_schedule", include_paused: true },
+        ],
+      },
     ];
     const lookup = {
       agentsById: new Map([[ADA.id, ADA]]),
@@ -418,6 +427,15 @@ describe("describeProposedAction", () => {
       `Set ${ADA.name} budget to $25.50/mo`,
       "Disable tool delete_repo on GitHub",
       "Enable granular connector access",
+      "Save view “Support”",
+    ]);
+    const preview = describeProposedAction(ops.at(-1)!, lookup);
+    expect(preview.detail).toBe("Morning checks");
+    expect(preview.textFields?.map((field) => field.value)).toEqual([
+      `Up to 3 tasks · Blocked · ${TEAM.name}`,
+      `Team budgets · ${TEAM.name}`,
+      "Agent roster · held",
+      "All routines",
     ]);
   });
 });

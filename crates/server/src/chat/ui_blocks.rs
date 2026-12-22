@@ -297,6 +297,9 @@ fn describe_proposed_action(db: Option<&CompanyDb>, op: &ProposedAction) -> Stri
     };
 
     match op {
+        ProposedAction::SaveLens {
+            title, sections, ..
+        } => format!("Save view {title} ({} sections)", sections.len()),
         ProposedAction::CreateTeam { name, .. } => format!("Create team {name}"),
         ProposedAction::CreateAgent {
             name, role, paused, ..

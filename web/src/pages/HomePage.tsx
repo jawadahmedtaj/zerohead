@@ -9,6 +9,7 @@ import {
   useCreateTask,
   useDismissUpdateNotes,
   useKnownAgents,
+  useLenses,
   useProjects,
   useRunLog,
   useTasks,
@@ -96,6 +97,7 @@ export function HomePage() {
   const state = useAgentsState(companyId);
   const { result } = state;
   const tasksQuery = useTasks(companyId);
+  const views = useLenses(companyId).data;
   const assistantThreads = useAssistantThreads(companyId, { include_archived: true });
   const taskTeams = useTaskTeams(companyId);
   const projectsQuery = useProjects(companyId);
@@ -629,6 +631,12 @@ export function HomePage() {
                   ))}
                 </ul>
               )}
+            </section>
+          ) : null}
+          {views?.length ? (
+            <section className="pinned-views" aria-label="Pinned views">
+              <h2 className="label">Views</h2>
+              {views.map((view) => <Link key={view.id} to={`/views/${view.id}`}>{view.title}</Link>)}
             </section>
           ) : null}
         </div>

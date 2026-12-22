@@ -15,6 +15,7 @@ import {
   useConnectors,
   useCreateTask,
   useMemoryPages,
+  useLenses,
   useOperatorConfig,
   usePauseRoutine,
   useProjects,
@@ -26,6 +27,7 @@ import {
   hasAgentProjects,
   hasNoteRecall,
   hasOperator,
+  hasLenses,
   hasPersonalSkills,
   hasQuickCapture,
   hasRoutines,
@@ -144,6 +146,7 @@ export function WorkspaceBar({
   const searchOpen = dialog === "search";
 
   const companiesQuery = useCompanies();
+  const viewsQuery = useLenses(searchOpen ? companyId : null);
   const routinesQuery = useRoutines(searchOpen && hasRoutines(server) ? companyId : null);
   const connectorsQuery = useConnectors(searchOpen ? companyId : null);
   const memoryPagesQuery = useMemoryPages(searchOpen ? companyId : null);
@@ -519,6 +522,9 @@ export function WorkspaceBar({
           (t) => `${t.label} ${t.rawTitle}`,
         )
       : [];
+    const views = rank((viewsQuery.data ?? []).map((v) => ({
+      to: "/views/" + v.id, label: v.title.trim(),
+    })), (v) => v.label);
     const matchedRoutines =
       companyId && hasRoutines(server)
         ? rank(
@@ -555,6 +561,7 @@ export function WorkspaceBar({
       : [];
 
     const total =
+      views.length +
       matchedActions.length +
       matchedCompanies.length +
       matchedScreens.length +
@@ -566,6 +573,7 @@ export function WorkspaceBar({
       visibleRecallHits.length;
 
     return {
+      views,
       actions: matchedActions,
       companies: matchedCompanies,
       screens: matchedScreens,
@@ -585,6 +593,7 @@ export function WorkspaceBar({
     companiesQuery.data,
     agents,
     tasks,
+    viewsQuery.data,
     routinesQuery.data,
     connectorsQuery.data,
     memoryPagesQuery.data,
@@ -646,6 +655,7 @@ export function WorkspaceBar({
       // 2. Exact local targets (screens, companies, agents, raw or numbered task titles,
       //    routines, connectors, memory pages, and notes/people recall hits) always stay local.
       const exactRoute =
+        matchedLocal.views.find((v) => v.label.toLowerCase() === lower)?.to ??
         matchedLocal.screens.find((s) => s.label.toLowerCase() === lower)?.to ??
         matchedLocal.agents.find((a) => a.label.toLowerCase() === lower)?.to ??
         matchedLocal.tasks.find(
@@ -676,6 +686,13 @@ export function WorkspaceBar({
         return;
       }
 
+      // A saved title may itself be a question. Never infer while the local index is unavailable.
+      if (hasLenses(server) && (viewsQuery.isFetching || !viewsQuery.isSuccess)) {
+        event.preventDefault();
+        setCommandStatus(viewsQuery.isError ? "Could not check saved views. Use Ask to send a question." : "Checking saved views…");
+        return;
+      }
+
       // 3. Genuine natural-language Enter triggers Operator ONLY when Operator is ready.
       //    Single-word or short unmatched terms (e.g. typos) stay strictly local.
       if (operatorReady) {
@@ -699,6 +716,7 @@ export function WorkspaceBar({
   function renderLocalResults() {
     const linkSections: Array<[string, Destination[]]> = [
       ["Screens", matchedLocal.screens],
+      ["Views", matchedLocal.views],
       ["Agents", matchedLocal.agents],
       ["Tasks", matchedLocal.tasks],
       ["Routines", matchedLocal.routines],

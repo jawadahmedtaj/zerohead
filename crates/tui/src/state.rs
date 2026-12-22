@@ -199,6 +199,7 @@ pub enum Screen {
     Projects,
     Spending,
     Connectors,
+    Views,
     Activity,
     Approvals,
     Settings,
@@ -209,11 +210,12 @@ pub enum Screen {
 }
 
 impl Screen {
-    pub const MORE: [Screen; 10] = [
+    pub const MORE: [Screen; 11] = [
         Screen::Runs,
         Screen::Projects,
         Screen::Spending,
         Screen::Connectors,
+        Screen::Views,
         Screen::Activity,
         Screen::Approvals,
         Screen::Settings,
@@ -232,6 +234,7 @@ impl Screen {
             Screen::Projects => "Projects",
             Screen::Spending => "Spending",
             Screen::Connectors => "Connectors",
+            Screen::Views => "Saved views",
             Screen::Activity => "Activity",
             Screen::Approvals => "Approvals",
             Screen::Settings => "Settings",
@@ -252,6 +255,7 @@ impl Screen {
             Screen::Projects => "6",
             Screen::Spending => "7",
             Screen::Connectors => "8",
+            Screen::Views => "V",
             Screen::Activity => "9",
             Screen::Approvals => "0",
             Screen::Settings => ",",
@@ -453,6 +457,7 @@ pub struct AppState {
     pub memory: crate::memory::Memory,
     pub spending: crate::spending::Spending,
     pub connectors: crate::connectors::Connectors,
+    pub views: crate::lenses::Views,
     pub activity: crate::activity::ActivityState,
     pub inbox: crate::inbox::InboxState,
     pub assistants: crate::assistants::AssistantsState,
@@ -647,6 +652,10 @@ pub enum ActionResult {
         company_id: CompanyId,
         result: crate::connectors::ConnResult,
     },
+    Views(
+        crate::lenses::Request,
+        Result<crate::lenses::Answer, String>,
+    ),
     Activity {
         company_id: CompanyId,
         result: crate::activity::ActivityResult,
@@ -734,6 +743,7 @@ impl Default for AppState {
             memory: crate::memory::Memory::default(),
             spending: crate::spending::Spending::default(),
             connectors: crate::connectors::Connectors::default(),
+            views: Default::default(),
             activity: crate::activity::ActivityState::default(),
             inbox: crate::inbox::InboxState::default(),
             assistants: crate::assistants::AssistantsState::default(),
@@ -2788,6 +2798,15 @@ impl AppState {
                     )
                 }
             }
+            ActionResult::Views(req, result) => {
+                if self.same_company(&req.company)
+                    && self.connection == ConnectionStatus::Connected
+                    && self.screen == Screen::Views
+                {
+                    self.views.apply(req.token, result);
+                }
+                ActionPostEffect::None
+            }
             ActionResult::Activity { company_id, result } => {
                 if self.same_company(&company_id) {
                     self.activity.apply(result);
@@ -2984,6 +3003,7 @@ impl AppState {
             .computers
             .active_remote()
             .map(|remote| remote.device_id.clone());
+        self.views = Default::default();
         self.connection = ConnectionStatus::Disconnected(problem.title.clone());
         self.computers.phase =
             crate::computers::Phase::Problem(Box::new(crate::computers::ProblemView {
@@ -3510,6 +3530,14 @@ impl AppState {
         }
         if self.screen == Screen::Connectors
             && let Some(action) = self.connectors_key(key)
+        {
+            return action;
+        }
+        if self.screen == Screen::Views
+            && self.connection == ConnectionStatus::Connected
+            && self.api_level >= zerohead_core::LENSES_API_LEVEL
+            && let Some(company) = self.active_company_id.as_ref()
+            && let Some(action) = self.views.key(key.code, company)
         {
             return action;
         }
@@ -5291,6 +5319,10 @@ impl AppState {
                 Screen::StandaloneChat => {
                     self.api_level >= crate::standalone_chat::STANDALONE_CHAT_API_LEVEL
                 }
+                Screen::Views => {
+                    self.api_level >= zerohead_core::LENSES_API_LEVEL
+                        && self.active_company_id.is_some()
+                }
                 Screen::Skills => crate::skills::SkillsState::is_supported(
                     self.api_level,
                     self.active_company_id.is_some(),
@@ -6576,6 +6608,12 @@ impl AppState {
                         .map(Call::Settings),
                 )
                 .collect(),
+            Screen::Views
+                if self.api_level >= zerohead_core::LENSES_API_LEVEL
+                    && self.connection == ConnectionStatus::Connected =>
+            {
+                vec![self.views.open(&company_id)]
+            }
             Screen::Activity => self
                 .activity
                 .ensure_loaded(&company_id)
@@ -7276,6 +7314,7 @@ fn screen_for_shortcut(code: KeyCode, api_level: u32) -> Option<Screen> {
         KeyCode::Char('6') => Some(Screen::Projects),
         KeyCode::Char('7') => Some(Screen::Spending),
         KeyCode::Char('8') => Some(Screen::Connectors),
+        KeyCode::Char('V') if api_level >= zerohead_core::LENSES_API_LEVEL => Some(Screen::Views),
         KeyCode::Char('9') => Some(Screen::Activity),
         KeyCode::Char('0') => Some(Screen::Approvals),
         KeyCode::Char(',') => Some(Screen::Settings),

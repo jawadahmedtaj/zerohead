@@ -17,6 +17,7 @@ use crate::harness::{
 };
 use crate::ids::*;
 use crate::instance::*;
+use crate::lenses::*;
 use crate::model::*;
 use crate::openrouter::*;
 use crate::operator::*;
@@ -140,7 +141,7 @@ impl RpcError {
 }
 
 /// Every method name, in the order of the design's table.
-pub const METHODS: [&str; 216] = [
+pub const METHODS: [&str; 221] = [
     "auth.login",
     "events.subscribe",
     "events.unsubscribe",
@@ -320,6 +321,11 @@ pub const METHODS: [&str; 216] = [
     "chat.unpair",
     "chat.set_options",
     "chat.test",
+    "lenses.list",
+    "lenses.create",
+    "lenses.update",
+    "lenses.delete",
+    "lenses.evaluate",
     "operator.config_get",
     "operator.config_set",
     "operator.ask",
@@ -1938,6 +1944,16 @@ pub struct Methods {
     pub chat_set_options: MethodDef<ChatSetOptionsParams, ChatBridgeStatus>,
     #[ts(rename = "chat.test")]
     pub chat_test: MethodDef<ChatPlatformParams, ChatTestResult>,
+    #[ts(rename = "lenses.list")]
+    pub lenses_list: MethodDef<LensesListParams, Vec<SavedLens>>,
+    #[ts(rename = "lenses.create")]
+    pub lenses_create: MethodDef<LensesCreateParams, SavedLens>,
+    #[ts(rename = "lenses.update")]
+    pub lenses_update: MethodDef<LensesUpdateParams, SavedLens>,
+    #[ts(rename = "lenses.delete")]
+    pub lenses_delete: MethodDef<LensParams, Empty>,
+    #[ts(rename = "lenses.evaluate")]
+    pub lenses_evaluate: MethodDef<LensParams, Vec<UiBlockPayload>>,
     #[ts(rename = "ui_blocks.list")]
     pub ui_blocks_list: MethodDef<UiBlocksListParams, Vec<UiBlockRecord>>,
     #[ts(rename = "ui_blocks.resolve")]

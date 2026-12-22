@@ -642,3 +642,192 @@ async fn apply_all_preserves_existing_connector_and_budget_rules() {
     );
     server.stop().await;
 }
+
+#[tokio::test]
+async fn saved_views_are_scoped_bounded_and_transient() {
+    const {
+        assert!(API_LEVEL == 66 && zerohead_core::LENSES_API_LEVEL == 66);
+    }
+    let server = TestServer::start().await;
+    let mut client = server.client().await;
+    let c = client.ok("companies.create", json!({"name":"Views"})).await["company"]["id"].clone();
+    let other = client
+        .ok("companies.create", json!({"name":"Elsewhere"}))
+        .await["company"]["id"]
+        .clone();
+    let company = json!({"company_id":c});
+    let team = client
+        .ok("teams.create", json!({"company_id":c,"name":"Design"}))
+        .await["team"]["id"]
+        .clone();
+    let task = client
+        .ok("tasks.create", json!({"company_id":c,"title":"Visible"}))
+        .await["task"]["id"]
+        .clone();
+    client
+        .ok(
+            "tasks.create",
+            json!({"company_id":c,"title":"Private","kind":"personal"}),
+        )
+        .await;
+    let tasks = json!({"kind":"filtered_tasks","status":[],"team_id":null,"limit":8});
+    let budgets = json!({"kind":"team_budget_summary","team_ids":[team]});
+    let spend = json!({"kind":"spend_comparison","days":7});
+    for section in [
+        budgets.clone(),
+        json!({"kind":"filtered_tasks","status":[],"team_id":team,"limit":1}),
+    ] {
+        client
+            .fails(
+                "lenses.create",
+                json!({"company_id":other,"title":"Wrong company","sections":[section]}),
+            )
+            .await;
+    }
+    for bad in [
+        json!([]),
+        json!(vec![tasks.clone(); 5]),
+        json!([{"kind":"spend_comparison","days":0}]),
+        json!([{"kind":"agent_roster","filter":"all","sql":""}]),
+        json!([{"kind":"filtered_tasks","status":[],"limit":9}]),
+    ] {
+        client
+            .fails(
+                "lenses.create",
+                json!({"company_id":c,"title":"Bad","sections":bad}),
+            )
+            .await;
+    }
+    for title in ["  ", "x\n", "x\u{202e}", &"界".repeat(141)] {
+        client
+            .fails(
+                "lenses.create",
+                json!({"company_id":c,"title":title,"sections":[tasks]}),
+            )
+            .await;
+    }
+    let saved=client.ok("lenses.create",json!({"company_id":c,"title":"朝","sections":[tasks,budgets,{"kind":"agent_roster","filter":"held"},{"kind":"routine_schedule","include_paused":true}]})).await;
+    let key = json!({"company_id":c,"lens_id":saved["id"]});
+    client
+        .fails(
+            "lenses.evaluate",
+            json!({"company_id":other,"lens_id":saved["id"]}),
+        )
+        .await;
+    let activity = client.ok("activity.list", company.clone()).await;
+    let results = client.ok("lenses.evaluate", key.clone()).await;
+    assert_eq!(results.as_array().unwrap().len(), 4);
+    assert_eq!(results[0]["refs"], json!([{"kind":"task","id":task}]));
+    assert_eq!(results[1]["rows"][0][0], "Design");
+    for i in [2, 3] {
+        assert_eq!(results[i]["rows"], json!([]));
+    }
+    assert_eq!(client.ok("activity.list", company.clone()).await, activity);
+    assert_eq!(
+        client.ok("ui_blocks.list", company.clone()).await,
+        json!([])
+    );
+    assert_eq!(
+        client.ok("runs.list", company.clone()).await["runs"],
+        json!([])
+    );
+    client
+        .ok("teams.delete", json!({"company_id":c,"team_id":team}))
+        .await;
+    assert_eq!(
+        client.ok("lenses.evaluate", key.clone()).await[1]["rows"],
+        json!([])
+    );
+    let mut update =
+        json!({"company_id":c,"lens_id":saved["id"],"title":"Costs","sections":[budgets]});
+    client.fails("lenses.update", update.clone()).await;
+    let agent = client.ok("agents.create",json!({"company_id":c,"name":"Reader","title":"Reviewer","adapter":"claude_code","paused":true})).await["agent"]["id"].clone();
+    client
+        .ok(
+            "routines.create",
+            json!({
+                "company_id":c,"title":"Morning","agent_id":agent,"instructions":"Check work",
+                "schedule":{"kind":"daily","at":"09:00"},"time_zone":"UTC","paused":true
+            }),
+        )
+        .await;
+    update["sections"] = json!([spend,{"kind":"agent_roster","filter":"paused"},
+        {"kind":"routine_schedule","include_paused":true},{"kind":"routine_schedule","include_paused":false}]);
+    client.ok("lenses.update", update).await;
+    let rows = client.ok("lenses.evaluate", key.clone()).await;
+    assert_eq!(rows[0]["rows"][0][3], "No reports");
+    assert_eq!(rows[1]["refs"], json!([{"kind":"agent","id":agent}]));
+    assert_eq!(
+        rows[2]["rows"][0],
+        json!(["Morning", "Daily at 09:00", "UTC", "Paused"])
+    );
+    assert_eq!(rows[3]["rows"], json!([]));
+    client.ok("lenses.delete", key.clone()).await;
+    client.fails("lenses.evaluate", key).await;
+    assert_eq!(client.ok("lenses.list", company).await, json!([]));
+}
+
+#[tokio::test]
+async fn save_lens_requires_review_tracks_teams_and_rechecks_capacity() {
+    let (server, mut client, c, _, _, token) = setup(false).await;
+    let team = client
+        .ok("teams.create", json!({"company_id":c,"name":"Design"}))
+        .await["team"]["id"]
+        .clone();
+    let sections = json!([{"kind":"team_budget_summary","team_ids":[team]}]);
+    let proposal = json!({"kind":"action_proposal","title":"Pin view","operations":[{"op":"save_lens","title":"Watch","sections":sections}]});
+    let company = json!({"company_id":c});
+    for full in [false, true] {
+        emit(&server, &token, proposal.clone(), false)
+            .await
+            .unwrap();
+        let card = event(&mut client, "ui_block.created").await;
+        assert!(
+            card["payload"]["impact_notes"][0]
+                .as_str()
+                .unwrap()
+                .contains("Watch")
+        );
+        let mut apply = json!({"company_id":c,"block_id":card["id"],"action":"apply"});
+        if !full {
+            assert_eq!(client.ok("lenses.list", company.clone()).await, json!([]));
+            client
+                .ok(
+                    "teams.update",
+                    json!({"company_id":c,"team_id":team,"name":"Renamed"}),
+                )
+                .await;
+            assert_eq!(
+                client.ok("ui_blocks.resolve", apply.clone()).await["drifted"],
+                true
+            );
+        } else {
+            let create = json!({"company_id":c,"title":"Another","sections":sections});
+            for _ in 0..8 {
+                client.ok("lenses.create", create.clone()).await;
+            }
+            let mut second = server.client().await;
+            let (a, b) = tokio::join!(
+                client.call("lenses.create", create.clone()),
+                second.call("lenses.create", create)
+            );
+            assert_ne!(a.is_ok(), b.is_ok());
+        }
+        apply["force_on_drift"] = json!(true);
+        let receipt = client.ok("ui_blocks.resolve", apply.clone()).await;
+        assert_eq!(
+            receipt["block"]["resolution"]["result"]["steps"][0]["status"],
+            if full { "failed" } else { "succeeded" }
+        );
+        assert_eq!(client.ok("ui_blocks.resolve", apply).await, receipt);
+        assert_eq!(
+            client
+                .ok("lenses.list", company.clone())
+                .await
+                .as_array()
+                .unwrap()
+                .len(),
+            if full { 10 } else { 1 }
+        );
+    }
+}

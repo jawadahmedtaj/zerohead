@@ -175,6 +175,11 @@ pub struct ProposedAgentPatch {
 #[serde(rename_all = "snake_case", tag = "op", deny_unknown_fields)]
 #[ts(export)]
 pub enum ProposedAction {
+    SaveLens {
+        title: String,
+        description: Option<String>,
+        sections: Vec<LensSection>,
+    },
     CreateTeam {
         name: String,
         parent_team_id: Option<TeamId>,

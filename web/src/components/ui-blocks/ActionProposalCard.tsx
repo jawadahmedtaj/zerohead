@@ -98,6 +98,9 @@ export function ActionProposalCard({
         case "toggle_routine":
           routines = true;
           break;
+        case "save_lens":
+          teams = true;
+          break;
         case "set_budget":
           agents = true;
           teams = true;

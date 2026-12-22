@@ -280,3 +280,30 @@ async fn hard_stop_and_timeout_do_not_retry() {
     assert_eq!(server.server.store().operator_count(now_ms()).unwrap(), 1);
     server.stop().await;
 }
+
+#[tokio::test]
+async fn inspector_can_only_stage_a_view_until_the_owner_applies_it() {
+    let (server, mut c, id) = setup(2).await;
+    let company = json!({"company_id":id});
+    c.ok(
+        "operator.ask",
+        json!({"company_id":id,"prompt":"pin morning review"}),
+    )
+    .await;
+    let result = answer(&mut c).await;
+    let plan = &result["blocks"][0];
+    assert_eq!(plan["payload"]["operations"][0]["op"], "save_lens");
+    assert_eq!(c.ok("lenses.list", company.clone()).await, json!([]));
+    let apply = json!({"company_id":id,"plan_id":plan["id"],"selected_op_indices":[0]});
+    let receipt = c.ok("operator.apply_plan", apply.clone()).await;
+    assert_eq!(
+        receipt["block"]["resolution"]["result"]["steps"][0]["status"],
+        "succeeded"
+    );
+    assert_eq!(c.ok("operator.apply_plan", apply).await, receipt);
+    assert_eq!(
+        c.ok("lenses.list", company).await.as_array().unwrap().len(),
+        1
+    );
+    server.stop().await;
+}

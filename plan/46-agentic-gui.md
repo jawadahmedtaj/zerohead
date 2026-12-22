@@ -1,6 +1,6 @@
 # 46. Agentic GUI — Phased Implementation Plan
 
-> **Status:** Phase 1 (§§4.1–4.6: backend, Web UI, TUI, and Chat Bridge rendering) implemented at API level 64. Later phases remain planned. Covers all proposed directions — **Phase 1** (Schema-Driven Interactive UI Blocks), **Phase 2** (Global Control-Plane Command Bar / Operator), and **Phase 3** (Bounded Live Lenses / Adaptive Views) — so each phase can be implemented independently in future PRs without re-litigating architecture, security, or design constraints.
+> **Status** All three phases are implemented. Interactive cards use API level 64, the command bar and Operator use 65, and saved views use 66.
 
 ---
 
@@ -38,7 +38,7 @@ Every phase in this plan obeys five non-negotiable rules derived from `PRODUCT.m
 |---|---|---|---|---|
 | **Phase 1** | Schema-Driven Interactive UI Blocks | Assistants, Tasks, Inbox, Standalone Chat (+ TUI & Chat Bridge fallback) | `crates/core/src/ui_blocks.rs`, 2 SQLite migrations, `present_ui` MCP tool, `zerohead-ui` parser, block resolution RPCs | Medium — builds the shared typed UI primitive layer |
 | **Phase 2** | Global Control-Plane Command Bar (`Cmd/Ctrl+K` "Ask or Act") | App-wide modal/drawer + Home dock toggle | Operator settings (`instance.sqlite`), read-only inspection runtime, `operator.ask` / `operator.apply_plan` RPCs + streaming events | High — introduces an explicit install-level operator model and deterministic plan executor |
-| **Phase 3** | Bounded Live Lenses (Pinned Views) | Optional saved views under Home / More (read-only) | Typed query-lens definitions in `company.sqlite` / memory; reuses Phase 1 read-only block renderers | Low–Medium — gated on Phase 1 & 2 adoption |
+| **Phase 3** | Bounded Live Lenses (Pinned Views) | More → Views and links on Home | Typed definitions in `company.sqlite` and Phase 1 read-only block renderers | Low–Medium |
 
 ---
 
@@ -249,7 +249,7 @@ Because zerohead runs locally with no built-in cloud LLM key:
 - **Zero write tools, zero built-in shell/file/web tools:** Running a coding-agent harness in an empty temp directory with a read-only MCP server is *not* sufficient on its own because built-in Bash/filesystem/network tools could still read `~/.zerohead` or invoke the `zerohead` CLI under prompt injection. Every adapter eligible for the Operator runtime must explicitly disable all built-in shell, filesystem, and network tools (enforcing a strict MCP-only tool allowlist to the read-only inspector endpoint); adapters that cannot enforce zero built-in tools are excluded from `OperatorConfig.adapter`. Untrusted text from tasks/memory is also wrapped in explicit data delimiters (matching `plan/42`'s read-only company context framing).
 - **Hard timeouts:** 45 s per operator turn, single attempt, cancelable at any time (`operator.cancel`).
 
-### 5.4 Protocol & RPCs (Target `API_LEVEL = 46`)
+### 5.4 Protocol & RPCs (`API_LEVEL = 65`)
 
 - `operator.config_get` / `operator.config_set` (local-only for changing adapter/credentials; read-only remotely).
 - `operator.ask` (`{ session_id?, company_id?, prompt }`) → starts an operator turn, returns `{ session_id, turn_id }`.
@@ -268,9 +268,9 @@ Replacing zerohead's sidebar and calm single-column screens with an LLM-assemble
 - Slow down the 2-second founder check-in on mobile.
 - Create brittle layout drift across themes, viewports, and Connect CSP.
 
-### 6.2 What to Build Instead (Only After Phases 1 & 2 Prove Value)
+### 6.2 Saved views at API level 66
 
-**Saved Lenses (Pinned Views)** — optional, read-only, single-column views defined by a tiny typed query spec (not code) that either the owner or the Phase 2 Operator can propose and pin under **More** (or a single compact section below Home's main list):
+**Saved views** show read-only results in one column. The owner saves a typed query under **More → Views** or approves an Operator proposal to save one. Home links to saved views below its main list.
 
 ```rust
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
@@ -280,6 +280,8 @@ pub struct SavedLens {
     pub company_id: CompanyId,
     pub title: String,
     pub description: Option<String>,
+    pub created_at: i64,
+    pub updated_at: i64,
     pub sections: Vec<LensSection>,   // cap: 4 vertical sections, 1 column max-w 760px
 }
 
@@ -296,22 +298,22 @@ pub enum LensSection {
 ```
 
 - **Zero LLM calls on page load:** Opening a Saved Lens executes deterministic SQLite queries via one RPC (`lenses.evaluate`) and renders using Phase 1's `EntitySnapshot` and `MetricTable` components.
-- **No maintenance burden:** Lenses live as declarative JSON in `company/0033_saved_lenses.sql` (max 10 per company), editable or deletable in one click.
-- **Exit gate to start Phase 3:** Only schedule after Phases 1 and 2 have shipped and founder feedback shows recurring read-only triage queries worth pinning.
+- The company database stores up to ten definitions in `company/0040_saved_lenses.sql`. The owner can create, edit or delete them from More → Views.
+- The inspector may stage `SaveLens { title, description, sections }` for explicit owner review. Applying checks team drift and enforces scope and capacity again.
 
 ---
 
 ## 7. Verification & Rollout Roadmap
 
-Each phase ships as its own PR(s) against `main`:
+The work is split into three phases.
 
 1. **PR Series A — Phase 1 (Interactive UI Blocks):**
-   - Milestone A1: `crates/core/src/ui_blocks.rs` + `ts-rs` bindings + `company/0032` & `instance/0021` migrations + validation unit tests (cap enforcement, invalid payload rejection, cross-company ID isolation).
+   - Milestone A1: `crates/core/src/ui_blocks.rs` + `ts-rs` bindings + `company/0039` & `instance/0025` migrations + validation unit tests (cap enforcement, invalid payload rejection, cross-company ID isolation).
    - Milestone A2: `present_ui` MCP tool, Standalone Chat `zerohead-ui` parser, `ui_blocks.*` RPCs, `ActionProposal` executor with drift + idempotency tests.
    - Milestone A3: Web `UiBlockStream` + 5 block renderers wired into `AssistantsPage`, `TaskDetailPage`, `InboxPage`, `StandaloneChatPage`; TUI renderer; Chat Bridge plain-text/button degradation; Vitest + Playwright (dark/light/mobile + Connect CSP checks).
 2. **PR Series B — Phase 2 (Control-Plane Command Bar):**
    - Milestone B1: Instant Local `Cmd/Ctrl+K` palette (zero backend changes — ships immediate keyboard navigation value even before AI Operator).
-   - Milestone B2: `OperatorConfig` (`instance/0022`), read-only inspector MCP endpoint, `operator.*` RPCs & streaming events, prompt-injection & write-isolation tests.
-   - Milestone B3: Operator drawer UI, `OperatorCard` in Settings → Tools & Integrations, Home dock toggle, cost tracking tests, and site docs (`24.agentic-gui.md`).
+   - Milestone B2: `OperatorConfig` (`instance/0026`), read-only inspector MCP endpoint, `operator.*` RPCs & streaming events, prompt-injection & write-isolation tests.
+   - Milestone B3: Operator drawer UI, `OperatorCard` in Settings → Tools & Integrations, Home dock toggle, cost tracking tests, and site docs (`28.operator.md`).
 3. **PR Series C — Phase 3 (Optional Saved Lenses):**
-   - Deferred until Phases 1–2 are validated in real daily use.
+   - Company CRUD and evaluation, reviewed proposals, Web and TUI views, and `27.agentic-gui.md`.

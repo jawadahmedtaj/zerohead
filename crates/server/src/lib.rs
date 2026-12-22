@@ -14,6 +14,7 @@ mod governance;
 pub mod harness;
 mod http;
 mod instance_settings;
+mod lenses;
 mod live;
 mod mcp;
 pub mod mcp_bridge;

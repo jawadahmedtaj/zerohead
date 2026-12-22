@@ -8,6 +8,7 @@ import {
   Ellipsis,
   FolderGit2,
   Images,
+  PanelsTopLeft,
   ListChecks,
   Monitor,
   Plug,
@@ -19,7 +20,7 @@ import {
 } from "lucide-react";
 import { Link, useLocation, useNavigate } from "react-router";
 import { useApi } from "../api/provider";
-import { hasInbox, hasMediaLibrary, hasRemotes, hasRoutines, hasStandaloneChat, hasPersonalSkills, type ServerInfo } from "../api/serverInfo";
+import { hasLenses, hasInbox, hasMediaLibrary, hasRemotes, hasRoutines, hasStandaloneChat, hasPersonalSkills, type ServerInfo } from "../api/serverInfo";
 import type { RemoteId } from "../api/types";
 import { listRouteForDetailPath } from "../lib/routes";
 import { useUnsavedGuard } from "./UnsavedGuard";
@@ -28,6 +29,7 @@ import { useUnsavedGuard } from "./UnsavedGuard";
 export const MORE_ITEMS = [
   // Only on a computer that keeps routines (`ROUTINES_API_LEVEL`).
   { to: "/routines", label: "Routines", icon: Repeat, match: ["/routines"] },
+  { to: "/views", label: "Views", icon: PanelsTopLeft, match: ["/views"] },
   { to: "/media", label: "Media", icon: Images, match: ["/media"] },
   { to: "/projects", label: "Projects", icon: FolderGit2, match: ["/projects"] },
   { to: "/budgets", label: "Spending", icon: Wallet, match: ["/budgets", "/usage"] },
@@ -41,6 +43,7 @@ export function visibleMoreItems(server: ServerInfo | null, hasCompanies: boolea
   if (!hasCompanies) return MORE_ITEMS.filter((item) => item.to === "/settings");
   return MORE_ITEMS.filter((item) =>
     (item.to !== "/routines" || hasRoutines(server)) &&
+    (item.to !== "/views" || hasLenses(server)) &&
     (item.to !== "/media" || hasMediaLibrary(server)),
   );
 }

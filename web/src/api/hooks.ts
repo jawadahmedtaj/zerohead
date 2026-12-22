@@ -36,6 +36,7 @@ import {
   hasModelCatalog,
   hasOpenRouter,
   hasOperator,
+  hasLenses,
   hasQuickCapture,
   hasOwnInstructions,
   hasRoutines,
@@ -275,6 +276,7 @@ import type {
   TaskId,
   TaskStatus,
   TasksCommentParams,
+  LensesCreateParams,
   TasksCreateParams,
   TasksUpdateParams,
   UpdateMode,
@@ -2427,6 +2429,42 @@ export function useDeleteTrigger() {
   });
 }
 
+// Company saved views (plan/46)
+
+export function useChangeLens(company: string, id?: string) {
+  const { client, connection } = useApi();
+  const cache = useQueryClient();
+  return useMutation({
+    mutationFn: async (params: LensesCreateParams | null) => {
+      if (connection.state !== "connected" || !hasLenses(connection.server)) {
+        throw new Error("Reconnect to change saved views.");
+      }
+      if (!params && id) {
+        await client.rpc("lenses.delete", { company_id: company, lens_id: id });
+        return null;
+      }
+      if (!params || params.company_id !== company) throw new Error("Select a view.");
+      return id ? client.rpc("lenses.update", { ...params, lens_id: id }) : client.rpc("lenses.create", params);
+    },
+    onSuccess: async () => {
+      void cache.invalidateQueries({ queryKey: queryKeys.activityAll(company) });
+      await cache.invalidateQueries({ queryKey: ["lenses", company] });
+    },
+  });
+}
+
+export function useLenses(companyId: CompanyId | null) {
+  const { client, connection } = useApi();
+  const enabled = connection.state === "connected" && hasLenses(connection.server) && !!companyId;
+  return useQuery({
+    queryKey: ["lenses", enabled ? companyId : null],
+    queryFn: () => client.rpc("lenses.list", { company_id: companyId! }),
+    enabled,
+    staleTime: 0,
+    retry: false,
+  });
+}
+
 // Routines (`plan/20`)
 
 /** The company's routines, kept current by `routine.updated` and `routine.deleted`. */
@@ -3837,6 +3875,7 @@ export function useResolveUiBlock() {
         });
       }
       if (params.action === "apply") {
+        void cache.invalidateQueries({ queryKey: ["lenses", params.company_id] });
         void cache.invalidateQueries({ queryKey: queryKeys.agents(params.company_id) });
         void cache.invalidateQueries({ queryKey: queryKeys.teams(params.company_id) });
         void cache.invalidateQueries({ queryKey: queryKeys.tasksAll(params.company_id) });
@@ -3940,6 +3979,7 @@ export function useOperatorApplyPlan() {
     },
     onSuccess: (result, params) => {
       if (result.drifted) return;
+      void cache.invalidateQueries({ queryKey: ["lenses", params.company_id] });
       void cache.invalidateQueries({ queryKey: queryKeys.agents(params.company_id) });
       void cache.invalidateQueries({ queryKey: queryKeys.teams(params.company_id) });
       void cache.invalidateQueries({ queryKey: queryKeys.tasksAll(params.company_id) });

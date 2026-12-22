@@ -29,7 +29,7 @@ import {
 type EntitySnapshotPayload = Extract<UiBlockPayload, { kind: "entity_snapshot" }>;
 
 export interface EntitySnapshotCardProps {
-  block: UiBlockRecord;
+  block: Pick<UiBlockRecord, "id" | "status">;
   payload: EntitySnapshotPayload;
   companyId: CompanyId;
 }
@@ -82,7 +82,7 @@ export function EntitySnapshotCard({ block, payload, companyId }: EntitySnapshot
     return set;
   }, [runsQuery.data]);
   const tasksById = useMemo(
-    () => new Map((tasksQuery.data ?? []).map((t) => [t.id, t])),
+    () => new Map((tasksQuery.data ?? []).filter((t) => t.kind !== "personal").map((t) => [t.id, t])),
     [tasksQuery.data],
   );
   const teamsById = useMemo(

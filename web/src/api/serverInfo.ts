@@ -655,6 +655,12 @@ export function hasUiBlocks(server: ServerInfo | null): boolean {
  */
 export const OPERATOR_API_LEVEL = 65;
 
+export const LENSES_API_LEVEL = 66;
+
+export function hasLenses(server: ServerInfo | null): boolean {
+  return (server?.apiLevel ?? 0) >= LENSES_API_LEVEL;
+}
+
 /** Whether the computer supports the control-plane Operator and its settings. */
 export function hasOperator(server: ServerInfo | null): boolean {
   return (server?.apiLevel ?? 0) >= OPERATOR_API_LEVEL;

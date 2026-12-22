@@ -11,6 +11,7 @@ mod connectors;
 mod costs;
 mod faults;
 mod inbox;
+mod lenses;
 mod routines;
 mod runs;
 mod skills;
@@ -97,6 +98,7 @@ pub(crate) const MIGRATIONS: &[&str] = &[
     include_str!("../../migrations/company/0037_browser_policy.sql"),
     include_str!("../../migrations/company/0038_personal_todos.sql"),
     include_str!("../../migrations/company/0039_ui_blocks.sql"),
+    include_str!("../../migrations/company/0040_saved_lenses.sql"),
 ];
 
 pub struct CompanyDb {
