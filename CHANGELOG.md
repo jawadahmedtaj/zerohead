@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.25.1] - 2026-12-22
+
+### Changed
+
+- **Compact desktop web sidebar spacing:** Tightened vertical spacing across the desktop web sidebar—outer chrome, switchers, section headers, navigation rows, agent list rows, and footer—in both Classic and Alpine themes while preserving clear section hierarchy, unclipped agent status and focus rings, and 44px mobile touch targets.
+
 ## [0.25.0] - 2026-12-21
 
 ### Added
