@@ -1,3 +1,5 @@
+import fs from "node:fs";
+import path from "node:path";
 import { expect, test, type Page } from "@playwright/test";
 import { FAKE_AGENT_BIN, startZeroheadServer, type RunningServer } from "./server";
 import { createAgent, rpc, watchPage } from "./helpers";
@@ -331,8 +333,8 @@ test.describe("Editorial Instrument Sheet model and effort selector", () => {
       );
       for (const item of result.items) {
         expect(item.name, `${label}: accessible name never '·'`).not.toBe("·");
-        expect(item.width, `${label} -> ${item.name} (${item.cls}) width >= 44px`).toBeGreaterThanOrEqual(43.5);
-        expect(item.height, `${label} -> ${item.name} (${item.cls}) height >= 44px`).toBeGreaterThanOrEqual(43.5);
+        expect(item.width, `${label} -> ${item.name} (${item.cls}) width >= 44px`).toBeGreaterThanOrEqual(44);
+        expect(item.height, `${label} -> ${item.name} (${item.cls}) height >= 44px`).toBeGreaterThanOrEqual(44);
       }
     }
 
@@ -375,6 +377,406 @@ test.describe("Editorial Instrument Sheet model and effort selector", () => {
     await page.mouse.up();
     await page.keyboard.press("Escape");
     await expect(page.locator(".ems-split-right")).toContainText("Max");
+
+    watcher.assertClean();
+  });
+
+  test("passes enforced hosted Connect CSP with production nonce path, audits runtime [style] mutations, and verifies Classic/Alpine × light/dark × 4 company states", async ({
+    page,
+    context,
+  }) => {
+    const watcher = watchPage(page);
+    const origin = new URL(server.baseUrl).origin;
+    watcher.setAllowedHost(new URL(server.baseUrl).host);
+
+    // Grant local-network-access only to this isolated loopback test origin so route interception
+    // never blocks WebSocket pairing on Chromium.
+    try {
+      await context.grantPermissions(["local-network-access"], { origin });
+    } catch {
+      // Older Chromium builds that do not expose this permission ignore it cleanly.
+    }
+
+    // Exact Connect CSP policy from connect/src/hosted-app.ts::contentSecurityPolicy(origin, nonce).
+    const nonce = "zh-e2e-connect-nonce-7f4a2c";
+    const wsOrigin = origin.replace(/^http/, "ws");
+    const connectCsp = [
+      "default-src 'none'",
+      "script-src 'self'",
+      `style-src 'self' 'nonce-${nonce}'`,
+      "img-src 'self' blob:",
+      "media-src 'self' blob:",
+      "font-src 'self'",
+      `connect-src 'self' ${wsOrigin}`,
+      "manifest-src 'self'",
+      "worker-src 'self'",
+      "base-uri 'none'",
+      "form-action 'self'",
+      "frame-ancestors 'none'",
+      "object-src 'none'",
+    ].join("; ");
+
+    // Mirror connect/src/hosted-app.ts + web/vite.config.ts hosted HTML transform on the test's
+    // isolated webDir copy: strip the local meta CSP and inject `<meta name="csp-nonce">`.
+    const indexPath = path.join(server.webDir, "index.html");
+    const origHtml = fs.readFileSync(indexPath, "utf8");
+    const hostedHtml = origHtml
+      .replace(/\s*<meta\s+http-equiv="Content-Security-Policy"[^>]*>/i, "")
+      .replace(/(<meta charset="UTF-8"\s*\/>)/i, `$1\n    <meta name="csp-nonce" content="${nonce}" />`);
+    expect(hostedHtml).not.toBe(origHtml);
+    fs.writeFileSync(indexPath, hostedHtml, "utf8");
+
+    // Enforce the exact Connect CSP as a real HTTP response header on document requests.
+    await page.route(`${origin}/**`, async (route) => {
+      const req = route.request();
+      if (req.resourceType() === "document") {
+        const resp = await route.fetch();
+        const headers = { ...resp.headers(), "content-security-policy": connectCsp };
+        await route.fulfill({ response: resp, headers });
+        return;
+      }
+      await route.continue();
+    });
+
+    interface CspViolation {
+      url: string;
+      directive: string;
+      blocked: string;
+      source: string;
+      sample: string;
+    }
+    interface StyleMutation {
+      phase: string;
+      tag: string;
+      role: string;
+      cls: string;
+      value: string | null;
+      isEms: boolean;
+    }
+    interface InjectedStyleTag {
+      phase: string;
+      nonceAttr: string | null;
+      nonceProp: string;
+      preview: string;
+    }
+
+    const cspViolations: CspViolation[] = [];
+    await page.exposeFunction("__zhRecordCspViolation", (v: CspViolation) => {
+      cspViolations.push(v);
+    });
+
+    await page.addInitScript(() => {
+      const w = window as unknown as {
+        __zhPhase: string;
+        __zhStyleMutations: StyleMutation[];
+        __zhInjectedStyles: InjectedStyleTag[];
+        __zhRecordCspViolation?: (v: CspViolation) => void;
+      };
+      w.__zhPhase = "boot";
+      w.__zhStyleMutations = [];
+      w.__zhInjectedStyles = [];
+
+      document.addEventListener("securitypolicyviolation", (e) => {
+        w.__zhRecordCspViolation?.({
+          url: window.location.pathname,
+          directive: e.violatedDirective,
+          blocked: e.blockedURI,
+          source: e.sourceFile,
+          sample: e.sample,
+        });
+      });
+
+      const recordElementStyle = (el: Element) => {
+        const val = el.getAttribute("style");
+        if (val === null) return;
+        const cls = typeof el.className === "string" ? el.className : "";
+        const isRadixDialogSurface =
+          (cls.includes("ems-sheet") || el.getAttribute("role") === "dialog") &&
+          val.trim() === "pointer-events: auto;";
+        w.__zhStyleMutations.push({
+          phase: w.__zhPhase,
+          tag: el.tagName.toLowerCase(),
+          role: el.getAttribute("role") ?? "",
+          cls: cls.slice(0, 80),
+          value: val,
+          isEms: (cls.includes("ems-") || el.hasAttribute("data-ums-popover")) && !isRadixDialogSurface,
+        });
+      };
+
+      const obs = new MutationObserver((records) => {
+        for (const rec of records) {
+          if (rec.type === "attributes" && rec.attributeName === "style" && rec.target instanceof Element) {
+            recordElementStyle(rec.target);
+          } else if (rec.type === "childList") {
+            for (const node of Array.from(rec.addedNodes)) {
+              if (node instanceof HTMLStyleElement) {
+                w.__zhInjectedStyles.push({
+                  phase: w.__zhPhase,
+                  nonceAttr: node.getAttribute("nonce"),
+                  nonceProp: node.nonce || "",
+                  preview: (node.textContent ?? "").slice(0, 120),
+                });
+              } else if (node instanceof Element) {
+                recordElementStyle(node);
+                for (const styleEl of Array.from(node.querySelectorAll("style"))) {
+                  w.__zhInjectedStyles.push({
+                    phase: w.__zhPhase,
+                    nonceAttr: styleEl.getAttribute("nonce"),
+                    nonceProp: styleEl.nonce || "",
+                    preview: (styleEl.textContent ?? "").slice(0, 120),
+                  });
+                }
+                for (const styled of Array.from(node.querySelectorAll("[style]"))) {
+                  recordElementStyle(styled);
+                }
+              }
+            }
+          }
+        }
+      });
+      obs.observe(document, {
+        subtree: true,
+        childList: true,
+        attributes: true,
+        attributeFilter: ["style"],
+      });
+    });
+
+    const setPhase = async (phase: string) => {
+      await page.evaluate((p) => {
+        (window as unknown as { __zhPhase: string }).__zhPhase = p;
+      }, phase);
+    };
+
+    // 1. Mobile 390x844 lifecycle under enforced Connect CSP: open -> interact -> close -> reopen
+    //    for BOTH Full Model Sheet and Compact Tuning Sheet.
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.goto(`${server.baseUrl}/pair#code=${server.pairingCode}`);
+    await expect(page.getByText("Create your first company")).toBeVisible();
+
+    // Confirm production main.tsx nonce path populated window.__webpack_nonce__.
+    const appliedNonce = await page.evaluate(
+      () => (window as unknown as { __webpack_nonce__?: string }).__webpack_nonce__ ?? null,
+    );
+    expect(appliedNonce, "web/src/main.tsx populated __webpack_nonce__ from <meta name='csp-nonce'>").toBe(nonce);
+
+    await page.goto(`${server.baseUrl}/chat`);
+    const newChatBtn = page.getByRole("button", { name: /New chat/i });
+    await expect(newChatBtn).toBeVisible();
+    await newChatBtn.click();
+
+    const leftCap = page.locator(".ems-split-left");
+    const rightCap = page.locator(".ems-split-right");
+    await expect(leftCap).toBeVisible();
+
+    // Full Mobile Sheet cycle 1: open -> interact (filter + switch model) -> close
+    await setPhase("full-open-1");
+    await leftCap.click();
+    const fullSheet = page.getByRole("dialog", { name: "Select model" });
+    await expect(fullSheet).toBeVisible();
+
+    await setPhase("full-interact-1");
+    await fullSheet.getByLabel("Filter models").fill("opus");
+    await expect(fullSheet.getByRole("button", { name: "Clear filter" })).toBeVisible();
+    await fullSheet.getByRole("button", { name: "Clear filter" }).click();
+    await fullSheet.getByRole("option", { name: /^Claude Opus/ }).click();
+    await expect(fullSheet).toBeHidden();
+    await expect(leftCap).toContainText("Claude Opus");
+    await expect(leftCap).toBeFocused();
+
+    // Body scroll/pointer restoration check after Full Sheet close
+    const bodyAfterFullClose = await page.evaluate(() => ({
+      styleAttr: document.body.getAttribute("style"),
+      pointerEvents: getComputedStyle(document.body).pointerEvents,
+      overflow: getComputedStyle(document.body).overflow,
+    }));
+    expect(bodyAfterFullClose.pointerEvents).not.toBe("none");
+
+    // Full Mobile Sheet cycle 2: reopen -> close via Escape -> verify focus & body restoration
+    await setPhase("full-reopen-2");
+    await leftCap.click();
+    await expect(fullSheet).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(fullSheet).toBeHidden();
+    await expect(leftCap).toBeFocused();
+
+    // Compact Tuning Sheet cycle 1: open -> pointer click High -> close -> reopen -> Escape
+    await setPhase("compact-open-1");
+    await rightCap.click();
+    const compactSheet = page.getByRole("dialog", { name: "Reasoning effort" });
+    await expect(compactSheet).toBeVisible();
+
+    await setPhase("compact-interact-1");
+    await compactSheet.getByRole("button", { name: "High", exact: true }).click();
+    await expect(rightCap).toContainText("High");
+    await page.keyboard.press("Escape");
+    await expect(compactSheet).toBeHidden();
+    await expect(rightCap).toBeFocused();
+
+    await setPhase("compact-reopen-2");
+    await rightCap.click();
+    await expect(compactSheet).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(compactSheet).toBeHidden();
+    await expect(rightCap).toBeFocused();
+
+    const bodyAfterCompactClose = await page.evaluate(() => ({
+      styleAttr: document.body.getAttribute("style"),
+      pointerEvents: getComputedStyle(document.body).pointerEvents,
+      overflow: getComputedStyle(document.body).overflow,
+    }));
+    expect(bodyAfterCompactClose.pointerEvents).not.toBe("none");
+
+    // Audit all recorded CSP violations, [style] mutations, and injected <style> tags.
+    const audit = await page.evaluate(() => {
+      const w = window as unknown as {
+        __zhStyleMutations: StyleMutation[];
+        __zhInjectedStyles: InjectedStyleTag[];
+      };
+      return {
+        styleMutations: w.__zhStyleMutations,
+        injectedStyles: w.__zhInjectedStyles,
+      };
+    });
+
+    // Zero CSP violations across the entire mobile open/interact/close/reopen lifecycle!
+    expect(cspViolations, `Connect CSP violations: ${JSON.stringify(cspViolations)}`).toEqual([]);
+
+    // Zero custom inline [style] attributes on ANY `.ems-*` or `[data-ums-popover]` element!
+    const emsStyleMutations = audit.styleMutations.filter((m) => m.isEms);
+    expect(emsStyleMutations, `Unexpected .ems-* inline style mutations: ${JSON.stringify(emsStyleMutations)}`).toEqual([]);
+
+    // Every runtime-injected <style> tag (from Radix react-remove-scroll / react-style-singleton)
+    // MUST carry the page's CSP nonce so strict `style-src 'self' 'nonce-...'` allows it.
+    for (const tag of audit.injectedStyles) {
+      const effectiveNonce = tag.nonceProp || tag.nonceAttr || "";
+      expect(effectiveNonce, `Injected <style> (${tag.phase}: ${tag.preview}) must carry CSP nonce`).toBe(nonce);
+    }
+
+    // Emit structured summary to test output for explicit verification accounting.
+    console.log(
+      JSON.stringify({
+        cspAudit: {
+          violations: cspViolations.length,
+          emsInlineStyleMutations: emsStyleMutations.length,
+          libraryStyleMutations: audit.styleMutations.map((m) => ({
+            phase: m.phase,
+            tag: m.tag,
+            cls: m.cls,
+            value: m.value,
+          })),
+          injectedStyleTags: audit.injectedStyles.map((s) => ({
+            phase: s.phase,
+            nonceMatches: (s.nonceProp || s.nonceAttr) === nonce,
+            preview: s.preview.slice(0, 60),
+          })),
+          bodyAfterFullClose,
+          bodyAfterCompactClose,
+        },
+      }),
+    );
+
+    // 2. Classic & Alpine × light & dark × desktop (1280×800) & mobile (390×844) × 4 company states
+    //    (quiet, working, needs, stopped) visual & token matrix verification.
+    const matrixResults: Array<{
+      viewport: string;
+      design: string;
+      theme: string;
+      state: string;
+      ok: boolean;
+    }> = [];
+
+    for (const vp of [
+      { name: "desktop", width: 1280, height: 800 },
+      { name: "mobile", width: 390, height: 844 },
+    ] as const) {
+      await page.setViewportSize({ width: vp.width, height: vp.height });
+      await page.locator(".ems-split-left").click();
+      const surface =
+        vp.name === "desktop"
+          ? page.locator('[data-ums-popover="true"]')
+          : page.getByRole("dialog", { name: "Select model" });
+      await expect(surface).toBeVisible();
+
+      for (const design of ["classic", "alpine"] as const) {
+        for (const theme of ["light", "dark"] as const) {
+          for (const state of ["quiet", "working", "needs", "stopped"] as const) {
+            const metrics = await surface.evaluate(
+              (el, [d, t, s]) => {
+                document.documentElement.dataset.design = d;
+                document.documentElement.dataset.theme = t;
+                document.documentElement.setAttribute("data-agents-state", s);
+                const r = el.getBoundingClientRect();
+                const cs = getComputedStyle(el);
+                const rootCs = getComputedStyle(document.documentElement);
+                const lightToken = rootCs.getPropertyValue("--light").trim();
+                const consoleEl = el.querySelector<HTMLElement>(".ems-console");
+                const consoleBg = consoleEl ? getComputedStyle(consoleEl).backgroundColor : "";
+                const surfaceStyleAttr = el.getAttribute("style");
+                const childInlineStyles = Array.from(el.querySelectorAll("[style]")).map((n) => ({
+                  cls: typeof n.className === "string" ? n.className : "",
+                  style: n.getAttribute("style"),
+                }));
+                return {
+                  left: r.left,
+                  top: r.top,
+                  right: r.right,
+                  bottom: r.bottom,
+                  vw: window.innerWidth,
+                  vh: window.innerHeight,
+                  overflowX: document.documentElement.scrollWidth > window.innerWidth,
+                  boxShadow: cs.boxShadow,
+                  bg: cs.backgroundColor,
+                  consoleBg,
+                  lightToken,
+                  surfaceStyleAttr,
+                  childInlineStyles,
+                };
+              },
+              [design, theme, state] as const,
+            );
+
+            expect(metrics.overflowX, `${vp.name}/${design}/${theme}/${state}: zero horizontal overflow`).toBe(false);
+            expect(metrics.boxShadow, `${vp.name}/${design}/${theme}/${state}: zero drop shadow`).toBe("none");
+            if (vp.name === "desktop") {
+              expect(metrics.surfaceStyleAttr, `${vp.name}/${design}/${theme}/${state}: zero inline style`).toBeNull();
+            } else {
+              // Radix Dialog.Content applies `pointer-events: auto;` via DismissableLayer while open.
+              expect(
+                metrics.surfaceStyleAttr === null || metrics.surfaceStyleAttr.trim() === "pointer-events: auto;",
+                `${vp.name}/${design}/${theme}/${state}: only Radix pointer-events style permitted (got ${metrics.surfaceStyleAttr})`,
+              ).toBe(true);
+            }
+            expect(
+              metrics.childInlineStyles,
+              `${vp.name}/${design}/${theme}/${state}: zero inline styles on sheet descendants`,
+            ).toEqual([]);
+            expect(metrics.left, `${vp.name}/${design}/${theme}/${state}: left >= 0`).toBeGreaterThanOrEqual(-0.5);
+            expect(metrics.top, `${vp.name}/${design}/${theme}/${state}: top >= 0`).toBeGreaterThanOrEqual(-0.5);
+            expect(metrics.right, `${vp.name}/${design}/${theme}/${state}: right <= vw`).toBeLessThanOrEqual(
+              metrics.vw + 1,
+            );
+            expect(metrics.bottom, `${vp.name}/${design}/${theme}/${state}: bottom <= vh`).toBeLessThanOrEqual(
+              metrics.vh + 1,
+            );
+            expect(metrics.bg, `${vp.name}/${design}/${theme}/${state}: opaque surface`).not.toBe(
+              "rgba(0, 0, 0, 0)",
+            );
+            expect(metrics.consoleBg, `${vp.name}/${design}/${theme}/${state}: stepped console surface`).not.toBe(
+              metrics.bg,
+            );
+
+            matrixResults.push({ viewport: vp.name, design, theme, state, ok: true });
+          }
+        }
+      }
+
+      await page.keyboard.press("Escape");
+      await expect(surface).toBeHidden();
+    }
+
+    expect(matrixResults).toHaveLength(32); // 2 viewports × 2 designs × 2 themes × 4 company states
+    expect(cspViolations, `Connect CSP violations after 32-cell matrix: ${JSON.stringify(cspViolations)}`).toEqual([]);
 
     watcher.assertClean();
   });

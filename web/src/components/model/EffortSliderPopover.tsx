@@ -190,16 +190,22 @@ export function EffortSliderPopover({
         </button>
       )}
 
-      {open && isMobile ? (
+      {isMobile ? (
         <Dialog.Root
-          open
+          open={open}
           onOpenChange={(next) => {
             if (!next) close();
           }}
         >
           <Dialog.Portal>
             <Dialog.Overlay className="ems-sheet-overlay" />
-            <Dialog.Content className="ems-sheet">
+            <Dialog.Content
+              className="ems-sheet"
+              onCloseAutoFocus={(e) => {
+                e.preventDefault();
+                triggerRef.current?.focus();
+              }}
+            >
               <div className="ems-sheet-handle" aria-hidden="true" />
               <div className="ems-sheet-head">
                 <Dialog.Title className="ems-sheet-title">Reasoning effort</Dialog.Title>

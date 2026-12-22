@@ -9,11 +9,14 @@ import { appRoutes } from "./App";
 import { registerServiceWorker } from "./lib/pwa";
 import "./styles/app.css";
 
-if (__ZEROHEAD_HOSTED__) {
-  // The service puts a nonce for styles in the page. The libraries that add a <style> element
-  // when a dialog opens look for it here.
-  const nonce = document.querySelector('meta[name="csp-nonce"]')?.getAttribute("content");
-  if (nonce) (window as unknown as { __webpack_nonce__?: string }).__webpack_nonce__ = nonce;
+// The hosted service puts a nonce for styles in the page (`<meta name="csp-nonce">`). The
+// libraries that add a <style> element when a dialog opens look for it on `window.__webpack_nonce__`.
+// Local builds omit that meta tag, so reading it whenever present (and not an unreplaced build
+// placeholder) keeps local builds unchanged while enabling the exact production nonce path under
+// hosted Connect CSP.
+const cspNonce = document.querySelector('meta[name="csp-nonce"]')?.getAttribute("content");
+if (cspNonce && cspNonce !== "__CSP_NONCE__") {
+  (window as unknown as { __webpack_nonce__?: string }).__webpack_nonce__ = cspNonce;
 }
 
 registerServiceWorker();

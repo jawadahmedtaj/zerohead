@@ -80,6 +80,11 @@ export interface UnifiedModelSelectorProps {
   value: string | null;
   /** True when the current `value` is routed via OpenRouter (disambiguates identical slugs). */
   valueOpenRouter?: boolean;
+  /**
+   * Optional catalog for the currently saved `value` when `valueOpenRouter` differs from the
+   * picker's primary `openrouter` pool (e.g. a cross-provider task override on OpenCode or Pi).
+   */
+  valueModels?: readonly ModelOption[];
   /** Currently selected effort level (`""` or `null` means Default). */
   effort?: EffortLevel | string | null;
   /** Whether the selector is currently showing the custom "Other model…" entry. */
@@ -187,6 +192,7 @@ export function UnifiedModelSelector({
   adapters,
   value,
   valueOpenRouter,
+  valueModels,
   effort = null,
   isOther = false,
   showEffortPane = false,
@@ -266,6 +272,7 @@ export function UnifiedModelSelector({
   const primaryTriggerRef = useRef<HTMLButtonElement>(null);
   const effortTriggerRef = useRef<HTMLButtonElement>(null);
   const activeTriggerRef = useRef<HTMLElement | null>(null);
+  const skipCloseFocusRestoreRef = useRef(false);
   const popoverRef = useRef<HTMLDivElement>(null);
   const searchRef = useRef<HTMLInputElement>(null);
   const tabListRef = useRef<HTMLDivElement>(null);
@@ -417,13 +424,14 @@ export function UnifiedModelSelector({
     () => activeCatalogs.find((c) => c.harness === harness) ?? activeCatalogs[0],
     [activeCatalogs, harness],
   );
-  const activeHarnessPool = useMemo<readonly ModelOption[]>(
-    () =>
-      effectiveValueOpenRouter
-        ? (activeHarnessCatalog?.openrouterModels ?? [])
-        : (activeHarnessCatalog?.models ?? []),
-    [activeHarnessCatalog, effectiveValueOpenRouter],
-  );
+  const activeHarnessPool = useMemo<readonly ModelOption[]>(() => {
+    if (!isMultiAdapter && valueModels !== undefined && effectiveValueOpenRouter !== openrouter) {
+      return valueModels;
+    }
+    return effectiveValueOpenRouter
+      ? (activeHarnessCatalog?.openrouterModels ?? [])
+      : (activeHarnessCatalog?.models ?? []);
+  }, [isMultiAdapter, valueModels, effectiveValueOpenRouter, openrouter, activeHarnessCatalog]);
   const activeModelOpt = useMemo<ModelOption | null>(() => {
     if (normalizedValue === "") {
       return defaultOption ?? effectiveModelOption("", activeHarnessPool);
@@ -702,28 +710,40 @@ export function UnifiedModelSelector({
       }
     }
 
-    // Saved out-of-catalog model row if applicable.
-    const activePoolForSaved = effectiveValueOpenRouter ? orList : nativeList;
+    // Saved out-of-catalog or cross-provider model row if applicable.
+    const isCrossProviderValue = !isMultiAdapter && effectiveValueOpenRouter !== openrouter;
+    const activePoolForSaved = isCrossProviderValue
+      ? activeHarnessPool
+      : effectiveValueOpenRouter
+        ? orList
+        : nativeList;
     const savedMatchesCatalog =
-      normalizedValue === "" || resolveModelOption(normalizedValue, activePoolForSaved) !== null;
+      normalizedValue === "" ||
+      (!isCrossProviderValue && resolveModelOption(normalizedValue, activePoolForSaved) !== null);
     if (
       normalizedValue !== "" &&
       !isOther &&
       activeCatalog.harness === harness &&
       !savedMatchesCatalog &&
       !viewOlder &&
-      (!trimmedQuery || normalizedValue.toLowerCase().includes(trimmedQuery))
+      (!trimmedQuery ||
+        normalizedValue.toLowerCase().includes(trimmedQuery) ||
+        (activeModelOpt?.label.toLowerCase().includes(trimmedQuery) ?? false))
     ) {
       primary.push({
         key: `saved:${harness}:${effectiveValueOpenRouter ? "or" : "native"}:${normalizedValue}`,
         kind: "custom_saved",
         harness,
         modelId: normalizedValue,
-        label: modelLabel(normalizedValue, activePoolForSaved),
-        description: effectiveValueOpenRouter
-          ? "Currently saved OpenRouter model (not in current list)"
-          : "Currently saved model (not in current list)",
-        option: null,
+        label: activeModelOpt?.label ?? modelLabel(normalizedValue, activePoolForSaved),
+        description: isCrossProviderValue
+          ? effectiveValueOpenRouter
+            ? "Saved OpenRouter override"
+            : "Saved native override"
+          : effectiveValueOpenRouter
+            ? "Currently saved OpenRouter model (not in current list)"
+            : "Currently saved model (not in current list)",
+        option: isCrossProviderValue ? activeModelOpt : null,
         openrouter: effectiveValueOpenRouter,
       });
     }
@@ -910,12 +930,15 @@ export function UnifiedModelSelector({
   const previewEffortLevels = useMemo<readonly EffortLevel[]>(() => {
     if (!previewEntry) return [];
     if (previewEntry.option) return previewEntry.option.effort_levels ?? [];
+    if (previewEntry.key === currentSavedEntry.key) {
+      return validEffortLevels(previewEntry.modelId, activeHarnessPool);
+    }
     const cat = activeCatalogs.find((c) => c.harness === previewEntry.harness);
     const pool = previewEntry.openrouter
       ? (cat?.openrouterModels ?? [])
       : (cat?.models ?? []);
     return validEffortLevels(previewEntry.modelId, pool);
-  }, [previewEntry, activeCatalogs]);
+  }, [previewEntry, currentSavedEntry.key, activeHarnessPool, activeCatalogs]);
 
   const normalizedInheritedEffort =
     inheritedEffort && inheritedEffort.trim() !== "" ? inheritedEffort.trim() : null;
@@ -979,6 +1002,9 @@ export function UnifiedModelSelector({
     if (disabled) return;
     cancelHoverDwell();
     if (entry.kind === "other") {
+      // Closing the mobile sheet to mount the caller's "Other model" input: do not steal focus
+      // back to the trigger button after the caller auto-focuses the input.
+      skipCloseFocusRestoreRef.current = true;
       onSelect({ harness: entry.harness, modelId: normalizedValue, other: true });
       close();
       return;
@@ -1127,9 +1153,12 @@ export function UnifiedModelSelector({
       }
       return modelLabel("", activeHarnessPool);
     }
-    const resolved = modelLabel(normalizedValue, activeHarnessPool);
-    if (effectiveValueOpenRouter && isMultiAdapter) {
+    const resolved = activeModelOpt?.label ?? modelLabel(normalizedValue, activeHarnessPool);
+    if (effectiveValueOpenRouter && (isMultiAdapter || !openrouter)) {
       return `${resolved} (OpenRouter)`;
+    }
+    if (!effectiveValueOpenRouter && !isMultiAdapter && openrouter) {
+      return `${resolved} (Native)`;
     }
     return resolved;
   }, [
@@ -1141,6 +1170,7 @@ export function UnifiedModelSelector({
     activeHarnessPool,
     effectiveValueOpenRouter,
     isMultiAdapter,
+    openrouter,
   ]);
 
   const showSplitEffortSegment =
@@ -1732,17 +1762,34 @@ export function UnifiedModelSelector({
         </button>
       )}
 
-      {/* Mobile bottom sheet (<640px) */}
-      {open && isMobile ? (
+      {/* Mobile bottom sheet (<640px): keep Dialog.Root mounted on mobile so open->false transitions
+          cleanly release body scroll lock and run onCloseAutoFocus back to the active trigger. */}
+      {isMobile ? (
         <Dialog.Root
-          open
+          open={open}
           onOpenChange={(next) => {
             if (!next) close();
           }}
         >
           <Dialog.Portal>
             <Dialog.Overlay className="ems-sheet-overlay" />
-            <Dialog.Content className="ems-sheet">
+            <Dialog.Content
+              className="ems-sheet"
+              onCloseAutoFocus={(e) => {
+                e.preventDefault();
+                if (skipCloseFocusRestoreRef.current) {
+                  skipCloseFocusRestoreRef.current = false;
+                  const otherEl =
+                    (id ? document.getElementById(`${id}-other`) : null) ??
+                    document.querySelector<HTMLInputElement>('input[aria-label="Other model"]');
+                  if (otherEl instanceof HTMLElement) {
+                    otherEl.focus();
+                  }
+                  return;
+                }
+                (activeTriggerRef.current ?? primaryTriggerRef.current)?.focus();
+              }}
+            >
               <div className="ems-sheet-handle" aria-hidden="true" />
               <div className="ems-sheet-head">
                 <Dialog.Title className="ems-sheet-title">

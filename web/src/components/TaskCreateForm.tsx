@@ -232,12 +232,11 @@ export function TaskCreateForm({
           explicitProvider,
         })
       : { slug: currentModel, openrouter: false };
-    const nextPool =
-      currentModel && parsedCurrent.openrouter
+    const nextPool = currentModel
+      ? parsedCurrent.openrouter
         ? openRouterModels
-        : inherited.openrouter
-          ? openRouterModels
-          : assigneeModels;
+        : assigneeModels
+      : inheritedPool;
     const lookupModel = parsedCurrent.slug;
     const modelCompatible =
       !currentModel || (nextPool.length > 0 && resolveModelOption(lookupModel, nextPool) !== null);
@@ -507,15 +506,9 @@ export function TaskCreateForm({
                     harness={overrideHarness ?? "claude_code"}
                     openrouter={inherited.openrouter}
                     models={inherited.openrouter ? openRouterModels : assigneeModels}
-                    value={
-                      overrideHarness
-                        ? parseStoredModelId({
-                            adapter: overrideHarness,
-                            stored: modelOverride,
-                            explicitProvider,
-                          }).slug
-                        : modelOverride
-                    }
+                    value={overrideLookupId}
+                    valueOpenRouter={overrideRaw ? overrideUsesOpenRouter : inherited.openrouter}
+                    valueModels={overrideUsesOpenRouter ? openRouterModels : assigneeModels}
                     isOther={modelOther !== null}
                     effort={effortOverride || null}
                     inheritedEffort={rawAgentConfiguredEffort || null}
@@ -538,7 +531,7 @@ export function TaskCreateForm({
                     onOpenChange={setModelSelectorOpen}
                     onSelect={(selection) => {
                       if (selection.other) {
-                        setModelOther(modelOverride);
+                        setModelOther(effectiveModelOverride);
                         return;
                       }
                       const nextModel = overrideHarness

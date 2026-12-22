@@ -482,6 +482,127 @@ describe("TaskCreateForm", () => {
     expect(within(dialog).getByTestId("effort-console-active-label")).toHaveTextContent("High");
   });
 
+  it("preserves cross-provider OpenCode overrides (native assignee + OpenRouter override and reverse) on full-sheet effort-only edits", async () => {
+    const user = userEvent.setup();
+    const sharedSlug = "anthropic/claude-sonnet-4-5";
+    const nativeOc: Agent = {
+      ...AGENTS[0]!,
+      id: "agent-oc-native",
+      name: "Ocie",
+      adapter: "opencode",
+      adapter_config: { model: sharedSlug },
+    };
+    const orOc: Agent = {
+      ...AGENTS[0]!,
+      id: "agent-oc-or",
+      name: "Ori",
+      adapter: "opencode",
+      adapter_config: { model: `openrouter/${sharedSlug}` },
+    };
+    const onSubmit = vi.fn().mockResolvedValue(undefined);
+
+    await renderInShell({
+      entry: "/create",
+      serverApiLevel: 50,
+      handlers: {
+        "harness.models": () => ({
+          catalogs: [
+            {
+              harness: "opencode",
+              source: "discovered",
+              models: [
+                {
+                  id: sharedSlug,
+                  label: "Native Sonnet",
+                  effort_levels: ["low"],
+                  default_effort: "low",
+                  effort_model_ids: {},
+                  is_default: true,
+                  secondary: false,
+                  source: "discovered",
+                },
+              ],
+            },
+          ],
+        }),
+        "openrouter.models": () => ({
+          source: "discovered",
+          models: [
+            {
+              id: sharedSlug,
+              label: "OpenRouter Sonnet",
+              effort_levels: ["low", "medium", "high", "max"],
+              default_effort: "medium",
+              effort_model_ids: {},
+              is_default: false,
+              secondary: false,
+              source: "discovered",
+            },
+          ],
+        }),
+      },
+      routes: [{
+        path: "create",
+        element: (
+          <TaskCreateForm
+            companyId="comp-1"
+            agents={[nativeOc, orOc]}
+            projects={PROJECTS}
+            tasks={[]}
+            defaultAssigneeId="agent-oc-native"
+            defaultTitle="Cross-provider task"
+            onSubmit={onSubmit}
+          />
+        ),
+      }],
+    });
+
+    await user.click(screen.getByText("More options"));
+
+    // Direction 1: native OpenCode assignee, enter OpenRouter override via Other model…, then
+    // pick Max in the full-sheet Effort Console -> submits exact `openrouter/anthropic/claude-sonnet-4-5`.
+    await user.click(screen.getByLabelText("Model override"));
+    await user.click(await screen.findByRole("option", { name: "Other model…" }));
+    const otherInput = await screen.findByLabelText("Other model");
+    await user.type(otherInput, `openrouter/${sharedSlug}`);
+
+    await user.click(screen.getByLabelText("Model override"));
+    const console1 = await screen.findByRole("region", { name: "Reasoning effort" });
+    await user.click(within(console1).getByRole("button", { name: "Max" }));
+    expect(screen.getByLabelText("Model override")).toHaveTextContent("OpenRouter Sonnet (OpenRouter)");
+
+    await user.click(screen.getByRole("button", { name: "Create task" }));
+    expect(onSubmit).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        model_override: `openrouter/${sharedSlug}`,
+        effort_override: "max",
+      }),
+    );
+
+    // Direction 2: switch to OpenRouter OpenCode assignee, enter native override via Other model…,
+    // then pick Low in full-sheet Effort Console -> submits exact native `anthropic/claude-sonnet-4-5`.
+    await user.selectOptions(screen.getByLabelText("Assignee"), "agent-oc-or");
+    await user.click(screen.getByLabelText("Model override"));
+    await user.click(await screen.findByRole("option", { name: "Other model…" }));
+    const otherInput2 = await screen.findByLabelText("Other model");
+    await user.clear(otherInput2);
+    await user.type(otherInput2, sharedSlug);
+
+    await user.click(screen.getByLabelText("Model override"));
+    const console2 = await screen.findByRole("region", { name: "Reasoning effort" });
+    expect(within(console2).queryByRole("button", { name: "Max" })).toBeNull();
+    await user.click(within(console2).getByRole("button", { name: "Low" }));
+    expect(screen.getByLabelText("Model override")).toHaveTextContent("Native Sonnet (Native)");
+
+    await user.click(screen.getByRole("button", { name: "Create task" }));
+    expect(onSubmit).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        model_override: sharedSlug,
+        effort_override: "low",
+      }),
+    );
+  });
+
 });
 
 it("hides agent options and drops inherited settings for an owner todo", async () => {

@@ -242,11 +242,17 @@ function OverrideControls({
   const explicitProvider = agentExplicitProvider(agent.adapter, agent.adapter_config);
   const hasExplicitOrProvider = explicitProvider === "openrouter";
   const selectorModels = inherited.openrouter && supportsOr ? orOptions : nativeOptions;
-  const selectorValue = parseStoredModelId({
+  const parsedSaved = parseStoredModelId({
     adapter: harness,
     stored: savedModel,
     explicitProvider,
-  }).slug;
+  });
+  const savedUsesOpenRouter = Boolean(savedModel.trim() && supportsOr && parsedSaved.openrouter);
+  const selectorValue = parsedSaved.slug;
+  const selectorValueOpenRouter = savedModel.trim()
+    ? savedUsesOpenRouter
+    : inherited.openrouter && supportsOr;
+  const selectorValueModels = savedUsesOpenRouter ? orOptions : nativeOptions;
 
   function commitModel(next: string | null, nextEffort?: EffortLevel | null) {
     const patch: Partial<TaskQueueSnapshot> = { model_override: next };
@@ -294,6 +300,8 @@ function OverrideControls({
           openrouter={inherited.openrouter && supportsOr}
           models={selectorModels}
           value={selectorValue}
+          valueOpenRouter={selectorValueOpenRouter}
+          valueModels={selectorValueModels}
           isOther={otherOpen}
           effort={savedEffort || null}
           inheritedEffort={rawAgentConfiguredEffort || null}

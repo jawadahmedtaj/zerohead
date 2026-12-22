@@ -674,6 +674,129 @@ describe("Per-task model & effort overrides (Phase 1B)", () => {
       /Inherited effort Extra high is not supported by this model/i,
     );
   });
+
+  it("preserves cross-provider task overrides (native OpenCode assignee with OpenRouter override and reverse) on full-sheet effort-only edits", async () => {
+    const user = userEvent.setup();
+    const sharedSlug = "anthropic/claude-sonnet-4-5";
+    const nativeCatalog: ModelOption[] = [
+      {
+        id: sharedSlug,
+        label: "Native Sonnet",
+        effort_levels: ["low"],
+        default_effort: "low",
+        effort_model_ids: {},
+        is_default: true,
+        secondary: false,
+        source: "discovered",
+      },
+    ];
+    const openRouterCatalog: ModelOption[] = [
+      {
+        id: sharedSlug,
+        label: "OpenRouter Sonnet",
+        effort_levels: ["low", "medium", "high", "max"],
+        default_effort: "medium",
+        effort_model_ids: {},
+        is_default: false,
+        secondary: false,
+        source: "discovered",
+      },
+    ];
+
+    // Direction 1: Native OpenCode assignee with stored OpenRouter override `openrouter/anthropic/claude-sonnet-4-5`.
+    const nativeOcAgent: Agent = {
+      ...BASE_AGENT,
+      id: "agent-oc-native",
+      name: "Ocie",
+      adapter: "opencode",
+      adapter_config: { model: sharedSlug },
+    };
+    const onPatch1 = vi.fn().mockResolvedValue(true);
+
+    const { rerender } = render(
+      <TaskMetadataCard
+        task={{
+          ...BASE_TASK,
+          id: "task-cross-1",
+          assignee_agent_id: nativeOcAgent.id,
+          model_override: `openrouter/${sharedSlug}`,
+        }}
+        agents={[nativeOcAgent]}
+        projects={[]}
+        parentCandidates={[]}
+        assignee={nativeOcAgent}
+        runningNow={false}
+        canOverrideModel
+        modelCatalog={nativeCatalog}
+        openRouterCatalog={openRouterCatalog}
+        onPatch={onPatch1}
+        onRunAssignee={vi.fn().mockResolvedValue(undefined)}
+      />,
+    );
+
+    // Trigger displays the OpenRouter provider label, NOT "Native Sonnet".
+    const modelBtn = screen.getByLabelText("Model override");
+    expect(modelBtn).toHaveTextContent("OpenRouter Sonnet (OpenRouter)");
+
+    // Open full sheet: Default still follows native assignee ("Native Sonnet"), while docked
+    // Effort Console shows OpenRouter capabilities (includes Max), and clicking Max preserves
+    // the exact `openrouter/anthropic/claude-sonnet-4-5` ID without downgrading to native.
+    await user.click(modelBtn);
+    const listbox1 = await screen.findByRole("listbox", { name: "Model override" });
+    expect(within(listbox1).getByRole("option", { name: /Default \(Follow Ocie\)/ })).toHaveTextContent(
+      "Follows Ocie · Native Sonnet",
+    );
+    const console1 = screen.getByRole("region", { name: "Reasoning effort" });
+    await user.click(within(console1).getByRole("button", { name: "Max" }));
+    await waitFor(() => expect(onPatch1).toHaveBeenCalledTimes(1));
+    expect(onPatch1).toHaveBeenLastCalledWith({ effort_override: "max" });
+
+    // Direction 2 (reverse): OpenRouter OpenCode assignee with stored native override `anthropic/claude-sonnet-4-5`.
+    const orOcAgent: Agent = {
+      ...BASE_AGENT,
+      id: "agent-oc-or",
+      name: "Ori",
+      adapter: "opencode",
+      adapter_config: { model: `openrouter/${sharedSlug}` },
+    };
+    const onPatch2 = vi.fn().mockResolvedValue(true);
+
+    rerender(
+      <TaskMetadataCard
+        task={{
+          ...BASE_TASK,
+          id: "task-cross-2",
+          assignee_agent_id: orOcAgent.id,
+          model_override: sharedSlug,
+        }}
+        agents={[orOcAgent]}
+        projects={[]}
+        parentCandidates={[]}
+        assignee={orOcAgent}
+        runningNow={false}
+        canOverrideModel
+        modelCatalog={nativeCatalog}
+        openRouterCatalog={openRouterCatalog}
+        onPatch={onPatch2}
+        onRunAssignee={vi.fn().mockResolvedValue(undefined)}
+      />,
+    );
+
+    const modelBtn2 = screen.getByLabelText("Model override");
+    expect(modelBtn2).toHaveTextContent("Native Sonnet (Native)");
+
+    await user.click(modelBtn2);
+    const listbox2 = await screen.findByRole("listbox", { name: "Model override" });
+    expect(within(listbox2).getByRole("option", { name: /Default \(Follow Ori\)/ })).toHaveTextContent(
+      "Follows Ori · OpenRouter Sonnet",
+    );
+    const console2 = screen.getByRole("region", { name: "Reasoning effort" });
+    // Native Sonnet only supports "low", NOT OpenRouter's "max".
+    expect(within(console2).queryByRole("button", { name: "Max" })).toBeNull();
+    await user.click(within(console2).getByRole("button", { name: "Low" }));
+    await waitFor(() => expect(onPatch2).toHaveBeenCalledTimes(1));
+    expect(onPatch2).toHaveBeenLastCalledWith({ effort_override: "low" });
+  });
 });
 
 it("keeps direct assignment and overrides off personal todo metadata", () => {
