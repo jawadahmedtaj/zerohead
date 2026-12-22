@@ -1,9 +1,11 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { FormEvent } from "react";
 import type {
+  AdapterKind,
   Agent,
   CompanyId,
   EffortLevel,
+  ModelOption,
   Project,
   Task,
   TaskId,
@@ -132,12 +134,14 @@ export function TaskCreateForm({
   const [effortOverride, setEffortOverride] = useState("");
   const [modelSelectorOpen, setModelSelectorOpen] = useState(false);
   const overrideHarness = assignee?.adapter;
-  const harnessModelsQuery = useHarnessModels(
-    overrideHarness,
-    canOverrideModel && overrideHarness !== undefined,
-  );
+  const canQueryOverrideCatalogs =
+    hasTaskModelOverride(connection.server) && kind !== "chat" && kind !== "personal";
+  // Fetch all connected harness catalogs so cross-adapter and same-adapter assignee switches
+  // validate against the destination adapter's live discovered models rather than static fallbacks.
+  const harnessModelsQuery = useHarnessModels(undefined, canQueryOverrideCatalogs);
   const openRouterQuery = useOpenRouterModels(
-    canOverrideModel && (overrideHarness === "pi" || overrideHarness === "opencode"),
+    canQueryOverrideCatalogs &&
+      agents.some((a) => a.adapter === "pi" || a.adapter === "opencode"),
   );
   const openRouterModels = useMemo(() => {
     const discovered = openRouterQuery.data?.models;
@@ -145,13 +149,20 @@ export function TaskCreateForm({
       ? discovered
       : fallbackOpenRouterCatalog().models;
   }, [openRouterQuery.data]);
-  const assigneeModels = useMemo(() => {
-    if (!overrideHarness) return [];
-    const discovered = harnessModelsQuery.data?.find((c) => c.harness === overrideHarness)?.models;
-    return discovered && discovered.length > 0
-      ? discovered
-      : fallbackHarnessCatalog(overrideHarness).models;
-  }, [overrideHarness, harnessModelsQuery.data]);
+  const nativeCatalogFor = useCallback(
+    (adapter: AdapterKind | undefined): readonly ModelOption[] => {
+      if (!adapter || adapter === "http" || adapter === "process") return [];
+      const discovered = harnessModelsQuery.data?.find((c) => c.harness === adapter)?.models;
+      return discovered && discovered.length > 0
+        ? discovered
+        : fallbackHarnessCatalog(adapter).models;
+    },
+    [harnessModelsQuery.data],
+  );
+  const assigneeModels = useMemo(
+    () => nativeCatalogFor(overrideHarness),
+    [nativeCatalogFor, overrideHarness],
+  );
 
   const effectiveModelOverride = modelOther !== null ? modelOther : modelOverride;
   const inherited = useMemo(() => agentConfiguredModel(assignee), [assignee]);
@@ -217,12 +228,7 @@ export function TaskCreateForm({
   const prevAssigneeRef = useRef<Agent | undefined>(assignee);
   function reconcileForAssigneeChange(prev: Agent | undefined, next: Agent | undefined) {
     const currentModel = (modelOther !== null ? modelOther : modelOverride).trim();
-    const nextNativeCatalog =
-      next && next.adapter !== "http" && next.adapter !== "process"
-        ? next.adapter === overrideHarness
-          ? assigneeModels
-          : fallbackHarnessCatalog(next.adapter).models
-        : [];
+    const nextNativeCatalog = nativeCatalogFor(next?.adapter);
     const nextModel = reconcileModelOverrideForAssignee({
       sourceAgent: prev ?? null,
       nextAgent: next ?? null,
@@ -281,25 +287,25 @@ export function TaskCreateForm({
     reconcileForAssigneeChange(prevAgent, nextAgent);
   }
 
-  // Fallback reconciliation if `assignee` changes externally via props rather than the select control.
+  // Consolidated reconciliation & effort-invalidation effect:
+  // If `assignee` changed externally via props (including the SAME agent ID refreshed with a
+  // different explicit Pi provider), reconcile and return immediately so we never clear a valid
+  // effort against the transient pre-re-encoding catalog; once the reconciled model commits, the
+  // next pass validates effort against the true pool.
   useEffect(() => {
     const prev = prevAssigneeRef.current;
-    prevAssigneeRef.current = assignee;
-    if (
-      prev?.id === assignee?.id &&
-      prev?.adapter === assignee?.adapter &&
-      agentExplicitProvider(prev?.adapter ?? "claude_code", prev?.adapter_config) ===
-        agentExplicitProvider(assignee?.adapter ?? "claude_code", assignee?.adapter_config)
-    ) {
+    const prevExplicit = prev ? agentExplicitProvider(prev.adapter, prev.adapter_config) : null;
+    const assigneeChanged =
+      prev?.id !== assignee?.id ||
+      prev?.adapter !== assignee?.adapter ||
+      prevExplicit !== explicitProvider;
+
+    if (assigneeChanged) {
+      prevAssigneeRef.current = assignee;
+      reconcileForAssigneeChange(prev, assignee);
       return;
     }
-    reconcileForAssigneeChange(prev, assignee);
-  });
 
-  // Clear effort override if changing model makes it unsupported (skip if an external assignee
-  // prop change is still pending reconciliation on this commit).
-  useEffect(() => {
-    if (prevAssigneeRef.current?.id !== assignee?.id) return;
     if (
       effortOverride &&
       activePool.length > 0 &&
@@ -307,7 +313,7 @@ export function TaskCreateForm({
     ) {
       setEffortOverride("");
     }
-  }, [assignee?.id, effortOverride, activePool.length, availableEffortLevels]);
+  });
 
   const [parentTaskId, setParentTaskId] = useState<string>(
     defaultParentTaskId ?? "",

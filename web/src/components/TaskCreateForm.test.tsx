@@ -1,4 +1,5 @@
-import { cleanup, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, screen, waitFor, within } from "@testing-library/react";
+import { useState } from "react";
 import { COMPANY, renderInShell, renderWithApi as render } from "../test/harness";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
@@ -711,6 +712,218 @@ describe("TaskCreateForm", () => {
       }),
     );
     expect(onSubmit.mock.lastCall?.[0]).not.toHaveProperty("effort_override");
+  });
+
+  it("preserves live Cursor destination catalog effort on Cursor-to-Cursor and cross-adapter switches in TaskCreateForm", async () => {
+    const user = userEvent.setup();
+    const cursorA: Agent = {
+      ...AGENTS[0]!,
+      id: "agent-cursor-a",
+      name: "Cura",
+      adapter: "cursor",
+      adapter_config: { model: "gpt-5.3-codex" },
+    };
+    const cursorB: Agent = {
+      ...AGENTS[0]!,
+      id: "agent-cursor-b",
+      name: "Curb",
+      adapter: "cursor",
+      adapter_config: { model: "gpt-5.3-codex" },
+    };
+    const claudeA: Agent = {
+      ...AGENTS[0]!,
+      id: "agent-claude-a",
+      name: "Clau",
+      adapter: "claude_code",
+      adapter_config: { model: "sonnet" },
+    };
+    const onSubmit = vi.fn().mockResolvedValue(undefined);
+
+    await renderInShell({
+      entry: "/create",
+      serverApiLevel: 50,
+      handlers: {
+        "harness.models": () => ({
+          catalogs: [
+            {
+              harness: "cursor",
+              source: "discovered",
+              models: [
+                {
+                  id: "gpt-5.3-codex",
+                  label: "GPT-5.3 Codex",
+                  effort_levels: ["low", "medium", "high"],
+                  default_effort: "medium",
+                  effort_model_ids: { high: "gpt-5.3-codex-high" },
+                  is_default: true,
+                  secondary: false,
+                  source: "discovered",
+                },
+              ],
+            },
+            {
+              harness: "claude_code",
+              source: "discovered",
+              models: [
+                {
+                  id: "sonnet",
+                  label: "Claude Sonnet",
+                  effort_levels: ["low", "medium", "high"],
+                  default_effort: "medium",
+                  effort_model_ids: {},
+                  is_default: true,
+                  secondary: false,
+                  source: "discovered",
+                },
+              ],
+            },
+          ],
+        }),
+      },
+      routes: [{
+        path: "create",
+        element: (
+          <TaskCreateForm
+            companyId="comp-1"
+            agents={[cursorA, cursorB, claudeA]}
+            projects={PROJECTS}
+            tasks={[]}
+            defaultAssigneeId="agent-cursor-a"
+            defaultTitle="Cursor live catalog switch"
+            onSubmit={onSubmit}
+          />
+        ),
+      }],
+    });
+
+    await user.click(screen.getByText("More options"));
+    // Pick live gpt-5.3-codex + High on Cursor A.
+    await user.click(screen.getByLabelText("Model override"));
+    await user.click(await screen.findByRole("option", { name: /^GPT-5\.3 Codex/ }));
+    await user.click(screen.getByLabelText("Effort override"));
+    const dlg = await screen.findByRole("dialog", { name: "Reasoning effort" });
+    await user.click(within(dlg).getByRole("button", { name: "High" }));
+
+    // Reassign to Cursor B -> preserves both gpt-5.3-codex and High!
+    await user.selectOptions(screen.getByLabelText("Assignee"), "agent-cursor-b");
+    await user.click(screen.getByRole("button", { name: "Create task" }));
+    expect(onSubmit).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        assignee_agent_id: "agent-cursor-b",
+        model_override: "gpt-5.3-codex",
+        effort_override: "high",
+      }),
+    );
+
+    // Cross-adapter switch to Claude A -> gpt-5.3-codex is incompatible with Claude so both reset.
+    await user.selectOptions(screen.getByLabelText("Assignee"), "agent-claude-a");
+    await user.click(screen.getByRole("button", { name: "Create task" }));
+    expect(onSubmit.mock.lastCall?.[0]).not.toHaveProperty("model_override");
+    expect(onSubmit.mock.lastCall?.[0]).not.toHaveProperty("effort_override");
+  });
+
+  it("preserves re-encoded OpenRouter wire ID AND High effort when the SAME Pi agent is refreshed via props without explicit provider", async () => {
+    const user = userEvent.setup();
+    const sharedSlug = "anthropic/claude-sonnet-4-5";
+    const piWithExplicitOr: Agent = {
+      ...AGENTS[0]!,
+      id: "agent-pi-same",
+      name: "Pio",
+      adapter: "pi",
+      adapter_config: { provider: "openrouter", model: "openai/gpt-5" },
+    };
+    const piRefreshedProviderless: Agent = {
+      ...AGENTS[0]!,
+      id: "agent-pi-same",
+      name: "Pio",
+      adapter: "pi",
+      adapter_config: { model: sharedSlug },
+    };
+    const onSubmit = vi.fn().mockResolvedValue(undefined);
+    let triggerRefresh!: () => void;
+
+    function Host() {
+      const [agent, setAgent] = useState<Agent>(piWithExplicitOr);
+      triggerRefresh = () => setAgent(piRefreshedProviderless);
+      return (
+        <TaskCreateForm
+          companyId="comp-1"
+          agents={[agent]}
+          projects={PROJECTS}
+          tasks={[]}
+          defaultAssigneeId="agent-pi-same"
+          defaultTitle="External prop refresh keeps High"
+          onSubmit={onSubmit}
+        />
+      );
+    }
+
+    await renderInShell({
+      entry: "/create",
+      serverApiLevel: 50,
+      handlers: {
+        "harness.models": () => ({
+          catalogs: [
+            {
+              harness: "pi",
+              source: "discovered",
+              models: [
+                {
+                  id: sharedSlug,
+                  label: "Native Sonnet",
+                  effort_levels: ["low"],
+                  default_effort: "low",
+                  effort_model_ids: {},
+                  is_default: true,
+                  secondary: false,
+                  source: "discovered",
+                },
+              ],
+            },
+          ],
+        }),
+        "openrouter.models": () => ({
+          source: "discovered",
+          models: [
+            {
+              id: sharedSlug,
+              label: "OpenRouter Sonnet",
+              effort_levels: ["low", "medium", "high"],
+              default_effort: "medium",
+              effort_model_ids: {},
+              is_default: false,
+              secondary: false,
+              source: "discovered",
+            },
+          ],
+        }),
+      },
+      routes: [{ path: "create", element: <Host /> }],
+    });
+
+    await user.click(screen.getByText("More options"));
+
+    // Select raw OpenRouter slug `anthropic/claude-sonnet-4-5` + `high` on explicit OpenRouter Pi.
+    await user.click(screen.getByLabelText("Model override"));
+    await user.click(await screen.findByRole("option", { name: /^OpenRouter Sonnet/ }));
+    await user.click(screen.getByLabelText("Effort override"));
+    const effortDlg = await screen.findByRole("dialog", { name: "Reasoning effort" });
+    await user.click(within(effortDlg).getByRole("button", { name: "High" }));
+
+    // Externally refresh the SAME agent via props dropping `provider: "openrouter"`.
+    await act(async () => {
+      triggerRefresh();
+    });
+
+    // Submit -> must send re-encoded `openrouter/anthropic/claude-sonnet-4-5` AND preserved `high`!
+    await user.click(screen.getByRole("button", { name: "Create task" }));
+    expect(onSubmit).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        assignee_agent_id: "agent-pi-same",
+        model_override: `openrouter/${sharedSlug}`,
+        effort_override: "high",
+      }),
+    );
   });
 
 });

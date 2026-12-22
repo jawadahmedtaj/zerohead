@@ -896,6 +896,166 @@ describe("Per-task model & effort overrides (Phase 1B)", () => {
       model_override: "openrouter/anthropic/claude-sonnet-4-5",
     });
   });
+
+  it("reuses live Cursor catalog across Cursor-to-Cursor reassignment, cross-adapter reassignment, and queue recovery so live effort overrides are preserved", async () => {
+    const user = userEvent.setup();
+    const liveCursorCatalog: ModelOption[] = [
+      {
+        id: "gpt-5.3-codex",
+        label: "GPT-5.3 Codex",
+        effort_levels: ["low", "medium", "high"],
+        default_effort: "medium",
+        effort_model_ids: { high: "gpt-5.3-codex-high" },
+        is_default: true,
+        secondary: false,
+        source: "discovered",
+      },
+    ];
+    const cursorA: Agent = {
+      ...BASE_AGENT,
+      id: "agent-cursor-a",
+      name: "Cura",
+      adapter: "cursor",
+      adapter_config: { model: "gpt-5.3-codex" },
+    };
+    const cursorB: Agent = {
+      ...BASE_AGENT,
+      id: "agent-cursor-b",
+      name: "Curb",
+      adapter: "cursor",
+      adapter_config: { model: "gpt-5.3-codex" },
+    };
+    const claudeA: Agent = {
+      ...BASE_AGENT,
+      id: "agent-claude-a",
+      name: "Clau",
+      adapter: "claude_code",
+      adapter_config: { model: "sonnet" },
+    };
+
+    // 1. Cursor A -> Cursor B with only `modelCatalog` passed (matching adapter): must preserve `effort_override: "high"` (NOT null!).
+    const patches1: Array<Record<string, unknown>> = [];
+    const onPatch1 = vi.fn(async (p: Record<string, unknown>) => {
+      patches1.push(p);
+      return true;
+    });
+
+    const { rerender } = render(
+      <TaskMetadataCard
+        task={{
+          ...BASE_TASK,
+          id: "task-cursor-1",
+          assignee_agent_id: cursorA.id,
+          model_override: "gpt-5.3-codex",
+          effort_override: "high",
+        }}
+        agents={[cursorA, cursorB, claudeA]}
+        projects={[]}
+        parentCandidates={[]}
+        assignee={cursorA}
+        runningNow={false}
+        canOverrideModel
+        modelCatalog={liveCursorCatalog}
+        onPatch={onPatch1}
+        onRunAssignee={vi.fn().mockResolvedValue(undefined)}
+      />,
+    );
+
+    await user.selectOptions(screen.getByLabelText("Assignee"), cursorB.id);
+    await waitFor(() => expect(patches1).toHaveLength(1));
+    expect(patches1[0]).toEqual({ assignee_agent_id: cursorB.id });
+
+    // 2. Cross-adapter Claude A (sonnet + high) -> Cursor B with `modelCatalogs.cursor` live catalog:
+    //    `sonnet` is incompatible with Cursor -> cleared to null, while Cursor B's live default
+    //    `gpt-5.3-codex` supports `high` -> `high` is preserved against the live destination catalog!
+    const patches2: Array<Record<string, unknown>> = [];
+    const onPatch2 = vi.fn(async (p: Record<string, unknown>) => {
+      patches2.push(p);
+      return true;
+    });
+
+    rerender(
+      <TaskMetadataCard
+        task={{
+          ...BASE_TASK,
+          id: "task-cursor-2",
+          assignee_agent_id: claudeA.id,
+          model_override: "sonnet",
+          effort_override: "high",
+        }}
+        agents={[cursorA, cursorB, claudeA]}
+        projects={[]}
+        parentCandidates={[]}
+        assignee={claudeA}
+        runningNow={false}
+        canOverrideModel
+        modelCatalogs={{ cursor: liveCursorCatalog }}
+        onPatch={onPatch2}
+        onRunAssignee={vi.fn().mockResolvedValue(undefined)}
+      />,
+    );
+
+    await user.selectOptions(screen.getByLabelText("Assignee"), cursorB.id);
+    await waitFor(() => expect(patches2).toHaveLength(1));
+    expect(patches2[0]).toEqual({
+      assignee_agent_id: cursorB.id,
+      model_override: null,
+    });
+
+    // 3. Queue failure recovery: first patch (reassign to Cursor B) fails while a newer effort
+    //    change arrives -> recovery revalidates against live Cursor catalog and keeps `high`!
+    const patches3: Array<Record<string, unknown>> = [];
+    const resolvers: Array<(ok: boolean) => void> = [];
+    const onPatch3 = vi.fn((p: Record<string, unknown>) => {
+      patches3.push(p);
+      return new Promise<boolean>((resolve) => {
+        resolvers.push(resolve);
+      });
+    });
+
+    rerender(
+      <TaskMetadataCard
+        task={{
+          ...BASE_TASK,
+          id: "task-cursor-3",
+          assignee_agent_id: cursorA.id,
+          model_override: "gpt-5.3-codex",
+          effort_override: "medium",
+        }}
+        agents={[cursorA, cursorB]}
+        projects={[]}
+        parentCandidates={[]}
+        assignee={cursorA}
+        runningNow={false}
+        canOverrideModel
+        modelCatalog={liveCursorCatalog}
+        onPatch={onPatch3}
+        onRunAssignee={vi.fn().mockResolvedValue(undefined)}
+      />,
+    );
+
+    await user.selectOptions(screen.getByLabelText("Assignee"), cursorB.id);
+    expect(patches3).toEqual([{ assignee_agent_id: cursorB.id }]);
+
+    // Queue effort High on Cursor B while first patch is in flight.
+    await user.click(screen.getByLabelText("Effort override"));
+    const dlg = await screen.findByRole("dialog", { name: "Reasoning effort" });
+    await user.click(within(dlg).getByRole("button", { name: "High" }));
+
+    // First patch fails -> recovery must preserve BOTH Cursor B and effort High!
+    await act(async () => {
+      resolvers[0]!(false);
+    });
+    await waitFor(() => expect(patches3).toHaveLength(2));
+    expect(patches3[1]).toEqual({
+      assignee_agent_id: cursorB.id,
+      effort_override: "high",
+    });
+
+    await act(async () => {
+      resolvers[1]!(true);
+    });
+  });
 });
 
 it("keeps direct assignment and overrides off personal todo metadata", () => {

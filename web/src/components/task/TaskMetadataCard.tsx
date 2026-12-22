@@ -1,6 +1,7 @@
 import { Play } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import type {
+  AdapterKind,
   Agent,
   EffortLevel,
   ModelOption,
@@ -66,10 +67,15 @@ function snapshotFromTask(task: Task): TaskQueueSnapshot {
 
 function catalogForAgent(
   agent: Agent,
-  primaryAgentId: string | null,
+  primaryAdapter: AdapterKind | null,
   primaryCatalog: readonly ModelOption[] | undefined,
+  catalogsByAdapter?: Partial<Record<AdapterKind, readonly ModelOption[]>>,
 ): readonly ModelOption[] {
-  if (primaryCatalog && primaryAgentId === agent.id) {
+  const byAdapter = catalogsByAdapter?.[agent.adapter];
+  if (byAdapter && byAdapter.length > 0) {
+    return byAdapter;
+  }
+  if (primaryCatalog && primaryCatalog.length > 0 && primaryAdapter === agent.adapter) {
     return primaryCatalog;
   }
   return fallbackHarnessCatalog(agent.adapter).models;
@@ -117,8 +123,9 @@ function reconcileOverridesForAgent(
   nextAgent: Agent | null,
   modelOverride: string | null,
   effortOverride: string | null,
-  primaryAgentId: string | null,
+  primaryAdapter: AdapterKind | null,
   primaryCatalog: readonly ModelOption[] | undefined,
+  catalogsByAdapter: Partial<Record<AdapterKind, readonly ModelOption[]>> | undefined,
   orOptions: readonly ModelOption[],
 ): { model_override: string | null; effort_override: string | null } {
   if (
@@ -129,7 +136,12 @@ function reconcileOverridesForAgent(
     return { model_override: null, effort_override: null };
   }
 
-  const nativeOptions = catalogForAgent(nextAgent, primaryAgentId, primaryCatalog);
+  const nativeOptions = catalogForAgent(
+    nextAgent,
+    primaryAdapter,
+    primaryCatalog,
+    catalogsByAdapter,
+  );
   const nextModel = reconcileModelOverrideForAssignee({
     sourceAgent,
     nextAgent,
@@ -414,6 +426,8 @@ export interface TaskMetadataCardProps {
    * controls still show, with the curated fallback catalog for the assignee's tool.
    */
   modelCatalog?: readonly ModelOption[] | undefined;
+  /** Optional map of all discovered harness catalogs keyed by adapter, for cross-adapter reassignment. */
+  modelCatalogs?: Partial<Record<AdapterKind, readonly ModelOption[]>> | undefined;
   /** OpenRouter catalog when the assignee runs on Pi or OpenCode with OpenRouter. */
   openRouterCatalog?: readonly ModelOption[] | undefined;
   /** False on an older computer or a chat task; the override controls are left out then. */
@@ -431,6 +445,7 @@ export function TaskMetadataCard({
   onPatch,
   onRunAssignee,
   modelCatalog,
+  modelCatalogs,
   openRouterCatalog,
   canOverrideModel = false,
 }: TaskMetadataCardProps) {
@@ -440,8 +455,10 @@ export function TaskMetadataCard({
   agentsRef.current = agents;
   const catalogRef = useRef(modelCatalog);
   catalogRef.current = modelCatalog;
-  const assigneeIdRef = useRef(assignee?.id ?? null);
-  assigneeIdRef.current = assignee?.id ?? null;
+  const catalogsByAdapterRef = useRef(modelCatalogs);
+  catalogsByAdapterRef.current = modelCatalogs;
+  const assigneeAdapterRef = useRef<AdapterKind | null>(assignee?.adapter ?? null);
+  assigneeAdapterRef.current = assignee?.adapter ?? null;
 
   const orOptions = useMemo<readonly ModelOption[]>(
     () =>
@@ -594,8 +611,9 @@ export function TaskMetadataCard({
               desiredAgent,
               queue.desired.model_override,
               queue.desired.effort_override,
-              assigneeIdRef.current,
+              assigneeAdapterRef.current,
               catalogRef.current,
+              catalogsByAdapterRef.current,
               orOptionsRef.current,
             );
             queue.desired = {
@@ -640,8 +658,9 @@ export function TaskMetadataCard({
             nextAgent,
             current.model_override,
             current.effort_override,
-            assignee?.id ?? null,
+            assignee?.adapter ?? null,
             modelCatalog,
+            modelCatalogs,
             orOptions,
           )
         : {
@@ -665,7 +684,7 @@ export function TaskMetadataCard({
     effectiveAgent.adapter !== "http" &&
     effectiveAgent.adapter !== "process";
   const nativeCatalog = showOverride
-    ? catalogForAgent(effectiveAgent, assignee?.id ?? null, modelCatalog)
+    ? catalogForAgent(effectiveAgent, assignee?.adapter ?? null, modelCatalog, modelCatalogs)
     : [];
 
   const assigneeSelectValue = assigneeValue({
