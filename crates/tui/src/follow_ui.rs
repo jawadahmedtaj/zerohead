@@ -343,7 +343,7 @@ fn render_approval(
     }
     lines.push(Line::raw(""));
     if let Some(tracker_req) = crate::trackers::tracker_write_from_approval(approval) {
-        for line in crate::trackers::tracker_write_lines(&tracker_req, &known) {
+        for line in crate::trackers::tracker_write_lines(&tracker_req, approval.status, &known) {
             lines.push(text_line(line, palette));
         }
     } else if let Some(external) = &approval.external {
@@ -957,5 +957,101 @@ mod tests {
             small_text.contains("Line three."),
             "scrolling did not reach bottom lines:\n{small_text}"
         );
+    }
+
+    #[test]
+    fn decided_tracker_write_approvals_use_historical_status_aware_wording() {
+        use zerohead_core::{
+            Actor, AgentId, ApprovalId, RunId, TRACKER_WRITE_KIND, TaskId, TaskStatus,
+            TrackerIntegrationId, TrackerKind, TrackerWriteAction, TrackerWriteRequest,
+        };
+
+        let req = TrackerWriteRequest {
+            integration_id: TrackerIntegrationId::from("tr-1"),
+            integration_name: "Engineering Linear".into(),
+            kind: TrackerKind::Linear,
+            task_id: TaskId::from("t-1"),
+            task_number: 11,
+            external_id: "lin-1".into(),
+            external_key: "ENG-123".into(),
+            external_url: "https://linear.app/acme/issue/ENG-123".into(),
+            action: TrackerWriteAction::UpdateStatus {
+                from_status: TaskStatus::InProgress,
+                to_status: TaskStatus::Done,
+                external_state_id: "st-done".into(),
+                external_state_name: "Done".into(),
+            },
+            actor: Actor::User,
+        };
+        let details = serde_json::to_string(&req).unwrap();
+
+        let render_status = |status: ApprovalStatus, reason: Option<&str>| -> String {
+            let approval = Approval {
+                id: ApprovalId::from("ap-decided-tw"),
+                kind: TRACKER_WRITE_KIND.into(),
+                title: "Update ENG-123 status to Done".into(),
+                details: details.clone(),
+                agent_id: AgentId::from(""),
+                run_id: RunId::from(""),
+                task_id: Some(TaskId::from("t-1")),
+                blocked_task: false,
+                status,
+                decided_by: Some("user".into()),
+                decided_at: Some(2_000),
+                reason: reason.map(str::to_owned),
+                external: None,
+                hire: None,
+                delete: None,
+                created_at: 1_000,
+                updated_at: 2_000,
+            };
+            let mut app = AppState {
+                screen: Screen::Approvals,
+                ..AppState::default()
+            };
+            app.follow.open_approval = Some(approval.id.to_string());
+            app.company_data.decided = Some(vec![approval]);
+            app.company_data.decided_loaded = true;
+            let palette = Palette::for_state(crate::theme::ColorMode::Plain, None);
+            let mut terminal = Terminal::new(TestBackend::new(100, 30)).unwrap();
+            terminal
+                .draw(|frame| render(frame, frame.area(), &app, 3_000, &palette))
+                .unwrap();
+            let buf = terminal.backend().buffer();
+            (0..30)
+                .map(|y| (0..100).map(|x| buf[(x, y)].symbol()).collect::<String>())
+                .collect::<Vec<_>>()
+                .join("\n")
+        };
+
+        let approved_out = render_status(ApprovalStatus::Approved, None);
+        assert!(
+            approved_out.contains("Approved update for Linear."),
+            "{approved_out}"
+        );
+        assert!(
+            approved_out.contains("Status change: In progress -> Done (external: Done)"),
+            "{approved_out}"
+        );
+        assert!(
+            approved_out.contains("Approval was recorded for this Linear update."),
+            "{approved_out}"
+        );
+        assert!(!approved_out.contains("This will update"), "{approved_out}");
+        assert!(!approved_out.contains("Approving sends"), "{approved_out}");
+        assert!(!approved_out.contains("Proposed status"), "{approved_out}");
+
+        let rejected_out = render_status(ApprovalStatus::Rejected, Some("Tracker link removed"));
+        assert!(
+            rejected_out.contains("Rejected update for Linear."),
+            "{rejected_out}"
+        );
+        assert!(
+            rejected_out.contains("This Linear update was rejected and was not sent to ENG-123."),
+            "{rejected_out}"
+        );
+        assert!(!rejected_out.contains("This will update"), "{rejected_out}");
+        assert!(!rejected_out.contains("Approving sends"), "{rejected_out}");
+        assert!(!rejected_out.contains("Proposed status"), "{rejected_out}");
     }
 }

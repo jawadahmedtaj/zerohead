@@ -1254,6 +1254,187 @@ describe("tracker_write approvals and Inbox rendering", () => {
     expect(within(failRow).queryByText(/integration_id/)).toBeNull();
   });
 
+  it("handles 4,000-character clipped, malformed, and sanitized tracker Inbox bodies safely and loads full comments from authoritative approval details", async () => {
+    const tailMarker = "FULL-AUTHORITATIVE-COMMENT-END-4200";
+    const longComment = `${"word ".repeat(850)}${tailMarker}`;
+    expect(longComment.length).toBeGreaterThan(4000);
+    const fullRequest: TrackerWriteRequest = {
+      integration_id: "tr-1",
+      integration_name: "Engineering Linear",
+      kind: "linear",
+      task_id: "t-work",
+      task_number: 14,
+      external_id: "lin-1",
+      external_key: "ENG-123",
+      external_url: "https://linear.app/acme/issue/ENG-123",
+      action: {
+        type: "post_comment",
+        body: longComment,
+        comment_id: "cm-long",
+      },
+      actor: "user",
+    };
+    const fullJson = JSON.stringify(fullRequest);
+    // Real store clipping at INBOX_BODY_CHARS=4000 including Unicode ellipsis `…`.
+    const clippedBody = `${fullJson.slice(0, 3999)}…`;
+    expect(() => JSON.parse(clippedBody)).toThrow();
+    const sanitizedMalformedBody =
+      '{"integration_id":"[redacted]","task_id":"Task #14","action":{"type":"post_comment","body":"cut…';
+
+    const clippedItem: InboxItem = {
+      id: "in-clipped",
+      kind: "approval",
+      source: "system",
+      title: "Post comment to ENG-123",
+      body: clippedBody,
+      options: [],
+      task_id: "t-work",
+      approval_id: "ap-clipped-tw",
+      created_at: 2_000,
+      updated_at: 2_000,
+    };
+    const malformedItem: InboxItem = {
+      id: "in-sanitized",
+      kind: "approval",
+      source: "system",
+      title: "Post comment to ENG-999",
+      body: sanitizedMalformedBody,
+      options: [],
+      task_id: "t-work",
+      approval_id: "ap-sanitized-tw",
+      created_at: 1_900,
+      updated_at: 1_900,
+    };
+    const ordinaryItem: InboxItem = {
+      id: "in-ordinary",
+      kind: "approval",
+      source: "system",
+      title: "Approve production deploy",
+      body: "{urgent} Please approve deploying v2.4 to production.",
+      options: [],
+      task_id: "t-work",
+      approval_id: "ap-ordinary-omitted",
+      created_at: 1_800,
+      updated_at: 1_800,
+    };
+    const spoofNoteItem: InboxItem = {
+      id: "in-spoof-note",
+      kind: "note",
+      source: "agent",
+      title: "Agent note with JSON",
+      body: fullJson,
+      options: [],
+      agent_id: ADA.id,
+      created_at: 1_700,
+      updated_at: 1_700,
+    };
+
+    const authoritativeApproval = trackerWriteApproval({
+      id: "ap-clipped-tw",
+      title: "Post comment to ENG-123",
+      details: fullJson,
+      status: "approved",
+      decided_by: "user",
+      decided_at: 2_500,
+    });
+    const malformedVerifiedApproval = trackerWriteApproval({
+      id: "ap-sanitized-tw",
+      title: "Post comment to ENG-999",
+      details: sanitizedMalformedBody,
+      status: "pending",
+    });
+
+    // 1. While approvals.list fails (RPC error), clipped & sanitized tracker bodies show neutral
+    // fallback (no raw JSON, no guessed summary/link, no fanout), while ordinary text stays visible.
+    const { calls: errorCalls } = await renderInShell({
+      entry: "/inbox",
+      routes: [{ path: "/inbox", element: <InboxPage /> }],
+      serverApiLevel: 67,
+      handlers: {
+        "companies.list": () => ({ companies: [COMPANY] }),
+        "agents.list": () => ({ agents: [ADA] }),
+        "inbox.list": () => ({
+          items: [clippedItem, malformedItem, ordinaryItem, spoofNoteItem],
+          unread_count: 4,
+          needs_count: 3,
+        }),
+        "approvals.list": () => {
+          throw new RpcFailure("internal", "Approvals temporarily unavailable");
+        },
+        "approvals.get": (params) => {
+          if (params.approval_id === "ap-clipped-tw") return { approval: authoritativeApproval };
+          if (params.approval_id === "ap-sanitized-tw") {
+            return { approval: malformedVerifiedApproval };
+          }
+          throw new RpcFailure("not_found", "Missing");
+        },
+      },
+    });
+    const fallbacks = await screen.findAllByTestId("inbox-approval-fallback");
+    expect(fallbacks).toHaveLength(2);
+    expect(fallbacks[0]).toHaveTextContent(/Open the approval to review details/i);
+    expect(
+      screen.getByText(/\{urgent\} Please approve deploying v2\.4 to production\./),
+    ).toBeInTheDocument();
+    expect(screen.queryByTestId("tracker-write-summary")).toBeNull();
+    expect(screen.queryByRole("link", { name: /ENG-123/ })).toBeNull();
+    expect(errorCalls.some((c) => c.method === "approvals.get")).toBe(false);
+
+    // Expanding the clipped item fetches authoritative approval.details and renders the FULL comment
+    // (past 4,000 chars) with status-aware approved wording.
+    const clippedRow = screen.getByText("Post comment to ENG-123").closest("li")!;
+    fireEvent.click(within(clippedRow).getByRole("button", { name: /^Details$/i }));
+    const commentPre = await within(clippedRow).findByTestId("tracker-write-comment");
+    expect(commentPre.textContent).toBe(longComment);
+    expect(commentPre.textContent).toContain(tailMarker);
+    expect(within(clippedRow).getByTestId("tracker-write-card")).toHaveAttribute(
+      "data-status",
+      "approved",
+    );
+    expect(within(clippedRow).getByText(/Approved update for Linear/i)).toBeInTheDocument();
+    expect(within(clippedRow).queryByText(/This will update/i)).toBeNull();
+
+    // Expanding a verified tracker_write approval whose details are malformed never dumps raw JSON.
+    const malformedRow = screen.getByText("Post comment to ENG-999").closest("li")!;
+    fireEvent.click(within(malformedRow).getByRole("button", { name: /^Details$/i }));
+    expect(await within(malformedRow).findByTestId("inbox-approval-error")).toHaveTextContent(
+      /Could not read tracker update details/i,
+    );
+    expect(within(malformedRow).queryByText(/integration_id/)).toBeNull();
+
+    // 2. When approvals.list succeeds with the authoritative record, the 4,000-char clipped
+    // inbox body still renders the full comment on expand from approval.details without approvals.get.
+    cleanup();
+    const { calls: loadedCalls } = await renderInShell({
+      entry: "/inbox",
+      routes: [{ path: "/inbox", element: <InboxPage /> }],
+      serverApiLevel: 67,
+      handlers: {
+        "companies.list": () => ({ companies: [COMPANY] }),
+        "agents.list": () => ({ agents: [ADA] }),
+        "inbox.list": () => ({
+          items: [clippedItem, malformedItem],
+          unread_count: 2,
+          needs_count: 2,
+        }),
+        "approvals.list": () => ({ approvals: [authoritativeApproval, malformedVerifiedApproval] }),
+      },
+    });
+    const loadedSummary = await screen.findByTestId("tracker-write-summary");
+    const loadedRow = loadedSummary.closest("li")!;
+    fireEvent.click(within(loadedRow).getByRole("button", { name: /^Details$/i }));
+    expect((await within(loadedRow).findByTestId("tracker-write-comment")).textContent).toBe(
+      longComment,
+    );
+    expect(loadedCalls.some((c) => c.method === "approvals.get")).toBe(false);
+    // Malformed verified tracker approval from approvals.list shows neutral fallback, no raw JSON.
+    const loadedMalformedRow = screen.getByText("Post comment to ENG-999").closest("li")!;
+    expect(within(loadedMalformedRow).getByTestId("inbox-approval-fallback")).toHaveTextContent(
+      /Open the approval to review details/i,
+    );
+    expect(within(loadedMalformedRow).queryByText(/integration_id/)).toBeNull();
+  });
+
   it("renders status-aware TrackerWriteCard wording for approved and rejected historical approvals without pending guidance", async () => {
     const approvedApproval = trackerWriteApproval({
       id: "ap-hist-approved",

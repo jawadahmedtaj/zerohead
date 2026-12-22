@@ -1,7 +1,7 @@
 //! Direct project trackers formatting and helpers (`plan/50`, API level 67).
 
 use zerohead_core::{
-    Actor, Agent, Approval, TRACKER_WRITE_KIND, TaskStatus, TaskTrackerLinkSummary,
+    Actor, Agent, Approval, ApprovalStatus, TRACKER_WRITE_KIND, TaskStatus, TaskTrackerLinkSummary,
     TrackerIntegration, TrackerKind, TrackerLinkSyncState, TrackerMapping, TrackerSyncMode,
     TrackerSyncReport, TrackerSyncStatus, TrackerView, TrackerWriteAction, TrackerWriteRequest,
 };
@@ -82,6 +82,64 @@ pub fn safe_https_url(raw: &str) -> Option<&str> {
     Some(trimmed)
 }
 
+fn has_json_key(haystack: &str, key: &str) -> bool {
+    let needle = format!("\"{key}\"");
+    let mut rest = haystack;
+    while let Some(idx) = rest.find(&needle) {
+        let after = &rest[idx + needle.len()..];
+        if after.trim_start().starts_with(':') {
+            return true;
+        }
+        rest = after;
+    }
+    false
+}
+
+/// Presentation-only guard for Inbox approval bodies that look like serialized
+/// `TrackerWriteRequest` JSON, including payloads clipped at `INBOX_BODY_CHARS` (4,000 chars +
+/// `…`), sanitized of internal IDs, or malformed.
+///
+/// NEVER use this to identify a tracker approval or render tracker summaries/links — always
+/// require an authoritative `Approval` (`approval.kind == TRACKER_WRITE_KIND` + `approval.details`).
+pub fn looks_like_serialized_tracker_write(raw: &str) -> bool {
+    let trimmed = raw.trim();
+    if !trimmed.starts_with('{') {
+        return false;
+    }
+    const PRIMARY_KEYS: &[&str] = &[
+        "integration_id",
+        "external_key",
+        "external_id",
+        "external_url",
+        "external_state_id",
+        "external_state_name",
+    ];
+    if PRIMARY_KEYS.iter().any(|k| has_json_key(trimmed, k)) {
+        return true;
+    }
+    const SECONDARY_KEYS: &[&str] = &[
+        "integration_name",
+        "task_id",
+        "task_number",
+        "action",
+        "comment_id",
+        "from_status",
+        "to_status",
+        "actor",
+        "kind",
+    ];
+    let mut hits = 0usize;
+    for key in SECONDARY_KEYS {
+        if has_json_key(trimmed, key) {
+            hits += 1;
+            if hits >= 2 {
+                return true;
+            }
+        }
+    }
+    false
+}
+
 pub fn parse_tracker_write(raw: &str) -> Option<TrackerWriteRequest> {
     let trimmed = raw.trim();
     if !trimmed.starts_with('{') {
@@ -151,15 +209,29 @@ pub fn tracker_write_summary(req: &TrackerWriteRequest) -> String {
     }
 }
 
-pub fn tracker_write_lines(req: &TrackerWriteRequest, agents: &[Agent]) -> Vec<String> {
+pub fn tracker_write_lines(
+    req: &TrackerWriteRequest,
+    status: ApprovalStatus,
+    agents: &[Agent],
+) -> Vec<String> {
     let actor = tracker_write_actor_name(req, agents);
-    tracker_write_lines_with_actor(req, &actor)
+    tracker_write_lines_with_actor(req, status, &actor)
 }
 
-pub fn tracker_write_lines_with_actor(req: &TrackerWriteRequest, actor_name: &str) -> Vec<String> {
+pub fn tracker_write_lines_with_actor(
+    req: &TrackerWriteRequest,
+    status: ApprovalStatus,
+    actor_name: &str,
+) -> Vec<String> {
     let provider = provider_label(req.kind);
+    let is_pending = status == ApprovalStatus::Pending;
+    let heading = match status {
+        ApprovalStatus::Pending => format!("This will update {provider}."),
+        ApprovalStatus::Approved => format!("Approved update for {provider}."),
+        ApprovalStatus::Rejected => format!("Rejected update for {provider}."),
+    };
     let mut lines = vec![
-        format!("This will update {provider}."),
+        heading,
         format!("Tracker: {provider} · {}", clean(&req.integration_name)),
         format!("External ticket: {}", clean(&req.external_key)),
     ];
@@ -175,24 +247,43 @@ pub fn tracker_write_lines_with_actor(req: &TrackerWriteRequest, actor_name: &st
             external_state_name,
             ..
         } => {
+            let label = if is_pending {
+                "Proposed status"
+            } else {
+                "Status change"
+            };
             lines.push(format!(
-                "Proposed status: {} -> {} (external: {})",
+                "{label}: {} -> {} (external: {})",
                 status_word(*from_status),
                 status_word(*to_status),
                 clean(external_state_name)
             ));
         }
         TrackerWriteAction::PostComment { body, .. } => {
-            lines.push("Proposed comment:".into());
+            lines.push(if is_pending {
+                "Proposed comment:".into()
+            } else {
+                "Comment:".into()
+            });
             for line in body.lines() {
                 lines.push(format!("  {}", clean(line)));
             }
         }
     }
-    lines.push(format!(
-        "Approving sends this exact update to {provider} once. Rejecting leaves {} unchanged.",
-        clean(&req.external_key)
-    ));
+    let footnote = match status {
+        ApprovalStatus::Pending => format!(
+            "Approving sends this exact update to {provider} once. Rejecting leaves {} unchanged.",
+            clean(&req.external_key)
+        ),
+        ApprovalStatus::Approved => format!(
+            "Approval was recorded for this {provider} update. Check the task or Settings -> Project trackers for delivery status."
+        ),
+        ApprovalStatus::Rejected => format!(
+            "This {provider} update was rejected and was not sent to {}.",
+            clean(&req.external_key)
+        ),
+    };
+    lines.push(footnote);
     lines
 }
 
@@ -290,7 +381,8 @@ mod tests {
             tracker_write_summary(&parsed),
             "Update Linear ENG-123 status (In progress -> Done, external: Done)."
         );
-        let lines = tracker_write_lines(&parsed, &[]);
+        let lines = tracker_write_lines(&parsed, ApprovalStatus::Pending, &[]);
+        assert!(lines.iter().any(|l| l == "This will update Linear."));
         assert!(
             lines
                 .iter()
@@ -303,6 +395,54 @@ mod tests {
                 .iter()
                 .any(|l| l.contains("Proposed status: In progress -> Done (external: Done)"))
         );
+        assert!(
+            lines
+                .iter()
+                .any(|l| l.contains("Approving sends this exact update to Linear once."))
+        );
+
+        let approved_lines = tracker_write_lines(&parsed, ApprovalStatus::Approved, &[]);
+        assert!(
+            approved_lines
+                .iter()
+                .any(|l| l == "Approved update for Linear.")
+        );
+        assert!(
+            approved_lines
+                .iter()
+                .any(|l| l.contains("Status change: In progress -> Done (external: Done)"))
+        );
+        assert!(
+            approved_lines
+                .iter()
+                .any(|l| l.contains("Approval was recorded for this Linear update."))
+        );
+        assert!(
+            !approved_lines
+                .iter()
+                .any(|l| l.contains("This will update"))
+        );
+        assert!(!approved_lines.iter().any(|l| l.contains("Approving sends")));
+        assert!(!approved_lines.iter().any(|l| l.contains("Proposed")));
+
+        let rejected_lines = tracker_write_lines(&parsed, ApprovalStatus::Rejected, &[]);
+        assert!(
+            rejected_lines
+                .iter()
+                .any(|l| l == "Rejected update for Linear.")
+        );
+        assert!(
+            rejected_lines
+                .iter()
+                .any(|l| l.contains("was rejected and was not sent to ENG-123."))
+        );
+        assert!(
+            !rejected_lines
+                .iter()
+                .any(|l| l.contains("This will update"))
+        );
+        assert!(!rejected_lines.iter().any(|l| l.contains("Approving sends")));
+        assert!(!rejected_lines.iter().any(|l| l.contains("Proposed")));
 
         let comment_req = sample_request(
             TrackerWriteAction::PostComment {
@@ -314,6 +454,49 @@ mod tests {
         let summary = tracker_write_summary(&comment_req);
         assert!(summary.contains("Post comment to Linear ENG-123"));
         assert!(summary.contains("Shipped fix and verified tests."));
+        let rejected_comment = tracker_write_lines(&comment_req, ApprovalStatus::Rejected, &[]);
+        assert!(rejected_comment.iter().any(|l| l == "Comment:"));
+        assert!(
+            !rejected_comment
+                .iter()
+                .any(|l| l.contains("Proposed comment"))
+        );
+    }
+
+    #[test]
+    fn detects_clipped_sanitized_and_malformed_serialized_tracker_bodies_without_false_positives() {
+        let long_comment = "A".repeat(4_500);
+        let req = sample_request(
+            TrackerWriteAction::PostComment {
+                body: long_comment,
+                comment_id: CommentId::from("cm-long"),
+            },
+            Actor::User,
+        );
+        let full_json = serde_json::to_string(&req).unwrap();
+        let clipped_prefix: String = full_json
+            .chars()
+            .take(zerohead_core::INBOX_BODY_CHARS - 1)
+            .collect();
+        let clipped = format!("{clipped_prefix}…");
+        assert!(parse_tracker_write(&clipped).is_none());
+        assert!(looks_like_serialized_tracker_write(&clipped));
+
+        let sanitized = r#"{"integration_id":"[redacted]","task_id":"Task #42","action":{"type":"post_comment","body":"hi…"#;
+        assert!(looks_like_serialized_tracker_write(sanitized));
+
+        let malformed = r#"{"external_key": "ENG-123", broken"#;
+        assert!(looks_like_serialized_tracker_write(malformed));
+
+        assert!(!looks_like_serialized_tracker_write(
+            "Please approve deploying v2.4 to production."
+        ));
+        assert!(!looks_like_serialized_tracker_write(
+            "{urgent} Please review the Q4 budget."
+        ));
+        assert!(!looks_like_serialized_tracker_write(
+            r#"{"note":"ordinary json"}"#
+        ));
     }
 
     #[test]

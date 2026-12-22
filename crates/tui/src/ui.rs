@@ -1731,9 +1731,11 @@ fn render_approve_dialog(
     // An outside call shows the arguments it is bound to, and not `details`.
     // The summary is the same text the app shows: already redacted, not cut further.
     if let Some(tracker_req) = crate::trackers::tracker_write_from_approval(&dialog.approval) {
-        for line in
-            crate::trackers::tracker_write_lines_with_actor(&tracker_req, &dialog.agent_name)
-        {
+        for line in crate::trackers::tracker_write_lines_with_actor(
+            &tracker_req,
+            dialog.approval.status,
+            &dialog.agent_name,
+        ) {
             push_text(
                 &mut body,
                 &line,

@@ -642,6 +642,65 @@ impl InboxState {
     }
 }
 
+const INBOX_TRACKER_FALLBACK: &str = "Open Approvals to review this update.";
+
+enum ResolvedInboxBody {
+    VerifiedTracker { actor: String, body: String },
+    NeutralFallback(&'static str),
+    Ordinary(String),
+}
+
+fn lookup_authoritative_approval<'a>(
+    app: &'a AppState,
+    item: &InboxItem,
+) -> Option<&'a zerohead_core::Approval> {
+    if app.api_level < crate::trackers::TRACKERS_API_LEVEL || item.kind != InboxItemKind::Approval {
+        return None;
+    }
+    let approval_id = item.approval_id.as_ref()?;
+    app.company_data
+        .approvals
+        .iter()
+        .find(|a| &a.id == approval_id)
+        .or_else(|| {
+            app.company_data
+                .decided
+                .as_deref()
+                .and_then(|list| list.iter().find(|a| &a.id == approval_id))
+        })
+}
+
+fn resolve_inbox_body(app: &AppState, item: &InboxItem) -> ResolvedInboxBody {
+    if app.api_level < crate::trackers::TRACKERS_API_LEVEL
+        || item.kind != InboxItemKind::Approval
+        || item.approval_id.is_none()
+    {
+        return ResolvedInboxBody::Ordinary(item.body.clone());
+    }
+    if let Some(approval) = lookup_authoritative_approval(app, item) {
+        if approval.kind == zerohead_core::TRACKER_WRITE_KIND {
+            if let Some(req) = crate::trackers::tracker_write_from_approval(approval) {
+                let known = app.company_data.known_agents();
+                let actor = crate::trackers::tracker_write_actor_name(&req, &known);
+                let summary = crate::trackers::tracker_write_summary(&req);
+                let detail =
+                    crate::trackers::tracker_write_lines_with_actor(&req, approval.status, &actor)
+                        .join("\n");
+                return ResolvedInboxBody::VerifiedTracker {
+                    actor,
+                    body: format!("{summary}\n\n{detail}"),
+                };
+            }
+            return ResolvedInboxBody::NeutralFallback(INBOX_TRACKER_FALLBACK);
+        }
+        return ResolvedInboxBody::Ordinary(item.body.clone());
+    }
+    if crate::trackers::looks_like_serialized_tracker_write(&item.body) {
+        return ResolvedInboxBody::NeutralFallback(INBOX_TRACKER_FALLBACK);
+    }
+    ResolvedInboxBody::Ordinary(item.body.clone())
+}
+
 pub fn keybar(app: &AppState) -> String {
     if let Some(mode) = &app.inbox.answering {
         return match mode {
@@ -655,26 +714,27 @@ pub fn keybar(app: &AppState) -> String {
     let ordered = ordered_items(&app.inbox.items);
     let selected = ordered.get(app.inbox.index.min(ordered.len().saturating_sub(1)));
     let (selected_truncated, selected_expanded) = match selected {
-        Some(item) if !item.body.trim().is_empty() => {
+        Some(item) => {
             let names = entity_names_from_app(app);
             let display_title = clean_inbox_text(&item.title, &names, true);
-            let raw_body = if item.kind == InboxItemKind::Approval {
-                crate::trackers::parse_tracker_write(&item.body)
-                    .map(|req| crate::trackers::tracker_write_summary(&req))
-                    .unwrap_or_else(|| item.body.clone())
-            } else {
-                item.body.clone()
+            let display_body = match resolve_inbox_body(app, item) {
+                ResolvedInboxBody::VerifiedTracker { body, .. } => body,
+                ResolvedInboxBody::NeutralFallback(msg) => msg.to_owned(),
+                ResolvedInboxBody::Ordinary(raw) => clean_inbox_text(&raw, &names, false),
             };
-            let display_body = clean_inbox_text(&raw_body, &names, false);
-            let (_, truncated) = body_preview(
-                &display_body,
-                &display_title,
-                item.done_at.is_none() && item.kind.needs_answer(),
-            );
-            let expanded = truncated && app.inbox.expanded_id.as_ref() == Some(&item.id);
-            (truncated, expanded)
+            if display_body.trim().is_empty() {
+                (false, false)
+            } else {
+                let (_, truncated) = body_preview(
+                    &display_body,
+                    &display_title,
+                    item.done_at.is_none() && item.kind.needs_answer(),
+                );
+                let expanded = truncated && app.inbox.expanded_id.as_ref() == Some(&item.id);
+                (truncated, expanded)
+            }
         }
-        _ => (false, false),
+        None => (false, false),
     };
     let mut parts = vec!["j/k Move"];
     if selected_expanded {
@@ -814,20 +874,18 @@ pub fn render(frame: &mut Frame, area: Rect, app: &AppState, now_ms: i64, palett
     let mut right = Vec::new();
     if let Some(item) = ordered.get(selected_idx) {
         let display_title = clean_inbox_text(&item.title, &names, true);
-        let raw_body = if item.kind == InboxItemKind::Approval {
-            crate::trackers::parse_tracker_write(&item.body)
-                .map(|req| crate::trackers::tracker_write_summary(&req))
-                .unwrap_or_else(|| item.body.clone())
-        } else {
-            item.body.clone()
+        let (tracker_actor, display_body) = match resolve_inbox_body(app, item) {
+            ResolvedInboxBody::VerifiedTracker { actor, body } => (Some(actor), body),
+            ResolvedInboxBody::NeutralFallback(msg) => (None, msg.to_owned()),
+            ResolvedInboxBody::Ordinary(raw) => (None, clean_inbox_text(&raw, &names, false)),
         };
-        let display_body = clean_inbox_text(&raw_body, &names, false);
         right.push(bold(&clean(&display_title), palette));
         let who = item
             .agent_id
             .as_ref()
             .and_then(|id| app.company_data.known().find(|a| a.id == *id))
             .map(|a| a.name.as_str())
+            .or(tracker_actor.as_deref())
             .unwrap_or("zerohead");
         let meta = format!(
             "{} · {} · {}",
@@ -1875,5 +1933,254 @@ mod tests {
         assert!(out1.contains("Fixed the auth race."));
         assert!(!out1.contains("TL;DR:"));
         assert!(out1.contains("Press e to show full update."));
+    }
+
+    #[test]
+    fn tui_inbox_uses_authoritative_approvals_for_clipped_tracker_writes_and_blocks_spoofing() {
+        use ratatui::Terminal;
+        use ratatui::backend::TestBackend;
+        use zerohead_core::{
+            Actor, AgentId, Approval, ApprovalId, ApprovalStatus, CommentId, INBOX_BODY_CHARS,
+            RunId, TRACKER_WRITE_KIND, TaskId, TrackerIntegrationId, TrackerKind,
+            TrackerWriteAction, TrackerWriteRequest,
+        };
+
+        let tail_marker = "FULL-AUTHORITATIVE-COMMENT-TAIL-MARKER";
+        let long_comment = format!("{} {tail_marker}", "word ".repeat(850));
+        assert!(long_comment.chars().count() > INBOX_BODY_CHARS);
+        let req = TrackerWriteRequest {
+            integration_id: TrackerIntegrationId::from("tr-1"),
+            integration_name: "Engineering Linear".into(),
+            kind: TrackerKind::Linear,
+            task_id: TaskId::from("t-1"),
+            task_number: 14,
+            external_id: "lin-1".into(),
+            external_key: "ENG-123".into(),
+            external_url: "https://linear.app/acme/issue/ENG-123".into(),
+            action: TrackerWriteAction::PostComment {
+                body: long_comment,
+                comment_id: CommentId::from("cm-1"),
+            },
+            actor: Actor::User,
+        };
+        let full_json = serde_json::to_string(&req).unwrap();
+        // Simulate real store clipping at INBOX_BODY_CHARS=4000 with Unicode ellipsis `…`.
+        let clipped_prefix: String = full_json.chars().take(INBOX_BODY_CHARS - 1).collect();
+        let clipped_body = format!("{clipped_prefix}…");
+        assert!(crate::trackers::parse_tracker_write(&clipped_body).is_none());
+
+        let render_screen = |app: &AppState| -> String {
+            let palette = Palette::for_state(crate::theme::ColorMode::Plain, None);
+            let mut term = Terminal::new(TestBackend::new(100, 36)).unwrap();
+            term.draw(|frame| render(frame, frame.area(), app, 10_000, &palette))
+                .unwrap();
+            let buf = term.backend().buffer();
+            (0..36)
+                .map(|y| (0..100).map(|x| buf[(x, y)].symbol()).collect::<String>())
+                .collect::<Vec<_>>()
+                .join("\n")
+        };
+
+        let verified_approval = Approval {
+            id: ApprovalId::from("ap-tw-clipped"),
+            kind: TRACKER_WRITE_KIND.into(),
+            title: "Post comment to ENG-123".into(),
+            details: full_json.clone(),
+            agent_id: AgentId::from(""),
+            run_id: RunId::from(""),
+            task_id: Some(TaskId::from("t-1")),
+            blocked_task: false,
+            status: ApprovalStatus::Rejected,
+            decided_by: Some("user".into()),
+            decided_at: Some(9_000),
+            reason: Some("Not ready".into()),
+            external: None,
+            hire: None,
+            delete: None,
+            created_at: 8_000,
+            updated_at: 9_000,
+        };
+        let spoofed_approval = Approval {
+            id: ApprovalId::from("ap-spoof"),
+            kind: "general".into(),
+            title: "Review JSON fixture".into(),
+            details: full_json.clone(),
+            agent_id: AgentId::from(""),
+            run_id: RunId::from(""),
+            task_id: Some(TaskId::from("t-1")),
+            blocked_task: false,
+            status: ApprovalStatus::Pending,
+            decided_by: None,
+            decided_at: None,
+            reason: None,
+            external: None,
+            hire: None,
+            delete: None,
+            created_at: 7_000,
+            updated_at: 7_000,
+        };
+
+        let mut verified_item = item("in-tw-clipped", InboxItemKind::Approval, None, None);
+        verified_item.title = verified_approval.title.clone();
+        verified_item.body = clipped_body.clone();
+        verified_item.approval_id = Some(verified_approval.id.clone());
+
+        let mut unresolved_item = item("in-tw-omitted", InboxItemKind::Approval, None, None);
+        unresolved_item.title = "Write to Engineering Linear · ENG-404".into();
+        unresolved_item.body = clipped_body.clone();
+        unresolved_item.approval_id = Some(ApprovalId::from("ap-omitted"));
+
+        let mut spoofed_item = item("in-spoof", InboxItemKind::Approval, None, None);
+        spoofed_item.title = spoofed_approval.title.clone();
+        spoofed_item.body = full_json.clone();
+        spoofed_item.approval_id = Some(spoofed_approval.id.clone());
+
+        let mut ordinary_item = item("in-ordinary", InboxItemKind::Approval, None, None);
+        ordinary_item.title = "Approve production deploy".into();
+        ordinary_item.body = "Please approve deploying v2.4 to production.".into();
+        ordinary_item.approval_id = Some(ApprovalId::from("ap-ordinary-unloaded"));
+
+        let mut sanitized_unresolved = item("in-tw-sanitized", InboxItemKind::Approval, None, None);
+        sanitized_unresolved.title = "Write to Engineering Linear · ENG-999".into();
+        sanitized_unresolved.body = r#"{"integration_id":"[redacted]","task_id":"Task #14","action":{"type":"post_comment","body":"cut…"#.into();
+        sanitized_unresolved.approval_id = Some(ApprovalId::from("ap-sanitized-omitted"));
+
+        let mut spoofed_note = item("in-spoof-note", InboxItemKind::Note, None, None);
+        spoofed_note.title = "Agent note with JSON".into();
+        spoofed_note.body = full_json.clone();
+
+        let approved_approval = Approval {
+            id: ApprovalId::from("ap-tw-approved"),
+            status: ApprovalStatus::Approved,
+            reason: None,
+            ..verified_approval.clone()
+        };
+        let mut approved_item = item("in-tw-approved", InboxItemKind::Approval, None, None);
+        approved_item.title = "Approved ENG-123 comment".into();
+        approved_item.body = clipped_body.clone();
+        approved_item.approval_id = Some(approved_approval.id.clone());
+
+        let mut app = AppState {
+            api_level: crate::trackers::TRACKERS_API_LEVEL,
+            connection: ConnectionStatus::Connected,
+            ..AppState::default()
+        };
+        app.inbox.loaded = true;
+        app.inbox.items = vec![
+            verified_item.clone(),
+            unresolved_item,
+            spoofed_item,
+            ordinary_item,
+            sanitized_unresolved,
+            approved_item.clone(),
+            spoofed_note,
+        ];
+        app.company_data.approvals = vec![spoofed_approval];
+        app.company_data.decided = Some(vec![verified_approval, approved_approval]);
+
+        // 1. Verified tracker approval with 4,000-char clipped inbox body renders concise summary
+        // collapsed, and full authoritative comment + historical rejected wording when expanded.
+        app.inbox.index = 0;
+        let bar_collapsed = keybar(&app);
+        assert!(bar_collapsed.contains("e More"), "{bar_collapsed}");
+        let collapsed = render_screen(&app);
+        assert!(
+            collapsed.contains("Post comment to Linear ENG-123"),
+            "{collapsed}"
+        );
+        assert!(collapsed.contains("Approval · You"), "{collapsed}");
+        assert!(!collapsed.contains("integration_id"), "{collapsed}");
+
+        app.inbox.expanded_id = Some(verified_item.id.clone());
+        app.inbox.detail_scroll = 200;
+        let expanded = render_screen(&app);
+        assert!(expanded.contains(tail_marker), "{expanded}");
+        assert!(
+            expanded.contains("This Linear update was rejected and was not sent to ENG-123."),
+            "{expanded}"
+        );
+        assert!(!expanded.contains("This will update"), "{expanded}");
+        assert!(!expanded.contains("Approving sends"), "{expanded}");
+        assert!(!expanded.contains("integration_id"), "{expanded}");
+
+        // 2. Unresolved clipped tracker approval not in approvals/decided shows neutral fallback
+        // and never leaks raw JSON or trusts untrusted body fields/links.
+        app.inbox.index = 1;
+        app.inbox.expanded_id = None;
+        app.inbox.detail_scroll = 0;
+        let unresolved_out = render_screen(&app);
+        assert!(
+            unresolved_out.contains("Open Approvals to review this update."),
+            "{unresolved_out}"
+        );
+        assert!(
+            !unresolved_out.contains("integration_id"),
+            "{unresolved_out}"
+        );
+        assert!(
+            !unresolved_out.contains("https://linear.app"),
+            "{unresolved_out}"
+        );
+        assert!(
+            !unresolved_out.contains("Post comment to Linear"),
+            "{unresolved_out}"
+        );
+
+        // 3. Spoofed non-tracker approval (`kind: general`) never formats as a tracker write.
+        app.inbox.index = 2;
+        let spoof_out = render_screen(&app);
+        assert!(!spoof_out.contains("Post comment to Linear"), "{spoof_out}");
+        assert!(
+            !spoof_out.contains("This will update Linear"),
+            "{spoof_out}"
+        );
+
+        // 4. Ordinary non-tracker approval text is preserved even when approval is unloaded.
+        app.inbox.index = 3;
+        let ordinary_out = render_screen(&app);
+        assert!(
+            ordinary_out.contains("Please approve deploying v2.4 to production."),
+            "{ordinary_out}"
+        );
+
+        // 5. Sanitized/malformed unresolved serialized approval body also uses neutral fallback.
+        app.inbox.index = 4;
+        let sanitized_out = render_screen(&app);
+        assert!(
+            sanitized_out.contains("Open Approvals to review this update."),
+            "{sanitized_out}"
+        );
+        assert!(!sanitized_out.contains("integration_id"), "{sanitized_out}");
+
+        // 6. Approved authoritative tracker approval uses neutral historical wording (no delivery claim).
+        app.inbox.index = 5;
+        app.inbox.expanded_id = Some(approved_item.id.clone());
+        app.inbox.detail_scroll = 200;
+        let approved_out = render_screen(&app);
+        assert!(
+            approved_out.contains("Approval was recorded for this Linear update."),
+            "{approved_out}"
+        );
+        assert!(!approved_out.contains("This will update"), "{approved_out}");
+        assert!(!approved_out.contains("Approving sends"), "{approved_out}");
+
+        // 7. Spoofed non-approval item (`InboxItemKind::Note`) never formats as a tracker write.
+        app.inbox.index = 6;
+        app.inbox.expanded_id = None;
+        app.inbox.detail_scroll = 0;
+        let spoof_note_out = render_screen(&app);
+        assert!(
+            !spoof_note_out.contains("Post comment to Linear"),
+            "{spoof_note_out}"
+        );
+
+        // 8. Below API level 67, tracker formatting is gated off.
+        app.api_level = crate::trackers::TRACKERS_API_LEVEL - 1;
+        app.inbox.index = 0;
+        let legacy_out = render_screen(&app);
+        assert!(
+            !legacy_out.contains("Post comment to Linear"),
+            "{legacy_out}"
+        );
     }
 }

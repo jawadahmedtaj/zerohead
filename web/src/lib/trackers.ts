@@ -129,6 +129,43 @@ const VALID_STATUSES = new Set<string>([
   "cancelled",
 ]);
 
+const TRACKER_SERIALIZED_PRIMARY_KEY =
+  /"(?:integration_id|external_key|external_id|external_url|external_state_id|external_state_name)"\s*:/;
+const TRACKER_SERIALIZED_SECONDARY_KEYS = [
+  /"integration_name"\s*:/,
+  /"task_id"\s*:/,
+  /"task_number"\s*:/,
+  /"action"\s*:/,
+  /"comment_id"\s*:/,
+  /"from_status"\s*:/,
+  /"to_status"\s*:/,
+  /"actor"\s*:/,
+  /"kind"\s*:/,
+] as const;
+
+/**
+ * Presentation-only guard for Inbox approval bodies that look like serialized
+ * `TrackerWriteRequest` JSON, including payloads clipped at `INBOX_BODY_CHARS` (4,000 chars + `…`),
+ * sanitized of internal IDs, or malformed.
+ *
+ * NEVER use this to identify a tracker approval or render tracker summaries/links — always require
+ * the authoritative `Approval` (`approval.kind === "tracker_write"` + `approval.details`).
+ */
+export function looksLikeSerializedTrackerWrite(raw: string | null | undefined): boolean {
+  if (!raw) return false;
+  const trimmed = raw.trim();
+  if (!trimmed.startsWith("{")) return false;
+  if (TRACKER_SERIALIZED_PRIMARY_KEY.test(trimmed)) return true;
+  let hits = 0;
+  for (const pattern of TRACKER_SERIALIZED_SECONDARY_KEYS) {
+    if (pattern.test(trimmed)) {
+      hits += 1;
+      if (hits >= 2) return true;
+    }
+  }
+  return false;
+}
+
 /**
  * Safely parses `TrackerWriteRequest` JSON from `approval.details` or an Inbox approval body.
  * Returns `null` when the payload is absent or malformed so UI never throws on untrusted text.
