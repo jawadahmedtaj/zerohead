@@ -58,13 +58,14 @@ const RECALL_DEBOUNCE_MS = 180;
 const MAX_RECALL_HITS = 6;
 
 interface RecallState {
+  gen: number;
   companyId: CompanyId | null;
   query: string;
   hits: MemorySearchHit[];
   failed: boolean;
 }
 
-const EMPTY_RECALL: RecallState = { companyId: null, query: "", hits: [], failed: false };
+const EMPTY_RECALL: RecallState = { gen: 0, companyId: null, query: "", hits: [], failed: false };
 
 function isRecallPath(path: string): boolean {
   if (!path.startsWith("notes/") && !path.startsWith("people/")) return false;
@@ -142,6 +143,7 @@ export function WorkspaceBar({
     undefined,
   );
   const [query, setQuery] = useState("");
+  const [recallInputEpoch, setRecallInputEpoch] = useState(0);
   const [recallState, setRecallState] = useState<RecallState>(EMPTY_RECALL);
   const [commandStatus, setCommandStatus] = useState<string | null>(null);
   const [confirmPauseCompanyId, setConfirmPauseCompanyId] = useState<CompanyId | null>(null);
@@ -154,6 +156,7 @@ export function WorkspaceBar({
     connection.state === "connected";
 
   const recallSeq = useRef(0);
+  const lastTrimmedQueryRef = useRef("");
   const resultsRef = useRef<HTMLDivElement | null>(null);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
   const confirmPauseBoxRef = useRef<HTMLDivElement | null>(null);
@@ -181,28 +184,43 @@ export function WorkspaceBar({
   const operatorReady =
     operatorSupported && operatorConfigured && Boolean(companyId) && connection.state === "connected";
 
+  const updateQuery = useCallback((nextValue: string) => {
+    const nextTrimmed = nextValue.trim();
+    setQuery(nextValue);
+    if (nextTrimmed !== lastTrimmedQueryRef.current) {
+      lastTrimmedQueryRef.current = nextTrimmed;
+      recallSeq.current += 1;
+      setRecallInputEpoch((epoch) => epoch + 1);
+      setRecallState(EMPTY_RECALL);
+    }
+  }, []);
+
   const trimmedQuery = query.trim();
-  const recallPending =
-    searchOpen &&
-    drawerMode === "search" &&
-    canRecall &&
-    trimmedQuery.length >= 2 &&
-    (recallState.companyId !== companyId || recallState.query !== trimmedQuery);
-  const recallFailed =
-    searchOpen &&
-    drawerMode === "search" &&
-    canRecall &&
-    trimmedQuery.length >= 2 &&
-    !recallPending &&
-    recallState.failed;
-  const visibleRecallHits =
-    searchOpen &&
-    drawerMode === "search" &&
-    canRecall &&
-    trimmedQuery.length >= 2 &&
-    !recallPending
-      ? recallState.hits
-      : [];
+  const recallActive =
+    searchOpen && drawerMode === "search" && canRecall && trimmedQuery.length >= 2;
+  const recallSignature = recallActive
+    ? `${companyId ?? ""}\0${trimmedQuery}\0${recallInputEpoch}`
+    : "";
+
+  const [recallTracker, setRecallTracker] = useState<{
+    signature: string;
+    client: typeof client;
+    gen: number;
+  }>({ signature: "", client, gen: 0 });
+  let activeRecallGen = recallTracker.gen;
+  if (recallTracker.signature !== recallSignature || recallTracker.client !== client) {
+    activeRecallGen = recallTracker.gen + 1;
+    setRecallTracker({ signature: recallSignature, client, gen: activeRecallGen });
+  }
+
+  const recallSettledForActive =
+    recallActive &&
+    recallState.gen === activeRecallGen &&
+    recallState.companyId === companyId &&
+    recallState.query === trimmedQuery;
+  const recallPending = recallActive && !recallSettledForActive;
+  const recallFailed = recallSettledForActive && recallState.failed;
+  const visibleRecallHits = recallSettledForActive ? recallState.hits : [];
 
   const destinations = [
     ...(companyId ? navigation : []),
@@ -227,7 +245,7 @@ export function WorkspaceBar({
     ) => {
       const active = document.activeElement;
       opener.current = active instanceof HTMLElement ? active : null;
-      setQuery("");
+      updateQuery("");
       setRecallState(EMPTY_RECALL);
       setCommandStatus(null);
       setConfirmPauseCompanyId(null);
@@ -237,7 +255,7 @@ export function WorkspaceBar({
       }
       setDialog(mode);
     },
-    [operatorSupported],
+    [operatorSupported, updateQuery],
   );
 
   const close = useCallback(
@@ -317,18 +335,13 @@ export function WorkspaceBar({
   }, [confirmPauseRoutines]);
 
   useEffect(() => {
-    if (
-      !searchOpen ||
-      drawerMode !== "search" ||
-      !companyId ||
-      !canRecall ||
-      trimmedQuery.length < 2
-    ) {
+    if (!recallActive || !companyId) {
       recallSeq.current += 1;
       setRecallState(EMPTY_RECALL);
       return;
     }
     let cancelled = false;
+    const targetGen = activeRecallGen;
     const targetCompanyId = companyId;
     const targetQuery = trimmedQuery;
     const timer = window.setTimeout(() => {
@@ -375,6 +388,7 @@ export function WorkspaceBar({
           })
           .slice(0, MAX_RECALL_HITS);
         setRecallState({
+          gen: targetGen,
           companyId: targetCompanyId,
           query: targetQuery,
           hits: merged,
@@ -386,7 +400,7 @@ export function WorkspaceBar({
       cancelled = true;
       window.clearTimeout(timer);
     };
-  }, [searchOpen, drawerMode, companyId, canRecall, trimmedQuery, client]);
+  }, [recallActive, activeRecallGen, companyId, trimmedQuery, client]);
 
   useEffect(() => {
     function shortcut(event: KeyboardEvent) {
@@ -807,7 +821,7 @@ export function WorkspaceBar({
     setDrawerMode("operator");
     const trimmed = promptText.trim();
     if (trimmed && operatorReady && operatorSession.canAskMore) {
-      setQuery("");
+      updateQuery("");
       setOperatorInitialPrompt(undefined);
       void operatorSession.ask(trimmed);
     } else if (trimmed) {
@@ -1179,7 +1193,7 @@ export function WorkspaceBar({
                   value={query}
                   onChange={(e) => {
                     setCommandStatus(null);
-                    setQuery(e.target.value);
+                    updateQuery(e.target.value);
                   }}
                 />
                 {operatorSupported ? (

@@ -2701,4 +2701,268 @@ describe("Operator streaming, cancel, multi-turn, promote, and proposal apply/dr
     });
     expect(await within(panel).findByText("Recovered cleanly.")).toBeInTheDocument();
   });
+
+  it("invalidates completed recall across A -> B -> A within debounce, blocks Enter during renewed debounce, outstanding and partially settled RPCs, and re-enables explicit Enter once healthy zero matches settle", async () => {
+    const user = userEvent.setup();
+    let holdNextRecall = false;
+    const heldRecall: Array<{ id: string; folder: string; query: string }> = [];
+
+    const { calls, sockets } = await renderInShell({
+      entry: "/",
+      routes: ROUTES,
+      serverApiLevel: OPERATOR_API_LEVEL,
+      handlers: {
+        "companies.list": () => ({ companies: [COMPANY] }),
+        "agents.list": () => ({ agents: [ADA] }),
+        "tasks.list": () => ({ tasks: [] }),
+        "routines.list": () => ({ routines: [] }),
+        "connectors.list": () => ({ connectors: [] }),
+        "memory.list": () => ({ pages: [] }),
+        "memory.search": () => ({ hits: [] }),
+        "operator.config_get": () => ENABLED_CONFIG,
+        "operator.ask": () => ({ session_id: "sess-aba-ok", turn_id: "turn-aba-1" }),
+      },
+    });
+
+    const ws = sockets[0]!;
+    const origOnSend = ws.onSend;
+    ws.onSend = (frame, socket) => {
+      const params = (frame.params ?? {}) as Record<string, unknown>;
+      if (frame.method === "memory.search" && holdNextRecall) {
+        calls.push({ method: frame.method, params });
+        heldRecall.push({
+          id: frame.id,
+          folder: String(params.folder ?? ""),
+          query: String(params.query ?? ""),
+        });
+        return;
+      }
+      origOnSend?.(frame, socket);
+    };
+
+    fireEvent.keyDown(window, { key: "k", ctrlKey: true });
+    const dialog = await screen.findByRole("dialog", { name: "Search workspace" });
+    const input = within(dialog).getByRole("searchbox");
+
+    // 1. Initial query A settles cleanly with empty notes/people -> Enter hint appears.
+    await user.type(input, "Why is billing blocked?");
+    expect(await within(dialog).findByTestId("operator-enter-hint")).toBeInTheDocument();
+    expect(within(dialog).getByTestId("workspace-local-empty")).toHaveTextContent(
+      "No local matches. Press Enter to ask Operator.",
+    );
+
+    // 2. Append a character (A -> B) and immediately remove it (B -> A) within the debounce window.
+    holdNextRecall = true;
+    fireEvent.change(input, { target: { value: "Why is billing blocked?x" } });
+    fireEvent.change(input, { target: { value: "Why is billing blocked?" } });
+
+    // During renewed debounce: hint is gone, status shows Searching notes and people…, Enter does NOT infer.
+    expect(within(dialog).queryByTestId("operator-enter-hint")).toBeNull();
+    expect(within(dialog).getByTestId("workspace-local-empty")).toHaveTextContent(
+      "Searching notes and people…",
+    );
+    await user.keyboard("{Enter}");
+    expect(screen.queryByTestId("operator-panel")).toBeNull();
+    expect(calls.filter((c) => c.method === "operator.ask")).toHaveLength(0);
+
+    // 3. Renewed debounce fires -> BOTH notes and people RPCs are outstanding.
+    await waitFor(() => expect(heldRecall).toHaveLength(2));
+    expect(heldRecall.every((r) => r.query === "Why is billing blocked?")).toBe(true);
+    expect(within(dialog).queryByTestId("operator-enter-hint")).toBeNull();
+    await user.keyboard("{Enter}");
+    expect(screen.queryByTestId("operator-panel")).toBeNull();
+    expect(calls.filter((c) => c.method === "operator.ask")).toHaveLength(0);
+
+    // 4. Partially settled (only notes answered, people still outstanding) -> Enter STILL blocked.
+    const notesReq = heldRecall.find((r) => r.folder === "notes")!;
+    const peopleReq = heldRecall.find((r) => r.folder === "people")!;
+    await act(async () => {
+      ws.replyOk(notesReq.id, { hits: [] });
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(within(dialog).queryByTestId("operator-enter-hint")).toBeNull();
+    expect(within(dialog).getByTestId("workspace-local-empty")).toHaveTextContent(
+      "Searching notes and people…",
+    );
+    await user.keyboard("{Enter}");
+    expect(screen.queryByTestId("operator-panel")).toBeNull();
+    expect(calls.filter((c) => c.method === "operator.ask")).toHaveLength(0);
+
+    // 5. Both settle cleanly with zero matches -> no deferred auto-inference, hint returns, explicit Enter works.
+    await act(async () => {
+      ws.replyOk(peopleReq.id, { hits: [] });
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(await within(dialog).findByTestId("operator-enter-hint")).toBeInTheDocument();
+    expect(calls.filter((c) => c.method === "operator.ask")).toHaveLength(0);
+
+    await user.keyboard("{Enter}");
+    expect(await screen.findByTestId("operator-panel")).toBeInTheDocument();
+    await waitFor(() =>
+      expect(calls.filter((c) => c.method === "operator.ask")).toHaveLength(1),
+    );
+  });
+
+  it("blocks Enter when renewed recall after A -> B -> A fails, while keeping local navigation and explicit Ask / Plan working", async () => {
+    const user = userEvent.setup();
+    let failNextRecall = false;
+
+    const { calls, router } = await renderInShell({
+      entry: "/",
+      routes: ROUTES,
+      serverApiLevel: OPERATOR_API_LEVEL,
+      handlers: {
+        "companies.list": () => ({ companies: [COMPANY] }),
+        "agents.list": () => ({ agents: [ADA] }),
+        "tasks.list": () => ({ tasks: [] }),
+        "routines.list": () => ({ routines: [] }),
+        "connectors.list": () => ({ connectors: [] }),
+        "memory.list": () => ({ pages: [] }),
+        "memory.search": (params) => {
+          if (failNextRecall && params.folder === "notes") {
+            throw new RpcFailure("internal", "Memory search temporarily unavailable");
+          }
+          return { hits: [] };
+        },
+        "operator.config_get": () => ENABLED_CONFIG,
+        "operator.ask": () => ({ session_id: "sess-aba-fail", turn_id: "turn-abaf-1" }),
+      },
+    });
+
+    fireEvent.keyDown(window, { key: "k", ctrlKey: true });
+    const dialog = await screen.findByRole("dialog", { name: "Search workspace" });
+    const input = within(dialog).getByRole("searchbox");
+
+    // Settle initial query A with healthy zero matches.
+    await user.type(input, "Why is billing blocked?");
+    expect(await within(dialog).findByTestId("operator-enter-hint")).toBeInTheDocument();
+
+    // Trigger A -> B -> A where the renewed recall fails on notes.
+    failNextRecall = true;
+    await user.type(input, "x{Backspace}");
+    expect(within(dialog).queryByTestId("operator-enter-hint")).toBeNull();
+
+    await waitFor(() =>
+      expect(within(dialog).getByTestId("workspace-local-empty")).toHaveTextContent(
+        "Some workspace results could not be refreshed. Use Ask / Plan or select Ask Operator below.",
+      ),
+    );
+    expect(within(dialog).queryByTestId("operator-enter-hint")).toBeNull();
+
+    // Implicit Enter stays blocked.
+    await user.keyboard("{Enter}");
+    expect(screen.queryByTestId("operator-panel")).toBeNull();
+    expect(calls.filter((c) => c.method === "operator.ask")).toHaveLength(0);
+
+    // Local navigation still works.
+    await user.clear(input);
+    await user.type(input, "Ada{Enter}");
+    await waitFor(() => expect(router.state.location.pathname).toBe(`/agents/${ADA.id}`));
+    expect(calls.filter((c) => c.method === "operator.ask")).toHaveLength(0);
+
+    // Explicit Ask / Plan still works.
+    fireEvent.keyDown(window, { key: "k", ctrlKey: true });
+    const dialog2 = await screen.findByRole("dialog", { name: "Search workspace" });
+    await user.type(within(dialog2).getByRole("searchbox"), "Why is billing blocked?");
+    await user.click(within(dialog2).getByTestId("command-bar-ask-plan"));
+    expect(await screen.findByTestId("operator-panel")).toBeInTheDocument();
+    await waitFor(() =>
+      expect(calls.filter((c) => c.method === "operator.ask")).toHaveLength(1),
+    );
+  });
+
+  it("navigates locally when renewed recall after A -> B -> A returns a matching note and rejects stale earlier recall replies", async () => {
+    const user = userEvent.setup();
+    let mode: "initial" | "stale_hold" | "renewed_note" = "initial";
+    const staleFrames: Array<{ id: string; folder: string }> = [];
+
+    const { calls, router, sockets } = await renderInShell({
+      entry: "/",
+      routes: ROUTES,
+      serverApiLevel: OPERATOR_API_LEVEL,
+      handlers: {
+        "companies.list": () => ({ companies: [COMPANY] }),
+        "agents.list": () => ({ agents: [ADA] }),
+        "tasks.list": () => ({ tasks: [] }),
+        "routines.list": () => ({ routines: [] }),
+        "connectors.list": () => ({ connectors: [] }),
+        "memory.list": () => ({ pages: [] }),
+        "memory.search": (params) => {
+          if (mode === "renewed_note" && params.folder === "notes") {
+            return {
+              hits: [
+                {
+                  path: "notes/billing-blocked.md",
+                  title: "Why is billing blocked?",
+                  snippet: "Card expired on Friday",
+                  score: 10,
+                  captured_at: 2_000,
+                },
+              ],
+            };
+          }
+          return { hits: [] };
+        },
+        "operator.config_get": () => ENABLED_CONFIG,
+        "operator.ask": () => ({ session_id: "sess-aba-note", turn_id: "turn-aban-1" }),
+      },
+    });
+
+    const ws = sockets[0]!;
+    const origOnSend = ws.onSend;
+    ws.onSend = (frame, socket) => {
+      const params = (frame.params ?? {}) as Record<string, unknown>;
+      if (frame.method === "memory.search" && mode === "stale_hold") {
+        calls.push({ method: frame.method, params });
+        staleFrames.push({ id: frame.id, folder: String(params.folder ?? "") });
+        return;
+      }
+      origOnSend?.(frame, socket);
+    };
+
+    fireEvent.keyDown(window, { key: "k", ctrlKey: true });
+    const dialog = await screen.findByRole("dialog", { name: "Search workspace" });
+    const input = within(dialog).getByRole("searchbox");
+
+    // 1. Initial query A settles empty.
+    await user.type(input, "Why is billing blocked?");
+    expect(await within(dialog).findByTestId("operator-enter-hint")).toBeInTheDocument();
+
+    // 2. Edit to B and let B's recall go in-flight (held), then paste/reset back to A.
+    mode = "stale_hold";
+    fireEvent.change(input, { target: { value: "Why is billing blocked?x" } });
+    await waitFor(() => expect(staleFrames).toHaveLength(2));
+
+    mode = "renewed_note";
+    fireEvent.change(input, { target: { value: "Why is billing blocked?" } });
+    expect(within(dialog).queryByTestId("operator-enter-hint")).toBeNull();
+
+    // 3. Stale replies from B arrive while renewed A is debouncing -> MUST be rejected (cannot enable Enter).
+    await act(async () => {
+      for (const stale of staleFrames) {
+        ws.replyOk(stale.id, { hits: [] });
+      }
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(within(dialog).queryByTestId("operator-enter-hint")).toBeNull();
+    await user.keyboard("{Enter}");
+    expect(screen.queryByTestId("operator-panel")).toBeNull();
+    expect(calls.filter((c) => c.method === "operator.ask")).toHaveLength(0);
+
+    // 4. Renewed recall for A resolves with the matching note -> Enter navigates locally, zero inference.
+    expect(
+      await within(dialog).findByRole("link", { name: /Why is billing blocked\?/ }),
+    ).toBeInTheDocument();
+    expect(within(dialog).queryByTestId("operator-enter-hint")).toBeNull();
+    expect(calls.filter((c) => c.method === "operator.ask")).toHaveLength(0);
+
+    await user.keyboard("{Enter}");
+    await waitFor(() =>
+      expect(router.state.location.pathname).toBe("/memory/page/notes/billing-blocked.md"),
+    );
+    expect(calls.filter((c) => c.method === "operator.ask")).toHaveLength(0);
+  });
 });
