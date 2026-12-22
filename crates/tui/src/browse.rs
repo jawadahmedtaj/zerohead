@@ -81,10 +81,13 @@ impl crate::keys::WritesOnPress for DetailsFocus {
 /// thread, which always runs on its agent's model and effort (plan/49).
 fn overrides_shown(draft: &DetailsDraft, view: &View<'_>) -> bool {
     view.api_level >= TASK_MODEL_OVERRIDE_API_LEVEL
-        && view
-            .tasks
-            .iter()
-            .any(|task| task.id == draft.task_id && task.kind != zerohead_core::TaskKind::Chat)
+        && view.tasks.iter().any(|task| {
+            task.id == draft.task_id
+                && !matches!(
+                    task.kind,
+                    zerohead_core::TaskKind::Chat | zerohead_core::TaskKind::Personal
+                )
+        })
 }
 
 const DETAILS_ORDER: [DetailsFocus; 12] = [
@@ -682,6 +685,11 @@ fn list_key(browse: &mut Browse, key: KeyEvent, view: &View<'_>) -> Option<Effec
     match key.code {
         KeyCode::Char('f') => {
             browse.filter = browse.filter.next();
+            if browse.filter == TaskFilter::Personal
+                && view.api_level < zerohead_core::PERSONAL_TODOS_API_LEVEL
+            {
+                browse.filter = browse.filter.next();
+            }
             browse.index = 0;
             Some(Effect::Handled)
         }
@@ -769,6 +777,19 @@ fn detail_key(browse: &mut Browse, key: KeyEvent, view: &View<'_>) -> Option<Eff
             browse.comment_error = None;
             browse.comment_held = false;
             Some(Effect::Handled)
+        }
+        KeyCode::Char('x') if view.api_level >= zerohead_core::PERSONAL_TODOS_API_LEVEL => {
+            let task = current_task(browse, view)?;
+            if task.kind != zerohead_core::TaskKind::Personal {
+                return None;
+            }
+            let mut draft = draft_from(task, view);
+            draft.status = if task.status == TaskStatus::Done {
+                TaskStatus::Todo
+            } else {
+                TaskStatus::Done
+            };
+            Some(save_details(browse, draft, view))
         }
         KeyCode::Char('d') => {
             if let Some(task) = current_task(browse, view) {
@@ -1063,6 +1084,18 @@ fn save_details(browse: &mut Browse, mut draft: DetailsDraft, view: &View<'_>) -
     };
     if draft.title.trim().is_empty() {
         draft.error = Some("Title must not be empty.".into());
+        browse.overlay = Some(Overlay::Details(draft));
+        return Effect::Handled;
+    }
+    if task.kind == zerohead_core::TaskKind::Personal
+        && draft.status == TaskStatus::Done
+        && task.status != draft.status
+        && view
+            .tasks
+            .iter()
+            .any(|other| draft.blocked_by.contains(&other.id) && is_open_task(other))
+    {
+        draft.error = Some("Finish open blockers first.".into());
         browse.overlay = Some(Overlay::Details(draft));
         return Effect::Handled;
     }
@@ -1388,6 +1421,7 @@ pub fn parent_label(id: Option<&TaskId>, tasks: &[Task]) -> String {
 
 fn diff(draft: &DetailsDraft, view: &View<'_>, task: &Task) -> TasksUpdateParams {
     let mut params = TasksUpdateParams {
+        kind: None,
         company_id: view.company_id.clone(),
         task_id: task.id.clone(),
         title: None,
@@ -1418,6 +1452,11 @@ fn diff(draft: &DetailsDraft, view: &View<'_>, task: &Task) -> TasksUpdateParams
         params.priority = Some(draft.priority);
     }
     if draft.assignee_id != task.assignee_agent_id || draft.team_id != task.assignee_team_id {
+        if task.kind == zerohead_core::TaskKind::Personal
+            && view.api_level >= zerohead_core::PERSONAL_TODOS_API_LEVEL
+        {
+            params.kind = Some(zerohead_core::TaskKind::Work);
+        }
         // One of them: the computer clears the other.
         match (&draft.assignee_id, &draft.team_id) {
             (None, Some(team)) => params.assignee_team_id = Some(Some(team.clone())),
@@ -1633,6 +1672,9 @@ fn cycle_extra(extra: &mut ExtraFilters, field: ExtraField, view: &View<'_>, for
             for agent in view.agents {
                 ids.push(agent.id.to_string());
             }
+            if view.api_level >= zerohead_core::PERSONAL_TODOS_API_LEVEL {
+                ids.push(crate::tasks_model::PERSONAL.to_owned());
+            }
             ids.push(UNASSIGNED.to_owned());
             extra.agent = cycle_string(&ids, &extra.agent, forward);
         }
@@ -1692,6 +1734,13 @@ fn listed<'a>(browse: &Browse, view: &View<'a>) -> Listed<'a> {
         &[]
     };
     let mut waiting = waiting_task_ids(view.approvals, unseen);
+    for task in view
+        .tasks
+        .iter()
+        .filter(|t| t.kind == zerohead_core::TaskKind::Personal)
+    {
+        waiting.remove(task.id.as_str());
+    }
     // A team's task nobody above can pick waits on the owner too (plan/22).
     for (task, _) in crate::teams::team_tasks_waiting(view.tasks, view.agents, view.teams) {
         waiting.insert(task.id.to_string());
@@ -1704,6 +1753,9 @@ fn listed<'a>(browse: &Browse, view: &View<'a>) -> Listed<'a> {
         .filter(|task| match browse.filter {
             TaskFilter::Open => is_open_task(task),
             TaskFilter::Waiting => waiting.contains(&task.id.to_string()),
+            TaskFilter::Personal => {
+                task.kind == zerohead_core::TaskKind::Personal && is_open_task(task)
+            }
             TaskFilter::Finished => !is_open_task(task),
             TaskFilter::All => true,
         })
@@ -2351,6 +2403,46 @@ mod tests {
             .filter_map(|(id, _)| id.as_ref().map(|id| id.to_string()))
             .collect();
         assert_eq!(ids, vec!["o".to_string()]);
+    }
+
+    #[test]
+    fn personal_filter_completion_and_explicit_delegation() {
+        let mut todo = task("t1", 1, "Reminder", 10);
+        todo.kind = TaskKind::Personal;
+        todo.assignee_agent_id = None;
+        let world = world(
+            vec![todo, task("t2", 2, "Work", 20)],
+            vec![],
+            vec![agent("a", "Editor")],
+        );
+        let view = world.view(63);
+        for delegate in [false, true] {
+            let mut browse = Browse::default();
+            press(&mut browse, KeyCode::Char('f'), &view);
+            press(&mut browse, KeyCode::Char('f'), &view);
+            assert_eq!(browse.filter, TaskFilter::Personal);
+            assert_eq!(listed(&browse, &view).shown.len(), 1);
+            press(&mut browse, KeyCode::Enter, &view);
+            let calls = if delegate {
+                press(&mut browse, KeyCode::Char('d'), &view);
+                tab(&mut browse, 4, &view);
+                press(&mut browse, KeyCode::Right, &view);
+                tab(&mut browse, 4, &view);
+                calls_of(press(&mut browse, KeyCode::Enter, &view))
+            } else {
+                calls_of(press(&mut browse, KeyCode::Char('x'), &view))
+            };
+            let [Call::UpdateTask(p)] = calls.as_slice() else {
+                panic!()
+            };
+            if delegate {
+                assert_eq!(p.kind, Some(TaskKind::Work));
+                assert_eq!(p.assignee_agent_id, Some(Some(AgentId::from("a"))));
+            } else {
+                assert_eq!(p.status, Some(TaskStatus::Done));
+                assert!(p.kind.is_none());
+            }
+        }
     }
 
     #[test]

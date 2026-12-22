@@ -7,6 +7,7 @@ import { ApiProvider } from "../api/provider";
 import type { Agent, Project, Task, TaskComment } from "../api/types";
 import { ZeroheadClient } from "../api/ws";
 import { FakeWebSocket, SAMPLE_DEVICE, type SentFrame } from "../test/fakeSocket";
+import { renderInShell } from "../test/harness";
 import { TaskDetailPage } from "./TaskDetailPage";
 
 const ADA: Agent = {
@@ -582,4 +583,25 @@ describe("TaskDetailPage", () => {
       expect(screen.queryByRole("button", { name: "Mark as done" })).not.toBeInTheDocument();
     });
   });
+});
+
+it("promotes only after explicit confirmation and sends the assignment together", async () => {
+  const user = userEvent.setup();
+  const task = { ...TASK_1, kind: "personal" as const, assignee_agent_id: null };
+  const changes: unknown[] = [];
+  await renderInShell({
+    entry: "/tasks/task-1", serverApiLevel: 63,
+    routes: [{ path: "tasks/:taskId", element: <TaskDetailPage /> }],
+    handlers: {
+      "tasks.get": () => ({ task }), "tasks.list": () => ({ tasks: [task] }),
+      "agents.list": () => ({ agents: [ADA] }),
+      "tasks.update": (params) => { changes.push(params); return { task: TASK_1 }; },
+    },
+  });
+  await user.click(await screen.findByRole("button", { name: "Delegate to agent…" }));
+  expect(screen.queryByText("No run has worked on this task yet.")).toBeNull();
+  await user.selectOptions(screen.getByLabelText("Delegate to"), ADA.id);
+  expect(changes).toEqual([]);
+  await user.click(screen.getByRole("button", { name: "Confirm delegation" }));
+  expect(changes).toEqual([expect.objectContaining({ kind: "work", assignee_agent_id: ADA.id })]);
 });

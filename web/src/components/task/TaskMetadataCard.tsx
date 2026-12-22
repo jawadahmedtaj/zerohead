@@ -208,7 +208,7 @@ export function TaskMetadataCard({
   const agent = assignee;
   const showOverride =
     canOverrideModel &&
-    task.kind !== "chat" &&
+    task.kind !== "personal" && task.kind !== "chat" &&
     agent !== null &&
     agent.adapter !== "http" &&
     agent.adapter !== "process";
@@ -255,7 +255,7 @@ export function TaskMetadataCard({
         </Select>
       </Field>
 
-      <Field label="Assignee" htmlFor="task-field-assignee">
+      {task.kind !== "personal" && <Field label="Assignee" htmlFor="task-field-assignee">
         <Select
           id="task-field-assignee"
           value={assigneeValue(task)}
@@ -264,7 +264,7 @@ export function TaskMetadataCard({
           <option value="">Unassigned</option>
           <AssigneeOptions agents={agents} teams={teams} />
         </Select>
-      </Field>
+      </Field>}
 
       <Field label="Project" htmlFor="task-field-project">
         <Select
@@ -306,7 +306,7 @@ export function TaskMetadataCard({
 
       {overrideFields}
 
-      {assignee ? (
+      {task.kind !== "personal" && assignee ? (
         <div className="pt-1">
           <Button
             variant="secondary"
@@ -351,5 +351,31 @@ export function AssigneeOptions({ agents, teams }: { agents: readonly Agent[]; t
         ))}
       </optgroup>
     </>
+  );
+}
+
+export function DelegateTodo({ agents, teams, onPatch, pending }: Pick<TaskMetadataCardProps, "agents" | "teams" | "onPatch"> & { pending: boolean }) {
+  const [target, setTarget] = useState<string | null>(null);
+  return (
+    <div className="todo-delegate">
+      <p>A personal todo never runs an agent.</p>
+      {target === null ? (
+        <Button variant="ghost" onClick={() => setTarget("")}>Delegate to agent…</Button>
+      ) : (
+        <>
+          <Field label="Delegate to" htmlFor="todo-target"
+            hint="This turns your todo into company work. The assignee can read the details and comments and may start immediately.">
+            <Select id="todo-target" autoFocus value={target} disabled={pending} onChange={(e) => setTarget(e.target.value)}>
+              <option value="">Choose an agent or team</option>
+              <AssigneeOptions agents={agents} teams={teams} />
+            </Select>
+          </Field>
+          <Button disabled={!target || pending} onClick={() => void onPatch({ kind: "work", ...assigneeFields(target, true) })}>
+            Confirm delegation
+          </Button>
+          <Button variant="ghost" disabled={pending} onClick={() => setTarget(null)}>Cancel</Button>
+        </>
+      )}
+    </div>
   );
 }

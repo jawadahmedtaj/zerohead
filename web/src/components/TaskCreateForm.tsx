@@ -12,8 +12,9 @@ import type {
   TasksCreateParams,
   Team,
 } from "../api/types";
+import { PERSONAL } from "../lib/tasks";
 import { useApi } from "../api/provider";
-import { hasTaskModelOverride } from "../api/serverInfo";
+import { hasPersonalTodos, hasTaskModelOverride } from "../api/serverInfo";
 import { effortLabel, EFFORT_LEVELS } from "../lib/models";
 import { MediaUploads, useMediaUploads } from "./attachments/MediaUploads";
 import { formatErrorMessage } from "../lib/errors";
@@ -96,15 +97,16 @@ export function TaskCreateForm({
   const [description, setDescription] = useState("");
   const [status, setStatus] = useState<TaskStatus>("todo");
   const [priority, setPriority] = useState<TaskPriority>("medium");
-  const [kind, setKind] = useState<TaskKind>("work");
-  const [assigneeId, setAssigneeId] = useState<string>(defaultAssigneeId ?? "");
+  const canPersonal = hasPersonalTodos(connection.server);
+  const [kind, setKind] = useState<TaskKind>(canPersonal && defaultAssigneeId === PERSONAL ? "personal" : "work");
+  const [assigneeId, setAssigneeId] = useState<string>(defaultAssigneeId === PERSONAL ? "" : defaultAssigneeId ?? "");
   const assignee = agents.find((agent) => agent.id === assigneeId);
   const [projectChoice, setProjectChoice] = useState(defaultProjectId);
-  const inheritedProjectId = canAttachProjects && kind !== "chat"
+  const inheritedProjectId = canAttachProjects && kind !== "chat" && kind !== "personal"
     ? assignee?.default_project_id ?? null
     : null;
   const projectId = projectChoice === undefined ? inheritedProjectId : projectChoice;
-  const canOverrideModel = hasTaskModelOverride(connection.server) && kind !== "chat"
+  const canOverrideModel = hasTaskModelOverride(connection.server) && kind !== "chat" && kind !== "personal"
     && assignee?.adapter !== "http" && assignee?.adapter !== "process";
   const [modelOverride, setModelOverride] = useState("");
   const [effortOverride, setEffortOverride] = useState("");
@@ -136,7 +138,7 @@ export function TaskCreateForm({
       priority,
       kind,
       ...(description.trim() ? { description } : {}),
-      ...(assigneeId.startsWith(TEAM_ASSIGNEE)
+      ...(kind === "personal" ? {} : assigneeId.startsWith(TEAM_ASSIGNEE)
         ? { assignee_team_id: assigneeId.slice(TEAM_ASSIGNEE.length) }
         : assigneeId
           ? { assignee_agent_id: assigneeId }
@@ -229,7 +231,14 @@ export function TaskCreateForm({
         />
       </Field>
 
-      <Field
+      {canPersonal && (
+        <label className="personal-choice">
+          <input type="checkbox" checked={kind === "personal"} disabled={submitting}
+            onChange={(e) => setKind(e.target.checked ? "personal" : "work")} />
+          Personal todo (only for me — never runs an agent)
+        </label>
+      )}
+      {kind !== "personal" && <Field
         label="Assignee"
         htmlFor="task-create-assignee"
         hint="Assigning an active agent wakes it up."
@@ -243,7 +252,7 @@ export function TaskCreateForm({
           <option value="">Unassigned</option>
           <AssigneeOptions agents={agents} teams={teams} />
         </Select>
-      </Field>
+      </Field>}
 
       <MediaUploads queue={media} label="Attach photos or videos" disabled={submitting} />
 
@@ -285,7 +294,7 @@ export function TaskCreateForm({
               </Select>
             </Field>
 
-            <Field label="Kind" htmlFor="task-create-kind">
+            {kind !== "personal" && <Field label="Kind" htmlFor="task-create-kind">
               <Select
                 id="task-create-kind"
                 value={kind}
@@ -298,7 +307,7 @@ export function TaskCreateForm({
                   </option>
                 ))}
               </Select>
-            </Field>
+            </Field>}
           </div>
 
           {projects.length > 0 ? (

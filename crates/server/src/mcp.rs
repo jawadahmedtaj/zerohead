@@ -988,6 +988,9 @@ fn call_tool(state: &AppState, context: &RunContext, name: &str, arguments: Valu
     let budget_id = arguments["budget_id"].as_str().map(str::to_owned);
     let run_id = arguments["run_id"].as_str().map(str::to_owned);
     let outcome = match name {
+        "task_create" | "task_update" if arguments.get("kind").is_some() => {
+            Err("Only the owner may choose a task kind.".into())
+        }
         "task_get" => parse(arguments).and_then(|args| caller.task_get(args)),
         "task_list_mine" => parse(arguments).and_then(|args| caller.task_list_mine(args)),
         "task_list_below" => parse(arguments).and_then(|args| caller.task_list_below(args)),
@@ -3018,6 +3021,9 @@ impl Caller<'_> {
             .db
             .get_task(task_id)
             .map_err(|error| error.to_string())?;
+        if task.kind == TaskKind::Personal {
+            return Err("Task outside your scope.".into());
+        }
         let allowed = match (&task.assignee_agent_id, &task.assignee_team_id) {
             (Some(assignee), _) => self.scope()?.contains(assignee),
             (None, Some(team)) => {
@@ -3054,6 +3060,9 @@ impl Caller<'_> {
             .db
             .get_task(&args.task_id)
             .map_err(|error| error.to_string())?;
+        if task.kind == TaskKind::Personal {
+            return Err("Task outside your scope.".into());
+        }
         let Some(team_id) = task.assignee_team_id.clone() else {
             return Err(format!("task #{} is not given to a team", task.number));
         };
@@ -3105,16 +3114,23 @@ impl Caller<'_> {
     }
 
     fn task_get(&self, args: TaskGet) -> ToolOutcome {
-        let task = self.task_in_scope(&args.task_id)?;
+        let mut task = self.task_in_scope(&args.task_id)?;
         let comments = self
             .db
             .list_comments(&task.id)
             .map_err(|error| error.to_string())?;
-        let blockers = self
+        let mut blockers = self
             .db
             .blockers_of(&task.id)
             .map_err(|error| error.to_string())?;
-        let blockers: Vec<Value> = blockers.iter().map(summary).collect();
+        self.db
+            .redact_personal_links(std::iter::once(&mut task).chain(&mut blockers))
+            .map_err(|error| error.to_string())?;
+        let blockers: Vec<Value> = blockers
+            .iter()
+            .filter(|b| b.kind != TaskKind::Personal)
+            .map(summary)
+            .collect();
         Ok(json!({"task": task, "blocked_by": blockers, "comments": comments}).to_string())
     }
 
@@ -3128,13 +3144,18 @@ impl Caller<'_> {
             kind: None,
             include_chat: false,
         };
-        let tasks = self
+        let mut tasks = self
             .db
             .list_tasks(&filter)
             .map_err(|error| error.to_string())?;
+        self.db
+            .redact_personal_links(&mut tasks)
+            .map_err(|error| error.to_string())?;
         let tasks: Vec<Value> = tasks
             .iter()
-            .filter(|task| status.is_some() || !task.status.is_closed())
+            .filter(|task| {
+                task.kind != TaskKind::Personal && (status.is_some() || !task.status.is_closed())
+            })
             .map(summary)
             .collect();
         Ok(Value::from(tasks).to_string())
@@ -3182,13 +3203,18 @@ impl Caller<'_> {
             kind: None,
             include_chat: false,
         };
-        let tasks = self
+        let mut tasks = self
             .db
             .list_tasks(&filter)
             .map_err(|error| error.to_string())?;
+        self.db
+            .redact_personal_links(&mut tasks)
+            .map_err(|error| error.to_string())?;
         let filtered: Vec<Value> = tasks
             .iter()
-            .filter(|task| status.is_some() || !task.status.is_closed())
+            .filter(|task| {
+                task.kind != TaskKind::Personal && (status.is_some() || !task.status.is_closed())
+            })
             .filter(|task| {
                 task.assignee_agent_id
                     .as_ref()
@@ -3424,7 +3450,13 @@ impl Caller<'_> {
             let open: Vec<String> = blockers
                 .iter()
                 .filter(|blocker| !blocker.status.is_closed())
-                .map(|blocker| format!("#{} {}", blocker.number, blocker.title))
+                .map(|blocker| {
+                    if blocker.kind == TaskKind::Personal {
+                        "owner task".to_owned()
+                    } else {
+                        format!("#{} {}", blocker.number, blocker.title)
+                    }
+                })
                 .collect();
             if !open.is_empty() {
                 return Err(format!(
@@ -3639,7 +3671,13 @@ impl Caller<'_> {
             let open: Vec<String> = effective_blockers
                 .iter()
                 .filter(|blocker| !blocker.status.is_closed())
-                .map(|blocker| format!("#{} {}", blocker.number, blocker.title))
+                .map(|blocker| {
+                    if blocker.kind == TaskKind::Personal {
+                        "owner task".to_owned()
+                    } else {
+                        format!("#{} {}", blocker.number, blocker.title)
+                    }
+                })
                 .collect();
             if !open.is_empty() {
                 return Err(format!(
@@ -3660,6 +3698,7 @@ impl Caller<'_> {
             None => None,
         };
         let patch = TaskPatch {
+            kind: None,
             title: args.title.map(|t| t.trim().to_owned()),
             description: args.description,
             status,
@@ -3674,7 +3713,7 @@ impl Caller<'_> {
             effort_override: args.effort_override,
             include_subtasks: args.include_subtasks,
         };
-        let updated = self
+        let mut updated = self
             .state
             .engine
             .update_task_for_tool_named(
@@ -3685,6 +3724,9 @@ impl Caller<'_> {
                 &self.context.run_id,
                 "task_update",
             )
+            .map_err(|error| error.to_string())?;
+        self.db
+            .redact_personal_links([&mut updated])
             .map_err(|error| error.to_string())?;
         Ok(summary(&updated).to_string())
     }

@@ -166,17 +166,11 @@ async fn a_burst_of_steps_is_one_push_and_wakes_nothing() {
             "tasks.create",
             json!({"company_id": company, "title": "Edit the page", "assignee_agent_id": ada}),
         )
-        .await["task"]["id"]
-        .as_str()
-        .unwrap()
-        .to_owned();
-    client
-        .ok(
-            "agents.run_now",
-            json!({"company_id": company, "agent_id": ada, "task_id": task}),
-        )
         .await;
-    let _spec = next_run(&mut specs).await;
+    // Assignment already wakes the agent. A manual request after checkout would
+    // leave another wakeup pending for as long as the adapter holds this run.
+    let spec = next_run(&mut specs).await;
+    assert_eq!(spec.task_id.as_deref(), task["task"]["id"].as_str());
     let company_id = company.clone();
     wait_until("the run is going", || {
         // The scheduler has claimed the wakeup once the run exists.

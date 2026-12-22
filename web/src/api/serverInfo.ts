@@ -627,3 +627,9 @@ export const MANAGED_BROWSER_API_LEVEL = 62;
 export function hasManagedBrowser(server: ServerInfo | null): boolean {
   return (server?.apiLevel ?? 0) >= MANAGED_BROWSER_API_LEVEL;
 }
+
+export const PERSONAL_TODOS_API_LEVEL = 63;
+
+export function hasPersonalTodos(server: ServerInfo | null): boolean {
+  return (server?.apiLevel ?? 0) >= PERSONAL_TODOS_API_LEVEL;
+}

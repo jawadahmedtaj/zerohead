@@ -426,7 +426,7 @@ pub struct CaptureCreatePerson {
     pub notes: Option<String>,
 }
 
-/// How `capture.create` hands off a captured note when `handoff_agent_id` is given.
+/// A personal todo takes no agent. Other handoffs require a handoff agent.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "snake_case")]
 #[ts(export)]
@@ -434,6 +434,7 @@ pub enum CaptureHandoffMode {
     #[default]
     Task,
     AssistantThread,
+    PersonalTodo,
 }
 
 /// `capture.create` params.

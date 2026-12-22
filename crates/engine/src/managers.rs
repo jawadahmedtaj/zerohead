@@ -317,7 +317,9 @@ impl Engine {
         let task = match task_id {
             Some(task_id) => {
                 let t = db.get_task(task_id)?;
-                if t.assignee_agent_id.as_ref() != Some(agent_id) {
+                if t.kind == zerohead_core::TaskKind::Personal
+                    || t.assignee_agent_id.as_ref() != Some(agent_id)
+                {
                     return Err(EngineError::Invalid(format!(
                         "the task is not assigned to {}",
                         agent.name

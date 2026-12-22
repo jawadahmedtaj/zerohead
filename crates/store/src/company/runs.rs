@@ -101,7 +101,9 @@ impl CompanyDb {
         super::teams::require_subordinate(&reach, agent_id)?;
         if let Some(task_id) = task_id {
             let task = super::tasks::get_task(&tx, task_id)?;
-            if task.assignee_agent_id.as_ref() != Some(agent_id) {
+            if task.kind == zerohead_core::TaskKind::Personal
+                || task.assignee_agent_id.as_ref() != Some(agent_id)
+            {
                 return Err(StoreError::Invalid(format!(
                     "task #{} is not assigned to {agent_id}",
                     task.number

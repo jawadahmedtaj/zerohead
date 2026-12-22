@@ -3,6 +3,7 @@ import type { AgentId } from "./AgentId";
 import type { CompanyId } from "./CompanyId";
 import type { ProjectId } from "./ProjectId";
 import type { TaskId } from "./TaskId";
+import type { TaskKind } from "./TaskKind";
 import type { TaskPriority } from "./TaskPriority";
 import type { TaskStatus } from "./TaskStatus";
 import type { TeamId } from "./TeamId";
@@ -39,4 +40,4 @@ effort_override?: string | null,
  * When `true` alongside `status: "done"`, atomically marks all open non-chat descendant
  * subtasks `done` in the same transaction (API level 48). Defaults to `false`.
  */
-include_subtasks?: boolean, };
+include_subtasks?: boolean, kind?: TaskKind, };

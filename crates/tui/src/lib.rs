@@ -973,6 +973,7 @@ pub(crate) fn spawn_browse_call(
                     Ok(comment) => {
                         let reopened = if reopen {
                             let patch = zerohead_core::rpc::TasksUpdateParams {
+                                kind: None,
                                 company_id: params.company_id.clone(),
                                 task_id: params.task_id.clone(),
                                 title: None,

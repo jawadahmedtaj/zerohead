@@ -43,7 +43,7 @@ import { TaskCreateSheet } from "../components/TaskCreateForm";
 import { VoiceDictateButton } from "../components/voice/VoiceDictateButton";
 import { TaskBlockersCard } from "../components/task/TaskBlockersCard";
 import { MarkDoneSplitButton } from "../components/task/MarkDoneSplitButton";
-import { TaskMetadataCard, type TaskPatchFields } from "../components/task/TaskMetadataCard";
+import { DelegateTodo, TaskMetadataCard, type TaskPatchFields } from "../components/task/TaskMetadataCard";
 import { TaskRelationsSection } from "../components/task/TaskRelationsSection";
 import { TaskRunsCard } from "../components/task/TaskRunsCard";
 import { TaskSubtasksCard } from "../components/task/TaskSubtasksCard";
@@ -244,7 +244,7 @@ export function TaskDetailPage() {
   const slash = useSlashActions({ surface: "tasks", company_id: activeCompanyId ?? undefined,
     agent_id: assigneeAgent?.id, task_id: taskId });
   const canOverrideModel =
-    hasTaskModelOverride(connection.server) && task != null && task.kind !== "chat";
+    hasTaskModelOverride(connection.server) && task != null && task.kind !== "chat" && task.kind !== "personal";
   const overrideCatalog = useHarnessModels(
     assigneeAgent?.adapter,
     canOverrideModel && assigneeAgent !== null,
@@ -411,7 +411,8 @@ export function TaskDetailPage() {
   const lead = history?.lead ?? null;
   // Blocked by its agent, not by another task or open subtasks: the agent waits for the owner's answer.
   const hasOpenSubtasks = subtasks.some(isOpenTask);
-  const blockedOnYou =
+  const personal = task.kind === "personal";
+  const blockedOnYou = !personal &&
     task.status === "blocked" &&
     !hasOpenSubtasks &&
     !task.blocked_by.some((id) => {
@@ -425,7 +426,7 @@ export function TaskDetailPage() {
   const pageState: { text: string; tone: "plain" | "you" | "alive" | "done"; alert?: boolean } =
     stateOf.tone === "alive" && going
       ? { text: `${nameOf(going.agent_id)} is working`, tone: "alive" }
-      : stateOf.tone !== "you" && !stateOf.alert && task.status === "in_review" && !runs.some((r) => r.status === "queued")
+      : !personal && stateOf.tone !== "you" && !stateOf.alert && task.status === "in_review" && !runs.some((r) => r.status === "queued")
         ? { text: "In review, waiting on you", tone: "you" }
         : stateOf.tone !== "you" && !stateOf.alert && blockedOnYou
           ? { text: "Blocked, waiting on you", tone: "you" }
@@ -514,7 +515,7 @@ export function TaskDetailPage() {
     sending.current = true;
     setDockPending(true);
     try {
-      if (await slash.resolve(body)) {
+      if (!personal && await slash.resolve(body)) {
         if (isCurrent()) setDraft("");
         return;
       }
@@ -656,7 +657,7 @@ export function TaskDetailPage() {
   const runsWords = runs.length > 0 ? `${runs.length} ${runs.length === 1 ? "run" : "runs"}` : null;
   const timeWords = totalTime > 0 ? spanWords(0, totalTime) : null;
   const facts = [
-    assignee ? assignee.name : teamName ? `Given to ${teamName}` : "Nobody yet",
+    personal ? "You · Personal todo" : assignee ? assignee.name : teamName ? `Given to ${teamName}` : "Nobody yet",
     runsWords,
     cost?.short ?? null,
     timeWords,
@@ -709,7 +710,11 @@ export function TaskDetailPage() {
         <label className="sr-only" htmlFor="task-write">
           {label}
         </label>
-        <SlashComposer
+        {personal ? (
+          <textarea id="task-write" rows={1} placeholder={label} value={draft} readOnly={dockPending}
+            onChange={(e) => { setDraft(e.target.value); setDockError(null); setDockStatus(null); }}
+            onKeyDown={onWriteKey} />
+        ) : <SlashComposer
           context={{ surface: "tasks", company_id: companyId, agent_id: assigneeAgent?.id }}
           agent={assigneeAgent}
           model={task.model_override}
@@ -727,7 +732,7 @@ export function TaskDetailPage() {
             if (dockError) setDockError(null);
           }}
           onKeyDown={onWriteKey}
-        />
+        />}
         <button
           type="submit"
           className="icon-btn"
@@ -785,6 +790,9 @@ export function TaskDetailPage() {
                 </div>
               ) : null}
             </div>
+            {personal && (
+              <DelegateTodo key={task.id} agents={agents} teams={taskTeams} onPatch={patch} pending={updateTask.isPending} />
+            )}
             {decided ? (
               <p className="task-note" role="status" data-testid="task-decided">
                 {decided}
@@ -871,7 +879,7 @@ export function TaskDetailPage() {
           </div>
 
           <div className="task-centre">
-            {activeCompanyId ? (
+            {activeCompanyId && !personal ? (
               <BrowserViewerDrawer
                 companyId={activeCompanyId}
                 taskId={task.id}
@@ -880,7 +888,7 @@ export function TaskDetailPage() {
                 defaultOpen={searchParams.get("browser") === "open"}
               />
             ) : null}
-            {activeCompanyId ? (
+            {activeCompanyId && !personal ? (
               <TaskWorktreePanel key={task.id} companyId={activeCompanyId} task={task} />
             ) : null}
             {!onNewest && shown ? (
@@ -980,7 +988,7 @@ export function TaskDetailPage() {
                 {showRequest ? (
                   <>
                     <p className="by">
-                      {shown.asker ? `${shown.asker} asked at ${clockTime(shown.at, now)}` : clockTime(shown.at, now)}
+                      {!personal && shown.asker ? `${shown.asker} asked at ${clockTime(shown.at, now)}` : clockTime(shown.at, now)}
                     </p>
                     <SafeMarkdown content={shown.request} className="answer-md answer-request" />
                   </>
@@ -1044,7 +1052,7 @@ export function TaskDetailPage() {
               </details>
             ) : null}
 
-            {!runsQuery.isLoading && runs.length === 0 ? (
+            {!personal && !runsQuery.isLoading && runs.length === 0 ? (
               <p className="home-note">No run has worked on this task yet.</p>
             ) : null}
             <div className="raw">
@@ -1225,7 +1233,7 @@ export function TaskDetailPage() {
                 />
               </Card>
 
-              <TaskRunsCard runs={runs} agentsById={agentsById} loading={runsQuery.isLoading} />
+              {(!personal || runs.length > 0) && <TaskRunsCard runs={runs} agentsById={agentsById} loading={runsQuery.isLoading} />}
             </div>
           </details>
           </div>
