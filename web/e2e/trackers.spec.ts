@@ -529,7 +529,9 @@ for (const design of ["classic", "alpine"] as const) {
   }
 }
 
-test("All four company states stay token-clean with tracker badges", async ({ page }) => {
+test("All four company states stay token-clean with tracker badges and long unbroken mobile metadata wraps cleanly", async ({
+  page,
+}, info) => {
   const server = await startZeroheadServer({ connectHarnesses: false });
   const watch = watchPage(page);
   const state: MockState = {
@@ -551,9 +553,10 @@ test("All four company states stay token-clean with tracker badges", async ({ pa
 
     const { companies } = await rpc<{ companies: { id: string }[] }>(page, "companies.list");
     const company_id = companies[0]!.id;
-    const { task } = await rpc<{ task: { id: string } }>(page, "tasks.create", {
+    const longTaskTitle = "FixOAuthCallbackRedirectWithExtremelyLongUnbrokenIdentifier";
+    const { task } = await rpc<{ task: { id: string; number: number } }>(page, "tasks.create", {
       company_id,
-      title: "Tracked task",
+      title: longTaskTitle,
     });
     state.links = {
       [task.id]: [
@@ -571,6 +574,39 @@ test("All four company states stay token-clean with tracker badges", async ({ pa
         },
       ],
     };
+    state.trackerApproval = {
+      id: "ap-tw-long-wrap",
+      kind: "tracker_write",
+      title: "Write to VeryLongUnbrokenEngineeringLinearWorkspaceNameWithoutSpaces · SUPERLONGUNBROKENPROJECTKEY-99999999",
+      details: JSON.stringify({
+        integration_id: "tr-linear-long",
+        integration_name: "VeryLongUnbrokenEngineeringLinearWorkspaceNameWithoutSpaces",
+        kind: "linear",
+        task_id: task.id,
+        task_number: task.number,
+        external_id: "lin-long-1",
+        external_key: "SUPERLONGUNBROKENPROJECTKEY-99999999",
+        external_url: "https://linear.app/acme/issue/SUPERLONGUNBROKENPROJECTKEY-99999999",
+        action: {
+          type: "update_status",
+          from_status: "in_progress",
+          to_status: "done",
+          external_state_id: "st-done",
+          external_state_name: "Done",
+        },
+        actor: "user",
+      }),
+      agent_id: "",
+      run_id: "",
+      task_id: task.id,
+      blocked_task: false,
+      status: "pending",
+      decided_by: null,
+      decided_at: null,
+      reason: null,
+      created_at: Date.now() - 10_000,
+      updated_at: Date.now() - 10_000,
+    };
 
     await page.goto(`${server.baseUrl}/tasks`);
     await expect(page.getByRole("link", { name: /ClickUp CU-42/i })).toBeVisible();
@@ -581,6 +617,35 @@ test("All four company states stay token-clean with tracker badges", async ({ pa
         page,
         `state-${agentState}`,
         { width: 1280, height: 800, isPhone: false },
+        { targetWidth: true },
+      );
+    }
+
+    // Verify 390px phone layout wraps long unbroken integration name, ticket key, and task title
+    // with zero horizontal overflow while keeping link tap targets >= 44px across all four states.
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.goto(`${server.baseUrl}/approvals`);
+    const summary = page.getByTestId("tracker-write-summary");
+    await expect(summary).toBeVisible();
+    await page.getByRole("button", { name: /^Details$/i }).click();
+    await expect(page.getByTestId("tracker-write-card")).toBeVisible();
+    await page.screenshot({ path: info.outputPath("approvals-wrap-390.png"), fullPage: true });
+    for (const link of [
+      summary.getByTestId("tracker-write-ticket-link"),
+      summary.getByTestId("tracker-write-task-link"),
+    ]) {
+      const box = await link.boundingBox();
+      expect(box).not.toBeNull();
+      expect(box!.height).toBeGreaterThanOrEqual(44);
+      expect(box!.width).toBeGreaterThanOrEqual(44);
+      expect(box!.x + box!.width).toBeLessThanOrEqual(392);
+    }
+    for (const agentState of ["quiet", "working", "needs", "stopped"] as const) {
+      await page.evaluate((s) => document.documentElement.setAttribute("data-agents-state", s), agentState);
+      await assertScreenLayout(
+        page,
+        `approvals-wrap-390-${agentState}`,
+        { width: 390, height: 844, isPhone: true },
         { targetWidth: true },
       );
     }

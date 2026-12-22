@@ -1,6 +1,6 @@
 import { ArrowRight, ExternalLink, Link2 } from "lucide-react";
 import { Link } from "react-router";
-import type { Agent, AgentId, TrackerWriteRequest } from "../api/types";
+import type { Agent, AgentId, ApprovalStatus, TrackerWriteRequest } from "../api/types";
 import { TASK_STATUS_LABELS } from "../lib/format";
 import {
   safeExternalTrackerUrl,
@@ -68,20 +68,37 @@ export function TrackerWriteSummary({
 
 export function TrackerWriteCard({
   request,
+  status = "pending",
   agentsById,
 }: {
   request: TrackerWriteRequest;
+  status?: ApprovalStatus;
   agentsById?: ReadonlyMap<AgentId, Agent>;
 }) {
   const provider = trackerProviderLabel(request.kind);
   const safeUrl = safeExternalTrackerUrl(request.external_url);
   const actorName = trackerWriteActorName(request, agentsById);
+  const isPending = status === "pending";
+  const headingText =
+    status === "approved"
+      ? `Approved update for ${provider}`
+      : status === "rejected"
+        ? `Rejected update for ${provider}`
+        : `This will update ${provider}`;
+  const statusHeading = isPending ? "Proposed status change" : "Status change";
+  const commentHeading = isPending ? "Proposed comment to post" : "Comment";
+  const footnoteText =
+    status === "approved"
+      ? `Approval was recorded for this ${provider} update. Check the task or Settings → Project trackers for delivery status.`
+      : status === "rejected"
+        ? `This ${provider} update was rejected and was not sent to ${request.external_key}.`
+        : `Approving sends this exact update to ${provider} once. Rejecting leaves ${request.external_key} unchanged.`;
 
   return (
-    <section className="tracker-write-card" data-testid="tracker-write-card">
+    <section className="tracker-write-card" data-testid="tracker-write-card" data-status={status}>
       <h2 className="tracker-write-heading">
         <Link2 size={17} strokeWidth={1.75} aria-hidden="true" />
-        <span>This will update {provider}</span>
+        <span>{headingText}</span>
       </h2>
 
       <dl className="tracker-write-grid">
@@ -126,7 +143,7 @@ export function TrackerWriteCard({
       <div className="tracker-write-section">
         {request.action.type === "update_status" ? (
           <div className="tracker-write-status">
-            <h3 className="tracker-write-label">Proposed status change</h3>
+            <h3 className="tracker-write-label">{statusHeading}</h3>
             <p className="tracker-write-transition">
               <span>
                 {TASK_STATUS_LABELS[request.action.from_status] ?? request.action.from_status}
@@ -143,7 +160,7 @@ export function TrackerWriteCard({
           </div>
         ) : (
           <div className="tracker-write-status">
-            <h3 className="tracker-write-label">Proposed comment to post</h3>
+            <h3 className="tracker-write-label">{commentHeading}</h3>
             <pre data-testid="tracker-write-comment" className="tracker-write-comment">
               {request.action.body}
             </pre>
@@ -151,10 +168,7 @@ export function TrackerWriteCard({
         )}
       </div>
 
-      <p className="tracker-write-footnote">
-        Approving sends this exact update to {provider} once. Rejecting leaves {request.external_key}{" "}
-        unchanged.
-      </p>
+      <p className="tracker-write-footnote">{footnoteText}</p>
     </section>
   );
 }

@@ -5,7 +5,7 @@ import { applyEventToQueryCache, queryKeys } from "../api/events";
 import { useTrackerLinks } from "../api/hooks";
 import * as provider from "../api/provider";
 import type { Approval, InboxItem, Task, TaskTrackerLinkSummary, TrackerWriteRequest } from "../api/types";
-import { ADA, COMPANY, renderInShell, RpcFailure } from "../test/harness";
+import { ADA, COMPANY, NEVER_ANSWERED, renderInShell, RpcFailure } from "../test/harness";
 import { ApprovalDetailPage } from "./ApprovalDetailPage";
 import { ApprovalsPage } from "./ApprovalsPage";
 import { HomePage } from "./HomePage";
@@ -1081,5 +1081,239 @@ describe("tracker_write approvals and Inbox rendering", () => {
     expect(qc.getQueryState(trackersKey)?.isInvalidated).toBe(false);
     expect(qc.getQueryState(approvalsKey)?.isInvalidated).toBe(false);
     expect(qc.getQueryState(approvalKey)?.isInvalidated).toBe(false);
+  });
+
+  it("hides raw serialized tracker JSON on InboxPage while approvals load or omit older items, fetches only on expand, and never trusts spoofed non-tracker payloads", async () => {
+    const validPayload: TrackerWriteRequest = {
+      integration_id: "tr-1",
+      integration_name: "Engineering Linear",
+      kind: "linear",
+      task_id: "t-work",
+      task_number: 14,
+      external_id: "lin-1",
+      external_key: "ENG-123",
+      external_url: "https://linear.app/acme/issue/ENG-123",
+      action: {
+        type: "update_status",
+        from_status: "in_progress",
+        to_status: "done",
+        external_state_id: "st-done",
+        external_state_name: "Done",
+      },
+      actor: "user",
+    };
+    const serialized = JSON.stringify(validPayload);
+    const omittedTrackerItem: InboxItem = {
+      id: "in-omitted-tw",
+      kind: "approval",
+      source: "system",
+      title: "Write to Engineering Linear · ENG-123",
+      body: serialized,
+      options: [],
+      task_id: "t-work",
+      approval_id: "ap-older-tw",
+      created_at: 1_000,
+      updated_at: 1_000,
+    };
+    const omittedSpoofItem: InboxItem = {
+      id: "in-omitted-spoof",
+      kind: "approval",
+      source: "system",
+      title: "Review older JSON log",
+      body: serialized,
+      options: [],
+      agent_id: ADA.id,
+      task_id: "t-work",
+      approval_id: "ap-older-spoof",
+      created_at: 900,
+      updated_at: 900,
+    };
+    const omittedFailItem: InboxItem = {
+      id: "in-omitted-fail",
+      kind: "approval",
+      source: "system",
+      title: "Write to Engineering Linear · ENG-404",
+      body: serialized,
+      options: [],
+      task_id: "t-work",
+      approval_id: "ap-older-fail",
+      created_at: 800,
+      updated_at: 800,
+    };
+
+    // 1. While approvals.list is still loading, raw JSON is hidden, no summary/external link is
+    // guessed from body, and zero approvals.get fanout occurs.
+    const { calls: loadingCalls } = await renderInShell({
+      entry: "/inbox",
+      routes: [{ path: "/inbox", element: <InboxPage /> }],
+      serverApiLevel: 67,
+      handlers: {
+        "companies.list": () => ({ companies: [COMPANY] }),
+        "agents.list": () => ({ agents: [ADA] }),
+        "inbox.list": () => ({ items: [omittedTrackerItem], unread_count: 1, needs_count: 1 }),
+        "approvals.list": () => NEVER_ANSWERED,
+      },
+    });
+    expect(await screen.findByTestId("inbox-approval-fallback")).toHaveTextContent(
+      /Loading approval details/i,
+    );
+    expect(screen.queryByText(/integration_id/)).toBeNull();
+    expect(screen.queryByTestId("tracker-write-summary")).toBeNull();
+    expect(screen.queryByRole("link", { name: /ENG-123/ })).toBeNull();
+    expect(loadingCalls.some((c) => c.method === "approvals.get")).toBe(false);
+
+    // 2. When approvals.list omits older items, collapsed rows hide raw JSON with zero fanout;
+    // expanding fetches ONLY the clicked item via approvals.get.
+    cleanup();
+    const rejectedOlderApproval = trackerWriteApproval({
+      id: "ap-older-tw",
+      status: "rejected",
+      decided_by: "system",
+      decided_at: 1_500,
+      reason: "Tracker link removed",
+      details: serialized,
+    });
+    const spoofedOlderApproval: Approval = {
+      id: "ap-older-spoof",
+      kind: "general",
+      title: "Review older JSON log",
+      details: serialized,
+      agent_id: ADA.id,
+      run_id: "run-1",
+      task_id: "t-work",
+      blocked_task: false,
+      status: "approved",
+      decided_by: "user",
+      decided_at: 1_400,
+      reason: null,
+      created_at: 900,
+      updated_at: 1_400,
+    };
+    const { calls: omittedCalls } = await renderInShell({
+      entry: "/inbox",
+      routes: [{ path: "/inbox", element: <InboxPage /> }],
+      serverApiLevel: 67,
+      handlers: {
+        "companies.list": () => ({ companies: [COMPANY] }),
+        "agents.list": () => ({ agents: [ADA] }),
+        "inbox.list": () => ({
+          items: [omittedTrackerItem, omittedSpoofItem, omittedFailItem],
+          unread_count: 3,
+          needs_count: 3,
+        }),
+        "approvals.list": () => ({ approvals: [] }),
+        "approvals.get": (params) => {
+          if (params.approval_id === "ap-older-tw") return { approval: rejectedOlderApproval };
+          if (params.approval_id === "ap-older-spoof") return { approval: spoofedOlderApproval };
+          throw new RpcFailure("not_found", "Approval not found");
+        },
+      },
+    });
+    const fallbacks = await screen.findAllByTestId("inbox-approval-fallback");
+    expect(fallbacks).toHaveLength(3);
+    expect(fallbacks[0]).toHaveTextContent(/Open the approval to review details/i);
+    expect(screen.queryByText(/integration_id/)).toBeNull();
+    expect(screen.queryByTestId("tracker-write-summary")).toBeNull();
+    // Zero per-row approvals.get fanout before user expands.
+    expect(omittedCalls.some((c) => c.method === "approvals.get")).toBe(false);
+
+    // Deliberately expand the omitted tracker write item -> resolves via approvals.get with rejected wording.
+    const trackerRow = screen
+      .getByText("Write to Engineering Linear · ENG-123")
+      .closest("li")!;
+    fireEvent.click(within(trackerRow).getByRole("button", { name: /^Details$/i }));
+    const resolvedCard = await within(trackerRow).findByTestId("tracker-write-card");
+    expect(resolvedCard).toHaveAttribute("data-status", "rejected");
+    expect(within(resolvedCard).getByText(/Rejected update for Linear/i)).toBeInTheDocument();
+    expect(within(resolvedCard).queryByText(/This will update/i)).toBeNull();
+    expect(
+      omittedCalls.filter((c) => c.method === "approvals.get").map((c) => c.params?.approval_id),
+    ).toEqual(["ap-older-tw"]);
+
+    // Expanding the spoofed general approval renders standard body, never TrackerWriteSummary or external link.
+    const spoofRow = screen.getByText("Review older JSON log").closest("li")!;
+    fireEvent.click(within(spoofRow).getByRole("button", { name: /^Details$/i }));
+    await waitFor(() =>
+      expect(
+        omittedCalls.some(
+          (c) => c.method === "approvals.get" && c.params?.approval_id === "ap-older-spoof",
+        ),
+      ).toBe(true),
+    );
+    expect(within(spoofRow).queryByTestId("tracker-write-summary")).toBeNull();
+    expect(within(spoofRow).queryByTestId("tracker-write-card")).toBeNull();
+
+    // Expanding a failing/missing item shows calm fallback and never dumps raw JSON.
+    const failRow = screen
+      .getByText("Write to Engineering Linear · ENG-404")
+      .closest("li")!;
+    fireEvent.click(within(failRow).getByRole("button", { name: /^Details$/i }));
+    expect(await within(failRow).findByTestId("inbox-approval-error")).toHaveTextContent(
+      /Could not load approval details/i,
+    );
+    expect(within(failRow).queryByText(/integration_id/)).toBeNull();
+  });
+
+  it("renders status-aware TrackerWriteCard wording for approved and rejected historical approvals without pending guidance", async () => {
+    const approvedApproval = trackerWriteApproval({
+      id: "ap-hist-approved",
+      status: "approved",
+      decided_by: "user",
+      decided_at: 3_000,
+    });
+    const rejectedApproval = trackerWriteApproval({
+      id: "ap-hist-rejected",
+      status: "rejected",
+      decided_by: "system",
+      decided_at: 3_100,
+      reason: "Tracker link removed",
+    });
+
+    // Approved detail page
+    await renderInShell({
+      entry: `/approvals/${approvedApproval.id}`,
+      routes: [{ path: "/approvals/:approvalId", element: <ApprovalDetailPage /> }],
+      serverApiLevel: 67,
+      handlers: {
+        "companies.list": () => ({ companies: [COMPANY] }),
+        "agents.list": () => ({ agents: [ADA] }),
+        "tasks.get": () => ({ task: workTask() }),
+        "memory.list": () => ({ pages: [] }),
+        "projects.list": () => ({ projects: [] }),
+        "approvals.get": () => ({ approval: approvedApproval }),
+      },
+    });
+    const approvedCard = await screen.findByTestId("tracker-write-card");
+    expect(approvedCard).toHaveAttribute("data-status", "approved");
+    expect(within(approvedCard).getByText(/Approved update for Linear/i)).toBeInTheDocument();
+    expect(within(approvedCard).getByText(/Approval was recorded for this Linear update/i)).toBeInTheDocument();
+    expect(within(approvedCard).queryByText(/This will update/i)).toBeNull();
+    expect(within(approvedCard).queryByText(/Approving sends/i)).toBeNull();
+    expect(within(approvedCard).queryByText(/Proposed status change/i)).toBeNull();
+
+    // Rejected detail page
+    cleanup();
+    await renderInShell({
+      entry: `/approvals/${rejectedApproval.id}`,
+      routes: [{ path: "/approvals/:approvalId", element: <ApprovalDetailPage /> }],
+      serverApiLevel: 67,
+      handlers: {
+        "companies.list": () => ({ companies: [COMPANY] }),
+        "agents.list": () => ({ agents: [ADA] }),
+        "tasks.get": () => ({ task: workTask() }),
+        "memory.list": () => ({ pages: [] }),
+        "projects.list": () => ({ projects: [] }),
+        "approvals.get": () => ({ approval: rejectedApproval }),
+      },
+    });
+    const rejectedCard = await screen.findByTestId("tracker-write-card");
+    expect(rejectedCard).toHaveAttribute("data-status", "rejected");
+    expect(within(rejectedCard).getByText(/Rejected update for Linear/i)).toBeInTheDocument();
+    expect(
+      within(rejectedCard).getByText(/This Linear update was rejected and was not sent to ENG-123/i),
+    ).toBeInTheDocument();
+    expect(within(rejectedCard).queryByText(/This will update/i)).toBeNull();
+    expect(within(rejectedCard).queryByText(/Approving sends/i)).toBeNull();
+    expect(within(rejectedCard).queryByText(/Proposed status change/i)).toBeNull();
   });
 });

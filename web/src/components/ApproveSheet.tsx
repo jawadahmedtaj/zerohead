@@ -120,7 +120,11 @@ export function ApproveSheet({
             <p className="text-xs text-[var(--text-muted)]">{taskLabel(task)}</p>
           ) : null}
           {trackerWrite ? (
-            <TrackerWriteCard request={trackerWrite} agentsById={agentsById} />
+            <TrackerWriteCard
+              request={trackerWrite}
+              status={activeApproval.status}
+              agentsById={agentsById}
+            />
           ) : activeApproval.external ? (
             <ExternalActionCard approval={activeApproval} />
           ) : activeApproval.hire ? (

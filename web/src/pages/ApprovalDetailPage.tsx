@@ -161,7 +161,7 @@ function ApprovalDetailView({ approvalId }: { approvalId: string | undefined }) 
           )}
         </div>
 
-        <h1 className="text-lg font-semibold break-words text-[var(--text)]">
+        <h1 className="text-lg font-semibold [overflow-wrap:anywhere] text-[var(--text)]">
           {approval.title}
         </h1>
 
@@ -185,7 +185,7 @@ function ApprovalDetailView({ approvalId }: { approvalId: string | undefined }) 
               className="inline-flex min-h-11 min-w-0 items-center gap-1.5 text-[var(--accent-text)] hover:underline sm:min-h-0"
             >
               <CheckSquare className="h-4 w-4 shrink-0" aria-hidden="true" />
-              <span className="break-words">
+              <span className="min-w-0 [overflow-wrap:anywhere]">
                 {task ? `#${task.number} ${task.title}` : `Task ${approval.task_id.slice(0, 8)}`}
               </span>
             </Link>
@@ -219,7 +219,13 @@ function ApprovalDetailView({ approvalId }: { approvalId: string | undefined }) 
         )}
       </Card>
 
-      {trackerWrite ? <TrackerWriteCard request={trackerWrite} agentsById={agentsById} /> : null}
+      {trackerWrite ? (
+        <TrackerWriteCard
+          request={trackerWrite}
+          status={approval.status}
+          agentsById={agentsById}
+        />
+      ) : null}
       {approval.external ? <ExternalActionCard approval={approval} /> : null}
       {approval.hire ? (
         <HireCard hire={approval.hire} askedBy={agentName} projects={projectsQuery.data} />

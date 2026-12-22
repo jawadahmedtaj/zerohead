@@ -134,7 +134,7 @@ export function ApprovalsPage() {
                 return (
                 <li
                   key={approval.id}
-                  className="rounded-xl border border-[var(--border)] bg-[var(--surface)] p-3.5"
+                  className="min-w-0 rounded-xl border border-[var(--border)] bg-[var(--surface)] p-3.5"
                 >
                   <div className="flex flex-wrap items-center gap-2 text-xs text-[var(--text-muted)]">
                     <span className="rounded bg-[var(--surface-subtle)] px-1.5 py-0.5 font-medium text-[var(--text-secondary)] break-all">
@@ -155,9 +155,9 @@ export function ApprovalsPage() {
                   </div>
                   <Link
                     to={`/approvals/${approval.id}`}
-                    className="mt-1.5 flex min-h-11 items-center text-sm font-semibold break-words text-[var(--text)] hover:text-[var(--accent-text)]"
+                    className="mt-1.5 flex min-h-11 min-w-0 items-center text-sm font-semibold text-[var(--text)] hover:text-[var(--accent-text)]"
                   >
-                    {approval.title}
+                    <span className="min-w-0 [overflow-wrap:anywhere]">{approval.title}</span>
                   </Link>
                   {trackerWrite ? (
                     <>
@@ -193,7 +193,11 @@ export function ApprovalsPage() {
                           id={`approval-tracker-details-${approval.id}`}
                           className="tracker-write-expanded"
                         >
-                          <TrackerWriteCard request={trackerWrite} agentsById={agentsById} />
+                          <TrackerWriteCard
+                            request={trackerWrite}
+                            status={approval.status}
+                            agentsById={agentsById}
+                          />
                         </div>
                       ) : null}
                     </>
@@ -254,7 +258,7 @@ export function ApprovalsPage() {
                   : null;
               const isExpanded = Boolean(expandedTrackerIds[approval.id]);
               return (
-                <li key={approval.id} className="space-y-1 px-3.5 py-3">
+                <li key={approval.id} className="min-w-0 space-y-1 px-3.5 py-3">
                   <div className="flex flex-wrap items-center gap-2 text-xs">
                     <span
                       className={`inline-flex items-center gap-1 font-semibold ${
@@ -285,11 +289,11 @@ export function ApprovalsPage() {
                   </div>
                   <Link
                     to={`/approvals/${approval.id}`}
-                    className="flex min-h-11 items-center text-sm font-medium break-words text-[var(--text)] hover:text-[var(--accent-text)] sm:min-h-0"
+                    className="flex min-h-11 min-w-0 items-center text-sm font-medium text-[var(--text)] hover:text-[var(--accent-text)] sm:min-h-0"
                   >
-                    {approval.title}
+                    <span className="min-w-0 [overflow-wrap:anywhere]">{approval.title}</span>
                   </Link>
-                  <p className="text-xs text-[var(--text-muted)] break-words">
+                  <p className="text-xs text-[var(--text-muted)] [overflow-wrap:anywhere]">
                     {approvalActor(agentsById, approval)} · {approvalKindLabel(approval.kind)}
                     {approval.reason ? ` · Reason: ${approval.reason}` : ""}
                   </p>
@@ -327,7 +331,11 @@ export function ApprovalsPage() {
                           id={`approval-tracker-details-${approval.id}`}
                           className="tracker-write-expanded"
                         >
-                          <TrackerWriteCard request={trackerWrite} agentsById={agentsById} />
+                          <TrackerWriteCard
+                            request={trackerWrite}
+                            status={approval.status}
+                            agentsById={agentsById}
+                          />
                         </div>
                       ) : null}
                     </>
