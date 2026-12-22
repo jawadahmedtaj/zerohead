@@ -2,7 +2,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { createMemoryRouter, RouterProvider } from "react-router";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { ApiProvider } from "../api/provider";
 import type { Agent, Approval, Run } from "../api/types";
 import { ZeroheadClient } from "../api/ws";
@@ -263,55 +263,67 @@ describe("Runs", () => {
   });
 
   it("toggles data-wide-cost and data-wide-at independently and clears them when wide rows are filtered out", async () => {
-    const user = userEvent.setup();
-    const older = NOW - 3 * 24 * 60 * MIN;
-    const estToday = run("run-est-today", "failed", {
-      started_at: NOW - 10 * MIN,
-      finished_at: NOW - 8 * MIN,
-      created_at: NOW - 10 * MIN,
-      estimated_cost_e7: 1_234_500_000,
-    });
-    const pricedOlder = run("run-old-priced", "succeeded", {
-      started_at: older,
-      finished_at: older + 2 * MIN,
-      created_at: older,
-      cost_e7: 400_000,
-    });
-    const plainGoing = run("run-plain-going", "running", {
-      agent_id: BO.id,
-      task_id: "task-2",
-    });
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date(2026, 4, 15, 12, 0, 0));
+    try {
+      const user = userEvent.setup();
+      const now = Date.now();
+      const older = now - 3 * 24 * 60 * MIN;
+      const estToday = run("run-est-today", "failed", {
+        started_at: now - 10 * MIN,
+        finished_at: now - 8 * MIN,
+        created_at: now - 10 * MIN,
+        updated_at: now - 8 * MIN,
+        estimated_cost_e7: 1_234_500_000,
+      });
+      const pricedOlder = run("run-old-priced", "succeeded", {
+        started_at: older,
+        finished_at: older + 2 * MIN,
+        created_at: older,
+        updated_at: older + 2 * MIN,
+        cost_e7: 400_000,
+      });
+      const plainGoing = run("run-plain-going", "running", {
+        agent_id: BO.id,
+        task_id: "task-2",
+        started_at: now - 5 * MIN,
+        created_at: now - 5 * MIN,
+        updated_at: now - MIN,
+      });
 
-    // Only estimated cost (today): data-wide-cost without data-wide-at.
-    await runs({
-      ...FULL,
-      "runs.list": () => ({ runs: [estToday, plainGoing] }),
-    });
-    await waitFor(() => expect(rows()).toHaveLength(2));
-    expect(main().querySelector(".task-list")).toHaveAttribute("data-wide-cost", "true");
-    expect(main().querySelector(".task-list")).not.toHaveAttribute("data-wide-at");
-    expect(rowOf("/runs/run-est-today").querySelector(".task-cost")).toHaveTextContent("Estimated $123.45");
+      // Only estimated cost (today): data-wide-cost without data-wide-at.
+      await runs({
+        ...FULL,
+        "runs.list": () => ({ runs: [estToday, plainGoing] }),
+      });
+      await waitFor(() => expect(rows()).toHaveLength(2));
+      expect(main().querySelector(".task-list")).toHaveAttribute("data-wide-cost", "true");
+      expect(main().querySelector(".task-list")).not.toHaveAttribute("data-wide-at");
+      expect(rowOf("/runs/run-est-today").querySelector(".task-cost")).toHaveTextContent("Estimated $123.45");
 
-    // Filtering out the estimated row removes data-wide-cost.
-    await user.click(within(main()).getByRole("link", { name: "Going 1" }));
-    await waitFor(() => expect(rows()).toHaveLength(1));
-    expect(main().querySelector(".task-list")).not.toHaveAttribute("data-wide-cost");
-    expect(main().querySelector(".task-list")).not.toHaveAttribute("data-wide-at");
-    cleanup();
+      // Filtering out the estimated row removes data-wide-cost.
+      await user.click(within(main()).getByRole("link", { name: "Going 1" }));
+      await waitFor(() => expect(rows()).toHaveLength(1));
+      expect(main().querySelector(".task-list")).not.toHaveAttribute("data-wide-cost");
+      expect(main().querySelector(".task-list")).not.toHaveAttribute("data-wide-at");
+      cleanup();
 
-    // Only older date (priced): data-wide-at without data-wide-cost.
-    await runs({
-      ...FULL,
-      "runs.list": () => ({ runs: [pricedOlder, plainGoing] }),
-    });
-    await waitFor(() => expect(rows()).toHaveLength(2));
-    expect(main().querySelector(".task-list")).toHaveAttribute("data-wide-at", "true");
-    expect(main().querySelector(".task-list")).not.toHaveAttribute("data-wide-cost");
+      // Only older date (priced): data-wide-at without data-wide-cost.
+      await runs({
+        ...FULL,
+        "runs.list": () => ({ runs: [pricedOlder, plainGoing] }),
+      });
+      await waitFor(() => expect(rows()).toHaveLength(2));
+      expect(main().querySelector(".task-list")).toHaveAttribute("data-wide-at", "true");
+      expect(main().querySelector(".task-list")).not.toHaveAttribute("data-wide-cost");
 
-    // Filtering out the older row removes data-wide-at.
-    await user.click(within(main()).getByRole("link", { name: "Going 1" }));
-    await waitFor(() => expect(rows()).toHaveLength(1));
-    expect(main().querySelector(".task-list")).not.toHaveAttribute("data-wide-at");
-    expect(main().querySelector(".task-list")).not.toHaveAttribute("data-wide-cost");
+      // Filtering out the older row removes data-wide-at.
+      await user.click(within(main()).getByRole("link", { name: "Going 1" }));
+      await waitFor(() => expect(rows()).toHaveLength(1));
+      expect(main().querySelector(".task-list")).not.toHaveAttribute("data-wide-at");
+      expect(main().querySelector(".task-list")).not.toHaveAttribute("data-wide-cost");
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

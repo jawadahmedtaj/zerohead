@@ -520,12 +520,16 @@
 }
 .lead-note {
   margin-top: 8px;
+  min-width: 0;
+  max-width: 100%;
   font-size: 13.5px;
   color: var(--text-secondary);
+  overflow-wrap: anywhere;
 }
 .lead-note a {
   text-decoration: underline;
   text-underline-offset: 2px;
+  overflow-wrap: anywhere;
 }
 .lead .cmd {
   background: var(--raised);
@@ -900,15 +904,17 @@ details[open] > summary > .fold-icon {
     display: flex;
     flex-wrap: wrap;
     align-items: center;
-    column-gap: 4px;
-    row-gap: 0;
+    gap: 2px 4px;
   }
   .crumb a {
     display: inline-flex;
     align-items: center;
+    justify-content: center;
     min-height: 44px;
-    padding: 0 4px;
-    margin: -11px -4px;
+    min-width: 44px;
+    max-width: 100%;
+    padding: 0 8px;
+    overflow-wrap: anywhere;
   }
   .filter {
     height: 44px;
@@ -1456,6 +1462,10 @@ details[open] > summary > .fold-icon {
   .run-page [data-testid="run-feedback-bar"] .voice-dictate-btn {
     width: 44px;
     height: 44px;
+  }
+  .run-page [data-testid="run-feedback-bar"] .voice-dictate-ctrl {
+    min-width: 44px;
+    min-height: 44px;
   }
   /* A link that is the whole line (not one inside a sentence) is a full target. */
   .lead-link {
