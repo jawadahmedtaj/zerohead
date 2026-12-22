@@ -75,10 +75,11 @@ async function startOpenRouterStandin(): Promise<{ url: string; stop: () => Prom
 }
 
 /**
- * Enforces the exact strict hosted Connect CSP (`connect/src/hosted-app.ts`) on the isolated test
- * server's `index.html` and verifies zero `securitypolicyviolation` events across every document.
+ * Loopback Connect CSP simulation: patches the isolated test server's `index.html` with the exact
+ * hosted Connect CSP directives from `connect/src/hosted-app.ts` (with loopback `wsOrigin` and a
+ * per-test nonce) and verifies zero `securitypolicyviolation` events across every document.
  */
-async function installConnectCspCheck(page: Page, webDir: string, baseUrl: string) {
+async function installLoopbackConnectCspSimulation(page: Page, webDir: string, baseUrl: string) {
   const nonce = "operatorc2nonce12345";
   const wsOrigin = new URL(baseUrl).origin.replace(/^http/, "ws");
   const csp = [
@@ -193,6 +194,119 @@ async function assertMobileOperatorTargets(page: Page, surface: string, selector
   );
 }
 
+async function assertThemeAndViewport(
+  page: Page,
+  surface: string,
+  design: "classic" | "alpine",
+  scheme: "light" | "dark",
+  vp: { width: number; height: number },
+) {
+  const state = await page.evaluate(() => {
+    const root = document.documentElement;
+    const bodyStyle = window.getComputedStyle(document.body);
+    const parseRgb = (css: string): [number, number, number] | null => {
+      const m = css.match(/rgba?\(\s*(\d+)[,\s]+(\d+)[,\s]+(\d+)/i);
+      if (!m) return null;
+      return [Number(m[1]), Number(m[2]), Number(m[3])];
+    };
+    const relLuminance = ([r, g, b]: [number, number, number]): number => {
+      const ch = [r, g, b].map((v) => {
+        const s = v / 255;
+        return s <= 0.03928 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4;
+      });
+      return 0.2126 * ch[0]! + 0.7152 * ch[1]! + 0.0722 * ch[2]!;
+    };
+    const bg = parseRgb(bodyStyle.backgroundColor);
+    const fg = parseRgb(bodyStyle.color);
+    const bgLum = bg ? relLuminance(bg) : null;
+    const fgLum = fg ? relLuminance(fg) : null;
+    const contrast =
+      bgLum !== null && fgLum !== null
+        ? (Math.max(bgLum, fgLum) + 0.05) / (Math.min(bgLum, fgLum) + 0.05)
+        : null;
+    return {
+      designAttr: root.getAttribute("data-design"),
+      themeAttr: root.getAttribute("data-theme"),
+      innerWidth: window.innerWidth,
+      innerHeight: window.innerHeight,
+      bgCss: bodyStyle.backgroundColor,
+      fgCss: bodyStyle.color,
+      bgLum,
+      contrast,
+    };
+  });
+
+  expect(state.innerWidth, `Viewport width mismatch on ${surface}`).toBe(vp.width);
+  expect(state.innerHeight, `Viewport height mismatch on ${surface}`).toBe(vp.height);
+  expect(state.themeAttr, `Expected data-theme="${scheme}" on ${surface}`).toBe(scheme);
+  expect(
+    state.designAttr,
+    `Expected data-design="${design === "alpine" ? "alpine" : "null"}" on ${surface}`,
+  ).toBe(design === "alpine" ? "alpine" : null);
+  expect(state.bgLum, `Unparsed body background (${state.bgCss}) on ${surface}`).not.toBeNull();
+  if (scheme === "light") {
+    expect(state.bgLum!, `Expected light background luminance on ${surface}`).toBeGreaterThan(0.6);
+  } else {
+    expect(state.bgLum!, `Expected dark background luminance on ${surface}`).toBeLessThan(0.2);
+  }
+  expect(
+    state.contrast ?? 0,
+    `Expected >= 4.5 contrast (${state.fgCss} on ${state.bgCss}) on ${surface}`,
+  ).toBeGreaterThanOrEqual(4.5);
+
+  // Verify token-based page tints and text contrast across all four data-agents-state values
+  // (working/default, quiet, needs, stopped) via CSS custom properties (no inline styles).
+  const tintCheck = await page.evaluate(() => {
+    const root = document.documentElement;
+    const original = root.getAttribute("data-agents-state");
+    const parseColor = (css: string): [number, number, number] | null => {
+      const trimmed = css.trim();
+      const hex = trimmed.match(/^#([0-9a-f]{6})$/i);
+      if (hex) {
+        const v = Number.parseInt(hex[1]!, 16);
+        return [(v >> 16) & 255, (v >> 8) & 255, v & 255];
+      }
+      const m = trimmed.match(/rgba?\(\s*(\d+)[,\s]+(\d+)[,\s]+(\d+)/i);
+      if (!m) return null;
+      return [Number(m[1]), Number(m[2]), Number(m[3])];
+    };
+    const relLuminance = ([r, g, b]: [number, number, number]): number => {
+      const ch = [r, g, b].map((v) => {
+        const s = v / 255;
+        return s <= 0.03928 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4;
+      });
+      return 0.2126 * ch[0]! + 0.7152 * ch[1]! + 0.0722 * ch[2]!;
+    };
+
+    const results: Array<{ state: string; bg: string; fg: string; contrast: number | null }> = [];
+    for (const s of ["working", "quiet", "needs", "stopped"] as const) {
+      if (s === "working") root.removeAttribute("data-agents-state");
+      else root.setAttribute("data-agents-state", s);
+      const cs = window.getComputedStyle(root);
+      const bgRaw = cs.getPropertyValue("--page");
+      const fgRaw = cs.getPropertyValue("--text");
+      const bg = parseColor(bgRaw);
+      const fg = parseColor(fgRaw);
+      const contrast =
+        bg && fg
+          ? (Math.max(relLuminance(bg), relLuminance(fg)) + 0.05) /
+            (Math.min(relLuminance(bg), relLuminance(fg)) + 0.05)
+          : null;
+      results.push({ state: s, bg: bgRaw.trim(), fg: fgRaw.trim(), contrast });
+    }
+    if (original === null) root.removeAttribute("data-agents-state");
+    else root.setAttribute("data-agents-state", original);
+    return results;
+  });
+
+  for (const entry of tintCheck) {
+    expect(
+      entry.contrast ?? 0,
+      `Expected >= 4.5 contrast for data-agents-state="${entry.state}" (${entry.fg} on ${entry.bg}) on ${surface}`,
+    ).toBeGreaterThanOrEqual(4.5);
+  }
+}
+
 const DESIGNS = ["classic", "alpine"] as const;
 const SCHEMES = ["light", "dark"] as const;
 const SIZES = [
@@ -206,7 +320,7 @@ let sharedOperatorPiPath: string | null = null;
 let sharedDeviceToken: string | null = null;
 let sharedDeviceId: string | null = null;
 
-test.describe.serial("Phase 2 Operator UI matrix (Classic/Alpine × light/dark × desktop/mobile + Connect CSP)", () => {
+test.describe.serial("Phase 2 Operator UI matrix (Classic/Alpine × light/dark × desktop/mobile + loopback Connect CSP simulation)", () => {
   test.beforeAll(async () => {
     test.setTimeout(180_000);
     sharedStandin = await startOpenRouterStandin();
@@ -242,7 +356,11 @@ test.describe.serial("Phase 2 Operator UI matrix (Classic/Alpine × light/dark �
           const page = await context.newPage();
           const watch = watchPage(page);
           watch.setAllowedHost(new URL(server.baseUrl).host);
-          const cspCheck = await installConnectCspCheck(page, server.webDir, server.baseUrl);
+          const cspCheck = await installLoopbackConnectCspSimulation(
+            page,
+            server.webDir,
+            server.baseUrl,
+          );
 
           const wsSent: string[] = [];
           page.on("websocket", (ws) => {
@@ -330,6 +448,13 @@ test.describe.serial("Phase 2 Operator UI matrix (Classic/Alpine × light/dark �
             const operatorCard = page.getByTestId("operator-card");
             await expect(operatorCard).toBeVisible({ timeout: 15_000 });
             await expect(operatorCard).toHaveAttribute("id", "operator");
+            await assertThemeAndViewport(
+              page,
+              `settings-operator-${design}-${scheme}-${vp.name}`,
+              design,
+              scheme,
+              vp,
+            );
 
             // Verify only eligible adapter (pi) is listed and exclusions are explained.
             const exclusions = operatorCard.getByTestId("operator-exclusions");
@@ -362,6 +487,13 @@ test.describe.serial("Phase 2 Operator UI matrix (Classic/Alpine × light/dark �
             // 2. Home: verify single-column quick-task dock + compact hairline Ask / Plan toggle.
             await page.goto(`${server.baseUrl}/`);
             await expect(page.getByLabel("New task")).toBeVisible({ timeout: 15_000 });
+            await assertThemeAndViewport(
+              page,
+              `home-${design}-${scheme}-${vp.name}`,
+              design,
+              scheme,
+              vp,
+            );
             const homeAskToggle = page.getByTestId("home-ask-plan-toggle");
             await expect(homeAskToggle).toBeVisible();
             if (vp.isPhone) {
@@ -376,11 +508,13 @@ test.describe.serial("Phase 2 Operator UI matrix (Classic/Alpine × light/dark �
             }
             await cspCheck.assertNoCspViolations(`home-${design}-${scheme}-${vp.name}`);
 
-            // 3. Local Ctrl/Cmd+K: fuzzy search + Pause all routines confirm-first (zero LLM calls).
+            // 3. Local Ctrl/Cmd+K: real typing/filtering, keyboard nav, ambiguous multiword safety,
+            //    and Pause all routines confirm-first — zero operator.ask calls throughout.
             const beforeAskCount = wsSent.filter((s) => s.includes('"operator.ask"')).length;
             await page.keyboard.press("Control+k");
             const searchDialog = page.getByRole("dialog", { name: "Search workspace" });
             await expect(searchDialog).toBeVisible();
+            const searchInput = searchDialog.getByRole("searchbox");
             await expect(
               searchDialog.getByRole("link", { name: /Morning check/ }),
             ).toBeVisible({ timeout: 10_000 });
@@ -388,20 +522,60 @@ test.describe.serial("Phase 2 Operator UI matrix (Classic/Alpine × light/dark �
               searchDialog.getByRole("link", { name: /Release Runbook/ }),
             ).toBeVisible();
 
-            // Trigger Pause all routines -> confirm prompt opens -> Escape cancels without pausing.
-            await searchDialog.getByRole("button", { name: /Pause all routines/ }).click();
-            const pauseConfirm = searchDialog.getByTestId("pause-routines-confirm");
+            if (vp.isPhone) {
+              await assertMobileOperatorTargets(page, `command-bar-${design}-${scheme}`, [
+                '.workspace-mode-bar input[type="search"]',
+                '[data-testid="command-bar-ask-plan"]',
+                '[data-command-item="true"]',
+              ]);
+            }
+
+            // Type to filter local results: Morning check stays visible while Release Runbook filters out.
+            await searchInput.fill("Morning");
+            await expect(searchDialog.getByRole("link", { name: /Morning check/ })).toBeVisible();
+            await expect(searchDialog.getByRole("link", { name: /Release Runbook/ })).toHaveCount(0);
+
+            // Unmatched ambiguous multi-word phrase on Enter must stay strictly local (no operator.ask).
+            await searchInput.fill("quarterly payroll archive");
+            await expect(searchDialog.getByTestId("operator-enter-hint")).toHaveCount(0);
+            await searchInput.press("Enter");
+            await expect(page.getByTestId("operator-panel")).toHaveCount(0);
+            await expect(searchDialog).toBeVisible();
+
+            // Type exact memory page title and press Enter to navigate locally without inference.
+            await searchInput.fill("Release Runbook");
+            await expect(searchDialog.getByRole("link", { name: /Release Runbook/ })).toBeVisible();
+            await searchInput.press("Enter");
+            await expect(searchDialog).toBeHidden();
+            await expect(page).toHaveURL(/\/memory\/page\/knowledge\/runbook\.md/);
+            await cspCheck.assertNoCspViolations(`memory-jump-${design}-${scheme}-${vp.name}`);
+
+            // Re-open Ctrl+K, filter to Pause all routines via keyboard, verify confirm-first + Escape.
+            await page.keyboard.press("Control+k");
+            const searchDialog2 = page.getByRole("dialog", { name: "Search workspace" });
+            await expect(searchDialog2).toBeVisible();
+            const searchInput2 = searchDialog2.getByRole("searchbox");
+            await searchInput2.fill("pause all routines");
+            await searchInput2.press("Enter");
+            const pauseConfirm = searchDialog2.getByTestId("pause-routines-confirm");
             await expect(pauseConfirm).toBeVisible();
+            if (vp.isPhone) {
+              await assertMobileOperatorTargets(page, `pause-confirm-${design}-${scheme}`, [
+                '[data-testid="pause-routines-confirm"] .btn',
+              ]);
+            }
             await page.keyboard.press("Escape");
             await expect(pauseConfirm).toBeHidden();
             await page.keyboard.press("Escape");
-            await expect(searchDialog).toBeHidden();
+            await expect(searchDialog2).toBeHidden();
 
             const afterLocalAskCount = wsSent.filter((s) => s.includes('"operator.ask"')).length;
             expect(afterLocalAskCount).toBe(beforeAskCount);
 
-            // 4. Open Operator via Home Ask / Plan toggle, stream turn, apply ActionProposal via operator.apply_plan.
-            await homeAskToggle.click();
+            // Return to Home and open Operator via the Home Ask / Plan toggle.
+            await page.goto(`${server.baseUrl}/`);
+            await expect(page.getByTestId("home-ask-plan-toggle")).toBeVisible({ timeout: 15_000 });
+            await page.getByTestId("home-ask-plan-toggle").click();
             const operatorPanel = page.getByTestId("operator-panel");
             await expect(operatorPanel).toBeVisible();
 
@@ -413,6 +587,34 @@ test.describe.serial("Phase 2 Operator UI matrix (Classic/Alpine × light/dark �
               ]);
             }
 
+            // 4a. Deterministic streaming + Stop verification using fake-agent "hang" prompt
+            //     (emits an operator.delta chunk then waits until cancelled — no sleeps, no live calls).
+            await operatorPanel.getByRole("textbox").fill("hang");
+            await operatorPanel.getByRole("button", { name: "Ask" }).click();
+            const streamingTurn = operatorPanel.getByTestId("operator-turn-streaming");
+            const stopButton = operatorPanel.getByRole("button", { name: "Stop" });
+            await expect(streamingTurn).toBeVisible({ timeout: 15_000 });
+            await expect(stopButton).toBeVisible();
+            await expect(operatorPanel.getByTestId("operator-answer-text")).toContainText(
+              "........",
+              { timeout: 25_000 },
+            );
+            // Streamed text is visible while Stop is still active.
+            await expect(stopButton).toBeVisible();
+            await stopButton.click();
+            await expect(operatorPanel.getByTestId("operator-turn-cancelled")).toBeVisible({
+              timeout: 15_000,
+            });
+            await expect(operatorPanel.getByText("Stopped.")).toBeVisible();
+            await expect(stopButton).toHaveCount(0);
+
+            // Reset after stopping before proceeding to completed plan/apply/receipt and promotion.
+            await operatorPanel.getByRole("button", { name: "Reset" }).click();
+            await expect(operatorPanel.getByTestId("operator-turn-counter")).toContainText(
+              "0 / 6 turns",
+            );
+
+            // 4b. Completed Operator turn -> ActionProposalCard via UiBlockStream -> operator.apply_plan.
             await operatorPanel.getByRole("textbox").fill("Inspect company and draft a budget");
             await operatorPanel.getByRole("button", { name: "Ask" }).click();
 

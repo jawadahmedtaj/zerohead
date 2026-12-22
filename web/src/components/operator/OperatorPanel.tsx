@@ -40,8 +40,12 @@ export function OperatorPanel({
   const { connection } = useApi();
   const navigate = useNavigate();
   const [draft, setDraft] = useState(initialPrompt ?? "");
+  const [liveAnnouncement, setLiveAnnouncement] = useState("");
   const inputRef = useRef<HTMLInputElement | null>(null);
+  const transcriptRef = useRef<HTMLDivElement | null>(null);
   const transcriptEndRef = useRef<HTMLDivElement | null>(null);
+  const pinnedToBottomRef = useRef(true);
+  const prevTurnStatusesRef = useRef<Map<string, string>>(new Map());
 
   useEffect(() => {
     if (initialPrompt !== undefined) {
@@ -54,9 +58,45 @@ export function OperatorPanel({
     inputRef.current?.focus({ preventScroll: true });
   }, []);
 
+  // Auto-scroll only while pinned near the bottom; respect manual scroll-up during long streams.
   useEffect(() => {
+    if (!pinnedToBottomRef.current) return;
     transcriptEndRef.current?.scrollIntoView?.({ block: "nearest" });
   }, [session.turns]);
+
+  // Announce turn completion, stop, or failure accessibly via a polite live region.
+  useEffect(() => {
+    const prevMap = prevTurnStatusesRef.current;
+    for (const turn of session.turns) {
+      const prevStatus = prevMap.get(turn.localId);
+      if (prevStatus === "streaming" && turn.status !== "streaming") {
+        if (turn.status === "completed") {
+          const cards = turn.blocks.length;
+          setLiveAnnouncement(
+            cards > 0
+              ? `Operator response complete with ${cards} ${cards === 1 ? "card" : "cards"}.`
+              : "Operator response complete.",
+          );
+        } else if (turn.status === "cancelled") {
+          setLiveAnnouncement("Operator response stopped.");
+        } else if (turn.status === "failed") {
+          setLiveAnnouncement(turn.error ? `Operator error: ${turn.error}` : "Operator response failed.");
+        }
+      }
+    }
+    const nextMap = new Map<string, string>();
+    for (const turn of session.turns) {
+      nextMap.set(turn.localId, turn.status);
+    }
+    prevTurnStatusesRef.current = nextMap;
+  }, [session.turns]);
+
+  function handleTranscriptScroll() {
+    const el = transcriptRef.current;
+    if (!el) return;
+    const distanceFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
+    pinnedToBottomRef.current = distanceFromBottom <= 32;
+  }
 
   const configured = isOperatorConfigured(configView?.config);
   const offline = connection.state !== "connected";
@@ -64,8 +104,10 @@ export function OperatorPanel({
     () => ({
       apply: session.applyPlan,
       dismiss: session.dismissPlan,
+      getPlanState: session.getPlanState,
+      setPlanSelection: session.setPlanSelection,
     }),
-    [session.applyPlan, session.dismissPlan],
+    [session.applyPlan, session.dismissPlan, session.getPlanState, session.setPlanSelection],
   );
 
   const summary = useMemo(
@@ -82,6 +124,7 @@ export function OperatorPanel({
     event.preventDefault();
     const trimmed = draft.trim();
     if (!trimmed || !configured || !session.canAskMore) return;
+    pinnedToBottomRef.current = true;
     setDraft("");
     await session.ask(trimmed);
   }
@@ -176,7 +219,13 @@ export function OperatorPanel({
       ) : null}
 
       {session.turns.length > 0 ? (
-        <div className="operator-transcript" aria-label="Operator conversation">
+        <div
+          ref={transcriptRef}
+          className="operator-transcript"
+          aria-label="Operator conversation"
+          data-testid="operator-transcript"
+          onScroll={handleTranscriptScroll}
+        >
           {session.turns.map((turn) => (
             <section
               key={turn.localId}
@@ -186,24 +235,6 @@ export function OperatorPanel({
               <p className="operator-question">{turn.prompt}</p>
 
               <div className="operator-answer">
-                {turn.status === "streaming" ? (
-                  <div className="operator-stream-header">
-                    <span className="operator-stream-indicator">
-                      <span className="operator-stream-dot" aria-hidden="true" />
-                      <span className="operator-stream-label">Inspecting company…</span>
-                    </span>
-                    <button
-                      type="button"
-                      className="btn"
-                      disabled={session.isCancelling}
-                      onClick={() => void session.cancel()}
-                    >
-                      <Square className="icon" aria-hidden="true" />
-                      <span>{session.isCancelling ? "Stopping…" : "Stop"}</span>
-                    </button>
-                  </div>
-                ) : null}
-
                 {turn.text ? (
                   <pre className="operator-answer-text" data-testid="operator-answer-text">
                     {turn.text}
@@ -240,6 +271,33 @@ export function OperatorPanel({
           waits for your confirmation.
         </p>
       ) : null}
+
+      {session.isStreaming ? (
+        <div className="operator-stream-header operator-stream-bar" data-testid="operator-stream-bar">
+          <span className="operator-stream-indicator">
+            <span className="operator-stream-dot" aria-hidden="true" />
+            <span className="operator-stream-label">Inspecting company…</span>
+          </span>
+          <button
+            type="button"
+            className="btn"
+            disabled={session.isCancelling}
+            onClick={() => void session.cancel()}
+          >
+            <Square className="icon" aria-hidden="true" />
+            <span>{session.isCancelling ? "Stopping…" : "Stop"}</span>
+          </button>
+        </div>
+      ) : null}
+
+      <p
+        className="sr-only"
+        role="status"
+        aria-live="polite"
+        data-testid="operator-live-announcement"
+      >
+        {liveAnnouncement}
+      </p>
 
       {session.canPromote ? (
         <div className="operator-promote-bar" data-testid="operator-promote-bar">

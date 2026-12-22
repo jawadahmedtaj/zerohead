@@ -17,6 +17,22 @@ export const THEME_KEY = "zerohead.theme";
 /** The page colour of each theme (the working state), for the browser's bar. */
 export const THEME_PAGE = { dark: "#191917", light: "#f3f1ec" } as const;
 
+const themeListeners = new Set<() => void>();
+
+function notifyThemeListeners(): void {
+  for (const listener of themeListeners) {
+    listener();
+  }
+}
+
+/** Subscribe to programmatic theme/design updates (e.g. WorkspaceBar's Switch theme). */
+export function subscribeTheme(listener: () => void): () => void {
+  themeListeners.add(listener);
+  return () => {
+    themeListeners.delete(listener);
+  };
+}
+
 export function storedDesign(): DesignChoice {
   return readStorage(DESIGN_KEY) === "alpine" ? "alpine" : "classic";
 }
@@ -28,6 +44,7 @@ export function setDesign(choice: DesignChoice): void {
   else root.dataset.design = choice;
   const mode = root.dataset.theme;
   applyTheme(mode === "light" || mode === "dark" ? mode : "system");
+  notifyThemeListeners();
 }
 
 export function storedTheme(): ThemeChoice {
@@ -49,6 +66,7 @@ export function applyTheme(choice: ThemeChoice, root: HTMLElement = document.doc
 export function setTheme(choice: ThemeChoice): void {
   writeStorage(THEME_KEY, choice === "system" ? null : choice);
   applyTheme(choice);
+  notifyThemeListeners();
 }
 
 if (storedDesign() === "alpine") document.documentElement.dataset.design = "alpine";

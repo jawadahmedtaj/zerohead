@@ -36,12 +36,14 @@ import type { Agent, CompanyId, MemorySearchHit, Task } from "../api/types";
 import { formatErrorMessage } from "../lib/errors";
 import { memoryPageHref } from "../lib/memory";
 import {
+  classifyOperatorIntent,
   fuzzyScore,
   isOperatorConfigured,
   OPERATOR_DISABLED_COPY,
 } from "../lib/operator";
 import { OPERATOR_SETTINGS_PATH, SETTINGS_SECTIONS } from "../lib/settings";
 import { setTheme } from "../lib/theme";
+import { useSwitchCompany } from "../lib/useSwitchCompany";
 import type { CommandBarOpenOptions } from "./CommandBarContext";
 import { visibleMoreItems } from "./MoreMenu";
 import { OperatorPanel } from "./operator/OperatorPanel";
@@ -73,7 +75,7 @@ function isCurrentThemeLight(): boolean {
   const explicit = document.documentElement.dataset.theme;
   if (explicit === "light") return true;
   if (explicit === "dark") return false;
-  return window.matchMedia?.("(prefers-color-scheme: light)").matches ?? false;
+  return window.matchMedia?.("(prefers-color-scheme: light)")?.matches ?? false;
 }
 
 interface Destination {
@@ -91,6 +93,7 @@ interface QuickAction {
 
 export interface CommandBarOpenRequest extends CommandBarOpenOptions {
   seq: number;
+  companyId: CompanyId | null;
 }
 
 interface WorkspaceBarProps {
@@ -100,6 +103,7 @@ interface WorkspaceBarProps {
   agents: Agent[];
   tasks: Task[];
   openRequest?: CommandBarOpenRequest | null;
+  onConsumeOpenRequest?: (seq: number) => void;
 }
 
 /**
@@ -113,8 +117,10 @@ export function WorkspaceBar({
   agents,
   tasks,
   openRequest,
+  onConsumeOpenRequest,
 }: WorkspaceBarProps) {
-  const { client, connection, setActiveCompanyId } = useApi();
+  const { client, connection } = useApi();
+  const switchCompany = useSwitchCompany();
   const { pathname } = useLocation();
   const navigate = useNavigate();
 
@@ -128,14 +134,21 @@ export function WorkspaceBar({
   const [commandStatus, setCommandStatus] = useState<string | null>(null);
   const [confirmPauseCompanyId, setConfirmPauseCompanyId] = useState<CompanyId | null>(null);
   const [pausingRoutines, setPausingRoutines] = useState(false);
+  const [routinesStaleAfterDisconnect, setRoutinesStaleAfterDisconnect] = useState(false);
 
-  const confirmPauseRoutines = Boolean(companyId) && confirmPauseCompanyId === companyId;
+  const confirmPauseRoutines =
+    Boolean(companyId) &&
+    confirmPauseCompanyId === companyId &&
+    connection.state === "connected";
 
   const recallSeq = useRef(0);
   const resultsRef = useRef<HTMLDivElement | null>(null);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
   const cancelPauseBtnRef = useRef<HTMLButtonElement | null>(null);
   const lastOpenSeqRef = useRef(0);
+  const connectedRef = useRef(connection.state === "connected");
+  connectedRef.current = connection.state === "connected";
+  const routinesRefetchInFlightRef = useRef(false);
 
   const server = connection.server;
   const canCapture = !!companyId && hasQuickCapture(server);
@@ -156,13 +169,18 @@ export function WorkspaceBar({
     operatorSupported && operatorConfigured && Boolean(companyId) && connection.state === "connected";
 
   const trimmedQuery = query.trim();
+  const recallPending =
+    searchOpen &&
+    drawerMode === "search" &&
+    canRecall &&
+    trimmedQuery.length >= 2 &&
+    (recallState.companyId !== companyId || recallState.query !== trimmedQuery);
   const visibleRecallHits =
     searchOpen &&
     drawerMode === "search" &&
     canRecall &&
     trimmedQuery.length >= 2 &&
-    recallState.companyId === companyId &&
-    recallState.query === trimmedQuery
+    !recallPending
       ? recallState.hits
       : [];
 
@@ -224,15 +242,44 @@ export function WorkspaceBar({
     setCommandStatus(null);
   }, [companyId]);
 
+  // Require fresh online routines data after any disconnect; close open Pause confirmation offline.
+  const refetchRoutines = routinesQuery.refetch;
+  useEffect(() => {
+    if (connection.state !== "connected") {
+      setConfirmPauseCompanyId(null);
+      setRoutinesStaleAfterDisconnect(true);
+      routinesRefetchInFlightRef.current = false;
+      return;
+    }
+    if (
+      routinesStaleAfterDisconnect &&
+      searchOpen &&
+      companyId &&
+      hasRoutines(server) &&
+      !routinesRefetchInFlightRef.current
+    ) {
+      routinesRefetchInFlightRef.current = true;
+      void refetchRoutines().then((res) => {
+        routinesRefetchInFlightRef.current = false;
+        if (!res.isError && connectedRef.current) {
+          setRoutinesStaleAfterDisconnect(false);
+        }
+      });
+    }
+  }, [connection.state, routinesStaleAfterDisconnect, searchOpen, companyId, server, refetchRoutines]);
+
   // Handle external open requests (e.g. Home quick-task dock's "Ask / Plan" toggle).
+  // Bound to the originating company and consumed immediately so remounts never replay stale drafts.
   useEffect(() => {
     if (!openRequest || openRequest.seq === lastOpenSeqRef.current) return;
     lastOpenSeqRef.current = openRequest.seq;
+    onConsumeOpenRequest?.(openRequest.seq);
+    if (openRequest.companyId !== companyId) return;
     open("search", {
       drawer: openRequest.mode === "operator" ? "operator" : "search",
       initialPrompt: openRequest.initialPrompt,
     });
-  }, [openRequest, open]);
+  }, [openRequest, companyId, onConsumeOpenRequest, open]);
 
   useEffect(() => {
     if (dialog === null) {
@@ -346,9 +393,15 @@ export function WorkspaceBar({
     return () => window.removeEventListener("keydown", shortcut);
   }, [canCapture, open]);
 
+  const routinesOnlineReady =
+    connection.state === "connected" &&
+    routinesQuery.isSuccess &&
+    !routinesQuery.isFetching &&
+    !routinesStaleAfterDisconnect;
+
   const activeRoutines = useMemo(
-    () => (routinesQuery.data ?? []).filter((r) => !r.paused),
-    [routinesQuery.data],
+    () => (routinesOnlineReady ? (routinesQuery.data ?? []).filter((r) => !r.paused) : []),
+    [routinesOnlineReady, routinesQuery.data],
   );
 
   const quickActions = useMemo<QuickAction[]>(() => {
@@ -387,24 +440,43 @@ export function WorkspaceBar({
       },
     });
     if (companyId && hasRoutines(server)) {
+      const offline = connection.state !== "connected";
       actions.push({
         id: "pause_all_routines",
         label: "Pause all routines",
-        meta: routinesQuery.isError
-          ? "Error"
-          : activeRoutines.length > 0
-            ? `${activeRoutines.length} active`
-            : "Action",
+        meta: offline
+          ? "Offline"
+          : routinesQuery.isError
+            ? "Error"
+            : !routinesOnlineReady
+              ? "Loading"
+              : activeRoutines.length > 0
+                ? `${activeRoutines.length} active`
+                : "Action",
         run: () => {
           setCommandStatus(null);
-          if (routinesQuery.isLoading) {
-            setCommandStatus("Loading routines… try again in a moment.");
+          if (connection.state !== "connected") {
+            setConfirmPauseCompanyId(null);
+            setCommandStatus("Offline. Reconnect to load current routines before pausing.");
             return;
           }
           if (routinesQuery.isError) {
             setCommandStatus(
               formatErrorMessage(routinesQuery.error, "Could not load routines."),
             );
+            return;
+          }
+          if (!routinesOnlineReady) {
+            if (!routinesQuery.isFetching && !routinesRefetchInFlightRef.current) {
+              routinesRefetchInFlightRef.current = true;
+              void routinesQuery.refetch().then((res) => {
+                routinesRefetchInFlightRef.current = false;
+                if (!res.isError && connectedRef.current) {
+                  setRoutinesStaleAfterDisconnect(false);
+                }
+              });
+            }
+            setCommandStatus("Loading current routines… try again in a moment.");
             return;
           }
           if (activeRoutines.length === 0) {
@@ -419,10 +491,10 @@ export function WorkspaceBar({
   }, [
     companyId,
     server,
+    connection.state,
+    routinesOnlineReady,
     activeRoutines.length,
-    routinesQuery.isLoading,
-    routinesQuery.isError,
-    routinesQuery.error,
+    routinesQuery,
     close,
     navigate,
   ]);
@@ -430,9 +502,19 @@ export function WorkspaceBar({
   async function executePauseAllRoutines() {
     if (!companyId || confirmPauseCompanyId !== companyId || pausingRoutines) return;
     const targetCompanyId = companyId;
+    if (!connectedRef.current || connection.state !== "connected") {
+      setConfirmPauseCompanyId(null);
+      setCommandStatus("Offline. Reconnect to load current routines before pausing.");
+      return;
+    }
     if (routinesQuery.isError) {
       setConfirmPauseCompanyId(null);
       setCommandStatus(formatErrorMessage(routinesQuery.error, "Could not load routines."));
+      return;
+    }
+    if (!routinesOnlineReady) {
+      setConfirmPauseCompanyId(null);
+      setCommandStatus("Loading current routines… try again in a moment.");
       return;
     }
     if (activeRoutines.length === 0) {
@@ -445,6 +527,10 @@ export function WorkspaceBar({
     let paused = 0;
     let firstError: string | null = null;
     for (const routine of activeRoutines) {
+      if (!connectedRef.current) {
+        firstError = "Connection lost before pausing all routines.";
+        break;
+      }
       try {
         await pauseRoutine.mutateAsync({ company_id: targetCompanyId, routine_id: routine.id });
         paused += 1;
@@ -591,6 +677,71 @@ export function WorkspaceBar({
     visibleRecallHits,
   ]);
 
+  const exactLocalMatch = useMemo<
+    | { kind: "action"; action: QuickAction }
+    | { kind: "route"; to: string }
+    | { kind: "company"; id: CompanyId }
+    | null
+  >(() => {
+    if (!trimmedQuery) return null;
+    const lower = trimmedQuery.toLowerCase();
+
+    // 1. Deterministic quick commands always win (never incur inference).
+    const exactAction = quickActions.find((a) => a.label.toLowerCase() === lower);
+    if (exactAction) return { kind: "action", action: exactAction };
+
+    // 2. Exact local targets (screens, agents, raw or numbered task titles, routines,
+    //    connectors, memory pages, notes/people recall hits, and companies) always stay local.
+    const exactRoute =
+      matchedLocal.screens.find((s) => s.label.toLowerCase() === lower)?.to ??
+      matchedLocal.agents.find((a) => a.label.toLowerCase() === lower)?.to ??
+      matchedLocal.tasks.find(
+        (t) => t.label.toLowerCase() === lower || t.rawTitle.toLowerCase() === lower,
+      )?.to ??
+      matchedLocal.routines.find((r) => r.label.toLowerCase() === lower)?.to ??
+      matchedLocal.connectors.find((c) => c.label.toLowerCase() === lower)?.to ??
+      matchedLocal.memory.find(
+        (m) => m.label.toLowerCase() === lower || (m.meta ?? "").toLowerCase() === lower,
+      )?.to ??
+      (() => {
+        const hit = visibleRecallHits.find(
+          (h) => h.title.toLowerCase() === lower || h.path.toLowerCase() === lower,
+        );
+        return hit ? memoryPageHref(hit.path) : undefined;
+      })();
+    if (exactRoute) return { kind: "route", to: exactRoute };
+
+    const exactCompany = matchedLocal.companies.find((c) => c.name.toLowerCase() === lower);
+    if (exactCompany) return { kind: "company", id: exactCompany.id };
+
+    return null;
+  }, [trimmedQuery, quickActions, matchedLocal, visibleRecallHits]);
+
+  const localSourcesLoading =
+    searchOpen &&
+    drawerMode === "search" &&
+    Boolean(companyId) &&
+    connection.state === "connected" &&
+    ((hasRoutines(server) && routinesQuery.isPending) ||
+      connectorsQuery.isPending ||
+      memoryPagesQuery.isPending);
+
+  const operatorEnterIntent = useMemo(
+    () => classifyOperatorIntent(trimmedQuery),
+    [trimmedQuery],
+  );
+
+  // Single source of truth for both Enter dispatch and the visible "Enter" affordance.
+  // Never fires on partial local matches, ambiguous noun phrases, or while local sources /
+  // debounced recall are still loading for non-question instructions.
+  const enterWillAskOperator =
+    operatorReady &&
+    trimmedQuery.length > 0 &&
+    exactLocalMatch === null &&
+    matchedLocal.total === 0 &&
+    (operatorEnterIntent === "question" ||
+      (operatorEnterIntent === "instruction" && !recallPending && !localSourcesLoading));
+
   function openOperatorWithPrompt(promptText: string) {
     if (!operatorSupported) return;
     setConfirmPauseCompanyId(null);
@@ -633,65 +784,22 @@ export function WorkspaceBar({
 
     if (event.key === "Enter" && document.activeElement === searchInputRef.current) {
       if (!trimmedQuery) return;
-      const lower = trimmedQuery.toLowerCase();
-
-      // 1. Deterministic quick commands always win (never incur inference).
-      const exactAction = quickActions.find((a) => a.label.toLowerCase() === lower);
-      if (exactAction) {
+      if (exactLocalMatch) {
         event.preventDefault();
-        exactAction.run();
-        return;
-      }
-
-      // 2. Exact local targets (screens, companies, agents, raw or numbered task titles,
-      //    routines, connectors, memory pages, and notes/people recall hits) always stay local.
-      const exactRoute =
-        matchedLocal.screens.find((s) => s.label.toLowerCase() === lower)?.to ??
-        matchedLocal.agents.find((a) => a.label.toLowerCase() === lower)?.to ??
-        matchedLocal.tasks.find(
-          (t) => t.label.toLowerCase() === lower || t.rawTitle.toLowerCase() === lower,
-        )?.to ??
-        matchedLocal.routines.find((r) => r.label.toLowerCase() === lower)?.to ??
-        matchedLocal.connectors.find((c) => c.label.toLowerCase() === lower)?.to ??
-        matchedLocal.memory.find(
-          (m) => m.label.toLowerCase() === lower || (m.meta ?? "").toLowerCase() === lower,
-        )?.to ??
-        (() => {
-          const hit = visibleRecallHits.find(
-            (h) => h.title.toLowerCase() === lower || h.path.toLowerCase() === lower,
-          );
-          return hit ? memoryPageHref(hit.path) : undefined;
-        })();
-      if (exactRoute) {
-        event.preventDefault();
-        close(true);
-        void navigate(exactRoute);
-        return;
-      }
-      const exactCompany = matchedLocal.companies.find((c) => c.name.toLowerCase() === lower);
-      if (exactCompany) {
-        event.preventDefault();
-        setActiveCompanyId(exactCompany.id);
-        close(true);
-        return;
-      }
-
-      // 3. Genuine natural-language Enter triggers Operator ONLY when Operator is ready.
-      //    Single-word or short unmatched terms (e.g. typos) stay strictly local.
-      if (operatorReady) {
-        const words = trimmedQuery.split(/\s+/).filter(Boolean);
-        const isQuestion = trimmedQuery.endsWith("?") && trimmedQuery.length >= 3;
-        const isMultiWordUnmatched = words.length >= 3 && matchedLocal.total === 0;
-        const isExplicitNlSentence =
-          words.length >= 4 &&
-          /^(why|what|how|who|when|where|which|show|list|compare|explain|summarize|create|set|pause|resume|spin|draft|plan|check|find|give|move|update|hire|raise|lower)\b/i.test(
-            trimmedQuery,
-          );
-        if (isQuestion || isMultiWordUnmatched || isExplicitNlSentence) {
-          event.preventDefault();
-          openOperatorWithPrompt(trimmedQuery);
-          return;
+        if (exactLocalMatch.kind === "action") {
+          exactLocalMatch.action.run();
+        } else if (exactLocalMatch.kind === "route") {
+          close(true);
+          void navigate(exactLocalMatch.to);
+        } else {
+          switchCompany(exactLocalMatch.id, { onBeforeConfirm: () => close(true) });
         }
+        return;
+      }
+
+      if (enterWillAskOperator) {
+        event.preventDefault();
+        openOperatorWithPrompt(trimmedQuery);
       }
     }
   }
@@ -765,10 +873,16 @@ export function WorkspaceBar({
         ) : null}
 
         {!hasAnyLocal ? (
-          <p role="status">
-            {operatorReady
-              ? "No local matches. Ask a question or use Ask / Plan."
-              : "No matches found."}
+          <p role="status" data-testid="workspace-local-empty">
+            {(recallPending || localSourcesLoading) && !enterWillAskOperator
+              ? localSourcesLoading
+                ? "Searching workspace…"
+                : "Searching notes and people…"
+              : enterWillAskOperator
+                ? "No local matches. Press Enter to ask Operator."
+                : operatorReady
+                  ? "No local matches. Use Ask / Plan or select Ask Operator below."
+                  : "No matches found."}
           </p>
         ) : (
           <>
@@ -804,8 +918,7 @@ export function WorkspaceBar({
                     type="button"
                     data-command-item="true"
                     onClick={() => {
-                      setActiveCompanyId(company.id);
-                      close(true);
+                      switchCompany(company.id, { onBeforeConfirm: () => close(true) });
                     }}
                   >
                     <span className="workspace-hit-label">
@@ -882,11 +995,18 @@ export function WorkspaceBar({
               type="button"
               data-command-item="true"
               data-testid="ask-operator-action"
+              data-enter-default={enterWillAskOperator ? "true" : undefined}
+              className={enterWillAskOperator ? "workspace-enter-default" : undefined}
               onClick={() => openOperatorWithPrompt(trimmedQuery)}
             >
               <span className="workspace-hit-label">
                 <Compass className="icon" aria-hidden="true" />
                 <span>Ask Operator: {trimmedQuery}</span>
+                {enterWillAskOperator ? (
+                  <kbd className="workspace-enter-hint" data-testid="operator-enter-hint">
+                    Enter
+                  </kbd>
+                ) : null}
               </span>
               <ChevronRight className="icon" aria-hidden="true" />
             </button>

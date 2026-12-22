@@ -2,18 +2,20 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { useOperatorApplyPlan, useOperatorPromote } from "../../api/hooks";
 import { useApi } from "../../api/provider";
 import { hasOperator } from "../../api/serverInfo";
-import type {
-  CompanyId,
-  OperatorCompletedEvent,
-  OperatorDeltaEvent,
-  OperatorFailedEvent,
-  StandaloneChatSummary,
-  UiBlockId,
-  UiBlockRecord,
-  UiBlocksResolveResult,
+import {
+  isApiError,
+  type CompanyId,
+  type OperatorCompletedEvent,
+  type OperatorDeltaEvent,
+  type OperatorFailedEvent,
+  type StandaloneChatSummary,
+  type UiBlockId,
+  type UiBlockRecord,
+  type UiBlocksResolveResult,
 } from "../../api/types";
 import { formatErrorMessage } from "../../lib/errors";
 import { MAX_OPERATOR_TURNS } from "../../lib/operator";
+import type { ActionProposalDraftState } from "../ui-blocks";
 
 export type OperatorTurnStatus = "streaming" | "completed" | "failed" | "cancelled";
 
@@ -46,6 +48,42 @@ interface PendingAskRef {
   cancelRequested: boolean;
 }
 
+const UNCERTAIN_APPLY_WARNING =
+  "Connection lost or timed out while applying this plan. Selected changes may have been saved — check your company state before proceeding.";
+
+function isUncertainApplyError(err: unknown): boolean {
+  if (isApiError(err)) {
+    if (err.code !== "internal") return false;
+    return (
+      /your change may have been saved/i.test(err.message) ||
+      /connection lost/i.test(err.message) ||
+      /timed out/i.test(err.message) ||
+      /disconnected from server/i.test(err.message)
+    );
+  }
+  if (err instanceof Error) {
+    return (
+      /your change may have been saved/i.test(err.message) ||
+      /connection lost/i.test(err.message) ||
+      /timed out/i.test(err.message)
+    );
+  }
+  return false;
+}
+
+function isSessionUnavailableError(err: unknown): boolean {
+  if (isApiError(err)) {
+    return (
+      err.code === "conflict" &&
+      /operator session or plan unavailable/i.test(err.message)
+    );
+  }
+  if (err instanceof Error) {
+    return /operator session or plan unavailable/i.test(err.message);
+  }
+  return false;
+}
+
 export interface OperatorSessionState {
   sessionId: string | null;
   turns: OperatorTurn[];
@@ -68,14 +106,17 @@ export interface OperatorSessionState {
     forceOnDrift: boolean;
   }) => Promise<UiBlocksResolveResult>;
   dismissPlan: (blockId: UiBlockId) => void;
+  getPlanState: (blockId: UiBlockId) => ActionProposalDraftState | undefined;
+  setPlanSelection: (blockId: UiBlockId, selectedOpIndices: number[]) => void;
   promote: () => Promise<StandaloneChatSummary | null>;
 }
 
 /**
  * Manages a single connection-scoped, company-scoped ephemeral Operator drawer session.
  * Handles out-of-order early events, strict session/turn/company filtering, cancellation,
- * up to 6 turns, plan application with local state updates, promotion, and safe resets
- * across company or connection changes.
+ * up to 6 turns, persistent per-plan selection/drift/pending state across drawer transitions,
+ * uncertain-apply warnings on mid-apply disconnects, idle/config expiry conflicts,
+ * promotion, and safe resets across company or connection changes.
  */
 export function useOperatorSession(companyId: CompanyId | null): OperatorSessionState {
   const { client, connection } = useApi();
@@ -89,6 +130,7 @@ export function useOperatorSession(companyId: CompanyId | null): OperatorSession
   const [promotedChatId, setPromotedChatId] = useState<string | null>(null);
   const [promoteError, setPromoteError] = useState<string | null>(null);
   const [sessionExpiredNotice, setSessionExpiredNotice] = useState<string | null>(null);
+  const [planStates, setPlanStates] = useState<Record<UiBlockId, ActionProposalDraftState>>({});
 
   const sessionIdRef = useRef<string | null>(null);
   const turnsUsedRef = useRef(0);
@@ -98,15 +140,19 @@ export function useOperatorSession(companyId: CompanyId | null): OperatorSession
   const companyIdRef = useRef<CompanyId | null>(companyId);
   const activeTurnRef = useRef<ActiveTurnRef | null>(null);
   const pendingAskRef = useRef<PendingAskRef | null>(null);
+  const pendingApplyPlanIdsRef = useRef<Set<UiBlockId>>(new Set());
+  const uncertainApplyPlanIdsRef = useRef<Set<UiBlockId>>(new Set());
   const earlyEventsRef = useRef<Map<string, BufferedOperatorEvent[]>>(new Map());
   const genRef = useRef(0);
   const localSeqRef = useRef(0);
   const prevConnectedRef = useRef(connection.state === "connected");
+  const connectedRef = useRef(connection.state === "connected");
 
   sessionIdRef.current = sessionId;
   turnsUsedRef.current = turnsUsed;
   promotedChatIdRef.current = promotedChatId;
   companyIdRef.current = companyId;
+  connectedRef.current = connection.state === "connected";
 
   const isStreaming = turns.some((t) => t.status === "streaming");
 
@@ -226,11 +272,84 @@ export function useOperatorSession(companyId: CompanyId | null): OperatorSession
     [],
   );
 
+  const expireSession = useCallback(
+    (
+      notice: string,
+      options?: {
+        failedLocalId?: string | null;
+        failedMessage?: string;
+        uncertainPlanIds?: ReadonlySet<UiBlockId>;
+      },
+    ) => {
+      const uncertainIds = options?.uncertainPlanIds;
+      genRef.current += 1;
+      activeTurnRef.current = null;
+      pendingAskRef.current = null;
+      pendingApplyPlanIdsRef.current.clear();
+      earlyEventsRef.current.clear();
+      sessionIdRef.current = null;
+      turnsUsedRef.current = 0;
+      promotedChatIdRef.current = null;
+      promotingRef.current = false;
+      sessionExpiredRef.current = true;
+
+      setSessionId(null);
+      setTurnsUsed(0);
+      setIsCancelling(false);
+      setPromotedChatId(null);
+      setPromoteError(null);
+      setSessionExpiredNotice(notice);
+
+      if (uncertainIds && uncertainIds.size > 0) {
+        setPlanStates((prev) => {
+          const next: Record<UiBlockId, ActionProposalDraftState> = {};
+          for (const planId of uncertainIds) {
+            uncertainApplyPlanIdsRef.current.add(planId);
+            next[planId] = {
+              selectedIndices: prev[planId]?.selectedIndices,
+              drift: null,
+              pending: false,
+              error: null,
+              uncertainOutcome: UNCERTAIN_APPLY_WARNING,
+            };
+          }
+          return next;
+        });
+      } else {
+        uncertainApplyPlanIdsRef.current.clear();
+        setPlanStates({});
+      }
+
+      const expiredAt = Date.now();
+      setTurns((prev) =>
+        prev.map((t) => ({
+          ...t,
+          blocks: t.blocks.map((block) => {
+            if (block.status !== "active") return block;
+            if (uncertainIds?.has(block.id)) return block;
+            return { ...block, status: "expired", resolved_at: expiredAt };
+          }),
+          ...(options?.failedLocalId &&
+          t.localId === options.failedLocalId &&
+          t.status === "streaming"
+            ? {
+                status: "failed" as const,
+                error: options.failedMessage ?? notice,
+              }
+            : {}),
+        })),
+      );
+    },
+    [],
+  );
+
   const reset = useCallback(() => {
     const active = activeTurnRef.current;
     genRef.current += 1;
     activeTurnRef.current = null;
     pendingAskRef.current = null;
+    pendingApplyPlanIdsRef.current.clear();
+    uncertainApplyPlanIdsRef.current.clear();
     earlyEventsRef.current.clear();
     sessionIdRef.current = null;
     turnsUsedRef.current = 0;
@@ -244,6 +363,7 @@ export function useOperatorSession(companyId: CompanyId | null): OperatorSession
     setPromotedChatId(null);
     setPromoteError(null);
     setSessionExpiredNotice(null);
+    setPlanStates({});
     cancelBestEffort(client, active);
   }, [client, cancelBestEffort]);
 
@@ -255,6 +375,8 @@ export function useOperatorSession(companyId: CompanyId | null): OperatorSession
       genRef.current += 1;
       activeTurnRef.current = null;
       pendingAskRef.current = null;
+      pendingApplyPlanIdsRef.current.clear();
+      uncertainApplyPlanIdsRef.current.clear();
       earlyEventsRef.current.clear();
       sessionIdRef.current = null;
       turnsUsedRef.current = 0;
@@ -268,62 +390,46 @@ export function useOperatorSession(companyId: CompanyId | null): OperatorSession
       setPromotedChatId(null);
       setPromoteError(null);
       setSessionExpiredNotice(null);
+      setPlanStates({});
       cancelBestEffort(boundClient, active);
     };
   }, [companyId, client, cancelBestEffort]);
 
-  // Connection-scoped sessions and active plans expire immediately if the WebSocket drops.
+  // Connection-scoped sessions and unapplied plans expire immediately if the WebSocket drops.
+  // Any plan whose Apply RPC was in flight or rejected due to socket loss retains an explicit
+  // uncertain-outcome warning (regardless of whether ws.ts rejected before React's effect ran),
+  // instead of collapsing to "Proposal expired", and is never auto-replayed.
   useEffect(() => {
     const isNowConnected = connection.state === "connected";
     if (prevConnectedRef.current && !isNowConnected) {
       const active = activeTurnRef.current;
       const pending = pendingAskRef.current;
+      const allUncertain = new Set<UiBlockId>([
+        ...pendingApplyPlanIdsRef.current,
+        ...uncertainApplyPlanIdsRef.current,
+      ]);
       const hadSession =
         Boolean(active) ||
         Boolean(pending) ||
+        allUncertain.size > 0 ||
         sessionIdRef.current !== null ||
         turnsUsedRef.current > 0;
       if (hadSession) {
-        genRef.current += 1;
         const failedLocalId = active?.localId ?? pending?.localId ?? null;
-        activeTurnRef.current = null;
-        pendingAskRef.current = null;
-        earlyEventsRef.current.clear();
-        sessionIdRef.current = null;
-        turnsUsedRef.current = 0;
-        promotedChatIdRef.current = null;
-        promotingRef.current = false;
-        sessionExpiredRef.current = true;
-        setSessionId(null);
-        setTurnsUsed(0);
-        setIsCancelling(false);
-        setPromotedChatId(null);
-        setPromoteError(null);
-        setSessionExpiredNotice(
-          "Connection lost. The previous operator session and any unapplied plans expired. Reconnect to start a fresh conversation.",
-        );
-        const expiredAt = Date.now();
-        setTurns((prev) =>
-          prev.map((t) => ({
-            ...t,
-            blocks: t.blocks.map((block) =>
-              block.status === "active"
-                ? { ...block, status: "expired", resolved_at: expiredAt }
-                : block,
-            ),
-            ...(t.localId === failedLocalId && t.status === "streaming"
-              ? {
-                  status: "failed" as const,
-                  error:
-                    "Connection lost. This session expired; reconnect to start a fresh conversation.",
-                }
-              : {}),
-          })),
-        );
+        const notice =
+          allUncertain.size > 0
+            ? "Connection lost while applying a plan. Changes may have been saved — check your company state before proceeding. Other unapplied plans expired."
+            : "Connection lost. The previous operator session and any unapplied plans expired. Reconnect to start a fresh conversation.";
+        expireSession(notice, {
+          failedLocalId,
+          failedMessage:
+            "Connection lost. This session expired; reconnect to start a fresh conversation.",
+          uncertainPlanIds: allUncertain,
+        });
       }
     }
     prevConnectedRef.current = isNowConnected;
-  }, [connection.state]);
+  }, [connection.state, expireSession]);
 
   const ask = useCallback(
     async (rawPrompt: string) => {
@@ -340,7 +446,7 @@ export function useOperatorSession(companyId: CompanyId | null): OperatorSession
         return;
       }
 
-      // Starting a question after a disconnect/expiry begins a clean fresh conversation.
+      // Starting a question after a disconnect or server expiry begins a clean fresh conversation.
       const startingFreshAfterExpiry = sessionExpiredRef.current;
       if (!startingFreshAfterExpiry) {
         if (turnsUsedRef.current >= MAX_OPERATOR_TURNS || promotedChatIdRef.current) return;
@@ -355,6 +461,10 @@ export function useOperatorSession(companyId: CompanyId | null): OperatorSession
       setSessionExpiredNotice(null);
       setPromoteError(null);
       setIsCancelling(false);
+      if (startingFreshAfterExpiry) {
+        uncertainApplyPlanIdsRef.current.clear();
+        setPlanStates({});
+      }
       earlyEventsRef.current.clear();
       pendingAskRef.current = {
         companyId,
@@ -432,6 +542,17 @@ export function useOperatorSession(companyId: CompanyId | null): OperatorSession
         pendingAskRef.current = null;
         earlyEventsRef.current.clear();
         setIsCancelling(false);
+        if (expectedSessionId && isSessionUnavailableError(err)) {
+          expireSession(
+            "This operator session expired or was reset after a configuration change. Unapplied plans expired. Ask a new question to start a fresh conversation.",
+            {
+              failedLocalId: localId,
+              failedMessage:
+                "Previous operator session expired. Ask a new question to start fresh.",
+            },
+          );
+          return;
+        }
         const message = formatErrorMessage(err, "Could not start the operator turn.");
         setTurns((prev) =>
           prev.map((t) =>
@@ -448,6 +569,7 @@ export function useOperatorSession(companyId: CompanyId | null): OperatorSession
       promoteMutation.isPending,
       applyEventToTurn,
       cancelBestEffort,
+      expireSession,
     ],
   );
 
@@ -471,6 +593,26 @@ export function useOperatorSession(companyId: CompanyId | null): OperatorSession
     }
   }, [client, isCancelling]);
 
+  const getPlanState = useCallback(
+    (blockId: UiBlockId): ActionProposalDraftState | undefined => planStates[blockId],
+    [planStates],
+  );
+
+  const setPlanSelection = useCallback((blockId: UiBlockId, selectedOpIndices: number[]) => {
+    if (pendingApplyPlanIdsRef.current.has(blockId) || uncertainApplyPlanIdsRef.current.has(blockId)) {
+      return;
+    }
+    setPlanStates((prev) => ({
+      ...prev,
+      [blockId]: {
+        ...prev[blockId],
+        selectedIndices: selectedOpIndices,
+        drift: null,
+        error: null,
+      },
+    }));
+  }, []);
+
   const applyPlan = useCallback(
     async ({
       blockId,
@@ -484,27 +626,122 @@ export function useOperatorSession(companyId: CompanyId | null): OperatorSession
       if (!companyId) {
         throw new Error("Choose a company before applying a plan.");
       }
-      const res = await applyPlanMutation.mutateAsync({
-        company_id: companyId,
-        plan_id: blockId,
-        selected_op_indices: selectedOpIndices,
-        ...(forceOnDrift ? { force_on_drift: true } : {}),
-      });
-      if (!res.drifted) {
-        setTurns((prev) =>
-          prev.map((turn) => ({
-            ...turn,
-            blocks: turn.blocks.map((block) => (block.id === blockId ? res.block : block)),
-          })),
-        );
+      if (
+        pendingApplyPlanIdsRef.current.has(blockId) ||
+        uncertainApplyPlanIdsRef.current.has(blockId)
+      ) {
+        throw new Error("This proposal is already being applied.");
       }
-      return res;
+
+      const gen = genRef.current;
+      pendingApplyPlanIdsRef.current.add(blockId);
+      setPlanStates((prev) => ({
+        ...prev,
+        [blockId]: {
+          ...prev[blockId],
+          selectedIndices: selectedOpIndices,
+          pending: true,
+          error: null,
+        },
+      }));
+
+      try {
+        const res = await applyPlanMutation.mutateAsync({
+          company_id: companyId,
+          plan_id: blockId,
+          selected_op_indices: selectedOpIndices,
+          ...(forceOnDrift ? { force_on_drift: true } : {}),
+        });
+        pendingApplyPlanIdsRef.current.delete(blockId);
+        if (gen !== genRef.current) return res;
+
+        if (res.drifted) {
+          setPlanStates((prev) => ({
+            ...prev,
+            [blockId]: {
+              ...prev[blockId],
+              selectedIndices: selectedOpIndices,
+              drift: res.drift ?? { entries: [] },
+              pending: false,
+              error: null,
+            },
+          }));
+        } else {
+          setPlanStates((prev) => {
+            const next = { ...prev };
+            delete next[blockId];
+            return next;
+          });
+          setTurns((prev) =>
+            prev.map((turn) => ({
+              ...turn,
+              blocks: turn.blocks.map((block) => (block.id === blockId ? res.block : block)),
+            })),
+          );
+        }
+        return res;
+      } catch (err) {
+        const uncertain =
+          uncertainApplyPlanIdsRef.current.has(blockId) ||
+          !connectedRef.current ||
+          isUncertainApplyError(err);
+        if (uncertain) {
+          // Record uncertainty BEFORE removing from pendingApplyPlanIdsRef so that even when
+          // ws.ts rejectPendingOnLoss fires ahead of React's disconnect effect (or on timeout
+          // while connected), the card stays visibly uncertain, disabled, and never replays.
+          uncertainApplyPlanIdsRef.current.add(blockId);
+          pendingApplyPlanIdsRef.current.delete(blockId);
+          setPlanStates((prev) => ({
+            ...prev,
+            [blockId]: {
+              selectedIndices: prev[blockId]?.selectedIndices ?? selectedOpIndices,
+              drift: null,
+              pending: false,
+              error: null,
+              uncertainOutcome: UNCERTAIN_APPLY_WARNING,
+            },
+          }));
+          throw err;
+        }
+        pendingApplyPlanIdsRef.current.delete(blockId);
+        if (gen !== genRef.current) {
+          throw err;
+        }
+        if (isSessionUnavailableError(err)) {
+          expireSession(
+            "This operator session expired or was reset after a configuration change. Unapplied plans expired. Ask a new question to start a fresh conversation.",
+          );
+          throw err;
+        }
+        const message = formatErrorMessage(err, "Could not apply the proposed changes.");
+        setPlanStates((prev) => ({
+          ...prev,
+          [blockId]: {
+            ...prev[blockId],
+            selectedIndices: selectedOpIndices,
+            pending: false,
+            error: message,
+          },
+        }));
+        throw err;
+      }
     },
-    [companyId, applyPlanMutation],
+    [companyId, applyPlanMutation, expireSession],
   );
 
   const dismissPlan = useCallback((blockId: UiBlockId) => {
+    if (
+      pendingApplyPlanIdsRef.current.has(blockId) ||
+      uncertainApplyPlanIdsRef.current.has(blockId)
+    ) {
+      return;
+    }
     const resolvedAt = Date.now();
+    setPlanStates((prev) => {
+      const next = { ...prev };
+      delete next[blockId];
+      return next;
+    });
     setTurns((prev) =>
       prev.map((turn) => ({
         ...turn,
@@ -549,13 +786,19 @@ export function useOperatorSession(companyId: CompanyId | null): OperatorSession
       return chat;
     } catch (err) {
       if (gen === genRef.current) {
+        if (isSessionUnavailableError(err)) {
+          expireSession(
+            "This operator session expired or was reset after a configuration change. Unapplied plans expired. Ask a new question to start a fresh conversation.",
+          );
+          return null;
+        }
         setPromoteError(formatErrorMessage(err, "Could not continue in Chat."));
       }
       return null;
     } finally {
       promotingRef.current = false;
     }
-  }, [companyId, isStreaming, promoteMutation]);
+  }, [companyId, isStreaming, promoteMutation, expireSession]);
 
   const hasCompletedTurn = turns.some((t) => t.status === "completed");
   const canAskMore =
@@ -590,6 +833,8 @@ export function useOperatorSession(companyId: CompanyId | null): OperatorSession
     reset,
     applyPlan,
     dismissPlan,
+    getPlanState,
+    setPlanSelection,
     promote,
   };
 }

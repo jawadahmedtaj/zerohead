@@ -121,10 +121,23 @@ export function AppShell({ companies }: { companies: Company[] }) {
   const [addComputerOpen, setAddComputerOpen] = useState(false);
   const commandBarSeqRef = useRef(0);
   const [commandBarRequest, setCommandBarRequest] = useState<CommandBarOpenRequest | null>(null);
-  const openCommandBar = useCallback((options?: CommandBarOpenOptions) => {
-    commandBarSeqRef.current += 1;
-    setCommandBarRequest({ seq: commandBarSeqRef.current, ...options });
+  const openCommandBar = useCallback(
+    (options?: CommandBarOpenOptions) => {
+      commandBarSeqRef.current += 1;
+      setCommandBarRequest({
+        seq: commandBarSeqRef.current,
+        companyId: activeCompanyId,
+        ...options,
+      });
+    },
+    [activeCompanyId],
+  );
+  const consumeCommandBarRequest = useCallback((seq: number) => {
+    setCommandBarRequest((prev) => (prev && prev.seq === seq ? null : prev));
   }, []);
+  useEffect(() => {
+    setCommandBarRequest(null);
+  }, [activeCompanyId]);
   const commandBarValue = useMemo(() => ({ openCommandBar }), [openCommandBar]);
   const location = useLocation();
   const navigate = useNavigate();
@@ -595,6 +608,7 @@ export function AppShell({ companies }: { companies: Company[] }) {
             agents={state.agents}
             tasks={tasks ?? []}
             openRequest={commandBarRequest}
+            onConsumeOpenRequest={consumeCommandBarRequest}
           />
 
           <main id="content" tabIndex={-1} className="main-area">
