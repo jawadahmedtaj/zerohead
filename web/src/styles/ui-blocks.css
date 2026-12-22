@@ -712,6 +712,7 @@
     padding: 12px 13px;
   }
 
+  .ui-block-card button,
   .ui-block-actions .btn,
   .ui-block-option,
   .ui-block-toggle-row,
@@ -721,6 +722,14 @@
   .ui-block-row-link,
   .ui-block-receipt-link {
     min-height: 44px;
+  }
+
+  .ui-block-card button,
+  .ui-block-actions .btn,
+  .ui-block-details > summary,
+  .ui-block-row-link,
+  .ui-block-receipt-link {
+    min-width: 44px;
   }
 
   .ui-block-option,

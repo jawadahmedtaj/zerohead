@@ -571,6 +571,8 @@ pub(crate) fn handle_inbound_callback(
         .as_ref()
         .map(|d| d.text_snapshot.as_str())
         .unwrap_or("");
+    let titles_only = bridge.config.titles_only;
+    let edit_base = edit_base_text(original_text, titles_only);
 
     let outcome = match stored.action_kind.as_str() {
         "approve" | "reject" => {
@@ -607,13 +609,17 @@ pub(crate) fn handle_inbound_callback(
                     }
                     CallbackOutcome {
                         toast: format!("{label}."),
-                        edit_text: Some(append_footer(original_text, &format!("✓ {label}"))),
+                        edit_text: Some(append_footer(edit_base, &format!("✓ {label}"))),
                         follow_up: None,
                         follow_up_link_task: None,
                     }
                 }
                 Err(e) => CallbackOutcome {
-                    toast: clip(&e.to_string(), 160),
+                    toast: if titles_only {
+                        "Could not update approval.".into()
+                    } else {
+                        clip(&e.to_string(), 160)
+                    },
                     edit_text: None,
                     follow_up: None,
                     follow_up_link_task: None,
@@ -629,18 +635,31 @@ pub(crate) fn handle_inbound_callback(
                     if let Some(del) = &delivery {
                         let _ = state.store.mark_chat_delivery_resolved(&del.id, now);
                     }
-                    CallbackOutcome {
-                        toast: format!("Chose: {choice}"),
-                        edit_text: Some(append_footer(
-                            original_text,
-                            &format!("✓ Answered: {choice}"),
-                        )),
-                        follow_up: None,
-                        follow_up_link_task: None,
+                    if titles_only {
+                        CallbackOutcome {
+                            toast: "Answered.".into(),
+                            edit_text: Some(append_footer(edit_base, "✓ Answered")),
+                            follow_up: None,
+                            follow_up_link_task: None,
+                        }
+                    } else {
+                        CallbackOutcome {
+                            toast: format!("Chose: {choice}"),
+                            edit_text: Some(append_footer(
+                                edit_base,
+                                &format!("✓ Answered: {choice}"),
+                            )),
+                            follow_up: None,
+                            follow_up_link_task: None,
+                        }
                     }
                 }
                 Err(e) => CallbackOutcome {
-                    toast: clip(&e, 160),
+                    toast: if titles_only {
+                        "Could not submit answer.".into()
+                    } else {
+                        clip(&e, 160)
+                    },
                     edit_text: None,
                     follow_up: None,
                     follow_up_link_task: None,
@@ -693,18 +712,31 @@ pub(crate) fn handle_inbound_callback(
                     if let Some(del) = &delivery {
                         let _ = state.store.mark_chat_delivery_resolved(&del.id, now);
                     }
-                    CallbackOutcome {
-                        toast: format!("Assigned #{} to {agent_name}.", task.number),
-                        edit_text: Some(append_footer(
-                            original_text,
-                            &format!("✓ Assigned to {agent_name}"),
-                        )),
-                        follow_up: None,
-                        follow_up_link_task: None,
+                    if titles_only {
+                        CallbackOutcome {
+                            toast: "Assigned.".into(),
+                            edit_text: Some(append_footer(edit_base, "✓ Assigned")),
+                            follow_up: None,
+                            follow_up_link_task: None,
+                        }
+                    } else {
+                        CallbackOutcome {
+                            toast: format!("Assigned #{} to {agent_name}.", task.number),
+                            edit_text: Some(append_footer(
+                                edit_base,
+                                &format!("✓ Assigned to {agent_name}"),
+                            )),
+                            follow_up: None,
+                            follow_up_link_task: None,
+                        }
                     }
                 }
                 Err(e) => CallbackOutcome {
-                    toast: clip(&e.to_string(), 160),
+                    toast: if titles_only {
+                        "Could not assign task.".into()
+                    } else {
+                        clip(&e.to_string(), 160)
+                    },
                     edit_text: None,
                     follow_up: None,
                     follow_up_link_task: None,
@@ -730,7 +762,7 @@ pub(crate) fn handle_inbound_callback(
             }
             CallbackOutcome {
                 toast: "Marked read.".into(),
-                edit_text: Some(append_footer(original_text, "✓ Read")),
+                edit_text: Some(append_footer(edit_base, "✓ Read")),
                 follow_up: None,
                 follow_up_link_task: None,
             }
@@ -751,7 +783,7 @@ pub(crate) fn handle_inbound_callback(
                 }
                 CallbackOutcome {
                     toast: "Empty transcript.".into(),
-                    edit_text: Some(append_footer(original_text, "✓ Cancelled")),
+                    edit_text: Some(append_footer(edit_base, "✓ Cancelled")),
                     follow_up: None,
                     follow_up_link_task: None,
                 }
@@ -768,10 +800,14 @@ pub(crate) fn handle_inbound_callback(
                         if let Some(del) = &delivery {
                             let _ = state.store.mark_chat_delivery_resolved(&del.id, now);
                         }
-                        let msg = format!("Could not save note: {e}");
+                        let msg = if titles_only {
+                            "Could not save note.".to_owned()
+                        } else {
+                            format!("Could not save note: {e}")
+                        };
                         CallbackOutcome {
                             toast: clip(&msg, 160),
-                            edit_text: Some(append_footer(original_text, "✗ Not saved")),
+                            edit_text: Some(append_footer(edit_base, "✗ Not saved")),
                             follow_up: Some(msg),
                             follow_up_link_task: None,
                         }
@@ -784,16 +820,12 @@ pub(crate) fn handle_inbound_callback(
                             let msg = rate_limit_message(&bridge);
                             CallbackOutcome {
                                 toast: clip(&msg, 160),
-                                edit_text: Some(append_footer(original_text, "✗ Not saved")),
+                                edit_text: Some(append_footer(edit_base, "✗ Not saved")),
                                 follow_up: Some(msg),
                                 follow_up_link_task: None,
                             }
                         } else {
-                            match commit_prepared_chat_note(
-                                state,
-                                prepared,
-                                bridge.config.titles_only,
-                            ) {
+                            match commit_prepared_chat_note(state, prepared, titles_only) {
                                 Ok(saved) => {
                                     if let Some(del) = &delivery {
                                         let _ =
@@ -801,10 +833,7 @@ pub(crate) fn handle_inbound_callback(
                                     }
                                     CallbackOutcome {
                                         toast: "Saved.".into(),
-                                        edit_text: Some(append_footer(
-                                            original_text,
-                                            "✓ Note saved",
-                                        )),
+                                        edit_text: Some(append_footer(edit_base, "✓ Note saved")),
                                         follow_up: Some(saved.reply_text),
                                         follow_up_link_task: None,
                                     }
@@ -814,13 +843,14 @@ pub(crate) fn handle_inbound_callback(
                                         let _ =
                                             state.store.mark_chat_delivery_resolved(&del.id, now);
                                     }
-                                    let msg = format!("Could not save note: {e}");
+                                    let msg = if titles_only {
+                                        "Could not save note.".to_owned()
+                                    } else {
+                                        format!("Could not save note: {e}")
+                                    };
                                     CallbackOutcome {
                                         toast: clip(&msg, 160),
-                                        edit_text: Some(append_footer(
-                                            original_text,
-                                            "✗ Not saved",
-                                        )),
+                                        edit_text: Some(append_footer(edit_base, "✗ Not saved")),
                                         follow_up: Some(msg),
                                         follow_up_link_task: None,
                                     }
@@ -848,7 +878,7 @@ pub(crate) fn handle_inbound_callback(
                 }
                 CallbackOutcome {
                     toast: "Empty transcript.".into(),
-                    edit_text: Some(append_footer(original_text, "✓ Cancelled")),
+                    edit_text: Some(append_footer(edit_base, "✓ Cancelled")),
                     follow_up: None,
                     follow_up_link_task: None,
                 }
@@ -865,7 +895,7 @@ pub(crate) fn handle_inbound_callback(
                     Some(&stored.company_id),
                     DefaultAssignee::Pinned(pinned_default_agent.as_ref()),
                     None,
-                    bridge.config.titles_only,
+                    titles_only,
                 ) {
                     Ok(reply) if reply.link_task.is_some() => {
                         if let Some(del) = &delivery {
@@ -873,7 +903,7 @@ pub(crate) fn handle_inbound_callback(
                         }
                         CallbackOutcome {
                             toast: "Created.".into(),
-                            edit_text: Some(append_footer(original_text, "✓ Task created")),
+                            edit_text: Some(append_footer(edit_base, "✓ Task created")),
                             follow_up: Some(reply.text),
                             follow_up_link_task: reply.link_task,
                         }
@@ -884,7 +914,7 @@ pub(crate) fn handle_inbound_callback(
                         }
                         CallbackOutcome {
                             toast: clip(&reply.text, 160),
-                            edit_text: Some(append_footer(original_text, "✗ Not created")),
+                            edit_text: Some(append_footer(edit_base, "✗ Not created")),
                             follow_up: Some(reply.text),
                             follow_up_link_task: None,
                         }
@@ -897,7 +927,7 @@ pub(crate) fn handle_inbound_callback(
                         let msg = "Could not create task right now.".to_owned();
                         CallbackOutcome {
                             toast: msg.clone(),
-                            edit_text: Some(append_footer(original_text, "✗ Not created")),
+                            edit_text: Some(append_footer(edit_base, "✗ Not created")),
                             follow_up: Some(msg),
                             follow_up_link_task: None,
                         }
@@ -906,21 +936,42 @@ pub(crate) fn handle_inbound_callback(
             }
         }
         "ui_block_decision" | "ui_block_dismiss" | "ui_block_apply" => {
-            crate::chat::ui_blocks::handle_ui_block_callback(
-                state,
-                &stored,
-                &payload,
-                delivery.as_ref(),
-                original_text,
-                now,
-                bridge.config.titles_only,
-            )
-            .unwrap_or(CallbackOutcome {
-                toast: "Unknown action.".into(),
-                edit_text: None,
-                follow_up: None,
-                follow_up_link_task: None,
-            })
+            let block_id = zerohead_core::UiBlockId::from(stored.target_id.clone());
+            let block_pre_pairing = state
+                .store
+                .company(&stored.company_id)
+                .ok()
+                .and_then(|db| db.ui_block(&block_id).ok())
+                .is_some_and(|(b, _)| is_pre_pairing(&bridge, b.created_at));
+            if is_pre_pairing(&bridge, stored.created_at)
+                || delivery
+                    .as_ref()
+                    .is_some_and(|d| is_pre_pairing(&bridge, d.created_at))
+                || block_pre_pairing
+            {
+                CallbackOutcome {
+                    toast: "This button has expired.".into(),
+                    edit_text: None,
+                    follow_up: None,
+                    follow_up_link_task: None,
+                }
+            } else {
+                crate::chat::ui_blocks::handle_ui_block_callback(
+                    state,
+                    &stored,
+                    &payload,
+                    delivery.as_ref(),
+                    original_text,
+                    now,
+                    titles_only,
+                )
+                .unwrap_or(CallbackOutcome {
+                    toast: "Unknown action.".into(),
+                    edit_text: None,
+                    follow_up: None,
+                    follow_up_link_task: None,
+                })
+            }
         }
         "voice_cancel" => {
             if let Some(del) = &delivery {
@@ -928,7 +979,7 @@ pub(crate) fn handle_inbound_callback(
             }
             CallbackOutcome {
                 toast: "Cancelled.".into(),
-                edit_text: Some(append_footer(original_text, "✓ Cancelled")),
+                edit_text: Some(append_footer(edit_base, "✓ Cancelled")),
                 follow_up: None,
                 follow_up_link_task: None,
             }
@@ -943,9 +994,25 @@ pub(crate) fn handle_inbound_callback(
     Ok(Some(outcome))
 }
 
+/// Returns the base text for an in-place resolution edit, stripping any detailed body or
+/// attached cards when `titles_only` was turned on after the original message was sent.
+pub(crate) fn edit_base_text(snapshot: &str, titles_only: bool) -> &str {
+    if titles_only {
+        snapshot.lines().next().unwrap_or("")
+    } else {
+        snapshot
+    }
+}
+
 fn is_paired_owner(bridge: &StoredChatBridge, chat_id: &str, user_id: &str) -> bool {
     bridge.paired_chat_id.as_deref() == Some(chat_id)
         && bridge.paired_user_id.as_deref() == Some(user_id)
+}
+
+fn is_pre_pairing(bridge: &StoredChatBridge, timestamp: i64) -> bool {
+    bridge
+        .paired_at
+        .is_some_and(|paired_at| timestamp < paired_at)
 }
 
 fn answer_inbox_and_publish(
@@ -989,70 +1056,91 @@ pub(crate) fn handle_reply_to_delivery(
     reply_msg_id: &str,
     from_voice: bool,
 ) -> Result<OutboundReply, String> {
+    let linked_block = state
+        .store
+        .company(&delivery.company_id)
+        .ok()
+        .and_then(|db| {
+            if let Some(block_id) =
+                crate::chat::ui_blocks::block_id_from_delivery_kind(&delivery.kind)
+            {
+                db.ui_block(&block_id).ok().map(|(b, _)| b)
+            } else if let Some(item_id) = &delivery.inbox_item_id {
+                crate::chat::ui_blocks::find_block_for_inbox(&db, &delivery.company_id, item_id)
+            } else {
+                None
+            }
+        });
+    let is_ui_block_delivery = crate::chat::ui_blocks::block_id_from_delivery_kind(&delivery.kind)
+        .is_some()
+        || linked_block.is_some();
+
+    // Reject text or voice replies to pre-pairing UI block deliveries before resolution, edit,
+    // or any generic Inbox/task fallback, keeping old snapshot details private.
+    if is_ui_block_delivery
+        && (is_pre_pairing(bridge, delivery.created_at)
+            || linked_block
+                .as_ref()
+                .is_some_and(|b| is_pre_pairing(bridge, b.created_at)))
+    {
+        return Ok(plain_reply(
+            "This card is from before your current pairing — open zerohead to handle it.".into(),
+            Some(reply_msg_id.to_owned()),
+        ));
+    }
+
     // 0. Active UI block delivery (either direct `ui_block:<id>` or linked via `inbox_item_id`).
     if delivery.resolved_at.is_none()
-        && let Ok(db) = state.store.company(&delivery.company_id)
+        && let Some(block) = linked_block
     {
-        let linked_block = if let Some(block_id) =
-            crate::chat::ui_blocks::block_id_from_delivery_kind(&delivery.kind)
-        {
-            db.ui_block(&block_id).ok().map(|(b, _)| b)
-        } else if let Some(item_id) = &delivery.inbox_item_id {
-            crate::chat::ui_blocks::find_active_block_for_inbox(&db, &delivery.company_id, item_id)
-        } else {
-            None
-        };
-        if let Some(block) = linked_block {
-            if block.status != zerohead_core::UiBlockStatus::Active {
+        if block.status != zerohead_core::UiBlockStatus::Active {
+            return Ok(plain_reply(
+                crate::chat::ui_blocks::closed_block_status_message(block.status).into(),
+                Some(reply_msg_id.to_owned()),
+            ));
+        }
+        match block.kind {
+            zerohead_core::UiBlockKind::ActionProposal => {
                 return Ok(plain_reply(
-                    crate::chat::ui_blocks::closed_block_status_message(block.status).into(),
+                    "Action proposals must be reviewed and applied in the zerohead web app.".into(),
                     Some(reply_msg_id.to_owned()),
                 ));
             }
-            match block.kind {
-                zerohead_core::UiBlockKind::ActionProposal => {
+            zerohead_core::UiBlockKind::DecisionCard => {
+                if from_voice {
                     return Ok(plain_reply(
-                        "Action proposals must be reviewed and applied in the zerohead web app."
+                        "Voice replies cannot confirm decisions. Type your reply or tap the button instead."
                             .into(),
                         Some(reply_msg_id.to_owned()),
                     ));
                 }
-                zerohead_core::UiBlockKind::DecisionCard => {
-                    if from_voice {
+                match crate::chat::ui_blocks::resolve_decision_from_reply(
+                    state,
+                    &delivery.company_id,
+                    &block,
+                    text,
+                    bridge.config.titles_only,
+                ) {
+                    Ok(crate::chat::ui_blocks::DecisionReplyResult::Submitted(msg)) => {
+                        return Ok(plain_reply(msg, Some(reply_msg_id.to_owned())));
+                    }
+                    Ok(crate::chat::ui_blocks::DecisionReplyResult::AlreadyClosed(msg)) => {
+                        return Ok(plain_reply(msg.into(), Some(reply_msg_id.to_owned())));
+                    }
+                    Err(err) => {
+                        return Ok(plain_reply(err, Some(reply_msg_id.to_owned())));
+                    }
+                    Ok(crate::chat::ui_blocks::DecisionReplyResult::NeedsWebUi) => {
+                        // Never fall through to generic Inbox resolution (which would expire
+                        // the structured card without capturing structured answers).
                         return Ok(plain_reply(
-                            "Voice replies cannot confirm decisions. Type your reply or tap the button instead."
-                                .into(),
+                            crate::chat::ui_blocks::MULTI_FIELD_DECISION_REPLY.into(),
                             Some(reply_msg_id.to_owned()),
                         ));
                     }
-                    match crate::chat::ui_blocks::resolve_decision_from_reply(
-                        state,
-                        &delivery.company_id,
-                        &block,
-                        text,
-                        bridge.config.titles_only,
-                    ) {
-                        Ok(crate::chat::ui_blocks::DecisionReplyResult::Submitted(msg)) => {
-                            return Ok(plain_reply(msg, Some(reply_msg_id.to_owned())));
-                        }
-                        Ok(crate::chat::ui_blocks::DecisionReplyResult::AlreadyClosed(msg)) => {
-                            return Ok(plain_reply(msg.into(), Some(reply_msg_id.to_owned())));
-                        }
-                        Err(err) => {
-                            return Ok(plain_reply(err, Some(reply_msg_id.to_owned())));
-                        }
-                        Ok(crate::chat::ui_blocks::DecisionReplyResult::NeedsWebUi) => {
-                            // Never fall through to generic Inbox resolution (which would expire
-                            // the structured card without capturing structured answers).
-                            return Ok(plain_reply(
-                                crate::chat::ui_blocks::MULTI_FIELD_DECISION_REPLY.into(),
-                                Some(reply_msg_id.to_owned()),
-                            ));
-                        }
-                    }
                 }
-                _ => {}
             }
+            _ => {}
         }
     }
 

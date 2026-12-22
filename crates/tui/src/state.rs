@@ -5109,6 +5109,133 @@ impl AppState {
         self.ui_blocks_overlay.sync_company_block(&block);
     }
 
+    fn expire_cached_ui_blocks_for_inbox(
+        &mut self,
+        inbox_item_id: &zerohead_core::InboxItemId,
+        resolved_at: i64,
+    ) {
+        let mut expired = Vec::new();
+        for list in self.browse.ui_blocks.values_mut() {
+            for b in list.iter_mut() {
+                if b.inbox_item_id.as_ref() == Some(inbox_item_id)
+                    && b.status == zerohead_core::UiBlockStatus::Active
+                {
+                    b.status = zerohead_core::UiBlockStatus::Expired;
+                    b.resolved_at = Some(resolved_at);
+                    expired.push(b.clone());
+                }
+            }
+        }
+        for b in &mut self.assistants.ui_blocks {
+            if b.inbox_item_id.as_ref() == Some(inbox_item_id)
+                && b.status == zerohead_core::UiBlockStatus::Active
+            {
+                b.status = zerohead_core::UiBlockStatus::Expired;
+                b.resolved_at = Some(resolved_at);
+                expired.push(b.clone());
+            }
+        }
+        for b in &mut self.inbox.ui_blocks {
+            if b.inbox_item_id.as_ref() == Some(inbox_item_id)
+                && b.status == zerohead_core::UiBlockStatus::Active
+            {
+                b.status = zerohead_core::UiBlockStatus::Expired;
+                b.resolved_at = Some(resolved_at);
+                expired.push(b.clone());
+            }
+        }
+        for b in &expired {
+            self.ui_blocks_overlay.sync_company_block(b);
+        }
+    }
+
+    fn expire_cached_ui_blocks_for_task(
+        &mut self,
+        task_id: &zerohead_core::TaskId,
+        resolved_at: i64,
+    ) {
+        let mut expired = Vec::new();
+        if let Some(list) = self.browse.ui_blocks.get_mut(task_id.as_str()) {
+            for b in list.iter_mut() {
+                if b.inbox_item_id.is_some() && b.status == zerohead_core::UiBlockStatus::Active {
+                    b.status = zerohead_core::UiBlockStatus::Expired;
+                    b.resolved_at = Some(resolved_at);
+                    expired.push(b.clone());
+                }
+            }
+        }
+        if self.assistants.active_thread_id() == Some(task_id) {
+            for b in &mut self.assistants.ui_blocks {
+                if b.inbox_item_id.is_some() && b.status == zerohead_core::UiBlockStatus::Active {
+                    b.status = zerohead_core::UiBlockStatus::Expired;
+                    b.resolved_at = Some(resolved_at);
+                    expired.push(b.clone());
+                }
+            }
+        }
+        for b in &mut self.inbox.ui_blocks {
+            if b.task_id.as_ref() == Some(task_id)
+                && b.inbox_item_id.is_some()
+                && b.status == zerohead_core::UiBlockStatus::Active
+            {
+                b.status = zerohead_core::UiBlockStatus::Expired;
+                b.resolved_at = Some(resolved_at);
+                expired.push(b.clone());
+            }
+        }
+        for b in &expired {
+            self.ui_blocks_overlay.sync_company_block(b);
+        }
+    }
+
+    fn refresh_active_ui_block_calls(&self) -> Vec<Call> {
+        if self.api_level < crate::ui_blocks::UI_BLOCKS_API_LEVEL {
+            return Vec::new();
+        }
+        let Some(company_id) = self.active_company_id.clone() else {
+            return Vec::new();
+        };
+        let mut calls = Vec::new();
+        if self.screen == Screen::Inbox || !self.inbox.ui_blocks.is_empty() {
+            calls.push(Call::UiBlocks(crate::ui_blocks::UiBlockCall::ListCompany {
+                params: zerohead_core::UiBlocksListParams {
+                    company_id: company_id.clone(),
+                    task_id: None,
+                    assistant_thread_id: None,
+                    status: Some(zerohead_core::UiBlockStatus::Active),
+                },
+                scope: crate::ui_blocks::UiBlockListScope::Inbox,
+            }));
+        }
+        if let Some(open_id) = self.browse.open_id.as_ref()
+            && (self.screen == Screen::Tasks
+                || self.browse.ui_blocks.contains_key(open_id.as_str()))
+        {
+            let task_id = zerohead_core::TaskId::from(open_id.clone());
+            calls.push(Call::UiBlocks(crate::ui_blocks::UiBlockCall::ListCompany {
+                params: zerohead_core::UiBlocksListParams {
+                    company_id: company_id.clone(),
+                    task_id: Some(task_id.clone()),
+                    assistant_thread_id: None,
+                    status: None,
+                },
+                scope: crate::ui_blocks::UiBlockListScope::Task(task_id),
+            }));
+        }
+        if let Some(thread_id) = self.assistants.active_thread_id().cloned() {
+            calls.push(Call::UiBlocks(crate::ui_blocks::UiBlockCall::ListCompany {
+                params: zerohead_core::UiBlocksListParams {
+                    company_id,
+                    task_id: None,
+                    assistant_thread_id: Some(thread_id.clone()),
+                    status: None,
+                },
+                scope: crate::ui_blocks::UiBlockListScope::AssistantThread(thread_id),
+            }));
+        }
+        calls
+    }
+
     /// Returns the attachment list for whichever detail/chat view is currently active.
     pub fn active_attachments(&self) -> &[zerohead_core::Attachment] {
         match self.screen {
@@ -6670,7 +6797,43 @@ impl AppState {
             Event::TaskCreated { task } | Event::TaskUpdated { task } => {
                 upsert_by_id(&mut self.company_data.tasks, task.clone(), |t| &t.id, false);
                 self.assistants.on_task_event(task);
-                self.refresh_active_composer_catalog_if_changed()
+                let mut calls = match self.refresh_active_composer_catalog_if_changed() {
+                    EventSideEffect::Calls(c) => c,
+                    _ => Vec::new(),
+                };
+                if matches!(frame.event, Event::TaskUpdated { .. })
+                    && matches!(
+                        task.status,
+                        zerohead_core::TaskStatus::Done | zerohead_core::TaskStatus::Cancelled
+                    )
+                {
+                    self.expire_cached_ui_blocks_for_task(&task.id, task.updated_at);
+                    calls.extend(self.refresh_active_ui_block_calls());
+                }
+                if calls.is_empty() {
+                    EventSideEffect::None
+                } else {
+                    EventSideEffect::Calls(calls)
+                }
+            }
+            Event::InboxUpdated { item } => {
+                if let Some(done_at) = item.done_at {
+                    self.expire_cached_ui_blocks_for_inbox(&item.id, done_at);
+                }
+                let calls = self.refresh_active_ui_block_calls();
+                if calls.is_empty() {
+                    EventSideEffect::None
+                } else {
+                    EventSideEffect::Calls(calls)
+                }
+            }
+            Event::InboxBulkRead { .. } => {
+                let calls = self.refresh_active_ui_block_calls();
+                if calls.is_empty() {
+                    EventSideEffect::None
+                } else {
+                    EventSideEffect::Calls(calls)
+                }
             }
             Event::WorktreeUpdated { task_id, worktree } => {
                 if let Some(task) = self

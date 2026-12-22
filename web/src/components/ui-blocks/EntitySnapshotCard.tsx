@@ -189,7 +189,7 @@ export function EntitySnapshotCard({ block, payload, companyId }: EntitySnapshot
         const routine = routinesById.get(ref.id);
         const meta = !routine
           ? "Unavailable"
-          : `${routine.paused ? "Paused" : "Active"} · ${formatRoutineSchedule(routine.schedule)}`;
+          : `${routine.paused ? "Paused" : "Active"} · ${formatRoutineSchedule(routine.schedule, routine.time_zone)}`;
         return (
           <li key={`${ref.kind}-${ref.id}-${idx}`} className="ui-block-row">
             <span className="ui-block-row-main">

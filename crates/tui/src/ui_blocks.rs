@@ -2422,9 +2422,9 @@ fn render_entity_ref_line(
             let budget = data.and_then(|d| d.budgets.budgets.iter().find(|b| b.id == *id));
             let text = match budget {
                 Some(b) => format!(
-                    "  Budget ({:?}) · limit ${}/mo",
+                    "  Budget ({:?}) · limit {}/mo",
                     b.scope,
-                    b.limit_e7 / 10_000_000
+                    crate::state::format_money_e7(b.limit_e7)
                 ),
                 None => "  Budget · Unavailable".into(),
             };
@@ -3568,7 +3568,7 @@ mod tests {
         app.browse.ui_blocks_asked.insert("t1".into());
         app.apply_action_result(crate::state::ActionResult::UiBlocks(
             UiBlockResult::CompanyList {
-                company_id,
+                company_id: company_id.clone(),
                 scope: UiBlockListScope::Task(TaskId::from("t1")),
                 result: Err("network error".into()),
             },
@@ -3577,5 +3577,178 @@ mod tests {
             !app.browse.ui_blocks_asked.contains("t1"),
             "failed load must clear ui_blocks_asked so retry/reopen can re-fetch"
         );
+
+        // 5. Budget snapshot preserves cents ($0.75 must NOT become $0).
+        let budget: zerohead_core::Budget = serde_json::from_value(serde_json::json!({
+            "id": "bud-cents",
+            "scope": "company",
+            "agent_id": null,
+            "team_id": null,
+            "limit_e7": 7_500_000,
+            "warn_percent": 80,
+            "hard_stop": true,
+            "reservation_e7": 0,
+            "created_at": 1,
+            "updated_at": 1
+        }))
+        .unwrap();
+        data.budgets.budgets.push(budget);
+        let budget_line = render_entity_ref_line(
+            &EntityRef::Budget {
+                id: zerohead_core::BudgetId::from("bud-cents"),
+            },
+            Some(&data),
+            &palette,
+        );
+        let budget_text: String = budget_line
+            .spans
+            .iter()
+            .map(|s| s.content.as_ref())
+            .collect();
+        assert!(
+            budget_text.contains("$0.75/mo"),
+            "budget snapshot must preserve cents, got: {budget_text}"
+        );
+        assert!(!budget_text.contains("$0/mo"), "text: {budget_text}");
+
+        // 6. Live expiry: InboxUpdated (answered or replaced), InboxBulkRead, and closing TaskUpdated
+        //    expire cached waiting cards, close stale overlays, and request active UI block refreshes.
+        let inbox_id = zerohead_core::InboxItemId::from("in-expire-1");
+        let mut waiting = sample_decision(UiBlockStatus::Active);
+        waiting.id = UiBlockId::from("blk-expire-1");
+        waiting.company_id = company_id.clone();
+        waiting.task_id = Some(TaskId::from("t1"));
+        waiting.inbox_item_id = Some(inbox_id.clone());
+
+        app.screen = crate::state::Screen::Inbox;
+        app.browse.open_id = Some("t1".into());
+        app.apply_event(&zerohead_core::EventFrame {
+            company_id: company_id.clone(),
+            seq: 1,
+            event: zerohead_core::Event::UiBlockCreated {
+                block: Box::new(waiting.clone()),
+            },
+        });
+        assert!(app.ui_blocks_overlay.open_for(vec![UiBlockTarget::Company {
+            company_id: company_id.clone(),
+            block: Box::new(waiting.clone()),
+        }]));
+        assert!(app.ui_blocks_overlay.open);
+
+        // 6a. Ordinary Inbox answer (`done_at: Some(...)`) expires card, closes overlay, and refreshes.
+        let answered_item: zerohead_core::InboxItem = serde_json::from_value(serde_json::json!({
+            "id": inbox_id.as_str(),
+            "kind": "decision",
+            "source": "agent",
+            "title": "Choose region",
+            "body": "",
+            "options": [],
+            "task_id": "t1",
+            "done_at": 500,
+            "created_at": 100,
+            "updated_at": 500
+        }))
+        .unwrap();
+        let inbox_eff = app.apply_event(&zerohead_core::EventFrame {
+            company_id: company_id.clone(),
+            seq: 2,
+            event: zerohead_core::Event::InboxUpdated {
+                item: Box::new(answered_item),
+            },
+        });
+        assert!(
+            !app.ui_blocks_overlay.open,
+            "answered InboxUpdated must close stale overlay immediately"
+        );
+        assert_eq!(
+            app.inbox.ui_blocks[0].status,
+            UiBlockStatus::Expired,
+            "cached inbox card must be marked expired"
+        );
+        assert!(matches!(
+            inbox_eff,
+            crate::state::EventSideEffect::Calls(ref calls)
+                if calls.iter().any(|c| matches!(c, crate::browse::Call::UiBlocks(UiBlockCall::ListCompany { scope: UiBlockListScope::Inbox, .. })))
+                && calls.iter().any(|c| matches!(c, crate::browse::Call::UiBlocks(UiBlockCall::ListCompany { scope: UiBlockListScope::Task(tid), .. }) if tid.as_str() == "t1"))
+        ));
+
+        // 6b. Replacement InboxUpdated (`done_at: None`, new run_id) still emits refresh calls.
+        let replaced_item: zerohead_core::InboxItem = serde_json::from_value(serde_json::json!({
+            "id": inbox_id.as_str(),
+            "kind": "question",
+            "source": "agent",
+            "title": "Replaced question",
+            "body": "",
+            "options": [],
+            "task_id": "t1",
+            "run_id": "run-new",
+            "done_at": null,
+            "created_at": 100,
+            "updated_at": 600
+        }))
+        .unwrap();
+        let replace_eff = app.apply_event(&zerohead_core::EventFrame {
+            company_id: company_id.clone(),
+            seq: 3,
+            event: zerohead_core::Event::InboxUpdated {
+                item: Box::new(replaced_item),
+            },
+        });
+        assert!(matches!(
+            replace_eff,
+            crate::state::EventSideEffect::Calls(ref calls)
+                if calls.iter().any(|c| matches!(c, crate::browse::Call::UiBlocks(UiBlockCall::ListCompany { .. })))
+        ));
+
+        // 6c. Closing TaskUpdated (`Done`) expires active inbox-linked cards, closes overlay, and refreshes.
+        let mut waiting2 = sample_decision(UiBlockStatus::Active);
+        waiting2.id = UiBlockId::from("blk-expire-2");
+        waiting2.company_id = company_id.clone();
+        waiting2.task_id = Some(TaskId::from("t1"));
+        waiting2.inbox_item_id = Some(zerohead_core::InboxItemId::from("in-expire-2"));
+        app.apply_event(&zerohead_core::EventFrame {
+            company_id: company_id.clone(),
+            seq: 4,
+            event: zerohead_core::Event::UiBlockCreated {
+                block: Box::new(waiting2.clone()),
+            },
+        });
+        assert!(app.ui_blocks_overlay.open_for(vec![UiBlockTarget::Company {
+            company_id: company_id.clone(),
+            block: Box::new(waiting2),
+        }]));
+        let closed_task: Task = serde_json::from_value(serde_json::json!({
+            "id": "t1",
+            "number": 1,
+            "title": "Done task",
+            "description": "",
+            "status": "done",
+            "status_version": 1,
+            "priority": "medium",
+            "kind": "work",
+            "project_id": null,
+            "assignee_agent_id": null,
+            "parent_task_id": null,
+            "checkout_run_id": null,
+            "blocked_by": [],
+            "created_by": "user",
+            "created_at": 100,
+            "updated_at": 700
+        }))
+        .unwrap();
+        let task_eff = app.apply_event(&zerohead_core::EventFrame {
+            company_id,
+            seq: 5,
+            event: zerohead_core::Event::TaskUpdated { task: closed_task },
+        });
+        assert!(
+            !app.ui_blocks_overlay.open,
+            "task closure must close stale waiting card overlay"
+        );
+        assert!(matches!(
+            task_eff,
+            crate::state::EventSideEffect::Calls(ref calls)
+                if calls.iter().any(|c| matches!(c, crate::browse::Call::UiBlocks(UiBlockCall::ListCompany { scope: UiBlockListScope::Task(tid), .. }) if tid.as_str() == "t1"))
+        ));
     }
 }
