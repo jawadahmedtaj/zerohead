@@ -1072,4 +1072,35 @@ describe("Team budgets (plan/22 milestone 2)", () => {
     });
     expect(await screen.findByText(/Design's budget · 2026-11/)).toBeInTheDocument();
   });
+
+  it("explicitly labels source operator for agentless costs on Spending", async () => {
+    await renderInShell({
+      entry: "/budgets",
+      routes: ROUTES,
+      handlers: handlers({
+        "budgets.list": () => ({ budgets: [budget()] }),
+        "costs.summary": () => ({
+          rows: [
+            row({ agent_id: "agent-1", cost_e7: 20_000_000 }),
+            row({
+              source: "operator",
+              agent_id: null,
+              cost_e7: 7_500_000,
+              estimated_cost_e7: 1_000_000,
+              unpriced_input_tokens: 400,
+              unpriced_output_tokens: 120,
+            }),
+          ],
+        }),
+      }),
+    });
+
+    expect(await screen.findByTestId("company-spent")).toHaveTextContent("$2.75");
+    expect(screen.getByRole("heading", { name: "Operator" })).toBeInTheDocument();
+    const operatorCard = await screen.findByTestId("operator-spend-card");
+    expect(operatorCard).toHaveTextContent("$0.75 priced");
+    expect(operatorCard).toHaveTextContent("+ $0.10 estimated");
+    expect(operatorCard).toHaveTextContent("400 in / 120 out tokens");
+    expect(within(operatorCard).queryByText("Operator")).toBeNull();
+  });
 });

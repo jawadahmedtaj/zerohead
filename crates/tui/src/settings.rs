@@ -35,7 +35,7 @@ use zerohead_core::{
     BrowserStopParams, BrowserStopResult, ChatBridgeStatus, ChatPairCode, ChatPairStartResult,
     ChatPlatform, ChatPlatformParams, ChatSetOptionsParams, ChatTestResult, ChatVoiceTarget,
     CompaniesExportParams, CompaniesExportResult, CompanyId, ComposioStatus, Device, DeviceId,
-    OpenRouterStatus, RemoteComputer, RemoteId,
+    OpenRouterStatus, OperatorConfigView, RemoteComputer, RemoteId,
 };
 
 use crate::client::RpcClient;
@@ -66,6 +66,10 @@ pub const CHAT_VOICE_NOTES_API_LEVEL: u32 = zerohead_core::CHAT_VOICE_NOTES_API_
 /// From this level the computer exposes the native managed browser (`browser.*` RPCs and
 /// `browser.session_changed`; `plan/49`).
 pub const MANAGED_BROWSER_API_LEVEL: u32 = zerohead_core::MANAGED_BROWSER_API_LEVEL;
+/// From this level the computer exposes the control-plane Operator (`operator.config_get`,
+/// `operator.config_set`, `operator.ask`, `operator.cancel`, `operator.apply_plan`,
+/// `operator.promote`; `plan/46` Phase 2).
+pub const OPERATOR_API_LEVEL: u32 = zerohead_core::OPERATOR_API_LEVEL;
 
 /// What the server says for a remote session that asks to pair (`plan/08` §4.4).
 pub const ON_THE_COMPUTER: &str = "Do this on the computer itself.";
@@ -444,6 +448,8 @@ pub enum SettingsCall {
     StopBrowser(Option<CompanyId>),
     /// `browser.profile_reset` (local-only, API level 62).
     ResetBrowserProfile(CompanyId),
+    /// `operator.config_get` (API level 65).
+    LoadOperator,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -522,6 +528,7 @@ pub enum SettingsResult {
     },
     BrowserStopped(Result<BrowserStopResult, String>),
     BrowserProfileReset(Result<BrowserProfileResetResult, String>),
+    Operator(Result<Box<OperatorConfigView>, String>),
 }
 
 #[derive(Debug, Clone)]
@@ -766,6 +773,13 @@ pub async fn execute(client: &RpcClient, call: SettingsCall) -> SettingsResult {
                 .await
                 .map_err(words),
         ),
+        SettingsCall::LoadOperator => SettingsResult::Operator(
+            client
+                .call::<_, OperatorConfigView>("operator.config_get", &Empty {})
+                .await
+                .map(Box::new)
+                .map_err(words),
+        ),
         SettingsCall::InstallTool { harness, command } => tool(
             harness,
             ToolAction::Install,
@@ -893,6 +907,7 @@ pub enum Section {
     Export,
     ChatBridge,
     Browser,
+    Operator,
 }
 
 impl Section {
@@ -910,6 +925,7 @@ impl Section {
             Section::Export => "Company bundle",
             Section::ChatBridge => "Chat bridge",
             Section::Browser => "Managed browser",
+            Section::Operator => "Operator",
         }
     }
 
@@ -917,9 +933,11 @@ impl Section {
         match self {
             Section::Overview | Section::Updates => SettingsGroup::General,
             Section::Export => SettingsGroup::Company,
-            Section::Tools | Section::Browser | Section::OpenRouter | Section::Composio => {
-                SettingsGroup::Tools
-            }
+            Section::Tools
+            | Section::Operator
+            | Section::Browser
+            | Section::OpenRouter
+            | Section::Composio => SettingsGroup::Tools,
             Section::ChatBridge => SettingsGroup::Notifications,
             Section::Device | Section::Access | Section::Pair | Section::Computers => {
                 SettingsGroup::Devices
@@ -1106,6 +1124,10 @@ pub struct Settings {
     /// `browser.policy_get` for the active company (`export_company`, API level 62).
     pub browser_policy: Load<BrowserPolicy>,
     pub browser_busy: bool,
+    /// `operator.config_get` of the computer on show (API level 65).
+    pub operator: Load<OperatorConfigView>,
+    /// Maximum vertical scroll offset computed by the last `Section::Operator` render.
+    pub operator_max_scroll: std::cell::Cell<usize>,
 }
 
 impl Default for Settings {
@@ -1143,6 +1165,8 @@ impl Default for Settings {
             browser_status: Load::default(),
             browser_policy: Load::default(),
             browser_busy: false,
+            operator: Load::default(),
+            operator_max_scroll: std::cell::Cell::new(usize::MAX),
         }
     }
 }
@@ -1162,6 +1186,9 @@ pub fn overview_rows(view: &SettingsView<'_>) -> Vec<(Section, char)> {
     // Tools & integrations
     if view.api_level >= HARNESS_API_LEVEL {
         rows.push((Section::Tools, 't'));
+    }
+    if view.api_level >= OPERATOR_API_LEVEL {
+        rows.push((Section::Operator, 'y'));
     }
     if view.api_level >= MANAGED_BROWSER_API_LEVEL {
         rows.push((Section::Browser, 'w'));
@@ -1313,6 +1340,7 @@ impl Settings {
             view.api_level >= crate::actions::TEMPLATES_API_LEVEL,
             view.api_level >= CHAT_BRIDGE_API_LEVEL,
             view.api_level >= MANAGED_BROWSER_API_LEVEL,
+            view.api_level >= OPERATOR_API_LEVEL,
         )
     }
 
@@ -1322,6 +1350,7 @@ impl Settings {
         self.connect.asked = false;
         self.open_calls_for(
             self.section,
+            false,
             false,
             false,
             false,
@@ -1345,6 +1374,7 @@ impl Settings {
         export_ok: bool,
         chat_ok: bool,
         browser_ok: bool,
+        operator_ok: bool,
     ) -> Vec<SettingsCall> {
         let mut calls = Vec::new();
         let wants_devices = matches!(section, Section::Overview | Section::Device);
@@ -1416,6 +1446,12 @@ impl Settings {
             self.browser_policy.begin();
             calls.push(SettingsCall::LoadBrowserPolicy(company_id.clone()));
         }
+        let wants_operator =
+            matches!(section, Section::Overview | Section::Operator) && operator_ok;
+        if wants_operator && !self.operator.asked {
+            self.operator.begin();
+            calls.push(SettingsCall::LoadOperator);
+        }
         calls
     }
 
@@ -1431,6 +1467,7 @@ impl Settings {
         self.chat.asked = false;
         self.browser_status.asked = false;
         self.browser_policy.asked = false;
+        self.operator.asked = false;
         self.export_preview.clear();
         self.open_calls(self.section, view)
     }
@@ -1927,6 +1964,10 @@ impl Settings {
                     }
                 }
             }
+            SettingsResult::Operator(result) => {
+                self.operator
+                    .done(result.map(|boxed| *boxed), "operator settings");
+            }
         }
         applied
     }
@@ -2068,6 +2109,38 @@ impl Settings {
             (Section::Export, _) => self.export_key(key, view),
             (Section::ChatBridge, _) => self.chat_key(key, view),
             (Section::Browser, _) => self.browser_key(key, view),
+            (Section::Operator, _) => self.operator_key(key),
+        }
+    }
+
+    fn operator_key(&mut self, key: KeyEvent) -> Option<SettingsEffect> {
+        let max = self.operator_max_scroll.get();
+        match key.code {
+            KeyCode::Char('j') | KeyCode::Down => {
+                self.index = self.index.min(max).saturating_add(1).min(max);
+                Some(SettingsEffect::Handled)
+            }
+            KeyCode::Char('k') | KeyCode::Up => {
+                self.index = self.index.min(max).saturating_sub(1);
+                Some(SettingsEffect::Handled)
+            }
+            KeyCode::PageDown => {
+                self.index = self.index.min(max).saturating_add(10).min(max);
+                Some(SettingsEffect::Handled)
+            }
+            KeyCode::PageUp => {
+                self.index = self.index.min(max).saturating_sub(10);
+                Some(SettingsEffect::Handled)
+            }
+            KeyCode::Home | KeyCode::Char('g') => {
+                self.index = 0;
+                Some(SettingsEffect::Handled)
+            }
+            KeyCode::End | KeyCode::Char('G') => {
+                self.index = max;
+                Some(SettingsEffect::Handled)
+            }
+            _ => None,
         }
     }
 
@@ -5201,5 +5274,66 @@ mod tests {
             Some(SettingsEffect::Handled)
         );
         assert!(matches!(s.overlay, Some(Overlay::Confirm(_))));
+    }
+
+    #[test]
+    fn operator_section_is_gated_on_api_level_65_and_loads_config_view() {
+        let old = view_at(OPERATOR_API_LEVEL - 1, false);
+        assert!(
+            !overview_rows(&old)
+                .iter()
+                .any(|(s, _)| *s == Section::Operator)
+        );
+        let mut s = Settings::default();
+        assert!(
+            !s.open_calls(Section::Overview, &old)
+                .iter()
+                .any(|c| matches!(c, SettingsCall::LoadOperator))
+        );
+
+        let cur = view_at(OPERATOR_API_LEVEL, false);
+        assert!(
+            overview_rows(&cur)
+                .iter()
+                .any(|(sec, ch)| *sec == Section::Operator && *ch == 'y')
+        );
+        let calls = s.go(Section::Operator, &cur);
+        assert!(
+            calls
+                .iter()
+                .any(|c| matches!(c, SettingsCall::LoadOperator))
+        );
+        s.apply(SettingsResult::Operator(Ok(Box::new(
+            OperatorConfigView {
+                config: zerohead_core::OperatorConfig {
+                    enabled: true,
+                    adapter: Some(AdapterKind::Pi),
+                    model: Some("openrouter/anthropic/claude-sonnet-4-5".into()),
+                    effort: Some(zerohead_core::EffortLevel::Medium),
+                    max_turns_per_hour: 30,
+                },
+                adapters: vec![
+                    zerohead_core::OperatorAdapterInfo {
+                        adapter: AdapterKind::Pi,
+                        eligible: true,
+                        reason: "Requires connected Pi 1.7.0, an OpenRouter key and openrouter/vendor/model.".into(),
+                    },
+                    zerohead_core::OperatorAdapterInfo {
+                        adapter: AdapterKind::ClaudeCode,
+                        eligible: false,
+                        reason: "Strict MCP configuration still permits plugins and hooks.".into(),
+                    },
+                ],
+                turns_last_hour: 4,
+            },
+        ))));
+        let loaded = s.operator.data.as_ref().expect("operator config loaded");
+        assert!(loaded.config.enabled);
+        assert_eq!(loaded.turns_last_hour, 4);
+        assert_eq!(
+            s.on_key(press(KeyCode::Esc), &cur),
+            Some(SettingsEffect::Handled)
+        );
+        assert_eq!(s.section, Section::Overview);
     }
 }

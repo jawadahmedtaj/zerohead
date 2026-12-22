@@ -190,6 +190,38 @@ admission counts toward the rolling install limit, including cancellation. Test 
 `cargo test -p zerohead-server --test operator` (includes a 45-second timeout)
 and `cargo test -p zerohead-engine --lib operator::` (controlled clock).
 
+Agentic GUI Phase 2 Operator UI (`plan/46` §§2, 5.1–5.4, API level 65, `OPERATOR_API_LEVEL = 65`
+/ `hasOperator` in `web/src/api/serverInfo.ts` and `crates/tui/src/settings.rs`, zero migrations,
+zero API bump) upgrades the existing `WorkspaceBar.tsx` `Ctrl/Cmd+K` command bar (reused on
+`FirstCompanyPage.tsx` for zero-company `/`, no duplicate palette): instant local fuzzy search
+across screens, companies (via shared `useSwitchCompany.ts` honoring `UnsavedGuard` and
+`listRouteForDetailPath`), agents, tasks, Settings sections, routines, connectors, memory pages,
+and `notes/`/`people/` recall; deterministic `New task`, `Open Chat`, `Switch theme` (synced with
+mounted `ThemeCard.tsx` via `subscribeTheme`), and confirm-first `Pause all routines` (requiring
+fresh online routine data before confirmation/execution); keyboard navigation across both links
+and buttons; strict Enter gating via `classifyOperatorIntent` (exact commands/targets and
+partial/fuzzy matches always stay local, no word-count-only trigger, delayed local sources and
+debounced recall protected, visible `Enter` cue on the Operator row only when Enter will submit);
+company-bound, consumed-once Home dock requests in `AppShell.tsx`; quiet disabled link to
+`/settings/tools#operator`; in-drawer Operator (`useOperatorSession.ts`, `OperatorPanel.tsx`,
+`operator.css`) with plain `operator.delta` streaming, pinned `Stop` bar and manual-scroll
+preservation, polite screen-reader completion announcements, early/stale event filtering,
+`operator.cancel` (including during pending `operator.ask`), up to 6 ephemeral turns,
+disconnect expiry with explicit uncertain-outcome warnings for mid-Apply drops, idle/config
+expiry conflict handling (`Operator session or plan unavailable.`), persistent per-plan
+selection/drift/pending state across drawer transitions, `Reset`/`Dismiss`, `operator.promote`
+into `/chat/:chatId`, and shared `UiBlockStream` + `ActionProposalCard` `operator.apply_plan`;
+compact hairline **Ask / Plan** toggle beside Home's quick-task dock (`CommandBarContext.tsx`,
+`TaskDockComposer.tsx`, `HomePage.tsx`); `OperatorCard.tsx` in Settings → Tools & integrations
+(`#operator`, eligible adapters only, explicit turn-off & clear-config action, safety exclusions
+disclosure, local save, remote Connect read-only guidance); explicit `Operator` spend labeling
+on both `/budgets` (`BudgetsPage.tsx`) and `/budgets/costs` (`CostsPage.tsx`); scrollable
+read-only **Settings → Operator** (`y`) visibility in TUI (`crates/tui/src/{settings,settings_ui}.rs`);
+Vitest coverage (`Operator.test.tsx`, `OperatorCard.test.tsx`, `Spending.test.tsx`,
+`SettingsPage.test.tsx`), Playwright E2E across Classic/Alpine × light/dark × desktop/mobile +
+loopback Connect CSP simulation and `data-agents-state` tint checks (`web/e2e/operator.spec.ts`),
+and site docs (`27.operator.md`, `1.settings.md`, `4.budgets-and-approvals.md`).
+
 ## Repo layout
 
 | Path | Contents |

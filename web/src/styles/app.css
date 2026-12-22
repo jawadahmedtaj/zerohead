@@ -13,6 +13,7 @@
 @import "./settings.css";
 @import "./browser.css";
 @import "./ui-blocks.css";
+@import "./operator.css";
 
 * {
   box-sizing: border-box;

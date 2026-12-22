@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import { Link } from "react-router";
 import { ChevronRight } from "lucide-react";
 import {
@@ -13,8 +13,10 @@ import {
 import type {
   CompanyId,
   UiBlockDriftSummary,
+  UiBlockId,
   UiBlockPayload,
   UiBlockRecord,
+  UiBlocksResolveResult,
 } from "../../api/types";
 import { agoWords } from "../../lib/agentsState";
 import { formatErrorMessage } from "../../lib/errors";
@@ -28,20 +30,65 @@ import {
 
 type ActionProposalPayload = Extract<UiBlockPayload, { kind: "action_proposal" }>;
 
+export interface ActionProposalDraftState {
+  selectedIndices?: number[];
+  drift?: UiBlockDriftSummary | null;
+  pending?: boolean;
+  error?: string | null;
+  uncertainOutcome?: string | null;
+}
+
+export interface ActionProposalHandlers {
+  apply: (params: {
+    blockId: UiBlockId;
+    selectedOpIndices: number[];
+    forceOnDrift: boolean;
+  }) => Promise<UiBlocksResolveResult>;
+  dismiss?: (blockId: UiBlockId) => Promise<void> | void;
+  /** Optional externally-managed per-plan draft state (used by ephemeral Operator drawer). */
+  getPlanState?: (blockId: UiBlockId) => ActionProposalDraftState | undefined;
+  setPlanSelection?: (blockId: UiBlockId, selectedOpIndices: number[]) => void;
+}
+
 export interface ActionProposalCardProps {
   block: UiBlockRecord;
   payload: ActionProposalPayload;
   companyId: CompanyId;
   now: number;
+  proposalHandlers?: ActionProposalHandlers;
 }
 
-export function ActionProposalCard({ block, payload, companyId, now }: ActionProposalCardProps) {
+export function ActionProposalCard({
+  block,
+  payload,
+  companyId,
+  now,
+  proposalHandlers,
+}: ActionProposalCardProps) {
   const resolve = useResolveUiBlock();
-  const [selected, setSelected] = useState<Set<number>>(
+  const [localSelected, setLocalSelected] = useState<Set<number>>(
     () => new Set(payloadIndices(payload.operations.length)),
   );
-  const [drift, setDrift] = useState<UiBlockDriftSummary | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  const [localDrift, setLocalDrift] = useState<UiBlockDriftSummary | null>(null);
+  const [localError, setLocalError] = useState<string | null>(null);
+  const [customPending, setCustomPending] = useState(false);
+  const inFlightRef = useRef(false);
+
+  const managedState = proposalHandlers?.getPlanState?.(block.id);
+  const isManaged = Boolean(proposalHandlers?.getPlanState);
+  const selected = useMemo(() => {
+    if (isManaged && managedState?.selectedIndices !== undefined) {
+      return new Set(managedState.selectedIndices);
+    }
+    if (isManaged) {
+      return new Set(payloadIndices(payload.operations.length));
+    }
+    return localSelected;
+  }, [isManaged, managedState?.selectedIndices, payload.operations.length, localSelected]);
+  const drift = isManaged ? (managedState?.drift ?? null) : localDrift;
+  const error = isManaged ? (managedState?.error ?? null) : localError;
+  const uncertainOutcome = isManaged ? (managedState?.uncertainOutcome ?? null) : null;
+  const isPending = resolve.isPending || customPending || Boolean(managedState?.pending);
 
   const needs = useMemo(() => {
     let agents = false;
@@ -129,7 +176,7 @@ export function ActionProposalCard({ block, payload, companyId, now }: ActionPro
 
   const isActive = block.status === "active";
 
-  if (!isActive) {
+  if (!isActive && !uncertainOutcome) {
     const stamp = block.resolved_at ? agoWords(block.resolved_at, now) : null;
     const appliedResult = block.resolution?.action === "apply" ? block.resolution.result : null;
     const summaryText =
@@ -239,14 +286,20 @@ export function ActionProposalCard({ block, payload, companyId, now }: ActionPro
   }
 
   function toggleOp(idx: number) {
-    setSelected((prev) => {
-      const next = new Set(prev);
-      if (next.has(idx)) next.delete(idx);
-      else next.add(idx);
-      return next;
-    });
-    if (drift) setDrift(null);
-    if (error) setError(null);
+    if (uncertainOutcome || isPending) return;
+    const next = new Set(selected);
+    if (next.has(idx)) next.delete(idx);
+    else next.add(idx);
+    const nextIndices = payload.operations
+      .map((_, i) => i)
+      .filter((i) => next.has(i));
+    if (proposalHandlers?.setPlanSelection) {
+      proposalHandlers.setPlanSelection(block.id, nextIndices);
+    } else {
+      setLocalSelected(next);
+      if (localDrift) setLocalDrift(null);
+      if (localError) setLocalError(null);
+    }
   }
 
   const selectedIndices = payload.operations
@@ -254,38 +307,72 @@ export function ActionProposalCard({ block, payload, companyId, now }: ActionPro
     .filter((idx) => selected.has(idx));
 
   async function handleApply(forceOnDrift: boolean) {
-    if (resolve.isPending || selectedIndices.length === 0) return;
-    setError(null);
+    if (
+      inFlightRef.current ||
+      isPending ||
+      uncertainOutcome ||
+      selectedIndices.length === 0 ||
+      block.status !== "active"
+    ) {
+      return;
+    }
+    inFlightRef.current = true;
+    if (!isManaged) setLocalError(null);
+    if (proposalHandlers && !isManaged) setCustomPending(true);
     try {
-      const res = await resolve.mutateAsync({
-        company_id: companyId,
-        block_id: block.id,
-        action: "apply",
-        selected_op_indices: selectedIndices,
-        ...(forceOnDrift ? { force_on_drift: true } : {}),
-      });
-      if (res.drifted) {
-        setDrift(res.drift ?? { entries: [] });
-      } else {
-        setDrift(null);
+      const res = proposalHandlers
+        ? await proposalHandlers.apply({
+            blockId: block.id,
+            selectedOpIndices: selectedIndices,
+            forceOnDrift,
+          })
+        : await resolve.mutateAsync({
+            company_id: companyId,
+            block_id: block.id,
+            action: "apply",
+            selected_op_indices: selectedIndices,
+            ...(forceOnDrift ? { force_on_drift: true } : {}),
+          });
+      if (!isManaged) {
+        if (res.drifted) {
+          setLocalDrift(res.drift ?? { entries: [] });
+        } else {
+          setLocalDrift(null);
+        }
       }
     } catch (err) {
-      setError(formatErrorMessage(err, "Could not apply the proposed changes."));
+      if (!isManaged) {
+        setLocalError(formatErrorMessage(err, "Could not apply the proposed changes."));
+      }
+    } finally {
+      inFlightRef.current = false;
+      if (proposalHandlers && !isManaged) setCustomPending(false);
     }
   }
 
   async function handleDismiss() {
-    if (resolve.isPending) return;
-    setError(null);
+    if (inFlightRef.current || isPending || uncertainOutcome || block.status !== "active") return;
+    inFlightRef.current = true;
+    if (!isManaged) setLocalError(null);
+    if (proposalHandlers && !isManaged) setCustomPending(true);
     try {
-      await resolve.mutateAsync({
-        company_id: companyId,
-        block_id: block.id,
-        action: "dismiss",
-      });
-      setDrift(null);
+      if (proposalHandlers) {
+        await proposalHandlers.dismiss?.(block.id);
+      } else {
+        await resolve.mutateAsync({
+          company_id: companyId,
+          block_id: block.id,
+          action: "dismiss",
+        });
+      }
+      if (!isManaged) setLocalDrift(null);
     } catch (err) {
-      setError(formatErrorMessage(err, "Could not dismiss this proposal."));
+      if (!isManaged) {
+        setLocalError(formatErrorMessage(err, "Could not dismiss this proposal."));
+      }
+    } finally {
+      inFlightRef.current = false;
+      if (proposalHandlers && !isManaged) setCustomPending(false);
     }
   }
 
@@ -295,8 +382,8 @@ export function ActionProposalCard({ block, payload, companyId, now }: ActionPro
     <article
       className="ui-block-card"
       data-kind="action_proposal"
-      data-status={block.status}
-      data-waiting="true"
+      data-status={uncertainOutcome ? "uncertain" : block.status}
+      data-waiting={uncertainOutcome ? undefined : "true"}
       data-testid={`ui-block-${block.id}`}
     >
       <div className="ui-block-head">
@@ -318,7 +405,7 @@ export function ActionProposalCard({ block, payload, companyId, now }: ActionPro
                 <input
                   type="checkbox"
                   checked={checked}
-                  disabled={resolve.isPending}
+                  disabled={isPending || Boolean(uncertainOutcome)}
                   onChange={() => toggleOp(idx)}
                 />
                 <span className="ui-block-check-text">
@@ -355,7 +442,18 @@ export function ActionProposalCard({ block, payload, companyId, now }: ActionPro
         </ul>
       ) : null}
 
-      {drift ? (
+      {uncertainOutcome ? (
+        <div
+          className="ui-block-drift"
+          role="alert"
+          data-testid="proposal-uncertain-outcome"
+        >
+          <p className="ui-block-drift-title">Outcome uncertain</p>
+          <p className="ui-block-summary">{uncertainOutcome}</p>
+        </div>
+      ) : null}
+
+      {!uncertainOutcome && drift ? (
         <div
           className="ui-block-drift"
           role="alert"
@@ -377,15 +475,15 @@ export function ActionProposalCard({ block, payload, companyId, now }: ActionPro
             <button
               type="button"
               className="btn btn-main"
-              disabled={resolve.isPending || count === 0}
+              disabled={isPending || count === 0}
               onClick={() => void handleApply(true)}
             >
-              {resolve.isPending ? "Applying…" : `Apply ${count} ${count === 1 ? "change" : "changes"} anyway`}
+              {isPending ? "Applying…" : `Apply ${count} ${count === 1 ? "change" : "changes"} anyway`}
             </button>
             <button
               type="button"
               className="btn btn-plain"
-              disabled={resolve.isPending}
+              disabled={isPending}
               onClick={() => void handleDismiss()}
             >
               Dismiss
@@ -394,28 +492,28 @@ export function ActionProposalCard({ block, payload, companyId, now }: ActionPro
         </div>
       ) : null}
 
-      {error ? (
+      {!uncertainOutcome && error ? (
         <p className="ui-block-error" role="alert">
           {error}
         </p>
       ) : null}
 
-      {!drift ? (
+      {!uncertainOutcome && !drift ? (
         <div className="ui-block-actions">
           <button
             type="button"
             className="btn btn-main"
-            disabled={resolve.isPending || count === 0}
+            disabled={isPending || count === 0}
             onClick={() => void handleApply(false)}
           >
-            {resolve.isPending
+            {isPending
               ? "Applying…"
               : `Apply ${count} ${count === 1 ? "change" : "changes"}`}
           </button>
           <button
             type="button"
             className="btn btn-plain"
-            disabled={resolve.isPending}
+            disabled={isPending}
             onClick={() => void handleDismiss()}
           >
             Dismiss

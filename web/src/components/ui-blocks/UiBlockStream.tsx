@@ -1,6 +1,6 @@
 import type { StandaloneChatUiBlockRecord, UiBlockRecord } from "../../api/types";
 import { useNow } from "../../lib/useNow";
-import { ActionProposalCard } from "./ActionProposalCard";
+import { ActionProposalCard, type ActionProposalHandlers } from "./ActionProposalCard";
 import { ChecklistCard } from "./ChecklistCard";
 import { DecisionCard, type UiBlockScope } from "./DecisionCard";
 import { EntitySnapshotCard } from "./EntitySnapshotCard";
@@ -11,6 +11,8 @@ export interface UiBlockStreamProps {
   scope: UiBlockScope;
   now?: number;
   className?: string;
+  /** Optional override for applying/dismissing ActionProposal blocks (e.g. Operator plans). */
+  proposalHandlers?: ActionProposalHandlers;
 }
 
 function isCompanyBlock(
@@ -24,6 +26,7 @@ export function UiBlockStream({
   scope,
   now: providedNow,
   className,
+  proposalHandlers,
 }: UiBlockStreamProps) {
   const liveNow = useNow(providedNow === undefined, 30_000);
   const now = providedNow ?? liveNow;
@@ -61,6 +64,7 @@ export function UiBlockStream({
                 payload={payload}
                 companyId={scope.companyId}
                 now={now}
+                proposalHandlers={proposalHandlers}
               />
             );
           case "entity_snapshot":
