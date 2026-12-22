@@ -13,7 +13,7 @@ use zerohead_core::{
 };
 
 use crate::actions::{task_priority_label, task_status_label};
-use crate::browse::{self, Browse, DetailsDraft, DetailsFocus, ExtraField, Overlay, RunNowConfirm};
+use crate::browse::{self, DetailsDraft, DetailsFocus, ExtraField, Overlay, RunNowConfirm};
 use crate::state::{AppState, ConnectionStatus, as_sentence, clock_time};
 use crate::tasks_model::{
     self, NO_PROJECT, StateTone, TASK_MODEL_OVERRIDE_API_LEVEL, TaskCounts, TaskFilter,
@@ -63,9 +63,21 @@ pub fn render_tasks(frame: &mut Frame, area: Rect, app: &AppState, now_ms: i64, 
             palette,
         );
     }
+    if app.ui_blocks_overlay.open {
+        crate::ui_blocks::draw_overlay(
+            frame,
+            area,
+            &app.ui_blocks_overlay,
+            Some(&app.company_data),
+            palette,
+        );
+    }
 }
 
 pub fn tasks_keybar(app: &AppState) -> String {
+    if app.ui_blocks_overlay.open {
+        return crate::ui_blocks::overlay_keybar(&app.ui_blocks_overlay).into();
+    }
     if app.attachments_overlay.open {
         return "j/k Move  o Open  Esc Close".into();
     }
@@ -80,6 +92,15 @@ pub fn tasks_keybar(app: &AppState) -> String {
     if let Some(overlay) = &app.browse.overlay {
         return match overlay {
             Overlay::RunNow(_) => "Tab Move  Enter Confirm  Esc Cancel".into(),
+            Overlay::Details(draft)
+                if app
+                    .company_data
+                    .tasks
+                    .iter()
+                    .any(|t| t.id == draft.task_id && t.kind == TaskKind::Personal) =>
+            {
+                "Tab to Save  ←→ Change  Space Block  Esc Close".into()
+            }
             Overlay::Details(_) => "Tab to Save  ←→ Change  Space Block  R Run  Esc Close".into(),
         };
     }
@@ -87,6 +108,14 @@ pub fn tasks_keybar(app: &AppState) -> String {
         if app.browse.comment_armed {
             "Enter Send  Esc Close the box  Type the comment".into()
         } else {
+            if app
+                .company_data
+                .tasks
+                .iter()
+                .any(|t| t.id.as_str() == open_id && t.kind == TaskKind::Personal)
+            {
+                return "x Done/reopen  d Details or delegate  w Comment  Esc Back".into();
+            }
             let has_wt = app.api_level >= crate::worktrees::WORKTREES_API_LEVEL
                 && app
                     .company_data
@@ -95,6 +124,11 @@ pub fn tasks_keybar(app: &AppState) -> String {
                     .find(|t| t.id.as_str() == open_id)
                     .is_some_and(|t| t.worktree.is_some());
             let has_att = !app.active_attachments().is_empty();
+            let has_cards = app
+                .active_ui_block_targets()
+                .iter()
+                .any(crate::ui_blocks::UiBlockTarget::is_interactive);
+            let cards_suffix = if has_cards { "  u Cards" } else { "" };
             let browser = (app.api_level >= zerohead_core::MANAGED_BROWSER_API_LEVEL)
                 .then_some(app.company_data.browser_session.as_ref())
                 .flatten();
@@ -114,7 +148,7 @@ pub fn tasks_keybar(app: &AppState) -> String {
             } else {
                 "w Comment  d Details  a Approve  g Log  i Files  s All"
             };
-            format!("{base}{browser_suffix}  Esc")
+            format!("{base}{cards_suffix}{browser_suffix}  Esc")
         }
     } else if app.browse.extra.is_active() {
         "f Filter  F More  n New  j/k  x Clear filters".into()
@@ -193,7 +227,7 @@ fn render_list(frame: &mut Frame, area: Rect, app: &AppState, now_ms: i64, palet
         ));
     }
     lines.push(Line::raw(""));
-    lines.push(filter_line(&app.browse, &board.counts, palette));
+    lines.push(filter_line(app, &board.counts, palette));
     if app.browse.extra_open || app.browse.extra.is_active() {
         lines.push(extra_line(app, palette));
     }
@@ -267,6 +301,7 @@ fn task_row<'a>(
     };
     let team = team_of(app, task);
     let who = match (agent, team, project) {
+        _ if task.kind == TaskKind::Personal => "You · Personal".into(),
         (Some(agent), _, Some(project)) => format!("{}, in {}.", agent.name, project.name),
         (Some(agent), _, None) => format!("{}.", agent.name),
         (None, Some(team), Some(project)) => format!("Given to {team}, in {}.", project.name),
@@ -427,6 +462,19 @@ fn render_detail(
         ]));
         lines.push(styled("a Approve    l Look first", muted(palette)));
     }
+    if let Some(blocks) = app.browse.ui_blocks.get(task_id.as_str())
+        && !blocks.is_empty()
+    {
+        lines.push(Line::raw(""));
+        for block in blocks {
+            lines.extend(crate::ui_blocks::render_block_lines(
+                block,
+                Some(&app.company_data),
+                palette,
+            ));
+            lines.push(Line::raw(""));
+        }
+    }
     if let Some(attachments) = app.browse.attachments.get(task_id.as_str())
         && !attachments.is_empty()
     {
@@ -460,7 +508,12 @@ fn render_detail(
                 palette,
             ));
         }
-        if task_runs(app, task_id).is_empty() {
+        if task.kind == TaskKind::Personal {
+            lines.push(styled(
+                "Personal todo. Never runs an agent.",
+                muted(palette),
+            ));
+        } else if task_runs(app, task_id).is_empty() {
             lines.push(styled(
                 "No run has worked on this task yet.",
                 muted(palette),
@@ -784,6 +837,10 @@ fn render_details(frame: &mut Frame, app: &AppState, draft: &DetailsDraft, palet
     };
     let inner_width = width.saturating_sub(4);
     let width_cols = usize::from(inner_width);
+    let personal = view
+        .tasks
+        .iter()
+        .any(|t| t.id == draft.task_id && t.kind == TaskKind::Personal);
     let blockers = browse::blocker_candidates(view.tasks, &draft.task_id);
     let mut lines = Vec::new();
     let mut focus_end = None;
@@ -835,9 +892,10 @@ fn render_details(frame: &mut Frame, app: &AppState, draft: &DetailsDraft, palet
     push_field(
         &mut lines,
         &mut focus_end,
-        "Assignee",
+        if personal { "Delegate to" } else { "Assignee" },
         // A finished task may still name its archived or deleted agent.
         &match (&draft.assignee_id, &draft.team_id) {
+            (None, None) if personal => "You · Personal".into(),
             (None, Some(team_id)) => app
                 .company_data
                 .teams
@@ -934,7 +992,11 @@ fn render_details(frame: &mut Frame, app: &AppState, draft: &DetailsDraft, palet
         styled("Saving…", muted(palette))
     } else {
         styled(
-            "R runs the saved assignee, after a confirmation.",
+            if personal {
+                "Save with an agent or team to delegate and allow runs."
+            } else {
+                "R runs the saved assignee, after a confirmation."
+            },
             muted(palette),
         )
     };
@@ -1052,7 +1114,13 @@ fn meta_line(app: &AppState, task: &Task, now_ms: i64, palette: &Palette) -> Lin
         agent
             .map(|agent| agent.name.clone())
             .or_else(|| team_of(app, task).map(|team| format!("Given to {team}")))
-            .unwrap_or_else(|| "Nobody yet".into()),
+            .unwrap_or_else(|| {
+                if task.kind == TaskKind::Personal {
+                    "You · Personal".into()
+                } else {
+                    "Nobody yet".into()
+                }
+            }),
         text_style(palette),
     )];
     spans.extend(state_spans(&words.text, words.tone, words.alert, palette));
@@ -1071,7 +1139,9 @@ fn meta_line(app: &AppState, task: &Task, now_ms: i64, palette: &Palette) -> Lin
 /// The task's model and effort override in plain words, on the task page's meta line only when
 /// the computer has the fields and the task is not a chat thread (`plan/49`).
 fn override_note(app: &AppState, task: &Task) -> Option<String> {
-    if app.api_level < TASK_MODEL_OVERRIDE_API_LEVEL || task.kind == TaskKind::Chat {
+    if app.api_level < TASK_MODEL_OVERRIDE_API_LEVEL
+        || matches!(task.kind, TaskKind::Chat | TaskKind::Personal)
+    {
         return None;
     }
     if task.model_override.is_none() && task.effort_override.is_none() {
@@ -1109,9 +1179,14 @@ fn cost_of(app: &AppState, task_id: &TaskId) -> Option<tasks_model::TaskCostWord
     task_cost_words(rows.iter().find(|row| &row.task_id == task_id))
 }
 
-fn filter_line(browse: &Browse, counts: &TaskCounts, palette: &Palette) -> Line<'static> {
+fn filter_line(app: &AppState, counts: &TaskCounts, palette: &Palette) -> Line<'static> {
     let mut spans = Vec::new();
+    let browse = &app.browse;
     for filter in TaskFilter::ALL {
+        if filter == TaskFilter::Personal && app.api_level < zerohead_core::PERSONAL_TODOS_API_LEVEL
+        {
+            continue;
+        }
         let label = match filter {
             TaskFilter::Open => format!("{} {}", filter.label(), counts.open),
             TaskFilter::Waiting => format!("{} {}", filter.label(), counts.waiting),
@@ -1135,6 +1210,8 @@ fn extra_line(app: &AppState, palette: &Palette) -> Line<'static> {
     let status = extra.status.map(task_status_label).unwrap_or("Any");
     let agent = if extra.agent.is_empty() {
         "Any".into()
+    } else if extra.agent == tasks_model::PERSONAL {
+        "Personal (Me)".into()
     } else if extra.agent == UNASSIGNED {
         "Nobody yet".into()
     } else {

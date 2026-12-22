@@ -12,6 +12,7 @@
 //! that needs it. The code that `connect.pair_start` returns lives in [`Shown`], which prints as
 //! nothing and is dropped when the owner leaves its screen.
 
+use std::borrow::Cow;
 use std::collections::HashSet;
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
@@ -96,22 +97,38 @@ pub enum FieldKind {
         reveal: bool,
     },
     Pick {
-        options: Vec<&'static str>,
+        options: Vec<Cow<'static, str>>,
         index: usize,
     },
 }
 
 #[derive(Debug, Clone)]
 pub struct FormField {
-    pub label: &'static str,
-    pub hint: Option<&'static str>,
+    pub label: Cow<'static, str>,
+    pub hint: Option<Cow<'static, str>>,
     pub kind: FieldKind,
 }
 
 impl FormField {
     pub fn text(label: &'static str, hint: Option<&'static str>, value: &str, max: usize) -> Self {
         Self {
-            label,
+            label: Cow::Borrowed(label),
+            hint: hint.map(Cow::Borrowed),
+            kind: FieldKind::Text {
+                value: value.to_owned(),
+                max,
+            },
+        }
+    }
+
+    pub fn text_owned(
+        label: impl Into<Cow<'static, str>>,
+        hint: Option<Cow<'static, str>>,
+        value: &str,
+        max: usize,
+    ) -> Self {
+        Self {
+            label: label.into(),
             hint,
             kind: FieldKind::Text {
                 value: value.to_owned(),
@@ -120,10 +137,23 @@ impl FormField {
         }
     }
 
+    pub fn pick(
+        label: impl Into<Cow<'static, str>>,
+        hint: Option<Cow<'static, str>>,
+        options: Vec<Cow<'static, str>>,
+        index: usize,
+    ) -> Self {
+        Self {
+            label: label.into(),
+            hint,
+            kind: FieldKind::Pick { options, index },
+        }
+    }
+
     pub fn secret(label: &'static str, hint: Option<&'static str>, reveal: bool) -> Self {
         Self {
-            label,
-            hint,
+            label: Cow::Borrowed(label),
+            hint: hint.map(Cow::Borrowed),
             kind: FieldKind::Secret {
                 buf: Masked::default(),
                 reveal,
@@ -159,8 +189,8 @@ pub struct Form<K> {
     pub intro: String,
     pub fields: Vec<FormField>,
     pub focus: usize,
-    pub submit_label: &'static str,
-    pub busy_label: &'static str,
+    pub submit_label: Cow<'static, str>,
+    pub busy_label: Cow<'static, str>,
     pub submitting: bool,
     /// The send was pressed. Enter and Space do nothing until another key.
     pub held: bool,
@@ -181,8 +211,8 @@ impl<K> Form<K> {
         title: impl Into<String>,
         intro: impl Into<String>,
         fields: Vec<FormField>,
-        submit_label: &'static str,
-        busy_label: &'static str,
+        submit_label: impl Into<Cow<'static, str>>,
+        busy_label: impl Into<Cow<'static, str>>,
     ) -> Self {
         Self {
             kind,
@@ -190,8 +220,8 @@ impl<K> Form<K> {
             intro: intro.into(),
             fields,
             focus: 0,
-            submit_label,
-            busy_label,
+            submit_label: submit_label.into(),
+            busy_label: busy_label.into(),
             submitting: false,
             held: false,
             error: None,
@@ -3311,30 +3341,26 @@ pub fn export_form(default_path: &str) -> Form<AddKind> {
 /// that passes it on ([`MARKETING_API_LEVEL`]); the fields before it keep their places.
 pub fn account_form(news: bool) -> Form<AddKind> {
     let mut fields = vec![
-        FormField {
-            label: "Account",
-            hint: Some("Left or Right to change"),
-            kind: FieldKind::Pick {
-                options: vec!["Sign in", "Create account"],
-                index: 0,
-            },
-        },
+        FormField::pick(
+            "Account",
+            Some(Cow::Borrowed("Left or Right to change")),
+            vec![Cow::Borrowed("Sign in"), Cow::Borrowed("Create account")],
+            0,
+        ),
         FormField::text("Email", None, "", 254),
         FormField::text("Name", Some("only for a new account"), "", 80),
         FormField::secret("Password", None, false),
     ];
     if news {
-        fields.push(FormField {
-            label: "Email me news about zerohead",
+        fields.push(FormField::pick(
+            "Email me news about zerohead",
             // The words under the app's box, short enough for two rows of an 80-column terminal.
-            hint: Some(
+            Some(Cow::Borrowed(
                 "for a new account · Resend sends the email · you confirm by email first · unsubscribe at any time",
-            ),
-            kind: FieldKind::Pick {
-                options: vec!["No", "Yes"],
-                index: 0,
-            },
-        });
+            )),
+            vec![Cow::Borrowed("No"), Cow::Borrowed("Yes")],
+            0,
+        ));
     }
     Form::new(
         AddKind::Account,
@@ -3828,7 +3854,7 @@ mod tests {
         let last = form.fields.last().unwrap();
         assert_eq!(last.label, "Email me news about zerohead");
         // The words the app's box has under it: who sends the email, and how to stop it.
-        let hint = last.hint.unwrap_or_default();
+        let hint = last.hint.as_deref().unwrap_or_default();
         for words in [
             "for a new account",
             "Resend sends the email",
@@ -3843,7 +3869,7 @@ mod tests {
         // Never chosen for anyone: No comes first.
         assert!(matches!(
             &last.kind,
-            FieldKind::Pick { options, index: 0 } if options == &["No", "Yes"]
+            FieldKind::Pick { options, index: 0 } if options.iter().map(Cow::as_ref).eq(["No", "Yes"])
         ));
     }
 

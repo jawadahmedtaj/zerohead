@@ -414,6 +414,11 @@ printf '{{"type":"result","subtype":"success","is_error":false,"result":"%s","se
         let args = std::fs::read_to_string(server.dir.path().join("args")).unwrap();
         let stdin = std::fs::read_to_string(server.dir.path().join("stdin")).unwrap();
         assert!(args.contains("--append-system-prompt"));
+        if content != "/compact" {
+            assert!(args.contains("zerohead-ui"));
+            assert!(args.contains("zerohead-attach"));
+            assert!(!args.contains("present_ui"));
+        }
         (args, stdin)
     };
 
@@ -921,6 +926,7 @@ printf '%s\n' '{{"type":"result","subtype":"success","is_error":false,"result":"
                     "flag_for_owner",
                     "report_up",
                     "attach_media",
+                    "present_ui",
                 ] {
                     let body = memory_tool(
                         &server,

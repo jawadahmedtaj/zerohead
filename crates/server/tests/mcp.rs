@@ -234,6 +234,7 @@ async fn the_endpoint_works_only_with_the_token_of_an_active_run() {
             "delete_agent",
             "flag_for_owner",
             "report_up",
+            "present_ui",
             "attach_media",
             "routine_list",
             "routine_create",
@@ -2969,7 +2970,7 @@ async fn full_subagent_control_is_off_by_default_and_gates_eleven_tools() {
     assert!(org.tool("Boss", "budget_list", json!({})).await.is_ok());
     assert!(org.tool("Boss", "skill_list", json!({})).await.is_ok());
     let mut on = boss_tool_names(&org).await;
-    assert_eq!(on.len(), 60, "the gate is on for Boss");
+    assert_eq!(on.len(), 61, "the gate is on for Boss");
     for gated in &gated_names {
         assert!(on.contains(&gated.to_string()), "{gated} is missing");
     }
@@ -2993,7 +2994,7 @@ async fn full_subagent_control_is_off_by_default_and_gates_eleven_tools() {
     on.retain(|name| !gated_names.contains(&name.as_str()));
     assert_eq!(on, off, "only the eleven gated tools differ");
     on = off;
-    assert_eq!(on.len(), 49);
+    assert_eq!(on.len(), 50);
 
     // The per-agent override beats the company setting both ways, and an agent's own false
     // stays false when the company flips off: only null follows the company.
@@ -4108,4 +4109,68 @@ async fn full_subagent_control_enforces_hard_invariants_reparenting_and_command_
     );
 
     org.server.stop().await;
+}
+
+#[tokio::test]
+async fn personal_todos_are_outside_all_agent_task_tools() {
+    let mut org = org().await;
+    let company = &org.company_id;
+    let todo = org
+        .client
+        .ok(
+            "tasks.create",
+            json!({"company_id":company, "title":"Owner reminder", "kind":"personal"}),
+        )
+        .await["task"]
+        .clone();
+    let id = &todo["id"];
+    let worker = &org.member("Worker").id;
+    for (method, params) in [
+        (
+            "task_create",
+            json!({"kind":"personal","title":"Owner reminder"}),
+        ),
+        ("task_get", json!({"task_id":id})),
+        ("task_assign", json!({"task_id":id,"agent_id":worker})),
+        ("task_comment", json!({"task_id":id,"body":"Comment"})),
+        ("task_update", json!({"task_id":id,"title":"Changed"})),
+        (
+            "task_update",
+            json!({"task_id":id,"kind":"work","assignee_agent_id":worker}),
+        ),
+        ("task_set_status", json!({"task_id":id,"status":"done"})),
+    ] {
+        assert!(org.tool("Boss", method, params).await.is_err(), "{method}");
+    }
+    for method in ["task_list_mine", "task_list_below"] {
+        let tasks = org.tool("Boss", method, json!({})).await.unwrap();
+        assert!(!tasks.contains("Owner reminder"));
+    }
+    let work = org.member("Boss").task.clone();
+    org.client
+        .ok(
+            "tasks.update",
+            json!({"company_id":company, "task_id":work["id"], "blocked_by":[id]}),
+        )
+        .await;
+    let result = org
+        .tool("Boss", "task_get", json!({"task_id":work["id"]}))
+        .await
+        .unwrap();
+    assert!(!result.contains("Owner reminder"));
+    assert!(!result.contains(id.as_str().unwrap()));
+    let mine = org.tool("Boss", "task_list_mine", json!({})).await.unwrap();
+    assert!(!mine.contains(id.as_str().unwrap()));
+    assert!(
+        !org.tool(
+            "Boss",
+            "task_set_status",
+            json!({"task_id":work["id"],"status":"done"})
+        )
+        .await
+        .unwrap_err()
+        .contains("Owner reminder")
+    );
+    assert_eq!(org.task(&todo).await, todo);
+    assert!(org.comments(&todo).await.is_empty());
 }

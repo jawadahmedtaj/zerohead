@@ -9,7 +9,7 @@ import {
   shortDuration,
   type FaceRing,
 } from "./agentsState";
-import { getSubtreeIds } from "./format";
+import { getSubtreeIds, TASK_STATUS_LABELS } from "./format";
 import { formatMoneyE7 } from "./money";
 
 /**
@@ -20,11 +20,12 @@ import { formatMoneyE7 } from "./money";
 
 // ---- Filters -----------------------------------------------------------------
 
-export type TaskFilter = "open" | "waiting" | "finished" | "all";
+export type TaskFilter = "open" | "personal" | "waiting" | "finished" | "all";
 
 export const TASK_FILTERS: readonly { key: TaskFilter; label: string }[] = [
   { key: "open", label: "Open" },
   { key: "waiting", label: "Waiting on you" },
+  { key: "personal", label: "My todos" },
   { key: "finished", label: "Finished" },
   { key: "all", label: "All" },
 ];
@@ -81,6 +82,8 @@ export function filterTasks(
   switch (filter) {
     case "open":
       return tasks.filter(isOpenTask);
+    case "personal":
+      return tasks.filter((t) => t.kind === "personal" && isOpenTask(t));
     case "waiting":
       return tasks.filter((t) => waiting.has(t.id));
     case "finished":
@@ -98,6 +101,7 @@ export interface ExtraFilters {
   project: string;
 }
 
+export const PERSONAL = "__personal__";
 export const UNASSIGNED = "__unassigned__";
 export const NO_PROJECT = "__none__";
 
@@ -105,9 +109,9 @@ export function applyExtraFilters(tasks: readonly Task[], extra: ExtraFilters): 
   return tasks.filter((task) => {
     if (extra.status && task.status !== extra.status) return false;
     if (extra.agent) {
-      if (extra.agent === UNASSIGNED ? task.assignee_agent_id !== null : task.assignee_agent_id !== extra.agent) {
-        return false;
-      }
+      const owner = task.kind === "personal" ? PERSONAL : task.assignee_agent_id ??
+        (task.assignee_team_id ? null : UNASSIGNED);
+      if (extra.agent !== owner) return false;
     }
     if (extra.project) {
       if (extra.project === NO_PROJECT ? task.project_id !== null : task.project_id !== extra.project) {
@@ -166,6 +170,9 @@ export function latestRunsByTask(runs: readonly Run[]): Map<string, Run[]> {
 export function taskState(task: Task, facts: TaskStateFacts): TaskState {
   const you = (text: string): TaskState => ({ text, tone: "you", ring: "you" });
   const plain = (text: string): TaskState => ({ text, tone: "plain", ring: null });
+  if (task.kind === "personal") {
+    return plain(TASK_STATUS_LABELS[task.status]);
+  }
   if (facts.approval) return you("Waiting on you");
   if (facts.failedUnseen) return you("Failed");
   if (facts.pickAgent && isOpenTask(task)) return you("Pick an agent");
@@ -328,6 +335,7 @@ export function finishedTodayCount(tasks: readonly Task[], now: number): number 
 export type TaskGroup =
   | { kind: "waiting"; tasks: Task[] }
   | { kind: "agent"; agentId: string; tasks: Task[]; team?: Team | null }
+  | { kind: "personal"; tasks: Task[] }
   | { kind: "unassigned"; tasks: Task[] };
 
 /**
@@ -349,10 +357,12 @@ export function groupTasks(
   const rest = oneSection ? tasks : tasks.filter((t) => !waiting.has(t.id));
   const byAgent = new Map<string, Task[]>();
   const nobody: Task[] = [];
+  const personal: Task[] = [];
   for (const task of rest) {
     // A team's task the agent above is asked about sits with that agent until it picks.
     const owner = task.assignee_agent_id ?? task.asked_agent_id ?? null;
-    if (!owner) nobody.push(task);
+    if (task.kind === "personal") personal.push(task);
+    else if (!owner) nobody.push(task);
     else byAgent.set(owner, [...(byAgent.get(owner) ?? []), task]);
   }
   const order = [
@@ -365,6 +375,7 @@ export function groupTasks(
     const team = teamOf?.get(agentId) ?? null;
     groups.push({ kind: "agent", agentId, tasks: byAgent.get(agentId)!, ...(teamOf ? { team } : {}) });
   }
+  if (personal.length) groups.push({ kind: "personal", tasks: personal });
   if (nobody.length > 0) groups.push({ kind: "unassigned", tasks: nobody });
   return groups;
 }

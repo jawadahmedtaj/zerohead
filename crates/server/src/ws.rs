@@ -1238,7 +1238,9 @@ async fn handle(
             let cancel = state.shutdown.child_token();
             crate::chat::dispatch(&state, &method, raw, session.remote, &cancel).await
         }
-        "standalone_chat.list"
+        "standalone_chat.ui_blocks"
+        | "standalone_chat.resolve_ui_block"
+        | "standalone_chat.list"
         | "standalone_chat.get"
         | "standalone_chat.create"
         | "standalone_chat.send"

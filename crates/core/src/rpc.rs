@@ -22,6 +22,7 @@ use crate::openrouter::*;
 use crate::run_event::RunLogEntry;
 use crate::slash::*;
 use crate::standalone_chat::*;
+use crate::ui_blocks::*;
 use crate::update::{UpdateDismissNotesParams, UpdateSetModeParams, UpdateStatus};
 use crate::worktrees::*;
 
@@ -956,6 +957,9 @@ pub struct TasksUpdateParams {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     #[ts(optional = nullable, type = "boolean")]
     pub include_subtasks: bool,
+    // Owner-only transition between personal and work (API level 63).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<TaskKind>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
@@ -1927,6 +1931,18 @@ pub struct Methods {
     pub chat_set_options: MethodDef<ChatSetOptionsParams, ChatBridgeStatus>,
     #[ts(rename = "chat.test")]
     pub chat_test: MethodDef<ChatPlatformParams, ChatTestResult>,
+    #[ts(rename = "ui_blocks.list")]
+    pub ui_blocks_list: MethodDef<UiBlocksListParams, Vec<UiBlockRecord>>,
+    #[ts(rename = "ui_blocks.resolve")]
+    pub ui_blocks_resolve: MethodDef<UiBlocksResolveParams, UiBlocksResolveResult>,
+    #[ts(rename = "ui_blocks.toggle_check")]
+    pub ui_blocks_toggle_check: MethodDef<UiBlocksToggleCheckParams, UiBlockRecord>,
+    #[ts(rename = "standalone_chat.ui_blocks")]
+    pub standalone_chat_ui_blocks:
+        MethodDef<StandaloneChatUiBlocksParams, Vec<StandaloneChatUiBlockRecord>>,
+    #[ts(rename = "standalone_chat.resolve_ui_block")]
+    pub standalone_chat_resolve_ui_block:
+        MethodDef<StandaloneChatResolveUiBlockParams, StandaloneChatUiBlockRecord>,
     #[ts(rename = "standalone_chat.list")]
     pub standalone_chat_list: MethodDef<StandaloneChatListParams, StandaloneChatListResult>,
     #[ts(rename = "standalone_chat.get")]

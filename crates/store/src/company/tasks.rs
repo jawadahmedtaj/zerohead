@@ -55,10 +55,35 @@ pub struct NewTask {
     pub invocation: Option<SlashInvocation>,
 }
 
+impl NewTask {
+    pub fn validate_personal(&self, tool: bool) -> Result<()> {
+        if self.kind == TaskKind::Personal
+            && (tool
+                || self.created_by != Actor::User
+                || self.assignee_agent_id.is_some()
+                || self.assignee_team_id.is_some()
+                || self.workspace_mode.is_some()
+                || self.model_override.is_some()
+                || self.effort_override.is_some()
+                || self.model_override_set_by.is_some()
+                || self.invocation.is_some()
+                || self.invoked_skill_path.is_some())
+        {
+            return Err(StoreError::Invalid(
+                "Personal todos are owner-only and cannot have agent settings.".into(),
+            ));
+        }
+        Ok(())
+    }
+}
+
 /// Changes to a task. `None` leaves a field alone; for the fields that can be cleared,
 /// `Some(None)` clears them.
 #[derive(Debug, Clone, Default)]
 pub struct TaskPatch {
+    /// An owner applying an agent proposal must still respect personal task isolation.
+    pub exclude_personal: bool,
+    pub kind: Option<TaskKind>,
     pub title: Option<String>,
     pub description: Option<String>,
     pub status: Option<TaskStatus>,
@@ -79,6 +104,46 @@ pub struct TaskPatch {
     /// When `true` alongside `status == Some(TaskStatus::Done)`, atomically marks all open
     /// non-chat descendant subtasks `done` in the same transaction.
     pub include_subtasks: bool,
+}
+
+impl TaskPatch {
+    // Checked before looking up agent settings and again under the task write lock.
+    pub fn validate_kind(&self, before: &Task, actor: &Actor, tool: bool) -> Result<()> {
+        use TaskKind::{Personal, Work};
+        if self.exclude_personal && before.kind == Personal {
+            return Err(StoreError::NotFound("Task".into()));
+        }
+        if (self.kind.is_some() || before.kind == Personal) && (tool || actor != &Actor::User) {
+            return Err(StoreError::Invalid(
+                "Only the owner can edit personal todos or change task kind.".into(),
+            ));
+        }
+        if let Some(kind) = self.kind
+            && !matches!((before.kind, kind), (Work, Personal) | (Personal, Work))
+        {
+            return Err(StoreError::Invalid(
+                "Only work and personal tasks can be converted to each other.".into(),
+            ));
+        }
+        if self.kind.unwrap_or(before.kind) == Personal {
+            if before.checkout_run_id.is_some() {
+                return Err(StoreError::Conflict(
+                    "Wait for the active run to finish first.".into(),
+                ));
+            }
+            if matches!(self.assignee_agent_id, Some(Some(_)))
+                || matches!(self.assignee_team_id, Some(Some(_)))
+                || matches!(self.workspace_mode, Some(Some(_)))
+                || matches!(self.model_override, Some(Some(_)))
+                || matches!(self.effort_override, Some(Some(_)))
+            {
+                return Err(StoreError::Invalid(
+                    "Delegate the personal todo before setting agent options.".into(),
+                ));
+            }
+        }
+        Ok(())
+    }
 }
 
 /// Outcome of a task update transaction, including any descendants transitioned by cascade.
@@ -148,6 +213,7 @@ impl CompanyDb {
 
     /// Creates the task with the company's next number.
     pub fn create_task(&self, new: NewTask) -> Result<Task> {
+        new.validate_personal(false)?;
         let id = TaskId::new();
         let now = now_ms();
         let mut conn = self.conn();
@@ -232,6 +298,30 @@ impl CompanyDb {
              ORDER BY number",
             params![status, assignee, project, routine, kind, include_chat],
         )
+    }
+
+    /// Remove owner-only relationships from work returned by agent tools. One index
+    /// scan covers a whole list, including parents and blockers outside its filters.
+    pub fn redact_personal_links<'a>(
+        &self,
+        tasks: impl IntoIterator<Item = &'a mut Task>,
+    ) -> Result<()> {
+        let conn = self.conn();
+        let mut query = conn.prepare("SELECT id FROM tasks WHERE kind = 'personal'")?;
+        let personal = query
+            .query_map([], |row| get_id(row, "id"))?
+            .collect::<rusqlite::Result<HashSet<TaskId>>>()?;
+        for task in tasks {
+            task.blocked_by.retain(|id| !personal.contains(id));
+            if task
+                .parent_task_id
+                .as_ref()
+                .is_some_and(|id| personal.contains(id))
+            {
+                task.parent_task_id = None;
+            }
+        }
+        Ok(())
     }
 
     /// The tasks that block `id`, closed ones included.
@@ -337,6 +427,7 @@ impl CompanyDb {
         let mut conn = self.conn();
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let before_root = get_task(&tx, id)?;
+        patch.validate_kind(&before_root, actor, tool_run.is_some())?;
 
         if let Some(("task_update" | "task_assign", _)) = tool_run
             && let Some(caller) = actor.agent_id()
@@ -356,6 +447,15 @@ impl CompanyDb {
             Vec::new()
         };
 
+        if (actor != &Actor::User || tool_run.is_some())
+            && open_descendants
+                .iter()
+                .any(|t| t.kind == TaskKind::Personal)
+        {
+            return Err(StoreError::Invalid(
+                "A subtask is outside your scope.".into(),
+            ));
+        }
         if patch.include_subtasks
             && enforce_agent_scope
             && let Some(caller_id) = actor.agent_id()
@@ -416,6 +516,12 @@ impl CompanyDb {
 
         if root_needs_update {
             let mut changes = serde_json::Map::new();
+            if before_root.kind != after_root.kind {
+                changes.insert(
+                    "kind".into(),
+                    json!({"from": before_root.kind, "to": after_root.kind}),
+                );
+            }
             if before_root.status != after_root.status {
                 changes.insert(
                     "status".into(),
@@ -574,7 +680,7 @@ impl CompanyDb {
             .query_row(
                 "SELECT 1 FROM tasks t
                  WHERE t.id = ?1 AND t.assignee_agent_id = ?2
-                   AND t.kind != 'chat'
+                   AND t.kind NOT IN ('chat', 'personal')
                    AND t.status IN ('backlog', 'todo', 'in_progress')
                    AND NOT EXISTS (SELECT 1 FROM activity
                        WHERE entity_type = 'task' AND entity_id = t.id AND actor = ?3
@@ -668,7 +774,7 @@ impl CompanyDb {
         body: &str,
     ) -> Result<TaskComment> {
         Ok(self
-            .add_comment_bundle(task_id, actor, body, None, &[], None)?
+            .add_comment_bundle(task_id, actor, body, None, &[], None, None)?
             .0)
     }
 
@@ -682,7 +788,7 @@ impl CompanyDb {
         tool_run: Option<&RunId>,
     ) -> Result<(TaskComment, Option<super::ReportReplyPropagation>)> {
         let (comment, reply, _) =
-            self.add_comment_bundle(task_id, actor, body, tool_run, &[], None)?;
+            self.add_comment_bundle(task_id, actor, body, tool_run, &[], None, None)?;
         Ok((comment, reply))
     }
 
@@ -694,7 +800,7 @@ impl CompanyDb {
         run_id: &RunId,
     ) -> Result<TaskComment> {
         Ok(self
-            .add_comment_bundle(task_id, actor, body, Some(run_id), &[], None)?
+            .add_comment_bundle(task_id, actor, body, Some(run_id), &[], None, None)?
             .0)
     }
 
@@ -705,7 +811,7 @@ impl CompanyDb {
         body: &str,
         uploads: &[OwnerUpload],
     ) -> Result<CommentBundle> {
-        self.add_comment_bundle(task_id, actor, body, None, uploads, None)
+        self.add_comment_bundle(task_id, actor, body, None, uploads, None, None)
     }
 
     pub fn add_comment_with_uploads_and_invocation(
@@ -716,9 +822,18 @@ impl CompanyDb {
         uploads: &[OwnerUpload],
         invocation: Option<&SlashInvocation>,
     ) -> Result<CommentBundle> {
-        self.add_comment_bundle(task_id, actor, body, None, uploads, invocation)
+        self.add_comment_bundle(task_id, actor, body, None, uploads, invocation, None)
     }
 
+    pub fn add_ui_answer(
+        &self,
+        task_id: &TaskId,
+        body: &str,
+        block: &zerohead_core::UiBlockRecord,
+    ) -> Result<CommentBundle> {
+        self.add_comment_bundle(task_id, &Actor::User, body, None, &[], None, Some(block))
+    }
+    #[allow(clippy::too_many_arguments)]
     fn add_comment_bundle(
         &self,
         task_id: &TaskId,
@@ -727,11 +842,22 @@ impl CompanyDb {
         tool_run: Option<&RunId>,
         uploads: &[OwnerUpload],
         invocation: Option<&SlashInvocation>,
+        block: Option<&zerohead_core::UiBlockRecord>,
     ) -> Result<CommentBundle> {
         let invocation_json = serialize_invocation(invocation)?;
         let mut conn = self.conn();
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        if let Some(block) = block {
+            super::ui_blocks::finish(&tx, block)?;
+        }
         let task = get_task(&tx, task_id)?;
+        if task.kind == TaskKind::Personal
+            && (actor != &Actor::User || tool_run.is_some() || invocation.is_some())
+        {
+            return Err(StoreError::Invalid(
+                "Personal todo comments are owner-only.".into(),
+            ));
+        }
         let comment = TaskComment {
             id: CommentId::new(),
             task_id: task_id.clone(),
@@ -779,7 +905,8 @@ impl CompanyDb {
                 comment.created_at,
             )?;
         }
-        if !matches!(task.status, TaskStatus::Done | TaskStatus::Cancelled)
+        if task.kind != TaskKind::Personal
+            && !matches!(task.status, TaskStatus::Done | TaskStatus::Cancelled)
             && actor != &Actor::System
             && let Some(agent) = &task.assignee_agent_id
             && actor.agent_id() != Some(agent)
@@ -795,13 +922,11 @@ impl CompanyDb {
         if actor == &Actor::User {
             super::inbox::close_open_questions_for_task(&tx, task_id, comment.created_at)?;
         }
-        let propagated = super::inbox::handle_report_task_comment(
-            &tx,
-            task_id,
-            actor,
-            body,
-            comment.created_at,
-        )?;
+        let propagated = if task.kind == TaskKind::Personal {
+            None
+        } else {
+            super::inbox::handle_report_task_comment(&tx, task_id, actor, body, comment.created_at)?
+        };
         tx.commit()?;
         Ok((comment, propagated, attachments))
     }
@@ -831,7 +956,13 @@ impl CompanyDb {
             invocation: None,
             created_at: now_ms(),
         };
-        self.conn().execute(
+        let conn = self.conn();
+        if author != &Actor::User && get_task(&conn, task_id)?.kind == TaskKind::Personal {
+            return Err(StoreError::Invalid(
+                "Personal todo comments are owner-only.".into(),
+            ));
+        }
+        conn.execute(
             "INSERT INTO task_comments (id, task_id, author, body, created_at)
              VALUES (?1, ?2, ?3, ?4, ?5)",
             params![
@@ -863,7 +994,8 @@ pub(super) fn inherited_task_project(
     kind: TaskKind,
     assignee: Option<&AgentId>,
 ) -> Result<Option<ProjectId>> {
-    let Some(agent_id) = assignee.filter(|_| kind != TaskKind::Chat) else {
+    let Some(agent_id) = assignee.filter(|_| !matches!(kind, TaskKind::Chat | TaskKind::Personal))
+    else {
         return Ok(None);
     };
     Ok(conn
@@ -899,6 +1031,7 @@ fn insert_task_bundle_with_uploads(
     now: i64,
     uploads: &[OwnerUpload],
 ) -> Result<(Task, Vec<Attachment>)> {
+    new.validate_personal(tool_run.is_some())?;
     let id = TaskId::new();
     if new.assignee_agent_id.is_some() && new.assignee_team_id.is_some() {
         return Err(StoreError::Invalid(
@@ -1109,7 +1242,31 @@ fn update_task_inner_at(
         ));
     }
     let before = get_task(tx, id)?;
+    patch.validate_kind(&before, actor, false)?;
     let mut after = before.clone();
+    if let Some(kind) = patch.kind {
+        after.kind = kind;
+        if kind == TaskKind::Personal {
+            // A scheduled task can be stored as Work with a separate routine link.
+            if tx.query_row(
+                "SELECT routine_id IS NOT NULL FROM tasks WHERE id = ?1",
+                [id.as_str()],
+                |row| row.get::<_, bool>(0),
+            )? {
+                return Err(StoreError::Invalid(
+                    "A routine task cannot become a personal todo.".into(),
+                ));
+            }
+            after.assignee_agent_id = None;
+            after.assignee_team_id = None;
+            after.asked_agent_id = None;
+            after.workspace_mode = None;
+            after.model_override = None;
+            after.effort_override = None;
+            after.model_override_set_by = None;
+            tx.execute("UPDATE wakeups SET status = 'done', updated_at = ?2 WHERE task_id = ?1 AND status = 'pending'", params![id.as_str(), now])?;
+        }
+    }
     if let Some(title) = patch.title {
         after.title = title;
     }
@@ -1160,7 +1317,10 @@ fn update_task_inner_at(
         after.blocked_by = blocked_by.clone();
     }
     if let Some(workspace_mode) = patch.workspace_mode {
-        if before.worktree.is_some() && workspace_mode != before.workspace_mode {
+        if after.kind != TaskKind::Personal
+            && before.worktree.is_some()
+            && workspace_mode != before.workspace_mode
+        {
             return Err(StoreError::Conflict(
                 "Workspace mode is locked once a task worktree has been created.".into(),
             ));
@@ -1189,7 +1349,7 @@ fn update_task_inner_at(
         "UPDATE tasks SET title = ?2, description = ?3, status = ?4, priority = ?5,
              project_id = ?6, assignee_agent_id = ?7, parent_task_id = ?8,
              assignee_team_id = ?10, asked_agent_id = ?11, workspace_mode = ?12,
-             model_override = ?13, effort_override = ?14, model_override_set_by = ?15,
+             model_override = ?13, effort_override = ?14, model_override_set_by = ?15, kind = ?16,
              status_version = status_version + (status <> ?4), updated_at = ?9 WHERE id = ?1",
         params![
             id.as_str(),
@@ -1207,6 +1367,7 @@ fn update_task_inner_at(
             after.model_override,
             after.effort_override,
             after.model_override_set_by.as_ref().map(Actor::to_string),
+            enum_str(&after.kind),
         ],
     )?;
     if let Some(blocked_by) = &patch.blocked_by {
@@ -1248,6 +1409,7 @@ pub(super) const INSERT_WAKEUP: &str =
      SELECT ?1, ?2, ?3, ?4, ?5, ?5
      WHERE EXISTS (SELECT 1 FROM agents
                    WHERE id = ?2 AND archived_at IS NULL AND deleted_at IS NULL)
+       AND NOT EXISTS (SELECT 1 FROM tasks WHERE id = ?3 AND kind = 'personal')
      ON CONFLICT DO NOTHING";
 
 pub(super) fn insert_wakeup(
@@ -1273,7 +1435,7 @@ pub(super) fn insert_wakeup(
 pub(super) fn checkout(conn: &Connection, id: &TaskId, run_id: &RunId) -> rusqlite::Result<bool> {
     let updated = conn.execute(
         "UPDATE tasks SET checkout_run_id = ?2, updated_at = ?3
-         WHERE id = ?1 AND checkout_run_id IS NULL",
+         WHERE id = ?1 AND checkout_run_id IS NULL AND kind != 'personal'",
         params![id.as_str(), run_id.as_str(), now_ms()],
     )?;
     Ok(updated == 1)
@@ -1337,6 +1499,7 @@ const INSERT_ACTIVE_WAKEUP: &str =
                      AND status = 'active'
                      AND archived_at IS NULL
                      AND deleted_at IS NULL)
+       AND NOT EXISTS (SELECT 1 FROM tasks WHERE id = ?3 AND kind = 'personal')
      ON CONFLICT DO NOTHING";
 
 fn insert_active_wakeup(
@@ -1434,7 +1597,7 @@ fn emit_closure_wakeups_batch(
              FROM task_blockers tb
              JOIN tasks d ON d.id = tb.task_id
              WHERE tb.blocked_by_task_id IN ({placeholders})
-               AND d.kind != 'chat'
+               AND d.kind NOT IN ('chat', 'personal')
                AND d.status NOT IN ('done', 'cancelled')
                AND NOT EXISTS (
                    SELECT 1 FROM task_blockers b
@@ -1476,7 +1639,7 @@ fn emit_closure_wakeups_batch(
                 "SELECT p.id, p.assignee_agent_id, p.assignee_team_id, p.asked_agent_id
                  FROM tasks p
                  WHERE p.id = ?1
-                   AND p.kind != 'chat'
+                   AND p.kind NOT IN ('chat', 'personal')
                    AND p.status NOT IN ('done', 'cancelled')
                    AND NOT EXISTS (
                        SELECT 1 FROM tasks c
@@ -1505,7 +1668,8 @@ fn emit_closure_wakeups_batch(
 }
 
 fn patch_has_non_status_fields(patch: &TaskPatch) -> bool {
-    patch.title.is_some()
+    patch.kind.is_some()
+        || patch.title.is_some()
         || patch.description.is_some()
         || patch.priority.is_some()
         || patch.project_id.is_some()
@@ -1621,7 +1785,13 @@ fn check_cascade_external_blockers(
         external_open.sort_by_key(|b| b.number);
         let names: Vec<String> = external_open
             .iter()
-            .map(|b| format!("#{} {}", b.number, b.title))
+            .map(|b| {
+                if b.kind == TaskKind::Personal {
+                    "owner task".to_string()
+                } else {
+                    format!("#{} {}", b.number, b.title)
+                }
+            })
             .collect();
         let noun = if names.len() == 1 { "task" } else { "tasks" };
         return Err(StoreError::Conflict(format!(
@@ -1785,6 +1955,152 @@ pub(crate) mod tests {
             invoked_skill_path: None,
             invocation: None,
         }
+    }
+
+    #[test]
+    fn migration_0038_personal_guards_checkout_wakeups_and_atomic_delegation() {
+        let (_dir, db) = company_db();
+        let sql: String = db
+            .conn()
+            .query_row(
+                "SELECT sql FROM sqlite_master WHERE name='idx_tasks_personal'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert!(sql.contains("WHERE kind = 'personal'"));
+        let agent = db.create_agent(new_agent("A", None)).unwrap();
+        let mut new = new_task("Owner reminder", Some(&agent.id));
+        new.kind = TaskKind::Personal;
+        assert!(matches!(
+            db.create_task(new.clone()),
+            Err(StoreError::Invalid(_))
+        ));
+        new.assignee_agent_id = None;
+        let task = db.create_task_with_side_effects(new).unwrap();
+        let owner = &Actor::User;
+        let proposed = TaskPatch {
+            exclude_personal: true,
+            status: Some(TaskStatus::Done),
+            ..Default::default()
+        };
+        assert!(matches!(
+            db.update_task_with_side_effects(&task.id, proposed, owner),
+            Err(StoreError::NotFound(_))
+        ));
+        let assign = TaskPatch {
+            assignee_agent_id: Some(Some(agent.id.clone())),
+            ..Default::default()
+        };
+        assert!(
+            db.update_task_with_side_effects(&task.id, assign.clone(), owner)
+                .is_err()
+        );
+        assert!(
+            db.conn()
+                .execute(
+                    "UPDATE tasks SET asked_agent_id=?2 WHERE id=?1",
+                    params![task.id.as_str(), agent.id.as_str()]
+                )
+                .is_err()
+        );
+        assert!(!db.checkout_task(&task.id, &RunId::new()).unwrap());
+        assert!(
+            !db.add_wakeup(&agent.id, Some(&task.id), WakeReason::Manual)
+                .unwrap()
+        );
+        insert_wakeup(
+            &db.conn(),
+            &agent.id,
+            Some(&task.id),
+            WakeReason::Comment,
+            now_ms(),
+        )
+        .unwrap();
+        db.add_comment_with_side_effects(&task.id, owner, "Remember this")
+            .unwrap();
+        assert!(db.pending_wakeups().unwrap().is_empty());
+        let promote = TaskPatch {
+            kind: Some(TaskKind::Work),
+            workspace_mode: Some(Some(WorkspaceMode::InPlace)),
+            model_override: Some(Some("test".into())),
+            ..assign
+        };
+        assert!(
+            db.update_task_with_side_effects(
+                &task.id,
+                promote.clone(),
+                &Actor::Agent(agent.id.clone())
+            )
+            .is_err()
+        );
+        db.update_task_with_side_effects(&task.id, promote, owner)
+            .unwrap();
+        let pending = db.pending_wakeups().unwrap();
+        assert_eq!(pending.len(), 1);
+        assert_eq!(pending[0].reason, WakeReason::Assignment);
+        let demote = TaskPatch {
+            kind: Some(TaskKind::Personal),
+            ..Default::default()
+        };
+        let run = RunId::new();
+        assert!(db.checkout_task(&task.id, &run).unwrap());
+        assert!(matches!(
+            db.update_task_with_side_effects(&task.id, demote.clone(), owner),
+            Err(StoreError::Conflict(_))
+        ));
+        db.release_checkout(&run).unwrap();
+        let (_, after) = db
+            .update_task_with_side_effects(&task.id, demote, owner)
+            .unwrap();
+        assert_eq!(after.kind, TaskKind::Personal);
+        assert!(
+            after.assignee_agent_id.is_none()
+                && after.model_override.is_none()
+                && after.workspace_mode.is_none()
+                && after.model_override_set_by.is_none()
+        );
+        assert!(db.pending_wakeups().unwrap().is_empty());
+        assert!(db.claim_wakeup(&pending[0]).unwrap().is_none());
+        assert!(
+            db.update_task_with_side_effects(
+                &task.id,
+                TaskPatch {
+                    kind: Some(TaskKind::Chat),
+                    ..Default::default()
+                },
+                owner
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn closing_a_personal_blocker_only_wakes_dependent_work() {
+        let (_dir, db) = company_db();
+        let agent = db.create_agent(new_agent("A", None)).unwrap();
+        let todo = db
+            .create_task(NewTask {
+                kind: TaskKind::Personal,
+                ..new_task("Call", None)
+            })
+            .unwrap();
+        let mut work = new_task("Follow up", Some(&agent.id));
+        work.blocked_by.push(todo.id.clone());
+        let work = db.create_task(work).unwrap();
+        db.update_task_with_side_effects(
+            &todo.id,
+            TaskPatch {
+                status: Some(TaskStatus::Done),
+                ..Default::default()
+            },
+            &Actor::User,
+        )
+        .unwrap();
+        let pending = db.pending_wakeups().unwrap();
+        assert_eq!(pending.len(), 1);
+        assert_eq!(pending[0].reason, WakeReason::Unblocked);
+        assert_eq!(pending[0].task_id.as_ref(), Some(&work.id));
     }
 
     #[test]

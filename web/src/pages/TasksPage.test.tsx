@@ -772,3 +772,46 @@ describe("Tasks board", () => {
     expect(column("To do 1")).toHaveTextContent(parent.title);
   });
 });
+
+describe("Personal todos on the board and list", () => {
+  const todo = task(21, "Book tickets", { kind: "personal", assignee_agent_id: null });
+
+  it("gates the filter, dock option and inline form on level 63", async () => {
+    await tasks(FULL, "/tasks?view=board", 62);
+    await screen.findByRole("region", { name: "Task board" });
+    expect(screen.queryByText("My todos")).toBeNull();
+    expect(screen.queryByText("+ Add todo")).toBeNull();
+    expect(screen.queryByText("Me (Personal todo)")).toBeNull();
+  });
+
+  it("creates a personal todo in the selected column and cancels without a request", async () => {
+    const calls: unknown[] = [];
+    const user = userEvent.setup();
+    await tasks({ ...FULL, "tasks.create": (p) => { calls.push(p); return { task: todo }; } },
+      "/tasks?view=board&show=personal", 63);
+    expect(await screen.findByLabelText("Assign task to")).toHaveDisplayValue("Me (Personal todo)");
+    const column = within(await screen.findByRole("region", { name: "In review 0" }));
+    await user.click(column.getByText("+ Add todo"));
+    await user.type(column.getByRole("textbox"), "cancel{Escape}");
+    expect(calls).toHaveLength(0);
+    await user.click(column.getByText("+ Add todo"));
+    await user.type(column.getByRole("textbox"), "Book tickets{Enter}");
+    expect(calls).toEqual([expect.objectContaining({ kind: "personal", title: todo.title, status: "in_review" })]);
+  });
+
+  it("keeps personal rows separate and requires a choice on open children", async () => {
+    const child = task(22, "Pack", { parent_task_id: todo.id });
+    await tasks({ "tasks.list": () => ({ tasks: [todo, child, NOBODY] }) }, "/tasks", 63);
+    await screen.findByRole("heading", { name: "My todos" });
+    expect(rowOf(/Book tickets/)).toHaveTextContent("You");
+    fireEvent.click(screen.getByRole("button", { name: "Mark Book tickets done" }));
+    expect(await screen.findByRole("dialog", { name: "Mark as done?" })).toHaveTextContent("1 open subtask");
+  });
+
+  it("checks blockers outside the personal filter before toggling a card", async () => {
+    await tasks({ "tasks.list": () => ({ tasks: [{ ...todo, blocked_by: [NOBODY.id] }, NOBODY] }) },
+      "/tasks?view=board&show=personal", 63);
+    fireEvent.click(await screen.findByRole("button", { name: "Mark Book tickets done" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("Finish it first");
+  });
+});

@@ -12,6 +12,7 @@
 @import "./assistants.css";
 @import "./settings.css";
 @import "./browser.css";
+@import "./ui-blocks.css";
 
 * {
   box-sizing: border-box;

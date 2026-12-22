@@ -297,3 +297,23 @@ describe("TaskCreateForm", () => {
   });
 
 });
+
+it("hides agent options and drops inherited settings for an owner todo", async () => {
+  const user = userEvent.setup();
+  const submit = vi.fn().mockResolvedValue(EXISTING_TASKS[0]);
+  await renderInShell({
+    entry: "/create", serverApiLevel: 63, handlers: {},
+    routes: [{ path: "create", element: <TaskCreateForm companyId={COMPANY.id} agents={[ADA_WITH_DEFAULT]}
+      projects={PROJECTS} tasks={[]} canAttachProjects defaultAssigneeId={ADA_WITH_DEFAULT.id}
+      defaultTitle="Call" onSubmit={submit} /> }],
+  });
+  await user.click(screen.getByText("More options"));
+  await user.click(screen.getByLabelText(/Personal todo/));
+  expect(screen.queryByLabelText("Assignee")).toBeNull();
+  expect(screen.queryByLabelText("Model override")).toBeNull();
+  await user.click(screen.getByRole("button", { name: "Create task" }));
+  const params = submit.mock.calls[0]![0];
+  expect(params.kind).toBe("personal");
+  expect(params).not.toHaveProperty("assignee_agent_id");
+  expect(params).not.toHaveProperty("project_id");
+});

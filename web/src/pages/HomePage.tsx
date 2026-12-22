@@ -16,7 +16,7 @@ import {
   useTaskTeams,
 } from "../api/hooks";
 import { useApi } from "../api/provider";
-import { hasAgentProjects, hasSlashDispatch } from "../api/serverInfo";
+import { hasAgentProjects, hasSlashDispatch, hasPersonalTodos } from "../api/serverInfo";
 import {
   isApiError,
   type AdapterKind,
@@ -633,6 +633,7 @@ export function HomePage() {
       </div>
 
       <TaskDockComposer
+        canPersonal={hasPersonalTodos(connection.server)}
         companyId={companyId}
         slashEnabled={hasSlashDispatch(connection.server)}
         inputId="home-new-task"

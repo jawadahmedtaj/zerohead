@@ -85,6 +85,7 @@ function Harness(
               }
             : async (params) => makeTask({ title: params.title, assignee_agent_id: params.assignee_agent_id ?? null })
         }
+        canPersonal={props.canPersonal ?? false}
         {...(props.fixedAssignee ? { fixedAssignee: props.fixedAssignee } : {})}
         {...(props.agents ? { agents: props.agents } : {})}
         {...(props.teams ? { teams: props.teams } : {})}
@@ -424,4 +425,17 @@ describe("TaskDockComposer", () => {
     resolveCreate(makeTask({ id: "task-1", number: 1 }));
     await waitFor(() => expect(screen.getByRole("status")).toHaveTextContent("Task #1 given to Ada."));
   });
+});
+
+it("sends no agent or default project when Me is chosen", async () => {
+  const user = userEvent.setup();
+  const create = vi.fn().mockResolvedValue(makeTask({ kind: "personal", assignee_agent_id: null }));
+  render(<Harness canPersonal agents={[ADA_WITH_DEFAULT]} projects={[PROJECT]} canAttachProjects onCreateTask={create} />);
+  await user.selectOptions(screen.getByLabelText("Assign task to"), "Me (Personal todo)");
+  await user.type(screen.getByLabelText("New task"), "Call{Enter}");
+  const params = create.mock.calls[0]![0];
+  expect(params.kind).toBe("personal");
+  expect(params).not.toHaveProperty("assignee_agent_id");
+  expect(params).not.toHaveProperty("project_id");
+  expect(await screen.findByRole("status")).toHaveTextContent("Personal todo");
 });

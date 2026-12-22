@@ -101,7 +101,9 @@ impl CompanyDb {
         super::teams::require_subordinate(&reach, agent_id)?;
         if let Some(task_id) = task_id {
             let task = super::tasks::get_task(&tx, task_id)?;
-            if task.assignee_agent_id.as_ref() != Some(agent_id) {
+            if task.kind == zerohead_core::TaskKind::Personal
+                || task.assignee_agent_id.as_ref() != Some(agent_id)
+            {
                 return Err(StoreError::Invalid(format!(
                     "task #{} is not assigned to {agent_id}",
                     task.number
@@ -757,6 +759,13 @@ impl CompanyDb {
         let now = now_ms();
         let mut conn = self.conn();
         let tx = conn.transaction()?;
+        // A claimed proposal may already have committed some owner changes. Never
+        // offer to apply it again after a restart. Its activity records remain available.
+        tx.execute(
+            "UPDATE ui_blocks SET status='expired', resolved_at=?, claimed=0
+             WHERE claimed=1 AND status='active'",
+            [now],
+        )?;
         let orphans: Vec<String> = {
             let mut statement =
                 tx.prepare("SELECT id FROM runs WHERE status IN ('queued', 'running')")?;

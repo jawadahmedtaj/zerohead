@@ -1022,3 +1022,54 @@ async fn tui_m6_creates_edits_and_deletes_a_memory_page_against_real_server() {
 
     server.shutdown().await;
 }
+
+#[tokio::test]
+async fn personal_todo_dialog_round_trips_without_agent_work() {
+    let (dir, server) = start_test_server().await;
+    let (client, login, _events, _flags) =
+        RpcClient::connect_local(&dir.path().join("data"), server.address())
+            .await
+            .unwrap();
+    let api_level = login.server.unwrap().api_level;
+    assert!(api_level >= zerohead_core::PERSONAL_TODOS_API_LEVEL);
+    let company = client
+        .create_company(&CompaniesCreateParams {
+            name: "Studio".into(),
+        })
+        .await
+        .unwrap();
+    let mut app = AppState {
+        api_level,
+        connection: ConnectionStatus::Connected,
+        companies: vec![company.clone()],
+        active_company_id: Some(company.id.clone()),
+        company_data: client
+            .load_company_snapshot(&company.id, api_level, None)
+            .await
+            .unwrap(),
+        ..AppState::default()
+    };
+    app.handle_key(key(KeyCode::Char('n')));
+    type_into(&mut app, "Buy stamps");
+    let Some(Dialog::CreateTask(d)) = app.dialog.as_mut() else {
+        panic!()
+    };
+    d.focus = TaskCreateFocus::Kind;
+    app.handle_key(key(KeyCode::Left));
+    let Some(Dialog::CreateTask(d)) = app.dialog.as_mut() else {
+        panic!()
+    };
+    d.focus = TaskCreateFocus::Submit;
+    let KeyAction::CreateTask(params) = app.handle_key(key(KeyCode::Enter)) else {
+        panic!()
+    };
+    let task = client.create_task(&params).await.unwrap();
+    assert_eq!(task.kind, TaskKind::Personal);
+    let snapshot = client
+        .load_company_snapshot(&company.id, api_level, None)
+        .await
+        .unwrap();
+    assert_eq!(snapshot.tasks, vec![task]);
+    assert!(snapshot.runs.is_empty());
+    server.shutdown().await;
+}

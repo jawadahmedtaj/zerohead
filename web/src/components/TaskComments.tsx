@@ -2,9 +2,10 @@ import { InvocationText } from "./slash/SlashInvocationChip";
 import { useRef, useState } from "react";
 import type { FormEvent, KeyboardEvent } from "react";
 import { Bot, MessageSquare, Send, Terminal, User } from "lucide-react";
-import type { Agent, AgentId, Attachment, CompanyId, TaskComment } from "../api/types";
+import type { Agent, AgentId, Attachment, CompanyId, TaskComment, UiBlockRecord } from "../api/types";
 import { MediaUploads, useMediaUploads } from "./attachments/MediaUploads";
 import { AttachmentGallery } from "./attachments/AttachmentGallery";
+import { UiBlockStream } from "./ui-blocks";
 import { formatErrorMessage } from "../lib/errors";
 import { formatActor, formatRelativeTime, formatTimestamp } from "../lib/format";
 import { Button, Textarea } from "./ui";
@@ -15,6 +16,7 @@ export interface TaskCommentsProps {
   agentsById: Map<AgentId, Agent>;
   companyId?: CompanyId | null;
   attachments?: Attachment[];
+  uiBlocks?: UiBlockRecord[];
   loading?: boolean;
   submitting?: boolean;
   /** The task's page writes from its docked box, so it asks for the list only. */
@@ -27,6 +29,7 @@ export function TaskComments({
   agentsById,
   companyId,
   attachments = [],
+  uiBlocks = [],
   loading = false,
   submitting: saving = false,
   listOnly = false,
@@ -132,6 +135,12 @@ export function TaskComments({
                 <div className="whitespace-pre-wrap break-words text-[var(--text-secondary)]">
                   <InvocationText invocation={comment.invocation} text={comment.body} />
                 </div>
+                {companyId ? (
+                  <UiBlockStream
+                    blocks={uiBlocks.filter((b) => b.comment_id === comment.id)}
+                    scope={{ kind: "company", companyId }}
+                  />
+                ) : null}
                 {companyId ? (
                   <AttachmentGallery
                     attachments={attachments.filter((a) => a.comment_id === comment.id)}

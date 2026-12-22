@@ -171,10 +171,18 @@ pub(crate) fn dispatch(
         "agents.archive" => call(raw, |p| agents_archive(state, p)),
         "agents.restore" => call(raw, |p| agents_restore(state, p)),
         "agents.delete" => call(raw, |p| agents_delete(state, p)),
+        "ui_blocks.list" => call(raw, |p| crate::ui_blocks::list(state, p)),
+        "ui_blocks.resolve" => call(raw, |p| crate::ui_blocks::resolve(state, p, remote)),
+        "ui_blocks.toggle_check" => call(raw, |p| crate::ui_blocks::toggle(state, p)),
         "tasks.list" => call(raw, |p| tasks_list(state, p)),
         "tasks.get" => call(raw, |p| tasks_get(state, p)),
+        "tasks.create" | "tasks.update"
+            if !raw["asked_agent_id"].is_null() || !raw["routine_id"].is_null() =>
+        {
+            Err(RpcError::invalid("Team routing and routine IDs are managed by the server.").into())
+        }
         "tasks.create" => call(raw, |p| tasks_create(state, p, remote)),
-        "tasks.update" => call(raw, |p| tasks_update(state, p)),
+        "tasks.update" => call(raw, |p| tasks_update(state, p, false)),
         "tasks.comment" => call(raw, |p| tasks_comment(state, p, remote)),
         "tasks.comments" => call(raw, |p| tasks_comments(state, p)),
         "runs.list" => call(raw, |p| runs_list(state, p)),
@@ -483,7 +491,7 @@ fn companies_settings(
 }
 
 /// The company's own settings are company data: a remote session changes them like any other.
-fn companies_update_settings(
+pub(crate) fn companies_update_settings(
     state: &AppState,
     p: CompanySettingsUpdateParams,
 ) -> Outcome<CompanySettingsResult> {
@@ -918,7 +926,7 @@ fn agents_create(state: &AppState, p: AgentsCreateParams) -> Outcome<AgentResult
     })
 }
 
-fn agents_update(state: &AppState, p: AgentsUpdateParams) -> Outcome<AgentResult> {
+pub(crate) fn agents_update(state: &AppState, p: AgentsUpdateParams) -> Outcome<AgentResult> {
     if let Some(status) = p.status
         && p.name.is_none()
         && p.title.is_none()
@@ -1077,7 +1085,7 @@ fn teams_list(state: &AppState, p: TeamsListParams) -> Outcome<TeamsListResult> 
     Ok(TeamsListResult { teams })
 }
 
-fn teams_create(state: &AppState, p: TeamsCreateParams) -> Outcome<TeamResult> {
+pub(crate) fn teams_create(state: &AppState, p: TeamsCreateParams) -> Outcome<TeamResult> {
     let team = state
         .engine
         .create_team(&p.company_id, None, &p.name, p.place.as_ref())?;
@@ -1171,7 +1179,7 @@ fn routines_list(state: &AppState, p: RoutinesListParams) -> Outcome<RoutinesLis
     })
 }
 
-fn routines_create(state: &AppState, p: RoutinesCreateParams) -> Outcome<RoutineResult> {
+pub(crate) fn routines_create(state: &AppState, p: RoutinesCreateParams) -> Outcome<RoutineResult> {
     Ok(RoutineResult {
         routine: state.engine.create_routine(p, now_ms())?,
     })
@@ -1183,7 +1191,7 @@ fn routines_update(state: &AppState, p: RoutinesUpdateParams) -> Outcome<Routine
     })
 }
 
-fn routines_pause(state: &AppState, p: RoutineParams) -> Outcome<RoutineResult> {
+pub(crate) fn routines_pause(state: &AppState, p: RoutineParams) -> Outcome<RoutineResult> {
     Ok(RoutineResult {
         routine: state
             .engine
@@ -1191,7 +1199,7 @@ fn routines_pause(state: &AppState, p: RoutineParams) -> Outcome<RoutineResult> 
     })
 }
 
-fn routines_resume(state: &AppState, p: RoutineParams) -> Outcome<RoutineResult> {
+pub(crate) fn routines_resume(state: &AppState, p: RoutineParams) -> Outcome<RoutineResult> {
     Ok(RoutineResult {
         routine: state
             .engine
@@ -1452,44 +1460,49 @@ fn tasks_get(state: &AppState, p: TasksGetParams) -> Outcome<TaskResult> {
     })
 }
 
-fn tasks_create(state: &AppState, p: TasksCreateParams, remote: bool) -> Outcome<TaskResult> {
+pub(crate) fn tasks_create(
+    state: &AppState,
+    p: TasksCreateParams,
+    remote: bool,
+) -> Outcome<TaskResult> {
     if p.kind == Some(TaskKind::Chat) {
         return Err(
             RpcError::invalid("Use assistants.create_thread to start a chat thread.").into(),
         );
     }
     let title = p.title.trim().to_owned();
-    let (invoked_skill_path, invocation) = if title.starts_with('/') {
-        let res = crate::slash::execute_sync_for_creation(
-            state,
-            SlashExecuteParams {
-                surface: SlashSurface::Tasks,
-                input: title.clone(),
-                company_id: Some(p.company_id.clone()),
-                agent_id: p.assignee_agent_id.clone(),
-                task_id: None,
-                chat_id: None,
-                confirm_agent_update: None,
-            },
-            remote,
-        )?;
-        match res.outcome {
-            SlashOutcome::DispatchReady { invocation, .. } => {
-                match reject_native_passthrough(invocation)? {
-                    Some(inv) => (inv.skill_path.clone(), Some(inv)),
-                    None => (None, None),
+    let (invoked_skill_path, invocation) =
+        if p.kind != Some(TaskKind::Personal) && title.starts_with('/') {
+            let res = crate::slash::execute_sync_for_creation(
+                state,
+                SlashExecuteParams {
+                    surface: SlashSurface::Tasks,
+                    input: title.clone(),
+                    company_id: Some(p.company_id.clone()),
+                    agent_id: p.assignee_agent_id.clone(),
+                    task_id: None,
+                    chat_id: None,
+                    confirm_agent_update: None,
+                },
+                remote,
+            )?;
+            match res.outcome {
+                SlashOutcome::DispatchReady { invocation, .. } => {
+                    match reject_native_passthrough(invocation)? {
+                        Some(inv) => (inv.skill_path.clone(), Some(inv)),
+                        None => (None, None),
+                    }
+                }
+                SlashOutcome::ControlNotice { .. } | SlashOutcome::ConfirmRequired { .. } => {
+                    return Err(RpcError::invalid(
+                        "Use slash.execute or a task comment to run control commands.",
+                    )
+                    .into());
                 }
             }
-            SlashOutcome::ControlNotice { .. } | SlashOutcome::ConfirmRequired { .. } => {
-                return Err(RpcError::invalid(
-                    "Use slash.execute or a task comment to run control commands.",
-                )
-                .into());
-            }
-        }
-    } else {
-        (None, None)
-    };
+        } else {
+            (None, None)
+        };
     let new = NewTask {
         title,
         description: p.description.unwrap_or_default(),
@@ -1520,8 +1533,14 @@ fn tasks_create(state: &AppState, p: TasksCreateParams, remote: bool) -> Outcome
     Ok(TaskResult { task })
 }
 
-fn tasks_update(state: &AppState, p: TasksUpdateParams) -> Outcome<TaskResult> {
+pub(crate) fn tasks_update(
+    state: &AppState,
+    p: TasksUpdateParams,
+    exclude_personal: bool,
+) -> Outcome<TaskResult> {
     let patch = TaskPatch {
+        exclude_personal,
+        kind: p.kind,
         title: p.title.map(|title| title.trim().to_owned()),
         description: p.description,
         status: p.status,
@@ -1543,8 +1562,10 @@ fn tasks_update(state: &AppState, p: TasksUpdateParams) -> Outcome<TaskResult> {
 }
 
 fn tasks_comment(state: &AppState, p: TasksCommentParams, remote: bool) -> Outcome<CommentResult> {
-    let invocation = if p.body.starts_with('/') {
-        let task = state.store.company(&p.company_id)?.get_task(&p.task_id)?;
+    let invocation = if p.body.starts_with('/')
+        && let task = state.store.company(&p.company_id)?.get_task(&p.task_id)?
+        && task.kind != TaskKind::Personal
+    {
         let surface = if task.kind == TaskKind::Chat {
             SlashSurface::Assistants
         } else {
@@ -2045,15 +2066,20 @@ fn inbox_answer(state: &AppState, p: InboxAnswerParams) -> Outcome<InboxAnswerRe
     let db = state.store.company(&p.company_id)?;
     let answered =
         db.answer_inbox_item(&p.item_id, p.choice.as_deref(), p.body.as_deref(), now_ms())?;
+    publish_answer(state, &p.company_id, &answered);
+    Ok(answered)
+}
+
+pub(crate) fn publish_answer(state: &AppState, company: &CompanyId, answered: &InboxAnswerResult) {
     state.engine.publish(
-        &p.company_id,
+        company,
         Event::InboxUpdated {
             item: Box::new(answered.item.clone()),
         },
     );
     if let Some(comment) = &answered.comment {
         state.engine.publish(
-            &p.company_id,
+            company,
             Event::CommentCreated {
                 comment: comment.clone(),
             },
@@ -2062,9 +2088,8 @@ fn inbox_answer(state: &AppState, p: InboxAnswerParams) -> Outcome<InboxAnswerRe
     if let Some(task) = &answered.task {
         state
             .engine
-            .publish(&p.company_id, Event::TaskUpdated { task: task.clone() });
+            .publish(company, Event::TaskUpdated { task: task.clone() });
     }
-    Ok(answered)
 }
 
 // Fallback cooldowns (`plan/32`, API level 33)

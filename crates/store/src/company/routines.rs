@@ -949,6 +949,26 @@ mod tests {
     }
 
     #[test]
+    fn routine_work_cannot_become_a_personal_todo() {
+        let (_dir, db) = company_db();
+        let agent = db.create_agent(new_agent("A", None)).unwrap();
+        let routine = routine_for(&db, &agent.id, false);
+        let fire = fire_for(&routine, routine.next_due_at, 3_600_000);
+        let RoutineFired::Created { task, .. } = db.fire_routine(&routine.id, &fire).unwrap()
+        else {
+            panic!("expected a scheduled task");
+        };
+        let patch = TaskPatch {
+            kind: Some(TaskKind::Personal),
+            ..Default::default()
+        };
+        assert!(matches!(
+            db.update_task_with_side_effects(&task.id, patch, &Actor::User),
+            Err(StoreError::Invalid(_))
+        ));
+    }
+
+    #[test]
     fn a_due_time_is_decided_once_and_a_stale_one_writes_nothing() {
         let (_dir, db) = company_db();
         let ada = db.create_agent(new_agent("Ada", None)).unwrap();

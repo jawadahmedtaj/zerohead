@@ -467,7 +467,7 @@ async fn until_relay(client: &mut common::Client, wanted: &str) {
 
 #[tokio::test]
 async fn api_level_62_and_agent_browser_enabled_scoping_and_standalone_chat_isolation() {
-    assert_eq!(API_LEVEL, 62);
+    const { assert!(API_LEVEL >= MANAGED_BROWSER_API_LEVEL) };
     assert_eq!(MANAGED_BROWSER_API_LEVEL, 62);
 
     let mut specs = None;

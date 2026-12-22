@@ -627,3 +627,22 @@ export const MANAGED_BROWSER_API_LEVEL = 62;
 export function hasManagedBrowser(server: ServerInfo | null): boolean {
   return (server?.apiLevel ?? 0) >= MANAGED_BROWSER_API_LEVEL;
 }
+
+export const PERSONAL_TODOS_API_LEVEL = 63;
+
+export function hasPersonalTodos(server: ServerInfo | null): boolean {
+  return (server?.apiLevel ?? 0) >= PERSONAL_TODOS_API_LEVEL;
+}
+
+/**
+ * From this level the computer supports schema-driven interactive UI blocks (`ui_blocks.list`,
+ * `ui_blocks.resolve`, `ui_blocks.toggle_check`, `standalone_chat.ui_blocks`,
+ * `standalone_chat.resolve_ui_block`, and `ui_block.*` / `standalone_chat.ui_block_*` events;
+ * `plan/46` Phase 1).
+ */
+export const UI_BLOCKS_API_LEVEL = 64;
+
+/** Whether the computer supports interactive UI blocks in Tasks, Inbox, Assistants, and Chat. */
+export function hasUiBlocks(server: ServerInfo | null): boolean {
+  return (server?.apiLevel ?? 0) >= UI_BLOCKS_API_LEVEL;
+}

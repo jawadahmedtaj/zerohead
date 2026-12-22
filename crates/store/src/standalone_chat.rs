@@ -755,7 +755,7 @@ impl Store {
         StandaloneChatMessage,
         StoredStandaloneChat,
     )> {
-        self.begin_standalone_chat_turn_inner(chat_id, user_content, None, expected, None)
+        self.begin_standalone_chat_turn_inner(chat_id, user_content, None, expected, None, None)
     }
 
     /// Like [`Self::begin_standalone_chat_turn`], optionally persisting `invocation` on the user message.
@@ -771,12 +771,35 @@ impl Store {
         StandaloneChatMessage,
         StoredStandaloneChat,
     )> {
+        self.begin_standalone_chat_turn_with_invocation_and_ui_block(
+            chat_id,
+            user_content,
+            user_invocation,
+            expected,
+            None,
+        )
+    }
+
+    pub fn begin_standalone_chat_turn_with_invocation_and_ui_block(
+        &self,
+        chat_id: &StandaloneChatId,
+        user_content: &str,
+        user_invocation: Option<&SlashInvocation>,
+        expected: Option<ExpectedStandaloneChatConfig<'_>>,
+        block: Option<&zerohead_core::StandaloneChatUiBlockRecord>,
+    ) -> Result<(
+        StandaloneChatSummary,
+        StandaloneChatMessage,
+        StandaloneChatMessage,
+        StoredStandaloneChat,
+    )> {
         self.begin_standalone_chat_turn_inner(
             chat_id,
             user_content,
             user_invocation,
             expected,
             None,
+            block,
         )
     }
 
@@ -800,6 +823,7 @@ impl Store {
             Some(user_invocation),
             None,
             Some(expected),
+            None,
         )
     }
 
@@ -810,6 +834,7 @@ impl Store {
         user_invocation: Option<&SlashInvocation>,
         expected: Option<ExpectedStandaloneChatConfig<'_>>,
         expected_compaction: Option<ExpectedStandaloneChatCompaction<'_>>,
+        block: Option<&zerohead_core::StandaloneChatUiBlockRecord>,
     ) -> Result<(
         StandaloneChatSummary,
         StandaloneChatMessage,
@@ -821,6 +846,28 @@ impl Store {
         let mut conn = self.conn();
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let stored = query_stored(&tx, chat_id)?;
+        if let Some(block) = block {
+            // Answers quote card titles and labels. Only a card from the current context
+            // can start a turn. Compaction alone does not invalidate an open decision.
+            if let Some(reset) = &stored.context_reset_before_message_id {
+                let current: bool = tx.query_row(
+                    "SELECT EXISTS (
+                        SELECT 1 FROM standalone_chat_messages m
+                        JOIN standalone_chat_messages boundary ON boundary.chat_id = m.chat_id
+                        WHERE m.chat_id = ?1 AND m.id = ?2 AND boundary.id = ?3
+                          AND (m.created_at, m.id) > (boundary.created_at, boundary.id)
+                     )",
+                    params![chat_id.as_str(), block.turn_id.as_str(), reset.as_str()],
+                    |row| row.get(0),
+                )?;
+                if !current {
+                    return Err(StoreError::Conflict(
+                        "This card belongs to an earlier chat context.".into(),
+                    ));
+                }
+            }
+            crate::ui_blocks::finish(&tx, chat_id, block)?;
+        }
         if let Some(exp) = expected
             && (stored.chat.adapter != exp.adapter
                 || stored.chat.model.as_deref() != exp.model
@@ -1174,9 +1221,20 @@ impl Store {
         message_id: &StandaloneChatMessageId,
         finish: StandaloneChatFinish,
     ) -> Result<(StandaloneChatSummary, StandaloneChatMessage)> {
+        self.finish_standalone_chat_turn_and_ui_block(chat_id, message_id, finish, &[])
+    }
+
+    pub fn finish_standalone_chat_turn_and_ui_block(
+        &self,
+        chat_id: &StandaloneChatId,
+        message_id: &StandaloneChatMessageId,
+        finish: StandaloneChatFinish,
+        block: &[zerohead_core::StandaloneChatUiBlockRecord],
+    ) -> Result<(StandaloneChatSummary, StandaloneChatMessage)> {
         self.writable()?;
         let mut conn = self.conn();
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        crate::ui_blocks::insert_cards(&tx, chat_id, message_id, block)?;
         let now = now_ms();
         let status_str = enum_str(&finish.status);
         let updated = tx.execute(

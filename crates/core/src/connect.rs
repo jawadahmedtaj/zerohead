@@ -166,7 +166,14 @@ use crate::ids::{AttachmentId, DeviceId, RemoteId, StandaloneChatId, StandaloneC
 /// config/policy/profile RPCs (`browser.status`, `browser.config_{get,set}`,
 /// `browser.policy_{get,set}`, `browser.profile_reset`, `browser.sessions`), and `browser_enabled`
 /// on agent create/update RPCs (`plan/49`).
-pub const API_LEVEL: u32 = 62;
+/// 63: owner-only personal tasks, explicit work delegation and personal todo capture.
+/// 64: typed UI blocks for tasks, assistant threads and standalone chat, owner resolutions
+/// and live creation/update events.
+pub const API_LEVEL: u32 = 64;
+
+pub const UI_BLOCKS_API_LEVEL: u32 = 64;
+
+pub const PERSONAL_TODOS_API_LEVEL: u32 = 63;
 
 /// First level with native managed browser MCP tools, adaptive live screencast streaming, human
 /// takeover/handback/stop RPCs, and per-agent `browser_enabled` RPC parity (`plan/49`).
@@ -415,6 +422,16 @@ pub enum InstallEvent {
     /// A standalone chat was deleted (`plan/42`, API level 42).
     #[serde(rename = "standalone_chat.deleted")]
     StandaloneChatDeleted { chat_id: StandaloneChatId },
+    #[serde(rename = "standalone_chat.ui_block_created")]
+    StandaloneChatUiBlockCreated {
+        chat_id: StandaloneChatId,
+        block: Box<crate::StandaloneChatUiBlockRecord>,
+    },
+    #[serde(rename = "standalone_chat.ui_block_updated")]
+    StandaloneChatUiBlockUpdated {
+        chat_id: StandaloneChatId,
+        block: Box<crate::StandaloneChatUiBlockRecord>,
+    },
     /// An attachment was added to a standalone chat (`plan/44`, API level 44).
     #[serde(rename = "standalone_chat.attachment_created")]
     StandaloneChatAttachmentCreated {

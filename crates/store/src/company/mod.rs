@@ -17,6 +17,7 @@ mod skills;
 mod tasks;
 mod teams;
 mod triggers;
+mod ui_blocks;
 mod worktrees;
 
 use std::path::Path;
@@ -94,6 +95,8 @@ pub(crate) const MIGRATIONS: &[&str] = &[
     include_str!("../../migrations/company/0035_media_library_index.sql"),
     include_str!("../../migrations/company/0036_skill_invocations.sql"),
     include_str!("../../migrations/company/0037_browser_policy.sql"),
+    include_str!("../../migrations/company/0038_personal_todos.sql"),
+    include_str!("../../migrations/company/0039_ui_blocks.sql"),
 ];
 
 pub struct CompanyDb {

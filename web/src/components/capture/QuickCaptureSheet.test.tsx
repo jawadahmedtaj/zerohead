@@ -432,3 +432,16 @@ describe("voice capture", () => {
     },
   );
 });
+
+it("saves a linked personal todo without a handoff agent", async () => {
+  const create = vi.fn(() => ({ ...saved, task_id: "t1" }));
+  await mount({ "capture.create": create }, 63);
+  fireEvent.click(await screen.findByRole("button", { name: "Capture" }));
+  write("Buy tickets");
+  const option = sheet().getByRole("option", { name: "Personal todo (for me)" }) as HTMLOptionElement;
+  fireEvent.change(sheet().getByLabelText("Hand off to"), { target: { value: option.value } });
+  fireEvent.click(button("Save"));
+  expect(await sheet().findByRole("link", { name: "Open personal todo" })).toHaveAttribute("href", "/tasks/t1");
+  expect(create.mock.calls[0]).toContainEqual(expect.objectContaining({ handoff_mode: "personal_todo" }));
+  expect(create.mock.calls[0]).not.toContainEqual(expect.objectContaining({ handoff_agent_id: expect.anything() }));
+});
