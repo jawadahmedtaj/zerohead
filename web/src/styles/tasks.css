@@ -1920,6 +1920,40 @@ a.tracker-detail-key:hover {
   font-size: 12.5px;
   color: var(--text-muted);
 }
+.tracker-write-summary {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-top: 4px;
+}
+.tracker-write-summary-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 6px;
+  font-size: 12.5px;
+  color: var(--text-muted);
+}
+.tracker-write-summary-provider {
+  font-weight: 550;
+  color: var(--text-secondary);
+}
+.tracker-write-summary-line {
+  margin: 0;
+  font-size: 13px;
+  color: var(--text-secondary);
+  overflow-wrap: anywhere;
+}
+.tracker-write-summary-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-top: 4px;
+}
+.tracker-write-expanded {
+  margin-top: 8px;
+}
 
 @media (max-width: 599.98px) {
   .tracker-badge {
@@ -1933,6 +1967,7 @@ a.tracker-detail-key:hover {
   .tracker-write-link {
     display: inline-flex;
     align-items: center;
+    min-width: 44px;
     min-height: 44px;
   }
   .voice-dictate-btn {

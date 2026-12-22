@@ -943,7 +943,7 @@ export function TaskDetailPage() {
                       return (
                         <li key={approval.id} className="needs-ask">
                           <p className="slip-say">
-                            <b>{actor}</b> {actor === "You" ? "ask" : "asks"}: {asSentence(approval.title)}
+                            <b>{actor}</b> {actor === "You" ? "asked" : "asks"}: {asSentence(approval.title)}
                           </p>
                           <p className="slip-meta">{ask.reason}</p>
                           {ask.command ? <pre className="cmd">{ask.command}</pre> : null}

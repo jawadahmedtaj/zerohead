@@ -1,13 +1,14 @@
 import { QueryClient } from "@tanstack/react-query";
-import { fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { applyEventToQueryCache, queryKeys } from "../api/events";
 import { useTrackerLinks } from "../api/hooks";
 import * as provider from "../api/provider";
-import type { Approval, Task, TaskTrackerLinkSummary, TrackerWriteRequest } from "../api/types";
+import type { Approval, InboxItem, Task, TaskTrackerLinkSummary, TrackerWriteRequest } from "../api/types";
 import { ADA, COMPANY, renderInShell, RpcFailure } from "../test/harness";
 import { ApprovalDetailPage } from "./ApprovalDetailPage";
 import { ApprovalsPage } from "./ApprovalsPage";
+import { HomePage } from "./HomePage";
 import { InboxPage } from "./InboxPage";
 import { TaskDetailPage } from "./TaskDetailPage";
 import { TasksPage } from "./TasksPage";
@@ -436,6 +437,8 @@ describe("tracker_write approvals and Inbox rendering", () => {
     });
 
     const card = await screen.findByTestId("tracker-write-card");
+    expect(screen.getByText("Tracker update")).toBeInTheDocument();
+    expect(screen.queryByText("tracker_write")).toBeNull();
     expect(within(card).getByText(/This will update Linear/)).toBeInTheDocument();
     expect(within(card).getByRole("link", { name: /ENG-123/ })).toHaveAttribute(
       "href",
@@ -457,13 +460,56 @@ describe("tracker_write approvals and Inbox rendering", () => {
     expect(await screen.findByText(/Sent the update to Linear \(ENG-123\)/)).toBeInTheDocument();
   });
 
-  it("renders tracker_write summaries in ApprovalsPage and InboxPage instead of raw JSON", async () => {
-    const approval = trackerWriteApproval();
+  it("renders Tracker update label, concise summaries, and expandable exact details on ApprovalsPage (pending and decided)", async () => {
+    const exactComment = "  First line with leading spaces\n\n    Indented second line  ";
+    const pendingCommentApproval = trackerWriteApproval({
+      id: "ap-tw-comment",
+      title: "Write to Engineering Linear · ENG-123",
+      details: JSON.stringify({
+        integration_id: "tr-1",
+        integration_name: "Engineering Linear",
+        kind: "linear",
+        task_id: "t-work",
+        task_number: 14,
+        external_id: "lin-1",
+        external_key: "ENG-123",
+        external_url: "https://linear.app/acme/issue/ENG-123",
+        action: {
+          type: "post_comment",
+          body: exactComment,
+          comment_id: "c-1",
+        },
+        actor: "user",
+      } satisfies TrackerWriteRequest),
+    });
+    const decidedStatusApproval = trackerWriteApproval({
+      id: "ap-tw-decided",
+      status: "approved",
+      decided_by: "user",
+      decided_at: 2_500,
+    });
+    const normalApproval: Approval = {
+      id: "ap-normal-1",
+      kind: "general",
+      title: "Run database migration",
+      details: "Apply schema update.",
+      agent_id: ADA.id,
+      run_id: "run-1",
+      task_id: "t-work",
+      blocked_task: true,
+      status: "pending",
+      decided_by: null,
+      decided_at: null,
+      reason: null,
+      created_at: 2_000,
+      updated_at: 2_000,
+    };
+
     await renderInShell({
       entry: "/approvals",
       routes: [
         { path: "/approvals", element: <ApprovalsPage /> },
-        { path: "/inbox", element: <InboxPage /> },
+        { path: "/approvals/:approvalId", element: <ApprovalDetailPage /> },
       ],
       serverApiLevel: 67,
       handlers: {
@@ -471,12 +517,261 @@ describe("tracker_write approvals and Inbox rendering", () => {
         "agents.list": () => ({ agents: [ADA] }),
         "tasks.list": () => ({ tasks: [workTask()] }),
         "memory.list": () => ({ pages: [] }),
-        "approvals.list": () => ({ approvals: [approval] }),
+        "approvals.list": (params) => ({
+          approvals:
+            params.status === "pending"
+              ? [pendingCommentApproval, normalApproval]
+              : [pendingCommentApproval, normalApproval, decidedStatusApproval],
+        }),
       },
     });
 
-    const line = await screen.findByTestId("tracker-write-line");
-    expect(line).toHaveTextContent(/Update Linear ENG-123 status \(In progress → Done, external: Done\)/);
+    // Pending & decided tracker rows show plain "Tracker update" instead of raw "tracker_write".
+    expect(await screen.findByText("Tracker update")).toBeInTheDocument();
+    expect(screen.getByText(/You · Tracker update/)).toBeInTheDocument();
+    expect(screen.queryByText("tracker_write")).toBeNull();
+    // Non-tracker approval stays untouched.
+    expect(screen.getByText("general")).toBeInTheDocument();
+    expect(screen.getByText("Run database migration")).toBeInTheDocument();
+
+    const summaries = screen.getAllByTestId("tracker-write-summary");
+    expect(summaries).toHaveLength(2);
+    const pendingSummary = summaries[0]!;
+    expect(within(pendingSummary).getByText(/Linear · Engineering Linear/)).toBeInTheDocument();
+    expect(within(pendingSummary).getByText(/by You/)).toBeInTheDocument();
+    expect(within(pendingSummary).getByTestId("tracker-write-ticket-link")).toHaveAttribute(
+      "href",
+      "https://linear.app/acme/issue/ENG-123",
+    );
+    expect(within(pendingSummary).getByTestId("tracker-write-task-link")).toHaveAttribute(
+      "href",
+      "/tasks/t-work",
+    );
+
+    // Expanding details reveals exact comment text including leading/trailing/multiline whitespace.
+    const detailButtons = screen.getAllByRole("button", { name: /^Details$/i });
+    fireEvent.click(detailButtons[0]!);
+    const commentPre = await screen.findByTestId("tracker-write-comment");
+    expect(commentPre.textContent).toBe(exactComment);
+
+    // Open approval link navigates to the approval detail route.
+    const openLinks = screen.getAllByRole("link", { name: /^Open approval$/i });
+    expect(openLinks[0]).toHaveAttribute("href", "/approvals/ap-tw-comment");
+  });
+
+  it("opens /inbox and renders verified tracker_write comment requests with safe links, exact whitespace details, and approval navigation without guessing from arbitrary text", async () => {
+    const exactComment = "  Shipped fix.\n\n    Verified edge case  ";
+    const validCommentPayload: TrackerWriteRequest = {
+      integration_id: "tr-1",
+      integration_name: "Engineering Linear",
+      kind: "linear",
+      task_id: "t-work",
+      task_number: 14,
+      external_id: "lin-1",
+      external_key: "ENG-123",
+      external_url: "https://linear.app/acme/issue/ENG-123",
+      action: {
+        type: "post_comment",
+        body: exactComment,
+        comment_id: "c-1",
+      },
+      actor: "user",
+    };
+    const trackerApproval = trackerWriteApproval({
+      id: "ap-inbox-tw",
+      title: "Write to Engineering Linear · ENG-123",
+      details: JSON.stringify(validCommentPayload),
+    });
+    // A non-tracker approval whose body happens to contain valid-looking TrackerWriteRequest JSON.
+    const spoofedApproval: Approval = {
+      id: "ap-spoof",
+      kind: "general",
+      title: "Review arbitrary JSON output",
+      details: JSON.stringify(validCommentPayload),
+      agent_id: ADA.id,
+      run_id: "run-1",
+      task_id: "t-work",
+      blocked_task: true,
+      status: "pending",
+      decided_by: null,
+      decided_at: null,
+      reason: null,
+      created_at: 2_000,
+      updated_at: 2_000,
+    };
+    const inboxItems: InboxItem[] = [
+      {
+        id: "in-1",
+        kind: "approval",
+        source: "system",
+        title: trackerApproval.title,
+        body: trackerApproval.details,
+        options: [],
+        task_id: "t-work",
+        approval_id: trackerApproval.id,
+        created_at: 2_000,
+        updated_at: 2_000,
+      },
+      {
+        id: "in-spoof",
+        kind: "approval",
+        source: "system",
+        title: spoofedApproval.title,
+        body: spoofedApproval.details,
+        options: [],
+        agent_id: ADA.id,
+        task_id: "t-work",
+        approval_id: spoofedApproval.id,
+        created_at: 1_900,
+        updated_at: 1_900,
+      },
+    ];
+
+    const { router } = await renderInShell({
+      entry: "/inbox",
+      routes: [
+        { path: "/inbox", element: <InboxPage /> },
+        { path: "/approvals/:approvalId", element: <ApprovalDetailPage /> },
+      ],
+      serverApiLevel: 67,
+      handlers: {
+        "companies.list": () => ({ companies: [COMPANY] }),
+        "agents.list": () => ({ agents: [ADA] }),
+        "tasks.get": () => ({ task: workTask() }),
+        "memory.list": () => ({ pages: [] }),
+        "projects.list": () => ({ projects: [] }),
+        "inbox.list": () => ({ items: inboxItems, unread_count: 2, needs_count: 2 }),
+        "inbox.mark_read": () => ({ items: [] }),
+        "approvals.list": () => ({ approvals: [trackerApproval, spoofedApproval] }),
+        "approvals.get": () => ({ approval: trackerApproval }),
+      },
+    });
+
+    // Only the verified tracker_write approval gets TrackerWriteSummary; the spoofed general approval does not.
+    const summaries = await screen.findAllByTestId("tracker-write-summary");
+    expect(summaries).toHaveLength(1);
+    const summary = summaries[0]!;
+    expect(within(summary).getByText(/Linear · Engineering Linear/)).toBeInTheDocument();
+    expect(within(summary).getByText(/by You/)).toBeInTheDocument();
+    expect(within(summary).getByTestId("tracker-write-ticket-link")).toHaveAttribute(
+      "href",
+      "https://linear.app/acme/issue/ENG-123",
+    );
+    expect(within(summary).getByTestId("tracker-write-task-link")).toHaveAttribute(
+      "href",
+      "/tasks/t-work",
+    );
+
+    // Expanding Details renders TrackerWriteCard with exact comment whitespace preserved.
+    const trackerLi = summary.closest("li")!;
+    fireEvent.click(within(trackerLi).getByRole("button", { name: /^Details$/i }));
+    const commentPre = await within(trackerLi).findByTestId("tracker-write-comment");
+    expect(commentPre.textContent).toBe(exactComment);
+
+    // Standard "Open approval" navigates to /approvals/ap-inbox-tw.
+    fireEvent.click(within(trackerLi).getByRole("button", { name: /^Open approval$/i }));
+    await waitFor(() => expect(router.state.location.pathname).toBe("/approvals/ap-inbox-tw"));
+
+    // Below API level 67, InboxPage never queries unfiltered approvals or renders TrackerWriteSummary.
+    cleanup();
+    const { calls: legacyCalls } = await renderInShell({
+      entry: "/inbox",
+      routes: [{ path: "/inbox", element: <InboxPage /> }],
+      serverApiLevel: 66,
+      handlers: {
+        "companies.list": () => ({ companies: [COMPANY] }),
+        "agents.list": () => ({ agents: [ADA] }),
+        "approvals.list": () => ({ approvals: [trackerApproval] }),
+        "inbox.list": () => ({ items: [inboxItems[0]!], unread_count: 1, needs_count: 1 }),
+      },
+    });
+    await screen.findByText(trackerApproval.title);
+    expect(
+      legacyCalls.some((c) => c.method === "approvals.list" && c.params?.status === undefined),
+    ).toBe(false);
+    expect(screen.queryByTestId("tracker-write-summary")).toBeNull();
+  });
+
+  it("uses 'You asked' for owner tracker writes on TaskRow and HomePage while preserving 'Ada asks' for agents", async () => {
+    const task1 = workTask({ id: "t-owner", number: 14, title: "Owner tracked task" });
+    const task2 = workTask({ id: "t-agent", number: 15, title: "Agent normal task" });
+    const ownerTrackerApproval = trackerWriteApproval({
+      id: "ap-owner-tw",
+      task_id: task1.id,
+      title: "Update ENG-123 status to Done",
+    });
+    const agentApproval: Approval = {
+      id: "ap-agent-gen",
+      kind: "general",
+      title: "Run production deploy",
+      details: "Ready to ship.",
+      agent_id: ADA.id,
+      run_id: "run-1",
+      task_id: task2.id,
+      blocked_task: true,
+      status: "pending",
+      decided_by: null,
+      decided_at: null,
+      reason: null,
+      created_at: 2_000,
+      updated_at: 2_000,
+    };
+
+    await renderInShell({
+      entry: "/tasks",
+      routes: [
+        { path: "/tasks", element: <TasksPage /> },
+        { path: "/", element: <HomePage /> },
+      ],
+      serverApiLevel: 67,
+      handlers: {
+        "companies.list": () => ({ companies: [COMPANY] }),
+        "agents.list": () => ({ agents: [ADA] }),
+        "tasks.list": () => ({ tasks: [task1, task2] }),
+        "projects.list": () => ({ projects: [] }),
+        "teams.list": () => ({ teams: [] }),
+        "runs.list": () => ({ runs: [] }),
+        "approvals.list": () => ({ approvals: [ownerTrackerApproval, agentApproval] }),
+        "memory.list": () => ({ pages: [] }),
+        "memory.proposals": () => ({ proposals: [] }),
+        "budgets.list": () => ({ budgets: [] }),
+        "costs.by_task": () => ({ rows: [] }),
+        "connectors.list": () => ({ connectors: [] }),
+        "triggers.list": () => ({ triggers: [] }),
+        "trackers.links_list": () => ({ links: { [task1.id]: [linearLink()] } }),
+      },
+    });
+
+    expect(await screen.findByText(/You asked: Update ENG-123 status to Done\./)).toBeInTheDocument();
+    expect(screen.getByText(/Ada asks: Run production deploy\./)).toBeInTheDocument();
+    expect(screen.queryByText(/You asks:/)).toBeNull();
+
+    // Check HomePage as well.
+    cleanup();
+    await renderInShell({
+      entry: "/",
+      routes: [{ path: "/", element: <HomePage /> }],
+      serverApiLevel: 67,
+      handlers: {
+        "companies.list": () => ({ companies: [COMPANY] }),
+        "agents.list": () => ({ agents: [ADA] }),
+        "tasks.list": () => ({ tasks: [task1, task2] }),
+        "projects.list": () => ({ projects: [] }),
+        "teams.list": () => ({ teams: [] }),
+        "runs.list": () => ({ runs: [] }),
+        "approvals.list": () => ({ approvals: [ownerTrackerApproval, agentApproval] }),
+        "memory.list": () => ({ pages: [] }),
+        "memory.proposals": () => ({ proposals: [] }),
+        "budgets.list": () => ({ budgets: [] }),
+        "costs.by_task": () => ({ rows: [] }),
+        "connectors.list": () => ({ connectors: [] }),
+        "triggers.list": () => ({ triggers: [] }),
+      },
+    });
+
+    expect(await screen.findByText(/asked: Update ENG-123 status to Done\./)).toBeInTheDocument();
+    expect(screen.getByText(/asks: Run production deploy\./)).toBeInTheDocument();
+    expect(screen.queryByText(/You asks:/)).toBeNull();
   });
 
   it("reports post-commit tracker delivery conflict distinctly without saying nothing changed and refreshes state", async () => {

@@ -164,13 +164,15 @@ export function TaskRow({ task, facts, moves, showAgent = true }: { moves?: Retu
           <span className="task-title">{task.title}</span>
           {asked ? (
             <span className="task-sub" data-now="true" title={line}>
-              {asked.agent_id
-                ? (agentsById.get(asked.agent_id)?.name ?? "An agent")
-                : (() => {
-                    const req = trackerWriteFromApproval(asked);
-                    return req ? trackerWriteActorName(req, agentsById) : "You";
-                  })()}{" "}
-              asks: {asSentence(asked.title)}
+              {(() => {
+                const actor = asked.agent_id
+                  ? (agentsById.get(asked.agent_id)?.name ?? "An agent")
+                  : (() => {
+                      const req = trackerWriteFromApproval(asked);
+                      return req ? trackerWriteActorName(req, agentsById) : "You";
+                    })();
+                return `${actor} ${actor === "You" ? "asked" : "asks"}: ${asSentence(asked.title)}`;
+              })()}
             </span>
           ) : going && companyId ? (
             <LiveStep

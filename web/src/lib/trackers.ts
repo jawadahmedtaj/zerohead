@@ -17,6 +17,10 @@ import { formatActor, TASK_STATUS_LABELS } from "./format";
 
 export const TRACKER_WRITE_KIND = "tracker_write";
 
+export function approvalKindLabel(kind: string): string {
+  return kind === TRACKER_WRITE_KIND ? "Tracker update" : kind;
+}
+
 export const TRACKER_STATUS_ROWS: readonly TaskStatus[] = [
   "backlog",
   "todo",

@@ -6,7 +6,65 @@ import {
   safeExternalTrackerUrl,
   trackerProviderLabel,
   trackerWriteActorName,
+  trackerWriteSummary,
 } from "../lib/trackers";
+
+export function TrackerWriteSummary({
+  request,
+  agentsById,
+  taskTitle,
+}: {
+  request: TrackerWriteRequest;
+  agentsById?: ReadonlyMap<AgentId, Agent>;
+  taskTitle?: string | null;
+}) {
+  const provider = trackerProviderLabel(request.kind);
+  const safeUrl = safeExternalTrackerUrl(request.external_url);
+  const actorName = trackerWriteActorName(request, agentsById);
+  const taskText = taskTitle
+    ? `Task #${request.task_number} ${taskTitle}`
+    : `Task #${request.task_number}`;
+
+  return (
+    <div className="tracker-write-summary" data-testid="tracker-write-summary">
+      <div className="tracker-write-summary-meta">
+        <span className="tracker-write-summary-provider">
+          {provider} · {request.integration_name}
+        </span>
+        <span aria-hidden="true">·</span>
+        <span>by {actorName}</span>
+        <span aria-hidden="true">·</span>
+        {safeUrl ? (
+          <a
+            href={safeUrl}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="tracker-write-link tracker-write-code"
+            data-testid="tracker-write-ticket-link"
+          >
+            <span>{request.external_key}</span>
+            <ExternalLink size={12} strokeWidth={1.75} aria-hidden="true" />
+          </a>
+        ) : (
+          <span className="tracker-write-code" data-testid="tracker-write-ticket-key">
+            {request.external_key}
+          </span>
+        )}
+        <span aria-hidden="true">·</span>
+        <Link
+          to={`/tasks/${request.task_id}`}
+          className="tracker-write-link"
+          data-testid="tracker-write-task-link"
+        >
+          {taskText}
+        </Link>
+      </div>
+      <p data-testid="tracker-write-line" className="tracker-write-summary-line">
+        {trackerWriteSummary(request)}
+      </p>
+    </div>
+  );
+}
 
 export function TrackerWriteCard({
   request,

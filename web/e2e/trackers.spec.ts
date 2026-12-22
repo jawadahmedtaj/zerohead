@@ -375,6 +375,7 @@ for (const design of ["classic", "alpine"] as const) {
           await page.goto(`${server.baseUrl}/settings/tools#trackers`);
           const card = page.getByTestId("trackers-settings-card");
           await expect(card).toBeVisible();
+          await expect(card).toContainText("Personal todos never sync to trackers.");
           await card.getByRole("button", { name: /Connect tracker/i }).click();
           await card.getByLabel(/API token/i).fill("lin_api_e2e_test_secret_123");
           await card.getByRole("button", { name: /Test connection/i }).click();
@@ -436,6 +437,8 @@ for (const design of ["classic", "alpine"] as const) {
             route.fulfill({ status: 200, contentType: "text/html", body: "<title>Linear stub</title>" }),
           );
           await page.goto(`${server.baseUrl}/tasks`);
+          await expect(page.getByText(/You asked: Update ENG-123 status to Done\./)).toBeVisible();
+          await expect(page.getByText(/You asks:/)).toHaveCount(0);
           const listBadge = page.getByRole("link", { name: /Linear ENG-123/i });
           await expect(listBadge).toBeVisible();
           await expect(listBadge).toHaveAttribute("href", "https://linear.app/acme/issue/ENG-123");
@@ -484,10 +487,32 @@ for (const design of ["classic", "alpine"] as const) {
           await expect(detailPanel).toContainText("Waiting for approval");
           await audit("task-detail");
 
-          // 4. tracker_write Approval detail view
+          // 4. Approvals list + tracker_write Approval detail view
+          await page.goto(`${server.baseUrl}/approvals`);
+          await expect(page.getByText("Tracker update")).toBeVisible();
+          await expect(page.getByText("tracker_write")).toHaveCount(0);
+          const approvalSummary = page.getByTestId("tracker-write-summary");
+          await expect(approvalSummary).toBeVisible();
+          if (isPhone) {
+            for (const link of [
+              approvalSummary.getByTestId("tracker-write-ticket-link"),
+              approvalSummary.getByTestId("tracker-write-task-link"),
+            ]) {
+              const box = await link.boundingBox();
+              expect(box).not.toBeNull();
+              expect(box!.height).toBeGreaterThanOrEqual(44);
+              expect(box!.width).toBeGreaterThanOrEqual(44);
+            }
+          }
+          await page.getByRole("button", { name: /^Details$/i }).click();
+          await expect(page.getByTestId("tracker-write-card")).toBeVisible();
+          await audit("approvals-list");
+
           await page.goto(`${server.baseUrl}/approvals/ap-tw-e2e`);
           const writeCard = page.getByTestId("tracker-write-card");
           await expect(writeCard).toBeVisible();
+          await expect(page.getByText("Tracker update")).toBeVisible();
+          await expect(page.getByText("tracker_write")).toHaveCount(0);
           await expect(writeCard).toContainText("This will update Linear");
           await expect(writeCard).toContainText("In progress");
           await expect(writeCard).toContainText("Done");

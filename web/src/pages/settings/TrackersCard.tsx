@@ -279,8 +279,8 @@ export function TrackersCard() {
       </div>
 
       <p className="text-[var(--text-secondary)]">
-        Sync company work tasks directly with Linear or ClickUp. Personal todos never leave
-        zerohead. Outbound writes wait in Approvals unless you switch an integration to Auto-sync.
+        Sync company work tasks directly with Linear or ClickUp. Personal todos never sync to
+        trackers. Outbound writes wait in Approvals unless you switch an integration to Auto-sync.
       </p>
 
       {readOnlyLocal ? (

@@ -2,6 +2,7 @@ import { useMemo, useRef, useState } from "react";
 import { Link, useNavigate } from "react-router";
 import {
   useAnswerInbox,
+  useApprovals,
   useApproveMemoryProposal,
   useAssistantThreads,
   useBrowserSessions,
@@ -12,15 +13,20 @@ import {
   useRejectMemoryProposal,
 } from "../api/hooks";
 import { useApi } from "../api/provider";
-import { hasInbox, hasManagedBrowser, hasSkills } from "../api/serverInfo";
-import type { CompanyId, InboxItem } from "../api/types";
+import { hasInbox, hasManagedBrowser, hasSkills, hasTrackers } from "../api/serverInfo";
+import type { Approval, CompanyId, InboxItem } from "../api/types";
 import { SafeMarkdown } from "../components/memory/SafeMarkdown";
 import { RunFeedbackBar } from "../components/skills/RunFeedbackBar";
+import { TrackerWriteCard, TrackerWriteSummary } from "../components/TrackerWriteCard";
 import { ErrorState, InlineAlert, OfflineState } from "../components/ui";
 import { VoiceDictateButton } from "../components/voice/VoiceDictateButton";
 import { formatErrorMessage } from "../lib/errors";
 import { formatRelativeTime } from "../lib/format";
-import { parseTrackerWriteRequest, trackerWriteSummary } from "../lib/trackers";
+import {
+  TRACKER_WRITE_KIND,
+  trackerWriteActorName,
+  trackerWriteFromApproval,
+} from "../lib/trackers";
 import {
   INBOX_KIND_LABEL,
   cleanInboxText,
@@ -49,6 +55,23 @@ export function InboxPage() {
     [browserSessions.data, activeCompanyId],
   );
   const known = useKnownAgents(activeCompanyId);
+  const canTrackers = hasTrackers(connection.server);
+  const hasApprovalInboxItems = Boolean(
+    inbox.data?.items.some((i) => i.kind === "approval" && Boolean(i.approval_id)),
+  );
+  const approvalsCompanyId = canTrackers && hasApprovalInboxItems ? activeCompanyId : null;
+  const pendingApprovals = useApprovals(approvalsCompanyId, "pending");
+  const allApprovals = useApprovals(approvalsCompanyId, "all");
+  const approvalsById = useMemo(() => {
+    const map = new Map<string, Approval>();
+    for (const approval of allApprovals.data ?? []) map.set(approval.id, approval);
+    for (const approval of pendingApprovals.data ?? []) map.set(approval.id, approval);
+    return map;
+  }, [allApprovals.data, pendingApprovals.data]);
+  const agentsById = useMemo(
+    () => new Map((known.data ?? []).map((a) => [a.id, a])),
+    [known.data],
+  );
   const assistantThreads = useAssistantThreads(activeCompanyId, { include_archived: true });
   const chatAgentByThread = useMemo(() => {
     const map = new Map<string, string>();
@@ -188,24 +211,35 @@ export function InboxPage() {
       independentAgentIds,
       activeBrowserSession,
     );
-    const who = item.agent_id ? agentNameOf(known.data, item.agent_id) : null;
+    const matchedApproval =
+      canTrackers && item.kind === "approval" && item.approval_id
+        ? approvalsById.get(item.approval_id)
+        : undefined;
+    const trackerWrite =
+      matchedApproval && matchedApproval.kind === TRACKER_WRITE_KIND
+        ? trackerWriteFromApproval(matchedApproval)
+        : null;
+    const who = item.agent_id
+      ? agentNameOf(known.data, item.agent_id)
+      : trackerWrite
+        ? trackerWriteActorName(trackerWrite, agentsById)
+        : null;
     const when = formatRelativeTime(item.updated_at);
     const canAnswerInline =
       isNeeds &&
       (item.kind === "question" || item.kind === "action_needed" || item.kind === "decision");
     const displayTitle = cleanInboxText(item.title, entityNames, { fallbackIfEmpty: true });
-    const parsedTrackerWrite =
-      item.kind === "approval" ? parseTrackerWriteRequest(item.body) : null;
-    const rawBody = parsedTrackerWrite ? trackerWriteSummary(parsedTrackerWrite) : item.body;
-    const plainBody = cleanInboxText(rawBody, entityNames);
-    const displayBody = cleanInboxText(rawBody, entityNames, { escapeMarkdown: true });
+    const plainBody = trackerWrite ? "" : cleanInboxText(item.body, entityNames);
+    const displayBody = trackerWrite
+      ? ""
+      : cleanInboxText(item.body, entityNames, { escapeMarkdown: true });
     const { preview, truncated } = inboxBodyPreview(plainBody, {
       needsAnswer: isNeeds,
       title: displayTitle,
     });
     const hasFeedbackBar =
       hasSkills(connection.server) && Boolean(item.run_id && item.kind !== "skill_proposal");
-    const hasDetails = truncated || hasFeedbackBar;
+    const hasDetails = Boolean(trackerWrite) || truncated || hasFeedbackBar;
     const isExpanded = Boolean(expanded[item.id]);
 
     return (
@@ -254,15 +288,21 @@ export function InboxPage() {
 
         <h3 className="inbox-item-title">{displayTitle}</h3>
 
+        {trackerWrite ? (
+          <TrackerWriteSummary request={trackerWrite} agentsById={agentsById} />
+        ) : null}
+
         {!isExpanded ? (
-          preview ? (
+          !trackerWrite && preview ? (
             <p className="inbox-item-preview" data-needs={isNeeds ? "true" : undefined}>
               {preview}
             </p>
           ) : null
         ) : hasDetails ? (
           <div id={`inbox-details-${item.id}`} className="inbox-item-expanded">
-            {displayBody && (preview !== "" || truncated) ? (
+            {trackerWrite ? (
+              <TrackerWriteCard request={trackerWrite} agentsById={agentsById} />
+            ) : displayBody && (preview !== "" || truncated) ? (
               <div className="inbox-item-body">
                 <SafeMarkdown content={displayBody} className="needs-md" />
               </div>

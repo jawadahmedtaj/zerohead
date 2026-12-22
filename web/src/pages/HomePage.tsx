@@ -268,11 +268,12 @@ export function HomePage() {
             : task
             ? `${taskLabel(task)}. `
             : "";
+        const actor = approvalActor(approval);
         return (
           <Slip
             say={
               <>
-                <b>{approvalActor(approval)}</b> asks: {asSentence(approval.title)}
+                <b>{actor}</b> {actor === "You" ? "asked" : "asks"}: {asSentence(approval.title)}
               </>
             }
             meta={`${where}Asked ${agoWords(approval.created_at, now)}.`}

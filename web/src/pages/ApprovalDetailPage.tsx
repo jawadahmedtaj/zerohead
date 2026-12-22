@@ -38,7 +38,11 @@ import { findApprovalDecisionPath } from "../lib/approvals";
 import { formatErrorMessage } from "../lib/errors";
 import { formatActor, formatTimestamp } from "../lib/format";
 import { memoryPageHref } from "../lib/memory";
-import { trackerWriteActorName, trackerWriteFromApproval } from "../lib/trackers";
+import {
+  approvalKindLabel,
+  trackerWriteActorName,
+  trackerWriteFromApproval,
+} from "../lib/trackers";
 
 export function ApprovalDetailPage() {
   const { approvalId } = useParams<{ approvalId: string }>();
@@ -138,7 +142,7 @@ function ApprovalDetailView({ approvalId }: { approvalId: string | undefined }) 
       <Card className="space-y-3 p-4">
         <div className="flex flex-wrap items-center gap-2 text-xs">
           <span className="rounded bg-[var(--surface-subtle)] px-1.5 py-0.5 font-medium text-[var(--text-secondary)] break-all">
-            {approval.kind}
+            {approvalKindLabel(approval.kind)}
           </span>
           {approval.status === "pending" ? (
             <span className="rounded bg-[var(--warning-soft)] px-1.5 py-0.5 font-semibold text-[var(--warning)]">
