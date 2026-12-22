@@ -1972,6 +1972,7 @@ impl AppState {
                 self.follow = follow::Follow::default();
                 self.team = crate::team::Team::default();
                 self.memory = crate::memory::Memory::default();
+                self.inbox = crate::inbox::InboxState::default();
                 self.skills.reset_company();
                 self.slash.invalidate();
                 self.ui_blocks_overlay.close();
@@ -2004,6 +2005,7 @@ impl AppState {
                 self.follow = follow::Follow::default();
                 self.team = crate::team::Team::default();
                 self.memory = crate::memory::Memory::default();
+                self.inbox = crate::inbox::InboxState::default();
                 self.skills.reset_company();
                 self.slash.invalidate();
                 self.ui_blocks_overlay.close();
@@ -3096,12 +3098,15 @@ impl AppState {
             && let Some(company_id) = self.active_company_id.clone()
             && self.api_level >= crate::inbox::INBOX_API_LEVEL
         {
-            calls.push(Call::Inbox {
-                company_id: company_id.clone(),
-                call: crate::inbox::InboxCall::List {
-                    company_id: company_id.clone(),
-                },
-            });
+            calls.extend(
+                self.inbox
+                    .request_list(&company_id)
+                    .into_iter()
+                    .map(|call| Call::Inbox {
+                        company_id: company_id.clone(),
+                        call,
+                    }),
+            );
             if self.api_level >= crate::ui_blocks::UI_BLOCKS_API_LEVEL {
                 calls.push(Call::UiBlocks(crate::ui_blocks::UiBlockCall::ListCompany {
                     params: zerohead_core::UiBlocksListParams {
@@ -5196,11 +5201,10 @@ impl AppState {
         if refresh_inbox_list
             && self.api_level >= crate::inbox::INBOX_API_LEVEL
             && (self.screen == Screen::Inbox || self.inbox.loaded)
-            && !self.inbox.loading
         {
             calls.extend(
                 self.inbox
-                    .request_list(&company_id)
+                    .request_or_queue_list(&company_id)
                     .into_iter()
                     .map(|call| Call::Inbox {
                         company_id: company_id.clone(),
@@ -6867,12 +6871,11 @@ impl AppState {
                 if has_inbox
                     && self.api_level >= crate::inbox::INBOX_API_LEVEL
                     && (self.screen == Screen::Inbox || self.inbox.loaded)
-                    && !self.inbox.loading
                     && let Some(company_id) = self.active_company_id.clone()
                 {
                     let calls: Vec<Call> = self
                         .inbox
-                        .request_list(&company_id)
+                        .request_or_queue_list(&company_id)
                         .into_iter()
                         .map(|call| Call::Inbox {
                             company_id: company_id.clone(),

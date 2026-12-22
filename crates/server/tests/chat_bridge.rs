@@ -6811,6 +6811,112 @@ async fn telegram_pre_pairing_common_callbacks_and_voice_titles_only_redaction()
         .expect("Approve button")
         .1;
 
+    // Also deliver a pre-pairing typed-confirmation approval (`confirm_approvals: true`) and
+    // a pre-pairing generic quick-task delivery before unpairing.
+    client
+        .ok(
+            "chat.set_options",
+            json!({
+                "platform": "telegram",
+                "config": {
+                    "enabled": true,
+                    "titles_only": false,
+                    "confirm_approvals": true,
+                    "voice_confirm_first": true,
+                    "default_company_id": company_id.as_str(),
+                    "default_agent_id": ada.id.as_str(),
+                    "max_tasks_per_hour": 10
+                }
+            }),
+        )
+        .await;
+    let typed_approval = db
+        .request_approval(&ApprovalRequest {
+            kind: "external_action".into(),
+            title: "Pre-pair typed approval".into(),
+            details: "Private typed approval secret".into(),
+            agent_id: ada.id.clone(),
+            task_id: None,
+            run_id: ap_run.id.clone(),
+            actor: Actor::Agent(ada.id.clone()).to_string(),
+        })
+        .unwrap();
+    let typed_ap_item = db
+        .list_inbox_items(false, now_ms())
+        .unwrap()
+        .items
+        .into_iter()
+        .find(|i| i.approval_id.as_ref() == Some(&typed_approval.id))
+        .expect("typed approval inbox item");
+    server.server.engine().publish(
+        &company_id,
+        Event::InboxUpdated {
+            item: Box::new(typed_ap_item),
+        },
+    );
+    standin.push_update(json!({
+        "update_id": 4025,
+        "message": {
+            "message_id": 40250,
+            "chat": { "id": 4242, "type": "private" },
+            "from": { "id": 777, "username": "alice" },
+            "text": "Pre-pair generic task secret"
+        }
+    }));
+    wait_for(|| {
+        let sent = standin.sent();
+        sent.iter().any(|m| {
+            m["text"]
+                .as_str()
+                .unwrap_or("")
+                .contains("Pre-pair typed approval")
+        }) && sent.iter().any(|m| {
+            m["text"]
+                .as_str()
+                .unwrap_or("")
+                .contains("Created #1 for Ada: Pre-pair generic task secret")
+        })
+    })
+    .await;
+    let typed_ap_msg = standin
+        .sent()
+        .into_iter()
+        .find(|m| {
+            m["text"]
+                .as_str()
+                .unwrap_or("")
+                .contains("Pre-pair typed approval")
+        })
+        .unwrap();
+    let typed_ap_mid = typed_ap_msg["_message_id"].as_i64().unwrap();
+    let typed_ap_code: String = typed_approval
+        .id
+        .as_str()
+        .chars()
+        .filter(char::is_ascii_alphanumeric)
+        .rev()
+        .take(4)
+        .collect::<String>()
+        .to_ascii_uppercase();
+    let old_task_msg = standin
+        .sent()
+        .into_iter()
+        .find(|m| {
+            m["text"]
+                .as_str()
+                .unwrap_or("")
+                .contains("Created #1 for Ada: Pre-pair generic task secret")
+        })
+        .unwrap();
+    let old_task_mid = old_task_msg["_message_id"].as_i64().unwrap();
+    let old_task_id = db
+        .list_tasks(&zerohead_store::TaskFilter::default())
+        .unwrap()
+        .into_iter()
+        .find(|t| t.number == 1)
+        .expect("task #1")
+        .id;
+
     tokio::time::sleep(Duration::from_millis(10)).await;
 
     // Unpair and re-pair to the SAME chat 4242 / user 777.
@@ -6919,6 +7025,190 @@ async fn telegram_pre_pairing_common_callbacks_and_voice_titles_only_redaction()
             .done_at
             .is_none(),
         "pre-pairing Mark read must not mark old review item read"
+    );
+
+    // 3. Stale typed reply to pre-pairing generic approval AND pre-pairing generic task delivery
+    //    must be rejected before acting/commenting/editing or replaying old details.
+    let old_comments_before = db.list_comments(&old_task_id).unwrap().len();
+    standin.push_update(json!({
+        "update_id": 406,
+        "message": {
+            "message_id": 4060,
+            "chat": { "id": 4242, "type": "private" },
+            "from": { "id": 777, "username": "alice" },
+            "reply_to_message": { "message_id": typed_ap_mid },
+            "text": format!("APPROVE {typed_ap_code}")
+        }
+    }));
+    standin.push_update(json!({
+        "update_id": 407,
+        "message": {
+            "message_id": 4070,
+            "chat": { "id": 4242, "type": "private" },
+            "from": { "id": 777, "username": "alice" },
+            "reply_to_message": { "message_id": old_task_mid },
+            "text": "Stale comment that must not land"
+        }
+    }));
+    let stale_ap_reply = wait_for_reply_text(&standin, 4060).await;
+    let stale_task_reply = wait_for_reply_text(&standin, 4070).await;
+    assert!(
+        stale_ap_reply.contains("before your current pairing"),
+        "reply: {stale_ap_reply}"
+    );
+    assert!(
+        !stale_ap_reply.contains("Private typed approval secret")
+            && !stale_ap_reply.contains("Pre-pair typed approval"),
+        "must not replay old approval details: {stale_ap_reply}"
+    );
+    assert!(
+        stale_task_reply.contains("before your current pairing"),
+        "reply: {stale_task_reply}"
+    );
+    assert!(
+        !stale_task_reply.contains("Pre-pair generic task secret"),
+        "must not replay old task details: {stale_task_reply}"
+    );
+    tokio::time::sleep(Duration::from_millis(120)).await;
+    assert_eq!(
+        db.get_approval(&typed_approval.id).unwrap().status,
+        ApprovalStatus::Pending,
+        "stale typed approval reply must not approve pre-pairing approval"
+    );
+    assert_eq!(
+        db.list_comments(&old_task_id).unwrap().len(),
+        old_comments_before,
+        "stale task reply must not comment on pre-pairing task"
+    );
+    assert_eq!(
+        standin.edited().len(),
+        edits_before,
+        "stale typed replies must not edit old messages"
+    );
+
+    // 4. Current (post-pairing) valid typed approval and generic task reply still work normally!
+    let fresh_approval = db
+        .request_approval(&ApprovalRequest {
+            kind: "external_action".into(),
+            title: "Fresh typed approval".into(),
+            details: "Fresh details".into(),
+            agent_id: ada.id.clone(),
+            task_id: None,
+            run_id: ap_run.id.clone(),
+            actor: Actor::Agent(ada.id.clone()).to_string(),
+        })
+        .unwrap();
+    let fresh_ap_item = db
+        .list_inbox_items(false, now_ms())
+        .unwrap()
+        .items
+        .into_iter()
+        .find(|i| i.approval_id.as_ref() == Some(&fresh_approval.id))
+        .expect("fresh approval inbox item");
+    server.server.engine().publish(
+        &company_id,
+        Event::InboxUpdated {
+            item: Box::new(fresh_ap_item),
+        },
+    );
+    standin.push_update(json!({
+        "update_id": 408,
+        "message": {
+            "message_id": 4080,
+            "chat": { "id": 4242, "type": "private" },
+            "from": { "id": 777, "username": "alice" },
+            "text": "Fresh post-pair task"
+        }
+    }));
+    wait_for(|| {
+        let sent = standin.sent();
+        sent.iter().any(|m| {
+            m["text"]
+                .as_str()
+                .unwrap_or("")
+                .contains("Fresh typed approval")
+        }) && sent.iter().any(|m| {
+            m["text"]
+                .as_str()
+                .unwrap_or("")
+                .contains("Created #2 for Ada: Fresh post-pair task")
+        })
+    })
+    .await;
+    let fresh_ap_mid = standin
+        .sent()
+        .into_iter()
+        .find(|m| {
+            m["text"]
+                .as_str()
+                .unwrap_or("")
+                .contains("Fresh typed approval")
+        })
+        .unwrap()["_message_id"]
+        .as_i64()
+        .unwrap();
+    let fresh_ap_code: String = fresh_approval
+        .id
+        .as_str()
+        .chars()
+        .filter(char::is_ascii_alphanumeric)
+        .rev()
+        .take(4)
+        .collect::<String>()
+        .to_ascii_uppercase();
+    let fresh_task_mid = standin
+        .sent()
+        .into_iter()
+        .find(|m| {
+            m["text"]
+                .as_str()
+                .unwrap_or("")
+                .contains("Created #2 for Ada: Fresh post-pair task")
+        })
+        .unwrap()["_message_id"]
+        .as_i64()
+        .unwrap();
+    let fresh_task_id = db
+        .list_tasks(&zerohead_store::TaskFilter::default())
+        .unwrap()
+        .into_iter()
+        .find(|t| t.number == 2)
+        .expect("task #2")
+        .id;
+
+    standin.push_update(json!({
+        "update_id": 409,
+        "message": {
+            "message_id": 4090,
+            "chat": { "id": 4242, "type": "private" },
+            "from": { "id": 777, "username": "alice" },
+            "reply_to_message": { "message_id": fresh_ap_mid },
+            "text": format!("APPROVE {fresh_ap_code}")
+        }
+    }));
+    standin.push_update(json!({
+        "update_id": 410,
+        "message": {
+            "message_id": 4100,
+            "chat": { "id": 4242, "type": "private" },
+            "from": { "id": 777, "username": "alice" },
+            "reply_to_message": { "message_id": fresh_task_mid },
+            "text": "Fresh valid comment"
+        }
+    }));
+    let fresh_ap_reply = wait_for_reply_text(&standin, 4090).await;
+    let fresh_task_reply = wait_for_reply_text(&standin, 4100).await;
+    assert_eq!(fresh_ap_reply, "Approved.");
+    assert_eq!(fresh_task_reply, "Commented on #2.");
+    assert_eq!(
+        db.get_approval(&fresh_approval.id).unwrap().status,
+        ApprovalStatus::Approved
+    );
+    assert!(
+        db.list_comments(&fresh_task_id)
+            .unwrap()
+            .iter()
+            .any(|c| c.body.contains("Fresh valid comment"))
     );
 
     server.stop().await;
