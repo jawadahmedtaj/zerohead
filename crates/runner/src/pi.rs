@@ -211,6 +211,9 @@ fn arguments(spec: &RunSpec, config: &Config, agent_dir: &Path) -> Vec<String> {
         "--agent-dir".to_owned(),
         agent_dir.to_string_lossy().into_owned(),
     ]);
+    if spec.is_standalone_chat() {
+        args.extend(["--no-builtin-tools".into(), "--no-approve".into()]);
+    }
     if spec.mcp.is_none() {
         args.push("--no-mcp".to_owned());
     }
@@ -266,6 +269,24 @@ mod tests {
     fn line(spec: &RunSpec, config: Value, agent_dir: &Path) -> Vec<String> {
         let config = parse_config(&config).unwrap();
         arguments(spec, &config, agent_dir)
+    }
+
+    #[test]
+    fn chat_disables_builtin_tools_without_disabling_attached_memory() {
+        let mut chat = spec();
+        chat.agent_id = "standalone-chat:example".into();
+        chat.mcp = Some(McpEndpoint {
+            url: "http://localhost/mcp".into(),
+            token: "secret".into(),
+        });
+        let args = line(
+            &chat,
+            json!({"exclude_tools":"bash,read,write,edit"}),
+            Path::new("private"),
+        );
+        assert!(args.iter().any(|arg| arg == "--no-builtin-tools"));
+        assert!(args.iter().any(|arg| arg == "--no-approve"));
+        assert!(!args.iter().any(|arg| arg == "--no-mcp"));
     }
 
     #[test]

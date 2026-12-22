@@ -30,6 +30,14 @@ import {
 
 type ActionProposalPayload = Extract<UiBlockPayload, { kind: "action_proposal" }>;
 
+export interface ActionProposalDraftState {
+  selectedIndices?: number[];
+  drift?: UiBlockDriftSummary | null;
+  pending?: boolean;
+  error?: string | null;
+  uncertainOutcome?: string | null;
+}
+
 export interface ActionProposalHandlers {
   apply: (params: {
     blockId: UiBlockId;
@@ -37,6 +45,9 @@ export interface ActionProposalHandlers {
     forceOnDrift: boolean;
   }) => Promise<UiBlocksResolveResult>;
   dismiss?: (blockId: UiBlockId) => Promise<void> | void;
+  /** Optional externally-managed per-plan draft state (used by ephemeral Operator drawer). */
+  getPlanState?: (blockId: UiBlockId) => ActionProposalDraftState | undefined;
+  setPlanSelection?: (blockId: UiBlockId, selectedOpIndices: number[]) => void;
 }
 
 export interface ActionProposalCardProps {
@@ -55,14 +66,29 @@ export function ActionProposalCard({
   proposalHandlers,
 }: ActionProposalCardProps) {
   const resolve = useResolveUiBlock();
-  const [selected, setSelected] = useState<Set<number>>(
+  const [localSelected, setLocalSelected] = useState<Set<number>>(
     () => new Set(payloadIndices(payload.operations.length)),
   );
-  const [drift, setDrift] = useState<UiBlockDriftSummary | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  const [localDrift, setLocalDrift] = useState<UiBlockDriftSummary | null>(null);
+  const [localError, setLocalError] = useState<string | null>(null);
   const [customPending, setCustomPending] = useState(false);
   const inFlightRef = useRef(false);
-  const isPending = resolve.isPending || customPending;
+
+  const managedState = proposalHandlers?.getPlanState?.(block.id);
+  const isManaged = Boolean(proposalHandlers?.getPlanState);
+  const selected = useMemo(() => {
+    if (isManaged && managedState?.selectedIndices !== undefined) {
+      return new Set(managedState.selectedIndices);
+    }
+    if (isManaged) {
+      return new Set(payloadIndices(payload.operations.length));
+    }
+    return localSelected;
+  }, [isManaged, managedState?.selectedIndices, payload.operations.length, localSelected]);
+  const drift = isManaged ? (managedState?.drift ?? null) : localDrift;
+  const error = isManaged ? (managedState?.error ?? null) : localError;
+  const uncertainOutcome = isManaged ? (managedState?.uncertainOutcome ?? null) : null;
+  const isPending = resolve.isPending || customPending || Boolean(managedState?.pending);
 
   const needs = useMemo(() => {
     let agents = false;
@@ -153,7 +179,7 @@ export function ActionProposalCard({
 
   const isActive = block.status === "active";
 
-  if (!isActive) {
+  if (!isActive && !uncertainOutcome) {
     const stamp = block.resolved_at ? agoWords(block.resolved_at, now) : null;
     const appliedResult = block.resolution?.action === "apply" ? block.resolution.result : null;
     const summaryText =
@@ -263,14 +289,20 @@ export function ActionProposalCard({
   }
 
   function toggleOp(idx: number) {
-    setSelected((prev) => {
-      const next = new Set(prev);
-      if (next.has(idx)) next.delete(idx);
-      else next.add(idx);
-      return next;
-    });
-    if (drift) setDrift(null);
-    if (error) setError(null);
+    if (uncertainOutcome || isPending) return;
+    const next = new Set(selected);
+    if (next.has(idx)) next.delete(idx);
+    else next.add(idx);
+    const nextIndices = payload.operations
+      .map((_, i) => i)
+      .filter((i) => next.has(i));
+    if (proposalHandlers?.setPlanSelection) {
+      proposalHandlers.setPlanSelection(block.id, nextIndices);
+    } else {
+      setLocalSelected(next);
+      if (localDrift) setLocalDrift(null);
+      if (localError) setLocalError(null);
+    }
   }
 
   const selectedIndices = payload.operations
@@ -278,12 +310,18 @@ export function ActionProposalCard({
     .filter((idx) => selected.has(idx));
 
   async function handleApply(forceOnDrift: boolean) {
-    if (inFlightRef.current || isPending || selectedIndices.length === 0 || block.status !== "active") {
+    if (
+      inFlightRef.current ||
+      isPending ||
+      uncertainOutcome ||
+      selectedIndices.length === 0 ||
+      block.status !== "active"
+    ) {
       return;
     }
     inFlightRef.current = true;
-    setError(null);
-    if (proposalHandlers) setCustomPending(true);
+    if (!isManaged) setLocalError(null);
+    if (proposalHandlers && !isManaged) setCustomPending(true);
     try {
       const res = proposalHandlers
         ? await proposalHandlers.apply({
@@ -298,24 +336,28 @@ export function ActionProposalCard({
             selected_op_indices: selectedIndices,
             ...(forceOnDrift ? { force_on_drift: true } : {}),
           });
-      if (res.drifted) {
-        setDrift(res.drift ?? { entries: [] });
-      } else {
-        setDrift(null);
+      if (!isManaged) {
+        if (res.drifted) {
+          setLocalDrift(res.drift ?? { entries: [] });
+        } else {
+          setLocalDrift(null);
+        }
       }
     } catch (err) {
-      setError(formatErrorMessage(err, "Could not apply the proposed changes."));
+      if (!isManaged) {
+        setLocalError(formatErrorMessage(err, "Could not apply the proposed changes."));
+      }
     } finally {
       inFlightRef.current = false;
-      if (proposalHandlers) setCustomPending(false);
+      if (proposalHandlers && !isManaged) setCustomPending(false);
     }
   }
 
   async function handleDismiss() {
-    if (inFlightRef.current || isPending || block.status !== "active") return;
+    if (inFlightRef.current || isPending || uncertainOutcome || block.status !== "active") return;
     inFlightRef.current = true;
-    setError(null);
-    if (proposalHandlers) setCustomPending(true);
+    if (!isManaged) setLocalError(null);
+    if (proposalHandlers && !isManaged) setCustomPending(true);
     try {
       if (proposalHandlers) {
         await proposalHandlers.dismiss?.(block.id);
@@ -326,12 +368,14 @@ export function ActionProposalCard({
           action: "dismiss",
         });
       }
-      setDrift(null);
+      if (!isManaged) setLocalDrift(null);
     } catch (err) {
-      setError(formatErrorMessage(err, "Could not dismiss this proposal."));
+      if (!isManaged) {
+        setLocalError(formatErrorMessage(err, "Could not dismiss this proposal."));
+      }
     } finally {
       inFlightRef.current = false;
-      if (proposalHandlers) setCustomPending(false);
+      if (proposalHandlers && !isManaged) setCustomPending(false);
     }
   }
 
@@ -341,8 +385,8 @@ export function ActionProposalCard({
     <article
       className="ui-block-card"
       data-kind="action_proposal"
-      data-status={block.status}
-      data-waiting="true"
+      data-status={uncertainOutcome ? "uncertain" : block.status}
+      data-waiting={uncertainOutcome ? undefined : "true"}
       data-testid={`ui-block-${block.id}`}
     >
       <div className="ui-block-head">
@@ -364,7 +408,7 @@ export function ActionProposalCard({
                 <input
                   type="checkbox"
                   checked={checked}
-                  disabled={isPending}
+                  disabled={isPending || Boolean(uncertainOutcome)}
                   onChange={() => toggleOp(idx)}
                 />
                 <span className="ui-block-check-text">
@@ -401,7 +445,18 @@ export function ActionProposalCard({
         </ul>
       ) : null}
 
-      {drift ? (
+      {uncertainOutcome ? (
+        <div
+          className="ui-block-drift"
+          role="alert"
+          data-testid="proposal-uncertain-outcome"
+        >
+          <p className="ui-block-drift-title">Outcome uncertain</p>
+          <p className="ui-block-summary">{uncertainOutcome}</p>
+        </div>
+      ) : null}
+
+      {!uncertainOutcome && drift ? (
         <div
           className="ui-block-drift"
           role="alert"
@@ -440,13 +495,13 @@ export function ActionProposalCard({
         </div>
       ) : null}
 
-      {error ? (
+      {!uncertainOutcome && error ? (
         <p className="ui-block-error" role="alert">
           {error}
         </p>
       ) : null}
 
-      {!drift ? (
+      {!uncertainOutcome && !drift ? (
         <div className="ui-block-actions">
           <button
             type="button"

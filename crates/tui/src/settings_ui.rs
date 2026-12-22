@@ -105,7 +105,14 @@ pub fn render(frame: &mut Frame, area: Rect, app: &AppState, now_ms: i64, palett
         Section::Browser => managed_browser(&mut lines, s, &view, width, palette),
         Section::Operator => operator(&mut lines, s, &view, width, palette),
     };
-    paint_scrolled(frame, area, lines, selected_row, palette);
+    if matches!(s.section, Section::Operator) {
+        let max_scroll = lines.len().saturating_sub(usize::from(area.height));
+        s.operator_max_scroll.set(max_scroll);
+        let scroll = u16::try_from(s.index.min(max_scroll)).unwrap_or(u16::MAX);
+        paint(frame, area, lines, scroll, palette);
+    } else {
+        paint_scrolled(frame, area, lines, selected_row, palette);
+    }
     match s.overlay.as_ref() {
         Some(Overlay::Confirm(confirm)) => crate::confirm::render(frame, confirm, palette),
         Some(Overlay::Form(form)) => render_form(frame, form, palette),
@@ -198,7 +205,7 @@ pub fn keybar(app: &AppState) -> String {
             "a Approval  l Localhost  d Allowlist  b Blocklist  s Stop  x Reset profile  r Reload  Esc Back"
                 .into()
         }
-        Section::Operator => "r Reload  Esc Back".into(),
+        Section::Operator => "j/k Scroll  PgUp/PgDn Page  r Reload  Esc Back".into(),
     }
 }
 
@@ -1684,4 +1691,167 @@ pub fn render_form<K>(frame: &mut Frame, form: &Form<K>, palette: &Palette) {
         crate::memory_ui::into_view(focused_line, inner.height, 1)
     };
     paint_on(frame, inner, lines, scroll, palette.raised_bg);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+    use ratatui::Terminal;
+    use ratatui::backend::TestBackend;
+    use zerohead_core::{
+        AdapterKind, EffortLevel, OperatorAdapterInfo, OperatorConfig, OperatorConfigView,
+    };
+
+    fn press(code: KeyCode) -> KeyEvent {
+        KeyEvent::new(code, KeyModifiers::NONE)
+    }
+
+    fn buffer_text(terminal: &Terminal<TestBackend>) -> String {
+        let buf = terminal.backend().buffer();
+        let mut out = String::new();
+        for y in 0..buf.area.height {
+            for x in 0..buf.area.width {
+                out.push_str(buf[(x, y)].symbol());
+            }
+            out.push('\n');
+        }
+        out
+    }
+
+    fn all_adapters_operator_view() -> OperatorConfigView {
+        OperatorConfigView {
+            config: OperatorConfig {
+                enabled: true,
+                adapter: Some(AdapterKind::Pi),
+                model: Some("openrouter/vendor/model".into()),
+                effort: Some(EffortLevel::Medium),
+                max_turns_per_hour: 30,
+            },
+            adapters: vec![
+                OperatorAdapterInfo {
+                    adapter: AdapterKind::Pi,
+                    eligible: true,
+                    reason: "Requires connected Pi 1.7.0, an OpenRouter key and openrouter/vendor/model.".into(),
+                },
+                OperatorAdapterInfo {
+                    adapter: AdapterKind::ClaudeCode,
+                    eligible: false,
+                    reason: "Strict MCP configuration still permits plugins and hooks.".into(),
+                },
+                OperatorAdapterInfo {
+                    adapter: AdapterKind::Codex,
+                    eligible: false,
+                    reason: "Cannot restrict built-in tools to the isolated read-only MCP inspector.".into(),
+                },
+                OperatorAdapterInfo {
+                    adapter: AdapterKind::Opencode,
+                    eligible: false,
+                    reason: "Cannot disable all built-in tools and workspace extensions.".into(),
+                },
+                OperatorAdapterInfo {
+                    adapter: AdapterKind::Cursor,
+                    eligible: false,
+                    reason: "CLI does not support an isolated MCP-only read-only tool policy.".into(),
+                },
+                OperatorAdapterInfo {
+                    adapter: AdapterKind::Antigravity,
+                    eligible: false,
+                    reason: "CLI does not support disabling built-in workspace tools.".into(),
+                },
+                OperatorAdapterInfo {
+                    adapter: AdapterKind::Process,
+                    eligible: false,
+                    reason: "Arbitrary local commands are excluded from the read-only operator.".into(),
+                },
+                OperatorAdapterInfo {
+                    adapter: AdapterKind::Http,
+                    eligible: false,
+                    reason: "External HTTP webhooks cannot run the isolated read-only inspector.".into(),
+                },
+            ],
+            turns_last_hour: 5,
+        }
+    }
+
+    #[test]
+    fn operator_settings_scrolls_all_exclusions_and_instructions_at_80x24_and_narrower() {
+        let palette = Palette::for_state(crate::theme::ColorMode::Plain, None);
+        // 80x20 is the inner settings content area of an 80x24 terminal (header + keybar chrome);
+        // 60x16 exercises a narrower terminal with heavier line wrapping.
+        for (width, height) in [(80u16, 20u16), (60u16, 16u16)] {
+            let mut app = AppState {
+                connection: ConnectionStatus::Connected,
+                api_level: OPERATOR_API_LEVEL,
+                ..Default::default()
+            };
+            app.settings.section = Section::Operator;
+            app.settings
+                .apply(crate::settings::SettingsResult::Operator(Ok(Box::new(
+                    all_adapters_operator_view(),
+                ))));
+
+            let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
+            terminal
+                .draw(|f| render(f, f.area(), &app, 0, &palette))
+                .unwrap();
+            let top = buffer_text(&terminal);
+            assert!(
+                top.contains("Operator"),
+                "header missing at {width}x{height}"
+            );
+            assert!(
+                app.settings.operator_max_scroll.get() > 0,
+                "expected scrollable content at {width}x{height}"
+            );
+
+            // Scroll step-by-step and via PageDown/End to reach the final exclusion and instructions.
+            let view = view_from(
+                app.api_level,
+                &app.computers,
+                app.device_id.as_ref(),
+                app.own_connect_device_id.as_deref(),
+                0,
+            );
+            assert!(
+                app.settings
+                    .on_key(press(KeyCode::Char('j')), &view)
+                    .is_some()
+            );
+            assert_eq!(app.settings.index, 1);
+            assert!(
+                app.settings
+                    .on_key(press(KeyCode::PageDown), &view)
+                    .is_some()
+            );
+            assert!(app.settings.on_key(press(KeyCode::End), &view).is_some());
+
+            terminal
+                .draw(|f| render(f, f.area(), &app, 0, &palette))
+                .unwrap();
+            let bottom = buffer_text(&terminal);
+            let normalized: String = bottom.split_whitespace().collect::<Vec<_>>().join(" ");
+            assert!(
+                normalized.contains("HTTP:"),
+                "final exclusion missing after scroll at {width}x{height}:\n{bottom}"
+            );
+            assert!(
+                normalized.contains(
+                    "Configure the operator in the web app under Settings → Tools & integrations → Operator."
+                ),
+                "bottom configuration instructions missing after scroll at {width}x{height}:\n{bottom}"
+            );
+
+            // Up/Home scrolls smoothly back to the top.
+            let max = app.settings.operator_max_scroll.get();
+            assert!(
+                app.settings
+                    .on_key(press(KeyCode::Char('k')), &view)
+                    .is_some()
+            );
+            assert_eq!(app.settings.index, max.saturating_sub(1));
+            assert!(app.settings.on_key(press(KeyCode::Home), &view).is_some());
+            assert_eq!(app.settings.index, 0);
+        }
+    }
 }

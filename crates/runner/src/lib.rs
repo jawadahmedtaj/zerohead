@@ -50,6 +50,14 @@ pub use process_adapter::Process;
 pub use redact::redact as redact_text;
 pub use zerohead_core::{AdapterKind, RunEvent, RunOutcome};
 
+/// The server enforces this allowlist and adapters use it for unattended read permissions.
+pub const CHAT_MEMORY_TOOLS: [&str; 4] = [
+    "memory_list",
+    "memory_search",
+    "memory_read",
+    "people_resolve",
+];
+
 /// Everything needed to start one run.
 #[derive(Debug, Clone)]
 pub struct RunSpec {
@@ -69,6 +77,13 @@ pub struct RunSpec {
     pub env: Vec<(String, String)>,
     pub resume_session: Option<String>,
     pub timeout: Duration,
+}
+
+impl RunSpec {
+    /// Standalone chats use a synthetic identity outside the company agent ID space.
+    fn is_standalone_chat(&self) -> bool {
+        self.agent_id.starts_with("standalone-chat:")
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

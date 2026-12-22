@@ -1,5 +1,5 @@
 import { useMemo, useState } from "react";
-import { Columns3, List } from "lucide-react";
+import { ChevronRight, Columns3, List } from "lucide-react";
 import { Link, useSearchParams } from "react-router";
 import { useCreateTask, useTaskTeams, useTeams } from "../api/hooks";
 import { useApi } from "../api/provider";
@@ -250,7 +250,10 @@ export function TasksPage() {
           ) : null}
 
           <details className="more-filters" open={hasExtra || undefined}>
-            <summary>More filters{hasExtra ? " (on)" : ""}</summary>
+            <summary>
+              <ChevronRight className="fold-icon" aria-hidden="true" />
+              More filters{hasExtra ? " (on)" : ""}
+            </summary>
             <div className="more-filters-body">
               <label>
                 <span>Status</span>

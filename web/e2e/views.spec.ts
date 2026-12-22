@@ -1,5 +1,5 @@
 import { expect, test } from "@playwright/test";
-import { installConnectCspCheck } from "./connectCsp";
+import { installLoopbackConnectCspSimulation } from "./connectCsp";
 import { openSection, rpc, watchPage } from "./helpers";
 import { startZeroheadServer } from "./server";
 
@@ -12,7 +12,7 @@ for (const design of ["classic", "alpine"]) {
           const watch = watchPage(page);
           watch.setAllowedHost(new URL(server.baseUrl).host);
           await page.setViewportSize(size);
-          const csp = await installConnectCspCheck(page, server.webDir, server.baseUrl);
+          const csp = await installLoopbackConnectCspSimulation(page, server.webDir, server.baseUrl);
           await page.addInitScript(({ design, theme }) => {
             localStorage.setItem("zerohead.design", design);
             localStorage.setItem("zerohead.theme", theme);
@@ -48,13 +48,32 @@ for (const design of ["classic", "alpine"]) {
           await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
           expect(await page.locator("html").getAttribute("data-design") || "classic").toBe(design);
           await page.screenshot({ path: info.outputPath("view.png") });
+          const home = page.getByRole("link", { name: "Home", exact: true });
+          await home.click();
+          const pinned = page.getByRole("region", { name: "Pinned views" });
+          const link = pinned.getByRole("link", { name: "Morning review" });
+          await expect(link).toBeVisible();
+          expect(await link.evaluateAll(meetsMinimum)).toBe(true);
+          await link.click();
+          await expect(main.getByRole("heading", { name: "Morning review" })).toBeVisible();
           await main.getByText("Edit view").click();
-          await main.getByLabel("Title", { exact: true }).fill("Team review");
+          const question = "What changed this week?";
+          await main.getByLabel("Title", { exact: true }).fill(question);
           await main.getByText("Save view").click();
-          await expect(main.getByRole("heading", { name: "Team review" })).toBeVisible();
+          await expect(main.getByRole("heading", { name: question })).toBeVisible();
+          await home.click();
+          await expect(pinned.getByRole("link", { name: question })).toBeVisible();
+          await page.keyboard.press("Control+k");
+          const search = page.getByRole("dialog", { name: "Search workspace" });
+          await search.getByRole("searchbox").fill(question);
+          await expect(search.getByRole("link", { name: question })).toBeVisible();
+          await search.getByRole("searchbox").press("Enter");
+          await expect(main.getByRole("heading", { name: question })).toBeVisible();
           await main.getByText("Delete view").click();
           await main.getByText("Confirm delete").click();
           await expect(main.getByText("New view")).toBeVisible();
+          await home.click();
+          await expect(pinned).toHaveCount(0);
           await csp.assertNoCspViolations("Saved views");
           watch.assertClean();
         } finally {

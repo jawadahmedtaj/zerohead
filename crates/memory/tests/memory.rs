@@ -1557,3 +1557,77 @@ fn a_teams_pages_live_in_its_folder_and_a_summary_can_leave_them_out() {
     assert!(!outside.contains("teams/"), "{outside}");
     assert!(outside.contains("knowledge/logo.md"), "{outside}");
 }
+
+#[test]
+fn owner_chat_catalog_and_bodies_cover_all_folders_without_approval_noise() {
+    let (_dir, repo) = setup();
+    let paths = [
+        "decisions/company-goal.md",
+        "knowledge/company-structure.md",
+        "notes/meeting.md",
+        "people/lia.md",
+        "skills/review.md",
+        "teams/operations/roster.md",
+    ];
+    for (index, path) in paths.iter().enumerate() {
+        let body = format!(
+            "# Page {index}\nOrchid launch\n{}\nSpecific detail {index}",
+            "longer than a teaser ".repeat(15)
+        );
+        repo.write(path, &body, &ada(), "Save context").unwrap();
+    }
+    for n in 0..9 {
+        repo.write(
+            &format!("decisions/approval-{n}.md"),
+            "Approved for the company by Quartz",
+            &ada(),
+            "Save receipt",
+        )
+        .unwrap();
+    }
+    repo.write("handoffs/old.md", "Orchid obsolete", &ada(), "History")
+        .unwrap();
+    let context = repo
+        .owner_chat_context("Tell me about Orchid", 20 * 1024)
+        .unwrap();
+    for (index, path) in paths.iter().enumerate() {
+        assert!(
+            context.contains(&format!("{path} — Page {index}")),
+            "{context}"
+        );
+        assert!(
+            context.contains(&format!("Specific detail {index}")),
+            "{context}"
+        );
+    }
+    assert!(!context.contains("approval-"));
+    assert!(!context.contains("obsolete"));
+    let broad = repo
+        .owner_chat_context("What is the company overview?", 4096)
+        .unwrap();
+    assert!(!broad.contains("approval-"));
+    assert!(broad.contains("Specific detail 0") && broad.contains("Specific detail 1"));
+    let direct = repo.owner_chat_context("Quartz", 4096).unwrap();
+    assert!(direct.contains("Approved for the company by Quartz"));
+    assert!(direct.contains("Specific detail 0") && direct.contains("Specific detail 1"));
+}
+
+#[test]
+fn owner_chat_selects_the_matching_passage_and_bounds_utf8() {
+    let (_dir, repo) = setup();
+    let body = format!(
+        "# Report\n{} latekeyword specific finding {}",
+        "前 ".repeat(9000),
+        "後 ".repeat(9000)
+    );
+    repo.write("notes/report.md", &body, &ada(), "Save report")
+        .unwrap();
+    for limit in [0, 1, 100, 2048, 20480] {
+        let context = repo.owner_chat_context("latekeyword", limit).unwrap();
+        assert!(context.len() <= limit);
+        if limit >= 2048 {
+            assert!(context.contains("latekeyword specific finding"));
+            assert!(context.len() > limit - 5);
+        }
+    }
+}

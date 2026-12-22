@@ -67,37 +67,39 @@ impl AgentAdapter for Opencode {
         let program = config.command.as_deref().unwrap_or("opencode");
         // Reject the config and resolve the executable before creating the private config folder.
         let mut command = platform::command_with_env(program, HINT, env.as_ref())?;
-        let mcp_dir = match &spec.mcp {
-            Some(mcp) => Some(
+        let mcp_dir = if spec.mcp.is_some() || spec.is_standalone_chat() {
+            Some(
                 mcp_file::write_named(
                     "zerohead-opencode-",
                     Some("opencode"),
                     "opencode",
                     ".json",
-                    &mcp_config(mcp),
+                    &run_config(spec.mcp.as_ref(), spec.is_standalone_chat()),
                 )
                 .map_err(|error| {
                     RunnerError::InvalidConfig(format!(
                         "could not create the private OpenCode config: {error}"
                     ))
                 })?,
-            ),
-            None => None,
+            )
+        } else {
+            None
         };
         command
             .args(arguments(&spec, &config))
             .current_dir(&spec.cwd)
             .envs(&config.env)
             .envs(spec.env.iter().map(|(name, value)| (name, value)));
-        match (&spec.mcp, &mcp_dir) {
-            (Some(mcp), Some(dir)) => {
-                command
-                    .env("XDG_CONFIG_HOME", dir.dir())
-                    .env(MCP_TOKEN_ENV, &mcp.token);
-            }
-            _ => {
-                command.env_remove(MCP_TOKEN_ENV);
-            }
+        if let Some(dir) = &mcp_dir {
+            command.env("XDG_CONFIG_HOME", dir.dir());
+        }
+        if spec.is_standalone_chat() {
+            command.env("OPENCODE_DISABLE_PROJECT_CONFIG", "1");
+        }
+        if let Some(mcp) = &spec.mcp {
+            command.env(MCP_TOKEN_ENV, &mcp.token);
+        } else {
+            command.env_remove(MCP_TOKEN_ENV);
         }
         let secrets = for_run(&spec, &config.secrets);
         let session = agent_session::add(&mut command, &spec)?;
@@ -187,22 +189,35 @@ fn arguments(spec: &RunSpec, config: &Config) -> Vec<String> {
 
 /// OpenCode v2 `opencode.json` MCP server block. The bearer token is referenced through
 /// `{env:ZEROHEAD_MCP_TOKEN}` rather than written into the file.
-pub(crate) fn mcp_config(mcp: &McpEndpoint) -> String {
-    json!({
-        "mcp": {
-            "servers": {
-                "zerohead": {
-                    "type": "remote",
-                    "url": mcp.url,
-                    "oauth": false,
-                    "headers": {
-                        "Authorization": format!("Bearer {{env:{MCP_TOKEN_ENV}}}")
+fn run_config(mcp: Option<&McpEndpoint>, chat: bool) -> String {
+    let mut config = json!({});
+    if let Some(mcp) = mcp {
+        config = json!({
+            "mcp": {
+                "servers": {
+                    "zerohead": {
+                        "type": "remote",
+                        "url": mcp.url,
+                        "oauth": false,
+                        "headers": {
+                            "Authorization": format!("Bearer {{env:{MCP_TOKEN_ENV}}}")
+                        }
                     }
                 }
             }
+        });
+    }
+    if chat {
+        // Rules are evaluated in order. Omitting --auto alone leaves local tools enabled.
+        let mut rules = vec![json!({"action":"*", "resource":"*", "effect":"deny"})];
+        if mcp.is_some() {
+            rules.extend(crate::CHAT_MEMORY_TOOLS.map(|name|
+                json!({"action":format!("zerohead_{name}"), "resource":"*", "effect":"allow"})
+            ));
         }
-    })
-    .to_string()
+        config["permissions"] = Value::Array(rules);
+    }
+    config.to_string()
 }
 
 #[cfg(test)]
@@ -297,7 +312,7 @@ mod tests {
             url: "http://127.0.0.1:4747/mcp".into(),
             token: token.into(),
         };
-        let raw = mcp_config(&mcp);
+        let raw = run_config(Some(&mcp), false);
         assert!(!raw.contains(token), "{raw}");
         let parsed: Value = serde_json::from_str(&raw).unwrap();
         assert_eq!(
@@ -317,6 +332,27 @@ mod tests {
                 }
             })
         );
+    }
+
+    #[test]
+    fn chat_denies_local_tools_and_allows_only_attached_memory() {
+        let mcp = McpEndpoint {
+            url: "http://localhost/mcp".into(),
+            token: "private".into(),
+        };
+        for endpoint in [None, Some(&mcp)] {
+            let config: Value = serde_json::from_str(&run_config(endpoint, true)).unwrap();
+            let rules = config["permissions"].as_array().unwrap();
+            assert_eq!(
+                rules[0],
+                json!({"action":"*", "resource":"*", "effect":"deny"})
+            );
+            assert_eq!(rules.len(), if endpoint.is_some() { 5 } else { 1 });
+            for rule in &rules[1..] {
+                assert_eq!(rule["effect"], "allow");
+                assert!(rule["action"].as_str().unwrap().starts_with("zerohead_"));
+            }
+        }
     }
 
     #[test]

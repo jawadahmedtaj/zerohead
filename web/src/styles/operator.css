@@ -66,6 +66,21 @@
   background: var(--hover);
 }
 
+.workspace-results button[data-command-item="true"].workspace-enter-default {
+  background: var(--raised);
+  border: 1px solid var(--line);
+}
+
+.workspace-enter-hint {
+  font: 11px var(--font-code);
+  color: var(--text-muted);
+  border: 1px solid var(--line);
+  border-radius: var(--rounded-control);
+  padding: 1px 6px;
+  line-height: 1.4;
+  flex-shrink: 0;
+}
+
 .workspace-item-meta {
   font: 12px var(--font-code);
   color: var(--text-muted);
@@ -241,6 +256,11 @@
   align-items: center;
   justify-content: space-between;
   gap: 10px;
+}
+
+.operator-stream-bar {
+  padding-top: 8px;
+  border-top: 1px solid var(--line);
 }
 
 .operator-stream-indicator {

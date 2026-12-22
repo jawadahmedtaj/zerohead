@@ -10,10 +10,11 @@ interface CspViolationRecord {
 }
 
 /**
- * Enforces the exact strict hosted Connect CSP (`connect/src/hosted-app.ts`) on the isolated test
- * server's `index.html` and verifies zero `securitypolicyviolation` events across every document.
+ * Loopback Connect CSP simulation: patches the isolated test server's `index.html` with the exact
+ * hosted Connect CSP directives from `connect/src/hosted-app.ts` (with loopback `wsOrigin` and a
+ * per-test nonce) and verifies zero `securitypolicyviolation` events across every document.
  */
-export async function installConnectCspCheck(page: Page, webDir: string, baseUrl: string) {
+export async function installLoopbackConnectCspSimulation(page: Page, webDir: string, baseUrl: string) {
   const nonce = "operatorc2nonce12345";
   const wsOrigin = new URL(baseUrl).origin.replace(/^http/, "ws");
   const csp = [

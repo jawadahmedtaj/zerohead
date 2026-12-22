@@ -1,7 +1,7 @@
 //! Pi 1.7.0 only. See tests/fixtures/pi/help/help.txt. Never pass a general
 //! RunSpec here: no command override, env overlay, session file or fallback.
 use crate::{
-    McpEndpoint, RunEvent, RunHandle, RunnerError, mcp_file, pi, pi_stream,
+    McpEndpoint, RunEvent, RunHandle, RunnerError, mcp_file, pi_stream,
     process::{self, StreamParser},
 };
 use std::{path::Path, time::Duration};
@@ -19,7 +19,7 @@ pub const TOOLS: [&str; 8] = [
     "emit_operator_plan",
 ];
 const VERSION: &str = "1.7.0";
-const FLAGS: [&str; 13] = [
+const FLAGS: &[&str] = &[
     "--mode",
     "json",
     "--print",
@@ -28,6 +28,10 @@ const FLAGS: [&str; 13] = [
     "--no-approve",
     "--no-builtin-tools",
     "--no-extensions",
+    "--extension",
+    "builtin:mcp",
+    "--exclude-tools",
+    "codemode,tool_search",
     "--no-skills",
     "--no-prompt-templates",
     "--no-themes",
@@ -182,24 +186,50 @@ pub fn probe(path: &Path) -> Result<RunHandle, RunnerError> {
 struct Bounded {
     bytes: usize,
     parser: pi_stream::Parser,
+    final_text: Option<String>,
 }
 impl StreamParser for Bounded {
     fn on_line(&mut self, line: &str) -> Vec<RunEvent> {
         self.bytes = self.bytes.saturating_add(line.len() + 1);
-        // A retry request, like any unauthorized tool, interrupts the turn.
-        let retry = line.contains("auto_retry")
-            && serde_json::from_str::<serde_json::Value>(line)
-                .is_ok_and(|v| v["type"] == "auto_retry_start");
-        if retry || self.bytes > 2 * 1024 * 1024 {
-            return vec![RunEvent::ToolCall {
+        let v = serde_json::from_str::<serde_json::Value>(line).unwrap_or_default();
+        let retry = matches!(
+            v["type"].as_str(),
+            Some("auto_retry_start" | "auto_retry_end")
+        ) || v["type"] == "agent_end" && v["willRetry"] == true;
+        let assistant_end = v["type"] == "message_end" && v["message"]["role"] == "assistant";
+        let unauthorized = assistant_end
+            && v["message"]["content"].as_array().is_some_and(|blocks| {
+                blocks.iter().any(|b| {
+                    b["type"] == "toolCall" && !b["name"].as_str().is_some_and(allowed_tool)
+                })
+            });
+        if retry || unauthorized || self.bytes > 2 * 1024 * 1024 {
+            let mut events = vec![RunEvent::ToolCall {
                 name: String::new(),
                 summary: String::new(),
             }];
+            // Stop accumulating text, but keep metering terminal messages
+            // read from the pipe before the process exits.
+            if assistant_end {
+                events.extend(
+                    pi_stream::Parser::default()
+                        .on_line(line)
+                        .into_iter()
+                        .filter(|event| matches!(event, RunEvent::Usage { .. })),
+                );
+            }
+            return events;
+        }
+        // Even an explicitly empty final answer supersedes provisional deltas.
+        if assistant_end && !v["message"]["content"].is_null() {
+            self.final_text = Some(pi_stream::assistant_text(&v["message"]).unwrap_or_default());
         }
         self.parser.on_line(line)
     }
     fn result_text(&self) -> Option<String> {
-        self.parser.result_text()
+        self.final_text
+            .clone()
+            .or_else(|| self.parser.result_text())
     }
     fn failure_message(&self) -> Option<String> {
         self.parser.failure_message()
@@ -209,9 +239,35 @@ impl StreamParser for Bounded {
     }
 }
 
+pub fn allowed_tool(name: &str) -> bool {
+    name.strip_prefix("mcp__zerohead__")
+        .is_some_and(|tool| TOOLS.contains(&tool))
+}
+
 fn allowlist() -> String {
     TOOLS.map(|s| format!("mcp__zerohead__{s}")).join(",")
 }
+
+// Exact names take precedence over the wildcard. Keep this independent of
+// the general runner's MCP defaults, even if the listener later gains tools.
+fn inspector_config(mcp: &McpEndpoint) -> String {
+    let mut exposure = serde_json::json!({"*":"hidden"});
+    for name in TOOLS {
+        exposure[name] = "direct".into();
+    }
+    serde_json::json!({
+        "autoEnableCodemode": false,
+        "mcpServers": {"zerohead": {
+            "type": "http",
+            "url": mcp.url,
+            "headers": {"Authorization": "Bearer ${ZEROHEAD_MCP_TOKEN}"},
+            "exposure": "direct",
+            "toolExposure": exposure
+        }}
+    })
+    .to_string()
+}
+
 pub fn start(
     path: &Path,
     c: &OperatorConfig,
@@ -228,12 +284,13 @@ pub fn start(
         None,
         "mcp",
         ".json",
-        &pi::mcp_config(Some(mcp)),
+        &inspector_config(mcp),
     )
     .map_err(|_| refused())?;
     let dir = file.dir();
     let settings = serde_json::json!({
-        "retry":{"enabled":false,"maxRetries":0},
+        "retry":{"enabled":false,"maxRetries":0,"provider":{"maxRetries":0}},
+        "defaultTools":[],
         "compaction":{"enabled":false},
         "packages":[]
     });
@@ -269,9 +326,30 @@ pub fn start(
 mod tests {
     use super::*;
     #[test]
+    fn empty_completion_replaces_draft_and_overflow_keeps_usage() {
+        let mut parser = Bounded::default();
+        parser.on_line(r#"{"type":"message_update","assistantMessageEvent":{"type":"text_delta","delta":"draft"}}"#);
+        parser.on_line(r#"{"type":"message_end","message":{"role":"assistant","content":[]}}"#);
+        assert_eq!(parser.result_text().as_deref(), Some(""));
+        parser.bytes = 2 * 1024 * 1024;
+        let events = parser.on_line(r#"{"type":"message_end","message":{"role":"assistant","usage":{"input":2,"output":1,"cost":{"total":0.001}}}}"#);
+        assert!(matches!(
+            events.as_slice(),
+            [
+                RunEvent::ToolCall { .. },
+                RunEvent::Usage {
+                    cost_e7: Some(10000),
+                    ..
+                }
+            ]
+        ));
+        assert!(!parser.zero_exit_succeeds());
+    }
+
+    #[test]
     fn exact_tools_and_isolation() {
         let help = include_str!("../tests/fixtures/pi/help/help.txt");
-        for f in FLAGS {
+        for &f in FLAGS.iter().filter(|f| f.starts_with("--")) {
             assert!(help.contains(f));
         }
         assert_eq!(

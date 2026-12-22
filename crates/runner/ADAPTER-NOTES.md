@@ -884,11 +884,16 @@ already have a connected `pi` 1.7.0 executable and a key for the selected
 the executable again before each turn. See `tests/fixtures/pi/help/help.txt`
 for the switches and the MCP naming convention.
 
-- `--no-builtin-tools --no-extensions` removes built-ins and extensions.
+- `--no-builtin-tools --no-extensions --extension builtin:mcp` disables
+  built-in tools and extension discovery and loads only the MCP client.
   `--tools` names each of the eight `mcp__zerohead__<tool>` entries explicitly.
-  An allowlist without an MCP entry would retain every MCP tool.
+  `--exclude-tools codemode,tool_search` disables indirect access.
+- The private `mcp.json` sets `autoEnableCodemode` to false and exposes one
+  server directly. Exact `toolExposure` entries make the eight inspector
+  names direct. A hidden wildcard excludes every other name.
 - `--agent-dir` selects a fresh private directory containing only the inspector
-  MCP configuration and settings disabling retry and compaction. The working
+  MCP configuration and settings with empty default tools, no compaction,
+  `retry.enabled: false`, `retry.maxRetries: 0` and `retry.provider.maxRetries: 0`. The working
   directory is an empty child. `--no-approve --no-skills --no-context-files
   --no-prompt-templates --no-themes --offline --no-session` disables project
   trust, resource discovery, startup requests and persistence.

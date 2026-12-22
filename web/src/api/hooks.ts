@@ -20,6 +20,7 @@ import {
 } from "./events";
 import { fetchHealth } from "./http";
 import { useApi } from "./provider";
+import type { RpcCallOptions } from "./ws";
 import {
   hasArchive,
   hasAssistants,
@@ -3967,15 +3968,19 @@ export function useSetOperatorConfig() {
   });
 }
 
+export type OperatorApplyPlanVariables = OperatorApplyPlanParams & {
+  rpcOptions?: RpcCallOptions;
+};
+
 export function useOperatorApplyPlan() {
   const { client, connection } = useApi();
   const cache = useQueryClient();
-  return useMutation<UiBlocksResolveResult, Error, OperatorApplyPlanParams>({
-    mutationFn: async (params) => {
+  return useMutation<UiBlocksResolveResult, Error, OperatorApplyPlanVariables>({
+    mutationFn: async ({ rpcOptions, ...params }) => {
       if (!hasOperator(connection.server)) {
         throw new Error("Update zerohead to apply operator plans.");
       }
-      return client.rpc("operator.apply_plan", params);
+      return client.rpc("operator.apply_plan", params, rpcOptions);
     },
     onSuccess: (result, params) => {
       if (result.drifted) return;
@@ -3993,15 +3998,19 @@ export function useOperatorApplyPlan() {
   });
 }
 
+export type OperatorPromoteVariables = OperatorPromoteParams & {
+  rpcOptions?: RpcCallOptions;
+};
+
 export function useOperatorPromote() {
   const { client, connection } = useApi();
   const cache = useQueryClient();
-  return useMutation<StandaloneChatSummary, Error, OperatorPromoteParams>({
-    mutationFn: async (params) => {
+  return useMutation<StandaloneChatSummary, Error, OperatorPromoteVariables>({
+    mutationFn: async ({ rpcOptions, ...params }) => {
       if (!hasOperator(connection.server)) {
         throw new Error("Update zerohead to promote operator discussions.");
       }
-      return client.rpc("operator.promote", params);
+      return client.rpc("operator.promote", params, rpcOptions);
     },
     onSuccess: (chat) => {
       applyStandaloneChatUpdated(cache, chat);

@@ -1,10 +1,14 @@
 import { describe, expect, it } from "vitest";
+import { reconcileModelOverrideForAssignee } from "./models";
 import {
   OPENROUTER_SETTINGS_PATH,
+  agentExplicitProvider,
   configForOpenRouter,
   hasOwnKey,
   modelSlug,
   needsInstallKey,
+  parseStoredModelId,
+  serializeOpenRouterModelId,
   slugProblem,
   usesOpenRouter,
 } from "./openrouter";
@@ -57,5 +61,194 @@ describe("which agents use OpenRouter (the engine's rules, crates/engine/src/ope
       model: "openrouter/anthropic/x",
     });
     expect(OPENROUTER_SETTINGS_PATH).toBe("/settings/tools#openrouter");
+  });
+
+  it("serializes and round-trips openrouter/auto, identical native/OpenRouter slugs, and Pi explicit-provider overrides", () => {
+    expect(agentExplicitProvider("pi", { provider: "openrouter" })).toBe("openrouter");
+    expect(agentExplicitProvider("pi", { model: "openrouter/auto" })).toBeNull();
+    expect(agentExplicitProvider("opencode", { provider: "openrouter" })).toBeNull();
+
+    // OpenCode and provider-less Pi (e.g. Standalone Chat) always prepend one routing prefix,
+    // so catalog slug `openrouter/auto` serializes to `openrouter/openrouter/auto` and round-trips.
+    for (const adapter of ["opencode", "pi"] as const) {
+      const wireAuto = serializeOpenRouterModelId({
+        adapter,
+        slug: "openrouter/auto",
+        openrouter: true,
+        hasExplicitProvider: false,
+      });
+      expect(wireAuto).toBe("openrouter/openrouter/auto");
+      expect(parseStoredModelId({ adapter, stored: wireAuto })).toEqual({
+        slug: "openrouter/auto",
+        openrouter: true,
+      });
+
+      const wireSharedOr = serializeOpenRouterModelId({
+        adapter,
+        slug: "anthropic/claude-sonnet-4-5",
+        openrouter: true,
+        hasExplicitProvider: false,
+      });
+      expect(wireSharedOr).toBe("openrouter/anthropic/claude-sonnet-4-5");
+      expect(parseStoredModelId({ adapter, stored: wireSharedOr })).toEqual({
+        slug: "anthropic/claude-sonnet-4-5",
+        openrouter: true,
+      });
+
+      // Native route with identical slug stays unprefixed and round-trips as native.
+      const wireSharedNative = serializeOpenRouterModelId({
+        adapter,
+        slug: "anthropic/claude-sonnet-4-5",
+        openrouter: false,
+      });
+      expect(wireSharedNative).toBe("anthropic/claude-sonnet-4-5");
+      expect(parseStoredModelId({ adapter, stored: wireSharedNative })).toEqual({
+        slug: "anthropic/claude-sonnet-4-5",
+        openrouter: false,
+      });
+    }
+
+    // Pi with explicit `provider: "openrouter"` preserves raw catalog slugs without double-prefixing.
+    expect(
+      serializeOpenRouterModelId({
+        adapter: "pi",
+        slug: "openrouter/auto",
+        openrouter: true,
+        hasExplicitProvider: true,
+      }),
+    ).toBe("openrouter/auto");
+    expect(
+      parseStoredModelId({
+        adapter: "pi",
+        stored: "openrouter/auto",
+        explicitProvider: "openrouter",
+      }),
+    ).toEqual({ slug: "openrouter/auto", openrouter: true });
+
+    // configForOpenRouter on OpenCode also preserves `openrouter/auto` as `openrouter/openrouter/auto`.
+    expect(configForOpenRouter("opencode", "openrouter/auto")).toEqual({
+      model: "openrouter/openrouter/auto",
+    });
+    expect(configForOpenRouter("pi", "openrouter/auto")).toEqual({
+      provider: "openrouter",
+      model: "openrouter/auto",
+    });
+  });
+
+  it("reconciles task model overrides across Pi explicit-provider changes and Pi <-> OpenCode without double-encoding", () => {
+    const orCatalog = [
+      {
+        id: "anthropic/claude-sonnet-4-5",
+        label: "OpenRouter Sonnet",
+        effort_levels: ["low", "medium", "high"] as ("low" | "medium" | "high")[],
+        default_effort: "medium" as const,
+        effort_model_ids: {},
+        is_default: false,
+        secondary: false,
+        source: "discovered" as const,
+      },
+      {
+        id: "openrouter/auto",
+        label: "OpenRouter: Auto",
+        effort_levels: [] as [],
+        default_effort: null,
+        effort_model_ids: {},
+        is_default: false,
+        secondary: false,
+        source: "discovered" as const,
+      },
+    ];
+    const nativeCatalog = [
+      {
+        id: "claude-sonnet-4-5",
+        label: "Native Sonnet",
+        effort_levels: ["low", "high"] as ("low" | "high")[],
+        default_effort: "low" as const,
+        effort_model_ids: {},
+        is_default: true,
+        secondary: false,
+        source: "discovered" as const,
+      },
+    ];
+
+    const piProviderless = { adapter: "pi" as const, adapter_config: { model: "claude-sonnet-4-5" } };
+    const piOpenRouter = { adapter: "pi" as const, adapter_config: { provider: "openrouter", model: "anthropic/claude-sonnet-4-5" } };
+    const piAnthropic = { adapter: "pi" as const, adapter_config: { provider: "anthropic", model: "claude-sonnet-4-5" } };
+    const opencodeNative = { adapter: "opencode" as const, adapter_config: { model: "claude-sonnet-4-5" } };
+
+    // 1. Provider-less Pi (`openrouter/anthropic/...`) -> Pi with `provider: "openrouter"` strips routing prefix cleanly.
+    expect(
+      reconcileModelOverrideForAssignee({
+        sourceAgent: piProviderless,
+        nextAgent: piOpenRouter,
+        modelOverride: "openrouter/anthropic/claude-sonnet-4-5",
+        nextNativeCatalog: nativeCatalog,
+        openRouterCatalog: orCatalog,
+      }),
+    ).toBe("anthropic/claude-sonnet-4-5");
+
+    // 2. Reverse: Pi with `provider: "openrouter"` (`anthropic/...` and `openrouter/auto`) -> provider-less Pi prepends routing prefix.
+    expect(
+      reconcileModelOverrideForAssignee({
+        sourceAgent: piOpenRouter,
+        nextAgent: piProviderless,
+        modelOverride: "anthropic/claude-sonnet-4-5",
+        nextNativeCatalog: nativeCatalog,
+        openRouterCatalog: orCatalog,
+      }),
+    ).toBe("openrouter/anthropic/claude-sonnet-4-5");
+    expect(
+      reconcileModelOverrideForAssignee({
+        sourceAgent: piOpenRouter,
+        nextAgent: piProviderless,
+        modelOverride: "openrouter/auto",
+        nextNativeCatalog: nativeCatalog,
+        openRouterCatalog: orCatalog,
+      }),
+    ).toBe("openrouter/openrouter/auto");
+
+    // 3. Pi with `provider: "openrouter"` -> OpenCode prepends routing prefix cleanly.
+    expect(
+      reconcileModelOverrideForAssignee({
+        sourceAgent: piOpenRouter,
+        nextAgent: opencodeNative,
+        modelOverride: "anthropic/claude-sonnet-4-5",
+        nextNativeCatalog: nativeCatalog,
+        openRouterCatalog: orCatalog,
+      }),
+    ).toBe("openrouter/anthropic/claude-sonnet-4-5");
+
+    // 4. Native Pi override -> Pi locked to `provider: "openrouter"` is cleared atomically (never reinterpreted as OpenRouter).
+    expect(
+      reconcileModelOverrideForAssignee({
+        sourceAgent: piProviderless,
+        nextAgent: piOpenRouter,
+        modelOverride: "claude-sonnet-4-5",
+        nextNativeCatalog: nativeCatalog,
+        openRouterCatalog: orCatalog,
+      }),
+    ).toBeNull();
+
+    // 5. OpenRouter Pi override -> Pi locked to `provider: "anthropic"` is cleared atomically.
+    expect(
+      reconcileModelOverrideForAssignee({
+        sourceAgent: piOpenRouter,
+        nextAgent: piAnthropic,
+        modelOverride: "anthropic/claude-sonnet-4-5",
+        nextNativeCatalog: nativeCatalog,
+        openRouterCatalog: orCatalog,
+      }),
+    ).toBeNull();
+
+    // 6. Queue failure recovery (sourceAgent === nextAgent): already serialized for destination -> never double-encoded!
+    expect(
+      reconcileModelOverrideForAssignee({
+        sourceAgent: piProviderless,
+        nextAgent: piProviderless,
+        modelOverride: "openrouter/anthropic/claude-sonnet-4-5",
+        nextNativeCatalog: nativeCatalog,
+        openRouterCatalog: orCatalog,
+      }),
+    ).toBe("openrouter/anthropic/claude-sonnet-4-5");
   });
 });

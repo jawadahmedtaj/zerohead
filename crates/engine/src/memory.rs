@@ -231,6 +231,18 @@ impl Engine {
         guard.repo = None;
     }
 
+    /// Owner chats can see every team's pages, but never an agent's private repository.
+    pub fn owner_chat_memory(
+        &self,
+        company_id: &CompanyId,
+        query: &str,
+        max_bytes: usize,
+    ) -> Result<String> {
+        Ok(self
+            .memory(company_id)?
+            .owner_chat_context(query, max_bytes)?)
+    }
+
     /// Reads a bounded top-level company memory summary (never private agent memory or
     /// team-private folders) for read-only reference in standalone chat (`plan/42`).
     pub fn company_memory_summary(

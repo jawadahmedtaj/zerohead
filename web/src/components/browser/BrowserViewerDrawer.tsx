@@ -609,27 +609,27 @@ export function BrowserViewerDrawer({
       {open ? (
         <div id="browser-drawer-body" className="browser-drawer-body">
           {session.tabs.length > 0 ? (
-            <div className="browser-tabs" role="list" aria-label="Open browser tabs">
+            <ul className="browser-tabs" aria-label="Open browser tabs">
               {session.tabs.map((tab, index) => (
-                <button
-                  key={tab.tab_id}
-                  type="button"
-                  role="listitem"
-                  className="browser-tab"
-                  data-active={tab.active ? "true" : undefined}
-                  title={tab.url}
-                  onClick={() => {
-                    if (takeoverActive && !tab.active && tab.url && /^https?:\/\//i.test(tab.url)) {
-                      dispatchInput({ type: "navigate", url: tab.url });
-                    }
-                  }}
-                >
-                  <span className="browser-tab-label">
-                    {tab.title?.trim() || tab.url || `Tab ${index + 1}`}
-                  </span>
-                </button>
+                <li key={tab.tab_id} className="browser-tab-item">
+                  <button
+                    type="button"
+                    className="browser-tab"
+                    data-active={tab.active ? "true" : undefined}
+                    title={tab.url}
+                    onClick={() => {
+                      if (takeoverActive && !tab.active && tab.url && /^https?:\/\//i.test(tab.url)) {
+                        dispatchInput({ type: "navigate", url: tab.url });
+                      }
+                    }}
+                  >
+                    <span className="browser-tab-label">
+                      {tab.title?.trim() || tab.url || `Tab ${index + 1}`}
+                    </span>
+                  </button>
+                </li>
               ))}
-            </div>
+            </ul>
           ) : null}
 
           {takeoverActive ? (

@@ -202,9 +202,10 @@ for (const size of SIZES) {
       // Keyboard: the filters, view, grouping, More filters, then each section's rows, an agent before its
       // rows, in order, each with a focus ring.
       await main(page).getByRole("link", { name: /^Open/ }).focus();
-      const walk = await tabThrough(page, 13);
+      const walk = await tabThrough(page, 14);
       expect(walk.map((o) => o.name.replace(/\s*\d+$/, ""))).toEqual([
         "Waiting on you",
+        "My todos",
         "Finished",
         "All",
         "List",

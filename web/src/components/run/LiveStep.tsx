@@ -20,9 +20,10 @@ export function LiveStep({
   title?: string;
 }) {
   const log = useRunLog(companyId, runId);
+  const text = latestStep(log.data, { adapter, projectPath });
   return (
-    <span className="task-sub" data-now="true" title={title}>
-      {latestStep(log.data, { adapter, projectPath })}
+    <span className="task-sub" data-now="true" title={title ?? text}>
+      {text}
     </span>
   );
 }

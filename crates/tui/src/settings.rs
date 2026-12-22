@@ -1126,6 +1126,8 @@ pub struct Settings {
     pub browser_busy: bool,
     /// `operator.config_get` of the computer on show (API level 65).
     pub operator: Load<OperatorConfigView>,
+    /// Maximum vertical scroll offset computed by the last `Section::Operator` render.
+    pub operator_max_scroll: std::cell::Cell<usize>,
 }
 
 impl Default for Settings {
@@ -1164,6 +1166,7 @@ impl Default for Settings {
             browser_policy: Load::default(),
             browser_busy: false,
             operator: Load::default(),
+            operator_max_scroll: std::cell::Cell::new(usize::MAX),
         }
     }
 }
@@ -2106,7 +2109,38 @@ impl Settings {
             (Section::Export, _) => self.export_key(key, view),
             (Section::ChatBridge, _) => self.chat_key(key, view),
             (Section::Browser, _) => self.browser_key(key, view),
-            (Section::Operator, _) => None,
+            (Section::Operator, _) => self.operator_key(key),
+        }
+    }
+
+    fn operator_key(&mut self, key: KeyEvent) -> Option<SettingsEffect> {
+        let max = self.operator_max_scroll.get();
+        match key.code {
+            KeyCode::Char('j') | KeyCode::Down => {
+                self.index = self.index.min(max).saturating_add(1).min(max);
+                Some(SettingsEffect::Handled)
+            }
+            KeyCode::Char('k') | KeyCode::Up => {
+                self.index = self.index.min(max).saturating_sub(1);
+                Some(SettingsEffect::Handled)
+            }
+            KeyCode::PageDown => {
+                self.index = self.index.min(max).saturating_add(10).min(max);
+                Some(SettingsEffect::Handled)
+            }
+            KeyCode::PageUp => {
+                self.index = self.index.min(max).saturating_sub(10);
+                Some(SettingsEffect::Handled)
+            }
+            KeyCode::Home | KeyCode::Char('g') => {
+                self.index = 0;
+                Some(SettingsEffect::Handled)
+            }
+            KeyCode::End | KeyCode::Char('G') => {
+                self.index = max;
+                Some(SettingsEffect::Handled)
+            }
+            _ => None,
         }
     }
 

@@ -28,11 +28,16 @@ pub struct Turn {
     id: String,
     config: OperatorConfig,
     deadline: Instant,
-    usage: Option<zerohead_store::OperatorUsage>,
+    meter: Meter,
+    settled: bool,
 }
 
 impl Drop for Turn {
     fn drop(&mut self) {
+        if !self.settled {
+            // A dropped future must not leave an in-flight slot until restart.
+            self.settle(RunOutcome::Cancelled);
+        }
         self.engine.inner.operators.fetch_sub(1, Ordering::AcqRel);
     }
 }
@@ -133,7 +138,8 @@ impl Engine {
             id,
             config: c,
             deadline: Instant::now() + TIMEOUT,
-            usage: None,
+            meter: Meter::default(),
+            settled: false,
         })
     }
 }
@@ -156,11 +162,19 @@ impl Turn {
             .err()
             .copied()
             .unwrap_or(RunOutcome::Succeeded);
+        if !self.settle(outcome) {
+            return Err(RunOutcome::Failed);
+        }
+        result
+    }
+
+    fn settle(&mut self, outcome: RunOutcome) -> bool {
+        self.settled = true;
         if self
             .engine
             .inner
             .store
-            .settle_operator(&self.id, outcome, self.usage.take())
+            .settle_operator(&self.id, outcome, self.meter.usage.take())
             .is_err()
         {
             self.engine.raise_spend_fault(
@@ -169,9 +183,9 @@ impl Turn {
                 None,
                 "Operator spend could not be settled.".into(),
             );
-            return Err(RunOutcome::Failed);
+            return false;
         }
-        result
+        true
     }
 
     async fn attempt(
@@ -189,7 +203,11 @@ impl Turn {
         let mut probe = runner::probe(&path).map_err(|_| Failed)?;
         let stop = self.engine.inner.stop.clone();
         loop {
-            match next(&mut probe, cancel, &stop, self.deadline).await? {
+            match self
+                .meter
+                .next(&mut probe, cancel, &stop, self.deadline)
+                .await?
+            {
                 RunEvent::Finished {
                     outcome: Succeeded, ..
                 } => break,
@@ -231,14 +249,18 @@ impl Turn {
         let mut sent = 0;
         let mut last = Instant::now();
         loop {
-            match next(&mut run, cancel, &stop, self.deadline).await? {
+            match self
+                .meter
+                .next(&mut run, cancel, &stop, self.deadline)
+                .await?
+            {
                 RunEvent::Text { text: chunk } => {
                     text.push_str(&chunk);
                     if text.len() > MAX_TEXT
                         || text.contains(key.as_str())
                         || text.contains(&mcp.token)
                     {
-                        return abort(&mut run, Failed).await;
+                        return self.meter.abort(&mut run, Failed).await;
                     }
                     // Retain a possible partial secret across stream chunks.
                     let end = text.len().saturating_sub(key.len().max(mcp.token.len()));
@@ -254,21 +276,10 @@ impl Turn {
                         }
                     }
                 }
-                RunEvent::ToolCall { name, .. }
-                    if !runner::TOOLS
-                        .iter()
-                        .any(|t| name == format!("mcp__zerohead__{t}")) =>
+                RunEvent::ToolCall { name, .. } | RunEvent::ToolResult { name, .. }
+                    if !runner::allowed_tool(&name) =>
                 {
-                    return abort(&mut run, Failed).await;
-                }
-                RunEvent::Usage {
-                    input_tokens,
-                    output_tokens,
-                    cost_e7,
-                } => {
-                    self.usage
-                        .get_or_insert_default()
-                        .record(input_tokens, output_tokens, cost_e7)
+                    return self.meter.abort(&mut run, Failed).await;
                 }
                 RunEvent::Finished {
                     outcome,
@@ -278,19 +289,21 @@ impl Turn {
                     if outcome != Succeeded {
                         return Err(outcome);
                     }
-                    if text.is_empty() {
-                        text = result_text.unwrap_or_default()
-                    }
-                    if text.len() > MAX_TEXT
-                        || text.contains(key.as_str())
-                        || text.contains(&mcp.token)
+                    // Deltas can include earlier tool turns or provisional text.
+                    // Only append to a stream whose prefix still matches the answer.
+                    let answer = result_text.as_deref().unwrap_or(&text);
+                    if answer.len() > MAX_TEXT
+                        || answer.contains(key.as_str())
+                        || answer.contains(&mcp.token)
                     {
                         return Err(Failed);
                     }
-                    if sent < text.len() {
-                        delta(text[sent..].into())
+                    if let Some(rest) = answer.strip_prefix(&text[..sent])
+                        && !rest.is_empty()
+                    {
+                        delta(rest.into())
                     }
-                    return Ok(text);
+                    return Ok(result_text.unwrap_or(text));
                 }
                 _ => {}
             }
@@ -298,25 +311,143 @@ impl Turn {
     }
 }
 
-async fn abort<T>(run: &mut RunHandle, why: RunOutcome) -> std::result::Result<T, RunOutcome> {
-    run.cancel.cancel();
-    while let Some(e) = run.events.recv().await {
-        if matches!(e, RunEvent::Finished { .. }) {
-            break;
-        }
-    }
-    Err(why)
+// Each event passes through the same meter, including events queued behind
+// a cancellation or a rejected tool call while the process tree is stopped.
+#[derive(Default)]
+struct Meter {
+    usage: Option<zerohead_store::OperatorUsage>,
 }
-async fn next(
-    run: &mut RunHandle,
-    cancel: &CancellationToken,
-    stop: &CancellationToken,
-    deadline: Instant,
-) -> std::result::Result<RunEvent, RunOutcome> {
-    tokio::select! {biased;
-    ()=cancel.cancelled()=>abort(run,RunOutcome::Cancelled).await,
-    ()=stop.cancelled()=>abort(run,RunOutcome::Cancelled).await,
-    ()=tokio::time::sleep_until(deadline)=>abort(run,RunOutcome::TimedOut).await,
-    event=run.events.recv()=>event.ok_or(RunOutcome::Failed)
+
+impl Meter {
+    async fn receive(&mut self, run: &mut RunHandle) -> Option<RunEvent> {
+        let event = run.events.recv().await?;
+        if let RunEvent::Usage {
+            input_tokens,
+            output_tokens,
+            cost_e7,
+        } = event
+        {
+            self.usage
+                .get_or_insert_default()
+                .record(input_tokens, output_tokens, cost_e7);
+        }
+        Some(event)
+    }
+
+    async fn abort<T>(
+        &mut self,
+        run: &mut RunHandle,
+        why: RunOutcome,
+    ) -> std::result::Result<T, RunOutcome> {
+        run.cancel.cancel();
+        while let Some(e) = self.receive(run).await {
+            if matches!(e, RunEvent::Finished { .. }) {
+                break;
+            }
+        }
+        Err(why)
+    }
+
+    async fn next(
+        &mut self,
+        run: &mut RunHandle,
+        cancel: &CancellationToken,
+        stop: &CancellationToken,
+        deadline: Instant,
+    ) -> std::result::Result<RunEvent, RunOutcome> {
+        let reason = tokio::select! {
+            biased;
+            () = cancel.cancelled() => RunOutcome::Cancelled,
+            () = stop.cancelled() => RunOutcome::Cancelled,
+            () = tokio::time::sleep_until(deadline) => RunOutcome::TimedOut,
+            event = self.receive(run) => return event.ok_or(RunOutcome::Failed),
+        };
+        self.abort(run, reason).await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use zerohead_runner::CancelHandle;
+
+    #[tokio::test(start_paused = true)]
+    async fn deadline_is_45_seconds_and_drains_late_usage() {
+        let (tx, events) = tokio::sync::mpsc::channel(4);
+        let mut run = RunHandle {
+            events,
+            cancel: CancelHandle::new(),
+        };
+        let killed = run.cancel.clone();
+        let start = Instant::now();
+        let cancel = CancellationToken::new();
+        let stop = CancellationToken::new();
+        let mut meter = Meter::default();
+        let (result, ()) = tokio::join!(
+            meter.next(&mut run, &cancel, &stop, start + TIMEOUT),
+            async move {
+                tokio::time::advance(Duration::from_secs(44)).await;
+                assert!(!killed.is_cancelled());
+                killed.cancelled().await;
+                assert_eq!(start.elapsed(), Duration::from_secs(45));
+                tx.send(RunEvent::Usage {
+                    input_tokens: 9,
+                    output_tokens: 4,
+                    cost_e7: Some(17),
+                })
+                .await
+                .unwrap();
+                tx.send(RunEvent::Finished {
+                    outcome: RunOutcome::Cancelled,
+                    exit_code: None,
+                    result_text: None,
+                    error: None,
+                })
+                .await
+                .unwrap();
+            }
+        );
+        assert_eq!(result.unwrap_err(), RunOutcome::TimedOut);
+        assert_eq!(meter.usage.unwrap().cost, Some(17));
+    }
+
+    #[tokio::test]
+    async fn cancellation_and_failure_drain_every_usage_event_once() {
+        for reason in [RunOutcome::Cancelled, RunOutcome::Failed] {
+            let (tx, events) = tokio::sync::mpsc::channel(4);
+            let mut run = RunHandle {
+                events,
+                cancel: CancelHandle::new(),
+            };
+            for cost_e7 in [Some(3), None, Some(5), None] {
+                tx.send(RunEvent::Usage {
+                    input_tokens: 10,
+                    output_tokens: 4,
+                    cost_e7,
+                })
+                .await
+                .unwrap();
+            }
+            drop(tx);
+            let mut meter = Meter::default();
+            let cancel = CancellationToken::new();
+            let stop = CancellationToken::new();
+            let deadline = Instant::now() + TIMEOUT;
+            meter
+                .next(&mut run, &cancel, &stop, deadline)
+                .await
+                .unwrap();
+            let result = if reason == RunOutcome::Cancelled {
+                cancel.cancel();
+                meter.next(&mut run, &cancel, &stop, deadline).await
+            } else {
+                meter.abort(&mut run, reason).await
+            };
+            assert_eq!(result.unwrap_err(), reason);
+            assert!(run.cancel.is_cancelled());
+            let usage = meter.usage.unwrap();
+            assert_eq!((usage.input, usage.output, usage.cost), (40, 16, Some(8)));
+            assert_eq!((usage.unpriced_input, usage.unpriced_output), (20, 8));
+        }
     }
 }

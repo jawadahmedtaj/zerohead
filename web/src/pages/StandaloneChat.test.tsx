@@ -238,7 +238,10 @@ describe("StandaloneChatPage", () => {
     });
 
     await waitFor(() => {
-      expect(screen.getByTestId("company-context-pill")).toHaveTextContent("Acme");
+      expect(screen.getByTestId("company-context-pill")).toHaveTextContent(/Acme.*Memory · Read-only/);
+      expect(screen.getByTestId("context-notice")).toHaveTextContent(
+        "Connected to Acme with read-only access to company memory. Next message starts a fresh session.",
+      );
     });
 
     await user.click(screen.getByTestId("company-context-pill"));
@@ -247,6 +250,8 @@ describe("StandaloneChatPage", () => {
     await waitFor(() => {
       expect(updates).toContainEqual({ chat_id: "sc-1", company_id: null });
     });
+    await waitFor(() => expect(screen.getByTestId("company-context-pill")).toHaveTextContent("Independent"));
+    expect(screen.getByTestId("company-context-pill")).not.toHaveTextContent("Read-only");
     expect(await screen.findByTestId("context-notice")).toHaveTextContent(
       /Disconnected from Acme\. Next message starts a fresh independent session\./i,
     );
@@ -414,6 +419,74 @@ describe("StandaloneChatPage", () => {
       chat_id: "sc-1",
       limit: 100,
       before_message_id: "msg-1",
+    });
+  });
+
+  it("switches harness, model, and effort via the unified selector and drills back from the effort chip", async () => {
+    const user = userEvent.setup();
+    const updates: Array<Record<string, unknown>> = [];
+    let currentChat = makeChat({ adapter: "claude_code", model: "sonnet", effort: "medium" });
+    const twoHarnesses = [
+      ...CONNECTED_HARNESSES,
+      {
+        ...CONNECTED_HARNESSES[0]!,
+        harness: "codex",
+        label: "Codex",
+        program: "codex",
+        path: "/usr/bin/codex",
+      },
+    ];
+
+    await renderInShell({
+      entry: "/chat/sc-1",
+      routes: [
+        { path: "chat", element: <StandaloneChatPage /> },
+        { path: "chat/:chatId", element: <StandaloneChatPage /> },
+      ],
+      serverApiLevel: STANDALONE_CHAT_API_LEVEL,
+      handlers: {
+        "harness.list": () => ({ harnesses: twoHarnesses }),
+        "standalone_chat.list": () => ({ chats: [currentChat] }),
+        "standalone_chat.get": () => ({ chat: currentChat, messages: [], has_more: false }),
+        "standalone_chat.update": (params) => {
+          const p = params as Record<string, unknown>;
+          updates.push(p);
+          currentChat = {
+            ...currentChat,
+            ...(p.adapter !== undefined ? { adapter: p.adapter as StandaloneChatSummary["adapter"] } : {}),
+            ...(p.model !== undefined ? { model: p.model as string | null } : {}),
+            ...(p.effort !== undefined ? { effort: p.effort as StandaloneChatSummary["effort"] } : {}),
+          };
+          return { chat: currentChat };
+        },
+      },
+    });
+
+    // Split-Cap Trigger right segment displays humanized label ("Medium", not raw "medium") and opens Compact Tuning Mode.
+    const effortChip = await screen.findByRole("button", { name: "Reasoning effort: Medium" });
+    await user.click(effortChip);
+    const effortDialog = await screen.findByRole("dialog", { name: "Reasoning effort" });
+    await user.click(within(effortDialog).getByRole("button", { name: "High" }));
+    await waitFor(() => {
+      expect(updates).toContainEqual({ chat_id: "sc-1", effort: "high" });
+    });
+
+    // Click Switch model › inside Compact Tuning Mode to expand in place into the full Model Sheet.
+    await user.click(within(effortDialog).getByRole("button", { name: /Switch model/ }));
+    const rail = await screen.findByRole("tablist", { name: "Agent tools" });
+    await user.click(within(rail).getByRole("tab", { name: "Codex" }));
+    const listbox = screen.getByRole("listbox", { name: "Model" });
+    await user.hover(within(listbox).getByRole("option", { name: /^GPT-6 Luna/ }));
+    const effortPane = screen.getByRole("region", { name: "Reasoning effort" });
+    await user.click(within(effortPane).getByRole("button", { name: /^Extra high/ }));
+
+    await waitFor(() => {
+      expect(updates).toContainEqual({
+        chat_id: "sc-1",
+        adapter: "codex",
+        model: "gpt-6-luna",
+        effort: "xhigh",
+      });
     });
   });
 });
@@ -643,4 +716,589 @@ it("lets the server derive the company and keeps filtered results in a running c
     expect(params).not.toHaveProperty("company_id");
   }
   expect(calls.some((c) => c.method === "standalone_chat.send")).toBe(false);
+});
+
+it.each(["pi", "opencode"] as const)(
+  "preserves native vs OpenRouter identity for identical slugs on %s, persists openrouter/ prefix, and honors Ctrl+1..4",
+  async (harness) => {
+    const user = userEvent.setup();
+    const sharedSlug = "anthropic/claude-sonnet-4-5";
+    const updates: Array<Record<string, unknown>> = [];
+    let currentChat = makeChat({ adapter: harness, model: sharedSlug, effort: null });
+
+    await renderInShell({
+      entry: "/chat/sc-1",
+      serverApiLevel: STANDALONE_CHAT_API_LEVEL,
+      routes: [
+        { path: "chat", element: <StandaloneChatPage /> },
+        { path: "chat/:chatId", element: <StandaloneChatPage /> },
+      ],
+      handlers: {
+        "harness.list": () => ({
+          harnesses: [
+            {
+              ...CONNECTED_HARNESSES[0]!,
+              harness,
+              label: harness === "pi" ? "Pi" : "OpenCode",
+              program: harness,
+            },
+          ],
+        }),
+        "harness.models": () => ({
+          catalogs: [
+            {
+              harness,
+              source: "discovered",
+              models: [
+                {
+                  id: sharedSlug,
+                  label: "Claude Sonnet 4.5 (Native)",
+                  description: "Native harness route",
+                  effort_levels: ["low", "high"],
+                  default_effort: "low",
+                  effort_model_ids: {},
+                  is_default: true,
+                  secondary: false,
+                  source: "discovered",
+                },
+              ],
+            },
+          ],
+        }),
+        "openrouter.models": () => ({
+          source: "discovered",
+          models: [
+            {
+              id: sharedSlug,
+              label: "Claude Sonnet 4.5 (OpenRouter)",
+              description: "OpenRouter route",
+              effort_levels: ["low", "medium", "high", "max"],
+              default_effort: "medium",
+              effort_model_ids: {},
+              is_default: false,
+              secondary: false,
+              source: "discovered",
+            },
+          ],
+        }),
+        "standalone_chat.list": () => ({ chats: [currentChat] }),
+        "standalone_chat.get": () => ({ chat: currentChat, messages: [], has_more: false }),
+        "standalone_chat.update": (params) => {
+          const p = params as Record<string, unknown>;
+          updates.push(p);
+          currentChat = {
+            ...currentChat,
+            adapter: (p.adapter as typeof harness) ?? currentChat.adapter,
+            model: "model" in p ? (p.model as string | null) : currentChat.model,
+            effort: "effort" in p ? (p.effort as StandaloneChatSummary["effort"]) : currentChat.effort,
+          };
+          return { chat: currentChat };
+        },
+      },
+    });
+
+    const modelBtn = await screen.findByRole("button", { name: /Model: Claude Sonnet 4\.5 \(Native\)/ });
+    await user.click(modelBtn);
+    const listbox = await screen.findByRole("listbox", { name: "Model" });
+
+    // Both native and OpenRouter entries exist with distinct descriptions.
+    expect(within(listbox).getByText("Native harness route")).toBeInTheDocument();
+    expect(within(listbox).getByText("OpenRouter route")).toBeInTheDocument();
+
+    // Pin OpenRouter entry first (Ctrl+1), native entry second (Ctrl+2).
+    await user.click(
+      within(listbox).getByRole("button", {
+        name: "Pin Claude Sonnet 4.5 (OpenRouter) (OpenRouter)",
+      }),
+    );
+    await user.click(
+      within(listbox).getByRole("button", { name: "Pin Claude Sonnet 4.5 (Native)" }),
+    );
+
+    // Selecting OpenRouter via Ctrl+1 persists openrouter/<slug>.
+    fireEvent.keyDown(document, { key: "1", ctrlKey: true });
+    await waitFor(() => {
+      expect(updates[0]).toMatchObject({
+        chat_id: "sc-1",
+        model: `openrouter/${sharedSlug}`,
+      });
+    });
+
+    // Reopen and pick native via Ctrl+2 -> persists raw <slug>.
+    await user.click(await screen.findByRole("button", { name: /Model: Claude Sonnet 4\.5 \(OpenRouter\)/ }));
+    fireEvent.keyDown(document, { key: "2", ctrlKey: true });
+    await waitFor(() => {
+      expect(updates[1]).toMatchObject({
+        chat_id: "sc-1",
+        model: sharedSlug,
+      });
+    });
+  },
+);
+
+it("serializes delayed effort RPCs on fast Medium -> High -> Medium changes and closes popovers when running", async () => {
+  const user = userEvent.setup();
+  let currentChat = makeChat({ adapter: "claude_code", model: "sonnet", effort: "medium" });
+  const updateRequests: Array<{ id: string; params: Record<string, unknown> | undefined }> = [];
+
+  const { sockets, emitInstall } = await renderInShell({
+    entry: "/chat/sc-1",
+    serverApiLevel: STANDALONE_CHAT_API_LEVEL,
+    routes: [
+      { path: "chat", element: <StandaloneChatPage /> },
+      { path: "chat/:chatId", element: <StandaloneChatPage /> },
+    ],
+    handlers: {
+      "harness.list": () => ({ harnesses: CONNECTED_HARNESSES }),
+      "standalone_chat.list": () => ({ chats: [currentChat] }),
+      "standalone_chat.get": () => ({ chat: currentChat, messages: [], has_more: false }),
+      "standalone_chat.update": () => NEVER_ANSWERED,
+    },
+  });
+
+  const effortChip = await screen.findByRole("button", { name: "Reasoning effort: Medium" });
+  await user.click(effortChip);
+  const dialog = await screen.findByRole("dialog", { name: "Reasoning effort" });
+
+  // Fast Medium -> High -> Medium while the first RPC is still pending.
+  await user.click(within(dialog).getByRole("button", { name: "High" }));
+  await user.click(within(dialog).getByRole("button", { name: "Medium" }));
+
+  const socket = sockets[0]!;
+  await waitFor(() => {
+    const sentUpdates = socket.sent.filter((f) => f.method === "standalone_chat.update");
+    expect(sentUpdates).toHaveLength(1);
+    updateRequests.push({ id: sentUpdates[0]!.id, params: sentUpdates[0]!.params });
+  });
+  expect(updateRequests[0]!.params).toMatchObject({ chat_id: "sc-1", effort: "high" });
+
+  // Resolve the first RPC -> the queued revert back to Medium must now dispatch.
+  currentChat = { ...currentChat, effort: "high" };
+  await act(async () => {
+    socket.replyOk(updateRequests[0]!.id, { chat: currentChat });
+  });
+
+  await waitFor(() => {
+    const sentUpdates = socket.sent.filter((f) => f.method === "standalone_chat.update");
+    expect(sentUpdates).toHaveLength(2);
+    expect(sentUpdates[1]!.params).toMatchObject({ chat_id: "sc-1", effort: "medium" });
+  });
+
+  // Resolve second RPC.
+  const secondReq = socket.sent.filter((f) => f.method === "standalone_chat.update")[1]!;
+  currentChat = { ...currentChat, effort: "medium" };
+  await act(async () => {
+    socket.replyOk(secondReq.id, { chat: currentChat });
+  });
+
+  // Popover is still open; when a run starts (`is_running: true`), it auto-closes immediately.
+  expect(screen.getByRole("dialog", { name: "Reasoning effort" })).toBeInTheDocument();
+  await emitInstall("standalone_chat.updated", {
+    chat: { ...currentChat, is_running: true },
+  });
+  await waitFor(() => {
+    expect(screen.queryByRole("dialog", { name: "Reasoning effort" })).toBeNull();
+  });
+});
+
+it.each(["success", "failure"] as const)(
+  "isolates per-chat save queues when switching from chat A to chat B while chat A settles late with %s",
+  async (outcomeA) => {
+    const user = userEvent.setup();
+    const chatA = makeChat({ id: "sc-a", title: "Chat A", adapter: "claude_code", model: "sonnet", effort: "medium" });
+    const chatB = makeChat({ id: "sc-b", title: "Chat B", adapter: "claude_code", model: "sonnet", effort: "low" });
+
+    const { sockets } = await renderInShell({
+      entry: "/chat/sc-a",
+      serverApiLevel: STANDALONE_CHAT_API_LEVEL,
+      routes: [
+        { path: "chat", element: <StandaloneChatPage /> },
+        { path: "chat/:chatId", element: <StandaloneChatPage /> },
+      ],
+      handlers: {
+        "harness.list": () => ({ harnesses: CONNECTED_HARNESSES }),
+        "standalone_chat.list": () => ({ chats: [chatA, chatB] }),
+        "standalone_chat.get": (params) => {
+          const id = (params as { chat_id: string }).chat_id;
+          return { chat: id === "sc-b" ? chatB : chatA, messages: [], has_more: false };
+        },
+        "standalone_chat.update": () => NEVER_ANSWERED,
+      },
+    });
+
+    // Start delayed effort save on Chat A (Medium -> High).
+    await user.click(await screen.findByRole("button", { name: "Reasoning effort: Medium" }));
+    const dialogA = await screen.findByRole("dialog", { name: "Reasoning effort" });
+    await user.click(within(dialogA).getByRole("button", { name: "High" }));
+
+    const socket = sockets[0]!;
+    await waitFor(() => {
+      expect(
+        socket.sent.filter((f) => f.method === "standalone_chat.update" && f.params?.chat_id === "sc-a"),
+      ).toHaveLength(1);
+    });
+    const reqA = socket.sent.find(
+      (f) => f.method === "standalone_chat.update" && f.params?.chat_id === "sc-a",
+    )!;
+
+    // Navigate to Chat B while Chat A's RPC is still in flight.
+    await user.click(screen.getByRole("link", { name: /Chat B/i }));
+    const effortBtnB = await screen.findByRole("button", { name: "Reasoning effort: Low" });
+    await user.click(effortBtnB);
+    const dialogB = await screen.findByRole("dialog", { name: "Reasoning effort" });
+    await user.click(within(dialogB).getByRole("button", { name: "Max" }));
+
+    // Chat B must dispatch immediately without waiting on Chat A!
+    await waitFor(() => {
+      expect(
+        socket.sent.filter((f) => f.method === "standalone_chat.update" && f.params?.chat_id === "sc-b"),
+      ).toHaveLength(1);
+    });
+    const reqB = socket.sent.find(
+      (f) => f.method === "standalone_chat.update" && f.params?.chat_id === "sc-b",
+    )!;
+    expect(reqB.params).toMatchObject({ chat_id: "sc-b", effort: "max" });
+
+    // Chat A settles late (success or error) -> must NOT clobber Chat B's optimistic Max or show error on Chat B.
+    await act(async () => {
+      if (outcomeA === "success") {
+        socket.replyOk(reqA.id, { chat: { ...chatA, effort: "high" } });
+      } else {
+        socket.replyError(reqA.id, "internal", "Chat A failed");
+      }
+    });
+    expect(screen.getByRole("button", { name: "Reasoning effort: Max" })).toBeInTheDocument();
+    expect(screen.queryByText(/Chat A failed/i)).toBeNull();
+
+    // Resolve Chat B cleanly.
+    await act(async () => {
+      socket.replyOk(reqB.id, { chat: { ...chatB, effort: "max" } });
+    });
+    expect(screen.getByRole("button", { name: "Reasoning effort: Max" })).toBeInTheDocument();
+  },
+);
+
+it("awaits pending model/effort save before sending a message and preserves draft if persistence fails", async () => {
+  const user = userEvent.setup();
+  let currentChat = makeChat({ adapter: "claude_code", model: "sonnet", effort: "low" });
+  const { sockets } = await renderInShell({
+    entry: "/chat/sc-1",
+    serverApiLevel: STANDALONE_CHAT_API_LEVEL,
+    routes: [
+      { path: "chat", element: <StandaloneChatPage /> },
+      { path: "chat/:chatId", element: <StandaloneChatPage /> },
+    ],
+    handlers: {
+      "harness.list": () => ({ harnesses: CONNECTED_HARNESSES }),
+      "standalone_chat.list": () => ({ chats: [currentChat] }),
+      "standalone_chat.get": () => ({ chat: currentChat, messages: [], has_more: false }),
+      "standalone_chat.update": () => NEVER_ANSWERED,
+      "standalone_chat.send": () => ({
+        user_message: makeMessage({ id: "u-1", content: "Hello" }),
+        assistant_message: makeMessage({ id: "a-1", role: "assistant", content: "Hi" }),
+      }),
+    },
+  });
+
+  // Trigger an in-flight effort change (Low -> High).
+  await user.click(await screen.findByRole("button", { name: "Reasoning effort: Low" }));
+  const dialog = await screen.findByRole("dialog", { name: "Reasoning effort" });
+  await user.click(within(dialog).getByRole("button", { name: "High" }));
+
+  const socket = sockets[0]!;
+  await waitFor(() =>
+    expect(socket.sent.filter((f) => f.method === "standalone_chat.update")).toHaveLength(1),
+  );
+  const updateReq = socket.sent.find((f) => f.method === "standalone_chat.update")!;
+
+  // Attempt to send a message while the settings update is still in flight.
+  const composer = screen.getByLabelText("Chat message");
+  fireEvent.change(composer, { target: { value: "Keep this draft safe" } });
+  fireEvent.keyDown(composer, { key: "Enter" });
+
+  // Send MUST NOT fire before the settings update settles.
+  await new Promise((r) => setTimeout(r, 30));
+  expect(socket.sent.filter((f) => f.method === "standalone_chat.send")).toHaveLength(0);
+
+  // If persistence fails, send is aborted, error is shown, and draft is preserved untouched.
+  await act(async () => {
+    socket.replyError(updateReq.id, "conflict", "Could not persist settings");
+  });
+  expect(await screen.findByText(/Could not persist settings/i)).toBeInTheDocument();
+  expect(socket.sent.filter((f) => f.method === "standalone_chat.send")).toHaveLength(0);
+  expect(composer).toHaveValue("Keep this draft safe");
+
+  // Retry after a succeeding settings update: send fires ONLY after update succeeds.
+  await user.click(within(dialog).getByRole("button", { name: "High" }));
+  await waitFor(() =>
+    expect(socket.sent.filter((f) => f.method === "standalone_chat.update")).toHaveLength(2),
+  );
+  const updateReq2 = socket.sent.filter((f) => f.method === "standalone_chat.update")[1]!;
+
+  fireEvent.keyDown(composer, { key: "Enter" });
+  await new Promise((r) => setTimeout(r, 30));
+  expect(socket.sent.filter((f) => f.method === "standalone_chat.send")).toHaveLength(0);
+
+  currentChat = { ...currentChat, effort: "high" };
+  await act(async () => {
+    socket.replyOk(updateReq2.id, { chat: currentChat });
+  });
+  await waitFor(() =>
+    expect(socket.sent.filter((f) => f.method === "standalone_chat.send")).toHaveLength(1),
+  );
+});
+
+it("preserves an intentional effort reset to Default (null) when switching to another High-compatible model before reset settles", async () => {
+  const user = userEvent.setup();
+  const currentChat = makeChat({ adapter: "claude_code", model: "sonnet", effort: "high" });
+  const { sockets } = await renderInShell({
+    entry: "/chat/sc-1",
+    serverApiLevel: STANDALONE_CHAT_API_LEVEL,
+    routes: [
+      { path: "chat", element: <StandaloneChatPage /> },
+      { path: "chat/:chatId", element: <StandaloneChatPage /> },
+    ],
+    handlers: {
+      "harness.list": () => ({ harnesses: CONNECTED_HARNESSES }),
+      "standalone_chat.list": () => ({ chats: [currentChat] }),
+      "standalone_chat.get": () => ({ chat: currentChat, messages: [], has_more: false }),
+      "standalone_chat.update": () => NEVER_ANSWERED,
+    },
+  });
+
+  // Reset High -> Default (null) while RPC stays in flight.
+  await user.click(await screen.findByRole("button", { name: "Reasoning effort: High" }));
+  const dialog = await screen.findByRole("dialog", { name: "Reasoning effort" });
+  await user.click(within(dialog).getByRole("button", { name: "Reset effort to default" }));
+
+  const socket = sockets[0]!;
+  await waitFor(() =>
+    expect(socket.sent.filter((f) => f.method === "standalone_chat.update")).toHaveLength(1),
+  );
+  const req1 = socket.sent.find((f) => f.method === "standalone_chat.update")!;
+  expect(req1.params).toMatchObject({ chat_id: "sc-1", effort: null });
+
+  // Before req1 settles, switch to Claude Opus (which also supports High).
+  await user.click(within(dialog).getByRole("button", { name: /Switch model/ }));
+  const listbox = await screen.findByRole("listbox", { name: "Model" });
+  await user.click(within(listbox).getByRole("option", { name: /^Claude Opus\b/ }));
+
+  // Resolve req1 -> req2 MUST keep effort: null (NOT restore "high").
+  await act(async () => {
+    socket.replyOk(req1.id, { chat: { ...currentChat, effort: null } });
+  });
+  await waitFor(() =>
+    expect(socket.sent.filter((f) => f.method === "standalone_chat.update")).toHaveLength(2),
+  );
+  const req2 = socket.sent.filter((f) => f.method === "standalone_chat.update")[1]!;
+  expect(req2.params).toMatchObject({ chat_id: "sc-1", model: "opus" });
+  expect(req2.params?.effort).not.toBe("high");
+});
+
+it("suppresses superseded chat save failures and clears error when a newer queued selection succeeds", async () => {
+  const user = userEvent.setup();
+  const currentChat = makeChat({ adapter: "claude_code", model: "sonnet", effort: "low" });
+  const { sockets } = await renderInShell({
+    entry: "/chat/sc-1",
+    serverApiLevel: STANDALONE_CHAT_API_LEVEL,
+    routes: [
+      { path: "chat", element: <StandaloneChatPage /> },
+      { path: "chat/:chatId", element: <StandaloneChatPage /> },
+    ],
+    handlers: {
+      "harness.list": () => ({ harnesses: CONNECTED_HARNESSES }),
+      "standalone_chat.list": () => ({ chats: [currentChat] }),
+      "standalone_chat.get": () => ({ chat: currentChat, messages: [], has_more: false }),
+      "standalone_chat.update": () => NEVER_ANSWERED,
+    },
+  });
+
+  await user.click(await screen.findByRole("button", { name: "Reasoning effort: Low" }));
+  const dialog = await screen.findByRole("dialog", { name: "Reasoning effort" });
+  await user.click(within(dialog).getByRole("button", { name: "High" }));
+  await user.click(within(dialog).getByRole("button", { name: "Max" }));
+
+  const socket = sockets[0]!;
+  await waitFor(() =>
+    expect(socket.sent.filter((f) => f.method === "standalone_chat.update")).toHaveLength(1),
+  );
+  const req1 = socket.sent.find((f) => f.method === "standalone_chat.update")!;
+
+  // Fail superseded req1 -> error must NOT be shown because Max is queued next.
+  await act(async () => {
+    socket.replyError(req1.id, "internal", "Superseded failure");
+  });
+  expect(screen.queryByText(/Superseded failure/i)).toBeNull();
+
+  await waitFor(() =>
+    expect(socket.sent.filter((f) => f.method === "standalone_chat.update")).toHaveLength(2),
+  );
+  const req2 = socket.sent.filter((f) => f.method === "standalone_chat.update")[1]!;
+  await act(async () => {
+    socket.replyOk(req2.id, { chat: { ...currentChat, effort: "max" } });
+  });
+  expect(screen.queryByText(/Superseded failure/i)).toBeNull();
+  expect(screen.getByRole("button", { name: "Reasoning effort: Max" })).toBeInTheDocument();
+});
+
+it("supports Other model… custom ID entry for the active tool in Standalone Chat", async () => {
+  const user = userEvent.setup();
+  const updates: Array<Record<string, unknown>> = [];
+  let currentChat = makeChat({ adapter: "claude_code", model: "sonnet", effort: null });
+
+  await renderInShell({
+    entry: "/chat/sc-1",
+    serverApiLevel: STANDALONE_CHAT_API_LEVEL,
+    routes: [
+      { path: "chat", element: <StandaloneChatPage /> },
+      { path: "chat/:chatId", element: <StandaloneChatPage /> },
+    ],
+    handlers: {
+      "harness.list": () => ({ harnesses: CONNECTED_HARNESSES }),
+      "standalone_chat.list": () => ({ chats: [currentChat] }),
+      "standalone_chat.get": () => ({ chat: currentChat, messages: [], has_more: false }),
+      "standalone_chat.update": (params) => {
+        const p = params as Record<string, unknown>;
+        updates.push(p);
+        currentChat = { ...currentChat, model: (p.model as string | null) ?? currentChat.model };
+        return { chat: currentChat };
+      },
+    },
+  });
+
+  await user.click(await screen.findByRole("button", { name: /Model: Claude Sonnet/ }));
+  const listbox = await screen.findByRole("listbox", { name: "Model" });
+  await user.click(within(listbox).getByRole("option", { name: /^Other model…/ }));
+
+  const customInput = await screen.findByLabelText("Other model");
+  await user.clear(customInput);
+  await user.type(customInput, "claude-custom-preview{Enter}");
+
+  await waitFor(() => {
+    expect(updates).toContainEqual({
+      chat_id: "sc-1",
+      model: "claude-custom-preview",
+    });
+  });
+});
+
+it("serializes OpenRouter catalog slug openrouter/auto as openrouter/openrouter/auto in Standalone Chat and round-trips it", async () => {
+  const user = userEvent.setup();
+  const updates: Array<Record<string, unknown>> = [];
+  let currentChat = makeChat({ adapter: "pi", model: null, effort: null });
+
+  await renderInShell({
+    entry: "/chat/sc-1",
+    serverApiLevel: STANDALONE_CHAT_API_LEVEL,
+    routes: [
+      { path: "chat", element: <StandaloneChatPage /> },
+      { path: "chat/:chatId", element: <StandaloneChatPage /> },
+    ],
+    handlers: {
+      "harness.list": () => ({
+        harnesses: [
+          {
+            ...CONNECTED_HARNESSES[0]!,
+            harness: "pi",
+            label: "Pi",
+            program: "pi",
+          },
+        ],
+      }),
+      "openrouter.models": () => ({
+        source: "discovered",
+        models: [
+          {
+            id: "openrouter/auto",
+            label: "OpenRouter: Auto",
+            description: "Automatic routing across OpenRouter models",
+            effort_levels: ["low", "medium", "high"],
+            default_effort: "medium",
+            effort_model_ids: {},
+            is_default: false,
+            secondary: false,
+            source: "discovered",
+          },
+        ],
+      }),
+      "standalone_chat.list": () => ({ chats: [currentChat] }),
+      "standalone_chat.get": () => ({ chat: currentChat, messages: [], has_more: false }),
+      "standalone_chat.update": (params) => {
+        const p = params as Record<string, unknown>;
+        updates.push(p);
+        currentChat = { ...currentChat, model: (p.model as string | null) ?? currentChat.model };
+        return { chat: currentChat };
+      },
+    },
+  });
+
+  await user.click(await screen.findByRole("button", { name: /^Model:/ }));
+  const listbox = await screen.findByRole("listbox", { name: "Model" });
+  await user.click(within(listbox).getByRole("option", { name: /^OpenRouter: Auto/ }));
+
+  await waitFor(() => {
+    expect(updates[0]).toMatchObject({
+      chat_id: "sc-1",
+      model: "openrouter/openrouter/auto",
+    });
+  });
+  expect(
+    await screen.findByRole("button", { name: /Model: OpenRouter: Auto \(OpenRouter\)/ }),
+  ).toBeInTheDocument();
+});
+
+it("preserves newer composer edits made while send awaits a pending settings save", async () => {
+  const user = userEvent.setup();
+  let currentChat = makeChat({ adapter: "claude_code", model: "sonnet", effort: "low" });
+  const { sockets } = await renderInShell({
+    entry: "/chat/sc-1",
+    serverApiLevel: STANDALONE_CHAT_API_LEVEL,
+    routes: [
+      { path: "chat", element: <StandaloneChatPage /> },
+      { path: "chat/:chatId", element: <StandaloneChatPage /> },
+    ],
+    handlers: {
+      "harness.list": () => ({ harnesses: CONNECTED_HARNESSES }),
+      "standalone_chat.list": () => ({ chats: [currentChat] }),
+      "standalone_chat.get": () => ({ chat: currentChat, messages: [], has_more: false }),
+      "standalone_chat.update": () => NEVER_ANSWERED,
+      "standalone_chat.send": () => NEVER_ANSWERED,
+    },
+  });
+
+  // Start delayed effort save (Low -> High).
+  await user.click(await screen.findByRole("button", { name: "Reasoning effort: Low" }));
+  const dialog = await screen.findByRole("dialog", { name: "Reasoning effort" });
+  await user.click(within(dialog).getByRole("button", { name: "High" }));
+
+  const socket = sockets[0]!;
+  await waitFor(() =>
+    expect(socket.sent.filter((f) => f.method === "standalone_chat.update")).toHaveLength(1),
+  );
+  const updateReq = socket.sent.find((f) => f.method === "standalone_chat.update")!;
+
+  // Submit "First message" while settings save is in flight, then edit composer to "Newer draft".
+  const composer = screen.getByLabelText("Chat message");
+  fireEvent.change(composer, { target: { value: "First message" } });
+  fireEvent.keyDown(composer, { key: "Enter" });
+  fireEvent.change(composer, { target: { value: "Newer draft" } });
+
+  // Settings save resolves -> send dispatches "First message", and "Newer draft" is NOT wiped.
+  currentChat = { ...currentChat, effort: "high" };
+  await act(async () => {
+    socket.replyOk(updateReq.id, { chat: currentChat });
+  });
+  await waitFor(() =>
+    expect(socket.sent.filter((f) => f.method === "standalone_chat.send")).toHaveLength(1),
+  );
+  const sendReq = socket.sent.find((f) => f.method === "standalone_chat.send")!;
+  expect(sendReq.params).toMatchObject({ content: "First message" });
+  expect(composer).toHaveValue("Newer draft");
+
+  // Even if send fails, error recovery must NOT overwrite "Newer draft" with "First message".
+  await act(async () => {
+    socket.replyError(sendReq.id, "internal", "Send failed");
+  });
+  expect(await screen.findByText(/Send failed/i)).toBeInTheDocument();
+  expect(composer).toHaveValue("Newer draft");
 });

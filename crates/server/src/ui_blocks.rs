@@ -52,7 +52,7 @@ pub(crate) fn present(
         created_at: now_ms(),
         resolved_at: None,
     };
-    let hashes = prepare(db, &mut b)?;
+    let hashes = prepare(db, &mut b, proposals::Origin::Agent)?;
     if let Some(flag) = db.insert_ui_block(&mut b, &hashes, args.wait_for_owner)? {
         state.engine.publish(
             &ctx.company_id,
@@ -148,9 +148,15 @@ pub(crate) fn resolve(
                 (r, Some(text))
             }
             UiBlockAction::Apply => {
-                match proposals::apply(state, &db, &b, hashes, &p, remote, || {
-                    db.claim_ui_proposal(&b.id)
-                })? {
+                match proposals::apply(
+                    state,
+                    &db,
+                    &b,
+                    hashes,
+                    &p,
+                    remote,
+                    proposals::Origin::Agent,
+                )? {
                     Ok(result) => (UiBlockResolution::Apply { result }, None),
                     Err(drift) => {
                         return Ok(UiBlocksResolveResult {
@@ -287,8 +293,12 @@ pub(crate) async fn resolve_chat(
     Ok(b)
 }
 
-fn prepare(db: &CompanyDb, b: &mut UiBlockRecord) -> Outcome<proposals::Hashes> {
-    let (hashes, notes) = proposals::snapshot(db, b)?;
+fn prepare(
+    db: &CompanyDb,
+    b: &mut UiBlockRecord,
+    origin: proposals::Origin,
+) -> Outcome<proposals::Hashes> {
+    let (hashes, notes) = proposals::snapshot(db, b, origin)?;
     if hashes.values().any(String::is_empty) {
         return Err(RpcError::invalid("Unknown company reference.").into());
     }
@@ -316,11 +326,7 @@ impl Plan {
         validation::validate(&mut payload)?;
         match &payload {
             UiBlockPayload::EntitySnapshot { .. } | UiBlockPayload::MetricTable { .. } => {}
-            // No proposing employee exists. Never impersonate one to request a hire.
-            UiBlockPayload::ActionProposal { operations, .. }
-                if !operations
-                    .iter()
-                    .any(|op| matches!(op, ProposedAction::CreateAgent { .. })) => {}
+            UiBlockPayload::ActionProposal { .. } => {}
             _ => return Err(RpcError::invalid("Unsupported operator card.").into()),
         }
         let mut block = UiBlockRecord {
@@ -341,7 +347,7 @@ impl Plan {
             created_at: now_ms(),
             resolved_at: None,
         };
-        let hashes = prepare(db, &mut block)?;
+        let hashes = prepare(db, &mut block, proposals::Origin::Operator)?;
         Ok(Self { block, hashes })
     }
 
@@ -368,9 +374,15 @@ impl Plan {
                 selected_op_indices: Some(p.selected_op_indices),
                 force_on_drift: p.force_on_drift,
             };
-            match proposals::apply(state, &db, b, self.hashes.clone(), &params, remote, || {
-                state.store.claim_operator_plan(b)
-            })? {
+            match proposals::apply(
+                state,
+                &db,
+                b,
+                self.hashes.clone(),
+                &params,
+                remote,
+                proposals::Origin::Operator,
+            )? {
                 Ok(result) => {
                     b.resolution = Some(UiBlockResolution::Apply { result });
                     b.status = UiBlockStatus::Resolved;

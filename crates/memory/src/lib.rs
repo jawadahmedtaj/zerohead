@@ -18,6 +18,7 @@ use thiserror::Error;
 
 pub mod frontmatter;
 pub mod notes;
+mod owner_chat;
 pub mod people;
 pub mod phonetic;
 pub mod recall;

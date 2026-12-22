@@ -1071,6 +1071,52 @@ mod tests {
     use super::*;
 
     #[test]
+    fn operator_reservation_defers_until_real_spend_can_block() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = zerohead_store::Store::open(dir.path()).unwrap();
+        let company = store.create_company("Budget").unwrap();
+        let db = store.company(&company.id).unwrap();
+        let config = zerohead_core::OperatorConfig {
+            enabled: true,
+            ..Default::default()
+        };
+        store.set_operator_config(&config).unwrap();
+        let budget = Budget {
+            id: BudgetId::new(),
+            scope: BudgetScope::Company,
+            agent_id: None,
+            team_id: None,
+            limit_e7: 60,
+            reservation_e7: 50,
+            warn_percent: 80,
+            hard_stop: true,
+            created_at: 0,
+            updated_at: 0,
+        };
+        let check = || judge(&budget, position_of(&db, &budget, 0, 100).unwrap());
+        assert_eq!(check(), StartCheck::Go);
+        for (id, price) in [("first", 5), ("second", 10)] {
+            store
+                .reserve_operator(&config, &company.id, id, 1, 50)
+                .unwrap();
+            assert_eq!(check(), StartCheck::Deferred);
+            let mut usage = zerohead_store::OperatorUsage::default();
+            usage.record(1, 1, Some(price));
+            store
+                .settle_operator(id, zerohead_core::RunOutcome::Succeeded, Some(usage))
+                .unwrap();
+            assert_eq!(
+                check(),
+                if id == "first" {
+                    StartCheck::Go
+                } else {
+                    StartCheck::Blocked
+                }
+            );
+        }
+    }
+
+    #[test]
     fn month_bounds_follow_utc_calendar_months() {
         let january = 1_767_225_600_000;
         let mid_january = 1_768_435_200_000;
