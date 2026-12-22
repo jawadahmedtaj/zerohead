@@ -35,6 +35,7 @@ import {
   hasManagedBrowser,
   hasModelCatalog,
   hasOpenRouter,
+  hasOperator,
   hasQuickCapture,
   hasOwnInstructions,
   hasRoutines,
@@ -117,6 +118,10 @@ import type {
   UiBlocksResolveParams,
   UiBlocksResolveResult,
   UiBlocksToggleCheckParams,
+  OperatorApplyPlanParams,
+  OperatorConfig,
+  OperatorConfigView,
+  OperatorPromoteParams,
   FallbackClearCooldownParams,
   OpenRouterSetKeyParams,
   OpenRouterSetKeyResult,
@@ -3890,6 +3895,77 @@ export function useResolveStandaloneChatUiBlock() {
       if (params.action === "submit") {
         void cache.invalidateQueries({ queryKey: queryKeys.standaloneChat(params.chat_id) });
       }
+    },
+  });
+}
+
+export function useOperatorConfig(enabled = true) {
+  const { client, connection } = useApi();
+  const connected = useIsConnected();
+  return useQuery<OperatorConfigView>({
+    queryKey: queryKeys.operatorConfig(),
+    queryFn: async () => client.rpc("operator.config_get"),
+    enabled: connected && enabled && hasOperator(connection.server),
+  });
+}
+
+export function useSetOperatorConfig() {
+  const { client, connection, hosted, isRemote } = useApi();
+  const cache = useQueryClient();
+  return useMutation<OperatorConfigView, Error, OperatorConfig>({
+    mutationFn: async (config) => {
+      if (!hasOperator(connection.server)) {
+        throw new Error("Update zerohead to configure the operator.");
+      }
+      if (hosted || isRemote) {
+        throw new Error("Configure the operator on this computer.");
+      }
+      return client.rpc("operator.config_set", config);
+    },
+    onSuccess: (view) => {
+      cache.setQueryData(queryKeys.operatorConfig(), view);
+    },
+  });
+}
+
+export function useOperatorApplyPlan() {
+  const { client, connection } = useApi();
+  const cache = useQueryClient();
+  return useMutation<UiBlocksResolveResult, Error, OperatorApplyPlanParams>({
+    mutationFn: async (params) => {
+      if (!hasOperator(connection.server)) {
+        throw new Error("Update zerohead to apply operator plans.");
+      }
+      return client.rpc("operator.apply_plan", params);
+    },
+    onSuccess: (result, params) => {
+      if (result.drifted) return;
+      void cache.invalidateQueries({ queryKey: queryKeys.agents(params.company_id) });
+      void cache.invalidateQueries({ queryKey: queryKeys.teams(params.company_id) });
+      void cache.invalidateQueries({ queryKey: queryKeys.tasksAll(params.company_id) });
+      void cache.invalidateQueries({ queryKey: queryKeys.routines(params.company_id) });
+      void cache.invalidateQueries({ queryKey: queryKeys.budgets(params.company_id) });
+      void cache.invalidateQueries({ queryKey: queryKeys.connectors(params.company_id) });
+      void cache.invalidateQueries({ queryKey: queryKeys.approvalsAll(params.company_id) });
+      void cache.invalidateQueries({ queryKey: queryKeys.companySettings(params.company_id) });
+      void cache.invalidateQueries({ queryKey: queryKeys.activityAll(params.company_id) });
+    },
+  });
+}
+
+export function useOperatorPromote() {
+  const { client, connection } = useApi();
+  const cache = useQueryClient();
+  return useMutation<StandaloneChatSummary, Error, OperatorPromoteParams>({
+    mutationFn: async (params) => {
+      if (!hasOperator(connection.server)) {
+        throw new Error("Update zerohead to promote operator discussions.");
+      }
+      return client.rpc("operator.promote", params);
+    },
+    onSuccess: (chat) => {
+      applyStandaloneChatUpdated(cache, chat);
+      void cache.invalidateQueries({ queryKey: queryKeys.standaloneChatsAll() });
     },
   });
 }

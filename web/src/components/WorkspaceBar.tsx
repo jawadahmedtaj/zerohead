@@ -1,20 +1,51 @@
-import { useEffect, useRef, useState } from "react";
-import { ChevronRight, NotebookPen, Plus, Search } from "lucide-react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  ChevronRight,
+  Compass,
+  Contrast,
+  MessagesSquare,
+  NotebookPen,
+  PauseCircle,
+  Plus,
+  Search,
+} from "lucide-react";
 import { Link, useLocation, useNavigate } from "react-router";
-import { useCreateTask, useProjects, useTaskTeams } from "../api/hooks";
+import {
+  useCompanies,
+  useConnectors,
+  useCreateTask,
+  useMemoryPages,
+  useOperatorConfig,
+  usePauseRoutine,
+  useProjects,
+  useRoutines,
+  useTaskTeams,
+} from "../api/hooks";
 import { useApi } from "../api/provider";
 import {
   hasAgentProjects,
   hasNoteRecall,
+  hasOperator,
   hasPersonalSkills,
   hasQuickCapture,
+  hasRoutines,
   hasSkills,
   hasStandaloneChat,
 } from "../api/serverInfo";
 import type { Agent, CompanyId, MemorySearchHit, Task } from "../api/types";
+import { formatErrorMessage } from "../lib/errors";
 import { memoryPageHref } from "../lib/memory";
-import { SETTINGS_SECTIONS } from "../lib/settings";
+import {
+  fuzzyScore,
+  isOperatorConfigured,
+  OPERATOR_DISABLED_COPY,
+} from "../lib/operator";
+import { OPERATOR_SETTINGS_PATH, SETTINGS_SECTIONS } from "../lib/settings";
+import { setTheme } from "../lib/theme";
+import type { CommandBarOpenOptions } from "./CommandBarContext";
 import { visibleMoreItems } from "./MoreMenu";
+import { OperatorPanel } from "./operator/OperatorPanel";
+import { useOperatorSession } from "./operator/useOperatorSession";
 import { QuickCaptureSheet } from "./capture/QuickCaptureSheet";
 import { Sheet } from "./Sheet";
 import { TaskCreateSheet } from "./TaskCreateForm";
@@ -38,9 +69,28 @@ function isRecallPath(path: string): boolean {
   return segments.every((seg) => seg.length > 0 && seg !== "." && seg !== "..");
 }
 
+function isCurrentThemeLight(): boolean {
+  const explicit = document.documentElement.dataset.theme;
+  if (explicit === "light") return true;
+  if (explicit === "dark") return false;
+  return window.matchMedia?.("(prefers-color-scheme: light)").matches ?? false;
+}
+
 interface Destination {
   label: string;
   to: string;
+  meta?: string;
+}
+
+interface QuickAction {
+  id: "new_task" | "open_chat" | "switch_theme" | "pause_all_routines";
+  label: string;
+  meta?: string;
+  run: () => void;
+}
+
+export interface CommandBarOpenRequest extends CommandBarOpenOptions {
+  seq: number;
 }
 
 interface WorkspaceBarProps {
@@ -49,29 +99,73 @@ interface WorkspaceBarProps {
   navigation: Destination[];
   agents: Agent[];
   tasks: Task[];
+  openRequest?: CommandBarOpenRequest | null;
 }
 
-/** Search the current computer's enabled screens and the active company's cached work. */
-export function WorkspaceBar({ companyId, companyName, navigation, agents, tasks }: WorkspaceBarProps) {
-  const { client, connection } = useApi();
+/**
+ * Search the current computer's enabled screens and active company's work, run deterministic
+ * quick actions, and (at API level 65+) ask or plan with the isolated read-only Operator.
+ */
+export function WorkspaceBar({
+  companyId,
+  companyName,
+  navigation,
+  agents,
+  tasks,
+  openRequest,
+}: WorkspaceBarProps) {
+  const { client, connection, setActiveCompanyId } = useApi();
   const { pathname } = useLocation();
+  const navigate = useNavigate();
+
   const [dialog, setDialog] = useState<"search" | "task" | "capture" | null>(null);
+  const [drawerMode, setDrawerMode] = useState<"search" | "operator">("search");
+  const [operatorInitialPrompt, setOperatorInitialPrompt] = useState<string | undefined>(
+    undefined,
+  );
   const [query, setQuery] = useState("");
   const [recallState, setRecallState] = useState<RecallState>(EMPTY_RECALL);
+  const [commandStatus, setCommandStatus] = useState<string | null>(null);
+  const [confirmPauseCompanyId, setConfirmPauseCompanyId] = useState<CompanyId | null>(null);
+  const [pausingRoutines, setPausingRoutines] = useState(false);
+
+  const confirmPauseRoutines = Boolean(companyId) && confirmPauseCompanyId === companyId;
+
   const recallSeq = useRef(0);
   const resultsRef = useRef<HTMLDivElement | null>(null);
+  const searchInputRef = useRef<HTMLInputElement | null>(null);
+  const cancelPauseBtnRef = useRef<HTMLButtonElement | null>(null);
+  const lastOpenSeqRef = useRef(0);
+
   const server = connection.server;
   const canCapture = !!companyId && hasQuickCapture(server);
   const canRecall = !!companyId && hasNoteRecall(server);
+  const operatorSupported = hasOperator(server);
+  const searchOpen = dialog === "search";
+
+  const companiesQuery = useCompanies();
+  const routinesQuery = useRoutines(searchOpen && hasRoutines(server) ? companyId : null);
+  const connectorsQuery = useConnectors(searchOpen ? companyId : null);
+  const memoryPagesQuery = useMemoryPages(searchOpen ? companyId : null);
+  const operatorConfigQuery = useOperatorConfig(searchOpen && operatorSupported);
+  const pauseRoutine = usePauseRoutine();
+  const operatorSession = useOperatorSession(companyId);
+
+  const operatorConfigured = isOperatorConfigured(operatorConfigQuery.data?.config);
+  const operatorReady =
+    operatorSupported && operatorConfigured && Boolean(companyId) && connection.state === "connected";
+
   const trimmedQuery = query.trim();
   const visibleRecallHits =
-    dialog === "search" &&
+    searchOpen &&
+    drawerMode === "search" &&
     canRecall &&
     trimmedQuery.length >= 2 &&
     recallState.companyId === companyId &&
     recallState.query === trimmedQuery
       ? recallState.hits
       : [];
+
   const destinations = [
     ...(companyId ? navigation : []),
     ...(hasStandaloneChat(server) ? [{ to: "/chat", label: "Chat" }] : []),
@@ -81,24 +175,64 @@ export function WorkspaceBar({ companyId, companyName, navigation, agents, tasks
   ];
   const current = destinations.find(
     ({ to }) =>
-      pathname === to || pathname.startsWith(to + "/") || (to === "/budgets" && pathname === "/usage"),
+      pathname === to ||
+      pathname.startsWith(to + "/") ||
+      (to === "/budgets" && pathname === "/usage"),
   );
+
   // These sheets can open from a keyboard shortcut as well as a button.
   const opener = useRef<HTMLElement | null>(null);
-  function open(mode: "search" | "task" | "capture") {
-    const active = document.activeElement;
-    opener.current = active instanceof HTMLElement ? active : null;
-    setQuery("");
-    setRecallState(EMPTY_RECALL);
-    setDialog(mode);
-  }
+  const open = useCallback(
+    (
+      mode: "search" | "task" | "capture",
+      options?: { drawer?: "search" | "operator"; initialPrompt?: string },
+    ) => {
+      const active = document.activeElement;
+      opener.current = active instanceof HTMLElement ? active : null;
+      setQuery("");
+      setRecallState(EMPTY_RECALL);
+      setCommandStatus(null);
+      setConfirmPauseCompanyId(null);
+      if (mode === "search") {
+        setDrawerMode(options?.drawer === "operator" && operatorSupported ? "operator" : "search");
+        setOperatorInitialPrompt(options?.initialPrompt);
+      }
+      setDialog(mode);
+    },
+    [operatorSupported],
+  );
 
-  function close(navigating = false) {
-    if (navigating) opener.current = null;
-    recallSeq.current += 1;
-    setRecallState(EMPTY_RECALL);
-    setDialog(null);
-  }
+  const close = useCallback(
+    (navigating = false) => {
+      if (navigating) opener.current = null;
+      recallSeq.current += 1;
+      setRecallState(EMPTY_RECALL);
+      setCommandStatus(null);
+      setConfirmPauseCompanyId(null);
+      setOperatorInitialPrompt(undefined);
+      if (operatorSession.isStreaming) {
+        operatorSession.reset();
+      }
+      setDialog(null);
+    },
+    [operatorSession],
+  );
+
+  // Clear company-scoped confirmation whenever the active company changes.
+  useEffect(() => {
+    setConfirmPauseCompanyId(null);
+    setCommandStatus(null);
+  }, [companyId]);
+
+  // Handle external open requests (e.g. Home quick-task dock's "Ask / Plan" toggle).
+  useEffect(() => {
+    if (!openRequest || openRequest.seq === lastOpenSeqRef.current) return;
+    lastOpenSeqRef.current = openRequest.seq;
+    open("search", {
+      drawer: openRequest.mode === "operator" ? "operator" : "search",
+      initialPrompt: openRequest.initialPrompt,
+    });
+  }, [openRequest, open]);
 
   useEffect(() => {
     if (dialog === null) {
@@ -107,8 +241,21 @@ export function WorkspaceBar({ companyId, companyName, navigation, agents, tasks
     }
   }, [dialog]);
 
+  // Focus Cancel first when opening the Pause all routines confirmation (DESIGN.md safety).
   useEffect(() => {
-    if (dialog !== "search" || !companyId || !canRecall || trimmedQuery.length < 2) {
+    if (confirmPauseRoutines) {
+      cancelPauseBtnRef.current?.focus({ preventScroll: true });
+    }
+  }, [confirmPauseRoutines]);
+
+  useEffect(() => {
+    if (
+      !searchOpen ||
+      drawerMode !== "search" ||
+      !companyId ||
+      !canRecall ||
+      trimmedQuery.length < 2
+    ) {
       recallSeq.current += 1;
       setRecallState(EMPTY_RECALL);
       return;
@@ -162,52 +309,176 @@ export function WorkspaceBar({ companyId, companyName, navigation, agents, tasks
       cancelled = true;
       window.clearTimeout(timer);
     };
-  }, [dialog, companyId, canRecall, trimmedQuery, client]);
+  }, [searchOpen, drawerMode, companyId, canRecall, trimmedQuery, client]);
 
   useEffect(() => {
     function shortcut(event: KeyboardEvent) {
       const modifier = event.ctrlKey || event.metaKey;
       const search = modifier && event.key.toLowerCase() === "k";
-      const capture = canCapture && !event.altKey && !event.shiftKey &&
+      const capture =
+        canCapture &&
+        !event.altKey &&
+        !event.shiftKey &&
         (modifier ? event.key === "." : event.key.toLowerCase() === "c");
-      if ((!search && !capture) || event.defaultPrevented || event.repeat || event.isComposing) return;
+      if ((!search && !capture) || event.defaultPrevented || event.repeat || event.isComposing) {
+        return;
+      }
       if (document.querySelector('[role="dialog"], [role="alertdialog"], [role="menu"]')) return;
-      if (capture && document.querySelector('[role="listbox"], [role="combobox"]:not([aria-expanded="false"])')) return;
+      if (
+        capture &&
+        document.querySelector('[role="listbox"], [role="combobox"]:not([aria-expanded="false"])')
+      ) {
+        return;
+      }
       if (capture && !modifier) {
         const active = document.activeElement;
         if (
           active?.closest("input, textarea, select, [contenteditable]") ||
           (active instanceof HTMLElement && active.isContentEditable)
-        ) return;
+        ) {
+          return;
+        }
       }
       event.preventDefault();
       open(search ? "search" : "capture");
     }
     window.addEventListener("keydown", shortcut);
     return () => window.removeEventListener("keydown", shortcut);
-  }, [canCapture]);
+  }, [canCapture, open]);
 
-  function onSearchKeyDown(event: React.KeyboardEvent<HTMLDivElement>) {
-    if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
-    const container = resultsRef.current;
-    if (!container) return;
-    const links = Array.from(container.querySelectorAll<HTMLAnchorElement>("a[href]"));
-    if (!links.length) return;
-    const active = document.activeElement;
-    const idx = links.findIndex((el) => el === active);
-    event.preventDefault();
-    if (event.key === "ArrowDown") {
-      const next = idx < 0 ? 0 : (idx + 1) % links.length;
-      links[next]?.focus();
-    } else if (idx <= 0) {
-      container.querySelector<HTMLInputElement>("input[type='search']")?.focus();
-    } else {
-      links[idx - 1]?.focus();
+  const activeRoutines = useMemo(
+    () => (routinesQuery.data ?? []).filter((r) => !r.paused),
+    [routinesQuery.data],
+  );
+
+  const quickActions = useMemo<QuickAction[]>(() => {
+    const actions: QuickAction[] = [];
+    if (companyId) {
+      actions.push({
+        id: "new_task",
+        label: "New task",
+        meta: "Action",
+        run: () => {
+          setConfirmPauseCompanyId(null);
+          setCommandStatus(null);
+          setDialog("task");
+        },
+      });
     }
+    if (hasStandaloneChat(server)) {
+      actions.push({
+        id: "open_chat",
+        label: "Open Chat",
+        meta: "Action",
+        run: () => {
+          close(true);
+          void navigate("/chat");
+        },
+      });
+    }
+    actions.push({
+      id: "switch_theme",
+      label: "Switch theme",
+      meta: "Action",
+      run: () => {
+        const next = isCurrentThemeLight() ? "dark" : "light";
+        setTheme(next);
+        setCommandStatus(`Switched to ${next} theme.`);
+      },
+    });
+    if (companyId && hasRoutines(server)) {
+      actions.push({
+        id: "pause_all_routines",
+        label: "Pause all routines",
+        meta: routinesQuery.isError
+          ? "Error"
+          : activeRoutines.length > 0
+            ? `${activeRoutines.length} active`
+            : "Action",
+        run: () => {
+          setCommandStatus(null);
+          if (routinesQuery.isLoading) {
+            setCommandStatus("Loading routines… try again in a moment.");
+            return;
+          }
+          if (routinesQuery.isError) {
+            setCommandStatus(
+              formatErrorMessage(routinesQuery.error, "Could not load routines."),
+            );
+            return;
+          }
+          if (activeRoutines.length === 0) {
+            setCommandStatus("All routines are already paused.");
+            return;
+          }
+          setConfirmPauseCompanyId(companyId);
+        },
+      });
+    }
+    return actions;
+  }, [
+    companyId,
+    server,
+    activeRoutines.length,
+    routinesQuery.isLoading,
+    routinesQuery.isError,
+    routinesQuery.error,
+    close,
+    navigate,
+  ]);
+
+  async function executePauseAllRoutines() {
+    if (!companyId || confirmPauseCompanyId !== companyId || pausingRoutines) return;
+    const targetCompanyId = companyId;
+    if (routinesQuery.isError) {
+      setConfirmPauseCompanyId(null);
+      setCommandStatus(formatErrorMessage(routinesQuery.error, "Could not load routines."));
+      return;
+    }
+    if (activeRoutines.length === 0) {
+      setConfirmPauseCompanyId(null);
+      setCommandStatus("All routines are already paused.");
+      return;
+    }
+    setPausingRoutines(true);
+    setCommandStatus(null);
+    let paused = 0;
+    let firstError: string | null = null;
+    for (const routine of activeRoutines) {
+      try {
+        await pauseRoutine.mutateAsync({ company_id: targetCompanyId, routine_id: routine.id });
+        paused += 1;
+      } catch (err) {
+        if (!firstError) {
+          firstError = formatErrorMessage(err, `Could not pause ${routine.title}.`);
+        }
+      }
+    }
+    setPausingRoutines(false);
+    setConfirmPauseCompanyId(null);
+    if (firstError) {
+      setCommandStatus(
+        paused > 0
+          ? `Paused ${paused} ${paused === 1 ? "routine" : "routines"}. ${firstError}`
+          : firstError,
+      );
+    } else {
+      setCommandStatus(`Paused ${paused} ${paused === 1 ? "routine" : "routines"}.`);
+    }
+    searchInputRef.current?.focus({ preventScroll: true });
   }
 
-  function results() {
-    const term = query.trim().toLowerCase();
+  const matchedLocal = useMemo(() => {
+    const term = trimmedQuery;
+    const rank = <T,>(items: T[], getLabel: (item: T) => string): T[] => {
+      if (!term) return items;
+      return items
+        .map((item, idx) => ({ item, score: fuzzyScore(getLabel(item), term), idx }))
+        .filter((entry) => entry.score > 0)
+        .sort((a, b) => b.score - a.score || a.idx - b.idx)
+        .map((entry) => entry.item);
+    };
+
     const pages: Destination[] = [
       ...destinations,
       ...SETTINGS_SECTIONS.filter((s) => companyId || s.scope !== "company").map((s) => ({
@@ -216,7 +487,9 @@ export function WorkspaceBar({ companyId, companyName, navigation, agents, tasks
       })),
       ...(companyId
         ? [
-            ...(hasSkills(server) && !hasPersonalSkills(server) ? [{ to: "/memory/skills", label: "Skills" }] : []),
+            ...(hasSkills(server) && !hasPersonalSkills(server)
+              ? [{ to: "/memory/skills", label: "Skills" }]
+              : []),
             { to: "/memory/changes", label: "Memory changes" },
             { to: "/memory/proposals", label: "Memory proposals" },
             { to: "/budgets/costs", label: "Costs" },
@@ -224,71 +497,418 @@ export function WorkspaceBar({ companyId, companyName, navigation, agents, tasks
           ]
         : []),
     ];
-    const groups: [string, Destination[]][] = [["Screens", pages]];
-    if (companyId) {
-      groups.push(
-        [
-          "Agents",
-          agents.map((a) => ({
-            to: "/agents/" + a.id,
-            label: a.name,
-          })),
-        ],
-        [
-          "Tasks",
+
+    const matchedActions = rank(quickActions, (a) => a.label);
+    const matchedCompanies = rank(companiesQuery.data ?? [], (c) => c.name);
+    const matchedScreens = rank(pages, (p) => p.label);
+    const matchedAgents = companyId
+      ? rank(
+          agents.map((a) => ({ to: "/agents/" + a.id, label: a.name })),
+          (a) => a.label,
+        )
+      : [];
+    const matchedTasks = companyId
+      ? rank(
           tasks
             .filter((t) => t.kind !== "chat")
             .map((t) => ({
               to: "/tasks/" + t.id,
               label: "#" + t.number + " " + t.title,
+              rawTitle: t.title,
             })),
-        ],
-      );
+          (t) => `${t.label} ${t.rawTitle}`,
+        )
+      : [];
+    const matchedRoutines =
+      companyId && hasRoutines(server)
+        ? rank(
+            (routinesQuery.data ?? []).map((r) => ({
+              to: "/routines/" + r.id,
+              label: r.title,
+              meta: r.paused ? "Paused" : undefined,
+            })),
+            (r) => r.label,
+          )
+        : [];
+    const matchedConnectors = companyId
+      ? rank(
+          (connectorsQuery.data ?? []).map((c) => ({
+            to: "/connectors/" + c.id,
+            label: c.name,
+            meta: c.enabled ? undefined : "Off",
+          })),
+          (c) => c.label,
+        )
+      : [];
+    const recallPaths = new Set(visibleRecallHits.map((h) => h.path));
+    const matchedMemory = companyId
+      ? rank(
+          (memoryPagesQuery.data ?? [])
+            .filter((p) => !recallPaths.has(p.path))
+            .map((p) => ({
+              to: memoryPageHref(p.path),
+              label: p.title || p.path,
+              meta: p.path,
+            })),
+          (p) => `${p.label} ${p.meta ?? ""}`,
+        )
+      : [];
+
+    const total =
+      matchedActions.length +
+      matchedCompanies.length +
+      matchedScreens.length +
+      matchedAgents.length +
+      matchedTasks.length +
+      matchedRoutines.length +
+      matchedConnectors.length +
+      matchedMemory.length +
+      visibleRecallHits.length;
+
+    return {
+      actions: matchedActions,
+      companies: matchedCompanies,
+      screens: matchedScreens,
+      agents: matchedAgents,
+      tasks: matchedTasks,
+      routines: matchedRoutines,
+      connectors: matchedConnectors,
+      memory: matchedMemory,
+      total,
+    };
+  }, [
+    trimmedQuery,
+    destinations,
+    companyId,
+    server,
+    quickActions,
+    companiesQuery.data,
+    agents,
+    tasks,
+    routinesQuery.data,
+    connectorsQuery.data,
+    memoryPagesQuery.data,
+    visibleRecallHits,
+  ]);
+
+  function openOperatorWithPrompt(promptText: string) {
+    if (!operatorSupported) return;
+    setConfirmPauseCompanyId(null);
+    setCommandStatus(null);
+    setDrawerMode("operator");
+    const trimmed = promptText.trim();
+    if (trimmed && operatorReady && operatorSession.canAskMore) {
+      setQuery("");
+      setOperatorInitialPrompt(undefined);
+      void operatorSession.ask(trimmed);
+    } else if (trimmed) {
+      setOperatorInitialPrompt(trimmed);
     }
-    const matches = groups.map(([title, items]) => {
-      const found = items.filter((item) => item.label.toLowerCase().includes(term));
-      if (!found.length) return null;
-      return (
-        <section key={title}>
-          <h3>{title}</h3>
-          {found.map(({ label, to }) => (
-            <Link key={to} to={to} onClick={() => close(true)}>
-              {label}
-              <ChevronRight className="icon" aria-hidden="true" />
-            </Link>
-          ))}
-        </section>
+  }
+
+  function onSearchKeyDown(event: React.KeyboardEvent<HTMLDivElement>) {
+    if (confirmPauseRoutines) return;
+    if (event.nativeEvent.isComposing || event.keyCode === 229 || event.repeat) return;
+    const container = resultsRef.current;
+    if (!container) return;
+
+    if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+      const items = Array.from(
+        container.querySelectorAll<HTMLElement>('[data-command-item="true"]'),
       );
-    });
-    const notePeopleSection = visibleRecallHits.length ? (
-      <section key="Notes & People" aria-label="Notes & People">
-        <h3>Notes &amp; People</h3>
-        {visibleRecallHits.map((hit) => (
-          <Link key={hit.path} to={memoryPageHref(hit.path)} onClick={() => close(true)}>
-            <span className="workspace-hit-label">
-              <span>{hit.title}</span>
-              <span className="workspace-hit-kind">
-                {hit.path.startsWith("people/") ? "Person" : "Note"}
-              </span>
-            </span>
-            <ChevronRight className="icon" aria-hidden="true" />
-          </Link>
-        ))}
-      </section>
-    ) : null;
-    return matches.some(Boolean) || notePeopleSection ? (
+      if (!items.length) return;
+      const active = document.activeElement;
+      const idx = items.findIndex((el) => el === active);
+      event.preventDefault();
+      if (event.key === "ArrowDown") {
+        const next = idx < 0 ? 0 : (idx + 1) % items.length;
+        items[next]?.focus();
+      } else if (idx <= 0) {
+        searchInputRef.current?.focus();
+      } else {
+        items[idx - 1]?.focus();
+      }
+      return;
+    }
+
+    if (event.key === "Enter" && document.activeElement === searchInputRef.current) {
+      if (!trimmedQuery) return;
+      const lower = trimmedQuery.toLowerCase();
+
+      // 1. Deterministic quick commands always win (never incur inference).
+      const exactAction = quickActions.find((a) => a.label.toLowerCase() === lower);
+      if (exactAction) {
+        event.preventDefault();
+        exactAction.run();
+        return;
+      }
+
+      // 2. Exact local targets (screens, companies, agents, raw or numbered task titles,
+      //    routines, connectors, memory pages, and notes/people recall hits) always stay local.
+      const exactRoute =
+        matchedLocal.screens.find((s) => s.label.toLowerCase() === lower)?.to ??
+        matchedLocal.agents.find((a) => a.label.toLowerCase() === lower)?.to ??
+        matchedLocal.tasks.find(
+          (t) => t.label.toLowerCase() === lower || t.rawTitle.toLowerCase() === lower,
+        )?.to ??
+        matchedLocal.routines.find((r) => r.label.toLowerCase() === lower)?.to ??
+        matchedLocal.connectors.find((c) => c.label.toLowerCase() === lower)?.to ??
+        matchedLocal.memory.find(
+          (m) => m.label.toLowerCase() === lower || (m.meta ?? "").toLowerCase() === lower,
+        )?.to ??
+        (() => {
+          const hit = visibleRecallHits.find(
+            (h) => h.title.toLowerCase() === lower || h.path.toLowerCase() === lower,
+          );
+          return hit ? memoryPageHref(hit.path) : undefined;
+        })();
+      if (exactRoute) {
+        event.preventDefault();
+        close(true);
+        void navigate(exactRoute);
+        return;
+      }
+      const exactCompany = matchedLocal.companies.find((c) => c.name.toLowerCase() === lower);
+      if (exactCompany) {
+        event.preventDefault();
+        setActiveCompanyId(exactCompany.id);
+        close(true);
+        return;
+      }
+
+      // 3. Genuine natural-language Enter triggers Operator ONLY when Operator is ready.
+      //    Single-word or short unmatched terms (e.g. typos) stay strictly local.
+      if (operatorReady) {
+        const words = trimmedQuery.split(/\s+/).filter(Boolean);
+        const isQuestion = trimmedQuery.endsWith("?") && trimmedQuery.length >= 3;
+        const isMultiWordUnmatched = words.length >= 3 && matchedLocal.total === 0;
+        const isExplicitNlSentence =
+          words.length >= 4 &&
+          /^(why|what|how|who|when|where|which|show|list|compare|explain|summarize|create|set|pause|resume|spin|draft|plan|check|find|give|move|update|hire|raise|lower)\b/i.test(
+            trimmedQuery,
+          );
+        if (isQuestion || isMultiWordUnmatched || isExplicitNlSentence) {
+          event.preventDefault();
+          openOperatorWithPrompt(trimmedQuery);
+          return;
+        }
+      }
+    }
+  }
+
+  function renderLocalResults() {
+    const linkSections: Array<[string, Destination[]]> = [
+      ["Screens", matchedLocal.screens],
+      ["Agents", matchedLocal.agents],
+      ["Tasks", matchedLocal.tasks],
+      ["Routines", matchedLocal.routines],
+      ["Connectors", matchedLocal.connectors],
+      ["Memory", matchedLocal.memory],
+    ];
+
+    const showCompanies =
+      matchedLocal.companies.length > 1 || (trimmedQuery.length > 0 && matchedLocal.companies.length > 0);
+
+    const hasAnyLocal =
+      matchedLocal.actions.length > 0 ||
+      showCompanies ||
+      linkSections.some(([, list]) => list.length > 0) ||
+      visibleRecallHits.length > 0;
+
+    return (
       <>
-        {matches}
-        {notePeopleSection}
+        {commandStatus ? (
+          <p className="workspace-command-status" role="status" data-testid="workspace-command-status">
+            {commandStatus}
+          </p>
+        ) : null}
+
+        {confirmPauseRoutines ? (
+          <div
+            className="workspace-confirm-box"
+            role="group"
+            aria-label="Confirm pause all routines"
+            data-testid="pause-routines-confirm"
+          >
+            <p className="workspace-confirm-title">
+              Pause {activeRoutines.length}{" "}
+              {activeRoutines.length === 1 ? "active routine" : "active routines"}?
+            </p>
+            <p className="workspace-confirm-body">
+              Scheduled runs will pause immediately until you resume them.
+            </p>
+            <div className="workspace-confirm-actions">
+              <button
+                ref={cancelPauseBtnRef}
+                type="button"
+                className="btn btn-plain"
+                disabled={pausingRoutines}
+                onClick={() => {
+                  setConfirmPauseCompanyId(null);
+                  searchInputRef.current?.focus({ preventScroll: true });
+                }}
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                className="btn"
+                disabled={pausingRoutines}
+                onClick={() => void executePauseAllRoutines()}
+              >
+                {pausingRoutines
+                  ? "Pausing…"
+                  : `Pause ${activeRoutines.length} ${activeRoutines.length === 1 ? "routine" : "routines"}`}
+              </button>
+            </div>
+          </div>
+        ) : null}
+
+        {!hasAnyLocal ? (
+          <p role="status">
+            {operatorReady
+              ? "No local matches. Ask a question or use Ask / Plan."
+              : "No matches found."}
+          </p>
+        ) : (
+          <>
+            {linkSections.map(([title, items]) => {
+              if (items.length === 0) return null;
+              return (
+                <section key={title}>
+                  <h3>{title}</h3>
+                  {items.map(({ label, to, meta }) => (
+                    <Link
+                      key={to}
+                      to={to}
+                      data-command-item="true"
+                      onClick={() => close(true)}
+                    >
+                      <span className="workspace-hit-label">
+                        <span>{label}</span>
+                        {meta ? <span className="workspace-item-meta">{meta}</span> : null}
+                      </span>
+                      <ChevronRight className="icon" aria-hidden="true" />
+                    </Link>
+                  ))}
+                </section>
+              );
+            })}
+
+            {showCompanies ? (
+              <section key="Companies" aria-label="Companies">
+                <h3>Companies</h3>
+                {matchedLocal.companies.map((company) => (
+                  <button
+                    key={company.id}
+                    type="button"
+                    data-command-item="true"
+                    onClick={() => {
+                      setActiveCompanyId(company.id);
+                      close(true);
+                    }}
+                  >
+                    <span className="workspace-hit-label">
+                      <span>{company.name}</span>
+                      {company.id === companyId ? (
+                        <span className="workspace-item-meta">Current</span>
+                      ) : null}
+                    </span>
+                    <ChevronRight className="icon" aria-hidden="true" />
+                  </button>
+                ))}
+              </section>
+            ) : null}
+
+            {visibleRecallHits.length > 0 ? (
+              <section key="Notes & People" aria-label="Notes & People">
+                <h3>Notes &amp; People</h3>
+                {visibleRecallHits.map((hit) => (
+                  <Link
+                    key={hit.path}
+                    to={memoryPageHref(hit.path)}
+                    data-command-item="true"
+                    onClick={() => close(true)}
+                  >
+                    <span className="workspace-hit-label">
+                      <span>{hit.title}</span>
+                      <span className="workspace-hit-kind">
+                        {hit.path.startsWith("people/") ? "Person" : "Note"}
+                      </span>
+                    </span>
+                    <ChevronRight className="icon" aria-hidden="true" />
+                  </Link>
+                ))}
+              </section>
+            ) : null}
+
+            {matchedLocal.actions.length > 0 ? (
+              <section key="Quick actions" aria-label="Quick actions">
+                <h3>Quick actions</h3>
+                {matchedLocal.actions.map((action) => (
+                  <button
+                    key={action.id}
+                    type="button"
+                    data-command-item="true"
+                    onClick={action.run}
+                  >
+                    <span className="workspace-hit-label">
+                      {action.id === "new_task" ? (
+                        <Plus className="icon" aria-hidden="true" />
+                      ) : action.id === "open_chat" ? (
+                        <MessagesSquare className="icon" aria-hidden="true" />
+                      ) : action.id === "switch_theme" ? (
+                        <Contrast className="icon" aria-hidden="true" />
+                      ) : (
+                        <PauseCircle className="icon" aria-hidden="true" />
+                      )}
+                      <span>{action.label}</span>
+                      {action.meta ? (
+                        <span className="workspace-item-meta">{action.meta}</span>
+                      ) : null}
+                    </span>
+                    <ChevronRight className="icon" aria-hidden="true" />
+                  </button>
+                ))}
+              </section>
+            ) : null}
+          </>
+        )}
+
+        {operatorReady && trimmedQuery.length > 0 ? (
+          <section key="Operator" aria-label="Operator">
+            <h3>Operator</h3>
+            <button
+              type="button"
+              data-command-item="true"
+              data-testid="ask-operator-action"
+              onClick={() => openOperatorWithPrompt(trimmedQuery)}
+            >
+              <span className="workspace-hit-label">
+                <Compass className="icon" aria-hidden="true" />
+                <span>Ask Operator: {trimmedQuery}</span>
+              </span>
+              <ChevronRight className="icon" aria-hidden="true" />
+            </button>
+          </section>
+        ) : null}
+
+        {operatorSupported && !operatorConfigQuery.isLoading && !operatorConfigured ? (
+          <div className="workspace-operator-footer" data-testid="workspace-operator-disabled">
+            <Link to={OPERATOR_SETTINGS_PATH} onClick={() => close(true)}>
+              {OPERATOR_DISABLED_COPY}
+            </Link>
+          </div>
+        ) : null}
       </>
-    ) : (
-      <p role="status">No matches found.</p>
     );
   }
 
-  const searchPlaceholder = canRecall
-    ? "Find a screen, agent, task, note or person"
-    : "Find a screen, agent or task";
+  const searchPlaceholder = operatorReady
+    ? "Jump anywhere, run a command, or ask a question"
+    : canRecall
+      ? "Find a screen, agent, task, note or person"
+      : "Find a screen, agent or task";
 
   return (
     <header className="workspace-bar">
@@ -312,8 +932,13 @@ export function WorkspaceBar({ companyId, companyName, navigation, agents, tasks
         <span>Search</span>
       </button>
       {canCapture && (
-        <button type="button" className="btn btn-plain" aria-label="Capture"
-          aria-keyshortcuts="Control+. Meta+. c" onClick={() => open("capture")}>
+        <button
+          type="button"
+          className="btn btn-plain"
+          aria-label="Capture"
+          aria-keyshortcuts="Control+. Meta+. c"
+          onClick={() => open("capture")}
+        >
           <NotebookPen className="icon" aria-hidden="true" />
           <span>Capture</span>
         </button>
@@ -328,18 +953,67 @@ export function WorkspaceBar({ companyId, companyName, navigation, agents, tasks
         <QuickCaptureSheet key={companyId} companyId={companyId} agents={agents} close={close} />
       )}
       {dialog === "search" ? (
-        <Sheet open title="Search workspace" onOpenChange={() => close()}>
-          <div className="workspace-results" ref={resultsRef} onKeyDown={onSearchKeyDown}>
-            <input
-              autoFocus
-              type="search"
-              aria-label={searchPlaceholder}
-              placeholder={searchPlaceholder}
-              value={query}
-              onChange={(e) => setQuery(e.target.value)}
+        <Sheet
+          open
+          size={drawerMode === "operator" ? "lg" : "md"}
+          title={drawerMode === "operator" ? "Ask or plan" : "Search workspace"}
+          onEscapeKeyDown={(event) => {
+            if (confirmPauseRoutines) {
+              event.preventDefault();
+              setConfirmPauseCompanyId(null);
+              searchInputRef.current?.focus({ preventScroll: true });
+            }
+          }}
+          onOpenChange={(next) => {
+            if (!next) close();
+          }}
+        >
+          {drawerMode === "operator" && operatorSupported ? (
+            <OperatorPanel
+              companyId={companyId}
+              companyName={companyName}
+              configView={operatorConfigQuery.data}
+              configLoading={operatorConfigQuery.isLoading}
+              session={operatorSession}
+              initialPrompt={operatorInitialPrompt}
+              onInitialPromptConsumed={() => setOperatorInitialPrompt(undefined)}
+              onBackToSearch={() => {
+                setDrawerMode("search");
+                window.setTimeout(() => searchInputRef.current?.focus({ preventScroll: true }), 0);
+              }}
+              onDismiss={() => close()}
+              onNavigateAway={() => close(true)}
             />
-            {results()}
-          </div>
+          ) : (
+            <div className="workspace-results" ref={resultsRef} onKeyDown={onSearchKeyDown}>
+              <div className="workspace-mode-bar">
+                <input
+                  ref={searchInputRef}
+                  autoFocus
+                  type="search"
+                  aria-label={searchPlaceholder}
+                  placeholder={searchPlaceholder}
+                  value={query}
+                  onChange={(e) => {
+                    setCommandStatus(null);
+                    setQuery(e.target.value);
+                  }}
+                />
+                {operatorSupported ? (
+                  <button
+                    type="button"
+                    className="workspace-operator-btn"
+                    data-testid="command-bar-ask-plan"
+                    onClick={() => openOperatorWithPrompt(trimmedQuery)}
+                  >
+                    <Compass className="icon" aria-hidden="true" />
+                    <span>Ask / Plan</span>
+                  </button>
+                ) : null}
+              </div>
+              {renderLocalResults()}
+            </div>
+          )}
         </Sheet>
       ) : null}
       {dialog === "task" && companyId ? (

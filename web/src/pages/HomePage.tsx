@@ -16,7 +16,7 @@ import {
   useTaskTeams,
 } from "../api/hooks";
 import { useApi } from "../api/provider";
-import { hasAgentProjects, hasSlashDispatch, hasPersonalTodos } from "../api/serverInfo";
+import { hasAgentProjects, hasOperator, hasSlashDispatch, hasPersonalTodos } from "../api/serverInfo";
 import {
   isApiError,
   type AdapterKind,
@@ -31,6 +31,7 @@ import {
 } from "../api/types";
 import { AgentFace } from "../components/AgentFace";
 import { ApproveSheet, taskLabel } from "../components/ApproveSheet";
+import { useCommandBar } from "../components/CommandBarContext";
 import { ReleaseNotesView } from "../components/ReleaseNotesView";
 import { Sheet } from "../components/Sheet";
 import { BudgetForm } from "../components/spending/BudgetForm";
@@ -91,6 +92,7 @@ function remainingBudget(e7: number): string {
  */
 export function HomePage() {
   const { activeCompanyId: companyId, connection, hosted, isRemote } = useApi();
+  const commandBar = useCommandBar();
   const state = useAgentsState(companyId);
   const { result } = state;
   const tasksQuery = useTasks(companyId);
@@ -650,6 +652,15 @@ export function HomePage() {
         onCreateTask={(params) => createTask.mutateAsync(params)}
         onOpenDetails={({ title, assigneeId, projectId }) =>
           setDialog({ type: "task", title, assigneeId, projectId })
+        }
+        onAskOperator={
+          hasOperator(connection.server) && commandBar
+            ? (text) =>
+                commandBar.openCommandBar({
+                  mode: "operator",
+                  ...(text ? { initialPrompt: text } : {}),
+                })
+            : undefined
         }
       />
 

@@ -236,6 +236,7 @@ export const queryKeys = {
   browserSessionsAll: () => ["browser-sessions"] as const,
   browserSessions: (companyId?: CompanyId | null) =>
     ["browser-sessions", companyId ?? "all"] as const,
+  operatorConfig: () => ["operator-config"] as const,
 };
 
 /**

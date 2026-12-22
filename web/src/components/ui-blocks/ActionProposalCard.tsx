@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import { Link } from "react-router";
 import { ChevronRight } from "lucide-react";
 import {
@@ -13,8 +13,10 @@ import {
 import type {
   CompanyId,
   UiBlockDriftSummary,
+  UiBlockId,
   UiBlockPayload,
   UiBlockRecord,
+  UiBlocksResolveResult,
 } from "../../api/types";
 import { agoWords } from "../../lib/agentsState";
 import { formatErrorMessage } from "../../lib/errors";
@@ -28,20 +30,39 @@ import {
 
 type ActionProposalPayload = Extract<UiBlockPayload, { kind: "action_proposal" }>;
 
+export interface ActionProposalHandlers {
+  apply: (params: {
+    blockId: UiBlockId;
+    selectedOpIndices: number[];
+    forceOnDrift: boolean;
+  }) => Promise<UiBlocksResolveResult>;
+  dismiss?: (blockId: UiBlockId) => Promise<void> | void;
+}
+
 export interface ActionProposalCardProps {
   block: UiBlockRecord;
   payload: ActionProposalPayload;
   companyId: CompanyId;
   now: number;
+  proposalHandlers?: ActionProposalHandlers;
 }
 
-export function ActionProposalCard({ block, payload, companyId, now }: ActionProposalCardProps) {
+export function ActionProposalCard({
+  block,
+  payload,
+  companyId,
+  now,
+  proposalHandlers,
+}: ActionProposalCardProps) {
   const resolve = useResolveUiBlock();
   const [selected, setSelected] = useState<Set<number>>(
     () => new Set(payloadIndices(payload.operations.length)),
   );
   const [drift, setDrift] = useState<UiBlockDriftSummary | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [customPending, setCustomPending] = useState(false);
+  const inFlightRef = useRef(false);
+  const isPending = resolve.isPending || customPending;
 
   const needs = useMemo(() => {
     let agents = false;
@@ -254,16 +275,26 @@ export function ActionProposalCard({ block, payload, companyId, now }: ActionPro
     .filter((idx) => selected.has(idx));
 
   async function handleApply(forceOnDrift: boolean) {
-    if (resolve.isPending || selectedIndices.length === 0) return;
+    if (inFlightRef.current || isPending || selectedIndices.length === 0 || block.status !== "active") {
+      return;
+    }
+    inFlightRef.current = true;
     setError(null);
+    if (proposalHandlers) setCustomPending(true);
     try {
-      const res = await resolve.mutateAsync({
-        company_id: companyId,
-        block_id: block.id,
-        action: "apply",
-        selected_op_indices: selectedIndices,
-        ...(forceOnDrift ? { force_on_drift: true } : {}),
-      });
+      const res = proposalHandlers
+        ? await proposalHandlers.apply({
+            blockId: block.id,
+            selectedOpIndices: selectedIndices,
+            forceOnDrift,
+          })
+        : await resolve.mutateAsync({
+            company_id: companyId,
+            block_id: block.id,
+            action: "apply",
+            selected_op_indices: selectedIndices,
+            ...(forceOnDrift ? { force_on_drift: true } : {}),
+          });
       if (res.drifted) {
         setDrift(res.drift ?? { entries: [] });
       } else {
@@ -271,21 +302,33 @@ export function ActionProposalCard({ block, payload, companyId, now }: ActionPro
       }
     } catch (err) {
       setError(formatErrorMessage(err, "Could not apply the proposed changes."));
+    } finally {
+      inFlightRef.current = false;
+      if (proposalHandlers) setCustomPending(false);
     }
   }
 
   async function handleDismiss() {
-    if (resolve.isPending) return;
+    if (inFlightRef.current || isPending || block.status !== "active") return;
+    inFlightRef.current = true;
     setError(null);
+    if (proposalHandlers) setCustomPending(true);
     try {
-      await resolve.mutateAsync({
-        company_id: companyId,
-        block_id: block.id,
-        action: "dismiss",
-      });
+      if (proposalHandlers) {
+        await proposalHandlers.dismiss?.(block.id);
+      } else {
+        await resolve.mutateAsync({
+          company_id: companyId,
+          block_id: block.id,
+          action: "dismiss",
+        });
+      }
       setDrift(null);
     } catch (err) {
       setError(formatErrorMessage(err, "Could not dismiss this proposal."));
+    } finally {
+      inFlightRef.current = false;
+      if (proposalHandlers) setCustomPending(false);
     }
   }
 
@@ -318,7 +361,7 @@ export function ActionProposalCard({ block, payload, companyId, now }: ActionPro
                 <input
                   type="checkbox"
                   checked={checked}
-                  disabled={resolve.isPending}
+                  disabled={isPending}
                   onChange={() => toggleOp(idx)}
                 />
                 <span className="ui-block-check-text">
@@ -377,15 +420,15 @@ export function ActionProposalCard({ block, payload, companyId, now }: ActionPro
             <button
               type="button"
               className="btn btn-main"
-              disabled={resolve.isPending || count === 0}
+              disabled={isPending || count === 0}
               onClick={() => void handleApply(true)}
             >
-              {resolve.isPending ? "Applying…" : `Apply ${count} ${count === 1 ? "change" : "changes"} anyway`}
+              {isPending ? "Applying…" : `Apply ${count} ${count === 1 ? "change" : "changes"} anyway`}
             </button>
             <button
               type="button"
               className="btn btn-plain"
-              disabled={resolve.isPending}
+              disabled={isPending}
               onClick={() => void handleDismiss()}
             >
               Dismiss
@@ -405,17 +448,17 @@ export function ActionProposalCard({ block, payload, companyId, now }: ActionPro
           <button
             type="button"
             className="btn btn-main"
-            disabled={resolve.isPending || count === 0}
+            disabled={isPending || count === 0}
             onClick={() => void handleApply(false)}
           >
-            {resolve.isPending
+            {isPending
               ? "Applying…"
               : `Apply ${count} ${count === 1 ? "change" : "changes"}`}
           </button>
           <button
             type="button"
             className="btn btn-plain"
-            disabled={resolve.isPending}
+            disabled={isPending}
             onClick={() => void handleDismiss()}
           >
             Dismiss

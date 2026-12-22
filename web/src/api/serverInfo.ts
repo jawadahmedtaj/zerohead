@@ -646,3 +646,16 @@ export const UI_BLOCKS_API_LEVEL = 64;
 export function hasUiBlocks(server: ServerInfo | null): boolean {
   return (server?.apiLevel ?? 0) >= UI_BLOCKS_API_LEVEL;
 }
+
+/**
+ * From this level the computer supports the control-plane Operator (`operator.config_get`,
+ * `operator.config_set`, `operator.ask`, `operator.cancel`, `operator.apply_plan`,
+ * `operator.promote`, and connection-scoped `operator.{delta,completed,failed}` events;
+ * `plan/46` Phase 2).
+ */
+export const OPERATOR_API_LEVEL = 65;
+
+/** Whether the computer supports the control-plane Operator and its settings. */
+export function hasOperator(server: ServerInfo | null): boolean {
+  return (server?.apiLevel ?? 0) >= OPERATOR_API_LEVEL;
+}

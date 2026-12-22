@@ -190,6 +190,28 @@ admission counts toward the rolling install limit, including cancellation. Test 
 `cargo test -p zerohead-server --test operator` (includes a 45-second timeout)
 and `cargo test -p zerohead-engine --lib operator::` (controlled clock).
 
+Agentic GUI Phase 2 Operator UI (`plan/46` §§2, 5.1–5.4, API level 65, `OPERATOR_API_LEVEL = 65`
+/ `hasOperator` in `web/src/api/serverInfo.ts` and `crates/tui/src/settings.rs`, zero migrations,
+zero API bump) upgrades the existing `WorkspaceBar.tsx` `Ctrl/Cmd+K` command bar (no duplicate
+palette): instant local fuzzy search across screens, companies, agents, tasks, Settings sections,
+routines, connectors, memory pages, and `notes/`/`people/` recall; deterministic `New task`,
+`Open Chat`, `Switch theme`, and confirm-first `Pause all routines`; keyboard navigation across
+both links and buttons vs natural-language `Enter`; offline/zero-company safety; quiet disabled
+link to `/settings/tools#operator`; in-drawer Operator (`useOperatorSession.ts`,
+`OperatorPanel.tsx`, `operator.css`) with plain `operator.delta` streaming, early/stale event
+filtering, `operator.cancel`, up to 6 ephemeral turns, `Reset`/`Dismiss`, `operator.promote` into
+`/chat/:chatId`, and shared `UiBlockStream` + `ActionProposalCard` `operator.apply_plan` with
+selected indices, drift override, and single-application receipt; compact hairline **Ask / Plan**
+toggle beside Home's quick-task dock (`CommandBarContext.tsx`, `TaskDockComposer.tsx`,
+`HomePage.tsx`); `OperatorCard.tsx` in Settings → Tools & integrations (`#operator`, eligible
+adapters only, safety exclusions disclosure, local save, remote Connect read-only guidance);
+explicit `Operator` spend labeling on both `/budgets` (`BudgetsPage.tsx`) and `/budgets/costs`
+(`CostsPage.tsx`); lightweight read-only **Settings → Operator** (`y`) visibility in TUI
+(`crates/tui/src/{settings,settings_ui}.rs`); Vitest coverage (`Operator.test.tsx`,
+`OperatorCard.test.tsx`, `Spending.test.tsx`, `SettingsPage.test.tsx`), Playwright E2E across
+Classic/Alpine × light/dark × desktop/mobile + strict Connect CSP (`web/e2e/operator.spec.ts`),
+and site docs (`27.operator.md`, `1.settings.md`, `4.budgets-and-approvals.md`).
+
 ## Repo layout
 
 | Path | Contents |
