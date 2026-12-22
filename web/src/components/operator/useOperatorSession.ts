@@ -313,9 +313,10 @@ export function useOperatorSession(companyId: CompanyId | null): OperatorSession
         uncertainPlanIds?: ReadonlySet<UiBlockId>;
       },
     ) => {
-      // Always preserve every previously-recorded uncertain apply warning across any subsequent
-      // expiry path (e.g. Apply timeout followed by idle/config session-unavailable conflict)
-      // until explicit Reset or company/client change.
+      // Capture any active streaming turn before clearing refs so we can cancel it best-effort
+      // on a live connection, and always preserve every previously-recorded uncertain apply warning
+      // across any subsequent expiry path until explicit Reset or company/client change.
+      const active = activeTurnRef.current;
       const preservedUncertain = new Set<UiBlockId>(uncertainApplyPlanIdsRef.current);
       if (options?.uncertainPlanIds) {
         for (const id of options.uncertainPlanIds) preservedUncertain.add(id);
@@ -360,6 +361,7 @@ export function useOperatorSession(companyId: CompanyId | null): OperatorSession
       }
 
       const expiredAt = Date.now();
+      const streamingError = options?.failedMessage ?? notice;
       setTurns((prev) =>
         prev.map((t) => ({
           ...t,
@@ -368,18 +370,20 @@ export function useOperatorSession(companyId: CompanyId | null): OperatorSession
             if (preservedUncertain.has(block.id)) return block;
             return { ...block, status: "expired", resolved_at: expiredAt };
           }),
-          ...(options?.failedLocalId &&
-          t.localId === options.failedLocalId &&
-          t.status === "streaming"
+          ...(t.status === "streaming"
             ? {
                 status: "failed" as const,
-                error: options.failedMessage ?? notice,
+                error: streamingError,
               }
             : {}),
         })),
       );
+
+      if (active && connectedRef.current) {
+        cancelBestEffort(client, active);
+      }
     },
-    [abortAllQueued],
+    [abortAllQueued, cancelBestEffort, client],
   );
 
   const reset = useCallback(() => {
@@ -799,6 +803,10 @@ export function useOperatorSession(companyId: CompanyId | null): OperatorSession
         if (isSessionUnavailableError(err)) {
           expireSession(
             "This operator session expired or was reset after a configuration change. Unapplied plans expired. Ask a new question to start a fresh conversation.",
+            {
+              failedMessage:
+                "Previous operator session expired. Ask a new question to start fresh.",
+            },
           );
           throw err;
         }

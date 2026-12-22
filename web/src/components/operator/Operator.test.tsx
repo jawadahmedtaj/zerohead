@@ -15,6 +15,7 @@ import type {
   OperatorConfigView,
   Routine,
   StandaloneChatSummary,
+  Task,
   UiBlockRecord,
 } from "../../api/types";
 import { ZeroheadClient } from "../../api/ws";
@@ -2273,5 +2274,431 @@ describe("Operator streaming, cancel, multi-turn, promote, and proposal apply/dr
       ).toHaveLength(0);
       h.view.unmount();
     }
+  });
+
+  it("blocks implicit Enter during cached company switch background refetch even after recall settles, then navigates to the newly fetched local task title", async () => {
+    const user = userEvent.setup();
+    const secondCompany: Company = { id: "comp-2", name: "Beta Labs", created_at: 2, updated_at: 2 };
+    const existingTask: Task = {
+      id: "task-1",
+      number: 1,
+      title: "Fix deploy script",
+      description: "",
+      status: "todo",
+      priority: "medium",
+      assignee_agent_id: ADA.id,
+      parent_task_id: null,
+      project_id: null,
+      kind: "work",
+      created_by: "user",
+      checkout_run_id: null,
+      status_version: 1,
+      blocked_by: [],
+      created_at: 1,
+      updated_at: 1,
+    };
+    const delayedBillingTask: Task = {
+      ...existingTask,
+      id: "task-billing",
+      number: 42,
+      title: "Why is billing blocked?",
+    };
+    let comp1TasksCalls = 0;
+    let delayedTasksFrameId: string | null = null;
+
+    const { calls, router, sockets } = await renderInShell({
+      entry: "/",
+      routes: ROUTES,
+      serverApiLevel: OPERATOR_API_LEVEL,
+      companies: [COMPANY, secondCompany],
+      handlers: {
+        "companies.list": () => ({ companies: [COMPANY, secondCompany] }),
+        "agents.list": () => ({ agents: [ADA] }),
+        "tasks.list": (params) => {
+          if (params.company_id === COMPANY.id) {
+            comp1TasksCalls += 1;
+            return { tasks: [existingTask] };
+          }
+          return { tasks: [] };
+        },
+        "routines.list": () => ({ routines: [] }),
+        "connectors.list": () => ({ connectors: [] }),
+        "memory.list": () => ({ pages: [] }),
+        "memory.search": () => ({ hits: [] }),
+        "operator.config_get": () => ENABLED_CONFIG,
+        "operator.ask": () => ({ session_id: "sess-refetch", turn_id: "turn-refetch-1" }),
+      },
+    });
+
+    // Wait for initial Company A cache to populate.
+    await waitFor(() => expect(comp1TasksCalls).toBe(1));
+
+    // Intercept the next Company A tasks.list refetch so it stays in flight while cached data exists.
+    const ws = sockets[0]!;
+    const origOnSend = ws.onSend;
+    ws.onSend = (frame, socket) => {
+      const params = (frame.params ?? {}) as Record<string, unknown>;
+      if (frame.method === "tasks.list" && params.company_id === COMPANY.id) {
+        calls.push({ method: frame.method, params });
+        delayedTasksFrameId = frame.id;
+        return;
+      }
+      origOnSend?.(frame, socket);
+    };
+
+    // Switch A -> B.
+    fireEvent.keyDown(window, { key: "k", ctrlKey: true });
+    const dialogA = await screen.findByRole("dialog", { name: "Search workspace" });
+    await user.type(within(dialogA).getByRole("searchbox"), "Beta Labs{Enter}");
+    expect(window.localStorage.getItem("zerohead.active_company_id")).toBe("comp-2");
+
+    // Switch B -> cached A; ApiProvider invalidates Company A queries so tasks.list refetches
+    // with cached existingTask still present (isPending === false, isFetching === true).
+    fireEvent.keyDown(window, { key: "k", ctrlKey: true });
+    const dialogB = await screen.findByRole("dialog", { name: "Search workspace" });
+    await user.type(within(dialogB).getByRole("searchbox"), `${COMPANY.name}{Enter}`);
+    expect(window.localStorage.getItem("zerohead.active_company_id")).toBe(COMPANY.id);
+    await waitFor(() => expect(delayedTasksFrameId).not.toBeNull());
+
+    // Open Ctrl+K on cached A and type a question matching a newly-created task title.
+    fireEvent.keyDown(window, { key: "k", ctrlKey: true });
+    const dialogA2 = await screen.findByRole("dialog", { name: "Search workspace" });
+    const input = within(dialogA2).getByRole("searchbox");
+    await user.type(input, "Why is billing blocked?");
+
+    // Wait for debounced recall (notes + people) to actually fire and settle with zero hits
+    // while tasks.list background refetch is STILL pending.
+    await waitFor(() =>
+      expect(
+        calls.filter(
+          (c) =>
+            c.method === "memory.search" &&
+            c.params.company_id === COMPANY.id &&
+            c.params.query === "Why is billing blocked?",
+        ).length,
+      ).toBeGreaterThanOrEqual(2),
+    );
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(within(dialogA2).queryByTestId("operator-enter-hint")).toBeNull();
+    expect(within(dialogA2).getByTestId("workspace-local-empty")).toHaveTextContent(
+      "Searching workspace…",
+    );
+
+    // Pressing Enter while the background refetch is in flight must NOT call operator.ask.
+    await user.keyboard("{Enter}");
+    expect(screen.queryByTestId("operator-panel")).toBeNull();
+    expect(calls.filter((c) => c.method === "operator.ask")).toHaveLength(0);
+
+    // Resolve the delayed refetch with the new task; no deferred automatic inference fires,
+    // and Enter now navigates straight to the matching local task.
+    await act(async () => {
+      ws.replyOk(delayedTasksFrameId!, { tasks: [existingTask, delayedBillingTask] });
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(
+      await within(dialogA2).findByRole("link", { name: /#42 Why is billing blocked\?/ }),
+    ).toBeInTheDocument();
+    expect(calls.filter((c) => c.method === "operator.ask")).toHaveLength(0);
+
+    await user.keyboard("{Enter}");
+    await waitFor(() => expect(router.state.location.pathname).toBe("/tasks/task-billing"));
+    expect(calls.filter((c) => c.method === "operator.ask")).toHaveLength(0);
+  });
+
+  it("blocks implicit Enter when a local searchable source fails while keeping local navigation and explicit Ask / Plan available", async () => {
+    const user = userEvent.setup();
+    const { calls, router } = await renderInShell({
+      entry: "/",
+      routes: ROUTES,
+      serverApiLevel: OPERATOR_API_LEVEL,
+      handlers: {
+        "companies.list": () => ({ companies: [COMPANY] }),
+        "agents.list": () => ({ agents: [ADA] }),
+        "tasks.list": () => ({ tasks: [] }),
+        "routines.list": () => {
+          throw new RpcFailure("internal", "Routines unavailable");
+        },
+        "connectors.list": () => ({ connectors: [] }),
+        "memory.list": () => ({ pages: [] }),
+        "memory.search": () => ({ hits: [] }),
+        "operator.config_get": () => ENABLED_CONFIG,
+        "operator.ask": () => ({ session_id: "sess-err", turn_id: "turn-err-1" }),
+      },
+    });
+
+    fireEvent.keyDown(window, { key: "k", ctrlKey: true });
+    const dialog = await screen.findByRole("dialog", { name: "Search workspace" });
+    const input = within(dialog).getByRole("searchbox");
+    await user.type(input, "Why is billing blocked?");
+
+    await waitFor(() =>
+      expect(within(dialog).getByTestId("workspace-local-empty")).toHaveTextContent(
+        "Some workspace results could not be refreshed. Use Ask / Plan or select Ask Operator below.",
+      ),
+    );
+    expect(within(dialog).queryByTestId("operator-enter-hint")).toBeNull();
+
+    // Implicit Enter does NOT trigger inference when a local source failed.
+    await user.keyboard("{Enter}");
+    expect(screen.queryByTestId("operator-panel")).toBeNull();
+    expect(calls.filter((c) => c.method === "operator.ask")).toHaveLength(0);
+
+    // Ordinary local navigation still works despite the failed routines query.
+    await user.clear(input);
+    await user.type(input, "Ada{Enter}");
+    await waitFor(() => expect(router.state.location.pathname).toBe(`/agents/${ADA.id}`));
+    expect(calls.filter((c) => c.method === "operator.ask")).toHaveLength(0);
+
+    // Explicit Ask / Plan still works when the user explicitly opts in.
+    fireEvent.keyDown(window, { key: "k", ctrlKey: true });
+    const dialog2 = await screen.findByRole("dialog", { name: "Search workspace" });
+    await user.type(within(dialog2).getByRole("searchbox"), "Why is billing blocked?");
+    await user.click(within(dialog2).getByTestId("command-bar-ask-plan"));
+    expect(await screen.findByTestId("operator-panel")).toBeInTheDocument();
+    await waitFor(() =>
+      expect(calls.filter((c) => c.method === "operator.ask")).toHaveLength(1),
+    );
+  });
+
+  it("ends an overlapping streaming follow-up cleanly when Apply returns session unavailable, ignores stale events, and recovers for a fresh ask", async () => {
+    const user = userEvent.setup();
+    let askCount = 0;
+    const planBlock = makeProposalBlock("plan-overlap", "active");
+
+    const { calls, emitInstall } = await renderInShell({
+      entry: "/",
+      routes: ROUTES,
+      serverApiLevel: OPERATOR_API_LEVEL,
+      handlers: {
+        "companies.list": () => ({ companies: [COMPANY] }),
+        "agents.list": () => ({ agents: [ADA] }),
+        "tasks.list": () => ({ tasks: [] }),
+        "routines.list": () => ({ routines: [] }),
+        "connectors.list": () => ({ connectors: [] }),
+        "memory.list": () => ({ pages: [] }),
+        "memory.search": () => ({ hits: [] }),
+        "operator.config_get": () => ENABLED_CONFIG,
+        "operator.ask": () => {
+          askCount += 1;
+          if (askCount === 1) return { session_id: "sess-overlap", turn_id: "turn-o-1" };
+          if (askCount === 2) return { session_id: "sess-overlap", turn_id: "turn-o-2" };
+          return { session_id: "sess-fresh-after-overlap", turn_id: "turn-f-1" };
+        },
+        "operator.cancel": () => ({ cancelled: true }),
+        "operator.apply_plan": () => {
+          throw new RpcFailure("conflict", "Operator session or plan unavailable.");
+        },
+      },
+    });
+
+    fireEvent.keyDown(window, { key: "k", ctrlKey: true });
+    await user.click(await screen.findByTestId("command-bar-ask-plan"));
+    const panel = await screen.findByTestId("operator-panel");
+
+    // Turn 1 completes with an active proposal.
+    await user.type(within(panel).getByRole("textbox"), "Plan a billing check{Enter}");
+    await waitFor(() => expect(askCount).toBe(1));
+    await emitInstall("operator.completed", {
+      company_id: COMPANY.id,
+      session_id: "sess-overlap",
+      turn_id: "turn-o-1",
+      text: "Proposed a billing check task.",
+      blocks: [planBlock],
+    });
+    expect(await within(panel).findByTestId(`ui-block-${planBlock.id}`)).toBeInTheDocument();
+
+    // Start follow-up Turn 2 and receive an initial streaming delta (Stop is visible, composer disabled).
+    await user.type(within(panel).getByRole("textbox"), "Also check overdue invoices{Enter}");
+    await waitFor(() => expect(askCount).toBe(2));
+    await emitInstall("operator.delta", {
+      company_id: COMPANY.id,
+      session_id: "sess-overlap",
+      turn_id: "turn-o-2",
+      text: "Checking overdue invoices… ",
+    });
+    expect(within(panel).getByRole("button", { name: "Stop" })).toBeInTheDocument();
+    expect(within(panel).getByRole("textbox")).toBeDisabled();
+
+    // Click Apply on Turn 1's proposal while Turn 2 is still streaming -> server returns conflict.
+    await user.click(within(panel).getByRole("button", { name: /^Apply / }));
+
+    // Streaming ends immediately: Stop disappears, best-effort cancel was sent, composer recovers.
+    await waitFor(() =>
+      expect(within(panel).queryByRole("button", { name: "Stop" })).toBeNull(),
+    );
+    expect(within(panel).queryByTestId("operator-turn-streaming")).toBeNull();
+    expect(within(panel).getByRole("textbox")).not.toBeDisabled();
+    expect(within(panel).getByTestId("operator-session-expired")).toBeInTheDocument();
+    expect(within(panel).getByTestId(`ui-block-${planBlock.id}`)).toHaveTextContent(
+      /Proposal expired/,
+    );
+    expect(calls.filter((c) => c.method === "operator.cancel")).toEqual([
+      {
+        method: "operator.cancel",
+        params: { session_id: "sess-overlap", turn_id: "turn-o-2" },
+      },
+    ]);
+
+    // Stale completion/delta events from the expired turn must be ignored.
+    await emitInstall("operator.delta", {
+      company_id: COMPANY.id,
+      session_id: "sess-overlap",
+      turn_id: "turn-o-2",
+      text: "STALE_DELTA_SHOULD_NOT_APPEAR",
+    });
+    await emitInstall("operator.completed", {
+      company_id: COMPANY.id,
+      session_id: "sess-overlap",
+      turn_id: "turn-o-2",
+      text: "STALE_COMPLETION_SHOULD_NOT_APPEAR",
+      blocks: [],
+    });
+    expect(panel).not.toHaveTextContent("STALE_DELTA_SHOULD_NOT_APPEAR");
+    expect(panel).not.toHaveTextContent("STALE_COMPLETION_SHOULD_NOT_APPEAR");
+
+    // A fresh ask succeeds in a new session (without session_id).
+    await user.type(within(panel).getByRole("textbox"), "What is blocked now?{Enter}");
+    await waitFor(() => expect(askCount).toBe(3));
+    const freshAsk = calls.filter((c) => c.method === "operator.ask")[2]!;
+    expect(freshAsk.params.session_id).toBeUndefined();
+    await emitInstall("operator.completed", {
+      company_id: COMPANY.id,
+      session_id: "sess-fresh-after-overlap",
+      turn_id: "turn-f-1",
+      text: "Fresh answer succeeded.",
+      blocks: [],
+    });
+    expect(await within(panel).findByText("Fresh answer succeeded.")).toBeInTheDocument();
+  });
+
+  it("recovers composer and preserves prior uncertain apply warning when Apply conflicts during a pending follow-up ask", async () => {
+    const user = userEvent.setup();
+    let askCount = 0;
+    let pendingFollowUpAskFrameId: string | null = null;
+    const plan1 = makeProposalBlock("plan-uncertain-overlap", "active");
+    const plan2 = makeProposalBlock("plan-conflict-overlap", "active");
+
+    const { calls, emitInstall, sockets } = await renderInShell({
+      entry: "/",
+      routes: ROUTES,
+      serverApiLevel: OPERATOR_API_LEVEL,
+      handlers: {
+        "companies.list": () => ({ companies: [COMPANY] }),
+        "agents.list": () => ({ agents: [ADA] }),
+        "tasks.list": () => ({ tasks: [] }),
+        "routines.list": () => ({ routines: [] }),
+        "connectors.list": () => ({ connectors: [] }),
+        "memory.list": () => ({ pages: [] }),
+        "memory.search": () => ({ hits: [] }),
+        "operator.config_get": () => ENABLED_CONFIG,
+        "operator.ask": () => {
+          askCount += 1;
+          if (askCount === 1) return { session_id: "sess-pend", turn_id: "turn-p-1" };
+          return { session_id: "sess-pend-fresh", turn_id: "turn-pf-1" };
+        },
+        "operator.cancel": () => ({ cancelled: true }),
+        "operator.apply_plan": (params) => {
+          if (params.plan_id === plan1.id) {
+            throw new RpcFailure(
+              "internal",
+              "Request timed out after 30s. Your change may have been saved.",
+            );
+          }
+          throw new RpcFailure("conflict", "Operator session or plan unavailable.");
+        },
+      },
+    });
+
+    // Hold the 2nd operator.ask on the wire until after Apply conflicts.
+    const ws = sockets[0]!;
+    const origOnSend = ws.onSend;
+    ws.onSend = (frame, socket) => {
+      const params = (frame.params ?? {}) as Record<string, unknown>;
+      if (frame.method === "operator.ask" && askCount === 1 && !pendingFollowUpAskFrameId) {
+        askCount += 1;
+        calls.push({ method: frame.method, params });
+        pendingFollowUpAskFrameId = frame.id;
+        return;
+      }
+      origOnSend?.(frame, socket);
+    };
+
+    fireEvent.keyDown(window, { key: "k", ctrlKey: true });
+    await user.click(await screen.findByTestId("command-bar-ask-plan"));
+    const panel = await screen.findByTestId("operator-panel");
+
+    await user.type(within(panel).getByRole("textbox"), "Propose two plans{Enter}");
+    await waitFor(() => expect(askCount).toBe(1));
+    await emitInstall("operator.completed", {
+      company_id: COMPANY.id,
+      session_id: "sess-pend",
+      turn_id: "turn-p-1",
+      text: "Two plans ready.",
+      blocks: [plan1, plan2],
+    });
+
+    // Apply plan 1 -> times out with uncertain outcome warning.
+    const card1 = await within(panel).findByTestId(`ui-block-${plan1.id}`);
+    await user.click(within(card1).getByRole("button", { name: /^Apply / }));
+    expect(
+      await within(card1).findByTestId("proposal-uncertain-outcome"),
+    ).toBeInTheDocument();
+
+    // Start follow-up Turn 2 whose operator.ask stays pending on the wire.
+    await user.type(within(panel).getByRole("textbox"), "Follow-up pending ask{Enter}");
+    await waitFor(() => expect(pendingFollowUpAskFrameId).not.toBeNull());
+    expect(within(panel).getByRole("button", { name: "Stop" })).toBeInTheDocument();
+    expect(within(panel).getByRole("textbox")).toBeDisabled();
+
+    // Click Apply on plan 2 -> returns session unavailable conflict.
+    const card2 = within(panel).getByTestId(`ui-block-${plan2.id}`);
+    await user.click(within(card2).getByRole("button", { name: /^Apply / }));
+
+    // Stop disappears, composer recovers, plan 1 keeps its uncertain warning, plan 2 expires.
+    await waitFor(() =>
+      expect(within(panel).queryByRole("button", { name: "Stop" })).toBeNull(),
+    );
+    expect(within(panel).queryByTestId("operator-turn-streaming")).toBeNull();
+    expect(within(panel).getByRole("textbox")).not.toBeDisabled();
+    expect(
+      within(within(panel).getByTestId(`ui-block-${plan1.id}`)).getByTestId(
+        "proposal-uncertain-outcome",
+      ),
+    ).toBeInTheDocument();
+    expect(within(panel).getByTestId(`ui-block-${plan2.id}`)).toHaveTextContent(
+      /Proposal expired/,
+    );
+
+    // When the stale pending follow-up ask finally resolves, it is cancelled best-effort and ignored.
+    await act(async () => {
+      ws.replyOk(pendingFollowUpAskFrameId!, { session_id: "sess-pend", turn_id: "turn-p-2" });
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(calls.filter((c) => c.method === "operator.cancel")).toEqual([
+      {
+        method: "operator.cancel",
+        params: { session_id: "sess-pend", turn_id: "turn-p-2" },
+      },
+    ]);
+    expect(within(panel).queryByRole("button", { name: "Stop" })).toBeNull();
+    expect(within(panel).getByRole("textbox")).not.toBeDisabled();
+
+    // A fresh question works cleanly in a new session.
+    await user.type(within(panel).getByRole("textbox"), "Fresh start?{Enter}");
+    await waitFor(() => expect(askCount).toBe(3));
+    await emitInstall("operator.completed", {
+      company_id: COMPANY.id,
+      session_id: "sess-pend-fresh",
+      turn_id: "turn-pf-1",
+      text: "Recovered cleanly.",
+      blocks: [],
+    });
+    expect(await within(panel).findByText("Recovered cleanly.")).toBeInTheDocument();
   });
 });

@@ -1,3 +1,4 @@
+import { useQueryClient } from "@tanstack/react-query";
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   BookOpen,
@@ -18,6 +19,7 @@ import {
   X,
 } from "lucide-react";
 import { Link, NavLink, Outlet, useLocation, useNavigate } from "react-router";
+import { queryKeys } from "../api/events";
 import {
   useCostsSummary,
   useInbox,
@@ -142,12 +144,19 @@ export function AppShell({ companies }: { companies: Company[] }) {
   const location = useLocation();
   const navigate = useNavigate();
 
+  const queryClient = useQueryClient();
   const state = useAgentsState(activeCompanyId);
   const { result } = state;
   useAgentsStateAttribute(activeCompanyId ? (result?.state ?? null) : null);
   useAgentsStateTab(activeCompanyId ? result : null);
 
   const tasksQuery = useTasks(activeCompanyId);
+  const agentsInvalidated = Boolean(
+    activeCompanyId && queryClient.getQueryState(queryKeys.agents(activeCompanyId))?.isInvalidated,
+  );
+  const tasksInvalidated = Boolean(
+    activeCompanyId && queryClient.getQueryState(queryKeys.tasks(activeCompanyId))?.isInvalidated,
+  );
   const pagesQuery = useMemoryPages(activeCompanyId);
   // Projects are loaded here so the new-task form opens with them ready.
   useProjects(activeCompanyId);
@@ -607,8 +616,20 @@ export function AppShell({ companies }: { companies: Company[] }) {
             navigation={navItems}
             agents={state.agents}
             tasks={tasks ?? []}
-            agentsLoading={Boolean(activeCompanyId) && state.agentsPending}
-            tasksLoading={Boolean(activeCompanyId) && tasksQuery.isPending}
+            agentsLoading={
+              Boolean(activeCompanyId) &&
+              (state.agentsPending ||
+                state.agentsFetching ||
+                (!state.agentsError && agentsInvalidated))
+            }
+            agentsError={Boolean(activeCompanyId) && state.agentsError}
+            tasksLoading={
+              Boolean(activeCompanyId) &&
+              (tasksQuery.isPending ||
+                tasksQuery.fetchStatus !== "idle" ||
+                (!tasksQuery.isError && tasksInvalidated))
+            }
+            tasksError={Boolean(activeCompanyId) && tasksQuery.isError}
             openRequest={commandBarRequest}
             onConsumeOpenRequest={consumeCommandBarRequest}
           />

@@ -1,3 +1,4 @@
+import { useQueryClient } from "@tanstack/react-query";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ChevronRight,
@@ -10,6 +11,7 @@ import {
   Search,
 } from "lucide-react";
 import { Link, useLocation, useNavigate } from "react-router";
+import { queryKeys } from "../api/events";
 import {
   useCompanies,
   useConnectors,
@@ -59,9 +61,10 @@ interface RecallState {
   companyId: CompanyId | null;
   query: string;
   hits: MemorySearchHit[];
+  failed: boolean;
 }
 
-const EMPTY_RECALL: RecallState = { companyId: null, query: "", hits: [] };
+const EMPTY_RECALL: RecallState = { companyId: null, query: "", hits: [], failed: false };
 
 function isRecallPath(path: string): boolean {
   if (!path.startsWith("notes/") && !path.startsWith("people/")) return false;
@@ -103,7 +106,9 @@ interface WorkspaceBarProps {
   agents: Agent[];
   tasks: Task[];
   agentsLoading?: boolean;
+  agentsError?: boolean;
   tasksLoading?: boolean;
+  tasksError?: boolean;
   openRequest?: CommandBarOpenRequest | null;
   onConsumeOpenRequest?: (seq: number) => void;
 }
@@ -119,10 +124,13 @@ export function WorkspaceBar({
   agents,
   tasks,
   agentsLoading = false,
+  agentsError = false,
   tasksLoading = false,
+  tasksError = false,
   openRequest,
   onConsumeOpenRequest,
 }: WorkspaceBarProps) {
+  const queryClient = useQueryClient();
   const { client, connection } = useApi();
   const switchCompany = useSwitchCompany();
   const { pathname } = useLocation();
@@ -157,7 +165,7 @@ export function WorkspaceBar({
 
   const server = connection.server;
   const canCapture = !!companyId && hasQuickCapture(server);
-  const canRecall = !!companyId && hasNoteRecall(server);
+  const canRecall = !!companyId && connection.state === "connected" && hasNoteRecall(server);
   const operatorSupported = hasOperator(server);
   const searchOpen = dialog === "search";
 
@@ -180,6 +188,13 @@ export function WorkspaceBar({
     canRecall &&
     trimmedQuery.length >= 2 &&
     (recallState.companyId !== companyId || recallState.query !== trimmedQuery);
+  const recallFailed =
+    searchOpen &&
+    drawerMode === "search" &&
+    canRecall &&
+    trimmedQuery.length >= 2 &&
+    !recallPending &&
+    recallState.failed;
   const visibleRecallHits =
     searchOpen &&
     drawerMode === "search" &&
@@ -336,8 +351,12 @@ export function WorkspaceBar({
       ]).then((outcomes) => {
         if (cancelled || seq !== recallSeq.current) return;
         const byPath = new Map<string, MemorySearchHit>();
+        let anyFailed = false;
         for (const outcome of outcomes) {
-          if (outcome.status !== "fulfilled") continue;
+          if (outcome.status !== "fulfilled") {
+            anyFailed = true;
+            continue;
+          }
           for (const hit of outcome.value.hits) {
             if (!isRecallPath(hit.path)) continue;
             const prev = byPath.get(hit.path);
@@ -355,7 +374,12 @@ export function WorkspaceBar({
             return a.path.localeCompare(b.path);
           })
           .slice(0, MAX_RECALL_HITS);
-        setRecallState({ companyId: targetCompanyId, query: targetQuery, hits: merged });
+        setRecallState({
+          companyId: targetCompanyId,
+          query: targetQuery,
+          hits: merged,
+          failed: anyFailed,
+        });
       });
     }, RECALL_DEBOUNCE_MS);
     return () => {
@@ -723,17 +747,38 @@ export function WorkspaceBar({
     return null;
   }, [trimmedQuery, quickActions, matchedLocal, visibleRecallHits]);
 
+  const isSourceLoading = (
+    q: { isPending: boolean; isError: boolean; fetchStatus: "fetching" | "paused" | "idle" },
+    key: readonly unknown[],
+  ) =>
+    q.isPending ||
+    q.fetchStatus !== "idle" ||
+    (!q.isError && Boolean(queryClient.getQueryState(key)?.isInvalidated));
+
   const localSourcesLoading =
     searchOpen &&
     drawerMode === "search" &&
     connection.state === "connected" &&
-    (companiesQuery.isPending ||
+    (isSourceLoading(companiesQuery, queryKeys.companies()) ||
       (Boolean(companyId) &&
         (agentsLoading ||
           tasksLoading ||
-          (hasRoutines(server) && routinesQuery.isPending) ||
-          connectorsQuery.isPending ||
-          memoryPagesQuery.isPending)));
+          (hasRoutines(server) && isSourceLoading(routinesQuery, queryKeys.routines(companyId!))) ||
+          isSourceLoading(connectorsQuery, queryKeys.connectors(companyId!)) ||
+          isSourceLoading(memoryPagesQuery, queryKeys.memoryPages(companyId!)))));
+
+  const localSourcesFailed =
+    searchOpen &&
+    drawerMode === "search" &&
+    connection.state === "connected" &&
+    !localSourcesLoading &&
+    (companiesQuery.isError ||
+      (Boolean(companyId) &&
+        (agentsError ||
+          tasksError ||
+          (hasRoutines(server) && routinesQuery.isError) ||
+          connectorsQuery.isError ||
+          memoryPagesQuery.isError)));
 
   const operatorEnterIntent = useMemo(
     () => classifyOperatorIntent(trimmedQuery),
@@ -741,10 +786,12 @@ export function WorkspaceBar({
   );
 
   // Single source of truth for both Enter dispatch and the visible "Enter" affordance.
-  // Both questions and natural-language instructions require local lookups (local lists and
-  // debounced notes/people recall) to settle with zero matches before Enter submits to Operator.
+  // Both questions and natural-language instructions require every searchable local source
+  // (including background refetches after company switches and debounced notes/people recall)
+  // to be fresh and healthy with zero matches before Enter submits to Operator.
   // Never queues deferred automatic inference after results arrive.
-  const localLookupReady = !recallPending && !localSourcesLoading;
+  const localLookupReady =
+    !recallPending && !recallFailed && !localSourcesLoading && !localSourcesFailed;
   const enterWillAskOperator =
     operatorReady &&
     trimmedQuery.length > 0 &&
@@ -886,15 +933,19 @@ export function WorkspaceBar({
 
         {!hasAnyLocal ? (
           <p role="status" data-testid="workspace-local-empty">
-            {!localLookupReady
-              ? localSourcesLoading
-                ? "Searching workspace…"
-                : "Searching notes and people…"
-              : enterWillAskOperator
-                ? "No local matches. Press Enter to ask Operator."
-                : operatorReady
-                  ? "No local matches. Use Ask / Plan or select Ask Operator below."
-                  : "No matches found."}
+            {localSourcesLoading
+              ? "Searching workspace…"
+              : recallPending
+                ? "Searching notes and people…"
+                : localSourcesFailed || recallFailed
+                  ? operatorReady
+                    ? "Some workspace results could not be refreshed. Use Ask / Plan or select Ask Operator below."
+                    : "No local matches. Some workspace results could not be refreshed."
+                  : enterWillAskOperator
+                    ? "No local matches. Press Enter to ask Operator."
+                    : operatorReady
+                      ? "No local matches. Use Ask / Plan or select Ask Operator below."
+                      : "No matches found."}
           </p>
         ) : (
           <>
