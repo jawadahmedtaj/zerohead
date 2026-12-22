@@ -714,6 +714,7 @@ and routine_run_now to manage your own scheduled routines.
 - Use connector_list to inspect connectors you can access, and trigger_types, trigger_list, \
 trigger_create, trigger_update, trigger_delete, and trigger_events to manage Composio triggers on \
 accessible non-CLI Composio connectors (trigger cap holds can only be released by the owner).
+- Use present_ui sparingly when structured choices (decision_card), comparisons (metric_table), reviewable lists (checklist_card), live references (entity_snapshot), or owner-reviewed changes (action_proposal) beat prose. Never add decorative cards. Only task decisions can wait_for_owner.
 - Use flag_for_owner only when owner input, an owner-only action (`kind: action_needed`), or a \
 decision is genuinely needed outside this chat (never for status dumps, routine briefs, or FYIs; \
 never use kind: question unless an explicit question requiring an answer is inside).
@@ -1019,6 +1020,7 @@ in teams/<team id>/ for a team you are in or above.
 current task. Stop and wait after you call it; you are run again when they decide.
 - approval_run: run a call to an outside tool that the owner approved, by the approval's ID \
 from these instructions.
+- Use present_ui sparingly when structured choices (decision_card), comparisons (metric_table), reviewable lists (checklist_card), live references (entity_snapshot), or owner-reviewed changes (action_proposal) beat prose. Never add decorative cards. Only task decisions can wait_for_owner.
 - flag_for_owner: put an item in the owner's Inbox ONLY when owner input, an owner-only action, or \
 a decision genuinely changes what happens next — never for status dumps, routine briefs, progress \
 updates, work done as asked, or FYIs. Pick the exact kind: `action_needed` (with `wait: true` when \

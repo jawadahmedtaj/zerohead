@@ -193,7 +193,7 @@ mod tests {
     fn upgrading_company_db_to_0037_defaults_existing_agents_off() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("company.sqlite");
-        let conn = db::open(&path, &MIGRATIONS[..MIGRATIONS.len() - 1]).unwrap();
+        let conn = db::open(&path, &MIGRATIONS[..36]).unwrap();
         conn.execute(
             "INSERT INTO agents (id, name, title, adapter, instructions, created_at, updated_at)
              VALUES ('a1', 'Ada', 'Engineer', 'claude_code', '', 1, 1)",

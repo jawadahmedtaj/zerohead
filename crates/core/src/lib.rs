@@ -31,6 +31,7 @@ pub mod standalone_chat;
 pub mod teams;
 pub mod templates;
 pub mod triggers;
+pub mod ui_blocks;
 pub mod update;
 pub mod worktrees;
 
@@ -68,6 +69,7 @@ pub use standalone_chat::*;
 pub use teams::*;
 pub use templates::*;
 pub use triggers::*;
+pub use ui_blocks::*;
 pub use update::*;
 pub use worktrees::*;
 

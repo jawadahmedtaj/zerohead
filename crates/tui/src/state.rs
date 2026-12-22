@@ -2876,6 +2876,8 @@ impl AppState {
             | InstallEvent::StandaloneChatUpdated { .. }
             | InstallEvent::StandaloneChatDelta { .. }
             | InstallEvent::StandaloneChatDeleted { .. }
+            | InstallEvent::StandaloneChatUiBlockCreated { .. }
+            | InstallEvent::StandaloneChatUiBlockUpdated { .. }
             | InstallEvent::StandaloneChatAttachmentCreated { .. }
             | InstallEvent::StandaloneChatAttachmentDeleted { .. }
             | InstallEvent::HarnessCommandsUpdated { .. }
@@ -6299,6 +6301,7 @@ impl AppState {
                 }
                 EventSideEffect::None
             }
+            Event::UiBlockCreated { .. } | Event::UiBlockUpdated { .. } => EventSideEffect::None,
             Event::AttachmentCreated { attachment } => {
                 let task_id = attachment.task_id.clone();
                 browse::upsert_attachment(&mut self.browse, (**attachment).clone());
@@ -6624,6 +6627,8 @@ impl AppState {
             | InstallEvent::StandaloneChatDeleted { .. } => {
                 self.standalone_chat.apply_install_event(&frame.event);
             }
+            InstallEvent::StandaloneChatUiBlockCreated { .. }
+            | InstallEvent::StandaloneChatUiBlockUpdated { .. } => {}
             InstallEvent::StandaloneChatAttachmentCreated { chat_id, .. } => {
                 self.standalone_chat.apply_install_event(&frame.event);
                 if !self.computers.is_remote()

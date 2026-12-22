@@ -26,6 +26,7 @@ mod slash;
 mod standalone_chat;
 mod templates;
 mod triggers;
+mod ui_blocks;
 pub mod update;
 pub mod voice;
 mod voice_install;
