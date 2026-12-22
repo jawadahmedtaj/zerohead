@@ -176,11 +176,15 @@ Agentic GUI Phase 2 backend (API level 65, instance migration
 configure the operator. Only connected `pi` 1.7.0 with an install key and
 `openrouter/vendor/model` is eligible. Keep the separate runner, isolated
 environment and eight-tool inspector listener separate from agent sessions and
-`/mcp`. Drawer sessions, plans and events belong to one socket and company.
+`/mcp`. With extension discovery disabled, load only `builtin:mcp`. Keep the
+exact direct tool list in both the launch arguments and private MCP config,
+with codemode, tool search and both retry layers disabled. Meter usage through
+process shutdown. Drawer sessions, plans and events belong to one socket and company.
 Only `operator.apply_plan` claims and executes proposals. Hiring requires an
 employee proposer. Reservations count toward company budgets and the rolling
 install limit even after cancellation. Test with
-`cargo test -p zerohead-server --test operator` (includes a 45-second timeout).
+`cargo test -p zerohead-server --test operator` (includes a 45-second timeout)
+and `cargo test -p zerohead-engine --lib operator::` (controlled clock).
 
 ## Repo layout
 

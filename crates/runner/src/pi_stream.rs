@@ -282,7 +282,7 @@ impl StreamParser for Parser {
     }
 }
 
-fn assistant_text(msg: &Value) -> Option<String> {
+pub(super) fn assistant_text(msg: &Value) -> Option<String> {
     match &msg["content"] {
         Value::String(text) if !text.is_empty() => Some(text.clone()),
         Value::Array(blocks) => {

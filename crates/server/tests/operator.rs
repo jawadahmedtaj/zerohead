@@ -247,7 +247,9 @@ async fn failed_and_cancelled_turns_are_metered_once() {
         2
     );
     let costs = c.ok("costs.summary", json!({"company_id":id})).await;
-    assert_eq!(costs["rows"][0]["estimated_cost_e7"], 10000000);
+    // Failure emitted no usage. Cancellation reported one priced message.
+    assert_eq!(costs["rows"][0]["estimated_cost_e7"], 5000000);
+    assert_eq!(costs["rows"][0]["cost_e7"], 123000);
     server.stop().await;
 }
 
@@ -278,5 +280,116 @@ async fn hard_stop_and_timeout_do_not_retry() {
     assert!((44..55).contains(&start.elapsed().as_secs()));
     assert!(!dir.exists());
     assert_eq!(server.server.store().operator_count(now_ms()).unwrap(), 1);
+    server.stop().await;
+}
+
+#[tokio::test]
+async fn final_message_replaces_deltas_and_mixed_charges_survive() {
+    let (server, mut c, id) = setup(2).await;
+    c.ok("operator.ask", json!({"company_id":id,"prompt":"mixed"}))
+        .await;
+    let delta = c.event_named("operator.delta").await;
+    assert!(
+        delta["data"]["text"]
+            .as_str()
+            .unwrap()
+            .starts_with("draft ")
+    );
+    assert_eq!(answer(&mut c).await["text"], "Final answer");
+    let costs = c.ok("costs.summary", json!({"company_id":id})).await;
+    let row = &costs["rows"][0];
+    assert_eq!(row["source"], "operator");
+    assert_eq!(row["cost_e7"], 123000);
+    assert_eq!(row["unpriced_input_tokens"], 11);
+    assert_eq!(row["unpriced_output_tokens"], 5);
+    assert_eq!(row["estimated_cost_e7"], 0);
+
+    c.ok("operator.ask", json!({"company_id":id,"prompt":"reject"}))
+        .await;
+    assert_eq!(
+        c.event_named("operator.failed").await["data"]["message"],
+        "Operator turn failed."
+    );
+    let costs = c.ok("costs.summary", json!({"company_id":id})).await;
+    assert_eq!(costs["rows"][0]["cost_e7"], 123000 + 123000 + 10000);
+    assert_eq!(costs["rows"][0]["estimated_cost_e7"], 0);
+    server.stop().await;
+}
+
+#[tokio::test]
+async fn projections_exclude_seeded_credentials_and_private_settings() {
+    let (server, mut c, id) = setup(1).await;
+    let env = zerohead_store::new_token();
+    let header = zerohead_store::new_token();
+    let credential = zerohead_store::new_token();
+    let model = zerohead_store::new_token();
+    let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+        .await
+        .unwrap();
+    let url = format!("http://{}/private-location", listener.local_addr().unwrap());
+    c.ok(
+        "connectors.create",
+        json!({"company_id":id,"slug":"reports","name":"Private connector","url":url,
+        "auth":{"type":"bearer"},"credential":credential}),
+    )
+    .await;
+    c.ok(
+        "companies.update_settings",
+        json!({"company_id":id,
+        "default_fallback_chain":[{"adapter":"pi","model":model}]}),
+    )
+    .await;
+    for (name, adapter, config) in [
+        ("Local worker", "pi", json!({"env":{"API_KEY":env}})),
+        (
+            "Web worker",
+            "http",
+            json!({"url":url,"headers":{"Authorization":header}}),
+        ),
+    ] {
+        c.ok(
+            "agents.create",
+            json!({"company_id":id,"name":name,"title":"Analyst",
+            "paused":true,"adapter":adapter,"adapter_config":config}),
+        )
+        .await;
+    }
+    c.ok("operator.ask", json!({"company_id":id,"prompt":"inspect"}))
+        .await;
+    let mut observed = String::new();
+    loop {
+        let event = c.event().await;
+        if !event["event"].as_str().unwrap().starts_with("operator.") {
+            continue;
+        }
+        observed.push_str(&event.to_string());
+        assert_ne!(event["event"], "operator.failed");
+        if event["event"] == "operator.completed" {
+            break;
+        }
+    }
+    // The fake echoes all seven reads. Check presence as well as absence.
+    for public in [
+        "reports",
+        "Local worker",
+        "Web worker",
+        "agents_hire_without_approval",
+    ] {
+        assert!(observed.contains(public), "missing {public}");
+    }
+    for excluded in [
+        &env,
+        &header,
+        &credential,
+        &model,
+        &url,
+        "private-location",
+        "default_fallback_chain",
+        "Authorization",
+        "API_KEY",
+        "Private connector",
+    ] {
+        assert!(!observed.contains(excluded));
+    }
     server.stop().await;
 }

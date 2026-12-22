@@ -119,6 +119,8 @@ fn probe(args: &[String]) -> Option<ExitCode> {
                 .and_then(|p| p.file_stem().map(|s| s == "operator-pi"))
                 == Some(true)
             {
+                assert!(std::env::var_os("OPENROUTER_API_KEY").is_none());
+                assert!(std::env::var_os("ZEROHEAD_MCP_TOKEN").is_none());
                 println!("1.7.0");
             } else {
                 println!("fake-agent 1.0.0 (stand-in)");
@@ -2497,33 +2499,118 @@ fn expand_cursor_env(input: &str) -> Result<String, String> {
 /// Exercise the inspector over its actual private transport without a provider.
 fn operator(args: &[String]) -> Result<ExitCode, String> {
     let prompt = read_prompt();
-    for flag in [
-        "--no-approve",
-        "--no-context-files",
-        "--no-themes",
-        "--no-skills",
-        "--no-extensions",
-        "--no-prompt-templates",
-        "--no-session",
+    let tools = [
+        "inspect_overview",
+        "inspect_agents",
+        "inspect_tasks",
+        "inspect_spend",
+        "inspect_routines",
+        "inspect_connectors",
+        "inspect_settings",
+        "emit_operator_plan",
+    ];
+    let allowed = tools.map(|name| format!("mcp__zerohead__{name}")).join(",");
+    let private = value_of(args, "--agent-dir").unwrap();
+    let dir = std::path::Path::new(private);
+    let system = value_of(args, "--system-prompt").unwrap();
+    assert!(system.starts_with("Answer the owner's question"));
+    let expected = [
+        "--mode",
+        "json",
+        "--print",
         "--offline",
-    ] {
-        assert!(args.iter().any(|s| s == flag));
+        "--no-session",
+        "--no-approve",
+        "--no-builtin-tools",
+        "--no-extensions",
+        "--extension",
+        "builtin:mcp",
+        "--exclude-tools",
+        "codemode,tool_search",
+        "--no-skills",
+        "--no-prompt-templates",
+        "--no-themes",
+        "--no-context-files",
+        "--tools",
+        &allowed,
+        "--agent-dir",
+        private,
+        "--model",
+        "openrouter/vendor/model",
+        "--system-prompt",
+        system,
+    ];
+    assert!(args == expected);
+    let paths = [
+        "HOME",
+        "USERPROFILE",
+        "XDG_CONFIG_HOME",
+        "XDG_CACHE_HOME",
+        "XDG_DATA_HOME",
+        "APPDATA",
+        "LOCALAPPDATA",
+        "TMPDIR",
+        "TMP",
+        "TEMP",
+        "PI_CODING_AGENT_DIR",
+    ];
+    for name in paths {
+        assert!(std::env::var(name).as_deref() == Ok(private));
     }
-    for key in [
-        "ZEROHEAD_AGENT_SESSION",
-        "ZEROHEAD_BIN",
-        "HTTP_PROXY",
-        "NODE_OPTIONS",
-        "CARGO_HOME",
-    ] {
-        assert!(std::env::var_os(key).is_none());
+    for (key, _) in std::env::vars_os() {
+        let key = key.to_str().unwrap();
+        assert!(
+            paths.contains(&key)
+                || matches!(key, "PATH" | "OPENROUTER_API_KEY" | "ZEROHEAD_MCP_TOKEN")
+                || cfg!(windows) && key.eq_ignore_ascii_case("SystemRoot")
+        );
     }
+    let path = std::env::var_os("PATH").unwrap();
+    assert_eq!(std::env::split_paths(&path).count(), 1);
+    assert_eq!(
+        std::fs::canonicalize(path).unwrap(),
+        std::env::current_exe()
+            .unwrap()
+            .parent()
+            .unwrap()
+            .canonicalize()
+            .unwrap()
+    );
+    assert_eq!(
+        std::env::current_dir().unwrap().canonicalize().unwrap(),
+        dir.join("work").canonicalize().unwrap()
+    );
     assert_eq!(std::fs::read_dir(".").unwrap().count(), 0);
-    let dir = std::path::Path::new(value_of(args, "--agent-dir").unwrap());
-    let settings: Value =
-        serde_json::from_str(&std::fs::read_to_string(dir.join("settings.json")).unwrap()).unwrap();
-    assert_eq!(settings["retry"]["enabled"], false);
+    let read = |name: &str| -> Value {
+        serde_json::from_slice(&std::fs::read(dir.join(name)).unwrap()).unwrap()
+    };
+    assert!(
+        read("settings.json")
+            == json!({
+                "defaultTools": [], "packages": [], "compaction": {"enabled": false},
+                "retry": {"enabled": false, "maxRetries": 0, "provider": {"maxRetries": 0}}
+            })
+    );
     let mcp = Mcp::from_pi_args(args)?;
+    let mut exposure = json!({"*":"hidden"});
+    for name in tools {
+        exposure[name] = json!("direct");
+    }
+    assert!(mcp.url.starts_with("http://127.0.0.1:") && mcp.url.ends_with("/inspector"));
+    assert!(
+        read("mcp.json")
+            == json!({
+                "autoEnableCodemode":false,
+                "mcpServers":{"zerohead":{
+                    "type":"http","url":mcp.url,"headers":{"Authorization":"Bearer ${ZEROHEAD_MCP_TOKEN}"},
+                    "exposure":"direct","toolExposure":exposure
+                }}
+            })
+    );
+    assert!(mcp.token().starts_with("oi_"));
+    for secret in [mcp.token(), std::env::var("OPENROUTER_API_KEY").unwrap()] {
+        assert!(!secret.is_empty() && args.iter().all(|arg| !arg.contains(&secret)));
+    }
     let wrong = Mcp {
         url: mcp.url.clone(),
         authorization: "Bearer wrong".into(),
@@ -2575,6 +2662,31 @@ fn operator(args: &[String]) -> Result<ExitCode, String> {
     }
     let question = prompt.rsplit("Owner question:\n").next().unwrap().trim();
     pi_start();
+    if matches!(question, "mixed" | "hang" | "reject") {
+        emit(
+            json!({"type":"message_end","message":{"role":"assistant","stopReason":"toolUse",
+            "content":[],"usage":{"input":10,"output":2,"cost":{"total":0.0123}}}}),
+        );
+        if question == "reject" {
+            // Rejection of this text must still drain its paired usage event.
+            emit(
+                json!({"type":"message_end","message":{"role":"assistant","stopReason":"stop",
+                "content":"x".repeat(33000),"usage":{"input":3,"output":1,"cost":{"total":0.001}}}}),
+            );
+            return Ok(hang(Format::Pi));
+        }
+        if question == "mixed" {
+            std::thread::sleep(Duration::from_millis(110));
+            emit(json!({"type":"message_update","assistantMessageEvent":{
+                "type":"text_delta","delta":"draft ".repeat(100)}}));
+            emit(
+                json!({"type":"message_end","message":{"role":"assistant","stopReason":"stop",
+                "content":[{"type":"text","text":"Final answer"}],"usage":{"input":11,"output":5}}}),
+            );
+            pi_settle(false);
+            return Ok(ExitCode::SUCCESS);
+        }
+    }
     if question == "hang" {
         std::thread::sleep(Duration::from_millis(100));
         pi_text(
