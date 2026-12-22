@@ -1,7 +1,7 @@
 //! End-to-end integration tests for PR 2 of Zerohead's Native Managed Browser (`plan/49`,
 //! `API_LEVEL = 62`):
 //! - Per-agent `browser_enabled` enforcement on `tools/list`, `tools/call`, and `agents.{create,update}`
-//! - Standalone Chat preserving `RunSpec.mcp = None`
+//! - Standalone Chat excluding browser tools
 //! - All 13 governed `browser_*` MCP tools over a deterministic mock CDP WebSocket server
 //! - Approval-gate enforcement across `Off`, `ConsequentialWrites`, and `AllWrites` + `approval_run`
 //! - `Actor::Agent` activity-log audit trail
@@ -635,8 +635,7 @@ async fn api_level_62_and_agent_browser_enabled_scoping_and_standalone_chat_isol
         "toggling browser_enabled off must immediately reject calls"
     );
 
-    // 4. Standalone Chat preserves RunSpec.mcp = None even when linked to a company with
-    //    browser_enabled agents (never exposes MCP or browser_* tools).
+    // 4. Chat memory grants never inherit the company agents’ browser permissions.
     let chat = client
         .ok(
             "standalone_chat.create",
@@ -667,7 +666,7 @@ async fn api_level_62_and_agent_browser_enabled_scoping_and_standalone_chat_isol
         }
     }
     // Confirm HoldingAdapter (which intercepts company MCP runs) received zero runs from
-    // Standalone Chat, and no MCP token was minted for it.
+    // Standalone Chat, which uses a separate memory-only endpoint grant.
     assert!(
         specs.try_recv().is_err(),
         "Standalone Chat must not invoke company engine MCP runs"
@@ -678,7 +677,7 @@ async fn api_level_62_and_agent_browser_enabled_scoping_and_standalone_chat_isol
 
 #[cfg(unix)]
 #[tokio::test]
-async fn standalone_chat_child_env_never_receives_mcp_or_browser_tools() {
+async fn attached_chat_allows_memory_without_browser_tools() {
     use std::os::unix::fs::PermissionsExt as _;
 
     let server = TestServer::start_unconnected().await;
@@ -702,8 +701,8 @@ fi
 }} > "{dump}"
 cat >/dev/null
 printf '%s\n' '{{"type":"system","subtype":"init","session_id":"sess-browser-1"}}'
-printf '%s\n' '{{"type":"assistant","message":{{"content":[{{"type":"text","text":"No MCP ok."}}]}}}}'
-printf '%s\n' '{{"type":"result","subtype":"success","is_error":false,"result":"No MCP ok.","session_id":"sess-browser-1"}}'
+printf '%s\n' '{{"type":"assistant","message":{{"content":[{{"type":"text","text":"Memory only."}}]}}}}'
+printf '%s\n' '{{"type":"result","subtype":"success","is_error":false,"result":"Memory only.","session_id":"sess-browser-1"}}'
 "#,
         dump = dump_path.display()
     );
@@ -771,8 +770,11 @@ printf '%s\n' '{{"type":"result","subtype":"success","is_error":false,"result":"
     let dump = std::fs::read_to_string(&dump_path).unwrap();
     assert!(dump.contains("ZEROHEAD_MCP_URL=UNSET"), "{dump}");
     assert!(dump.contains("ZEROHEAD_MCP_TOKEN=UNSET"), "{dump}");
-    assert!(dump.contains("ZEROHEAD_AGENT_SESSION=UNSET"), "{dump}");
-    assert!(!dump.contains("--mcp-config"), "{dump}");
+    assert!(!dump.contains("ZEROHEAD_AGENT_SESSION=UNSET"), "{dump}");
+    assert!(dump.contains("--mcp-config"), "{dump}");
+    assert!(dump.contains("--strict-mcp-config"), "{dump}");
+    assert!(dump.contains("mcp__zerohead__memory_read"), "{dump}");
+    assert!(!dump.contains("browser_"), "{dump}");
 
     server.stop().await;
 }
