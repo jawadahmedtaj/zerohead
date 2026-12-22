@@ -66,6 +66,7 @@
 .filter-count {
   font-size: 12.5px;
   font-weight: 500;
+  font-variant-numeric: tabular-nums;
   color: var(--text-muted);
 }
 .filter-count[data-you="true"] {
@@ -80,6 +81,7 @@
 .more-filters > summary {
   display: inline-flex;
   align-items: center;
+  gap: 5px;
   min-height: 30px;
   padding: 0 11px;
   border-radius: var(--rounded-control);
@@ -89,6 +91,9 @@
 .more-filters > summary::-webkit-details-marker {
   display: none;
 }
+.more-filters > summary > .fold-icon {
+  margin: 0;
+}
 .more-filters > summary:hover {
   color: var(--text-secondary);
   background: var(--hover);
@@ -96,35 +101,56 @@
 .more-filters-body {
   display: flex;
   flex-wrap: wrap;
-  gap: 8px;
-  padding: 6px 4px 2px;
+  align-items: flex-end;
+  gap: 10px 12px;
+  padding: 8px 0 4px;
 }
 .more-filters-body label {
   display: grid;
-  gap: 3px;
+  gap: 4px;
+  flex: 0 1 240px;
+  min-width: 160px;
+  max-width: 100%;
   font-size: 12.5px;
 }
 .more-filters-body select {
   height: 34px;
-  min-width: 160px;
-  padding: 0 8px;
+  width: 100%;
+  min-width: 0;
+  max-width: 100%;
+  padding: 0 10px;
   border: 1px solid var(--field-line);
   border-radius: var(--rounded-control);
   background: var(--raised);
   color: var(--text);
   font: inherit;
-  font-size: 16px;
+  font-size: 13.5px;
+}
+.more-filters + .home-note {
+  margin-top: 10px;
+}
+.more-filters + [role="status"]:not(.home-note),
+.more-filters + [role="alert"] {
+  margin-top: 14px;
 }
 
 [data-design="alpine"] .task-list {
   margin-top: 12px;
-  padding-inline: 14px;
+  padding-inline: 0;
   border: 1px solid var(--line);
   border-radius: var(--rounded-card);
   background: var(--raised);
+  overflow: hidden;
 }
 [data-design="alpine"] .task-row {
-  padding-block: 14px;
+  padding: 14px 16px;
+}
+[data-design="alpine"] .task-row:focus-visible {
+  outline-offset: -2px;
+}
+[data-design="alpine"] .task-list .face {
+  --ring-gap: var(--raised);
+  background: var(--current);
 }
 [data-design="alpine"] .task-list > li:last-child .task-row {
   border-bottom: 0;
@@ -137,9 +163,48 @@
   display: flex;
   align-items: center;
   gap: 12px;
+  min-height: 56px;
   padding: 10px 2px;
   border-bottom: 1px solid var(--line);
   color: inherit;
+}
+.tasks-page .task-row {
+  display: grid;
+  grid-template-columns: 26px minmax(0, 1fr) 168px 76px;
+  align-items: center;
+  column-gap: 12px;
+}
+.tasks-page .task-state,
+.tasks-page .task-cost {
+  min-width: 0;
+  max-width: none;
+}
+.runs-page .task-list {
+  --run-state-col: 152px;
+  --run-cost-col: 64px;
+  --run-at-col: 46px;
+}
+.runs-page .task-list[data-wide-cost="true"] {
+  --run-cost-col: 108px;
+}
+.runs-page .task-list[data-wide-at="true"] {
+  --run-at-col: 94px;
+}
+.runs-page .task-row {
+  display: grid;
+  grid-template-columns: 26px minmax(0, 1fr) var(--run-state-col) var(--run-cost-col) var(--run-at-col);
+  align-items: center;
+  column-gap: 12px;
+  min-height: 58px;
+}
+.runs-page .task-state {
+  min-width: 0;
+  max-width: none;
+  white-space: nowrap;
+}
+.runs-page .task-cost,
+.runs-page .task-at {
+  min-width: 0;
 }
 .task-centre {
   min-width: 0;
@@ -181,6 +246,7 @@
   font-size: 13px;
   color: var(--text-muted);
   font-variant-numeric: tabular-nums;
+  white-space: nowrap;
 }
 /* What is happening now, in place of who has the task: a shade stronger than the facts. */
 .task-sub[data-now="true"] {
@@ -188,11 +254,23 @@
 }
 .task-state {
   flex: none;
+  display: flex;
+  align-items: flex-start;
+  gap: 7px;
   min-width: 158px;
   max-width: 210px;
   font-size: 13px;
   line-height: 1.35;
+  font-variant-numeric: tabular-nums;
   color: var(--text-secondary);
+}
+.task-state > .dot {
+  flex: none;
+  margin: 5px 0 0;
+}
+.task-state > .alert-icon {
+  flex: none;
+  margin: 2px 0 0;
 }
 .task-state[data-tone="you"] {
   color: var(--light);
@@ -202,13 +280,39 @@
   min-width: 52px;
   text-align: right;
   font-size: 13px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
   color: var(--text-muted);
 }
 
 /* ---------- one task ---------- */
+.page-state-stack {
+  display: grid;
+  gap: 16px;
+}
+.back-link {
+  justify-self: start;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 34px;
+  border-radius: var(--rounded-control);
+  font-size: 13.5px;
+  color: var(--text-muted);
+}
+.back-link:hover {
+  color: var(--text);
+}
+.back-link svg {
+  width: 15px;
+  height: 15px;
+  flex: none;
+  stroke-width: 1.75;
+}
 .crumb {
   margin-bottom: 4px;
   font-size: 13px;
+  font-variant-numeric: tabular-nums;
   color: var(--text-muted);
 }
 .crumb a:hover {
@@ -224,7 +328,18 @@
   /* As tall as Stop, so the line does not move when a run starts or ends. */
   min-height: 34px;
   font-size: 13.5px;
+  font-variant-numeric: tabular-nums;
   color: var(--text-secondary);
+}
+.meta-state {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+}
+.meta-state > .dot,
+.meta-state > .alert-icon {
+  flex: none;
+  margin: 0;
 }
 .meta-row a {
   text-decoration: underline;
@@ -366,6 +481,7 @@
 .lead-now code {
   font: 15px var(--font-code);
   color: var(--text-secondary);
+  overflow-wrap: anywhere;
 }
 .lead-now a {
   text-decoration: underline;
@@ -388,6 +504,10 @@
 .lead .cmd {
   background: var(--raised);
 }
+[data-design="alpine"] .cmd,
+[data-design="alpine"] .lead .cmd {
+  border: 1px solid var(--line);
+}
 .lead .raw {
   margin-top: 6px;
 }
@@ -401,15 +521,16 @@
 }
 .pass {
   display: grid;
-  grid-template-columns: 40px minmax(0, 1fr);
+  grid-template-columns: 44px minmax(0, 1fr);
   column-gap: 12px;
 }
 .story[data-wide="true"] > .pass {
-  grid-template-columns: 92px minmax(0, 1fr);
+  grid-template-columns: 94px minmax(0, 1fr);
 }
 .when {
   padding-top: 2px;
   font-size: 13px;
+  font-variant-numeric: tabular-nums;
   white-space: nowrap;
   color: var(--text-muted);
 }
@@ -437,6 +558,7 @@
 .said code {
   font: 13px var(--font-code);
   color: var(--text-secondary);
+  overflow-wrap: anywhere;
 }
 .said a,
 .did a {
@@ -459,6 +581,7 @@
 .did code {
   font: 12.5px var(--font-code);
   color: inherit;
+  overflow-wrap: anywhere;
 }
 .did > summary,
 .round-fold > summary {
@@ -498,8 +621,14 @@ details[open] > summary > .fold-icon {
 }
 .did li > span {
   flex: none;
-  width: 58px;
+  width: 60px;
   font-size: 12.5px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.did li > p {
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 /* A round's fold (plan/24): one line that opens to what its runs did and said. */
 .round-fold {
@@ -605,6 +734,43 @@ details[open] > summary > .fold-icon {
   .task-state {
     min-width: 120px;
   }
+  .tasks-page .task-row {
+    grid-template-columns: 26px minmax(0, 1fr) 140px 68px;
+  }
+}
+
+@media (max-width: 840px) {
+  .runs-page .task-row {
+    grid-template-columns: 26px minmax(0, 1fr) auto auto;
+    grid-template-rows: auto auto;
+    align-items: start;
+    row-gap: 4px;
+    padding-block: 12px;
+  }
+  .runs-page .task-row > .face {
+    grid-column: 1;
+    grid-row: 1;
+    margin-top: 2px;
+  }
+  .runs-page .task-row > .task-main {
+    grid-column: 2 / -1;
+    grid-row: 1;
+  }
+  .runs-page .task-row > .task-state {
+    grid-column: 2;
+    grid-row: 2;
+    white-space: normal;
+  }
+  .runs-page .task-row > .task-cost {
+    grid-column: 3;
+    grid-row: 2;
+    align-self: center;
+  }
+  .runs-page .task-row > .task-at {
+    grid-column: 4;
+    grid-row: 2;
+    align-self: center;
+  }
 }
 
 @media (max-width: 599.98px) {
@@ -618,6 +784,27 @@ details[open] > summary > .fold-icon {
   .task-row {
     min-height: 52px;
   }
+  [data-design="alpine"] .task-row {
+    padding: 13px 14px;
+  }
+  .tasks-page .task-row {
+    grid-template-columns: 26px minmax(0, 1fr) minmax(0, auto);
+  }
+  .tasks-page .task-state {
+    max-width: 136px;
+  }
+  .runs-page .task-row {
+    grid-template-columns: 26px minmax(0, 1fr) auto;
+    min-height: 60px;
+  }
+  .runs-page .task-row > .task-state {
+    max-width: none;
+  }
+  .runs-page .task-row > .task-at {
+    display: block;
+    grid-column: 3;
+    grid-row: 2;
+  }
   /* A row's second line wraps on a phone (plan/17 §4): a question or a live step is not cut
      short. Three lines at most, as Home's rows, since an answer on Runs can be long. */
   .task-sub {
@@ -630,26 +817,33 @@ details[open] > summary > .fold-icon {
   }
   .filter {
     height: 44px;
-    padding: 0 8px;
+    min-width: 44px;
+    justify-content: center;
+    padding: 0 10px;
   }
   .more-filters > summary,
   .task-details > summary {
     min-height: 44px;
     min-width: 44px;
   }
+  .back-link {
+    min-height: 44px;
+  }
   .raw a,
   .raw button {
     min-height: 44px;
   }
   .link-btn {
+    display: inline-flex;
+    align-items: center;
     min-height: 44px;
   }
   .pass {
-    grid-template-columns: 38px minmax(0, 1fr);
+    grid-template-columns: 42px minmax(0, 1fr);
     column-gap: 8px;
   }
   .story[data-wide="true"] > .pass {
-    grid-template-columns: 70px minmax(0, 1fr);
+    grid-template-columns: 90px minmax(0, 1fr);
   }
   /* A fold's line is its own 44 px target without moving the lines around it. */
   .did > summary,
@@ -660,13 +854,26 @@ details[open] > summary > .fold-icon {
   .did {
     margin-top: 5px;
   }
+  .more-filters-body {
+    align-items: stretch;
+  }
   .more-filters-body select {
     height: 44px;
     min-width: 0;
+    max-width: 100%;
     width: 100%;
+    font-size: 16px;
   }
   .more-filters-body label {
     flex: 1 1 100%;
+    min-width: 0;
+  }
+  .more-filters-body .btn {
+    align-self: flex-start;
+    min-height: 44px;
+  }
+  .more-filters-body .btn-plain {
+    margin-left: -9px;
   }
 }
 
@@ -971,6 +1178,12 @@ details[open] > summary > .fold-icon {
 .run-page .meta-row .who {
   text-decoration: none;
 }
+.run-page .browser-drawer {
+  margin-top: 14px;
+}
+.run-page [data-testid="run-feedback-bar"] {
+  margin-top: 16px;
+}
 .run-words {
   margin-top: 6px;
 }
@@ -978,7 +1191,15 @@ details[open] > summary > .fold-icon {
 .rawlog {
   padding-top: 8px;
   font: 13px/1.5 var(--font-code);
+  font-variant-numeric: tabular-nums;
   color: var(--text-secondary);
+}
+[data-design="alpine"] .rawlog {
+  margin-top: 10px;
+  padding: 12px 16px;
+  border: 1px solid var(--line);
+  border-radius: var(--rounded-card);
+  background: var(--raised);
 }
 .ev {
   display: grid;
@@ -988,22 +1209,30 @@ details[open] > summary > .fold-icon {
 }
 .ev .t {
   color: var(--text-muted);
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
 }
 .ev .n {
+  min-width: 0;
   color: var(--text);
   overflow-wrap: anywhere;
 }
 .ev .s {
+  min-width: 0;
   overflow-wrap: anywhere;
   white-space: pre-wrap;
 }
 .ev .o {
   color: var(--text-muted);
+  text-align: right;
   white-space: nowrap;
+  font-variant-numeric: tabular-nums;
 }
 .ev .res {
   grid-column: 3 / -1;
+  min-width: 0;
   color: var(--text-muted);
+  white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
 .ev[data-kind="says"] {
@@ -1029,35 +1258,62 @@ details[open] > summary > .fold-icon {
   font-size: 13px;
   color: var(--text-muted);
 }
+.rawlog-more .link-btn {
+  margin-left: 0;
+}
 .tech {
-  margin-top: 22px;
+  margin-top: 28px;
+  border-top: 1px solid var(--line);
   font-size: 13px;
   color: var(--text-muted);
 }
 .tech > summary {
-  width: max-content;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-height: 40px;
+  margin-top: 4px;
+  padding: 0 8px 0 0;
+  border-radius: var(--rounded-control);
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--text-muted);
+  list-style: none;
   cursor: pointer;
+}
+.tech > summary::-webkit-details-marker {
+  display: none;
+}
+.tech > summary > .fold-icon {
+  margin: 0;
 }
 .tech > summary:hover {
   color: var(--text-secondary);
 }
 .tech dl {
-  margin-top: 8px;
+  margin-top: 6px;
+  padding-bottom: 8px;
   display: grid;
   grid-template-columns: max-content minmax(0, 1fr);
-  gap: 4px 16px;
+  gap: 6px 18px;
+  align-items: baseline;
+}
+.tech dt {
+  color: var(--text-muted);
 }
 .tech dd {
-  font: 12.5px var(--font-code);
+  margin: 0;
+  font: 12.5px/1.5 var(--font-code);
+  font-variant-numeric: tabular-nums;
   color: var(--text-secondary);
   overflow-wrap: anywhere;
 }
 @media (max-width: 599.98px) {
-  .task-at {
-    display: none;
+  [data-design="alpine"] .rawlog {
+    padding: 10px 12px;
   }
   .ev {
-    grid-template-columns: 62px minmax(0, 1fr);
+    grid-template-columns: 64px minmax(0, 1fr);
     column-gap: 10px;
   }
   .ev .s,
@@ -1065,15 +1321,21 @@ details[open] > summary > .fold-icon {
   .ev .res {
     grid-column: 2;
   }
+  .ev .o {
+    text-align: left;
+  }
   .tech > summary {
     min-height: 44px;
-    display: flex;
-    align-items: center;
+    min-width: 44px;
   }
   .run-page .meta-row a {
     min-height: 44px;
     display: inline-flex;
     align-items: center;
+  }
+  .run-page .meta-row .btn {
+    min-height: 44px;
+    min-width: 44px;
   }
   /* A link that is the whole line (not one inside a sentence) is a full target. */
   .lead-link {

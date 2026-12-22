@@ -1,8 +1,14 @@
-import { screen, waitFor, within } from "@testing-library/react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { createMemoryRouter, RouterProvider } from "react-router";
 import { afterEach, describe, expect, it } from "vitest";
+import { ApiProvider } from "../api/provider";
 import type { Agent, Approval, Run } from "../api/types";
-import { ADA, NEVER_ANSWERED, RpcFailure, type RpcHandlers, renderInShell } from "../test/harness";
+import { ZeroheadClient } from "../api/ws";
+import { AppShell } from "../components/AppShell";
+import { FakeWebSocket } from "../test/fakeSocket";
+import { ADA, COMPANY, NEVER_ANSWERED, RpcFailure, type RpcHandlers, renderInShell } from "../test/harness";
 import { RunsPage } from "./RunsPage";
 
 const MIN = 60_000;
@@ -109,8 +115,32 @@ describe("Runs", () => {
   it("says what is happening while it loads, and when it could not load", async () => {
     await runs({ "runs.list": () => NEVER_ANSWERED });
     expect(title()).toHaveTextContent("One moment.");
+    expect(within(main()).getByText("Loading your runs.")).toBeInTheDocument();
     expect(main().querySelector(".task-list")).toBeNull();
     window.localStorage.clear();
+  });
+
+  it("shows the Runs heading and offline subtitle when disconnected", async () => {
+    window.localStorage.setItem("zerohead.device_token", "tok-1");
+    window.localStorage.setItem("zerohead.active_company_id", COMPANY.id);
+    const client = new ZeroheadClient({ createSocket: () => new FakeWebSocket() });
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const router = createMemoryRouter(
+      [{ element: <AppShell companies={[COMPANY]} />, children: ROUTES }],
+      { initialEntries: ["/runs"] },
+    );
+    render(
+      <QueryClientProvider client={queryClient}>
+        <ApiProvider client={client}>
+          <RouterProvider router={router} />
+        </ApiProvider>
+      </QueryClientProvider>,
+    );
+    expect(await within(main()).findByText("Offline — cannot load runs")).toBeInTheDocument();
+    expect(title()).toHaveTextContent("Runs");
+    expect(
+      within(main()).getByText("Not connected to zerohead yet, so there is nothing to show."),
+    ).toBeInTheDocument();
   });
 
   it("says that no run matches the filters, once, and not that there are no runs yet", async () => {
@@ -145,16 +175,19 @@ describe("Runs", () => {
     const going = rowOf("/runs/run-going");
     expect(going.querySelector(".task-title")).toHaveTextContent("Bo on Redesign the footer");
     await waitFor(() => expect(going.querySelector(".task-sub")).toHaveTextContent("Building the project."));
+    expect(going.querySelector(".task-sub")).toHaveAttribute("title", "Building the project.");
     expect(going.querySelector(".task-state")).toHaveTextContent("Running, 5 min");
     expect(going.querySelector('.task-state .dot[data-tone="alive"]')).not.toBeNull();
     expect(going.querySelector(".task-at")!.textContent).toMatch(/^\d\d:\d\d$/);
     expect(going.querySelector(".task-cost")).toHaveTextContent("");
+    expect(going.querySelector(".task-cost")).toHaveAttribute("aria-hidden", "true");
 
     // It ended by asking: the question, in place of its answer.
     const asked = rowOf("/runs/run-asked");
     expect(asked.querySelector(".task-sub")).toHaveTextContent("Asked you to approve: Run the migration.");
     expect(asked.querySelector(".task-state")).toHaveTextContent("Ended, 4 min");
     expect(asked.querySelector(".task-cost")).toHaveTextContent("$0.30");
+    expect(asked.querySelector(".task-cost")).not.toHaveAttribute("aria-hidden");
 
     // Finished: the answer on one line.
     const done = rowOf("/runs/run-done");
@@ -227,5 +260,28 @@ describe("Runs", () => {
     await waitFor(() => expect(rows()).toHaveLength(5));
     expect(title()).toHaveTextContent("One run is going.");
     expect(rowOf("/runs/run-failed").querySelector(".task-state")).not.toHaveAttribute("data-tone");
+  });
+
+  it("widens cost and timestamp columns when estimated costs or older dates are shown", async () => {
+    const older = NOW - 3 * 24 * 60 * MIN;
+    await runs({
+      ...FULL,
+      "runs.list": () => ({
+        runs: [
+          run("run-est", "succeeded", {
+            started_at: older,
+            finished_at: older + 2 * MIN,
+            created_at: older,
+            estimated_cost_e7: 1_200_000,
+          }),
+          RUNS[2],
+        ],
+      }),
+    });
+    await waitFor(() => expect(rows()).toHaveLength(2));
+    const list = main().querySelector(".task-list")!;
+    expect(list).toHaveAttribute("data-wide-cost", "true");
+    expect(list).toHaveAttribute("data-wide-at", "true");
+    expect(rowOf("/runs/run-est").querySelector(".task-cost")).toHaveTextContent("Estimated $0.12");
   });
 });

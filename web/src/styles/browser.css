@@ -10,6 +10,10 @@
   overflow: hidden;
 }
 
+.browser-drawer .btn {
+  gap: 6px;
+}
+
 .browser-drawer[data-takeover="requested"] {
   border-color: var(--light);
 }
