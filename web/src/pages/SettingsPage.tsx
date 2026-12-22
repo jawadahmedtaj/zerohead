@@ -19,6 +19,7 @@ import {
   hasInstanceSettings,
   hasManagedBrowser,
   hasOpenRouter,
+  hasOperator,
   hasQuickCapture,
   hasOwnInstructions,
   hasSkills,
@@ -56,6 +57,7 @@ import {
 } from "../lib/settings";
 import { VoiceCard } from "./settings/VoiceCard";
 import { BrowserCard } from "./settings/BrowserCard";
+import { OperatorCard } from "./settings/OperatorCard";
 import { AgentToolsSummaryCard } from "./settings/AgentToolsSummaryCard";
 import {
   ConnectionCard,
@@ -133,13 +135,22 @@ export function SettingsPage({ section: propSection }: SettingsPageProps = {}) {
     ? SETTINGS_SECTIONS
     : SETTINGS_SECTIONS.filter((item) => item.id !== "company");
 
+  const server = connection.server;
   const meta = settingsSectionMeta(activeSection);
+  const toolsSubtitle = [
+    ...(hasHarnesses(server) ? ["Agent tools"] : []),
+    ...(hasOperator(server) ? ["operator"] : []),
+    ...(hasOpenRouter(server) ? ["OpenRouter"] : []),
+    ...(hasManagedBrowser(server) ? ["browser"] : []),
+    ...(hasComposio(server) ? ["Composio"] : []),
+    ...(hasQuickCapture(server) ? ["voice"] : []),
+  ];
   const subtitle =
     activeSection === "company" && activeCompany
       ? `Policies, defaults and bundles for ${activeCompany.name}.`
-      : meta.description;
-
-  const server = connection.server;
+      : activeSection === "tools" && toolsSubtitle.length > 0
+        ? `${toolsSubtitle.slice(0, -1).join(", ")}${toolsSubtitle.length > 1 ? " and " : ""}${toolsSubtitle[toolsSubtitle.length - 1]}.`
+        : meta.description;
   const hasAutonomyCards =
     hasOwnInstructions(server) ||
     hasHireWithoutApproval(server) ||
@@ -151,6 +162,7 @@ export function SettingsPage({ section: propSection }: SettingsPageProps = {}) {
     hasWorktrees(server) || hasFallbackModels(server) || hasTemplates(server);
   const hasToolsCards =
     hasHarnesses(server) ||
+    hasOperator(server) ||
     hasManagedBrowser(server) ||
     hasOpenRouter(server) ||
     hasComposio(server) ||
@@ -264,8 +276,9 @@ export function SettingsPage({ section: propSection }: SettingsPageProps = {}) {
               hasToolsCards ? (
                 <div className="settings-cards">
                   <AgentToolsSummaryCard />
-                  <BrowserCard />
+                  <OperatorCard />
                   <OpenRouterCard />
+                  <BrowserCard />
                   <ComposioCard />
                   <VoiceCard />
                 </div>

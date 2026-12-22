@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { PERSONAL } from "../lib/tasks";
 import { SlashComposer } from "./slash/SlashComposer";
 import { Link } from "react-router";
-import { CornerDownLeft, Loader2, SlidersHorizontal } from "lucide-react";
+import { Compass, CornerDownLeft, Loader2, SlidersHorizontal } from "lucide-react";
 import type { Agent, AgentId, CompanyId, Project, Task, TasksCreateParams, Team } from "../api/types";
 import { formatErrorMessage } from "../lib/errors";
 import { TEAM_ASSIGNEE, teamPath } from "../lib/teams";
@@ -36,6 +36,8 @@ export interface TaskDockComposerProps {
   isPending: boolean;
   onCreateTask: (params: TasksCreateParams) => Promise<Task>;
   onOpenDetails: (info: { title: string; assigneeId: string; projectId: string | null | undefined }) => void;
+  /** Optional Home dock toggle to open the unified command bar in Operator mode (API level 65). */
+  onAskOperator?: (draft: string) => void;
 }
 
 type DockNotice =
@@ -89,6 +91,7 @@ export function TaskDockComposer({
   isPending,
   onCreateTask,
   onOpenDetails,
+  onAskOperator,
 }: TaskDockComposerProps) {
   const mountedRef = useRef(true);
   const inputRef = useRef<HTMLInputElement>(null);
@@ -236,7 +239,7 @@ export function TaskDockComposer({
   return (
     <div className="home-dock">
       <div className="col">
-        {showSelector || showProjectSelector || notice ? (
+        {showSelector || showProjectSelector || notice || onAskOperator ? (
           <div className="dock-bar">
             {showSelector ? (
               <select
@@ -287,6 +290,17 @@ export function TaskDockComposer({
                     : `Task #${notice.task.number} created. `}
                 <Link to={`/tasks/${notice.task.id}`}>Open</Link>
               </p>
+            ) : null}
+            {onAskOperator ? (
+              <button
+                type="button"
+                className="dock-operator"
+                data-testid="home-ask-plan-toggle"
+                onClick={() => onAskOperator(draft.trim())}
+              >
+                <Compass className="icon" aria-hidden="true" />
+                <span>Ask / Plan</span>
+              </button>
             ) : null}
           </div>
         ) : null}

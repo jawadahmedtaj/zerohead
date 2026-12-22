@@ -1,4 +1,4 @@
-import { Fragment, useEffect, useMemo, useState } from "react";
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   BookOpen,
   BookMarked,
@@ -46,7 +46,8 @@ import { AddComputerSheet } from "./AddComputerSheet";
 import { AgentFace } from "./AgentFace";
 import { CompanySwitcher } from "./CompanySwitcher";
 import { ComputerSwitcher } from "./ComputerSwitcher";
-import { WorkspaceBar } from "./WorkspaceBar";
+import { CommandBarProvider, type CommandBarOpenOptions } from "./CommandBarContext";
+import { WorkspaceBar, type CommandBarOpenRequest } from "./WorkspaceBar";
 import { MoreMenu } from "./MoreMenu";
 import { SetupSheet, useSetupSteps } from "./SetupSteps";
 import { UnsavedGuardProvider } from "./UnsavedGuard";
@@ -118,6 +119,13 @@ export function AppShell({ companies }: { companies: Company[] }) {
   const [pwaUpdate, setPwaUpdate] = useState(() => getPwaUpdateState());
   const [setupOpen, setSetupOpen] = useState(false);
   const [addComputerOpen, setAddComputerOpen] = useState(false);
+  const commandBarSeqRef = useRef(0);
+  const [commandBarRequest, setCommandBarRequest] = useState<CommandBarOpenRequest | null>(null);
+  const openCommandBar = useCallback((options?: CommandBarOpenOptions) => {
+    commandBarSeqRef.current += 1;
+    setCommandBarRequest({ seq: commandBarSeqRef.current, ...options });
+  }, []);
+  const commandBarValue = useMemo(() => ({ openCommandBar }), [openCommandBar]);
   const location = useLocation();
   const navigate = useNavigate();
 
@@ -331,6 +339,7 @@ export function AppShell({ companies }: { companies: Company[] }) {
 
   return (
     <UnsavedGuardProvider>
+      <CommandBarProvider value={commandBarValue}>
       <div className="shell">
         <a href="#content" className="skip-link">
           Skip to content
@@ -585,6 +594,7 @@ export function AppShell({ companies }: { companies: Company[] }) {
             navigation={navItems}
             agents={state.agents}
             tasks={tasks ?? []}
+            openRequest={commandBarRequest}
           />
 
           <main id="content" tabIndex={-1} className="main-area">
@@ -634,6 +644,7 @@ export function AppShell({ companies }: { companies: Company[] }) {
           <AddComputerSheet open={addComputerOpen} onOpenChange={setAddComputerOpen} />
         ) : null}
       </div>
+      </CommandBarProvider>
     </UnsavedGuardProvider>
   );
 }

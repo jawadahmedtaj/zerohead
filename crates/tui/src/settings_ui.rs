@@ -21,7 +21,7 @@ use crate::memory_ui::{
 };
 use crate::settings::{
     CHAT_VOICE_NOTES_API_LEVEL, FieldKind, Form, Load, MANAGED_BROWSER_API_LEVEL, ON_THE_COMPUTER,
-    Overlay, Section, Settings, SettingsView, overview_rows,
+    OPERATOR_API_LEVEL, Overlay, Section, Settings, SettingsView, overview_rows,
 };
 use crate::state::{AppState, ConnectionStatus, ago_words};
 use crate::theme::Palette;
@@ -103,6 +103,7 @@ pub fn render(frame: &mut Frame, area: Rect, app: &AppState, now_ms: i64, palett
         Section::Export => export_bundle(&mut lines, s, &view, width, palette),
         Section::ChatBridge => chat_bridge(&mut lines, s, &view, width, palette),
         Section::Browser => managed_browser(&mut lines, s, &view, width, palette),
+        Section::Operator => operator(&mut lines, s, &view, width, palette),
     };
     paint_scrolled(frame, area, lines, selected_row, palette);
     match s.overlay.as_ref() {
@@ -197,6 +198,7 @@ pub fn keybar(app: &AppState) -> String {
             "a Approval  l Localhost  d Allowlist  b Blocklist  s Stop  x Reset profile  r Reload  Esc Back"
                 .into()
         }
+        Section::Operator => "r Reload  Esc Back".into(),
     }
 }
 
@@ -350,6 +352,21 @@ fn overview(
                     zerohead_core::BrowserCheckStatus::Ok => "ready".into(),
                     zerohead_core::BrowserCheckStatus::Missing => "needs setup".into(),
                     zerohead_core::BrowserCheckStatus::Error => "needs attention".into(),
+                })
+                .unwrap_or_default(),
+            Section::Operator => s
+                .operator
+                .data
+                .as_ref()
+                .map(|op| {
+                    if op.config.enabled {
+                        format!(
+                            "enabled · {}/{} this hour",
+                            op.turns_last_hour, op.config.max_turns_per_hour
+                        )
+                    } else {
+                        "off".into()
+                    }
                 })
                 .unwrap_or_default(),
             Section::Overview => String::new(),
@@ -1457,6 +1474,128 @@ fn managed_browser(
     } else if s.browser_busy {
         lines.push(Line::raw(""));
         lines.push(muted_line("Working…", palette));
+    }
+    0
+}
+
+fn operator_adapter_label(adapter: zerohead_core::AdapterKind) -> &'static str {
+    match adapter {
+        zerohead_core::AdapterKind::ClaudeCode => "Claude Code",
+        zerohead_core::AdapterKind::Codex => "Codex",
+        zerohead_core::AdapterKind::Opencode => "OpenCode",
+        zerohead_core::AdapterKind::Pi => "Pi",
+        zerohead_core::AdapterKind::Cursor => "Cursor",
+        zerohead_core::AdapterKind::Antigravity => "Antigravity",
+        zerohead_core::AdapterKind::Http => "HTTP",
+        zerohead_core::AdapterKind::Process => "Process",
+    }
+}
+
+fn operator(
+    lines: &mut Vec<Line<'static>>,
+    s: &Settings,
+    view: &SettingsView<'_>,
+    width: usize,
+    palette: &Palette,
+) -> usize {
+    if view.api_level < OPERATOR_API_LEVEL {
+        lines.push(muted_line(
+            "Update zerohead on this computer to view operator settings.",
+            palette,
+        ));
+        return lines.len().saturating_sub(1);
+    }
+    if load_note(lines, &s.operator, "operator settings", palette) {
+        return lines.len().saturating_sub(1);
+    }
+    let Some(info) = s.operator.data.as_ref() else {
+        return 0;
+    };
+    let status = if info.config.enabled {
+        "Enabled"
+    } else {
+        "Off"
+    };
+    lines.push(Line::from(vec![
+        Span::styled("Status: ", muted_style(palette)),
+        Span::styled(status, text_style(palette).add_modifier(Modifier::BOLD)),
+    ]));
+    let adapter = info
+        .config
+        .adapter
+        .map(operator_adapter_label)
+        .unwrap_or("Not set");
+    lines.push(text_line(
+        fit(&format!("Adapter: {adapter}"), width),
+        palette,
+    ));
+    let model = info
+        .config
+        .model
+        .as_deref()
+        .map(clean)
+        .unwrap_or_else(|| "Not set".into());
+    lines.push(text_line(fit(&format!("Model: {model}"), width), palette));
+    let effort = info
+        .config
+        .effort
+        .map(|e| e.as_str().to_owned())
+        .unwrap_or_else(|| "default".into());
+    lines.push(text_line(fit(&format!("Effort: {effort}"), width), palette));
+    lines.push(text_line(
+        fit(
+            &format!(
+                "Hourly limit: {} of {} turns used in the last hour",
+                info.turns_last_hour, info.config.max_turns_per_hour
+            ),
+            width,
+        ),
+        palette,
+    ));
+
+    let eligible: Vec<_> = info.adapters.iter().filter(|a| a.eligible).collect();
+    if !eligible.is_empty() {
+        lines.push(Line::raw(""));
+        lines.push(bold("Eligible adapters", palette));
+        for a in eligible {
+            for part in wrap_plain(
+                &format!(
+                    "{}: {}",
+                    operator_adapter_label(a.adapter),
+                    clean(&a.reason)
+                ),
+                width.max(1),
+            ) {
+                lines.push(text_line(part, palette));
+            }
+        }
+    }
+    let excluded: Vec<_> = info.adapters.iter().filter(|a| !a.eligible).collect();
+    if !excluded.is_empty() {
+        lines.push(Line::raw(""));
+        lines.push(bold("Excluded for read-only safety", palette));
+        for a in excluded {
+            for part in wrap_plain(
+                &format!(
+                    "{}: {}",
+                    operator_adapter_label(a.adapter),
+                    clean(&a.reason)
+                ),
+                width.max(1),
+            ) {
+                lines.push(muted_line(part, palette));
+            }
+        }
+    }
+
+    lines.push(Line::raw(""));
+    let note = if view.remote {
+        "Configure the operator locally on the computer in Settings → Tools & integrations → Operator."
+    } else {
+        "Configure the operator in the web app under Settings → Tools & integrations → Operator."
+    };
+    for part in wrap_plain(note, width.max(1)) {
+        lines.push(muted_line(part, palette));
     }
     0
 }
