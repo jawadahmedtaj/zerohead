@@ -35,6 +35,7 @@ import {
   useSendStandaloneChatMessage,
   useStandaloneChat,
   useStandaloneChatAttachments,
+  useStandaloneChatUiBlocks,
   useStandaloneChats,
   useUpdateStandaloneChat,
 } from "../api/hooks";
@@ -51,6 +52,7 @@ import type {
 import { ConfirmSheet } from "../components/ConfirmSheet";
 import { SafeMarkdown } from "../components/memory/SafeMarkdown";
 import { AttachmentGallery } from "../components/attachments/AttachmentGallery";
+import { UiBlockStream } from "../components/ui-blocks";
 import { Button, InlineAlert } from "../components/ui";
 import { agoWords } from "../lib/agentsState";
 import { formatErrorMessage } from "../lib/errors";
@@ -147,6 +149,14 @@ export function StandaloneChatPage() {
   const chatAttachments = useMemo(
     () => chatAttachmentsQuery.data ?? [],
     [chatAttachmentsQuery.data],
+  );
+  const chatUiBlocksQuery = useStandaloneChatUiBlocks(
+    supported ? (chatId ?? null) : null,
+    supported && Boolean(chatId),
+  );
+  const chatUiBlocks = useMemo(
+    () => chatUiBlocksQuery.data ?? [],
+    [chatUiBlocksQuery.data],
   );
   const companiesQuery = useCompanies();
   const harnessesQuery = useHarnesses();
@@ -1019,10 +1029,16 @@ export function StandaloneChatPage() {
                   const msgAttachments = activeChat
                     ? chatAttachments.filter((a) => a.message_id === msg.id)
                     : [];
+                  const msgUiBlocks = activeChat
+                    ? chatUiBlocks.filter((b) => b.turn_id === msg.id)
+                    : [];
 
                   return (
                     <div key={msg.id} className="space-y-1.5">
-                      {(msg.content || (msg.status !== "running" && msgAttachments.length === 0)) && (
+                      {(msg.content ||
+                        (msg.status !== "running" &&
+                          msgAttachments.length === 0 &&
+                          msgUiBlocks.length === 0)) && (
                         <div className="text-sm leading-relaxed text-[var(--text)]">
                           {msg.content ? (
                             <SafeMarkdown content={msg.content} />
@@ -1031,6 +1047,13 @@ export function StandaloneChatPage() {
                           )}
                         </div>
                       )}
+                      {activeChat && msgUiBlocks.length > 0 ? (
+                        <UiBlockStream
+                          blocks={msgUiBlocks}
+                          scope={{ kind: "standalone_chat", chatId: activeChat.id }}
+                          now={now}
+                        />
+                      ) : null}
                       {activeChat && msgAttachments.length > 0 ? (
                         <AttachmentGallery
                           attachments={msgAttachments}

@@ -15,6 +15,7 @@ import {
   applyStandaloneChatAttachmentDeleted,
   applyStandaloneChatDeleted,
   applyStandaloneChatDelta,
+  applyStandaloneChatUiBlockEvent,
   applyStandaloneChatUpdated,
   invalidateCompanyQueries,
   queryKeys,
@@ -486,6 +487,16 @@ export function ApiProvider({
           queryClient,
           frame.data.chat_id,
           frame.data.attachment_id,
+        );
+      }
+      if (
+        frame.event === "standalone_chat.ui_block_created" ||
+        frame.event === "standalone_chat.ui_block_updated"
+      ) {
+        applyStandaloneChatUiBlockEvent(
+          queryClient,
+          frame.data.chat_id,
+          frame.data.block,
         );
       }
     });

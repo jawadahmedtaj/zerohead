@@ -3,11 +3,14 @@ import {
   hasActionPolicy,
   hasChatVoiceNotes,
   hasInstanceSettings,
+  hasManagedBrowser,
   hasNoteRecall,
   hasPersonalSkills,
+  hasPersonalTodos,
   hasQuickCapture,
   hasSlashCommands,
   hasSlashDispatch,
+  hasUiBlocks,
   hasVoiceSetup,
 } from "./serverInfo";
 
@@ -21,6 +24,9 @@ it.each([
   ["slash dispatch", 59, hasSlashDispatch],
   ["instance settings", 60, hasInstanceSettings],
   ["voice setup", 61, hasVoiceSetup],
+  ["managed browser", 62, hasManagedBrowser],
+  ["personal todos", 63, hasPersonalTodos],
+  ["UI blocks", 64, hasUiBlocks],
 ] as const)("enables %s starting at API level %i", (_, level, supported) => {
   const server = { version: null, apiLevel: level, minAppLevel: 1 };
   expect(supported(null)).toBe(false);

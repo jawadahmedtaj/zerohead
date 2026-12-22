@@ -25,6 +25,7 @@ import {
   useTaskComments,
   useTaskCosts,
   useTasks,
+  useUiBlocks,
   useUpdateTask,
   useTaskTeams,
   useHarnessModels,
@@ -36,6 +37,7 @@ import { ConfirmSheet } from "../components/ConfirmSheet";
 import { SafeMarkdown } from "../components/memory/SafeMarkdown";
 import { MediaUploads, useMediaUploads } from "../components/attachments/MediaUploads";
 import { AttachmentGallery } from "../components/attachments/AttachmentGallery";
+import { UiBlockStream } from "../components/ui-blocks";
 import { RunFeedbackBar } from "../components/skills/RunFeedbackBar";
 import { Parts, Story } from "../components/run/Story";
 import { TaskComments } from "../components/TaskComments";
@@ -137,6 +139,15 @@ export function TaskDetailPage() {
   const taskAttachments = useMemo(
     () => attachmentsQuery.data ?? [],
     [attachmentsQuery.data],
+  );
+  const uiBlocksQuery = useUiBlocks(
+    activeCompanyId,
+    taskId ? { task_id: taskId } : undefined,
+    Boolean(taskId && taskQuery.data?.kind !== "personal"),
+  );
+  const taskUiBlocks = useMemo(
+    () => uiBlocksQuery.data ?? [],
+    [uiBlocksQuery.data],
   );
   const runsQuery = useRuns(activeCompanyId, taskId ? { task_id: taskId } : undefined);
   // The card and the state come from the pending approvals (every one of them); the newest 200
@@ -978,6 +989,12 @@ export function TaskDetailPage() {
             (showRequest ||
               (output && outputText) ||
               shown.notes.length > 0 ||
+              taskUiBlocks.some(
+                (b) =>
+                  !b.comment_id &&
+                  (shown.runs.some((r) => r.input.run.id === b.run_id) ||
+                    (onNewest && !allRounds.some((rd) => rd.runs.some((r) => r.input.run.id === b.run_id)))),
+              ) ||
               taskAttachments.some(
                 (a) =>
                   !a.comment_id &&
@@ -1002,6 +1019,21 @@ export function TaskDetailPage() {
                     </p>
                     <SafeMarkdown content={outputText} className="answer-md" />
                   </>
+                ) : null}
+                {activeCompanyId ? (
+                  <UiBlockStream
+                    blocks={taskUiBlocks.filter(
+                      (b) =>
+                        !b.comment_id &&
+                        (shown.runs.some((r) => r.input.run.id === b.run_id) ||
+                          (onNewest &&
+                            !allRounds.some((rd) =>
+                              rd.runs.some((r) => r.input.run.id === b.run_id),
+                            ))),
+                    )}
+                    scope={{ kind: "company", companyId: activeCompanyId }}
+                    now={now}
+                  />
                 ) : null}
                 {activeCompanyId ? (
                   <AttachmentGallery
@@ -1228,6 +1260,7 @@ export function TaskDetailPage() {
                   agentsById={agentsById}
                   companyId={activeCompanyId}
                   attachments={taskAttachments}
+                  uiBlocks={taskUiBlocks}
                   loading={commentsQuery.isLoading}
                   listOnly
                 />

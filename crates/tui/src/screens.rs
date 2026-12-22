@@ -63,9 +63,21 @@ pub fn render_tasks(frame: &mut Frame, area: Rect, app: &AppState, now_ms: i64, 
             palette,
         );
     }
+    if app.ui_blocks_overlay.open {
+        crate::ui_blocks::draw_overlay(
+            frame,
+            area,
+            &app.ui_blocks_overlay,
+            Some(&app.company_data),
+            palette,
+        );
+    }
 }
 
 pub fn tasks_keybar(app: &AppState) -> String {
+    if app.ui_blocks_overlay.open {
+        return crate::ui_blocks::overlay_keybar(&app.ui_blocks_overlay).into();
+    }
     if app.attachments_overlay.open {
         return "j/k Move  o Open  Esc Close".into();
     }
@@ -112,6 +124,11 @@ pub fn tasks_keybar(app: &AppState) -> String {
                     .find(|t| t.id.as_str() == open_id)
                     .is_some_and(|t| t.worktree.is_some());
             let has_att = !app.active_attachments().is_empty();
+            let has_cards = app
+                .active_ui_block_targets()
+                .iter()
+                .any(crate::ui_blocks::UiBlockTarget::is_interactive);
+            let cards_suffix = if has_cards { "  u Cards" } else { "" };
             let browser = (app.api_level >= zerohead_core::MANAGED_BROWSER_API_LEVEL)
                 .then_some(app.company_data.browser_session.as_ref())
                 .flatten();
@@ -131,7 +148,7 @@ pub fn tasks_keybar(app: &AppState) -> String {
             } else {
                 "w Comment  d Details  a Approve  g Log  i Files  s All"
             };
-            format!("{base}{browser_suffix}  Esc")
+            format!("{base}{cards_suffix}{browser_suffix}  Esc")
         }
     } else if app.browse.extra.is_active() {
         "f Filter  F More  n New  j/k  x Clear filters".into()
@@ -444,6 +461,19 @@ fn render_detail(
             ),
         ]));
         lines.push(styled("a Approve    l Look first", muted(palette)));
+    }
+    if let Some(blocks) = app.browse.ui_blocks.get(task_id.as_str())
+        && !blocks.is_empty()
+    {
+        lines.push(Line::raw(""));
+        for block in blocks {
+            lines.extend(crate::ui_blocks::render_block_lines(
+                block,
+                Some(&app.company_data),
+                palette,
+            ));
+            lines.push(Line::raw(""));
+        }
     }
     if let Some(attachments) = app.browse.attachments.get(task_id.as_str())
         && !attachments.is_empty()

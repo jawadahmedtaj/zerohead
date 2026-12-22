@@ -86,6 +86,7 @@ pub struct StandaloneChatState {
     pub selected: usize,
     pub messages: Vec<StandaloneChatMessage>,
     pub attachments: Vec<zerohead_core::Attachment>,
+    pub ui_blocks: Vec<zerohead_core::StandaloneChatUiBlockRecord>,
     pub has_more: bool,
     pub active_chat: Option<StandaloneChatSummary>,
     pub view: StandaloneChatView,
@@ -127,6 +128,9 @@ pub enum StandaloneChatCall {
     LoadAttachments {
         chat_id: StandaloneChatId,
     },
+    LoadUiBlocks {
+        chat_id: StandaloneChatId,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -156,6 +160,10 @@ pub enum StandaloneChatResult {
     LoadedAttachments {
         chat_id: StandaloneChatId,
         result: Result<Vec<zerohead_core::Attachment>, String>,
+    },
+    LoadedUiBlocks {
+        chat_id: StandaloneChatId,
+        result: Result<Vec<zerohead_core::StandaloneChatUiBlockRecord>, String>,
     },
 }
 
@@ -265,6 +273,18 @@ pub async fn execute(client: &RpcClient, call: StandaloneChatCall) -> Standalone
                 .map(|r| r.attachments)
                 .map_err(|e| e.to_string());
             StandaloneChatResult::LoadedAttachments { chat_id, result }
+        }
+        StandaloneChatCall::LoadUiBlocks { chat_id } => {
+            let result = client
+                .call::<_, Vec<zerohead_core::StandaloneChatUiBlockRecord>>(
+                    "standalone_chat.ui_blocks",
+                    &zerohead_core::StandaloneChatUiBlocksParams {
+                        chat_id: chat_id.clone(),
+                    },
+                )
+                .await
+                .map_err(crate::format_tui_error);
+            StandaloneChatResult::LoadedUiBlocks { chat_id, result }
         }
     }
 }
@@ -600,6 +620,13 @@ impl StandaloneChatState {
                     self.attachments = list;
                 }
             }
+            StandaloneChatResult::LoadedUiBlocks { chat_id, result } => {
+                if self.active_chat.as_ref().is_some_and(|c| c.id == chat_id)
+                    && let Ok(list) = result
+                {
+                    self.ui_blocks = list;
+                }
+            }
         }
         Vec::new()
     }
@@ -647,6 +674,7 @@ impl StandaloneChatState {
                     self.active_chat = None;
                     self.messages.clear();
                     self.attachments.clear();
+                    self.ui_blocks.clear();
                     self.has_more = false;
                     self.view = StandaloneChatView::List;
                 }
@@ -670,6 +698,12 @@ impl StandaloneChatState {
                 attachment_id,
             } if self.active_chat.as_ref().is_some_and(|c| c.id == *chat_id) => {
                 self.attachments.retain(|a| a.id != *attachment_id);
+            }
+            InstallEvent::StandaloneChatUiBlockCreated { chat_id, block }
+            | InstallEvent::StandaloneChatUiBlockUpdated { chat_id, block }
+                if self.active_chat.as_ref().is_some_and(|c| c.id == *chat_id) =>
+            {
+                crate::ui_blocks::upsert_standalone_block(&mut self.ui_blocks, (**block).clone());
             }
             _ => {}
         }
@@ -803,7 +837,12 @@ impl StandaloneChatState {
                         before_message_id: None,
                     }];
                     if api_level >= crate::attachments::ATTACHMENTS_API_LEVEL {
-                        calls.push(StandaloneChatCall::LoadAttachments { chat_id });
+                        calls.push(StandaloneChatCall::LoadAttachments {
+                            chat_id: chat_id.clone(),
+                        });
+                    }
+                    if api_level >= crate::ui_blocks::UI_BLOCKS_API_LEVEL {
+                        calls.push(StandaloneChatCall::LoadUiBlocks { chat_id });
                     }
                     Some(StandaloneChatEffect::Calls(calls))
                 }
@@ -818,6 +857,7 @@ impl StandaloneChatState {
                     self.active_chat = None;
                     self.messages.clear();
                     self.attachments.clear();
+                    self.ui_blocks.clear();
                     self.has_more = false;
                     self.error = None;
                     self.notice = None;
@@ -992,7 +1032,12 @@ impl StandaloneChatState {
                             before_message_id: None,
                         }];
                         if api_level >= crate::attachments::ATTACHMENTS_API_LEVEL {
-                            calls.push(StandaloneChatCall::LoadAttachments { chat_id });
+                            calls.push(StandaloneChatCall::LoadAttachments {
+                                chat_id: chat_id.clone(),
+                            });
+                        }
+                        if api_level >= crate::ui_blocks::UI_BLOCKS_API_LEVEL {
+                            calls.push(StandaloneChatCall::LoadUiBlocks { chat_id });
                         }
                         Some(StandaloneChatEffect::Calls(calls))
                     }
@@ -1312,16 +1357,32 @@ pub fn connected_chat_adapters(app: &AppState) -> Vec<AdapterKind> {
 }
 
 pub fn keybar(app: &AppState) -> &'static str {
+    if app.ui_blocks_overlay.open {
+        return crate::ui_blocks::overlay_keybar(&app.ui_blocks_overlay);
+    }
     if app.attachments_overlay.open {
         return "j/k Move  o Open  Esc Close";
     }
     match app.standalone_chat.view {
         StandaloneChatView::List => "j/k Move  Enter Open  n New  a Archived  d Delete  r Refresh",
         StandaloneChatView::Chat { .. } => {
-            if !app.standalone_chat.attachments.is_empty() {
-                "j/k Scroll  m Msg  v Attachments  g Company  s Tool  o Model  e Effort  p Older  x Stop  Esc Back"
-            } else {
-                "j/k Scroll  m Msg  g Company  s Tool  o Model  e Effort  p Older  x Stop  Esc Back"
+            let has_cards = app
+                .active_ui_block_targets()
+                .iter()
+                .any(crate::ui_blocks::UiBlockTarget::is_interactive);
+            match (!app.standalone_chat.attachments.is_empty(), has_cards) {
+                (true, true) => {
+                    "j/k Scroll  m Msg  u Cards  v Attach  g Co  s Tool  o Model  e Effort  x Stop  Esc"
+                }
+                (false, true) => {
+                    "j/k Scroll  m Msg  u Cards  g Company  s Tool  o Model  e Effort  x Stop  Esc Back"
+                }
+                (true, false) => {
+                    "j/k Scroll  m Msg  v Attachments  g Company  s Tool  o Model  e Effort  p Older  x Stop  Esc Back"
+                }
+                (false, false) => {
+                    "j/k Scroll  m Msg  g Company  s Tool  o Model  e Effort  p Older  x Stop  Esc Back"
+                }
             }
         }
         StandaloneChatView::Compose { .. } => "Enter Send  Esc Cancel",
@@ -1544,6 +1605,11 @@ pub fn render(frame: &mut Frame, area: Rect, app: &AppState, _now_ms: i64, palet
                             )));
                         }
                     }
+                    for block in state.ui_blocks.iter().filter(|b| b.turn_id == msg.id) {
+                        lines.extend(crate::ui_blocks::render_standalone_block_lines(
+                            block, palette,
+                        ));
+                    }
                     for att in state
                         .attachments
                         .iter()
@@ -1754,6 +1820,9 @@ pub fn render(frame: &mut Frame, area: Rect, app: &AppState, _now_ms: i64, palet
             app.computers.is_remote(),
             palette,
         );
+    }
+    if app.ui_blocks_overlay.open {
+        crate::ui_blocks::draw_overlay(frame, area, &app.ui_blocks_overlay, None, palette);
     }
 }
 

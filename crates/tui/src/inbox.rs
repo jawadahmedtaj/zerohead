@@ -66,6 +66,7 @@ pub struct InboxState {
     pub latch: Option<KeyCode>,
     pub expanded_id: Option<InboxItemId>,
     pub detail_scroll: u16,
+    pub ui_blocks: Vec<zerohead_core::UiBlockRecord>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -643,6 +644,9 @@ impl InboxState {
 }
 
 pub fn keybar(app: &AppState) -> String {
+    if app.ui_blocks_overlay.open {
+        return crate::ui_blocks::overlay_keybar(&app.ui_blocks_overlay).into();
+    }
     if let Some(mode) = &app.inbox.answering {
         return match mode {
             AnswerMode::Question { .. } => "Enter Send  Esc Cancel  Type your answer".into(),
@@ -679,6 +683,13 @@ pub fn keybar(app: &AppState) -> String {
     parts.push("r Read");
     parts.push("R All");
     parts.push("a Answer");
+    if app
+        .active_ui_block_targets()
+        .iter()
+        .any(crate::ui_blocks::UiBlockTarget::is_interactive)
+    {
+        parts.push("u Cards");
+    }
     if app.api_level >= SKILLS_API_LEVEL {
         parts.push("+/- Rate");
     }
@@ -874,6 +885,22 @@ pub fn render(frame: &mut Frame, area: Rect, app: &AppState, now_ms: i64, palett
             }
             right.push(Line::raw(""));
         }
+        let item_blocks: Vec<&zerohead_core::UiBlockRecord> = app
+            .inbox
+            .ui_blocks
+            .iter()
+            .filter(|b| b.inbox_item_id.as_ref() == Some(&item.id))
+            .collect();
+        if !item_blocks.is_empty() {
+            for block in item_blocks {
+                right.extend(crate::ui_blocks::render_block_lines(
+                    block,
+                    Some(&app.company_data),
+                    palette,
+                ));
+                right.push(Line::raw(""));
+            }
+        }
     }
 
     if let Some(mode) = &app.inbox.answering {
@@ -975,6 +1002,15 @@ pub fn render(frame: &mut Frame, area: Rect, app: &AppState, now_ms: i64, palett
             Rect::new(area.x, remaining_y, area.width, 1),
             right,
             0,
+            palette,
+        );
+    }
+    if app.ui_blocks_overlay.open {
+        crate::ui_blocks::draw_overlay(
+            frame,
+            area,
+            &app.ui_blocks_overlay,
+            Some(&app.company_data),
             palette,
         );
     }

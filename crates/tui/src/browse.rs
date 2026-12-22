@@ -193,6 +193,8 @@ pub struct Browse {
     pub comments_failed: HashSet<String>,
     pub attachments: HashMap<String, Vec<zerohead_core::Attachment>>,
     pub attachments_asked: HashSet<String>,
+    pub ui_blocks: HashMap<String, Vec<zerohead_core::UiBlockRecord>>,
+    pub ui_blocks_asked: HashSet<String>,
     pub logs_asked: HashSet<String>,
     pub seen_settled: HashSet<String>,
     pub seen_inflight: HashSet<String>,
@@ -269,6 +271,7 @@ pub enum Call {
     MarkSeen(RunsMarkSeenParams),
     LoadComments(TasksCommentsParams),
     LoadAttachments(zerohead_core::AttachmentsListParams),
+    UiBlocks(crate::ui_blocks::UiBlockCall),
     LoadRunLog {
         company_id: CompanyId,
         run_id: RunId,
@@ -854,7 +857,7 @@ fn loads_for_open(browse: &mut Browse, view: &View<'_>, task_id: &TaskId) -> Vec
         }));
     }
     if view.api_level >= crate::attachments::ATTACHMENTS_API_LEVEL
-        && browse.attachments_asked.insert(id)
+        && browse.attachments_asked.insert(id.clone())
     {
         calls.push(Call::LoadAttachments(
             zerohead_core::AttachmentsListParams {
@@ -863,6 +866,18 @@ fn loads_for_open(browse: &mut Browse, view: &View<'_>, task_id: &TaskId) -> Vec
                 run_id: None,
             },
         ));
+    }
+    if view.api_level >= crate::ui_blocks::UI_BLOCKS_API_LEVEL && browse.ui_blocks_asked.insert(id)
+    {
+        calls.push(Call::UiBlocks(crate::ui_blocks::UiBlockCall::ListCompany {
+            params: zerohead_core::UiBlocksListParams {
+                company_id: view.company_id.clone(),
+                task_id: Some(task_id.clone()),
+                assistant_thread_id: None,
+                status: None,
+            },
+            scope: crate::ui_blocks::UiBlockListScope::Task(task_id.clone()),
+        }));
     }
     let mut runs: Vec<&Run> = view
         .runs

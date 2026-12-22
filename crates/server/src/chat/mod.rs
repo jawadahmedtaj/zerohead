@@ -5,6 +5,7 @@ pub(crate) mod router;
 pub(crate) mod secrets;
 pub(crate) mod slack;
 pub(crate) mod telegram;
+pub(crate) mod ui_blocks;
 pub(crate) mod voice;
 pub(crate) mod whatsapp;
 
@@ -821,6 +822,14 @@ async fn run_event_mirror(state: AppState) {
                 handle_approval_decided(&state, &published.company_id, &approval).await;
                 sync_company_inbox(&state, &published.company_id).await;
             }
+            Event::UiBlockCreated { block } => {
+                handle_ui_block_event(&state, &published.company_id, &block).await;
+                sync_company_inbox(&state, &published.company_id).await;
+            }
+            Event::UiBlockUpdated { block } => {
+                handle_ui_block_event(&state, &published.company_id, &block).await;
+                sync_company_inbox(&state, &published.company_id).await;
+            }
             _ => {
                 sync_company_inbox(&state, &published.company_id).await;
             }
@@ -1013,6 +1022,112 @@ async fn handle_approval_decided(state: &AppState, company_id: &CompanyId, appro
             let _ = state
                 .store
                 .mark_chat_delivery_resolved(&delivery.id, now_ms());
+        }
+    }
+}
+
+async fn handle_ui_block_event(
+    state: &AppState,
+    company_id: &CompanyId,
+    block: &zerohead_core::UiBlockRecord,
+) {
+    // Blocks linked to an Inbox item are mirrored and resolved through `handle_inbox_event`
+    // so the owner receives a single message rather than duplicates.
+    if block.inbox_item_id.is_some() {
+        return;
+    }
+    let delivery_kind = ui_blocks::delivery_kind_for_block(&block.id);
+    for platform in ChatPlatform::ALL {
+        let Ok(Some(bridge)) = state.store.get_chat_bridge(platform) else {
+            continue;
+        };
+        let Some(chat_id) = bridge.paired_chat_id.clone() else {
+            continue;
+        };
+        if block.status != zerohead_core::UiBlockStatus::Active {
+            if let Ok(Some(delivery)) =
+                state
+                    .store
+                    .find_chat_delivery_by_kind(platform, company_id, &delivery_kind)
+                && delivery.resolved_at.is_none()
+            {
+                let footer = match block.status {
+                    zerohead_core::UiBlockStatus::Resolved => match block.kind {
+                        zerohead_core::UiBlockKind::ActionProposal => "✓ Applied",
+                        _ => "✓ Answered",
+                    },
+                    zerohead_core::UiBlockStatus::Dismissed => "✓ Dismissed",
+                    zerohead_core::UiBlockStatus::Expired => "Expired",
+                    zerohead_core::UiBlockStatus::Active => unreachable!(),
+                };
+                let edited = append_footer(&delivery.text_snapshot, footer);
+                let _ = edit_platform_message(
+                    state,
+                    &bridge,
+                    &delivery.external_chat_id,
+                    &delivery.external_message_id,
+                    &edited,
+                )
+                .await;
+                let _ = state
+                    .store
+                    .mark_chat_delivery_resolved(&delivery.id, now_ms());
+            }
+            continue;
+        }
+
+        // Only mirror interactive owner-attention cards automatically (DecisionCard & ActionProposal)
+        // when the bridge is enabled and the block was created after pairing.
+        if !bridge.enabled
+            || !bridge.config.enabled
+            || bridge
+                .paired_at
+                .is_some_and(|paired_at| block.created_at < paired_at)
+            || !matches!(
+                block.kind,
+                zerohead_core::UiBlockKind::DecisionCard
+                    | zerohead_core::UiBlockKind::ActionProposal
+            )
+        {
+            continue;
+        }
+        if state
+            .store
+            .find_chat_delivery_by_kind(platform, company_id, &delivery_kind)
+            .ok()
+            .flatten()
+            .is_some()
+        {
+            continue;
+        }
+
+        let prefix = router::company_prefix(state, company_id);
+        let (text, buttons) =
+            ui_blocks::format_ui_block_outbound(state, &bridge, company_id, &prefix, block);
+        match send_platform_message(state, &bridge, &chat_id, &text, &buttons, None).await {
+            Ok(msg_id) => {
+                let _ = state.store.record_chat_delivery(NewChatDelivery {
+                    platform: bridge.platform,
+                    company_id: company_id.clone(),
+                    inbox_item_id: None,
+                    task_id: block
+                        .task_id
+                        .clone()
+                        .or_else(|| block.assistant_thread_id.clone()),
+                    approval_id: None,
+                    kind: delivery_kind.clone(),
+                    external_chat_id: chat_id,
+                    external_message_id: msg_id,
+                    text_snapshot: text,
+                });
+            }
+            Err(err) => {
+                tracing::warn!(
+                    platform = bridge.platform.as_str(),
+                    error = %err,
+                    "chat bridge outbound UI block mirror failed"
+                );
+            }
         }
     }
 }

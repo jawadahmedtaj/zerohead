@@ -3675,3 +3675,411 @@ async fn telegram_voice_titles_only_redacts_assignee_errors_and_confirm_works_wi
 
     server.stop().await;
 }
+
+#[tokio::test]
+async fn telegram_ui_blocks_decision_callback_reply_and_action_proposal_boundary() {
+    use std::collections::BTreeMap;
+    use zerohead_core::{
+        BudgetScope, ChoiceOption, DecisionAnswer, DecisionField, ProposedAction, UiBlockId,
+        UiBlockKind, UiBlockPayload, UiBlockRecord, UiBlockResolution, UiBlockStatus,
+    };
+
+    let token = "123456:UI-BLOCKS-TELEGRAM-TOKEN";
+    let standin = TelegramStandin::start(token).await;
+    let server = TestServer::start().await;
+    server.server.point_telegram_at(&standin.url, 1);
+
+    let mut client = server.client().await;
+    let company = client.ok("companies.create", json!({"name": "Acme"})).await;
+    let company_id = CompanyId::from(company["company"]["id"].as_str().unwrap());
+
+    let db = server.server.store().company(&company_id).unwrap();
+    let ada = db
+        .create_agent(NewAgent {
+            name: "Ada".into(),
+            title: "Engineer".into(),
+            reports_to: None,
+            adapter: zerohead_core::AdapterKind::Process,
+            adapter_config: json!({}),
+            trust: zerohead_core::AgentTrust::Trusted,
+            heartbeat_interval_s: None,
+            instructions: String::new(),
+            independent: false,
+            paused: false,
+            fallback_chain: Vec::new(),
+            fallback_mode: None,
+            workspace_mode: None,
+            full_subagent_control: None,
+            project_ids: Vec::new(),
+            default_project_id: None,
+        })
+        .unwrap();
+    let task = db
+        .create_task(NewTask {
+            title: "Deploy release".into(),
+            description: "Roll out staging.".into(),
+            status: TaskStatus::Todo,
+            priority: TaskPriority::High,
+            kind: TaskKind::Work,
+            assignee_agent_id: Some(ada.id.clone()),
+            assignee_team_id: None,
+            parent_task_id: None,
+            project_id: None,
+            blocked_by: Vec::new(),
+            created_by: Actor::User,
+            workspace_mode: None,
+            model_override: None,
+            effort_override: None,
+            model_override_set_by: None,
+            inherit_default_project: false,
+            invoked_skill_path: None,
+            invocation: None,
+        })
+        .unwrap();
+    db.add_wakeup(&ada.id, Some(&task.id), WakeReason::Manual)
+        .unwrap();
+    let wakeup = db.pending_wakeups().unwrap().pop().unwrap();
+    let run_id = db.claim_wakeup(&wakeup).unwrap().unwrap().id;
+
+    client
+        .ok(
+            "chat.configure",
+            json!({
+                "platform": "telegram",
+                "bot_token": token,
+                "config": {
+                    "enabled": true,
+                    "default_company_id": company_id.as_str(),
+                    "default_agent_id": ada.id.as_str(),
+                    "max_tasks_per_hour": 10
+                }
+            }),
+        )
+        .await;
+
+    let pair_res = client
+        .ok("chat.pair_start", json!({"platform": "telegram"}))
+        .await;
+    let code = pair_res["pair"]["code"].as_str().unwrap().to_owned();
+    standin.push_update(json!({
+        "update_id": 1,
+        "message": {
+            "message_id": 10,
+            "chat": { "id": 4242, "type": "private" },
+            "from": { "id": 777, "username": "alice" },
+            "text": format!("/pair {code}")
+        }
+    }));
+    wait_for(|| {
+        standin.sent().iter().any(|m| {
+            m["text"]
+                .as_str()
+                .unwrap_or("")
+                .contains("Paired with zerohead")
+        })
+    })
+    .await;
+
+    // 1. Waiting DecisionCard linked to Inbox -> single plain-text message with inline choice + Dismiss buttons.
+    let mut decision_inbox = UiBlockRecord {
+        id: UiBlockId::new(),
+        company_id: company_id.clone(),
+        run_id: run_id.clone(),
+        task_id: Some(task.id.clone()),
+        comment_id: None,
+        assistant_thread_id: None,
+        assistant_message_id: None,
+        agent_id: ada.id.clone(),
+        inbox_item_id: None,
+        state_hash: None,
+        kind: UiBlockKind::DecisionCard,
+        status: UiBlockStatus::Active,
+        payload: UiBlockPayload::DecisionCard {
+            title: "Choose deployment region".into(),
+            summary: Some("Pick primary cluster.".into()),
+            fields: vec![DecisionField::SingleChoice {
+                key: "region".into(),
+                label: "Region".into(),
+                options: vec![
+                    ChoiceOption {
+                        value: "us".into(),
+                        label: "US East".into(),
+                        hint: Some("Lowest latency".into()),
+                    },
+                    ChoiceOption {
+                        value: "eu".into(),
+                        label: "EU Central".into(),
+                        hint: None,
+                    },
+                ],
+                default_value: None,
+                required: true,
+            }],
+            submit_label: None,
+        },
+        resolution: None,
+        created_at: now_ms(),
+        resolved_at: None,
+    };
+    let flag = db
+        .insert_ui_block(&mut decision_inbox, &BTreeMap::new(), true)
+        .unwrap()
+        .expect("waiting decision creates inbox item");
+    server.server.engine().publish(
+        &company_id,
+        Event::InboxUpdated {
+            item: Box::new(flag.item),
+        },
+    );
+    server.server.engine().publish(
+        &company_id,
+        Event::UiBlockCreated {
+            block: Box::new(decision_inbox.clone()),
+        },
+    );
+
+    wait_for(|| {
+        standin.sent().iter().any(|m| {
+            m["text"]
+                .as_str()
+                .unwrap_or("")
+                .contains("Choose deployment region")
+        })
+    })
+    .await;
+
+    let decision_msg = standin
+        .sent()
+        .into_iter()
+        .find(|m| {
+            m["text"]
+                .as_str()
+                .unwrap_or("")
+                .contains("Choose deployment region")
+        })
+        .unwrap();
+    let decision_text = decision_msg["text"].as_str().unwrap();
+    assert!(!decision_text.contains('{'), "no raw JSON: {decision_text}");
+    assert!(
+        !decision_text.contains("\"kind\""),
+        "no raw JSON: {decision_text}"
+    );
+    let buttons = collect_buttons(&decision_msg);
+    let labels: Vec<&str> = buttons.iter().map(|(l, _)| l.as_str()).collect();
+    assert_eq!(labels, vec!["US East", "EU Central", "Dismiss"]);
+    let us_tok = buttons[0].1.clone();
+    let decision_mid = decision_msg["_message_id"].as_i64().unwrap();
+
+    // Tap "US East" button -> resolves DecisionCard cleanly and edits Telegram message in place.
+    standin.push_update(json!({
+        "update_id": 2,
+        "callback_query": {
+            "id": "cbq-ui-decision",
+            "from": { "id": 777, "username": "alice" },
+            "message": { "message_id": decision_mid, "chat": { "id": 4242, "type": "private" } },
+            "data": us_tok
+        }
+    }));
+    wait_for(|| {
+        standin.edited().iter().any(|m| {
+            m["message_id"].as_i64() == Some(decision_mid)
+                && m["text"]
+                    .as_str()
+                    .unwrap_or("")
+                    .contains("✓ Answered: US East")
+        })
+    })
+    .await;
+
+    let (resolved_block, _) = db.ui_block(&decision_inbox.id).unwrap();
+    assert_eq!(resolved_block.status, UiBlockStatus::Resolved);
+    match resolved_block.resolution {
+        Some(UiBlockResolution::Submit { answers }) => {
+            assert_eq!(
+                answers.0.get("region"),
+                Some(&DecisionAnswer::Text("us".into()))
+            );
+        }
+        other => panic!("expected Submit resolution, got {other:?}"),
+    }
+
+    // 2. Non-inbox DecisionCard answered by numbered reply ("2").
+    let mut decision_reply = UiBlockRecord {
+        id: UiBlockId::new(),
+        company_id: company_id.clone(),
+        run_id: run_id.clone(),
+        task_id: Some(task.id.clone()),
+        comment_id: None,
+        assistant_thread_id: None,
+        assistant_message_id: None,
+        agent_id: ada.id.clone(),
+        inbox_item_id: None,
+        state_hash: None,
+        kind: UiBlockKind::DecisionCard,
+        status: UiBlockStatus::Active,
+        payload: UiBlockPayload::DecisionCard {
+            title: "Pick release channel".into(),
+            summary: None,
+            fields: vec![DecisionField::SingleChoice {
+                key: "channel".into(),
+                label: "Channel".into(),
+                options: vec![
+                    ChoiceOption {
+                        value: "beta".into(),
+                        label: "Beta".into(),
+                        hint: None,
+                    },
+                    ChoiceOption {
+                        value: "stable".into(),
+                        label: "Stable".into(),
+                        hint: None,
+                    },
+                ],
+                default_value: None,
+                required: true,
+            }],
+            submit_label: None,
+        },
+        resolution: None,
+        created_at: now_ms(),
+        resolved_at: None,
+    };
+    db.insert_ui_block(&mut decision_reply, &BTreeMap::new(), false)
+        .unwrap();
+    server.server.engine().publish(
+        &company_id,
+        Event::UiBlockCreated {
+            block: Box::new(decision_reply.clone()),
+        },
+    );
+    wait_for(|| {
+        standin.sent().iter().any(|m| {
+            m["text"]
+                .as_str()
+                .unwrap_or("")
+                .contains("Pick release channel")
+        })
+    })
+    .await;
+    let reply_card_mid = standin
+        .sent()
+        .into_iter()
+        .find(|m| {
+            m["text"]
+                .as_str()
+                .unwrap_or("")
+                .contains("Pick release channel")
+        })
+        .unwrap()["_message_id"]
+        .as_i64()
+        .unwrap();
+
+    standin.push_update(json!({
+        "update_id": 3,
+        "message": {
+            "message_id": 21,
+            "chat": { "id": 4242, "type": "private" },
+            "from": { "id": 777, "username": "alice" },
+            "reply_to_message": { "message_id": reply_card_mid },
+            "text": "2"
+        }
+    }));
+    let ack = wait_for_reply_text(&standin, 21).await;
+    assert!(ack.contains("Answered: Stable"), "reply: {ack}");
+    let (resolved_reply, _) = db.ui_block(&decision_reply.id).unwrap();
+    assert_eq!(resolved_reply.status, UiBlockStatus::Resolved);
+
+    // 3. ActionProposal -> plain-text summary prompting web review, ZERO apply buttons, reply refused.
+    let mut proposal = UiBlockRecord {
+        id: UiBlockId::new(),
+        company_id: company_id.clone(),
+        run_id: run_id.clone(),
+        task_id: Some(task.id.clone()),
+        comment_id: None,
+        assistant_thread_id: None,
+        assistant_message_id: None,
+        agent_id: ada.id.clone(),
+        inbox_item_id: None,
+        state_hash: Some("hash-1".into()),
+        kind: UiBlockKind::ActionProposal,
+        status: UiBlockStatus::Active,
+        payload: UiBlockPayload::ActionProposal {
+            title: "Spin up QA team".into(),
+            rationale: Some("Dedicated QA.".into()),
+            operations: vec![
+                ProposedAction::CreateTeam {
+                    name: "QA".into(),
+                    parent_team_id: None,
+                    manager_agent_id: Some(ada.id.clone()),
+                },
+                ProposedAction::SetBudget {
+                    scope: BudgetScope::Company,
+                    target_id: None,
+                    monthly_limit_cents: 3000,
+                },
+            ],
+            impact_notes: vec!["Sets company budget to $30/mo".into()],
+        },
+        resolution: None,
+        created_at: now_ms(),
+        resolved_at: None,
+    };
+    db.insert_ui_block(&mut proposal, &BTreeMap::new(), false)
+        .unwrap();
+    server.server.engine().publish(
+        &company_id,
+        Event::UiBlockCreated {
+            block: Box::new(proposal.clone()),
+        },
+    );
+
+    wait_for(|| {
+        standin
+            .sent()
+            .iter()
+            .any(|m| m["text"].as_str().unwrap_or("").contains("Spin up QA team"))
+    })
+    .await;
+    let prop_msg = standin
+        .sent()
+        .into_iter()
+        .find(|m| m["text"].as_str().unwrap_or("").contains("Spin up QA team"))
+        .unwrap();
+    let prop_text = prop_msg["text"].as_str().unwrap();
+    assert!(!prop_text.contains('{'), "no raw JSON: {prop_text}");
+    assert!(prop_text.contains("Create team QA"), "text: {prop_text}");
+    assert!(
+        prop_text.contains("Set company budget to $30/mo"),
+        "text: {prop_text}"
+    );
+    assert!(
+        prop_text.contains("Review and apply this proposal in the zerohead web app."),
+        "text: {prop_text}"
+    );
+    assert!(
+        collect_buttons(&prop_msg).is_empty(),
+        "ActionProposal must never offer direct apply buttons over chat bridge"
+    );
+
+    let prop_mid = prop_msg["_message_id"].as_i64().unwrap();
+    standin.push_update(json!({
+        "update_id": 4,
+        "message": {
+            "message_id": 22,
+            "chat": { "id": 4242, "type": "private" },
+            "from": { "id": 777, "username": "alice" },
+            "reply_to_message": { "message_id": prop_mid },
+            "text": "apply"
+        }
+    }));
+    let refusal = wait_for_reply_text(&standin, 22).await;
+    assert!(
+        refusal.contains("reviewed and applied in the zerohead web app"),
+        "refusal: {refusal}"
+    );
+    let (still_active, _) = db.ui_block(&proposal.id).unwrap();
+    assert_eq!(still_active.status, UiBlockStatus::Active);
+    assert!(db.list_teams().unwrap().is_empty());
+
+    server.stop().await;
+}

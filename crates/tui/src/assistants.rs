@@ -67,6 +67,7 @@ pub struct AssistantsState {
     pub comments: Vec<TaskComment>,
     pub runs: Vec<Run>,
     pub attachments: Vec<zerohead_core::Attachment>,
+    pub ui_blocks: Vec<zerohead_core::UiBlockRecord>,
     pub scroll: usize,
     pub show_details: bool,
     pub compose: Option<ComposeMode>,
@@ -90,6 +91,10 @@ pub enum AssistantsCall {
         thread_id: TaskId,
     },
     LoadAttachments {
+        company_id: CompanyId,
+        thread_id: TaskId,
+    },
+    LoadUiBlocks {
         company_id: CompanyId,
         thread_id: TaskId,
     },
@@ -126,6 +131,10 @@ pub enum AssistantsResult {
     LoadedAttachments {
         thread_id: TaskId,
         attachments: Result<Vec<zerohead_core::Attachment>, String>,
+    },
+    LoadedUiBlocks {
+        thread_id: TaskId,
+        blocks: Result<Vec<zerohead_core::UiBlockRecord>, String>,
     },
     Created(Box<Result<AssistantsCreateThreadResult, String>>),
     Sent(Result<AssistantsSendMessageResult, String>),
@@ -212,6 +221,24 @@ pub async fn execute(client: &RpcClient, call: AssistantsCall) -> AssistantsResu
                 thread_id,
                 attachments,
             }
+        }
+        AssistantsCall::LoadUiBlocks {
+            company_id,
+            thread_id,
+        } => {
+            let blocks = client
+                .call::<_, Vec<zerohead_core::UiBlockRecord>>(
+                    "ui_blocks.list",
+                    &zerohead_core::UiBlocksListParams {
+                        company_id,
+                        task_id: None,
+                        assistant_thread_id: Some(thread_id.clone()),
+                        status: None,
+                    },
+                )
+                .await
+                .map_err(crate::format_tui_error);
+            AssistantsResult::LoadedUiBlocks { thread_id, blocks }
         }
         AssistantsCall::CreateThread {
             company_id,
@@ -511,6 +538,15 @@ impl AssistantsState {
                 }
                 Vec::new()
             }
+            AssistantsResult::LoadedUiBlocks { thread_id, blocks } => {
+                if self.view != (AssistantsView::Chat { thread_id }) {
+                    return Vec::new();
+                }
+                if let Ok(list) = blocks {
+                    self.ui_blocks = list;
+                }
+                Vec::new()
+            }
             AssistantsResult::Created(res) => {
                 self.busy = false;
                 match *res {
@@ -745,6 +781,12 @@ impl AssistantsState {
                         if api_level >= crate::attachments::ATTACHMENTS_API_LEVEL {
                             calls.push(AssistantsCall::LoadAttachments {
                                 company_id: company_id.clone(),
+                                thread_id: tid.clone(),
+                            });
+                        }
+                        if api_level >= crate::ui_blocks::UI_BLOCKS_API_LEVEL {
+                            calls.push(AssistantsCall::LoadUiBlocks {
+                                company_id: company_id.clone(),
                                 thread_id: tid,
                             });
                         }
@@ -854,6 +896,12 @@ impl AssistantsState {
                     if api_level >= crate::attachments::ATTACHMENTS_API_LEVEL {
                         calls.push(AssistantsCall::LoadAttachments {
                             company_id: company_id.clone(),
+                            thread_id: thread_id.clone(),
+                        });
+                    }
+                    if api_level >= crate::ui_blocks::UI_BLOCKS_API_LEVEL {
+                        calls.push(AssistantsCall::LoadUiBlocks {
+                            company_id: company_id.clone(),
                             thread_id,
                         });
                     }
@@ -956,6 +1004,9 @@ fn preview_snippet(text: &str) -> String {
 }
 
 pub fn keybar(app: &AppState) -> &'static str {
+    if app.ui_blocks_overlay.open {
+        return crate::ui_blocks::overlay_keybar(&app.ui_blocks_overlay);
+    }
     if app.attachments_overlay.open {
         return "j/k Move  o Open  Esc Close";
     }
@@ -970,10 +1021,23 @@ pub fn keybar(app: &AppState) -> &'static str {
             "Tab Assistant  ↑↓ Thread  Enter Open  n New chat  a Archived  r Refresh"
         }
         AssistantsView::Chat { .. } => {
-            if !app.assistants.attachments.is_empty() {
-                "c Compose  v Attachments  p Turn into task  d Details  x Stop  r Refresh  Esc Back"
-            } else {
-                "c Compose  p Turn into task  d Details  x Stop  r Refresh  Esc Back"
+            let has_cards = app
+                .active_ui_block_targets()
+                .iter()
+                .any(crate::ui_blocks::UiBlockTarget::is_interactive);
+            match (!app.assistants.attachments.is_empty(), has_cards) {
+                (true, true) => {
+                    "c Compose  u Cards  v Attachments  p Task  d Details  x Stop  Esc Back"
+                }
+                (false, true) => {
+                    "c Compose  u Cards  p Turn into task  d Details  x Stop  r Refresh  Esc Back"
+                }
+                (true, false) => {
+                    "c Compose  v Attachments  p Turn into task  d Details  x Stop  r Refresh  Esc Back"
+                }
+                (false, false) => {
+                    "c Compose  p Turn into task  d Details  x Stop  r Refresh  Esc Back"
+                }
             }
         }
     }
@@ -1209,6 +1273,16 @@ pub fn render(frame: &mut Frame, area: Rect, app: &AppState, now_ms: i64, palett
                 }
                 lines.push(Line::default());
             }
+            if !app.assistants.ui_blocks.is_empty() {
+                for block in &app.assistants.ui_blocks {
+                    lines.extend(crate::ui_blocks::render_block_lines(
+                        block,
+                        Some(&app.company_data),
+                        palette,
+                    ));
+                    lines.push(Line::default());
+                }
+            }
             if !app.assistants.attachments.is_empty() {
                 lines.push(Line::from(Span::styled(
                     format!(
@@ -1288,6 +1362,15 @@ pub fn render(frame: &mut Frame, area: Rect, app: &AppState, now_ms: i64, palett
             &app.attachments_overlay,
             &app.assistants.attachments,
             app.computers.is_remote(),
+            palette,
+        );
+    }
+    if app.ui_blocks_overlay.open {
+        crate::ui_blocks::draw_overlay(
+            frame,
+            area,
+            &app.ui_blocks_overlay,
+            Some(&app.company_data),
             palette,
         );
     }
