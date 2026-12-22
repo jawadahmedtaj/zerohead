@@ -123,7 +123,8 @@ for (const { vp, scheme } of CASES) {
       await flow.getByLabel("What it does").fill("Writes the docs");
       await flow.getByRole("button", { name: "Next" }).click();
       await flow.getByRole("radio", { name: "OpenRouter" }).click();
-      await flow.getByLabel("Model").selectOption("anthropic/claude-sonnet-4-5");
+      await flow.getByLabel("Model").click();
+      await page.getByRole("listbox", { name: "Model" }).getByRole("option", { name: /Anthropic: Claude Sonnet 4\.5/ }).click();
       await expect(flow.getByTestId("limit-note")).toContainText("stays unpriced (never $0)");
       await expect(flow.getByRole("link", { name: "Add your OpenRouter key in Settings" })).toBeVisible();
       // Only what is true: its first run waits for the key.

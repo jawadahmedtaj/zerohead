@@ -29,9 +29,10 @@ import {
   useUpdateTask,
   useTaskTeams,
   useHarnessModels,
+  useOpenRouterModels,
 } from "../api/hooks";
 import { useApi } from "../api/provider";
-import type { Agent, Approval, Run, TaskId } from "../api/types";
+import type { AdapterKind, Agent, Approval, ModelOption, Run, TaskId } from "../api/types";
 import { ApproveSheet } from "../components/ApproveSheet";
 import { ConfirmSheet } from "../components/ConfirmSheet";
 import { SafeMarkdown } from "../components/memory/SafeMarkdown";
@@ -256,13 +257,29 @@ export function TaskDetailPage() {
     agent_id: assigneeAgent?.id, task_id: taskId });
   const canOverrideModel =
     hasTaskModelOverride(connection.server) && task != null && task.kind !== "chat" && task.kind !== "personal";
-  const overrideCatalog = useHarnessModels(
-    assigneeAgent?.adapter,
-    canOverrideModel && assigneeAgent !== null,
+  // Fetch all connected harness catalogs so both same-adapter and cross-adapter reassignments
+  // validate model & effort overrides against each destination adapter's live discovered catalog.
+  const overrideCatalog = useHarnessModels(undefined, canOverrideModel);
+  const overrideOpenRouter = useOpenRouterModels(
+    canOverrideModel &&
+      (assigneeAgent?.adapter === "pi" ||
+        assigneeAgent?.adapter === "opencode" ||
+        agents.some((a) => a.adapter === "pi" || a.adapter === "opencode")),
   );
-  const overrideModels =
-    overrideCatalog.data?.find((c) => assigneeAgent && c.harness === assigneeAgent.adapter)?.models ??
-    overrideCatalog.data?.[0]?.models;
+  const overrideCatalogsByAdapter = useMemo<Partial<Record<AdapterKind, readonly ModelOption[]>>>(() => {
+    const map: Partial<Record<AdapterKind, readonly ModelOption[]>> = {};
+    for (const c of overrideCatalog.data ?? []) {
+      if (c.models.length > 0) map[c.harness] = c.models;
+    }
+    return map;
+  }, [overrideCatalog.data]);
+  const overrideModels = assigneeAgent
+    ? overrideCatalogsByAdapter[assigneeAgent.adapter]
+    : undefined;
+  const overrideOpenRouterModels =
+    overrideOpenRouter.data?.models && overrideOpenRouter.data.models.length > 0
+      ? overrideOpenRouter.data.models
+      : undefined;
   const { teamTasks } = agentsState;
   const teamsById = useMemo(
     () => new Map((taskTeams ?? agentsState.teams).map((t) => [t.id, t])),
@@ -1237,6 +1254,10 @@ export function TaskDetailPage() {
                 onPatch={patch}
                 onRunAssignee={handleRunAssignee}
                 modelCatalog={overrideModels}
+                modelCatalogs={overrideCatalogsByAdapter}
+                openRouterCatalog={overrideOpenRouterModels}
+                harnessCatalogsLoading={overrideCatalog.isLoading}
+                openRouterCatalogLoading={overrideOpenRouter.isLoading}
                 canOverrideModel={canOverrideModel}
               />
 

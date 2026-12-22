@@ -72,6 +72,70 @@ export function slugProblem(slug: string): string | null {
   return null;
 }
 
+/** Explicit non-empty `provider` string on a Pi `adapter_config`, or null when absent/other adapter. */
+export function agentExplicitProvider(adapter: AdapterKind, config: Config): string | null {
+  if (adapter !== "pi") return null;
+  const provider = text(config, "provider")?.trim() ?? "";
+  return provider || null;
+}
+
+/**
+ * Serializes a chosen model's raw catalog slug into the stored wire value for `adapter`.
+ *
+ * - Raw catalog slugs can themselves belong to the `openrouter/` vendor namespace (e.g.
+ *   `openrouter/auto`), so routing prefix decisions MUST be driven by `openrouter` provider
+ *   identity and `hasExplicitProvider`, never by guessing from `slug.startsWith("openrouter/")`.
+ * - Pi with an explicit `provider: "openrouter"` stores the raw catalog slug as-is
+ *   (`openrouter/auto`, `anthropic/claude-sonnet-4-5`).
+ * - OpenCode and provider-less Pi (including Standalone Chat and OpenCode fallback targets)
+ *   always prepend one `openrouter/` routing prefix (`openrouter/openrouter/auto`,
+ *   `openrouter/anthropic/claude-sonnet-4-5`).
+ */
+export function serializeOpenRouterModelId(options: {
+  adapter: AdapterKind;
+  slug: string;
+  openrouter: boolean;
+  hasExplicitProvider?: boolean;
+}): string {
+  const slug = options.slug.trim();
+  if (!slug) return "";
+  const supportsOr = options.adapter === "pi" || options.adapter === "opencode";
+  if (!options.openrouter || !supportsOr) return slug;
+  if (options.adapter === "pi" && options.hasExplicitProvider) return slug;
+  return `${PREFIX}${slug}`;
+}
+
+/**
+ * Parses a stored model ID back into `{ slug, openrouter }` using the adapter and optional
+ * explicit Pi `provider`. Strips at most one routing `openrouter/` prefix on OpenCode /
+ * provider-less Pi so `openrouter/openrouter/auto` round-trips cleanly to `{ slug: "openrouter/auto", openrouter: true }`.
+ */
+export function parseStoredModelId(options: {
+  adapter: AdapterKind;
+  stored: string | null | undefined;
+  explicitProvider?: string | null;
+}): { slug: string; openrouter: boolean } {
+  const trimmed = (options.stored ?? "").trim();
+  if (!trimmed) return { slug: "", openrouter: false };
+  if (options.adapter === "pi") {
+    const prov = options.explicitProvider?.trim() || null;
+    if (prov === "openrouter") {
+      return { slug: trimmed, openrouter: true };
+    }
+    if (prov !== null) {
+      return { slug: trimmed, openrouter: false };
+    }
+    if (trimmed.startsWith(PREFIX)) {
+      return { slug: trimmed.slice(PREFIX.length), openrouter: true };
+    }
+    return { slug: trimmed, openrouter: false };
+  }
+  if (options.adapter === "opencode" && trimmed.startsWith(PREFIX)) {
+    return { slug: trimmed.slice(PREFIX.length), openrouter: true };
+  }
+  return { slug: trimmed, openrouter: false };
+}
+
 /** The settings that run this tool on an OpenRouter model, over the ones it has. */
 export function configForOpenRouter(
   adapter: AdapterKind,
@@ -80,7 +144,10 @@ export function configForOpenRouter(
 ): { [key: string]: JsonValue } {
   const model = slug.trim();
   if (adapter === "pi") return { ...base, provider: "openrouter", model };
-  return { ...base, model: `${PREFIX}${model}` };
+  return {
+    ...base,
+    model: serializeOpenRouterModelId({ adapter, slug: model, openrouter: true }),
+  };
 }
 
 /** "Pi · OpenRouter · anthropic/claude-sonnet-4-5". */

@@ -222,6 +222,9 @@ Vitest coverage (`Operator.test.tsx`, `OperatorCard.test.tsx`, `Spending.test.ts
 loopback Connect CSP simulation and `data-agents-state` tint checks (`web/e2e/operator.spec.ts`),
 and site docs (`27.operator.md`, `1.settings.md`, `4.budgets-and-approvals.md`).
 
+Unified model & reasoning effort selector (zero migrations, zero `API_LEVEL` bump, zero new npm
+dependencies) is built across Web UI (`web/src/components/model/{UnifiedModelSelector,EffortConsole,EffortSliderPopover,useAnchoredPopover,model-selector.css}`, `web/src/lib/modelFavorites.ts`): single-column Editorial Model Sheet with named horizontal tool strip + grouped cross-tool search, pinned models (`zerohead.model_favorites.v1`, cross-tab sync, write-failure session fallback, `⌘1`–`⌘4`/`Ctrl+1`–`4` shortcuts while open), inline `Older models` drill-down, Unified Split-Cap Trigger with Calibrated Micro-Meter and Compact Tuning Mode (`Switch model ›`), docked Calibrated Segmented Step Bar (`role="slider"`, release-only drag commit, calm monochrome copy, zero amber `--light`, zero shadows, static CSS Anchor Positioning with viewport-safe fallback and zero custom inline styles), per-chat and per-task serialized save queues, and combined single-save `(model, effort)` wiring across Standalone Chat, Agent settings/creation/fallback (`AgentLines`, `ModelPicker`, `NewAgentDialog`, `FallbackChainEditor`), and Task overrides (`TaskMetadataCard`, `TaskCreateForm`), backed by plain-English fallback descriptions in `crates/runner/src/models.rs` and `web/src/lib/models.ts`.
+
 ## Repo layout
 
 | Path | Contents |

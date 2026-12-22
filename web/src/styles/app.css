@@ -14,6 +14,7 @@
 @import "./browser.css";
 @import "./ui-blocks.css";
 @import "./operator.css";
+@import "../components/model/model-selector.css";
 
 * {
   box-sizing: border-box;

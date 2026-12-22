@@ -247,9 +247,9 @@ describe("Plan 32: fallback models", () => {
     await user.click(screen.getByRole("button", { name: /Add fallback model/i }));
     await user.selectOptions(screen.getByLabelText("Tool"), "pi");
     await user.click(screen.getByLabelText(/Use OpenRouter model/i));
-    await user.selectOptions(
-      screen.getByLabelText("Model"),
-      "anthropic/claude-sonnet-4-5",
+    await user.click(screen.getByLabelText("Model"));
+    await user.click(
+      await screen.findByRole("option", { name: /Claude Sonnet 4\.5/ }),
     );
     await user.click(screen.getByRole("button", { name: "Add to list" }));
 
@@ -257,6 +257,85 @@ describe("Plan 32: fallback models", () => {
       screen.getByText(/charges your OpenRouter balance/i),
     ).toBeInTheDocument();
     expect(screen.getByText(/No hard-stop monthly budget is set yet/i)).toBeInTheDocument();
+  });
+
+  it("invalidates pending paid-fallback confirmation when effort changes and validates custom OpenRouter slugs", async () => {
+    const user = userEvent.setup();
+    await renderInShell({
+      entry: "/agents/agent-1",
+      routes: [{ path: "/agents/:agentId", element: <AgentDetailPage /> }],
+      serverApiLevel: 34,
+      handlers: {
+        "companies.list": () => ({ companies: [COMPANY] }),
+        "agents.list": () => ({ agents: [AGENT] }),
+        "agents.get": () => ({ agent: AGENT }),
+        "tasks.list": () => ({ tasks: [] }),
+        "projects.list": () => ({ projects: [] }),
+        "runs.list": () => ({ runs: [] }),
+        "approvals.list": () => ({ approvals: [] }),
+        "costs.summary": () => ({ rows: [] }),
+        "budgets.list": () => ({ budgets: [] }),
+        "harness.list": () => ({ harnesses: HARNESSES }),
+        "harness.models": () => ({ catalogs: [] }),
+        "openrouter.models": () => ({
+          source: "discovered",
+          models: [
+            {
+              id: "anthropic/claude-sonnet-4-5",
+              label: "Claude Sonnet 4.5",
+              effort_levels: ["low", "high"],
+              default_effort: "low",
+              effort_model_ids: {},
+              is_default: false,
+              secondary: false,
+              source: "discovered",
+            },
+          ],
+        }),
+        "companies.settings": () => ({
+          settings: {
+            agents_edit_own_instructions: false,
+            agents_hire_without_approval: false,
+            agents_use_all_connectors: true,
+            outside_calls_need_approval: true,
+            agents_delete_without_approval: false,
+            default_fallback_chain: [],
+          },
+        }),
+      },
+    });
+
+    await waitFor(() =>
+      expect(screen.getByText("Instructions and settings")).toBeInTheDocument(),
+    );
+    await user.click(screen.getByText("Instructions and settings"));
+    await waitFor(() =>
+      expect(screen.getByTestId("agent-fallback-section")).toBeInTheDocument(),
+    );
+    await user.click(
+      screen.getByTestId("agent-fallback-section").querySelector("button")!,
+    );
+    await user.click(screen.getByRole("button", { name: /Add fallback model/i }));
+    await user.selectOptions(screen.getByLabelText("Tool"), "pi");
+    await user.click(screen.getByLabelText(/Use OpenRouter model/i));
+    await user.click(screen.getByLabelText("Model"));
+    await user.click(
+      await screen.findByRole("option", { name: /Claude Sonnet 4\.5/ }),
+    );
+    await user.click(screen.getByRole("button", { name: "Add to list" }));
+    expect(screen.getByText(/charges your OpenRouter balance/i)).toBeInTheDocument();
+
+    // Changing effort invalidates the pending paid-fallback confirmation so a stale snapshot cannot be committed.
+    await user.click(screen.getByLabelText("Effort"));
+    await user.click(await screen.findByRole("button", { name: "High" }));
+    expect(screen.queryByText(/charges your OpenRouter balance/i)).toBeNull();
+
+    // Selecting "Other model…" with an invalid slug shows slugProblem error and blocks adding.
+    await user.click(screen.getByLabelText("Model"));
+    await user.click(await screen.findByRole("option", { name: /^Other model…/ }));
+    await user.type(screen.getByLabelText("Other model"), "not-a-valid-slug");
+    expect(screen.getByText(/looks like vendor\/model/i)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Add to list" })).toBeDisabled();
   });
 
   it("includes plain-language fallback sentence in runStory with primaryAdapter attribution", () => {
