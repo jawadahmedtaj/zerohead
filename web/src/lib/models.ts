@@ -5,6 +5,7 @@ import type {
   ModelOption,
   OpenRouterModelsResult,
 } from "../api/types";
+import { modelSlug } from "./openrouter";
 
 /** Canonical ascending order of reasoning effort levels (`plan/30` §3.1). */
 export const EFFORT_LEVELS: readonly EffortLevel[] = [
@@ -41,6 +42,7 @@ export function defaultEffortLabel(model: ModelOption | null): string {
 function fallbackModel(
   id: string,
   label: string,
+  description: string | null,
   effort_levels: EffortLevel[],
   default_effort: EffortLevel | null,
   is_default: boolean,
@@ -50,7 +52,7 @@ function fallbackModel(
     id,
     label,
     resolved_id: null,
-    description: null,
+    description,
     context_window: null,
     effort_levels,
     default_effort,
@@ -79,45 +81,45 @@ export function fallbackHarnessCatalog(harness: AdapterKind): HarnessModels {
   switch (harness) {
     case "claude_code":
       models = [
-        fallbackModel("opus", "Claude Opus", CLAUDE_EFFORTS, null, true),
-        fallbackModel("sonnet", "Claude Sonnet", CLAUDE_EFFORTS, null, false),
-        fallbackModel("fable", "Claude Fable", CLAUDE_EFFORTS, null, false),
-        fallbackModel("haiku", "Claude Haiku", [], null, false),
+        fallbackModel("opus", "Claude Opus", "For complex work and deep reasoning", CLAUDE_EFFORTS, null, true),
+        fallbackModel("sonnet", "Claude Sonnet", "Balanced speed and quality for everyday tasks", CLAUDE_EFFORTS, null, false),
+        fallbackModel("fable", "Claude Fable", "For your toughest long-horizon challenges", CLAUDE_EFFORTS, null, false),
+        fallbackModel("haiku", "Claude Haiku", "Fastest for quick answers and lightweight edits", [], null, false),
       ];
       break;
     case "codex":
       models = [
-        fallbackModel("gpt-6-luna", "GPT-6 Luna", CODEX_EFFORTS, "medium", true),
-        fallbackModel("gpt-5.6-luna", "GPT-5.6 Luna", CODEX_EFFORTS, "medium", false),
+        fallbackModel("gpt-6-luna", "GPT-6 Luna", "Capable flagship for coding and complex tasks", CODEX_EFFORTS, "medium", true),
+        fallbackModel("gpt-5.6-luna", "GPT-5.6 Luna", "Reliable earlier generation for steady coding work", CODEX_EFFORTS, "medium", false),
       ];
       break;
     case "cursor":
       models = [
-        fallbackModel("auto", "Auto", [], null, true),
-        fallbackModel("gpt-5", "GPT-5", [], null, false),
-        fallbackModel("sonnet-4-thinking", "Claude Sonnet 4 Thinking", [], null, false),
+        fallbackModel("auto", "Auto", "Automatically picks a strong model for the task", [], null, true),
+        fallbackModel("gpt-5", "GPT-5", "Strong general reasoning and code generation", [], null, false),
+        fallbackModel("sonnet-4-thinking", "Claude Sonnet 4 Thinking", "Step-by-step reasoning for tricky code changes", [], null, false),
       ];
       break;
     case "opencode":
       models = [
-        fallbackModel("anthropic/claude-sonnet-4-5", "Anthropic: Claude Sonnet 4.5", OPENCODE_EFFORTS, null, true),
-        fallbackModel("openai/gpt-5", "OpenAI: GPT-5", OPENCODE_EFFORTS, null, false),
+        fallbackModel("anthropic/claude-sonnet-4-5", "Anthropic: Claude Sonnet 4.5", "Balanced speed and quality for everyday coding", OPENCODE_EFFORTS, null, true),
+        fallbackModel("openai/gpt-5", "OpenAI: GPT-5", "Strong general reasoning and code generation", OPENCODE_EFFORTS, null, false),
       ];
       break;
     case "pi":
       models = [
-        fallbackModel("anthropic/claude-sonnet-4-5", "Anthropic: Claude Sonnet 4.5", PI_EFFORTS, null, true),
-        fallbackModel("openai/gpt-5", "OpenAI: GPT-5", PI_EFFORTS, null, false),
+        fallbackModel("anthropic/claude-sonnet-4-5", "Anthropic: Claude Sonnet 4.5", "Balanced speed and quality for everyday coding", PI_EFFORTS, null, true),
+        fallbackModel("openai/gpt-5", "OpenAI: GPT-5", "Strong general reasoning and code generation", PI_EFFORTS, null, false),
       ];
       break;
     case "antigravity":
       models = [
-        fallbackModel("gemini-4-neon", "Gemini 4 Neon", ANTIGRAVITY_EFFORTS, "medium", true),
-        fallbackModel("gemini-4-carbon", "Gemini 4 Carbon", ["low", "medium", "high"], "medium", false),
-        fallbackModel("gemini-4-hydrogen", "Gemini 4 Hydrogen", ANTIGRAVITY_EFFORTS, "medium", false),
-        fallbackModel("gemini-pro-orchestrator-neon", "Orchestrator (Neon)", [], null, false),
-        fallbackModel("claude-opus-5-5", "Claude Opus 5.5", ["low", "medium", "high"], "medium", false),
-        fallbackModel("claude-sonnet-5-5", "Claude Sonnet 5.5", ["low", "medium", "high"], "medium", false),
+        fallbackModel("gemini-4-neon", "Gemini 4 Neon", "Balanced flagship for everyday work and reasoning", ANTIGRAVITY_EFFORTS, "medium", true),
+        fallbackModel("gemini-4-carbon", "Gemini 4 Carbon", "Fast and efficient for quick iterations", ["low", "medium", "high"], "medium", false),
+        fallbackModel("gemini-4-hydrogen", "Gemini 4 Hydrogen", "Deep reasoning for demanding engineering tasks", ANTIGRAVITY_EFFORTS, "medium", false),
+        fallbackModel("gemini-pro-orchestrator-neon", "Orchestrator (Neon)", "Coordinates multi-step workflows across tools", [], null, false),
+        fallbackModel("claude-opus-5-5", "Claude Opus 5.5", "For complex work and deep reasoning", ["low", "medium", "high"], "medium", false),
+        fallbackModel("claude-sonnet-5-5", "Claude Sonnet 5.5", "Balanced speed and quality for everyday tasks", ["low", "medium", "high"], "medium", false),
       ];
       break;
     case "http":
@@ -141,13 +143,155 @@ export function fallbackOpenRouterCatalog(): OpenRouterModelsResult {
     source: "fallback",
     fetched_at: null,
     models: [
-      fallbackModel("anthropic/claude-sonnet-4-5", "Anthropic: Claude Sonnet 4.5", OPENROUTER_EFFORTS, null, true),
-      fallbackModel("anthropic/claude-opus-4-5", "Anthropic: Claude Opus 4.5", OPENROUTER_EFFORTS, null, false),
-      fallbackModel("openai/gpt-5", "OpenAI: GPT-5", OPENROUTER_EFFORTS, null, false),
-      fallbackModel("google/gemini-2.5-pro", "Google: Gemini 2.5 Pro", OPENROUTER_EFFORTS, null, false),
+      fallbackModel("anthropic/claude-sonnet-4-5", "Anthropic: Claude Sonnet 4.5", "Balanced speed and quality for everyday coding", OPENROUTER_EFFORTS, null, true),
+      fallbackModel("anthropic/claude-opus-4-5", "Anthropic: Claude Opus 4.5", "For complex work and deep reasoning", OPENROUTER_EFFORTS, null, false),
+      fallbackModel("openai/gpt-5", "OpenAI: GPT-5", "Strong general reasoning and code generation", OPENROUTER_EFFORTS, null, false),
+      fallbackModel("google/gemini-2.5-pro", "Google: Gemini 2.5 Pro", "Long-context reasoning and analysis", OPENROUTER_EFFORTS, null, false),
     ],
     problem: null,
   };
+}
+
+/**
+ * Returns the plain-English one-line guidance for a model option, always preferring a live
+ * CLI-discovered or OpenRouter description when present and falling back to the built-in
+ * curated guidance when absent.
+ */
+export function modelDescription(
+  option: Pick<ModelOption, "id" | "resolved_id" | "description">,
+  harness?: AdapterKind,
+): string | null {
+  const live = option.description?.trim();
+  if (live) return live;
+  if (harness) {
+    const fallback = fallbackHarnessCatalog(harness).models;
+    const match = fallback.find(
+      (m) => m.id === option.id || (option.resolved_id != null && m.id === option.resolved_id),
+    );
+    if (match?.description) return match.description;
+  }
+  const orMatch = fallbackOpenRouterCatalog().models.find((m) => m.id === option.id);
+  return orMatch?.description ?? null;
+}
+
+/** Compact model name for tight headers such as the Effort Console header. */
+export function shortModelLabel(label: string): string {
+  const trimmed = label.trim();
+  const colonIdx = trimmed.indexOf(": ");
+  const withoutProvider = colonIdx > 0 ? trimmed.slice(colonIdx + 2) : trimmed;
+  if (withoutProvider.startsWith("Claude ") && withoutProvider.length > 10) {
+    return withoutProvider.slice("Claude ".length);
+  }
+  return withoutProvider;
+}
+
+/** Readable short names for the multi-harness horizontal tab strip and search group headers. */
+export const HARNESS_SHORT_NAMES: Record<AdapterKind, string> = {
+  claude_code: "Claude",
+  codex: "Codex",
+  cursor: "Cursor",
+  opencode: "OpenCode",
+  pi: "Pi",
+  antigravity: "Antigravity",
+  http: "HTTP",
+  process: "Process",
+};
+
+/** Formats a token count as a concise IBM Plex Mono context-window tag (e.g. `200k`, `1M`). */
+export function formatContextWindow(tokens: number | null | undefined): string | null {
+  if (typeof tokens !== "number" || !Number.isFinite(tokens) || tokens <= 0) return null;
+  if (tokens >= 1_000_000) {
+    const m = tokens / 1_000_000;
+    return Number.isInteger(m) ? `${m}M` : `${m.toFixed(1)}M`;
+  }
+  if (tokens >= 1_000) {
+    const k = Math.round(tokens / 1_000);
+    return `${k}k`;
+  }
+  return String(tokens);
+}
+
+/** Concise labels for the Calibrated Segmented Step Bar. */
+export const EFFORT_SHORT_LABELS: Record<EffortLevel, string> = {
+  off: "Off",
+  minimal: "Min",
+  low: "Low",
+  medium: "Med",
+  high: "High",
+  xhigh: "XHigh",
+  max: "Max",
+  ultra: "Ultra",
+};
+
+export function effortShortLabel(level: EffortLevel): string {
+  return EFFORT_SHORT_LABELS[level] ?? effortLabel(level);
+}
+
+/** Calm 1-line micro-copy for the selected or previewed reasoning effort level. */
+export function effortDescription(
+  level: EffortLevel | null,
+  defaultEffort?: EffortLevel | null,
+): string {
+  const effective = level ?? defaultEffort ?? null;
+  const isDefault = level === null || (defaultEffort != null && level === defaultEffort);
+  if (effective === null) {
+    return "Follows the model's default reasoning depth.";
+  }
+  const base: Record<EffortLevel, string> = {
+    off: "No extra reasoning — fastest direct response",
+    minimal: "Fastest pass, minimal reasoning",
+    low: "Quick reasoning for straightforward tasks",
+    medium: "Balanced depth and speed",
+    high: "Deep multi-step reasoning",
+    xhigh: "Extended reasoning — slower, uses more quota",
+    max: "Exhaustive reasoning — slower, higher quota use",
+    ultra: "Maximum reasoning — slowest, highest quota use",
+  };
+  const copy = base[effective] ?? "Adjusted reasoning depth";
+  return isDefault ? `${copy} (Default).` : `${copy}.`;
+}
+
+/** Whether an effort tier represents peak reasoning intensity (shown in calm monochrome copy). */
+export function isPeakEffort(level: EffortLevel | string): boolean {
+  return level === "max" || level === "ultra";
+}
+
+export interface AgentConfiguredModel {
+  modelId: string;
+  openrouter: boolean;
+}
+
+/**
+ * Extracts an agent's configured model ID and provider identity (`openrouter` vs native)
+ * from `adapter_config` using `modelSlug` (empty `modelId` when inheriting the harness default).
+ * Used when a task override is blank (`Default (Follow <agent>)`) so effort options and previews
+ * resolve against the right catalog rather than dropping OpenRouter provider identity.
+ */
+export function agentConfiguredModel(
+  agent: { adapter?: AdapterKind; adapter_config?: unknown } | null | undefined,
+): AgentConfiguredModel {
+  if (!agent || typeof agent.adapter_config !== "object" || agent.adapter_config === null) {
+    return { modelId: "", openrouter: false };
+  }
+  if (agent.adapter) {
+    const orSlug = modelSlug(agent.adapter, agent.adapter_config);
+    if (orSlug !== null) {
+      return { modelId: orSlug.trim(), openrouter: true };
+    }
+  }
+  const rec = agent.adapter_config as Record<string, unknown>;
+  const raw = typeof rec.model === "string" ? rec.model.trim() : "";
+  return { modelId: raw, openrouter: false };
+}
+
+/**
+ * Extracts an agent's configured model ID from `adapter_config` (empty string when the agent
+ * inherits the harness default).
+ */
+export function agentConfiguredModelId(
+  agent: { adapter?: AdapterKind; adapter_config?: unknown } | null | undefined,
+): string {
+  return agentConfiguredModel(agent).modelId;
 }
 
 /**

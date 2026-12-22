@@ -95,6 +95,35 @@ const save = () => screen.getByRole("button", { name: "Save" });
 /** The tick menu's button, named by its line and what is ticked. */
 const ticks = (label: string) => screen.getByRole("button", { name: new RegExp(`^${label}: `) });
 
+/** Opens a unified model selector button and clicks an option matching `optionName`. */
+async function pickModel(
+  user: ReturnType<typeof userEvent.setup>,
+  optionName: string | RegExp,
+  label = "Model",
+) {
+  await user.click(screen.getByLabelText(label));
+  const listbox = await screen.findByRole("listbox", { name: label });
+  const matcher =
+    typeof optionName === "string"
+      ? new RegExp(`^${optionName.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(\\b|$)`)
+      : optionName;
+  await user.click(within(listbox).getByRole("option", { name: matcher }));
+}
+
+/** Opens a unified model selector, collects its visible option labels, and closes it with Escape. */
+async function modelOptionLabels(
+  user: ReturnType<typeof userEvent.setup>,
+  label = "Model",
+): Promise<string[]> {
+  await user.click(screen.getByLabelText(label));
+  const listbox = await screen.findByRole("listbox", { name: label });
+  const labels = Array.from(listbox.querySelectorAll(".ems-option-label, .ems-utility-btn[role='option']")).map(
+    (el) => el.textContent ?? "",
+  );
+  await user.keyboard("{Escape}");
+  return labels;
+}
+
 describe("the agent's page at rest", () => {
   it("shows its settings with every secret as set, never a value", async () => {
     await page({ agent: WEB });
@@ -467,7 +496,7 @@ describe("each kind of line", () => {
   it("a tool's setting sends the tool's whole settings, every kept secret as the marker", async () => {
     const { user, sent } = await page({ agent: CODER });
     await user.click(await findLine("Model"));
-    await user.selectOptions(screen.getByLabelText("Model"), "opus");
+    await pickModel(user, "Claude Opus");
     await user.click(save());
     await waitFor(() => expect(sent).toHaveLength(1));
     // No `adapter`, no status: the settings, with the saved variable kept by its marker.
@@ -480,7 +509,7 @@ describe("each kind of line", () => {
   it("an emptied setting is left out, a choice is sent as its value", async () => {
     const { user, sent } = await page({ agent: CODER });
     await user.click(await findLine("Model"));
-    await user.selectOptions(screen.getByLabelText("Model"), "");
+    await pickModel(user, /^Default\b/);
     await user.click(save());
     await waitFor(() => expect(sent).toHaveLength(1));
     expect(sent[0]).toEqual({ ...IDS, adapter_config: { env: { API_KEY: { set: true } } } });
@@ -519,7 +548,7 @@ describe("each kind of line", () => {
     await user.click(await findLine("Model"));
     expect(screen.queryByRole("button", { name: /^Tools blocked/ })).toBeNull();
     expect(screen.queryByText(/Each run loads your own Claude Code settings/)).toBeNull();
-    await user.selectOptions(screen.getByLabelText("Model"), "opus");
+    await pickModel(user, "Claude Opus");
     await user.click(save());
     await waitFor(() => expect(sent).toHaveLength(1));
     expect(sent[0]).toEqual({ ...IDS, adapter_config: { model: "opus", inherit_user_mcp: true, max_turns: 40 } });
@@ -550,21 +579,20 @@ describe("pickers for the tool's settings", () => {
   const TOOLS = "Tools allowed without asking";
 
   describe("Model", () => {
-    it("is a menu: the tool's own default first, then its models, then Other model…", async () => {
+    it("is a unified selector: the tool's own default first, then its models, then Other model…", async () => {
       const { user, sent } = await page({ agent: CODER });
       await user.click(await findLine("Model"));
-      const menu = screen.getByLabelText("Model");
-      expect(menu.tagName).toBe("SELECT");
-      expect(menu).toHaveValue("sonnet");
-      expect(options("Model")).toEqual([
-        "Default (Claude Opus)",
+      const trigger = screen.getByLabelText("Model");
+      expect(trigger).toHaveTextContent("Claude Sonnet");
+      expect(await modelOptionLabels(user)).toEqual([
+        "Default",
         "Claude Opus",
         "Claude Sonnet",
         "Claude Fable",
         "Claude Haiku",
         "Other model…",
       ]);
-      await user.selectOptions(menu, "haiku");
+      await pickModel(user, "Claude Haiku");
       await user.click(save());
       await waitFor(() => expect(sent).toHaveLength(1));
       expect(sent[0]).toEqual({ ...IDS, adapter_config: { model: "haiku", env: { API_KEY: { set: true } } } });
@@ -574,7 +602,7 @@ describe("pickers for the tool's settings", () => {
     it("Default is today's blank: the model is left out", async () => {
       const { user, sent } = await page({ agent: CODER });
       await user.click(await findLine("Model"));
-      await user.selectOptions(screen.getByLabelText("Model"), "");
+      await pickModel(user, /^Default\b/);
       await user.click(save());
       await waitFor(() => expect(sent).toHaveLength(1));
       expect(sent[0]).toEqual({ ...IDS, adapter_config: { env: { API_KEY: { set: true } } } });
@@ -586,8 +614,8 @@ describe("pickers for the tool's settings", () => {
       const { user, sent } = await page({ agent: on("claude_code", { model: dated }) });
       expect(await findLine("Model")).toHaveTextContent(dated);
       await user.click(line("Model"));
-      expect(screen.getByLabelText("Model")).toHaveValue(dated);
-      expect(options("Model")).toContain(dated);
+      expect(screen.getByLabelText("Model")).toHaveTextContent(dated);
+      expect(await modelOptionLabels(user)).toContain(dated);
       // No box for it: it is one of the choices, not something being typed.
       expect(screen.queryByLabelText("Other model")).toBeNull();
       await user.click(save());
@@ -599,7 +627,7 @@ describe("pickers for the tool's settings", () => {
       const { user, sent } = await page({ agent: CODER });
       await user.click(await findLine("Model"));
       expect(screen.queryByLabelText("Other model")).toBeNull();
-      await user.selectOptions(screen.getByLabelText("Model"), OTHER);
+      await pickModel(user, /^Other model…/);
       const box = screen.getByLabelText("Other model");
       await waitFor(() => expect(box).toHaveFocus());
       // Nothing typed is not a model.
@@ -614,7 +642,7 @@ describe("pickers for the tool's settings", () => {
       });
 
       await user.click(await findLine("Model"));
-      await user.selectOptions(screen.getByLabelText("Model"), OTHER);
+      await pickModel(user, /^Other model…/);
       // The field starts from the id that is saved, to change a part of it.
       expect(screen.getByLabelText("Other model")).toHaveValue("claude-opus-5-5");
       await user.type(screen.getByLabelText("Other model"), "x{Escape}");
@@ -625,9 +653,9 @@ describe("pickers for the tool's settings", () => {
     it("choosing from the list again closes the field, and what was typed there is not sent", async () => {
       const { user, sent } = await page({ agent: CODER });
       await user.click(await findLine("Model"));
-      await user.selectOptions(screen.getByLabelText("Model"), OTHER);
+      await pickModel(user, /^Other model…/);
       await user.type(screen.getByLabelText("Other model"), "typed-and-left");
-      await user.selectOptions(screen.getByLabelText("Model"), "opus");
+      await pickModel(user, "Claude Opus");
       expect(screen.queryByLabelText("Other model")).toBeNull();
       await user.click(save());
       await waitFor(() => expect(sent).toHaveLength(1));
@@ -635,20 +663,22 @@ describe("pickers for the tool's settings", () => {
     });
 
     it("each tool has its own models", async () => {
+      const u1 = userEvent.setup();
       await page({ agent: on("codex") });
-      await userEvent.click(await findLine("Model"));
-      expect(options("Model")).toEqual([
-        "Default (GPT-6 Luna)",
+      await u1.click(await findLine("Model"));
+      expect(await modelOptionLabels(u1)).toEqual([
+        "Default",
         "GPT-6 Luna",
         "GPT-5.6 Luna",
         "Other model…",
       ]);
       cleanup();
 
+      const u2 = userEvent.setup();
       await page({ agent: on("cursor") });
-      await userEvent.click(await findLine("Model"));
-      expect(options("Model")).toEqual([
-        "Default (Auto)",
+      await u2.click(await findLine("Model"));
+      expect(await modelOptionLabels(u2)).toEqual([
+        "Default",
         "Auto",
         "GPT-5",
         "Claude Sonnet 4 Thinking",
@@ -656,20 +686,22 @@ describe("pickers for the tool's settings", () => {
       ]);
       cleanup();
 
+      const u3 = userEvent.setup();
       await page({ agent: on("opencode") });
-      await userEvent.click(await findLine("Model"));
-      expect(options("Model")).toEqual([
-        "Default (Anthropic: Claude Sonnet 4.5)",
+      await u3.click(await findLine("Model"));
+      expect(await modelOptionLabels(u3)).toEqual([
+        "Default",
         "Anthropic: Claude Sonnet 4.5",
         "OpenAI: GPT-5",
         "Other model…",
       ]);
       cleanup();
 
+      const u4 = userEvent.setup();
       await page({ agent: on("pi") });
-      await userEvent.click(await findLine("Model"));
-      expect(options("Model")).toEqual([
-        "Default (Anthropic: Claude Sonnet 4.5)",
+      await u4.click(await findLine("Model"));
+      expect(await modelOptionLabels(u4)).toEqual([
+        "Default",
         "Anthropic: Claude Sonnet 4.5",
         "OpenAI: GPT-5",
         "Other model…",
@@ -679,17 +711,17 @@ describe("pickers for the tool's settings", () => {
     it("says when the saved model changed on another device", async () => {
       const { user, changedElsewhere } = await page({ agent: CODER });
       await user.click(await findLine("Model"));
-      await user.selectOptions(screen.getByLabelText("Model"), "opus");
+      await pickModel(user, "Claude Opus");
       await changedElsewhere({ ...CODER, adapter_config: { model: "haiku", env: { API_KEY: { set: true } } } });
       expect(await screen.findByText(/changed on another device/)).toBeInTheDocument();
       await user.click(screen.getByRole("button", { name: "Load the saved value" }));
-      expect(screen.getByLabelText("Model")).toHaveValue("haiku");
+      expect(screen.getByLabelText("Model")).toHaveTextContent("Claude Haiku");
     });
 
     it("a choice not saved asks before another line opens", async () => {
       const { user } = await page({ agent: CODER });
       await user.click(await findLine("Model"));
-      await user.selectOptions(screen.getByLabelText("Model"), "opus");
+      await pickModel(user, "Claude Opus");
       await user.click(line("Name"));
       expect(await screen.findByRole("dialog", { name: "Discard unsaved changes?" })).toBeInTheDocument();
     });
@@ -955,7 +987,7 @@ describe("pickers for the tool's settings", () => {
     it("a Cursor model that starts with - is refused in words before it is sent", async () => {
       const { user, sent } = await page({ agent: on("cursor") });
       await user.click(await findLine("Model"));
-      await user.selectOptions(screen.getByLabelText("Model"), OTHER);
+      await pickModel(user, /^Other model…/);
       await user.type(screen.getByLabelText("Other model"), "--force");
       await user.click(save());
       expect(await screen.findByRole("alert")).toHaveTextContent(
@@ -967,7 +999,7 @@ describe("pickers for the tool's settings", () => {
     it("an OpenRouter model that is not vendor/model is refused in words before it is sent", async () => {
       const { user, sent } = await page({ agent: on("opencode"), level: 12 });
       await user.click(await findLine("Model"));
-      await user.selectOptions(screen.getByLabelText("Model"), OTHER);
+      await pickModel(user, /^Other model…/);
       await user.type(screen.getByLabelText("Other model"), "openrouter/sonnet");
       await user.click(save());
       expect(await screen.findByRole("alert")).toHaveTextContent(
@@ -981,21 +1013,16 @@ describe("pickers for the tool's settings", () => {
       const { user, sent } = await page({ agent: on("pi", settings), level: 12 });
       await user.click(await findLine("Model"));
       // No Default (a provider needs a model) and no name without a vendor.
-      expect(options("Model")).toEqual([
+      expect(await modelOptionLabels(user)).toEqual([
         "Anthropic: Claude Sonnet 4.5",
         "OpenAI: GPT-5",
         "anthropic/claude-sonnet-5.5",
         "Other model…",
       ]);
-      const menu = screen.getByLabelText("Model");
-      expect(menu).toHaveValue("anthropic/claude-sonnet-5.5");
+      expect(screen.getByLabelText("Model")).toHaveTextContent("anthropic/claude-sonnet-5.5");
       const field = KIND_SPECS.pi.fields.find((candidate) => candidate.key === "model");
       if (!field) throw new Error("Pi has a model");
-      const values = within(menu)
-        .getAllByRole("option")
-        .map((o) => (o as HTMLOptionElement).value)
-        .filter((v) => v !== OTHER);
-      for (const offered of values) {
+      for (const offered of ["anthropic/claude-sonnet-4-5", "openai/gpt-5", "anthropic/claude-sonnet-5.5"]) {
         expect(settingProblem("pi", field, offered, settings)).toBeNull();
       }
       // Why Default is not there.
@@ -1003,7 +1030,7 @@ describe("pickers for the tool's settings", () => {
         screen.getByText(/A provider is set, and a provider needs a model\./),
       ).toBeInTheDocument();
       // Typed, such a name is refused here and not by the computer.
-      await user.selectOptions(menu, OTHER);
+      await pickModel(user, /^Other model…/);
       const box = screen.getByLabelText("Other model");
       await user.clear(box);
       await user.type(box, "sonnet");
@@ -1017,9 +1044,10 @@ describe("pickers for the tool's settings", () => {
     });
 
     it("on Pi, Default is not offered while a provider is set, nor a provider while no model is", async () => {
+      const u1 = userEvent.setup();
       await page({ agent: on("pi", { provider: "openai", model: "gpt-4o" }), level: 12 });
-      await userEvent.click(await findLine("Model"));
-      expect(options("Model")).toEqual([
+      await u1.click(await findLine("Model"));
+      expect(await modelOptionLabels(u1)).toEqual([
         "Anthropic: Claude Sonnet 4.5",
         "OpenAI: GPT-5",
         "gpt-4o",
@@ -1053,13 +1081,13 @@ describe("pickers for the tool's settings", () => {
         },
       });
       await user.click(await findLine("Model"));
-      await user.selectOptions(screen.getByLabelText("Model"), "opus");
+      await pickModel(user, "Claude Opus");
       await user.click(save());
       const alert = await screen.findByRole("alert");
       expect(alert).toHaveTextContent("Model is too long.");
       expect(alert).not.toHaveTextContent("adapter_config");
       // The line stays open with the choice.
-      expect(screen.getByLabelText("Model")).toHaveValue("opus");
+      expect(screen.getByLabelText("Model")).toHaveTextContent("Claude Opus");
     });
   });
 
@@ -1067,7 +1095,7 @@ describe("pickers for the tool's settings", () => {
     it("is not a change: another line opens without a question", async () => {
       const { user } = await page({ agent: on("claude_code", { model: "sonnet", allowed_tools: "Read" }) });
       await user.click(await findLine("Model"));
-      await user.selectOptions(screen.getByLabelText("Model"), OTHER);
+      await pickModel(user, /^Other model…/);
       expect(screen.getByLabelText("Other model")).toHaveValue("");
       await user.click(line("Name"));
       expect(await screen.findByLabelText("Name")).toHaveValue("Ada");
@@ -1086,7 +1114,7 @@ describe("pickers for the tool's settings", () => {
     it("with something typed in it, it is a change", async () => {
       const { user } = await page({ agent: on("claude_code", { model: "sonnet" }) });
       await user.click(await findLine("Model"));
-      await user.selectOptions(screen.getByLabelText("Model"), OTHER);
+      await pickModel(user, /^Other model…/);
       await user.type(screen.getByLabelText("Other model"), "claude-opus-5-5");
       await user.click(line("Name"));
       expect(await screen.findByRole("dialog", { name: "Discard unsaved changes?" })).toBeInTheDocument();
@@ -1236,7 +1264,7 @@ describe("when the agent changes underneath an open line", () => {
   it("a setting is saved over the settings as they are saved now, not as they were when the line opened", async () => {
     const { user, sent, changedElsewhere } = await page({ agent: CODER });
     await user.click(await findLine("Model"));
-    await user.selectOptions(screen.getByLabelText("Model"), "opus");
+    await pickModel(user, "Claude Opus");
     // Another device adds a variable and a turn limit while Model is open.
     await changedElsewhere({
       ...CODER,
@@ -1494,7 +1522,7 @@ describe("OpenRouter on the page", () => {
     expect(await screen.findByTestId("openrouter-key-notice")).toHaveTextContent(/No OpenRouter key is set/);
     await user.click(save());
     expect(await screen.findByRole("alert")).toHaveTextContent(/Name a model/);
-    await user.selectOptions(screen.getByLabelText("OpenRouter model"), "anthropic/claude-sonnet-4-5");
+    await pickModel(user, /Anthropic: Claude Sonnet 4\.5/, "OpenRouter model");
     await user.click(save());
     await waitFor(() => expect(sent).toHaveLength(1));
     expect(sent[0]).toEqual({
@@ -1523,7 +1551,7 @@ describe("OpenRouter on the page", () => {
     const onTypeOff = async () => {
       await user.click(await findLine("Use OpenRouter"));
       await user.click(screen.getByRole("switch", { name: "Use OpenRouter" }));
-      await user.selectOptions(screen.getByLabelText("OpenRouter model"), "__other__");
+      await pickModel(user, /^Other model…/, "OpenRouter model");
       const model = screen.getByLabelText("Other model");
       await user.clear(model);
       await user.type(model, "anthropic/claude-sonnet-4-5");

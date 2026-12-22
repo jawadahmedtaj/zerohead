@@ -258,17 +258,22 @@ export async function assertScreenLayout(
       }
 
       if (isPhone) {
+        const isLabelledChoiceInput =
+          tag === "input" &&
+          (inputType === "checkbox" || inputType === "radio") &&
+          htmlEl.closest("label") !== null;
         const isTarget =
           tag === "button" ||
           tag === "select" ||
           tag === "textarea" ||
-          (tag === "input" && inputType !== "hidden" && inputType !== "checkbox") ||
+          (tag === "input" && inputType !== "hidden" && !isLabelledChoiceInput) ||
           (tag === "a" && htmlEl.closest("nav") !== null) ||
           htmlEl.getAttribute("role") === "menuitem";
-        // A checkbox is its label's tap target, which is checked as a label below.
-        const isCheckboxLabel = tag === "label" && htmlEl.querySelector('input[type="checkbox"]');
+        // A checkbox or radio inside a label uses its label as its tap target, checked below.
+        const isChoiceLabel =
+          tag === "label" && htmlEl.querySelector('input[type="checkbox"], input[type="radio"]');
         if (
-          (isTarget || isCheckboxLabel) &&
+          (isTarget || isChoiceLabel) &&
           (rect.height < 43.5 || (targetWidth && rect.width < 43.5))
         ) {
           smallTargets.push({

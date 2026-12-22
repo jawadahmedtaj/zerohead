@@ -1,4 +1,5 @@
-import { fireEvent, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import { hasTaskModelOverride, TASK_MODEL_OVERRIDE_API_LEVEL } from "../../api/serverInfo";
 import type { Agent, Run, Task } from "../../api/types";
@@ -121,6 +122,384 @@ describe("Per-task model & effort overrides (Phase 1B)", () => {
       />,
     );
     expect(screen.queryByLabelText("Model override")).not.toBeInTheDocument();
+  });
+
+  it("commits atomic (model, effort) overrides via unified selector and effort slider", async () => {
+    const user = userEvent.setup();
+    const onPatch = vi.fn().mockResolvedValue(true);
+
+    render(
+      <TaskMetadataCard
+        task={BASE_TASK}
+        agents={[BASE_AGENT]}
+        projects={[]}
+        parentCandidates={[]}
+        assignee={BASE_AGENT}
+        runningNow={false}
+        canOverrideModel
+        onPatch={onPatch}
+        onRunAssignee={vi.fn().mockResolvedValue(undefined)}
+      />,
+    );
+
+    const modelBtn = screen.getByLabelText("Model override");
+    expect(modelBtn).toHaveTextContent("Default (Follow Ada)");
+    await user.click(modelBtn);
+
+    const listbox = await screen.findByRole("listbox", { name: "Model override" });
+    await user.hover(within(listbox).getByRole("option", { name: /^Claude Opus/ }));
+    const effortConsole = screen.getByRole("region", { name: "Reasoning effort" });
+    await user.click(within(effortConsole).getByRole("button", { name: "Max" }));
+
+    expect(onPatch).toHaveBeenCalledWith({
+      model_override: "opus",
+      effort_override: "max",
+    });
+  });
+
+  it("resolves inherited effort from the agent's configured model and surfaces unsupported saved effort separately", async () => {
+    const user = userEvent.setup();
+    const onPatch = vi.fn().mockResolvedValue(true);
+    const haikuAgent: Agent = {
+      ...BASE_AGENT,
+      name: "Hai",
+      adapter_config: { model: "haiku" },
+    };
+
+    const { rerender } = render(
+      <TaskMetadataCard
+        task={BASE_TASK}
+        agents={[haikuAgent]}
+        projects={[]}
+        parentCandidates={[]}
+        assignee={haikuAgent}
+        runningNow={false}
+        canOverrideModel
+        onPatch={onPatch}
+        onRunAssignee={vi.fn().mockResolvedValue(undefined)}
+      />,
+    );
+
+    // Following Haiku hides Effort override when no saved effort exists.
+    expect(screen.queryByLabelText("Effort override")).toBeNull();
+
+    // When an unsupported effort was previously saved on Haiku, show it with a clear Reset action and NO slider.
+    rerender(
+      <TaskMetadataCard
+        task={{ ...BASE_TASK, effort_override: "max" }}
+        agents={[haikuAgent]}
+        projects={[]}
+        parentCandidates={[]}
+        assignee={haikuAgent}
+        runningNow={false}
+        canOverrideModel
+        onPatch={onPatch}
+        onRunAssignee={vi.fn().mockResolvedValue(undefined)}
+      />,
+    );
+
+    const effortBtn = screen.getByLabelText("Effort override");
+    await user.click(effortBtn);
+    const dialog = await screen.findByRole("dialog", { name: "Reasoning effort" });
+    expect(within(dialog).queryByRole("slider")).toBeNull();
+    await user.click(within(dialog).getByRole("button", { name: "Reset to default" }));
+    expect(onPatch).toHaveBeenCalledWith({ effort_override: null });
+  });
+
+  it("serializes fast Medium -> High -> Medium overrides while the first patch is still in flight", async () => {
+    const user = userEvent.setup();
+    const resolvers: Array<(ok: boolean) => void> = [];
+    const patches: Array<Record<string, unknown>> = [];
+    const onPatch = vi.fn((patch: Record<string, unknown>) => {
+      patches.push(patch);
+      return new Promise<boolean>((resolve) => {
+        resolvers.push(resolve);
+      });
+    });
+
+    render(
+      <TaskMetadataCard
+        task={{ ...BASE_TASK, model_override: "sonnet", effort_override: "medium" }}
+        agents={[BASE_AGENT]}
+        projects={[]}
+        parentCandidates={[]}
+        assignee={BASE_AGENT}
+        runningNow={false}
+        canOverrideModel
+        onPatch={onPatch}
+        onRunAssignee={vi.fn().mockResolvedValue(undefined)}
+      />,
+    );
+
+    await user.click(screen.getByLabelText("Effort override"));
+    const dialog = await screen.findByRole("dialog", { name: "Reasoning effort" });
+
+    // Click High, then immediately click Medium while the High RPC is still pending.
+    await user.click(within(dialog).getByRole("button", { name: "High" }));
+    await user.click(within(dialog).getByRole("button", { name: "Medium" }));
+
+    expect(patches).toEqual([{ effort_override: "high" }]);
+    expect(resolvers).toHaveLength(1);
+
+    // Resolve first patch -> queued Medium revert dispatches automatically.
+    await act(async () => {
+      resolvers[0]!(true);
+    });
+
+    await waitFor(() => {
+      expect(patches).toEqual([
+        { effort_override: "high" },
+        { effort_override: "medium" },
+      ]);
+    });
+
+    await act(async () => {
+      resolvers[1]!(true);
+    });
+  });
+
+  it("isolates in-flight patch queues across task IDs so switching tasks never blocks or clobbers task B", async () => {
+    const user = userEvent.setup();
+    const taskA: Task = { ...BASE_TASK, id: "task-a", model_override: "sonnet", effort_override: "medium" };
+    const taskB: Task = { ...BASE_TASK, id: "task-b", model_override: "sonnet", effort_override: "low" };
+    const pending: Array<{ taskId: string; patch: Record<string, unknown>; resolve: (ok: boolean) => void }> = [];
+
+    const makeOnPatch = (taskId: string) =>
+      vi.fn((patch: Record<string, unknown>) =>
+        new Promise<boolean>((resolve) => {
+          pending.push({ taskId, patch, resolve });
+        }),
+      );
+
+    const onPatchA = makeOnPatch("task-a");
+    const onPatchB = makeOnPatch("task-b");
+
+    const { rerender } = render(
+      <TaskMetadataCard
+        task={taskA}
+        agents={[BASE_AGENT]}
+        projects={[]}
+        parentCandidates={[]}
+        assignee={BASE_AGENT}
+        runningNow={false}
+        canOverrideModel
+        onPatch={onPatchA}
+        onRunAssignee={vi.fn().mockResolvedValue(undefined)}
+      />,
+    );
+
+    // Trigger in-flight patch on task A (Medium -> High).
+    await user.click(screen.getByLabelText("Effort override"));
+    const dialogA = await screen.findByRole("dialog", { name: "Reasoning effort" });
+    await user.click(within(dialogA).getByRole("button", { name: "High" }));
+    expect(pending).toHaveLength(1);
+    expect(pending[0]!.taskId).toBe("task-a");
+
+    // Navigate to task B while task A's RPC is still in flight.
+    rerender(
+      <TaskMetadataCard
+        task={taskB}
+        agents={[BASE_AGENT]}
+        projects={[]}
+        parentCandidates={[]}
+        assignee={BASE_AGENT}
+        runningNow={false}
+        canOverrideModel
+        onPatch={onPatchB}
+        onRunAssignee={vi.fn().mockResolvedValue(undefined)}
+      />,
+    );
+
+    // Choose Max on task B -> must dispatch immediately (not blocked by task A).
+    await user.click(screen.getByLabelText("Effort override"));
+    const dialogB = await screen.findByRole("dialog", { name: "Reasoning effort" });
+    await user.click(within(dialogB).getByRole("button", { name: "Max" }));
+    expect(pending).toHaveLength(2);
+    expect(pending[1]!.taskId).toBe("task-b");
+    expect(pending[1]!.patch).toEqual({ effort_override: "max" });
+    expect(screen.getByLabelText("Effort override")).toHaveTextContent("Max");
+
+    // Task A settles late with failure (false) -> must NOT clobber task B's optimistic "Max".
+    await act(async () => {
+      pending[0]!.resolve(false);
+    });
+    expect(screen.getByLabelText("Effort override")).toHaveTextContent("Max");
+
+    // Finish task B cleanly.
+    await act(async () => {
+      pending[1]!.resolve(true);
+    });
+  });
+
+  it("derives pending patches from complete desired snapshot so a failed model change never applies effort alone to the old model", async () => {
+    const user = userEvent.setup();
+    const task: Task = { ...BASE_TASK, model_override: "haiku" };
+    const patches: Array<Record<string, unknown>> = [];
+    const resolvers: Array<(ok: boolean) => void> = [];
+    const onPatch = vi.fn((patch: Record<string, unknown>) => {
+      patches.push(patch);
+      return new Promise<boolean>((resolve) => {
+        resolvers.push(resolve);
+      });
+    });
+
+    render(
+      <TaskMetadataCard
+        task={task}
+        agents={[BASE_AGENT]}
+        projects={[]}
+        parentCandidates={[]}
+        assignee={BASE_AGENT}
+        runningNow={false}
+        canOverrideModel
+        onPatch={onPatch}
+        onRunAssignee={vi.fn().mockResolvedValue(undefined)}
+      />,
+    );
+
+    // Step 1: change model Haiku -> Sonnet (in flight).
+    await user.click(screen.getByLabelText("Model override"));
+    await user.click(await screen.findByRole("option", { name: /^Claude Sonnet/ }));
+    expect(patches).toEqual([{ model_override: "sonnet" }]);
+
+    // Step 2: while model change is still pending, pick effort High.
+    await user.click(screen.getByLabelText("Effort override"));
+    const dialog = await screen.findByRole("dialog", { name: "Reasoning effort" });
+    await user.click(within(dialog).getByRole("button", { name: "High" }));
+
+    // Step 3: first model patch FAILS -> next patch must send BOTH model_override and effort_override
+    // (never an effort-only patch applied to the previously persisted Haiku!).
+    await act(async () => {
+      resolvers[0]!(false);
+    });
+    await waitFor(() => expect(patches).toHaveLength(2));
+    expect(patches[1]).toEqual({ model_override: "sonnet", effort_override: "high" });
+
+    await act(async () => {
+      resolvers[1]!(true);
+    });
+  });
+
+  it("resolves inherited OpenRouter model capabilities against openRouterCatalog and honors agent configured Pi thinking effort", async () => {
+    const user = userEvent.setup();
+    const sharedSlug = "anthropic/claude-sonnet-4-5";
+    const piOpenRouterAgent: Agent = {
+      ...BASE_AGENT,
+      id: "agent-pi-or",
+      name: "Piper",
+      adapter: "pi",
+      adapter_config: { provider: "openrouter", model: sharedSlug, thinking: "high" },
+    };
+
+    render(
+      <TaskMetadataCard
+        task={{ ...BASE_TASK, assignee_agent_id: piOpenRouterAgent.id }}
+        agents={[piOpenRouterAgent]}
+        projects={[]}
+        parentCandidates={[]}
+        assignee={piOpenRouterAgent}
+        runningNow={false}
+        canOverrideModel
+        modelCatalog={[
+          {
+            id: sharedSlug,
+            label: "Native Sonnet",
+            effort_levels: ["low"],
+            default_effort: "low",
+            effort_model_ids: {},
+            is_default: true,
+            secondary: false,
+            source: "discovered",
+          },
+        ]}
+        openRouterCatalog={[
+          {
+            id: sharedSlug,
+            label: "OpenRouter Sonnet",
+            effort_levels: ["low", "medium", "high", "max"],
+            default_effort: "medium",
+            effort_model_ids: {},
+            is_default: false,
+            secondary: false,
+            source: "discovered",
+          },
+        ]}
+        onPatch={vi.fn().mockResolvedValue(true)}
+        onRunAssignee={vi.fn().mockResolvedValue(undefined)}
+      />,
+    );
+
+    await user.click(screen.getByLabelText("Effort override"));
+    const dialog = await screen.findByRole("dialog", { name: "Reasoning effort" });
+    // OpenRouter catalog exposes Max (whereas native catalog only had Low), and inherited effort
+    // shows Piper's configured thinking ("High") rather than the model default ("Medium").
+    expect(within(dialog).getByRole("button", { name: "Max" })).toBeInTheDocument();
+    expect(within(dialog).getByTestId("effort-console-active-label")).toHaveTextContent("High");
+  });
+
+  it("reconciles incompatible overrides in the same patch when reassigning to another adapter or HTTP/process", async () => {
+    const user = userEvent.setup();
+    const codexAgent: Agent = {
+      ...BASE_AGENT,
+      id: "agent-codex",
+      name: "Cod",
+      adapter: "codex",
+      adapter_config: { model: "gpt-6-luna" },
+    };
+    const httpAgent: Agent = {
+      ...BASE_AGENT,
+      id: "agent-http",
+      name: "Webby",
+      adapter: "http",
+      adapter_config: { url: "https://example.test" },
+    };
+    const onPatch = vi.fn().mockResolvedValue(true);
+
+    const { rerender } = render(
+      <TaskMetadataCard
+        task={{ ...BASE_TASK, model_override: "opus", effort_override: "ultra" }}
+        agents={[BASE_AGENT, codexAgent, httpAgent]}
+        projects={[]}
+        parentCandidates={[]}
+        assignee={BASE_AGENT}
+        runningNow={false}
+        canOverrideModel
+        onPatch={onPatch}
+        onRunAssignee={vi.fn().mockResolvedValue(undefined)}
+      />,
+    );
+
+    // Reassigning Claude task (opus/max) -> Codex clears incompatible Claude model & Max effort together.
+    await user.selectOptions(screen.getByLabelText("Assignee"), "agent-codex");
+    await waitFor(() => expect(onPatch).toHaveBeenCalledTimes(1));
+    expect(onPatch).toHaveBeenLastCalledWith({
+      assignee_agent_id: "agent-codex",
+      model_override: null,
+      effort_override: null,
+    });
+
+    // Reassigning a task with overrides -> HTTP clears both overrides in the same patch.
+    onPatch.mockClear();
+    rerender(
+      <TaskMetadataCard
+        task={{ ...BASE_TASK, id: "task-2", model_override: "opus", effort_override: "high" }}
+        agents={[BASE_AGENT, codexAgent, httpAgent]}
+        projects={[]}
+        parentCandidates={[]}
+        assignee={BASE_AGENT}
+        runningNow={false}
+        canOverrideModel
+        onPatch={onPatch}
+        onRunAssignee={vi.fn().mockResolvedValue(undefined)}
+      />,
+    );
+    await user.selectOptions(screen.getByLabelText("Assignee"), "agent-http");
+    await waitFor(() => expect(onPatch).toHaveBeenCalledTimes(1));
+    expect(onPatch).toHaveBeenLastCalledWith({
+      assignee_agent_id: "agent-http",
+      model_override: null,
+      effort_override: null,
+    });
   });
 });
 

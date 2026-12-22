@@ -1,7 +1,9 @@
 import { Play } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import type {
   Agent,
+  EffortLevel,
+  ModelOption,
   Project,
   Task,
   TaskPriority,
@@ -16,17 +18,140 @@ import {
   TASK_STATUS_ORDER,
 } from "../../lib/format";
 import {
+  agentConfiguredModel,
+  effectiveModelOption,
   effortLabel,
   fallbackHarnessCatalog,
+  fallbackOpenRouterCatalog,
   modelLabel,
   resolveModelOption,
+  savedEffortValue,
   validEffortLevels,
 } from "../../lib/models";
-import type { EffortLevel, ModelOption } from "../../api/types";
 import { assigneeFields, assigneeValue, TEAM_ASSIGNEE, teamPath, teamsInOrder } from "../../lib/teams";
+import { EffortSliderPopover } from "../model/EffortSliderPopover";
+import { UnifiedModelSelector } from "../model/UnifiedModelSelector";
 import { Button, Card, Field, Select } from "../ui";
 
 export type TaskPatchFields = Omit<TasksUpdateParams, "company_id" | "task_id">;
+
+type TaskQueueSnapshot = {
+  assignee_agent_id: string | null;
+  assignee_team_id: string | null;
+  model_override: string | null;
+  effort_override: string | null;
+};
+
+type TaskQueue = {
+  inFlight: boolean;
+  dirty: boolean;
+  committed: TaskQueueSnapshot;
+  desired: TaskQueueSnapshot;
+  seq: number;
+};
+
+function snapshotFromTask(task: Task): TaskQueueSnapshot {
+  return {
+    assignee_agent_id: task.assignee_agent_id ?? null,
+    assignee_team_id: task.assignee_team_id ?? null,
+    model_override: task.model_override ?? null,
+    effort_override: task.effort_override ?? null,
+  };
+}
+
+function catalogForAgent(
+  agent: Agent,
+  primaryAgentId: string | null,
+  primaryCatalog: readonly ModelOption[] | undefined,
+): readonly ModelOption[] {
+  if (primaryCatalog && primaryAgentId === agent.id) {
+    return primaryCatalog;
+  }
+  return fallbackHarnessCatalog(agent.adapter).models;
+}
+
+function resolveOverridePool(
+  agent: Agent,
+  rawModel: string,
+  nativeOptions: readonly ModelOption[],
+  orOptions: readonly ModelOption[],
+): { lookupId: string; pool: readonly ModelOption[]; isOpenRouter: boolean } {
+  const inherited = agentConfiguredModel(agent);
+  const trimmed = rawModel.trim();
+  const supportsOr = agent.adapter === "pi" || agent.adapter === "opencode";
+  if (!trimmed) {
+    return {
+      lookupId: inherited.modelId,
+      pool: inherited.openrouter && supportsOr ? orOptions : nativeOptions,
+      isOpenRouter: inherited.openrouter && supportsOr,
+    };
+  }
+  if (supportsOr && trimmed.startsWith("openrouter/")) {
+    return {
+      lookupId: trimmed.slice("openrouter/".length),
+      pool: orOptions,
+      isOpenRouter: true,
+    };
+  }
+  if (
+    supportsOr &&
+    inherited.openrouter &&
+    resolveModelOption(trimmed, orOptions) !== null &&
+    resolveModelOption(trimmed, nativeOptions) === null
+  ) {
+    return {
+      lookupId: trimmed,
+      pool: orOptions,
+      isOpenRouter: true,
+    };
+  }
+  return {
+    lookupId: trimmed,
+    pool: nativeOptions,
+    isOpenRouter: false,
+  };
+}
+
+/** Reconciles model & effort overrides for a target agent (used on reassignment and failure recovery). */
+function reconcileOverridesForAgent(
+  prevAgent: Agent | null,
+  nextAgent: Agent | null,
+  modelOverride: string | null,
+  effortOverride: string | null,
+  primaryAgentId: string | null,
+  primaryCatalog: readonly ModelOption[] | undefined,
+  orOptions: readonly ModelOption[],
+): { model_override: string | null; effort_override: string | null } {
+  if (
+    !nextAgent ||
+    nextAgent.adapter === "http" ||
+    nextAgent.adapter === "process"
+  ) {
+    return { model_override: null, effort_override: null };
+  }
+
+  const nativeOptions = catalogForAgent(nextAgent, primaryAgentId, primaryCatalog);
+  const adapterChanged = prevAgent?.adapter !== nextAgent.adapter;
+  let nextModel = modelOverride;
+  let nextEffort = effortOverride;
+
+  if (nextModel && adapterChanged) {
+    const resolved = resolveOverridePool(nextAgent, nextModel, nativeOptions, orOptions);
+    if (resolveModelOption(resolved.lookupId, resolved.pool) === null) {
+      nextModel = null;
+    }
+  }
+
+  if (nextEffort) {
+    const resolved = resolveOverridePool(nextAgent, nextModel ?? "", nativeOptions, orOptions);
+    const levels = validEffortLevels(resolved.lookupId, resolved.pool);
+    if (levels.length === 0 || !levels.includes(nextEffort as EffortLevel)) {
+      nextEffort = null;
+    }
+  }
+
+  return { model_override: nextModel, effort_override: nextEffort };
+}
 
 /**
  * Per-task model and effort overrides (`plan/49`, API level 49). Shown only when the computer has
@@ -35,45 +160,109 @@ export type TaskPatchFields = Omit<TasksUpdateParams, "company_id" | "task_id">;
  * agent page's own model and effort lines do (`validEffortLevels`).
  */
 function OverrideControls({
-  task,
+  taskId,
   agent,
-  models,
-  onPatch,
+  savedModel,
+  savedEffort,
+  nativeOptions,
+  orOptions,
+  isQueueIdle,
+  onEnqueue,
 }: {
-  task: Task;
-  agent: Agent | null;
-  /** The assignee's model catalog; the curated fallback catalog when discovery is not available. */
-  models: readonly ModelOption[] | undefined;
-  onPatch: (changes: TaskPatchFields) => Promise<boolean>;
+  taskId: string;
+  agent: Agent;
+  savedModel: string;
+  savedEffort: string;
+  nativeOptions: readonly ModelOption[];
+  orOptions: readonly ModelOption[];
+  isQueueIdle: boolean;
+  onEnqueue: (changes: Partial<TaskQueueSnapshot>) => void;
 }) {
-  const [modelDraft, setModelDraft] = useState(task.model_override ?? "");
+  const [modelDraft, setModelDraft] = useState(savedModel);
   const [otherOpen, setOtherOpen] = useState(false);
-  const savedModel = task.model_override ?? "";
-  const savedEffort = task.effort_override ?? "";
-  const name = agent?.name ?? "the agent";
+  const [modelOpen, setModelOpen] = useState(false);
+  const [effortOpen, setEffortOpen] = useState(false);
 
-  // The saved value is the source of truth: when it changes underneath (another device, the
-  // server's answer), the controls follow it again.
+  const name = agent.name;
+  const harness = agent.adapter;
+
+  // Reset local editor & close popovers when navigating to a different task.
   useEffect(() => {
-    setModelDraft(task.model_override ?? "");
+    setModelDraft(savedModel);
     setOtherOpen(false);
-  }, [task.model_override]);
+    setModelOpen(false);
+    setEffortOpen(false);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [taskId]);
 
-  const options = models ?? [];
-  const customModel = savedModel !== "" && resolveModelOption(savedModel, options) === null;
-  const levels = validEffortLevels(modelDraft, options);
-  // A saved value no list holds is still shown, as on the agent page.
-  const effortOptions: EffortLevel[] =
-    savedEffort !== "" && !levels.includes(savedEffort as EffortLevel)
-      ? [...levels, savedEffort as EffortLevel]
-      : levels;
+  // Keep draft aligned with saved value while the task queue is idle.
+  useEffect(() => {
+    if (isQueueIdle) {
+      setModelDraft(savedModel);
+      setOtherOpen(false);
+    }
+  }, [taskId, savedModel, isQueueIdle]);
 
+  const inherited = useMemo(() => agentConfiguredModel(agent), [agent]);
+  const supportsOr = harness === "pi" || harness === "opencode";
+  const inheritedPool = inherited.openrouter && supportsOr ? orOptions : nativeOptions;
+  const inheritedModelOption = useMemo(
+    () => effectiveModelOption(inherited.modelId, inheritedPool),
+    [inherited.modelId, inheritedPool],
+  );
 
-  async function commitModel(next: string | null) {
-    const ok = await onPatch({ model_override: next });
-    if (!ok) return;
+  const rawActiveModel = otherOpen ? modelDraft : savedModel;
+  const activeResolved = useMemo(
+    () => resolveOverridePool(agent, rawActiveModel, nativeOptions, orOptions),
+    [agent, rawActiveModel, nativeOptions, orOptions],
+  );
+  const levels = useMemo(
+    () => validEffortLevels(activeResolved.lookupId, activeResolved.pool),
+    [activeResolved.lookupId, activeResolved.pool],
+  );
+  const effectiveModel = useMemo(
+    () => effectiveModelOption(activeResolved.lookupId, activeResolved.pool),
+    [activeResolved.lookupId, activeResolved.pool],
+  );
+
+  // Inherited effort honors the agent's own configured effort (including legacy Pi `thinking`),
+  // falling back to the resolved model's default effort only when the agent leaves effort unset.
+  const agentConfiguredEffort = useMemo<EffortLevel | null>(() => {
+    const cfg = agent.adapter_config;
+    if (typeof cfg !== "object" || cfg === null || Array.isArray(cfg)) return null;
+    const raw = savedEffortValue(agent.adapter, cfg as Record<string, unknown>);
+    if (!raw) return null;
+    return levels.includes(raw as EffortLevel) ? (raw as EffortLevel) : null;
+  }, [agent.adapter, agent.adapter_config, levels]);
+  const inheritedDefaultEffort = agentConfiguredEffort ?? effectiveModel?.default_effort ?? null;
+  const inheritedOptionWithEffort = useMemo(
+    () =>
+      inheritedModelOption
+        ? { ...inheritedModelOption, default_effort: inheritedDefaultEffort }
+        : null,
+    [inheritedModelOption, inheritedDefaultEffort],
+  );
+
+  const selectorModels = inherited.openrouter && supportsOr ? orOptions : nativeOptions;
+  const selectorValue =
+    supportsOr && savedModel.startsWith("openrouter/")
+      ? savedModel.slice("openrouter/".length)
+      : savedModel;
+
+  function commitModel(next: string | null, nextEffort?: EffortLevel | null) {
+    const patch: Partial<TaskQueueSnapshot> = { model_override: next };
+    if (nextEffort !== undefined) {
+      patch.effort_override = nextEffort;
+    } else if (savedEffort) {
+      const targetResolved = resolveOverridePool(agent, next ?? "", nativeOptions, orOptions);
+      const nextLevels = validEffortLevels(targetResolved.lookupId, targetResolved.pool);
+      if (nextLevels.length === 0 || !nextLevels.includes(savedEffort as EffortLevel)) {
+        patch.effort_override = null;
+      }
+    }
     setModelDraft(next ?? "");
     setOtherOpen(false);
+    onEnqueue(patch);
   }
 
   function commitOtherDraft(): void {
@@ -82,8 +271,15 @@ function OverrideControls({
       setOtherOpen(false);
       return;
     }
-    void commitModel(trimmed === "" ? null : trimmed);
+    commitModel(trimmed === "" ? null : trimmed);
   }
+
+  const followLabel = `Default (Follow ${name})`;
+  const activeModelLabel = savedModel
+    ? modelLabel(activeResolved.lookupId, activeResolved.pool)
+    : inheritedModelOption
+      ? `${name}'s model (${inheritedModelOption.label})`
+      : `${name}'s model`;
 
   return (
     <>
@@ -92,77 +288,100 @@ function OverrideControls({
         htmlFor="task-field-model"
         hint={`The model this task runs on instead of ${name}'s own.`}
       >
-        <Select
+        <UnifiedModelSelector
           id="task-field-model"
-          value={otherOpen ? "__other__" : modelDraft}
-          onChange={(e) => {
-            const value = e.target.value;
-            if (value === "__other__") {
+          label="Model override"
+          harness={harness}
+          openrouter={inherited.openrouter && supportsOr}
+          models={selectorModels}
+          value={selectorValue}
+          isOther={otherOpen}
+          effort={savedEffort || null}
+          showEffortPane
+          allowDefault
+          defaultLabel={followLabel}
+          defaultDescription={
+            inheritedModelOption
+              ? `Follows ${name} · ${inheritedModelOption.label}`
+              : `Follows ${name}'s configured model`
+          }
+          defaultOption={inheritedOptionWithEffort}
+          allowOther
+          variant="field"
+          align="end"
+          open={modelOpen}
+          onOpenChange={setModelOpen}
+          onSelect={(selection) => {
+            if (selection.other) {
               setOtherOpen(true);
-              setModelDraft("");
+              setModelDraft(savedModel);
               return;
             }
-            void commitModel(value === "" ? null : value);
+            const trimmed = selection.modelId.trim();
+            const nextModel = trimmed
+              ? selection.openrouter && supportsOr && !trimmed.startsWith("openrouter/")
+                ? `openrouter/${trimmed}`
+                : trimmed
+              : null;
+            commitModel(nextModel, selection.effort);
           }}
-        >
-          <option value="">Follow {name}</option>
-          {options.map((option) => (
-            <option key={option.id} value={option.id}>
-              {option.label}
-            </option>
-          ))}
-          {customModel && !otherOpen ? <option value={savedModel}>{savedModel}</option> : null}
-          <option value="__other__">Other model…</option>
-        </Select>
+        />
         {otherOpen ? (
           <input
             aria-label="Other model"
             className="mt-2 w-full rounded-lg border border-[var(--border)] bg-[var(--surface)] px-3 py-2 font-mono text-sm"
             value={modelDraft}
             placeholder="Type the model slug"
+            autoFocus
             onChange={(e) => setModelDraft(e.target.value)}
             onBlur={commitOtherDraft}
             onKeyDown={(e) => {
               if (e.key === "Enter") {
                 e.preventDefault();
                 commitOtherDraft();
+              } else if (e.key === "Escape") {
+                e.preventDefault();
+                setModelDraft(savedModel);
+                setOtherOpen(false);
               }
             }}
           />
         ) : null}
       </Field>
 
-      <Field
-        label="Effort override"
-        htmlFor="task-field-effort"
-        hint="How much the agent reasons on this task, instead of its own effort."
-      >
-        <Select
-          id="task-field-effort"
-          value={savedEffort}
-          onChange={(e) => void onPatch({ effort_override: e.target.value || null })}
+      {levels.length > 0 || savedEffort !== "" ? (
+        <Field
+          label="Effort override"
+          htmlFor="task-field-effort"
+          hint="How much the agent reasons on this task, instead of its own effort."
         >
-          <option value="">Follow {name}</option>
-          {effortOptions.map((level) => (
-            <option key={level} value={level}>
-              {effortLabel(level)}
-            </option>
-          ))}
-        </Select>
-      </Field>
+          <EffortSliderPopover
+            id="task-field-effort"
+            variant="field"
+            align="end"
+            open={effortOpen}
+            onOpenChange={setEffortOpen}
+            value={savedEffort || null}
+            levels={levels}
+            defaultEffort={inheritedDefaultEffort}
+            defaultLabel={`Follow ${name}`}
+            modelName={activeModelLabel}
+            onChange={(next) => onEnqueue({ effort_override: next })}
+            onSelectModelClick={() => setModelOpen(true)}
+          />
+        </Field>
+      ) : null}
 
-      {task.model_override || task.effort_override ? (
+      {savedModel || savedEffort ? (
         <div className="flex items-center justify-between gap-2 text-xs text-[var(--text-muted)]">
           <p>
-            {task.model_override
-              ? `This task runs on ${modelLabel(task.model_override, options)}. `
-              : ""}
-            {task.effort_override ? `Effort: ${effortLabel(task.effort_override)}.` : ""}
+            {savedModel ? `This task runs on ${modelLabel(activeResolved.lookupId, activeResolved.pool)}. ` : ""}
+            {savedEffort ? `Effort: ${effortLabel(savedEffort)}.` : ""}
           </p>
           <button
             type="button"
             className="shrink-0 underline underline-offset-2 hover:text-[var(--text)]"
-            onClick={() => void onPatch({ model_override: null, effort_override: null })}
+            onClick={() => onEnqueue({ model_override: null, effort_override: null })}
           >
             Clear override
           </button>
@@ -188,6 +407,8 @@ export interface TaskMetadataCardProps {
    * controls still show, with the curated fallback catalog for the assignee's tool.
    */
   modelCatalog?: readonly ModelOption[] | undefined;
+  /** OpenRouter catalog when the assignee runs on Pi or OpenCode with OpenRouter. */
+  openRouterCatalog?: readonly ModelOption[] | undefined;
   /** False on an older computer or a chat task; the override controls are left out then. */
   canOverrideModel?: boolean;
 }
@@ -203,26 +424,260 @@ export function TaskMetadataCard({
   onPatch,
   onRunAssignee,
   modelCatalog,
+  openRouterCatalog,
   canOverrideModel = false,
 }: TaskMetadataCardProps) {
-  const agent = assignee;
+  const [optimisticByTask, setOptimisticByTask] = useState<Record<string, TaskQueueSnapshot>>({});
+  const queuesRef = useRef<Map<string, TaskQueue>>(new Map());
+  const agentsRef = useRef(agents);
+  agentsRef.current = agents;
+  const catalogRef = useRef(modelCatalog);
+  catalogRef.current = modelCatalog;
+  const assigneeIdRef = useRef(assignee?.id ?? null);
+  assigneeIdRef.current = assignee?.id ?? null;
+
+  const orOptions = useMemo<readonly ModelOption[]>(
+    () =>
+      openRouterCatalog && openRouterCatalog.length > 0
+        ? openRouterCatalog
+        : fallbackOpenRouterCatalog().models,
+    [openRouterCatalog],
+  );
+  const orOptionsRef = useRef(orOptions);
+  orOptionsRef.current = orOptions;
+
+  const activeOptimistic = optimisticByTask[task.id] ?? null;
+  const currentSnapshot: TaskQueueSnapshot = activeOptimistic ?? snapshotFromTask(task);
+  const effectiveAgent =
+    currentSnapshot.assignee_agent_id !== null
+      ? (agents.find((a) => a.id === currentSnapshot.assignee_agent_id) ??
+        (assignee?.id === currentSnapshot.assignee_agent_id ? assignee : null))
+      : null;
+
+  const activeQueue = queuesRef.current.get(task.id);
+  const isQueueIdle = !activeQueue || (!activeQueue.inFlight && !activeQueue.dirty);
+
+  const includeTeams = teams !== undefined;
+
+  function enqueueTaskChanges(changes: Partial<TaskQueueSnapshot>) {
+    const targetTaskId = task.id;
+    let queue = queuesRef.current.get(targetTaskId);
+    const baseline = snapshotFromTask(task);
+    const baseDesired = queue?.desired ?? baseline;
+    const nextDesired: TaskQueueSnapshot = {
+      assignee_agent_id:
+        changes.assignee_agent_id !== undefined
+          ? changes.assignee_agent_id
+          : baseDesired.assignee_agent_id,
+      assignee_team_id:
+        changes.assignee_team_id !== undefined
+          ? changes.assignee_team_id
+          : baseDesired.assignee_team_id,
+      model_override:
+        changes.model_override !== undefined
+          ? changes.model_override
+          : baseDesired.model_override,
+      effort_override:
+        changes.effort_override !== undefined
+          ? changes.effort_override
+          : baseDesired.effort_override,
+    };
+
+    if (!queue) {
+      queue = {
+        inFlight: false,
+        dirty: true,
+        committed: baseline,
+        desired: nextDesired,
+        seq: 0,
+      };
+      queuesRef.current.set(targetTaskId, queue);
+    } else {
+      queue.desired = nextDesired;
+      queue.dirty = true;
+    }
+    queue.seq += 1;
+    setOptimisticByTask((prev) => ({ ...prev, [targetTaskId]: nextDesired }));
+    if (queue.inFlight) return;
+
+    const patchFn = onPatch;
+    const withTeams = includeTeams;
+    queue.inFlight = true;
+
+    void (async () => {
+      try {
+        while (queue.dirty) {
+          const runSeq = queue.seq;
+          queue.dirty = false;
+
+          // Derive each outgoing patch strictly from the complete desired snapshot vs committed.
+          const target = queue.desired;
+          const committed = queue.committed;
+          const patch: TaskPatchFields = {};
+          let hasChange = false;
+
+          const assigneeChanged =
+            target.assignee_agent_id !== committed.assignee_agent_id ||
+            target.assignee_team_id !== committed.assignee_team_id;
+          if (assigneeChanged) {
+            if (target.assignee_team_id) {
+              patch.assignee_team_id = target.assignee_team_id;
+            } else if (target.assignee_agent_id) {
+              patch.assignee_agent_id = target.assignee_agent_id;
+            } else {
+              patch.assignee_agent_id = null;
+              if (withTeams) {
+                patch.assignee_team_id = null;
+              }
+            }
+            hasChange = true;
+          }
+          if (target.model_override !== committed.model_override) {
+            patch.model_override = target.model_override;
+            hasChange = true;
+          }
+          if (target.effort_override !== committed.effort_override) {
+            patch.effort_override = target.effort_override;
+            hasChange = true;
+          }
+          if (!hasChange) continue;
+
+          let ok = false;
+          try {
+            ok = await patchFn(patch);
+          } catch {
+            ok = false;
+          }
+
+          if (ok) {
+            queue.committed = {
+              assignee_agent_id:
+                patch.assignee_agent_id !== undefined
+                  ? patch.assignee_agent_id
+                  : committed.assignee_agent_id,
+              assignee_team_id:
+                patch.assignee_team_id !== undefined
+                  ? patch.assignee_team_id
+                  : committed.assignee_team_id,
+              model_override:
+                patch.model_override !== undefined
+                  ? patch.model_override
+                  : committed.model_override,
+              effort_override:
+                patch.effort_override !== undefined
+                  ? patch.effort_override
+                  : committed.effort_override,
+            };
+          } else if (queue.seq === runSeq) {
+            // No newer choice arrived -> discard failed work and revert to committed snapshot.
+            queue.dirty = false;
+            queue.desired = { ...queue.committed };
+            break;
+          } else {
+            // A newer change arrived while this patch failed. Revalidate dependent effort against
+            // the complete desired model/assignee so effort is never applied to a mismatched model.
+            const desiredAgent = queue.desired.assignee_agent_id
+              ? (agentsRef.current.find((a) => a.id === queue.desired.assignee_agent_id) ?? null)
+              : null;
+            const committedAgent = queue.committed.assignee_agent_id
+              ? (agentsRef.current.find((a) => a.id === queue.committed.assignee_agent_id) ?? null)
+              : null;
+            const reconciled = reconcileOverridesForAgent(
+              committedAgent,
+              desiredAgent,
+              queue.desired.model_override,
+              queue.desired.effort_override,
+              assigneeIdRef.current,
+              catalogRef.current,
+              orOptionsRef.current,
+            );
+            queue.desired = {
+              ...queue.desired,
+              model_override: reconciled.model_override,
+              effort_override: reconciled.effort_override,
+            };
+            setOptimisticByTask((prev) => ({ ...prev, [targetTaskId]: queue!.desired }));
+          }
+        }
+      } finally {
+        queue.inFlight = false;
+        if (!queue.dirty) {
+          queuesRef.current.delete(targetTaskId);
+          setOptimisticByTask((prev) => {
+            if (!(targetTaskId in prev)) return prev;
+            const copy = { ...prev };
+            delete copy[targetTaskId];
+            return copy;
+          });
+        }
+      }
+    })();
+  }
+
+  function handleAssigneeChange(rawValue: string) {
+    const fields = assigneeFields(rawValue, includeTeams);
+    const nextAgentId = fields.assignee_agent_id ?? null;
+    const nextTeamId = includeTeams ? (fields.assignee_team_id ?? null) : null;
+    const nextAgent = nextAgentId ? (agents.find((a) => a.id === nextAgentId) ?? null) : null;
+
+    const current = queuesRef.current.get(task.id)?.desired ?? snapshotFromTask(task);
+    const prevAgent = current.assignee_agent_id
+      ? (agents.find((a) => a.id === current.assignee_agent_id) ??
+        (assignee?.id === current.assignee_agent_id ? assignee : null))
+      : null;
+
+    const reconciled =
+      canOverrideModel && task.kind !== "chat"
+        ? reconcileOverridesForAgent(
+            prevAgent,
+            nextAgent,
+            current.model_override,
+            current.effort_override,
+            assignee?.id ?? null,
+            modelCatalog,
+            orOptions,
+          )
+        : {
+            model_override: current.model_override,
+            effort_override: current.effort_override,
+          };
+
+    enqueueTaskChanges({
+      assignee_agent_id: nextAgentId,
+      assignee_team_id: nextTeamId,
+      model_override: reconciled.model_override,
+      effort_override: reconciled.effort_override,
+    });
+  }
+
   const showOverride =
     canOverrideModel &&
-    task.kind !== "personal" && task.kind !== "chat" &&
-    agent !== null &&
-    agent.adapter !== "http" &&
-    agent.adapter !== "process";
-  const catalog =
-    modelCatalog ??
-    (showOverride ? fallbackHarnessCatalog(agent.adapter).models : undefined);
+    task.kind !== "personal" &&
+    task.kind !== "chat" &&
+    effectiveAgent !== null &&
+    effectiveAgent.adapter !== "http" &&
+    effectiveAgent.adapter !== "process";
+  const nativeCatalog = showOverride
+    ? catalogForAgent(effectiveAgent, assignee?.id ?? null, modelCatalog)
+    : [];
+
+  const assigneeSelectValue = assigneeValue({
+    assignee_agent_id: currentSnapshot.assignee_agent_id,
+    assignee_team_id: currentSnapshot.assignee_team_id ?? undefined,
+  });
   const overrideFields = showOverride ? (
     <OverrideControls
-      task={task}
-      agent={agent}
-      models={catalog}
-      onPatch={onPatch}
+      taskId={task.id}
+      agent={effectiveAgent}
+      savedModel={currentSnapshot.model_override ?? ""}
+      savedEffort={currentSnapshot.effort_override ?? ""}
+      nativeOptions={nativeCatalog}
+      orOptions={orOptions}
+      isQueueIdle={isQueueIdle}
+      onEnqueue={enqueueTaskChanges}
     />
   ) : null;
+
   return (
     <Card className="space-y-3.5 p-4">
       <h2 className="text-sm font-semibold text-[var(--text)]">Details</h2>
@@ -258,8 +713,8 @@ export function TaskMetadataCard({
       {task.kind !== "personal" && <Field label="Assignee" htmlFor="task-field-assignee">
         <Select
           id="task-field-assignee"
-          value={assigneeValue(task)}
-          onChange={(e) => void onPatch(assigneeFields(e.target.value, teams !== undefined))}
+          value={assigneeSelectValue}
+          onChange={(e) => handleAssigneeChange(e.target.value)}
         >
           <option value="">Unassigned</option>
           <AssigneeOptions agents={agents} teams={teams} />

@@ -1471,6 +1471,7 @@ pub fn fallback_catalog(harness: AdapterKind) -> HarnessModels {
             fallback_model(
                 "opus",
                 "Claude Opus",
+                Some("For complex work and deep reasoning"),
                 &[
                     EffortLevel::Low,
                     EffortLevel::Medium,
@@ -1485,6 +1486,7 @@ pub fn fallback_catalog(harness: AdapterKind) -> HarnessModels {
             fallback_model(
                 "sonnet",
                 "Claude Sonnet",
+                Some("Balanced speed and quality for everyday tasks"),
                 &[
                     EffortLevel::Low,
                     EffortLevel::Medium,
@@ -1499,6 +1501,7 @@ pub fn fallback_catalog(harness: AdapterKind) -> HarnessModels {
             fallback_model(
                 "fable",
                 "Claude Fable",
+                Some("For your toughest long-horizon challenges"),
                 &[
                     EffortLevel::Low,
                     EffortLevel::Medium,
@@ -1510,12 +1513,21 @@ pub fn fallback_catalog(harness: AdapterKind) -> HarnessModels {
                 false,
                 false,
             ),
-            fallback_model("haiku", "Claude Haiku", &[], None, false, false),
+            fallback_model(
+                "haiku",
+                "Claude Haiku",
+                Some("Fastest for quick answers and lightweight edits"),
+                &[],
+                None,
+                false,
+                false,
+            ),
         ],
         AdapterKind::Codex => vec![
             fallback_model(
                 "gpt-6-luna",
                 "GPT-6 Luna",
+                Some("Capable flagship for coding and complex tasks"),
                 &[
                     EffortLevel::Low,
                     EffortLevel::Medium,
@@ -1530,6 +1542,7 @@ pub fn fallback_catalog(harness: AdapterKind) -> HarnessModels {
             fallback_model(
                 "gpt-5.6-luna",
                 "GPT-5.6 Luna",
+                Some("Reliable earlier generation for steady coding work"),
                 &[
                     EffortLevel::Low,
                     EffortLevel::Medium,
@@ -1543,11 +1556,28 @@ pub fn fallback_catalog(harness: AdapterKind) -> HarnessModels {
             ),
         ],
         AdapterKind::Cursor => vec![
-            fallback_model("auto", "Auto", &[], None, true, false),
-            fallback_model("gpt-5", "GPT-5", &[], None, false, false),
+            fallback_model(
+                "auto",
+                "Auto",
+                Some("Automatically picks a strong model for the task"),
+                &[],
+                None,
+                true,
+                false,
+            ),
+            fallback_model(
+                "gpt-5",
+                "GPT-5",
+                Some("Strong general reasoning and code generation"),
+                &[],
+                None,
+                false,
+                false,
+            ),
             fallback_model(
                 "sonnet-4-thinking",
                 "Claude Sonnet 4 Thinking",
+                Some("Step-by-step reasoning for tricky code changes"),
                 &[],
                 None,
                 false,
@@ -1558,6 +1588,7 @@ pub fn fallback_catalog(harness: AdapterKind) -> HarnessModels {
             fallback_model(
                 "anthropic/claude-sonnet-4-5",
                 "Anthropic: Claude Sonnet 4.5",
+                Some("Balanced speed and quality for everyday coding"),
                 &[EffortLevel::Low, EffortLevel::Medium, EffortLevel::High],
                 None,
                 true,
@@ -1566,6 +1597,7 @@ pub fn fallback_catalog(harness: AdapterKind) -> HarnessModels {
             fallback_model(
                 "openai/gpt-5",
                 "OpenAI: GPT-5",
+                Some("Strong general reasoning and code generation"),
                 &[EffortLevel::Low, EffortLevel::Medium, EffortLevel::High],
                 None,
                 false,
@@ -1576,6 +1608,7 @@ pub fn fallback_catalog(harness: AdapterKind) -> HarnessModels {
             fallback_model(
                 "anthropic/claude-sonnet-4-5",
                 "Anthropic: Claude Sonnet 4.5",
+                Some("Balanced speed and quality for everyday coding"),
                 &[
                     EffortLevel::Off,
                     EffortLevel::Minimal,
@@ -1592,6 +1625,7 @@ pub fn fallback_catalog(harness: AdapterKind) -> HarnessModels {
             fallback_model(
                 "openai/gpt-5",
                 "OpenAI: GPT-5",
+                Some("Strong general reasoning and code generation"),
                 &[
                     EffortLevel::Off,
                     EffortLevel::Minimal,
@@ -1610,6 +1644,7 @@ pub fn fallback_catalog(harness: AdapterKind) -> HarnessModels {
             fallback_model(
                 "gemini-4-neon",
                 "Gemini 4 Neon",
+                Some("Balanced flagship for everyday work and reasoning"),
                 &[
                     EffortLevel::Low,
                     EffortLevel::Medium,
@@ -1623,6 +1658,7 @@ pub fn fallback_catalog(harness: AdapterKind) -> HarnessModels {
             fallback_model(
                 "gemini-4-carbon",
                 "Gemini 4 Carbon",
+                Some("Fast and efficient for quick iterations"),
                 &[EffortLevel::Low, EffortLevel::Medium, EffortLevel::High],
                 Some(EffortLevel::Medium),
                 false,
@@ -1631,6 +1667,7 @@ pub fn fallback_catalog(harness: AdapterKind) -> HarnessModels {
             fallback_model(
                 "gemini-4-hydrogen",
                 "Gemini 4 Hydrogen",
+                Some("Deep reasoning for demanding engineering tasks"),
                 &[
                     EffortLevel::Low,
                     EffortLevel::Medium,
@@ -1644,6 +1681,7 @@ pub fn fallback_catalog(harness: AdapterKind) -> HarnessModels {
             fallback_model(
                 "gemini-pro-orchestrator-neon",
                 "Orchestrator (Neon)",
+                Some("Coordinates multi-step workflows across tools"),
                 &[],
                 None,
                 false,
@@ -1652,6 +1690,7 @@ pub fn fallback_catalog(harness: AdapterKind) -> HarnessModels {
             fallback_model(
                 "claude-opus-5-5",
                 "Claude Opus 5.5",
+                Some("For complex work and deep reasoning"),
                 &[EffortLevel::Low, EffortLevel::Medium, EffortLevel::High],
                 Some(EffortLevel::Medium),
                 false,
@@ -1660,6 +1699,7 @@ pub fn fallback_catalog(harness: AdapterKind) -> HarnessModels {
             fallback_model(
                 "claude-sonnet-5-5",
                 "Claude Sonnet 5.5",
+                Some("Balanced speed and quality for everyday tasks"),
                 &[EffortLevel::Low, EffortLevel::Medium, EffortLevel::High],
                 Some(EffortLevel::Medium),
                 false,
@@ -1685,6 +1725,7 @@ pub fn fallback_openrouter_models() -> Vec<ModelOption> {
         fallback_model(
             "anthropic/claude-sonnet-4-5",
             "Anthropic: Claude Sonnet 4.5",
+            Some("Balanced speed and quality for everyday coding"),
             reasoning,
             None,
             true,
@@ -1693,6 +1734,7 @@ pub fn fallback_openrouter_models() -> Vec<ModelOption> {
         fallback_model(
             "anthropic/claude-opus-4-5",
             "Anthropic: Claude Opus 4.5",
+            Some("For complex work and deep reasoning"),
             reasoning,
             None,
             false,
@@ -1701,6 +1743,7 @@ pub fn fallback_openrouter_models() -> Vec<ModelOption> {
         fallback_model(
             "openai/gpt-5",
             "OpenAI: GPT-5",
+            Some("Strong general reasoning and code generation"),
             reasoning,
             None,
             false,
@@ -1709,6 +1752,7 @@ pub fn fallback_openrouter_models() -> Vec<ModelOption> {
         fallback_model(
             "google/gemini-2.5-pro",
             "Google: Gemini 2.5 Pro",
+            Some("Long-context reasoning and analysis"),
             reasoning,
             None,
             false,
@@ -1720,6 +1764,7 @@ pub fn fallback_openrouter_models() -> Vec<ModelOption> {
 fn fallback_model(
     id: &str,
     label: &str,
+    description: Option<&str>,
     effort_levels: &[EffortLevel],
     default_effort: Option<EffortLevel>,
     is_default: bool,
@@ -1729,7 +1774,7 @@ fn fallback_model(
         id: id.to_owned(),
         label: label.to_owned(),
         resolved_id: None,
-        description: None,
+        description: description.map(str::to_owned),
         context_window: None,
         effort_levels: effort_levels.to_vec(),
         default_effort,

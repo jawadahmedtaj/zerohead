@@ -29,6 +29,7 @@ import {
   useUpdateTask,
   useTaskTeams,
   useHarnessModels,
+  useOpenRouterModels,
 } from "../api/hooks";
 import { useApi } from "../api/provider";
 import type { Agent, Approval, Run, TaskId } from "../api/types";
@@ -260,9 +261,18 @@ export function TaskDetailPage() {
     assigneeAgent?.adapter,
     canOverrideModel && assigneeAgent !== null,
   );
+  const overrideOpenRouter = useOpenRouterModels(
+    canOverrideModel &&
+      assigneeAgent !== null &&
+      (assigneeAgent.adapter === "pi" || assigneeAgent.adapter === "opencode"),
+  );
   const overrideModels =
     overrideCatalog.data?.find((c) => assigneeAgent && c.harness === assigneeAgent.adapter)?.models ??
     overrideCatalog.data?.[0]?.models;
+  const overrideOpenRouterModels =
+    overrideOpenRouter.data?.models && overrideOpenRouter.data.models.length > 0
+      ? overrideOpenRouter.data.models
+      : undefined;
   const { teamTasks } = agentsState;
   const teamsById = useMemo(
     () => new Map((taskTeams ?? agentsState.teams).map((t) => [t.id, t])),
@@ -1237,6 +1247,7 @@ export function TaskDetailPage() {
                 onPatch={patch}
                 onRunAssignee={handleRunAssignee}
                 modelCatalog={overrideModels}
+                openRouterCatalog={overrideOpenRouterModels}
                 canOverrideModel={canOverrideModel}
               />
 

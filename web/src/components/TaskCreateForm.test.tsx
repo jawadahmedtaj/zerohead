@@ -1,9 +1,9 @@
-import { cleanup, screen, waitFor } from "@testing-library/react";
+import { cleanup, screen, waitFor, within } from "@testing-library/react";
 import { COMPANY, renderInShell, renderWithApi as render } from "../test/harness";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import type { Agent, Project, Task } from "../api/types";
-import { TaskCreateForm } from "./TaskCreateForm";
+import { TaskCreateForm, TaskCreateSheet } from "./TaskCreateForm";
 
 const AGENTS: Agent[] = [
   {
@@ -271,8 +271,10 @@ describe("TaskCreateForm", () => {
     await user.click(screen.getByText("More options"));
     const submit = screen.getByRole("button", { name: "Create task" });
     if (serverApiLevel >= 49) {
-      await user.type(screen.getByLabelText("Model override"), "  sonnet  ");
-      await user.selectOptions(screen.getByLabelText("Effort override"), "high");
+      await user.click(screen.getByLabelText("Model override"));
+      await user.click(await screen.findByRole("option", { name: /^Claude Sonnet/ }));
+      await user.click(screen.getByLabelText("Effort override"));
+      await user.click(await screen.findByRole("button", { name: "High" }));
       await user.click(submit);
       expect(onSubmit).toHaveBeenLastCalledWith(expect.objectContaining({
         model_override: "sonnet",
@@ -294,6 +296,190 @@ describe("TaskCreateForm", () => {
     expect(params).not.toHaveProperty("project_id");
     expect(params).not.toHaveProperty("model_override");
     expect(params).not.toHaveProperty("effort_override");
+  });
+
+  it("closes only the nested model or effort popover on Escape inside TaskCreateSheet and restores trigger focus", async () => {
+    const user = userEvent.setup();
+    const onCancel = vi.fn();
+
+    await renderInShell({
+      entry: "/create",
+      serverApiLevel: 50,
+      handlers: {},
+      routes: [{
+        path: "create",
+        element: (
+          <TaskCreateSheet
+            title="New task"
+            companyId="comp-1"
+            agents={[ADA_WITH_DEFAULT]}
+            projects={PROJECTS}
+            tasks={[]}
+            defaultAssigneeId="agent-1"
+            onSubmit={vi.fn().mockResolvedValue(undefined)}
+            onCancel={onCancel}
+          />
+        ),
+      }],
+    });
+
+    const titleInput = await screen.findByLabelText("Title");
+    await user.type(titleInput, "Unsaved draft");
+    await user.click(screen.getByText("More options"));
+
+    // Open Model override popover, press Escape -> popover closes, sheet stays open, focus returns to trigger.
+    const modelBtn = screen.getByLabelText("Model override");
+    await user.click(modelBtn);
+    expect(await screen.findByRole("listbox", { name: "Model override" })).toBeInTheDocument();
+    await user.keyboard("{Escape}");
+    expect(screen.queryByRole("listbox", { name: "Model override" })).toBeNull();
+    expect(onCancel).not.toHaveBeenCalled();
+    expect(titleInput).toHaveValue("Unsaved draft");
+    expect(modelBtn).toHaveFocus();
+
+    // Open Effort override popover, press Escape -> popover closes, sheet stays open, focus returns to trigger.
+    const effortBtn = screen.getByLabelText("Effort override");
+    await user.click(effortBtn);
+    expect(await screen.findByRole("dialog", { name: "Reasoning effort" })).toBeInTheDocument();
+    await user.keyboard("{Escape}");
+    expect(screen.queryByRole("dialog", { name: "Reasoning effort" })).toBeNull();
+    expect(onCancel).not.toHaveBeenCalled();
+    expect(effortBtn).toHaveFocus();
+  });
+
+  it("resolves inherited model/effort from the assignee's configured model and resets overrides on assignee change", async () => {
+    const user = userEvent.setup();
+    const haikuAgent: Agent = {
+      ...AGENTS[0]!,
+      id: "agent-haiku",
+      name: "Hai",
+      adapter: "claude_code",
+      adapter_config: { model: "haiku" },
+    };
+    const codexAgent: Agent = {
+      ...AGENTS[0]!,
+      id: "agent-codex",
+      name: "Cod",
+      adapter: "codex",
+      adapter_config: { model: "gpt-6-luna" },
+    };
+    const onSubmit = vi.fn().mockResolvedValue(undefined);
+
+    await renderInShell({
+      entry: "/create",
+      serverApiLevel: 50,
+      handlers: {},
+      routes: [{
+        path: "create",
+        element: (
+          <TaskCreateForm
+            companyId="comp-1"
+            agents={[haikuAgent, codexAgent]}
+            projects={PROJECTS}
+            tasks={[]}
+            defaultAssigneeId="agent-haiku"
+            defaultTitle="Check effort"
+            onSubmit={onSubmit}
+          />
+        ),
+      }],
+    });
+
+    await user.click(screen.getByText("More options"));
+    // Haiku does not support effort levels, so Effort override is hidden while following Hai's default model.
+    expect(screen.getByLabelText("Model override")).toHaveTextContent("Default (Follow Hai)");
+    expect(screen.queryByLabelText("Effort override")).toBeNull();
+
+    // Picking Claude Sonnet enables Effort override.
+    await user.click(screen.getByLabelText("Model override"));
+    await user.click(await screen.findByRole("option", { name: /^Claude Sonnet/ }));
+    await user.click(screen.getByLabelText("Effort override"));
+    await user.click(await screen.findByRole("button", { name: "High" }));
+
+    // Switching assignee to Codex resets the Claude-specific model & effort override.
+    await user.selectOptions(screen.getByLabelText("Assignee"), "agent-codex");
+    expect(screen.getByLabelText("Model override")).toHaveTextContent("Default (Follow Cod)");
+    expect(screen.getByLabelText("Effort override")).toHaveTextContent("Follow Cod");
+
+    await user.click(screen.getByRole("button", { name: "Create task" }));
+    const payload = onSubmit.mock.lastCall?.[0];
+    expect(payload).not.toHaveProperty("model_override");
+    expect(payload).not.toHaveProperty("effort_override");
+  });
+
+  it("resolves OpenRouter inherited capabilities and displays agent configured effort on TaskCreateForm", async () => {
+    const user = userEvent.setup();
+    const sharedSlug = "anthropic/claude-sonnet-4-5";
+    const piOpenRouter: Agent = {
+      ...AGENTS[0]!,
+      id: "agent-pi-or",
+      name: "Piper",
+      adapter: "pi",
+      adapter_config: { provider: "openrouter", model: sharedSlug, thinking: "high" },
+    };
+
+    await renderInShell({
+      entry: "/create",
+      serverApiLevel: 50,
+      handlers: {
+        "harness.models": () => ({
+          catalogs: [
+            {
+              harness: "pi",
+              source: "discovered",
+              models: [
+                {
+                  id: sharedSlug,
+                  label: "Native Sonnet",
+                  effort_levels: ["low"],
+                  default_effort: "low",
+                  effort_model_ids: {},
+                  is_default: true,
+                  secondary: false,
+                  source: "discovered",
+                },
+              ],
+            },
+          ],
+        }),
+        "openrouter.models": () => ({
+          source: "discovered",
+          models: [
+            {
+              id: sharedSlug,
+              label: "OpenRouter Sonnet",
+              effort_levels: ["low", "medium", "high", "max"],
+              default_effort: "medium",
+              effort_model_ids: {},
+              is_default: false,
+              secondary: false,
+              source: "discovered",
+            },
+          ],
+        }),
+      },
+      routes: [{
+        path: "create",
+        element: (
+          <TaskCreateForm
+            companyId="comp-1"
+            agents={[piOpenRouter]}
+            projects={PROJECTS}
+            tasks={[]}
+            defaultAssigneeId="agent-pi-or"
+            defaultTitle="Check OpenRouter inherited effort"
+            onSubmit={vi.fn().mockResolvedValue(undefined)}
+          />
+        ),
+      }],
+    });
+
+    await user.click(screen.getByText("More options"));
+    const effortBtn = await screen.findByLabelText("Effort override");
+    await user.click(effortBtn);
+    const dialog = await screen.findByRole("dialog", { name: "Reasoning effort" });
+    expect(within(dialog).getByRole("button", { name: "Max" })).toBeInTheDocument();
+    expect(within(dialog).getByTestId("effort-console-active-label")).toHaveTextContent("High");
   });
 
 });

@@ -757,7 +757,8 @@ describe("NewAgentDialog: what the steps keep from the small sheet", () => {
     const create = within(dialog).getByRole("button", { name: "Create" });
     // The model is needed, and must look like vendor/model.
     expect(create).toBeDisabled();
-    await user.selectOptions(within(dialog).getByLabelText("Model"), "__other__");
+    await user.click(within(dialog).getByLabelText("Model"));
+    await user.click(await screen.findByRole("option", { name: /^Other model…/ }));
     await user.type(within(dialog).getByLabelText("Other model"), "claude");
     expect(within(dialog).getByText(/looks like vendor\/model/)).toBeInTheDocument();
     expect(create).toBeDisabled();
@@ -800,7 +801,10 @@ describe("NewAgentDialog: what the steps keep from the small sheet", () => {
     await first.user.click(within(first.dialog).getByRole("radio", { name: "OpenRouter" }));
     expect(within(first.dialog).getByText("Through Pi")).toBeInTheDocument();
     expect(within(first.dialog).queryByRole("link", { name: /OpenRouter key/ })).toBeNull();
-    await first.user.selectOptions(within(first.dialog).getByLabelText("Model"), "anthropic/claude-sonnet-4-5");
+    await first.user.click(within(first.dialog).getByLabelText("Model"));
+    await first.user.click(
+      await screen.findByRole("option", { name: /Anthropic: Claude Sonnet 4\.5/ }),
+    );
     expect(
       within(first.dialog).getByText(
         "It starts by reading your company's memory and writing its own instructions.",
@@ -825,6 +829,58 @@ describe("NewAgentDialog: what the steps keep from the small sheet", () => {
     await other.next();
     expect(within(other.dialog).getAllByRole("radio")).toHaveLength(2);
     expect(within(other.dialog).queryByRole("radio", { name: "OpenRouter" })).toBeNull();
+  });
+
+  it("closes only the OpenRouter model popover on Escape without triggering discard confirmation or closing NewAgentDialog", async () => {
+    const pi = [harness("pi", "Pi", "connected")];
+    const { user, dialog, next } = await openSteps({ harnesses: pi, level: 13, openRouterSet: true, agents: [] });
+    await next();
+    await user.click(within(dialog).getByRole("radio", { name: "OpenRouter" }));
+
+    const modelTrigger = within(dialog).getByLabelText("Model");
+    await user.click(modelTrigger);
+    expect(await screen.findByRole("listbox", { name: "Model" })).toBeInTheDocument();
+
+    // Escape closes only the popover, leaves NewAgentDialog open with no discard prompt, and restores focus to trigger.
+    await user.keyboard("{Escape}");
+    expect(screen.queryByRole("listbox", { name: "Model" })).toBeNull();
+    expect(screen.getByRole("dialog")).toBe(dialog);
+    expect(within(dialog).queryByText(/Discard/i)).toBeNull();
+    expect(modelTrigger).toHaveFocus();
+  });
+
+  it("saves OpenRouter model and effort together in one agents.create call at API level 32, and gates effort off below 32", async () => {
+    const pi = [harness("pi", "Pi", "connected")];
+    const at32 = await openSteps({ harnesses: pi, level: 32, openRouterSet: true, agents: [] });
+    await at32.next();
+    await at32.user.click(within(at32.dialog).getByRole("radio", { name: "OpenRouter" }));
+    await at32.user.click(within(at32.dialog).getByLabelText("Model"));
+
+    const listbox = await screen.findByRole("listbox", { name: "Model" });
+    await at32.user.hover(
+      within(listbox).getByRole("option", { name: /Anthropic: Claude Sonnet 4\.5/ }),
+    );
+    const consoleEl = screen.getByRole("region", { name: "Reasoning effort" });
+    await at32.user.click(within(consoleEl).getByRole("button", { name: "High" }));
+
+    await at32.user.click(within(at32.dialog).getByRole("button", { name: "Create" }));
+    await waitFor(() => expect(at32.sent).toHaveLength(1));
+    expect(at32.sent[0]).toMatchObject({
+      adapter: "pi",
+      adapter_config: {
+        provider: "openrouter",
+        model: "anthropic/claude-sonnet-4-5",
+        effort: "high",
+      },
+    });
+    cleanup();
+
+    // Below API level 32, the docked Effort Console is omitted on OpenRouter creation.
+    const at13 = await openSteps({ harnesses: pi, level: 13, openRouterSet: true, agents: [] });
+    await at13.next();
+    await at13.user.click(within(at13.dialog).getByRole("radio", { name: "OpenRouter" }));
+    await at13.user.click(within(at13.dialog).getByLabelText("Model"));
+    expect(screen.queryByRole("region", { name: "Reasoning effort" })).toBeNull();
   });
 
   it("sends one agents.create per press, however often it is pressed", async () => {

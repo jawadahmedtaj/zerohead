@@ -1,4 +1,4 @@
-import { screen, waitFor, within } from "@testing-library/react";
+import { cleanup, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it } from "vitest";
 import type { Agent, HarnessModels } from "../api/types";
@@ -199,12 +199,13 @@ describe("Model catalog & Effort (plan/30)", () => {
     });
     expect(await findLine("Model")).toHaveTextContent("Codex 5.3");
     await user.click(line("Model"));
-    const menu = screen.getByLabelText("Model");
-    const codexOptions = within(menu).getAllByRole("option", { name: "Codex 5.3" });
+    await user.click(screen.getByLabelText("Model"));
+    const listbox = await screen.findByRole("listbox", { name: "Model" });
+    const codexOptions = within(listbox).getAllByRole("option", { name: /^Codex 5\.3/ });
     expect(codexOptions).toHaveLength(1);
   });
 
-  it("shows discovered subscription caption, Refresh button, and Show older models toggle", async () => {
+  it("shows discovered subscription caption, Refresh button, and Older models disclosure", async () => {
     const { user, calls } = await openAgent({
       agent: { ...ADA, adapter: "claude_code", adapter_config: {} },
       handlers: {
@@ -215,12 +216,14 @@ describe("Model catalog & Effort (plan/30)", () => {
     await user.click(line("Model"));
     expect(screen.getByText(/From your Claude Max plan · Updated/)).toBeInTheDocument();
 
-    // Secondary models are hidden behind Show older models.
-    const menu = screen.getByLabelText("Model");
-    expect(within(menu).queryByRole("option", { name: "Claude Opus 4.6" })).toBeNull();
-    await user.click(screen.getByRole("button", { name: /Show older models \(2\)/ }));
-    expect(within(menu).getByRole("option", { name: "Claude Opus 4.6" })).toBeInTheDocument();
-    expect(within(menu).getByRole("option", { name: "Claude Haiku 4.5" })).toBeInTheDocument();
+    // Secondary models are hidden behind Older models disclosure inside the unified selector.
+    await user.click(screen.getByLabelText("Model"));
+    const listbox = await screen.findByRole("listbox", { name: "Model" });
+    expect(within(listbox).queryByRole("option", { name: /^Claude Opus 4\.6/ })).toBeNull();
+    await user.click(within(listbox).getByRole("button", { name: /Older models/ }));
+    expect(within(listbox).getByRole("option", { name: /^Claude Opus 4\.6/ })).toBeInTheDocument();
+    expect(within(listbox).getByRole("option", { name: /^Claude Haiku 4\.5/ })).toBeInTheDocument();
+    await user.keyboard("{Escape}");
 
     await user.click(screen.getByRole("button", { name: "Refresh" }));
     await waitFor(() =>
@@ -240,18 +243,21 @@ describe("Model catalog & Effort (plan/30)", () => {
 
     // Switch to Opus 4.6 (no xhigh).
     await user.click(line("Model"));
-    await user.selectOptions(screen.getByLabelText("Model"), "claude-opus-4-6");
+    await user.click(screen.getByLabelText("Model"));
+    const modelList = await screen.findByRole("listbox", { name: "Model" });
+    await user.click(within(modelList).getByRole("button", { name: /Older models/ }));
+    await user.click(await screen.findByRole("option", { name: /^Claude Opus 4\.6/ }));
     await user.click(save());
     const effortBtn = await findLine("Effort");
     await user.click(effortBtn);
-    const effortSelect = screen.getByLabelText("Effort");
-    expect(within(effortSelect).getAllByRole("option").map((o) => o.textContent)).toEqual([
-      "Default",
-      "Low",
-      "Medium",
-      "High",
-      "Max",
-    ]);
+    await user.click(screen.getByLabelText("Effort"));
+    const effortDialog = await screen.findByRole("dialog", { name: "Reasoning effort" });
+    expect(
+      within(effortDialog)
+        .getAllByRole("button")
+        .map((b) => b.getAttribute("aria-label"))
+        .filter((t) => ["Low", "Medium", "High", "Extra high", "Max"].includes(t ?? "")),
+    ).toEqual(["Low", "Medium", "High", "Max"]);
   });
 
   it("resets incompatible Effort to Default with an inline note when switching models", async () => {
@@ -263,8 +269,10 @@ describe("Model catalog & Effort (plan/30)", () => {
     });
     expect(await findLine("Effort")).toHaveTextContent("Extra high");
     await user.click(line("Model"));
-    await user.click(screen.getByRole("button", { name: /Show older models/ }));
-    await user.selectOptions(screen.getByLabelText("Model"), "claude-opus-4-6");
+    await user.click(screen.getByLabelText("Model"));
+    const listbox = await screen.findByRole("listbox", { name: "Model" });
+    await user.click(within(listbox).getByRole("button", { name: /Older models/ }));
+    await user.click(within(listbox).getByRole("option", { name: /^Claude Opus 4\.6/ }));
 
     expect(await screen.findByRole("status")).toHaveTextContent(
       "Effort reset to Default — Claude Opus 4.6 does not use Extra high.",
@@ -279,7 +287,7 @@ describe("Model catalog & Effort (plan/30)", () => {
     expect(await findLine("Effort")).toHaveTextContent("Default");
   });
 
-  it("renders a searchable combobox for large catalogs and resolves Cursor effort_model_ids", async () => {
+  it("renders a searchable unified selector for large catalogs and resolves Cursor effort_model_ids", async () => {
     const { user, sent } = await openAgent({
       agent: { ...ADA, adapter: "cursor", adapter_config: { model: "claude-opus-5-5-high" } },
       handlers: {
@@ -290,10 +298,10 @@ describe("Model catalog & Effort (plan/30)", () => {
     expect(await findLine("Effort")).toHaveTextContent("High");
 
     await user.click(line("Model"));
-    await user.click(screen.getByRole("button", { name: /^Model: Claude Opus 5.5 1M/ }));
+    await user.click(screen.getByLabelText("Model"));
     const search = await screen.findByLabelText("Filter models");
     await user.type(search, "Model 12");
-    const option = await screen.findByRole("option", { name: "Cursor Model 12" });
+    const option = await screen.findByRole("option", { name: /^Cursor Model 12/ });
     await user.click(option);
     await user.click(save());
     await waitFor(() => expect(sent).toHaveLength(1));
@@ -310,7 +318,12 @@ describe("Model catalog & Effort (plan/30)", () => {
     });
     expect(await findLine("Effort")).toHaveTextContent("Low");
     await user.click(line("Effort"));
-    await user.selectOptions(screen.getByLabelText("Effort"), "xhigh");
+    await user.click(screen.getByLabelText("Effort"));
+    const slider = await screen.findByRole("slider", { name: "Reasoning effort" });
+    slider.focus();
+    // Pi efforts: off(0), minimal(1), low(2), medium(3), high(4), xhigh(5), max(6)
+    await user.keyboard("{ArrowRight}{ArrowRight}{ArrowRight}");
+    await user.keyboard("{Escape}");
     await user.click(save());
     await waitFor(() => expect(sent).toHaveLength(1));
     expect(sent[0]).toEqual({
@@ -318,5 +331,95 @@ describe("Model catalog & Effort (plan/30)", () => {
       agent_id: ADA.id,
       adapter_config: { model: "anthropic/claude-sonnet-4-5", effort: "xhigh" },
     });
+  });
+
+  it("saves native model and effort together in one agents.update call via docked Effort Console", async () => {
+    const { user, sent } = await openAgent({
+      agent: { ...ADA, adapter: "claude_code", adapter_config: { model: "opus", effort: "low" } },
+      handlers: {
+        "harness.models": () => ({ catalogs: [CLAUDE_DISCOVERED] }),
+      },
+    });
+    await user.click(await findLine("Model"));
+    await user.click(screen.getByLabelText("Model"));
+    const listbox = await screen.findByRole("listbox", { name: "Model" });
+    await user.hover(within(listbox).getByRole("option", { name: /^Claude Sonnet 5\.5/ }));
+    const consoleEl = screen.getByRole("region", { name: "Reasoning effort" });
+    await user.click(within(consoleEl).getByRole("button", { name: "Max" }));
+    expect(await screen.findByRole("status")).toHaveTextContent(/Effort will also save as Max/i);
+
+    await user.click(save());
+    await waitFor(() => expect(sent).toHaveLength(1));
+    expect(sent[0]).toEqual({
+      company_id: "comp-1",
+      agent_id: ADA.id,
+      adapter_config: { model: "sonnet", effort: "max" },
+    });
+  });
+
+  it("saves OpenRouter model and effort together in one agents.update call on AgentLines", async () => {
+    const { user, sent } = await openAgent({
+      agent: { ...ADA, adapter: "pi", adapter_config: { model: "anthropic/claude-sonnet-4-5", thinking: "low" } },
+      level: 32,
+      handlers: {
+        "openrouter.status": () => ({ key: { set: true } }),
+      },
+    });
+    await user.click(await findLine("Use OpenRouter"));
+    await user.click(screen.getByRole("switch", { name: "Use OpenRouter" }));
+    await user.click(screen.getByLabelText("OpenRouter model"));
+    const listbox = await screen.findByRole("listbox", { name: "OpenRouter model" });
+    await user.hover(within(listbox).getByRole("option", { name: /Anthropic: Claude Opus 4\.5/ }));
+    const consoleEl = screen.getByRole("region", { name: "Reasoning effort" });
+    await user.click(within(consoleEl).getByRole("button", { name: "High" }));
+
+    await user.click(save());
+    await waitFor(() => expect(sent).toHaveLength(1));
+    expect(sent[0]).toEqual({
+      company_id: "comp-1",
+      agent_id: ADA.id,
+      adapter_config: {
+        provider: "openrouter",
+        model: "anthropic/claude-opus-4-5",
+        effort: "high",
+      },
+    });
+  });
+
+  it("triggers stale-edit warning when another device changes only effort while the native Model or Use OpenRouter line is open", async () => {
+    const nativePage = await openAgent({
+      agent: { ...ADA, adapter: "claude_code", adapter_config: { model: "sonnet", effort: "low" } },
+      handlers: {
+        "harness.models": () => ({ catalogs: [CLAUDE_DISCOVERED] }),
+      },
+    });
+    await nativePage.user.click(await findLine("Model"));
+    // Another device updates ONLY effort (low -> max) while Model line is open.
+    await nativePage.emit("agent.updated", {
+      agent: { ...ADA, adapter: "claude_code", adapter_config: { model: "sonnet", effort: "max" } },
+    });
+    expect(await screen.findByText(/This changed on another device/i)).toBeInTheDocument();
+    cleanup();
+
+    const orPage = await openAgent({
+      agent: {
+        ...ADA,
+        adapter: "pi",
+        adapter_config: { provider: "openrouter", model: "anthropic/claude-sonnet-4-5", effort: "low" },
+      },
+      level: 32,
+      handlers: {
+        "openrouter.status": () => ({ key: { set: true } }),
+      },
+    });
+    await orPage.user.click(await findLine("Use OpenRouter"));
+    await orPage.emit("agent.updated", {
+      agent: {
+        ...ADA,
+        adapter: "pi",
+        adapter_config: { provider: "openrouter", model: "anthropic/claude-sonnet-4-5", effort: "high" },
+      },
+    });
+    expect(await screen.findByText(/This changed on another device/i)).toBeInTheDocument();
   });
 });
