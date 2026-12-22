@@ -1,8 +1,14 @@
-import { screen, waitFor, within } from "@testing-library/react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { afterEach, describe, expect, it } from "vitest";
+import { createMemoryRouter, RouterProvider } from "react-router";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { ApiProvider } from "../api/provider";
 import type { Agent, Approval, Run } from "../api/types";
-import { ADA, NEVER_ANSWERED, RpcFailure, type RpcHandlers, renderInShell } from "../test/harness";
+import { ZeroheadClient } from "../api/ws";
+import { AppShell } from "../components/AppShell";
+import { FakeWebSocket } from "../test/fakeSocket";
+import { ADA, COMPANY, NEVER_ANSWERED, RpcFailure, type RpcHandlers, renderInShell } from "../test/harness";
 import { RunsPage } from "./RunsPage";
 
 const MIN = 60_000;
@@ -109,8 +115,32 @@ describe("Runs", () => {
   it("says what is happening while it loads, and when it could not load", async () => {
     await runs({ "runs.list": () => NEVER_ANSWERED });
     expect(title()).toHaveTextContent("One moment.");
+    expect(within(main()).getByText("Loading your runs.")).toBeInTheDocument();
     expect(main().querySelector(".task-list")).toBeNull();
     window.localStorage.clear();
+  });
+
+  it("shows the Runs heading and offline subtitle when disconnected", async () => {
+    window.localStorage.setItem("zerohead.device_token", "tok-1");
+    window.localStorage.setItem("zerohead.active_company_id", COMPANY.id);
+    const client = new ZeroheadClient({ createSocket: () => new FakeWebSocket() });
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const router = createMemoryRouter(
+      [{ element: <AppShell companies={[COMPANY]} />, children: ROUTES }],
+      { initialEntries: ["/runs"] },
+    );
+    render(
+      <QueryClientProvider client={queryClient}>
+        <ApiProvider client={client}>
+          <RouterProvider router={router} />
+        </ApiProvider>
+      </QueryClientProvider>,
+    );
+    expect(await within(main()).findByText("Offline — cannot load runs")).toBeInTheDocument();
+    expect(title()).toHaveTextContent("Runs");
+    expect(
+      within(main()).getByText("Not connected to zerohead yet, so there is nothing to show."),
+    ).toBeInTheDocument();
   });
 
   it("says that no run matches the filters, once, and not that there are no runs yet", async () => {
@@ -145,16 +175,19 @@ describe("Runs", () => {
     const going = rowOf("/runs/run-going");
     expect(going.querySelector(".task-title")).toHaveTextContent("Bo on Redesign the footer");
     await waitFor(() => expect(going.querySelector(".task-sub")).toHaveTextContent("Building the project."));
+    expect(going.querySelector(".task-sub")).toHaveAttribute("title", "Building the project.");
     expect(going.querySelector(".task-state")).toHaveTextContent("Running, 5 min");
     expect(going.querySelector('.task-state .dot[data-tone="alive"]')).not.toBeNull();
     expect(going.querySelector(".task-at")!.textContent).toMatch(/^\d\d:\d\d$/);
     expect(going.querySelector(".task-cost")).toHaveTextContent("");
+    expect(going.querySelector(".task-cost")).toHaveAttribute("aria-hidden", "true");
 
     // It ended by asking: the question, in place of its answer.
     const asked = rowOf("/runs/run-asked");
     expect(asked.querySelector(".task-sub")).toHaveTextContent("Asked you to approve: Run the migration.");
     expect(asked.querySelector(".task-state")).toHaveTextContent("Ended, 4 min");
     expect(asked.querySelector(".task-cost")).toHaveTextContent("$0.30");
+    expect(asked.querySelector(".task-cost")).not.toHaveAttribute("aria-hidden");
 
     // Finished: the answer on one line.
     const done = rowOf("/runs/run-done");
@@ -227,5 +260,70 @@ describe("Runs", () => {
     await waitFor(() => expect(rows()).toHaveLength(5));
     expect(title()).toHaveTextContent("One run is going.");
     expect(rowOf("/runs/run-failed").querySelector(".task-state")).not.toHaveAttribute("data-tone");
+  });
+
+  it("toggles data-wide-cost and data-wide-at independently and clears them when wide rows are filtered out", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date(2026, 4, 15, 12, 0, 0));
+    try {
+      const user = userEvent.setup();
+      const now = Date.now();
+      const older = now - 3 * 24 * 60 * MIN;
+      const estToday = run("run-est-today", "failed", {
+        started_at: now - 10 * MIN,
+        finished_at: now - 8 * MIN,
+        created_at: now - 10 * MIN,
+        updated_at: now - 8 * MIN,
+        estimated_cost_e7: 1_234_500_000,
+      });
+      const pricedOlder = run("run-old-priced", "succeeded", {
+        started_at: older,
+        finished_at: older + 2 * MIN,
+        created_at: older,
+        updated_at: older + 2 * MIN,
+        cost_e7: 400_000,
+      });
+      const plainGoing = run("run-plain-going", "running", {
+        agent_id: BO.id,
+        task_id: "task-2",
+        started_at: now - 5 * MIN,
+        created_at: now - 5 * MIN,
+        updated_at: now - MIN,
+      });
+
+      // Only estimated cost (today): data-wide-cost without data-wide-at.
+      await runs({
+        ...FULL,
+        "runs.list": () => ({ runs: [estToday, plainGoing] }),
+      });
+      await waitFor(() => expect(rows()).toHaveLength(2));
+      expect(main().querySelector(".task-list")).toHaveAttribute("data-wide-cost", "true");
+      expect(main().querySelector(".task-list")).not.toHaveAttribute("data-wide-at");
+      expect(rowOf("/runs/run-est-today").querySelector(".task-cost")).toHaveTextContent("Estimated $123.45");
+
+      // Filtering out the estimated row removes data-wide-cost.
+      await user.click(within(main()).getByRole("link", { name: "Going 1" }));
+      await waitFor(() => expect(rows()).toHaveLength(1));
+      expect(main().querySelector(".task-list")).not.toHaveAttribute("data-wide-cost");
+      expect(main().querySelector(".task-list")).not.toHaveAttribute("data-wide-at");
+      cleanup();
+
+      // Only older date (priced): data-wide-at without data-wide-cost.
+      await runs({
+        ...FULL,
+        "runs.list": () => ({ runs: [pricedOlder, plainGoing] }),
+      });
+      await waitFor(() => expect(rows()).toHaveLength(2));
+      expect(main().querySelector(".task-list")).toHaveAttribute("data-wide-at", "true");
+      expect(main().querySelector(".task-list")).not.toHaveAttribute("data-wide-cost");
+
+      // Filtering out the older row removes data-wide-at.
+      await user.click(within(main()).getByRole("link", { name: "Going 1" }));
+      await waitFor(() => expect(rows()).toHaveLength(1));
+      expect(main().querySelector(".task-list")).not.toHaveAttribute("data-wide-at");
+      expect(main().querySelector(".task-list")).not.toHaveAttribute("data-wide-cost");
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

@@ -1,6 +1,6 @@
 import { useMemo, useState, type ReactNode } from "react";
 import { Link, useParams, useSearchParams } from "react-router";
-import { AlertTriangle, ArrowLeft } from "lucide-react";
+import { AlertTriangle, ArrowLeft, ChevronRight } from "lucide-react";
 import {
   useAgent,
   useApprovals,
@@ -56,11 +56,8 @@ function runHome(run: { task_id: string | null; agent_id: string } | undefined) 
 
 function Back({ to, label }: { to: string; label: string }) {
   return (
-    <Link
-      to={to}
-      className="inline-flex min-h-10 items-center gap-1.5 text-sm text-[var(--text-muted)] hover:text-[var(--text)]"
-    >
-      <ArrowLeft className="h-4 w-4" aria-hidden="true" />
+    <Link to={to} className="back-link">
+      <ArrowLeft aria-hidden="true" />
       {label}
     </Link>
   );
@@ -152,7 +149,7 @@ export function RunDetailPage() {
   if (!run && !runQuery.isError && connection.state !== "connected") {
     return (
       <Frame>
-        <div className="space-y-4">
+        <div className="page-state-stack">
           <Back {...runHome(run)} />
           <OfflineState resource="this run" onReconnect={reconnectNow} />
         </div>
@@ -163,7 +160,7 @@ export function RunDetailPage() {
   if (runQuery.isError || !run || !activeCompanyId || !told) {
     return (
       <Frame>
-        <div className="space-y-4">
+        <div className="page-state-stack">
           <Back {...runHome(run)} />
           <ErrorState
             title="Could not load run"
@@ -245,9 +242,9 @@ export function RunDetailPage() {
             <div className="meta-row">
               <Link to={`/agents/${run.agent_id}`} className="who">
                 <AgentFace name={agentName} ring={run.status === "running" ? "working" : asked ? "you" : null} small />
-                {agentName}
+                <span className="who-name">{agentName}</span>
               </Link>
-              <span>
+              <span className="meta-state">
                 {facts.live ? null : facts.alert ? (
                   <AlertTriangle className="alert-icon" aria-hidden="true" />
                 ) : (
@@ -376,7 +373,10 @@ export function RunDetailPage() {
           )}
 
           <details className="tech">
-            <summary>Technical details</summary>
+            <summary>
+              <ChevronRight className="fold-icon" aria-hidden="true" />
+              Technical details
+            </summary>
             <dl>
               <dt>Run</dt>
               <dd>{run.id.slice(0, 8)}</dd>
