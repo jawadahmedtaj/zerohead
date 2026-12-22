@@ -3,6 +3,8 @@ import { Link } from "react-router";
 import { AlertTriangle } from "lucide-react";
 import { useKnownAgents, useProjects, useTaskCosts, useTasks, useTeams } from "../api/hooks";
 import type { CompanyId, Task } from "../api/types";
+import type { useTaskMoves } from "./task/TasksBoard";
+import { PersonalOwner, TodoToggle } from "./task/TodoToggle";
 import { AgentFace } from "./AgentFace";
 import { LiveStep } from "./run/LiveStep";
 import { asSentence } from "../lib/agentsState";
@@ -31,11 +33,11 @@ export function useTaskRowFacts(companyId: CompanyId | null) {
   const projectsById = useMemo(() => new Map((projects ?? []).map((p) => [p.id, p])), [projects]);
   const costsByTask = useMemo(() => new Map((costs ?? []).map((row) => [row.task_id, row])), [costs]);
   const runsByTask = useMemo(() => latestRunsByTask(state.runs), [state.runs]);
-  const waiting = useMemo(
-    () =>
-      waitingTaskIds({ approvals: state.approvals, unseenFailed: state.unseenFailed, teamTasks: state.teamTasks }),
-    [state.approvals, state.unseenFailed, state.teamTasks],
-  );
+  const waiting = useMemo(() => {
+    const ids = waitingTaskIds({ approvals: state.approvals, unseenFailed: state.unseenFailed, teamTasks: state.teamTasks });
+    for (const task of tasksQuery.data ?? []) if (task.kind === "personal") ids.delete(task.id);
+    return ids;
+  }, [tasksQuery.data, state.approvals, state.unseenFailed, state.teamTasks]);
   const runningIds = useMemo(() => {
     const ids = new Set<string>();
     for (const [taskId, runs] of runsByTask) if (runs.some((r) => r.status === "running")) ids.add(taskId);
@@ -94,7 +96,7 @@ export function taskPresentation(task: Task, facts: TaskRowFacts) {
  * the facts in a line, the state in words and what it has cost. `showAgent` is off where the
  * section already names the agent (or says nobody has it).
  */
-export function TaskRow({ task, facts, showAgent = true }: { task: Task; facts: TaskRowFacts; showAgent?: boolean }) {
+export function TaskRow({ task, facts, moves, showAgent = true }: { moves?: ReturnType<typeof useTaskMoves>; task: Task; facts: TaskRowFacts; showAgent?: boolean }) {
   const { companyId, state, agentsById, costsByTask, subtasks } = facts;
   const { agent, teamName, project, runs, stateOf } = taskPresentation(task, facts);
   const cost = taskCostWords(costsByTask.get(task.id));
@@ -104,7 +106,7 @@ export function TaskRow({ task, facts, showAgent = true }: { task: Task; facts: 
   const where = project ? `In ${project.name}.` : null;
   const line = [
     `Task ${task.number}${urgent ? `, ${task.priority} priority` : ""}.`,
-    showAgent
+    showAgent && task.kind !== "personal"
       ? agent
         ? `${agent.name}${project ? `, in ${project.name}` : ""}.`
         : teamName
@@ -118,12 +120,15 @@ export function TaskRow({ task, facts, showAgent = true }: { task: Task; facts: 
     .join(" ");
   // What matters now takes the second line (plan/17 §4): the question that waits, else the
   // live step of the run that is going. The face says who, the title's hover the rest.
-  const asked = state.approvals.find((a) => a.task_id === task.id && a.status === "pending");
+  const asked = task.kind === "personal" ? undefined : state.approvals.find((a) => a.task_id === task.id && a.status === "pending");
   const going = asked ? undefined : runs.find((r) => r.status === "running");
   return (
-    <li>
+    <li data-kind={task.kind}>
+      {task.kind === "personal" && moves && (
+        <TodoToggle task={task} disabled={moves.update.isPending} onMove={(next) => moves.move(task, next, { restoreFocus: true })} />
+      )}
       <Link to={`/tasks/${task.id}`} className="task-row">
-        <AgentFace name={agent?.name ?? "?"} ring={stateOf.ring} />
+        {task.kind !== "personal" && <AgentFace name={agent?.name ?? "?"} ring={stateOf.ring} />}
         <span className="task-main">
           <span className="task-title">{task.title}</span>
           {asked ? (
@@ -140,7 +145,7 @@ export function TaskRow({ task, facts, showAgent = true }: { task: Task; facts: 
             />
           ) : (
             <span className="task-sub" title={line}>
-              {line}
+              {task.kind === "personal" && <PersonalOwner />} {line}
             </span>
           )}
         </span>

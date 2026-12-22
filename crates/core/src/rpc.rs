@@ -956,6 +956,9 @@ pub struct TasksUpdateParams {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     #[ts(optional = nullable, type = "boolean")]
     pub include_subtasks: bool,
+    // Owner-only transition between personal and work (API level 63).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<TaskKind>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]

@@ -146,6 +146,12 @@ takeover deep-links), TUI parity (`crates/tui`: Settings → Managed browser `w`
 screenshot viewing), and public `site/` docs (`26.managed-browser.md` plus reference/agent/remote/
 inbox/media updates).
 
+Personal todos (API level 63, company migration `0038_personal_todos.sql`) are owner-only
+tasks on the Tasks board, list and TUI. Never enqueue or check out `TaskKind::Personal`.
+Only an owner can convert between work and personal via `tasks.update.kind`. Quick Capture
+`personal_todo` saves a separate note in company memory. Run the isolated browser audit with
+`pnpm --dir web e2e personal-todos.spec.ts` after the web build.
+
 ## Repo layout
 
 | Path | Contents |

@@ -952,7 +952,8 @@ fn system_blocked_task_eligible<'a>(
     task_id: &TaskId,
 ) -> Option<&'a Task> {
     let task = tasks.iter().find(|t| t.id == *task_id)?;
-    if task.status != TaskStatus::Blocked
+    if task.kind == zerohead_core::TaskKind::Personal
+        || task.status != TaskStatus::Blocked
         || task_busy(task, recent)
         || agent_flagged_tasks.contains(&task.id)
         || pending_approvals

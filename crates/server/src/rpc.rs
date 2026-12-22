@@ -173,6 +173,11 @@ pub(crate) fn dispatch(
         "agents.delete" => call(raw, |p| agents_delete(state, p)),
         "tasks.list" => call(raw, |p| tasks_list(state, p)),
         "tasks.get" => call(raw, |p| tasks_get(state, p)),
+        "tasks.create" | "tasks.update"
+            if !raw["asked_agent_id"].is_null() || !raw["routine_id"].is_null() =>
+        {
+            Err(RpcError::invalid("Team routing and routine IDs are managed by the server.").into())
+        }
         "tasks.create" => call(raw, |p| tasks_create(state, p, remote)),
         "tasks.update" => call(raw, |p| tasks_update(state, p)),
         "tasks.comment" => call(raw, |p| tasks_comment(state, p, remote)),
@@ -1459,37 +1464,38 @@ fn tasks_create(state: &AppState, p: TasksCreateParams, remote: bool) -> Outcome
         );
     }
     let title = p.title.trim().to_owned();
-    let (invoked_skill_path, invocation) = if title.starts_with('/') {
-        let res = crate::slash::execute_sync_for_creation(
-            state,
-            SlashExecuteParams {
-                surface: SlashSurface::Tasks,
-                input: title.clone(),
-                company_id: Some(p.company_id.clone()),
-                agent_id: p.assignee_agent_id.clone(),
-                task_id: None,
-                chat_id: None,
-                confirm_agent_update: None,
-            },
-            remote,
-        )?;
-        match res.outcome {
-            SlashOutcome::DispatchReady { invocation, .. } => {
-                match reject_native_passthrough(invocation)? {
-                    Some(inv) => (inv.skill_path.clone(), Some(inv)),
-                    None => (None, None),
+    let (invoked_skill_path, invocation) =
+        if p.kind != Some(TaskKind::Personal) && title.starts_with('/') {
+            let res = crate::slash::execute_sync_for_creation(
+                state,
+                SlashExecuteParams {
+                    surface: SlashSurface::Tasks,
+                    input: title.clone(),
+                    company_id: Some(p.company_id.clone()),
+                    agent_id: p.assignee_agent_id.clone(),
+                    task_id: None,
+                    chat_id: None,
+                    confirm_agent_update: None,
+                },
+                remote,
+            )?;
+            match res.outcome {
+                SlashOutcome::DispatchReady { invocation, .. } => {
+                    match reject_native_passthrough(invocation)? {
+                        Some(inv) => (inv.skill_path.clone(), Some(inv)),
+                        None => (None, None),
+                    }
+                }
+                SlashOutcome::ControlNotice { .. } | SlashOutcome::ConfirmRequired { .. } => {
+                    return Err(RpcError::invalid(
+                        "Use slash.execute or a task comment to run control commands.",
+                    )
+                    .into());
                 }
             }
-            SlashOutcome::ControlNotice { .. } | SlashOutcome::ConfirmRequired { .. } => {
-                return Err(RpcError::invalid(
-                    "Use slash.execute or a task comment to run control commands.",
-                )
-                .into());
-            }
-        }
-    } else {
-        (None, None)
-    };
+        } else {
+            (None, None)
+        };
     let new = NewTask {
         title,
         description: p.description.unwrap_or_default(),
@@ -1522,6 +1528,7 @@ fn tasks_create(state: &AppState, p: TasksCreateParams, remote: bool) -> Outcome
 
 fn tasks_update(state: &AppState, p: TasksUpdateParams) -> Outcome<TaskResult> {
     let patch = TaskPatch {
+        kind: p.kind,
         title: p.title.map(|title| title.trim().to_owned()),
         description: p.description,
         status: p.status,
@@ -1543,8 +1550,10 @@ fn tasks_update(state: &AppState, p: TasksUpdateParams) -> Outcome<TaskResult> {
 }
 
 fn tasks_comment(state: &AppState, p: TasksCommentParams, remote: bool) -> Outcome<CommentResult> {
-    let invocation = if p.body.starts_with('/') {
-        let task = state.store.company(&p.company_id)?.get_task(&p.task_id)?;
+    let invocation = if p.body.starts_with('/')
+        && let task = state.store.company(&p.company_id)?.get_task(&p.task_id)?
+        && task.kind != TaskKind::Personal
+    {
         let surface = if task.kind == TaskKind::Chat {
             SlashSurface::Assistants
         } else {

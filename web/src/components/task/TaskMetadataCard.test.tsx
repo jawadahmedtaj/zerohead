@@ -123,3 +123,12 @@ describe("Per-task model & effort overrides (Phase 1B)", () => {
     expect(screen.queryByLabelText("Model override")).not.toBeInTheDocument();
   });
 });
+
+it("keeps direct assignment and overrides off personal todo metadata", () => {
+  render(<TaskMetadataCard task={{ ...BASE_TASK, kind: "personal", assignee_agent_id: null }}
+    agents={[BASE_AGENT]} projects={[]} parentCandidates={[]} assignee={null} runningNow={false}
+    onPatch={vi.fn()} onRunAssignee={vi.fn()} canOverrideModel />);
+  expect(screen.queryByLabelText("Assignee")).toBeNull();
+  expect(screen.queryByLabelText("Effort override")).toBeNull();
+  expect(screen.queryByLabelText("Model override")).toBeNull();
+});

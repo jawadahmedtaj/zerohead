@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import type { Agent, AgentHold, Run, Task } from "../api/types";
 import {
+  PERSONAL, UNASSIGNED,
   applyExtraFilters,
   filterTasks,
   groupTasks,
@@ -163,6 +164,11 @@ describe("a task's state in words", () => {
     runs: [],
     now: NOW,
     ...extra,
+  });
+
+  it("uses a personal todo's current status even after an earlier agent run failed", () => {
+    const todo = task("t1", { kind: "personal", status: "blocked", assignee_agent_id: null });
+    expect(taskState(todo, facts({ failedUnseen: true }))).toEqual({ text: "Blocked", tone: "plain", ring: null });
   });
 
   it("waits on the owner for an approval, and says Failed for a run not yet opened", () => {
@@ -356,4 +362,17 @@ describe("the Tasks list's grouping on this device", () => {
     set.mockRestore();
     localStorage.removeItem(TASK_GROUPING_KEY);
   });
+});
+
+it("separates owner todos from unassigned work across filters and groups", () => {
+  const mine = task("1", { kind: "personal", assignee_agent_id: null });
+  const done = { ...mine, id: "2", status: "done" as const };
+  const nobody = task("3", { assignee_agent_id: null });
+  const all = [mine, done, nobody];
+  expect(filterTasks(all, "personal", new Set())).toEqual([mine]);
+  expect(applyExtraFilters(all, { agent: PERSONAL, status: "", project: "" })).toEqual([mine, done]);
+  expect(applyExtraFilters(all, { agent: UNASSIGNED, status: "", project: "" })).toEqual([nobody]);
+  expect(groupTasks(all, new Set(), [])).toEqual([
+    { kind: "personal", tasks: [mine, done] }, { kind: "unassigned", tasks: [nobody] },
+  ]);
 });

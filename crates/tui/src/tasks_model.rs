@@ -12,6 +12,7 @@ use crate::state::{
     held_by_spend_fault, held_by_team_budget, local_day_start_ms, short_duration,
 };
 
+pub const PERSONAL: &str = "__personal__";
 pub const UNASSIGNED: &str = "__unassigned__";
 pub const NO_PROJECT: &str = "__none__";
 
@@ -24,14 +25,16 @@ pub enum TaskFilter {
     #[default]
     Open,
     Waiting,
+    Personal,
     Finished,
     All,
 }
 
 impl TaskFilter {
-    pub const ALL: [TaskFilter; 4] = [
+    pub const ALL: [TaskFilter; 5] = [
         TaskFilter::Open,
         TaskFilter::Waiting,
+        TaskFilter::Personal,
         TaskFilter::Finished,
         TaskFilter::All,
     ];
@@ -40,6 +43,7 @@ impl TaskFilter {
         match self {
             Self::Open => "Open",
             Self::Waiting => "Waiting on you",
+            Self::Personal => "My todos",
             Self::Finished => "Finished",
             Self::All => "All",
         }
@@ -48,7 +52,8 @@ impl TaskFilter {
     pub fn next(self) -> Self {
         match self {
             Self::Open => Self::Waiting,
-            Self::Waiting => Self::Finished,
+            Self::Waiting => Self::Personal,
+            Self::Personal => Self::Finished,
             Self::Finished => Self::All,
             Self::All => Self::Open,
         }
@@ -58,6 +63,7 @@ impl TaskFilter {
         match self {
             Self::Open => "Nothing is open.",
             Self::Waiting => "Nothing waits on you.",
+            Self::Personal => "No open personal todos.",
             Self::Finished => "Nothing has finished yet.",
             Self::All => "There are no tasks.",
         }
@@ -99,6 +105,9 @@ pub fn filter_tasks<'a>(
         .filter(|task| match filter {
             TaskFilter::Open => is_open_task(task),
             TaskFilter::Waiting => waiting.contains(&task.id.to_string()),
+            TaskFilter::Personal => {
+                task.kind == zerohead_core::TaskKind::Personal && is_open_task(task)
+            }
             TaskFilter::Finished => !is_open_task(task),
             TaskFilter::All => true,
         })
@@ -129,8 +138,12 @@ pub fn apply_extra_filters<'a>(tasks: &[&'a Task], extra: &ExtraFilters) -> Vec<
                 return false;
             }
             if !extra.agent.is_empty() {
-                let matches = if extra.agent == UNASSIGNED {
-                    task.assignee_agent_id.is_none()
+                let matches = if extra.agent == PERSONAL {
+                    task.kind == zerohead_core::TaskKind::Personal
+                } else if extra.agent == UNASSIGNED {
+                    task.kind != zerohead_core::TaskKind::Personal
+                        && task.assignee_team_id.is_none()
+                        && task.assignee_agent_id.is_none()
                 } else {
                     task.assignee_agent_id
                         .as_ref()
@@ -193,6 +206,13 @@ pub fn latest_runs_by_task(runs: &[Run]) -> HashMap<String, Vec<&Run>> {
 }
 
 pub fn task_state(task: &Task, facts: &TaskStateFacts<'_>) -> TaskStateWords {
+    if task.kind == zerohead_core::TaskKind::Personal {
+        return TaskStateWords {
+            text: crate::actions::task_status_label(task.status).into(),
+            tone: StateTone::Plain,
+            alert: false,
+        };
+    }
     if facts.approval {
         return TaskStateWords {
             text: "Waiting on you".into(),

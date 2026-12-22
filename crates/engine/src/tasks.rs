@@ -13,6 +13,14 @@ use crate::{
     Engine, EngineError, Result, agent_config, fallback::overlay_task_overrides, openrouter,
 };
 
+fn task_error(err: zerohead_store::StoreError) -> EngineError {
+    match err {
+        zerohead_store::StoreError::Invalid(msg) => EngineError::Invalid(msg),
+        zerohead_store::StoreError::Conflict(msg) => EngineError::Conflict(msg),
+        other => EngineError::Store(other),
+    }
+}
+
 impl Engine {
     /// Creates a task and wakes its assignee.
     pub fn create_task(&self, company_id: &CompanyId, new: NewTask) -> Result<Task> {
@@ -46,6 +54,8 @@ impl Engine {
     ) -> Result<Task> {
         let db = self.inner.store.company(company_id)?;
         check_title(&new.title)?;
+        new.validate_personal(tool_run.is_some())
+            .map_err(task_error)?;
         if let Some(project_id) = &new.project_id {
             db.get_project(project_id)?;
         }
@@ -62,7 +72,9 @@ impl Engine {
                 new.inherit_default_project,
                 &assignee,
             ) {
-                (kind, None, true, Some(agent)) if kind != TaskKind::Chat => {
+                (kind, None, true, Some(agent))
+                    if !matches!(kind, TaskKind::Chat | TaskKind::Personal) =>
+                {
                     agent.default_project_id.clone()
                 }
                 _ => new.project_id.clone(),
@@ -186,6 +198,10 @@ impl Engine {
             ));
         }
         let db = self.inner.store.company(company_id)?;
+        let current = db.get_task(task_id)?;
+        patch
+            .validate_kind(&current, actor, tool_run.is_some())
+            .map_err(task_error)?;
         if let Some(title) = &patch.title {
             check_title(title)?;
         }
@@ -202,7 +218,6 @@ impl Engine {
         // Validate new override values and changes of assignee. Existing overrides may
         // outlive their credentials and must still be clearable while editing the task.
         let mut patch = patch;
-        let current = db.get_task(task_id)?;
         if let Some(model_patch) = patch.model_override.take() {
             patch.model_override = Some(normalize_override_value(model_patch.as_deref(), "model")?);
         }
@@ -235,7 +250,12 @@ impl Engine {
                 .as_ref()
                 .map(|id| db.get_working_agent(id))
                 .transpose()?;
-            self.validate_overrides(current.kind, assignee.as_ref(), next_model, next_effort)?;
+            self.validate_overrides(
+                patch.kind.unwrap_or(current.kind),
+                assignee.as_ref(),
+                next_model,
+                next_effort,
+            )?;
         }
 
         if let Some(blockers) = &patch.blocked_by {
@@ -252,20 +272,15 @@ impl Engine {
                 })?;
         }
 
-        let map_store_err = |err: zerohead_store::StoreError| match err {
-            zerohead_store::StoreError::Invalid(msg) => EngineError::Invalid(msg),
-            zerohead_store::StoreError::Conflict(msg) => EngineError::Conflict(msg),
-            other => EngineError::Store(other),
-        };
         let outcome = match tool_run {
             Some((tool_name, run_id)) => db
                 .update_task_cascade_with_named_tool_activity(
                     task_id, patch, actor, run_id, tool_name,
                 )
-                .map_err(map_store_err)?,
+                .map_err(task_error)?,
             None => db
                 .update_task_cascade_with_side_effects(task_id, patch, actor)
-                .map_err(map_store_err)?,
+                .map_err(task_error)?,
         };
         if outcome.root_changed {
             self.publish(
@@ -413,7 +428,7 @@ impl Engine {
         let task = match task_id {
             Some(task_id) => {
                 let t = db.get_task(task_id)?;
-                if t.assignee_agent_id.as_ref() != Some(agent_id) {
+                if t.kind == TaskKind::Personal || t.assignee_agent_id.as_ref() != Some(agent_id) {
                     return Err(EngineError::Invalid(format!(
                         "the task is not assigned to {}",
                         agent.name

@@ -2305,16 +2305,20 @@ fn render_task_create_dialog(
         dialog.focus == TaskCreateFocus::Kind && !dialog.submitting,
         palette,
     ));
-    lines.push(selector_line(
-        "Assignee",
-        dialog.selected_assignee_label(),
-        dialog.focus == TaskCreateFocus::Assignee && !dialog.submitting,
-        palette,
-    ));
-    lines.push(Line::from(Span::styled(
-        "  Assigning an active agent wakes it up.",
-        Style::default().fg(palette.text_muted),
-    )));
+    if dialog.kind == zerohead_core::TaskKind::Personal {
+        lines.push(Line::from("  You · Personal. Never runs an agent."));
+    } else {
+        lines.push(selector_line(
+            "Assignee",
+            dialog.selected_assignee_label(),
+            dialog.focus == TaskCreateFocus::Assignee && !dialog.submitting,
+            palette,
+        ));
+        lines.push(Line::from(Span::styled(
+            "  Assigning an active agent wakes it up.",
+            Style::default().fg(palette.text_muted),
+        )));
+    }
     lines.push(selector_line(
         "Project",
         dialog.selected_project_label(),

@@ -1879,3 +1879,141 @@ a.rel-row:focus-visible {
     min-height: 44px;
   }
 }
+
+/* Owner todos share the board's existing status columns and task rows. */
+.personal-owner,
+.personal-choice,
+.todo-delegate {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--text-secondary);
+  font-size: 13px;
+}
+.personal-owner {
+  white-space: nowrap;
+  flex-shrink: 0;
+  vertical-align: middle;
+  margin-right: 6px;
+}
+.personal-owner > span {
+  padding: 1px 5px;
+  border: 1px solid var(--line);
+  border-radius: var(--rounded-control);
+  color: var(--text-muted);
+}
+.personal-choice {
+  min-height: 44px;
+  cursor: pointer;
+}
+.personal-choice input {
+  accent-color: var(--action);
+}
+.todo-delegate {
+  display: flex;
+  flex-wrap: wrap;
+  margin-top: 8px;
+}
+.todo-delegate > div {
+  flex-basis: 100%;
+  min-width: 0;
+}
+.todo-add,
+.todo-toggle,
+.todo-inline button {
+  min-height: 34px;
+  min-width: 34px;
+  border-radius: var(--rounded-control);
+  color: var(--text-secondary);
+  cursor: pointer;
+  display: grid;
+  place-items: center;
+  font-size: 14px;
+}
+.todo-add {
+  width: 100%;
+  margin-top: 10px;
+  border: 1px solid var(--line);
+}
+.todo-add:hover,
+.todo-toggle:hover,
+.todo-inline button:enabled:hover {
+  color: var(--text);
+  background: var(--hover);
+}
+.todo-inline {
+  margin-top: 10px;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto auto;
+  gap: 4px;
+}
+.todo-inline input {
+  min-width: 0;
+  border: 1px solid var(--field-line);
+  border-radius: var(--rounded-input);
+  background: var(--raised);
+  padding: 0 8px;
+}
+.todo-inline input:focus-visible {
+  outline: 2px solid var(--text);
+}
+.todo-inline p {
+  grid-column: 1 / -1;
+  overflow-wrap: anywhere;
+}
+.board-card[data-kind="personal"] .board-owner {
+  padding-right: 74px;
+}
+.board-card .todo-toggle {
+  position: absolute;
+  top: 3px;
+  left: 2px;
+}
+.board-card[data-kind="personal"] .board-context {
+  padding-left: 28px;
+}
+.task-list > li[data-kind="personal"] {
+  display: flex;
+  align-items: center;
+}
+.task-list > li[data-kind="personal"] .task-row {
+  min-width: 0;
+  flex: 1;
+}
+@media (max-width: 599.98px) {
+  .tasks-toolbar .filters {
+    gap: 2px;
+    width: 100%;
+    justify-content: space-between;
+  }
+  .tasks-toolbar .filters .filter {
+    padding-inline: 4px;
+    min-width: 44px;
+    justify-content: center;
+    gap: 4px;
+  }
+  .tasks-page .board-card {
+    scroll-margin-bottom: 190px;
+  }
+  .tasks-page .board-column {
+    scroll-margin-bottom: 190px;
+  }
+  .todo-toggle,
+  .todo-add,
+  .todo-inline button,
+  .todo-delegate button,
+  .tasks-page .voice-dictate-btn,
+  .task-page .voice-dictate-btn {
+    min-width: 44px;
+    min-height: 44px;
+  }
+  .todo-inline input {
+    font-size: 16px;
+  }
+  .board-card[data-kind="personal"] .board-link {
+    padding-top: 16px;
+  }
+  .board-card[data-kind="personal"] .board-context {
+    padding-left: 36px;
+  }
+}

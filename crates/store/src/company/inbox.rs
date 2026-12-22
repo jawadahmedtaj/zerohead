@@ -1065,6 +1065,19 @@ pub(super) fn sync_task_inbox(
     actor: &Actor,
     now: i64,
 ) -> Result<()> {
+    if after.kind == zerohead_core::TaskKind::Personal {
+        if before.is_some_and(|t| t.kind != after.kind) {
+            for cause in [
+                "team_task",
+                "task_in_review",
+                "task_question",
+                "task_blocked",
+            ] {
+                close_by_cause(tx, &format!("{cause}:{}", after.id), now)?;
+            }
+        }
+        return Ok(());
+    }
     // 0. If this is an open child task, its parent is waiting on delegated child work,
     //    so close any stale system blocked-task Inbox item on the parent.
     if let Some(parent_id) = &after.parent_task_id
@@ -1582,7 +1595,7 @@ pub(super) fn handle_report_task_comment(
         Err(StoreError::NotFound(_)) => return Ok(None),
         Err(error) => return Err(error),
     };
-    if source_before.status.is_closed() {
+    if source_before.kind == zerohead_core::TaskKind::Personal || source_before.status.is_closed() {
         return Ok(None);
     }
     let copied_comment = TaskComment {

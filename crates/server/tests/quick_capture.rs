@@ -1309,3 +1309,117 @@ async fn graceful_shutdown_deletes_staged_audio_and_hardening_bounds_hold() {
 
     server.stop().await;
 }
+
+#[tokio::test]
+async fn personal_todo_capture_and_task_rpc_are_owner_only_at_level_63() {
+    assert_eq!(zerohead_core::PERSONAL_TODOS_API_LEVEL, 63);
+    const { assert!(API_LEVEL >= zerohead_core::PERSONAL_TODOS_API_LEVEL) };
+    let server = TestServer::start().await;
+    let mut client = server.client().await;
+    let company = client
+        .ok("companies.create", json!({"name":"Studio"}))
+        .await["company"]["id"]
+        .clone();
+    let db = server
+        .server
+        .store()
+        .company(&zerohead_core::CompanyId::from(company.as_str().unwrap()))
+        .unwrap();
+    let agent = client
+        .ok(
+            "agents.create",
+            json!({"company_id":company,"name":"Editor","title":"Editor","adapter":"claude_code"}),
+        )
+        .await["agent"]["id"]
+        .clone();
+    let mut params = json!({"company_id":company,"text":"Buy milk","source":"web_text","handoff_mode":"personal_todo","handoff_agent_id":agent});
+    assert_eq!(
+        client
+            .call("capture.create", params.clone())
+            .await
+            .unwrap_err()
+            .code,
+        ErrorCode::Invalid
+    );
+    params.as_object_mut().unwrap().remove("handoff_agent_id");
+    let saved = client.ok("capture.create", params).await;
+    let id = &saved["task_id"];
+    let base = json!({"company_id":company,"task_id":id});
+    let task = client.ok("tasks.get", base.clone()).await["task"].clone();
+    assert_eq!(task["kind"], "personal");
+    assert_eq!(task["created_by"], "user");
+    assert_eq!(task["priority"], "medium");
+    assert_eq!(task["status"], "todo");
+    assert!(
+        task["description"]
+            .as_str()
+            .unwrap()
+            .contains(saved["note_path"].as_str().unwrap())
+    );
+    for (field, value) in [
+        ("assignee_agent_id", agent.clone()),
+        ("assignee_team_id", json!("team")),
+        ("asked_agent_id", agent.clone()),
+        ("routine_id", json!("routine")),
+        ("model_override", json!("model")),
+        ("effort_override", json!("high")),
+        ("workspace_mode", json!("in_place")),
+    ] {
+        let mut create = json!({"company_id": company, "kind":"personal", "title":"Invalid"});
+        create[field] = value.clone();
+        assert_eq!(
+            client.call("tasks.create", create).await.unwrap_err().code,
+            ErrorCode::Invalid
+        );
+        let mut change = base.clone();
+        change[field] = value;
+        assert_eq!(
+            client.call("tasks.update", change).await.unwrap_err().code,
+            ErrorCode::Invalid
+        );
+    }
+    client
+        .ok(
+            "tasks.comment",
+            json!({"company_id":company,"task_id":id,"body":"/status"}),
+        )
+        .await;
+    assert!(
+        client
+            .call(
+                "agents.run_now",
+                json!({"company_id":company,"agent_id":agent,"task_id":id})
+            )
+            .await
+            .is_err()
+    );
+    client
+        .ok("tasks.create", json!({"company_id":company,"title":"Work"}))
+        .await;
+    assert_eq!(
+        client.ok("tasks.list", json!({"company_id":company})).await["tasks"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+    assert_eq!(
+        client
+            .ok(
+                "tasks.list",
+                json!({"company_id":company,"kind":"personal"})
+            )
+            .await["tasks"],
+        json!([task])
+    );
+    assert!(db.pending_wakeups().unwrap().is_empty());
+    assert!(db.list_runs(&Default::default(), 100).unwrap().is_empty());
+    let work = client
+        .ok(
+            "tasks.update",
+            json!({"company_id":company,"task_id":id,"kind":"work","assignee_agent_id":agent}),
+        )
+        .await;
+    assert_eq!(work["task"]["kind"], "work");
+    assert_eq!(work["task"]["assignee_agent_id"], agent);
+}

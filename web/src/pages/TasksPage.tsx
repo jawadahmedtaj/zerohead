@@ -3,10 +3,10 @@ import { ChevronRight, Columns3, List } from "lucide-react";
 import { Link, useSearchParams } from "react-router";
 import { useCreateTask, useTaskTeams, useTeams } from "../api/hooks";
 import { useApi } from "../api/provider";
-import { hasAgentProjects } from "../api/serverInfo";
+import { hasAgentProjects, hasPersonalTodos } from "../api/serverInfo";
 import type { Task, TaskStatus, Team } from "../api/types";
 import { AgentFace } from "../components/AgentFace";
-import { TasksBoard } from "../components/task/TasksBoard";
+import { TasksBoard, useTaskMoves } from "../components/task/TasksBoard";
 import { TaskRow, useTaskRowFacts } from "../components/TaskRow";
 import { TaskCreateSheet } from "../components/TaskCreateForm";
 import { TaskDockComposer } from "../components/TaskDockComposer";
@@ -16,6 +16,7 @@ import { agentsByTeam, teamPath } from "../lib/teams";
 import { TASK_STATUS_LABELS, TASK_STATUS_ORDER } from "../lib/format";
 import {
   NO_PROJECT,
+  PERSONAL,
   TASK_FILTERS,
   UNASSIGNED,
   applyExtraFilters,
@@ -36,6 +37,7 @@ import {
 
 const EMPTY_WORDS: Record<TaskFilter, string> = {
   open: "Nothing is open.",
+  personal: "No open personal todos.",
   waiting: "Nothing waits on you.",
   finished: "Nothing has finished yet.",
   all: "There are no tasks.",
@@ -47,7 +49,9 @@ export function TasksPage() {
   const canAttachProjects = hasAgentProjects(connection.server);
   const [params, setParams] = useSearchParams();
   const board = params.get("view") === "board";
-  const filter = parseTaskFilter(params.get("show"));
+  const canPersonal = hasPersonalTodos(connection.server);
+  const requested = parseTaskFilter(params.get("show"));
+  const filter = requested === "personal" && !canPersonal ? "open" : requested;
   const statusParam = params.get("status") ?? "";
   const extra: ExtraFilters = {
     status: (TASK_STATUS_ORDER as readonly string[]).includes(statusParam)
@@ -91,6 +95,7 @@ export function TasksPage() {
     () => sortTasks(filterTasks(narrowed, filter, waiting), waiting, runningIds),
     [narrowed, filter, waiting, runningIds],
   );
+  const moves = useTaskMoves(companyId, facts, shown, filter, extra);
   // By agent: what waits on the owner, then each agent's in the Team order, then nobody's.
   // All together: one list with no heading, what waits still first, each row naming its agent.
   // With teams (plan/22): agents in no team first, then each team's agents under its name.
@@ -116,6 +121,7 @@ export function TasksPage() {
 
   const sentence = allTasks ? tasksSentence(counts) : null;
   let sub: string | undefined = sentence?.sub;
+  if (canPersonal && allTasks?.length === 0) sub = "Add a personal todo or give a task to an agent.";
   if (loading) sub = "Loading your tasks.";
   if (offline) sub = "Not connected to zerohead yet, so there is nothing to show.";
 
@@ -146,6 +152,7 @@ export function TasksPage() {
   );
 
   function groupHeading(group: TaskGroup) {
+    if (group.kind === "personal") return "My todos";
     if (group.kind === "waiting") return "Waiting on you";
     if (group.kind === "unassigned") return "Unassigned";
     const agent = agentsById.get(group.agentId);
@@ -178,7 +185,7 @@ export function TasksPage() {
 
           <div className="tasks-toolbar">
             <nav className="filters" aria-label="Show tasks">
-              {TASK_FILTERS.map(({ key, label }) => {
+              {TASK_FILTERS.filter(({ key }) => canPersonal || key !== "personal").map(({ key, label }) => {
                 const count = key === "open" ? counts.open : key === "waiting" ? counts.waiting : null;
                 return (
                   <Link
@@ -264,13 +271,14 @@ export function TasksPage() {
                 </select>
               </label>
               <label>
-                <span>Agent</span>
+                <span>Owner</span>
                 <select
                   aria-label="Filter by assignee"
                   value={extra.agent}
                   onChange={(e) => setExtra("agent", e.target.value)}
                 >
-                  <option value="">Any agent</option>
+                  <option value="">Any owner</option>
+                  {canPersonal && <option value={PERSONAL}>Personal (Me)</option>}
                   <option value={UNASSIGNED}>Nobody yet</option>
                   {state.agents.map((agent) => (
                     <option key={agent.id} value={agent.id}>
@@ -313,6 +321,7 @@ export function TasksPage() {
             </div>
           </details>
 
+          {moves.feedback}
           {offline ? (
             <OfflineState resource="tasks" onReconnect={reconnectNow} />
           ) : tasksQuery.isError ? (
@@ -326,7 +335,7 @@ export function TasksPage() {
               <TasksBoard
                 companyId={companyId}
                 facts={facts}
-                allTasks={allTasks}
+                moves={moves}
                 shown={shown}
                 filter={filter}
                 extra={extra}
@@ -335,7 +344,7 @@ export function TasksPage() {
           ) : shown.length === 0 ? emptyNotice : groups === null ? (
             <ul className="task-list">
               {shown.map((task) => (
-                <TaskRow key={task.id} task={task} facts={facts} />
+                <TaskRow moves={moves} key={task.id} task={task} facts={facts} />
               ))}
             </ul>
           ) : (
@@ -350,7 +359,7 @@ export function TasksPage() {
                     </Heading>
                     <ul className="task-list">
                       {group.tasks.map((task) => (
-                        <TaskRow key={task.id} task={task} facts={facts} showAgent={group.kind === "waiting"} />
+                        <TaskRow moves={moves} key={task.id} task={task} facts={facts} showAgent={group.kind === "waiting"} />
                       ))}
                     </ul>
                   </section>
@@ -378,12 +387,13 @@ export function TasksPage() {
         companyId={companyId}
         inputId="tasks-new-task"
         label="New task"
-        placeholder="Write a task for your company"
+        placeholder={canPersonal ? "Write a task or todo" : "Write a task for your company"}
         draft={draft}
         onDraftChange={setDraft}
         agents={state.agents}
         teams={taskTeams}
-        preferredAssignee={extra.agent && extra.agent !== UNASSIGNED ? extra.agent : undefined}
+        canPersonal={canPersonal}
+        preferredAssignee={filter === "personal" ? PERSONAL : extra.agent && extra.agent !== UNASSIGNED ? extra.agent : undefined}
         canAttachProjects={canAttachProjects}
         projects={projects}
         createdTask={createdTask}

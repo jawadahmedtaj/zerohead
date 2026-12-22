@@ -50,6 +50,7 @@ export const TASK_KIND_LABELS: Record<TaskKind, string> = {
   work: "Work",
   chat: "Chat",
   routine_run: "Routine",
+  personal: "Personal todo",
 };
 
 export const RUN_STATUS_LABELS: Record<RunStatus, string> = {

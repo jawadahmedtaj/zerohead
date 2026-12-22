@@ -35,6 +35,8 @@ pub enum TaskKind {
     Work,
     Chat,
     RoutineRun,
+    /// Owner-only task. Never eligible for agent execution.
+    Personal,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, TS)]

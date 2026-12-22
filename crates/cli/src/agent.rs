@@ -2002,6 +2002,14 @@ mod tests {
             .expect("task subcommand")
             .clone();
 
+        // The agent CLI has no way to create or promote owner-only tasks.
+        for command in ["create", "update"] {
+            let error = task
+                .clone()
+                .try_get_matches_from(["task", command, "--kind", "personal"])
+                .unwrap_err();
+            assert_eq!(error.kind(), clap::error::ErrorKind::UnknownArgument);
+        }
         // The flags parse.
         assert!(
             task.clone()

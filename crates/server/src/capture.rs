@@ -818,6 +818,10 @@ pub(crate) fn capture_create(
         ));
     }
 
+    let handoff_mode = p.handoff_mode.unwrap_or_default();
+    if handoff_mode == CaptureHandoffMode::PersonalTodo && p.handoff_agent_id.is_some() {
+        return Err(RpcError::invalid("A personal todo cannot have a handoff agent.").into());
+    }
     // Validate the handoff target is a live, non-archived agent BEFORE mutating memory so retries
     // cannot duplicate captures on a missing/archived/deleted agent.
     let db = state.store.company(&p.company_id)?;
@@ -869,8 +873,9 @@ pub(crate) fn capture_create(
         state.engine.publish(&p.company_id, scope.changed(change));
     }
 
-    let handoff_mode = p.handoff_mode.unwrap_or_default();
-    let (task_id, handoff_error) = if let Some(agent) = handoff_agent {
+    let (task_id, handoff_error) = if handoff_agent.is_some()
+        || handoff_mode == CaptureHandoffMode::PersonalTodo
+    {
         let body = format!(
             "Captured note: `{}`\n\n{}",
             written.note_path,
@@ -880,7 +885,7 @@ pub(crate) fn capture_create(
             state,
             &db,
             &p.company_id,
-            &agent,
+            handoff_agent.as_ref(),
             handoff_mode,
             &title,
             &body,
@@ -908,12 +913,15 @@ fn run_handoff(
     state: &AppState,
     db: &zerohead_store::CompanyDb,
     company_id: &CompanyId,
-    agent: &zerohead_core::Agent,
+    agent: Option<&zerohead_core::Agent>,
     handoff_mode: CaptureHandoffMode,
     title: &str,
     body: &str,
 ) -> Result<TaskId, String> {
-    if agent.independent && handoff_mode == CaptureHandoffMode::AssistantThread {
+    if let Some(agent) = agent
+        && agent.independent
+        && handoff_mode == CaptureHandoffMode::AssistantThread
+    {
         let existing = db
             .list_chat_threads(Some(&agent.id), false)
             .map_err(|e| e.to_string())?;
@@ -947,11 +955,15 @@ fn run_handoff(
             title: title.to_owned(),
             description: body.to_owned(),
             status: TaskStatus::Todo,
-            kind: TaskKind::Work,
+            kind: if handoff_mode == CaptureHandoffMode::PersonalTodo {
+                TaskKind::Personal
+            } else {
+                TaskKind::Work
+            },
             priority: TaskPriority::Medium,
             project_id: None,
-            inherit_default_project: true,
-            assignee_agent_id: Some(agent.id.clone()),
+            inherit_default_project: agent.is_some(),
+            assignee_agent_id: agent.map(|a| a.id.clone()),
             assignee_team_id: None,
             parent_task_id: None,
             created_by: Actor::User,

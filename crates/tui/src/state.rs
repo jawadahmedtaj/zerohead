@@ -3704,6 +3704,10 @@ impl AppState {
         );
         if let Some(agent_id) = assignee {
             dialog.select_assignee(&self.company_data.agents, agent_id);
+        } else if self.browse.filter == crate::tasks_model::TaskFilter::Personal
+            && self.api_level >= zerohead_core::PERSONAL_TODOS_API_LEVEL
+        {
+            dialog.kind = zerohead_core::TaskKind::Personal;
         }
         dialog.parent_task_id = parent;
         dialog.parent_label = parent_label;
@@ -3724,7 +3728,7 @@ impl AppState {
                 .company_data
                 .tasks
                 .iter()
-                .find(|t| t.id.as_str() == open_id)
+                .find(|t| t.id.as_str() == open_id && t.kind != zerohead_core::TaskKind::Personal)
                 .cloned()
         {
             if self.slash.busy {
@@ -3832,7 +3836,11 @@ impl AppState {
                 .company_data
                 .tasks
                 .iter()
-                .find(|t| t.id.as_str() == open_id && t.worktree.is_some())
+                .find(|t| {
+                    t.id.as_str() == open_id
+                        && t.kind != zerohead_core::TaskKind::Personal
+                        && t.worktree.is_some()
+                })
                 .cloned()
         {
             match key.code {
@@ -3886,11 +3894,10 @@ impl AppState {
         if !comment_armed_before
             && self.browse.comment_armed
             && let Some(open_id) = self.browse.open_id.as_deref()
-            && let Some(task) = self
-                .company_data
-                .tasks
-                .iter()
-                .find(|t| t.id.as_str() == open_id)
+            && let Some(task) =
+                self.company_data.tasks.iter().find(|t| {
+                    t.id.as_str() == open_id && t.kind != zerohead_core::TaskKind::Personal
+                })
         {
             let assignee = task
                 .assignee_agent_id

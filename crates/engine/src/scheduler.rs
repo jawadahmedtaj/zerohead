@@ -365,10 +365,11 @@ impl Engine {
                 None => None,
             };
             if task.as_ref().is_some_and(|task| {
-                matches!(
-                    task.status,
-                    zerohead_core::TaskStatus::Done | zerohead_core::TaskStatus::Cancelled
-                )
+                task.kind == zerohead_core::TaskKind::Personal
+                    || matches!(
+                        task.status,
+                        zerohead_core::TaskStatus::Done | zerohead_core::TaskStatus::Cancelled
+                    )
             }) {
                 db.drop_wakeup(&wakeup.id)?;
                 continue;
@@ -667,6 +668,9 @@ impl Engine {
                         Vec::new()
                     } else {
                         db.blockers_of(&task.id)?
+                            .into_iter()
+                            .filter(|b| b.kind != zerohead_core::TaskKind::Personal)
+                            .collect()
                     },
                     last_run: if is_chat { None } else { last_run(db, &task) },
                     team: if is_chat {

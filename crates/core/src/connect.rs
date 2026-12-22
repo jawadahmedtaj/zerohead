@@ -166,7 +166,10 @@ use crate::ids::{AttachmentId, DeviceId, RemoteId, StandaloneChatId, StandaloneC
 /// config/policy/profile RPCs (`browser.status`, `browser.config_{get,set}`,
 /// `browser.policy_{get,set}`, `browser.profile_reset`, `browser.sessions`), and `browser_enabled`
 /// on agent create/update RPCs (`plan/49`).
-pub const API_LEVEL: u32 = 62;
+/// 63: owner-only personal tasks, explicit work delegation and personal todo capture.
+pub const API_LEVEL: u32 = 63;
+
+pub const PERSONAL_TODOS_API_LEVEL: u32 = 63;
 
 /// First level with native managed browser MCP tools, adaptive live screencast streaming, human
 /// takeover/handback/stop RPCs, and per-agent `browser_enabled` RPC parity (`plan/49`).

@@ -70,6 +70,9 @@ impl Context {
         };
         let task = if let Some(id) = task_id {
             let task = require_db()?.get_task(id)?;
+            if task.kind == zerohead_core::TaskKind::Personal {
+                return Err(RpcError::invalid("Personal todos do not run commands.").into());
+            }
             if agent_id.is_some() && agent_id != task.assignee_agent_id {
                 return Err(RpcError::invalid("Agent does not match the current assignee.").into());
             }

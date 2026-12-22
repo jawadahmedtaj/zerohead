@@ -529,7 +529,7 @@ impl CompanyDb {
                 let updated = tx.execute(
                     "UPDATE tasks SET status = 'blocked',
                          status_version = status_version + 1, updated_at = ?2
-                     WHERE id = ?1 AND status NOT IN ('done', 'cancelled', 'blocked')",
+                     WHERE id = ?1 AND kind != 'personal' AND status NOT IN ('done', 'cancelled', 'blocked')",
                     params![task_id.as_str(), now],
                 )?;
                 updated == 1
@@ -860,7 +860,7 @@ impl CompanyDb {
             tx.execute(
                 "UPDATE tasks SET status = 'todo',
                      status_version = status_version + 1, updated_at = ?2
-                 WHERE id = ?1 AND status = 'blocked'",
+                 WHERE id = ?1 AND kind != 'personal' AND status = 'blocked'",
                 params![task_id.as_str(), now],
             )?;
         }

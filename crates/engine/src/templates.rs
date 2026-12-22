@@ -3334,28 +3334,35 @@ mod tests {
                 },
             )
             .unwrap();
+        let team_task = NewTask {
+            title: "Team task".into(),
+            description: "Assigned to Engineering".into(),
+            status: TaskStatus::Todo,
+            kind: TaskKind::Work,
+            priority: TaskPriority::Medium,
+            project_id: None,
+            assignee_agent_id: None,
+            assignee_team_id: Some(team.id.clone()),
+            parent_task_id: None,
+            created_by: zerohead_core::Actor::User,
+            blocked_by: Vec::new(),
+            workspace_mode: None,
+            model_override: None,
+            effort_override: None,
+            model_override_set_by: None,
+            inherit_default_project: true,
+            invoked_skill_path: None,
+            invocation: None,
+        };
         src_db
             .create_task(NewTask {
-                title: "Team task".into(),
-                description: "Assigned to Engineering".into(),
-                status: TaskStatus::Todo,
-                kind: TaskKind::Work,
-                priority: TaskPriority::Medium,
-                project_id: None,
-                assignee_agent_id: None,
-                assignee_team_id: Some(team.id.clone()),
-                parent_task_id: None,
-                created_by: zerohead_core::Actor::User,
-                blocked_by: Vec::new(),
-                workspace_mode: None,
-                model_override: None,
-                effort_override: None,
-                model_override_set_by: None,
-                inherit_default_project: true,
-                invoked_skill_path: None,
-                invocation: None,
+                kind: TaskKind::Personal,
+                title: "Owner only".into(),
+                assignee_team_id: None,
+                ..team_task.clone()
             })
             .unwrap();
+        src_db.create_task(team_task).unwrap();
 
         let exported = export_company(
             engine.store(),

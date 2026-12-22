@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
+import { PERSONAL } from "../lib/tasks";
 import { SlashComposer } from "./slash/SlashComposer";
 import { Link } from "react-router";
 import { CornerDownLeft, Loader2, SlidersHorizontal } from "lucide-react";
@@ -11,6 +12,7 @@ import { VoiceDictateButton } from "./voice/VoiceDictateButton";
 export interface TaskDockComposerProps {
   companyId: CompanyId;
   slashEnabled?: boolean;
+  canPersonal?: boolean;
   inputId: string;
   label: string;
   placeholder: string;
@@ -41,7 +43,7 @@ type DockNotice =
   | { kind: "error"; message: string };
 
 function targetExists(value: string, agents: readonly Agent[], teams: readonly Team[]): boolean {
-  if (value === "") return true;
+  if (value === "" || value === PERSONAL) return true;
   if (value.startsWith(TEAM_ASSIGNEE)) {
     const teamId = value.slice(TEAM_ASSIGNEE.length);
     return teams.some((t) => t.id === teamId);
@@ -71,6 +73,7 @@ function resolveTargetName(
 export function TaskDockComposer({
   companyId,
   slashEnabled,
+  canPersonal = false,
   inputId,
   label,
   placeholder,
@@ -93,7 +96,6 @@ export function TaskDockComposer({
   const submittingRef = useRef(false);
   const lastExternalIdRef = useRef<string | null>(createdTask?.id ?? null);
   const [skillBlocked, setSkillBlocked] = useState(false);
-  const sendBlocked = isPending || (slashEnabled && skillBlocked);
   const [manualTarget, setManualTarget] = useState<string | null>(null);
   const [notice, setNotice] = useState<DockNotice | null>(null);
   const fixedAgentId = fixedAssignee?.agentId ?? null;
@@ -112,7 +114,7 @@ export function TaskDockComposer({
     setProjectChoice(undefined);
     setNotice(null);
     lastExternalIdRef.current = createdTask?.id ?? null;
-  }, [companyId, fixedAgentId]);
+  }, [companyId, fixedAgentId, preferredAssignee]);
 
   useEffect(() => {
     if (manualTarget !== null && !targetExists(manualTarget, agents, teams)) {
@@ -176,7 +178,9 @@ export function TaskDockComposer({
   const projectId =
     canAttachProjects && projectChoice !== undefined ? projectChoice : assigneeDefaultProjectId;
 
-  const showSelector = !fixedAssignee && agents.length > 0;
+  const personal = selectedTarget === PERSONAL;
+  const sendBlocked = isPending || (personal ? !canPersonal : slashEnabled && skillBlocked);
+  const showSelector = !fixedAssignee && (canPersonal || agents.length > 0);
   const showProjectSelector =
     canAttachProjects &&
     selectedTarget !== "" &&
@@ -197,14 +201,14 @@ export function TaskDockComposer({
         description: "",
         status: "todo",
         priority: "medium",
-        kind: "work",
+        kind: personal ? "personal" : "work",
         ...(selectedTarget.startsWith(TEAM_ASSIGNEE)
           ? { assignee_team_id: selectedTarget.slice(TEAM_ASSIGNEE.length) }
-          : selectedTarget
+          : selectedTarget && !personal
             ? { assignee_agent_id: selectedTarget }
             : {}),
         // An explicit null means no project, not "inherit the assignee's default".
-        ...(canAttachProjects && selectedTarget && !selectedTarget.startsWith(TEAM_ASSIGNEE)
+        ...(!personal && canAttachProjects && selectedTarget && !selectedTarget.startsWith(TEAM_ASSIGNEE)
           ? { project_id: projectId ?? null }
           : {}),
       };
@@ -247,6 +251,7 @@ export function TaskDockComposer({
                 }}
               >
                 <option value="">Unassigned</option>
+                {canPersonal && <option value={PERSONAL}>Me (Personal todo)</option>}
                 <AssigneeOptions agents={agents} teams={teams} />
               </select>
             ) : null}
@@ -275,7 +280,7 @@ export function TaskDockComposer({
               </p>
             ) : notice?.kind === "status" ? (
               <p className="dock-note" role="status">
-                {notice.targetName
+                {notice.task.kind === "personal" ? `Personal todo #${notice.task.number} created. ` : notice.targetName
                   ? `Task #${notice.task.number} given to ${notice.targetName}. `
                   : !notice.task.assignee_agent_id && !notice.task.assignee_team_id
                     ? `Task #${notice.task.number} created (unassigned). `
@@ -290,7 +295,7 @@ export function TaskDockComposer({
           <label className="sr-only" htmlFor={inputId}>
             {label}
           </label>
-          {slashEnabled ? <SlashComposer
+          {slashEnabled && !personal ? <SlashComposer
             context={{ surface: "home_dock", company_id: companyId,
               agent_id: selectedTarget && !selectedTarget.startsWith(TEAM_ASSIGNEE) ? selectedTarget : undefined }}
             id={inputId} rows={1} placeholder={placeholder} autoComplete="off"
@@ -309,7 +314,7 @@ export function TaskDockComposer({
               ref={inputRef}
               id={inputId}
               type="text"
-              placeholder={placeholder}
+              placeholder={personal ? "Add a personal todo" : placeholder}
               autoComplete="off"
               value={draft}
               readOnly={isPending}

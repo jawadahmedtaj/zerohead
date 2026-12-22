@@ -2,6 +2,9 @@ import { Mic, Square } from "lucide-react";
 import { useState } from "react";
 import { Link } from "react-router";
 import { useCreateCapture, useVoiceStatus } from "../../api/hooks";
+import { useApi } from "../../api/provider";
+import { hasPersonalTodos } from "../../api/serverInfo";
+import { PERSONAL } from "../../lib/tasks";
 import type { Agent, CompanyId } from "../../api/types";
 import { formatErrorMessage } from "../../lib/errors";
 import { memoryPageHref } from "../../lib/memory";
@@ -24,6 +27,7 @@ interface Props {
 }
 
 export function QuickCaptureSheet({ companyId, agents, close }: Props) {
+  const canPersonal = hasPersonalTodos(useApi().connection.server);
   const voice = useVoiceStatus();
   const mode = voice.data?.mode ?? "off";
   const voiceReady = isVoiceReady(voice.data);
@@ -57,6 +61,7 @@ export function QuickCaptureSheet({ companyId, agents, close }: Props) {
       source: duration === undefined ? "web_text" : "web_voice",
       audio_duration_s: duration,
       ...people.params,
+      ...(canPersonal && handoff === PERSONAL && { handoff_mode: "personal_todo" as const }),
       ...(agent && {
         handoff_agent_id: agent.id,
         handoff_mode: agent.independent ? "assistant_thread" : "task",
@@ -74,7 +79,7 @@ export function QuickCaptureSheet({ companyId, agents, close }: Props) {
             <Link onClick={navigate} to={assistant
               ? `/assistants/${create.variables?.handoff_agent_id}/${saved.task_id}`
               : `/tasks/${saved.task_id}`}>
-              {assistant ? "Open assistant thread" : "Open task"}
+              {create.variables?.handoff_mode === "personal_todo" ? "Open personal todo" : assistant ? "Open assistant thread" : "Open task"}
             </Link>
           )}
           {saved.handoff_error && <p role="alert">Handoff failed. {saved.handoff_error}</p>}
@@ -145,12 +150,16 @@ export function QuickCaptureSheet({ companyId, agents, close }: Props) {
             <PeopleDisambiguation people={people} onNavigate={navigate} />
             {people.limitError && <p role="alert">{people.limitError}</p>}
             <Field label="Hand off to" htmlFor="capture-handoff">
-              <Select id="capture-handoff" value={agent?.id ?? ""} onChange={(e) => setHandoff(e.target.value)}>
+              <Select id="capture-handoff" value={canPersonal && handoff === PERSONAL ? PERSONAL : agent?.id ?? ""} onChange={(e) => setHandoff(e.target.value)}>
                 <option value="">None — save note only</option>
+                {canPersonal && <option value={PERSONAL}>Personal todo (for me)</option>}
                 {active.map((a) => (
                   <option key={a.id} value={a.id}>{a.name}{a.independent ? " (assistant)" : ""}</option>
                 ))}
               </Select>
+              {handoff === PERSONAL && <p className="text-sm text-[var(--text-muted)]">
+                Only you see the todo. The note stays in company memory.
+              </p>}
             </Field>
           </fieldset>
           {create.error && <p role="alert">{formatErrorMessage(create.error, "Could not save this note.")}</p>}
