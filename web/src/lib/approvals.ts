@@ -46,7 +46,10 @@ export function isTrackerWriteDeliveryConflict(error: unknown): boolean {
 }
 
 /** What the owner sees when a decision is refused, in plain words. */
-export function describeDecideError(error: unknown): {
+export function describeDecideError(
+  error: unknown,
+  options?: { isTrackerWrite?: boolean },
+): {
   message: string;
   stale: boolean;
 } {
@@ -60,14 +63,17 @@ export function describeDecideError(error: unknown): {
     }
     if (error.code === "conflict") {
       return {
-        message:
-          "This approval was already decided, maybe from another device. The decision shown below is the one that counts. Nothing was changed.",
+        message: options?.isTrackerWrite
+          ? "This tracker update was already decided, maybe from another device. Check the approval or task for status."
+          : "This approval was already decided, maybe from another device. The decision shown below is the one that counts. Nothing was changed.",
         stale: true,
       };
     }
     if (error.code === "not_found") {
       return {
-        message: "This approval no longer exists. Nothing was changed.",
+        message: options?.isTrackerWrite
+          ? "This approval no longer exists."
+          : "This approval no longer exists. Nothing was changed.",
         stale: true,
       };
     }

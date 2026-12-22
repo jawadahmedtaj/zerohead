@@ -275,6 +275,10 @@ pub enum Call {
     },
     Cancel(RunsCancelParams),
     LoadApprovals(ApprovalsListParams),
+    LoadApproval {
+        request_id: u64,
+        params: zerohead_core::governance::ApprovalsGetParams,
+    },
     CreateAgent(AgentsCreateParams),
     UpdateAgent(AgentsUpdateParams),
     /// `agents.archive`, `agents.restore` or `agents.delete` (`plan/12`).

@@ -889,10 +889,59 @@ describe("tracker_write approvals and Inbox rendering", () => {
     });
 
     expect(
-      await screen.findByText(/This request is no longer pending \(Rejected: Tracker link removed\)/i),
+      await screen.findByText(/This request is no longer pending \(Rejected: Tracker link removed\)\./i),
     ).toBeInTheDocument();
+    expect(screen.queryByText(/Nothing was changed/i)).toBeNull();
     expect(screen.queryByRole("button", { name: /Confirm approval/i })).toBeNull();
     expect(calls.some((c) => c.method === "approvals.decide")).toBe(false);
+
+    // When a live tracker approval is already Approved elsewhere, use neutral status wording
+    // without claiming "Nothing was changed" or falsely claiming delivery succeeded.
+    cleanup();
+    let approvedLive: Approval = trackerWriteApproval({ id: "ap-live-approved" });
+    const { sockets: approvedSockets } = await renderInShell({
+      entry: `/tasks/${task.id}`,
+      routes: [{ path: "/tasks/:taskId", element: <TaskDetailPage /> }],
+      serverApiLevel: 67,
+      handlers: {
+        "companies.list": () => ({ companies: [COMPANY] }),
+        "agents.list": () => ({ agents: [ADA] }),
+        "tasks.get": () => ({ task }),
+        "tasks.list": () => ({ tasks: [task] }),
+        "tasks.comments": () => ({ comments: [] }),
+        "projects.list": () => ({ projects: [] }),
+        "teams.list": () => ({ teams: [] }),
+        "runs.list": () => ({ runs: [] }),
+        "approvals.list": () => ({ approvals: [approvedLive] }),
+        "approvals.get": () => ({ approval: approvedLive }),
+        "connectors.list": () => ({ connectors: [] }),
+        "memory.list": () => ({ pages: [] }),
+        "costs.by_task": () => ({ rows: [] }),
+        "attachments.list": () => ({ attachments: [] }),
+        "trackers.links_list": () => ({ links: { [task.id]: [linearLink()] } }),
+      },
+    });
+    fireEvent.click(await screen.findByRole("button", { name: /^Approve$/i }));
+    expect(await screen.findByRole("button", { name: /Confirm approval/i })).toBeEnabled();
+    approvedLive = {
+      ...approvedLive,
+      status: "approved",
+      decided_by: "user",
+      decided_at: Date.now(),
+    };
+    approvedSockets[0]!.triggerMessage({
+      seq: 11,
+      event: "tracker.updated",
+      company_id: COMPANY.id,
+      data: { integration_id: "tr-1" },
+    });
+    expect(
+      await screen.findByText(
+        /This request is already approved\. Check the task or Settings → Project trackers for delivery status\./i,
+      ),
+    ).toBeInTheDocument();
+    expect(screen.queryByText(/Nothing was changed/i)).toBeNull();
+    expect(screen.queryByRole("button", { name: /Confirm approval/i })).toBeNull();
   });
 
   it("handles live approval fetch errors in ApproveSheet for tracker writes and never calls approvals.get for non-tracker approvals", async () => {

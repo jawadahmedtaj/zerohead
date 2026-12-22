@@ -1190,6 +1190,21 @@ pub(crate) fn spawn_browse_call(
                 let _ = tx.send(ActionResult::Approvals { company_id, result });
             });
         }
+        Call::LoadApproval { request_id, params } => {
+            let company_id = params.company_id.clone();
+            let approval_id = params.approval_id.clone();
+            let c = client.clone();
+            let tx = action_tx.clone();
+            tokio::spawn(async move {
+                let result = c.load_approval(&params).await.map_err(rpc_code_and_message);
+                let _ = tx.send(ActionResult::ApprovalLoaded {
+                    company_id,
+                    approval_id,
+                    request_id,
+                    result: Box::new(result),
+                });
+            });
+        }
         Call::CreateAgent(params) => {
             let company_id = params.company_id.clone();
             let c = client.clone();

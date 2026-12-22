@@ -174,6 +174,10 @@ pub enum DialogOutcome {
     None,
     Close,
     DecideApproval(ApprovalsDecideParams),
+    VerifyApproval {
+        request_id: u64,
+        params: zerohead_core::governance::ApprovalsGetParams,
+    },
     AcknowledgeFault(BudgetsAcknowledgeFaultParams),
     SetBudget(BudgetsSetParams),
     CreateTask(TasksCreateParams),
@@ -480,6 +484,13 @@ pub struct ApproveDialog {
     pub confirm_held: bool,
     /// The approval from `approval.decided`, when it arrived while this dialog was open.
     pub counted: Option<Approval>,
+    /// True while an authoritative `approvals.get` check is in flight for a tracker write dialog
+    /// missing from a paginated or partial snapshot.
+    pub verifying: bool,
+    /// Transient failure while verifying live status via `approvals.get` (retryable with `r`).
+    pub verify_error: Option<String>,
+    /// Monotonic sequence guarding against stale out-of-order `approvals.get` responses.
+    pub verify_seq: u64,
 }
 
 /// True when `approvals.decide` already recorded the approval on the server, then outbound
@@ -512,7 +523,86 @@ impl ApproveDialog {
             body_scroll: 0,
             confirm_held: false,
             counted: None,
+            verifying: false,
+            verify_error: None,
+            verify_seq: 0,
         }
+    }
+
+    /// Starts an authoritative `approvals.get` check unless one is already in flight or the
+    /// dialog is submitting/settled.
+    pub fn begin_verify(&mut self) -> Option<(u64, zerohead_core::governance::ApprovalsGetParams)> {
+        if self.verifying || self.submitting || self.stale.is_some() {
+            return None;
+        }
+        self.verifying = true;
+        self.verify_error = None;
+        self.verify_seq = self.verify_seq.wrapping_add(1);
+        Some((
+            self.verify_seq,
+            zerohead_core::governance::ApprovalsGetParams {
+                company_id: self.company_id.clone(),
+                approval_id: self.approval.id.clone(),
+            },
+        ))
+    }
+
+    /// Applies an authoritative approval fetched from `approvals.get` (or confirmed in `decided`).
+    /// Keeps the dialog open and decidable if still pending; marks settled with neutral wording
+    /// (never claiming "Nothing was changed" on an already-decided approval) otherwise.
+    pub fn apply_verified_approval(&mut self, fresh: &Approval) {
+        self.verifying = false;
+        self.verify_error = None;
+        self.approval = fresh.clone();
+        if fresh.status == ApprovalStatus::Pending {
+            return;
+        }
+        self.note_counted(fresh);
+        let why = fresh
+            .reason
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        self.stale = Some(match fresh.status {
+            ApprovalStatus::Approved => {
+                if fresh.kind == zerohead_core::TRACKER_WRITE_KIND {
+                    match why {
+                        Some(reason) => format!(
+                            "This request is already approved ({reason}). Check this task or Settings → Project trackers for delivery status."
+                        ),
+                        None => "This request is already approved. Check this task or Settings → Project trackers for delivery status."
+                            .into(),
+                    }
+                } else {
+                    match why {
+                        Some(reason) => format!("This approval is already approved ({reason})."),
+                        None => "This approval is already approved.".into(),
+                    }
+                }
+            }
+            ApprovalStatus::Rejected => match why {
+                Some(reason) => format!("This request is no longer pending (Rejected: {reason})."),
+                None => "This request is no longer pending (Rejected).".into(),
+            },
+            ApprovalStatus::Pending => unreachable!(),
+        });
+    }
+
+    /// Handles a failed `approvals.get` verification: `NotFound` confirms the approval is gone;
+    /// transient failures pause confirmation and offer `r` retry without permanently staling.
+    pub fn fail_verify(&mut self, code: Option<ErrorCode>, message: &str) {
+        self.verifying = false;
+        if code == Some(ErrorCode::NotFound) {
+            self.verify_error = None;
+            self.stale = Some("This approval no longer exists.".into());
+            return;
+        }
+        let detail = message.trim();
+        self.verify_error = Some(if detail.is_empty() {
+            "Could not verify the current approval status.".into()
+        } else {
+            format!("Could not verify the current approval status: {detail}")
+        });
     }
 
     pub fn handle_key(&mut self, key: KeyEvent) -> DialogOutcome {
@@ -533,7 +623,17 @@ impl ApproveDialog {
             }
             _ => {}
         }
-        if self.stale.is_some() {
+        if self.stale.is_some() || self.verifying {
+            return DialogOutcome::None;
+        }
+        if self.verify_error.is_some() {
+            if key.code == KeyCode::Char('r')
+                && !key.modifiers.contains(KeyModifiers::CONTROL)
+                && !key.modifiers.contains(KeyModifiers::ALT)
+                && let Some((request_id, params)) = self.begin_verify()
+            {
+                return DialogOutcome::VerifyApproval { request_id, params };
+            }
             return DialogOutcome::None;
         }
 
@@ -611,14 +711,21 @@ impl ApproveDialog {
         }
         match code {
             Some(ErrorCode::Conflict) => {
-                self.stale = Some(
+                self.stale = Some(if self.approval.kind == zerohead_core::TRACKER_WRITE_KIND {
+                    "This tracker update was already decided, maybe from another device. Check the approval or task for status."
+                            .into()
+                } else {
                     "This approval was already decided, maybe from another device. The decision shown below is the one that counts. Nothing was changed."
-                        .into(),
-                );
+                            .into()
+                });
                 self.error = None;
             }
             Some(ErrorCode::NotFound) => {
-                self.stale = Some("This approval no longer exists. Nothing was changed.".into());
+                self.stale = Some(if self.approval.kind == zerohead_core::TRACKER_WRITE_KIND {
+                    "This approval no longer exists.".into()
+                } else {
+                    "This approval no longer exists. Nothing was changed.".into()
+                });
                 self.error = None;
             }
             _ => {

@@ -1858,6 +1858,26 @@ fn render_approve_dialog(
             "Press Esc to close.",
             Style::default().fg(palette.text_muted),
         )));
+    } else if dialog.verifying {
+        pinned.push(Line::from(Span::styled(
+            "Checking current approval status…",
+            Style::default().fg(palette.text_muted),
+        )));
+        pinned.push(Line::raw(""));
+        pinned.push(Line::from(Span::styled(
+            "Press Esc to close.",
+            Style::default().fg(palette.text_muted),
+        )));
+    } else if let Some(verify_error) = dialog.verify_error.as_deref() {
+        pinned.push(Line::from(Span::styled(
+            format!("▲ {verify_error}"),
+            Style::default().fg(palette.text),
+        )));
+        pinned.push(Line::raw(""));
+        pinned.push(Line::from(Span::styled(
+            "Press r to retry or Esc to close.",
+            Style::default().fg(palette.text_muted),
+        )));
     } else {
         body.push(Line::raw(""));
         body.push(Line::from(vec![

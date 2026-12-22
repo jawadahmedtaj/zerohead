@@ -64,11 +64,15 @@ export function ApproveSheet({
 
   const settledNotice = (() => {
     if (!liveSettled) return null;
-    const statusWord = activeApproval.status === "approved" ? "Approved" : "Rejected";
     const why = activeApproval.reason?.trim();
+    if (activeApproval.status === "approved") {
+      return why
+        ? `This request is already approved (${why}). Check the task or Settings → Project trackers for delivery status.`
+        : "This request is already approved. Check the task or Settings → Project trackers for delivery status.";
+    }
     return why
-      ? `This request is no longer pending (${statusWord}: ${why}). Nothing was changed.`
-      : `This request is no longer pending (${statusWord}). Nothing was changed.`;
+      ? `This request is no longer pending (Rejected: ${why}).`
+      : "This request is no longer pending (Rejected).";
   })();
 
   const canDecide = !stale && !liveChecking && !liveNotFound && !liveLoadError && !liveSettled;
@@ -85,9 +89,7 @@ export function ApproveSheet({
       <div className="space-y-4">
         {stale ? <InlineAlert className="text-sm">{stale}</InlineAlert> : null}
         {!stale && liveNotFound ? (
-          <InlineAlert className="text-sm">
-            This approval no longer exists. Nothing was changed.
-          </InlineAlert>
+          <InlineAlert className="text-sm">This approval no longer exists.</InlineAlert>
         ) : null}
         {!stale && liveLoadError ? (
           <InlineAlert className="text-sm">

@@ -487,6 +487,15 @@ impl RpcClient {
         Ok(result.approvals)
     }
 
+    pub async fn load_approval(
+        &self,
+        params: &zerohead_core::governance::ApprovalsGetParams,
+    ) -> Result<Approval, TuiError> {
+        let result: zerohead_core::governance::ApprovalResult =
+            self.call("approvals.get", params).await?;
+        Ok(result.approval)
+    }
+
     pub async fn run_now(&self, params: &AgentsRunNowParams) -> Result<(), TuiError> {
         let _: Empty = self.call("agents.run_now", params).await?;
         Ok(())

@@ -67,7 +67,7 @@ export function ApprovalDecision({
       setChoice(null);
       onDecided(decidedWords(choice, saved, agentName, Boolean(trimmed)));
     } catch (err) {
-      const described = describeDecideError(err);
+      const described = describeDecideError(err, { isTrackerWrite });
       if (described.stale) {
         setChoice(null);
         setReason("");
