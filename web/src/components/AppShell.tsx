@@ -607,6 +607,8 @@ export function AppShell({ companies }: { companies: Company[] }) {
             navigation={navItems}
             agents={state.agents}
             tasks={tasks ?? []}
+            agentsLoading={Boolean(activeCompanyId) && state.agentsPending}
+            tasksLoading={Boolean(activeCompanyId) && tasksQuery.isPending}
             openRequest={commandBarRequest}
             onConsumeOpenRequest={consumeCommandBarRequest}
           />

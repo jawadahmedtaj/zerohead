@@ -442,6 +442,15 @@ test.describe.serial("Phase 2 Operator UI matrix (Classic/Alpine Ã— light/dark Ã
               path: "knowledge/runbook.md",
               content: "# Release Runbook\n\nCheck staging before tagging.\n",
             });
+            // Seed extra tasks so an unfiltered mobile command bar scrolls past the fold before Quick actions.
+            if (vp.isPhone) {
+              for (let i = 1; i <= 10; i += 1) {
+                await rpc(page, "tasks.create", {
+                  company_id: companyId,
+                  title: `Backlog item ${i}`,
+                });
+              }
+            }
 
             // 1. Settings â†’ Tools & integrations #operator anchor + local save.
             await page.goto(`${server.baseUrl}/settings/tools#operator`);
@@ -466,7 +475,11 @@ test.describe.serial("Phase 2 Operator UI matrix (Classic/Alpine Ã— light/dark Ã
               await enableBox.check();
             }
             await operatorCard.getByLabel("Model", { exact: true }).fill("openrouter/vendor/model");
-            await operatorCard.getByLabel("Effort").selectOption("medium");
+            const effortSelect = operatorCard.getByLabel("Effort");
+            await effortSelect.selectOption("medium");
+            await expect(effortSelect).toHaveValue("medium");
+            // fake-agent's operator harness asserts exact CLI args without `--thinking`, so reset to Default before saving.
+            await effortSelect.selectOption("");
             await operatorCard.getByLabel("Max turns per hour").fill("60");
             await operatorCard.getByRole("button", { name: "Save operator settings" }).click();
             await expect(operatorCard.getByRole("status")).toContainText("Operator settings saved.");
@@ -548,18 +561,39 @@ test.describe.serial("Phase 2 Operator UI matrix (Classic/Alpine Ã— light/dark Ã
             await searchInput.press("Enter");
             await expect(searchDialog).toBeHidden();
             await expect(page).toHaveURL(/\/memory\/page\/knowledge\/runbook\.md/);
+            await expect(page.getByRole("heading", { name: "Release Runbook" })).toBeVisible({
+              timeout: 15_000,
+            });
             await cspCheck.assertNoCspViolations(`memory-jump-${design}-${scheme}-${vp.name}`);
 
-            // Re-open Ctrl+K, filter to Pause all routines via keyboard, verify confirm-first + Escape.
+            // Re-open Ctrl+K: on mobile test unfiltered long-list Pause all routines scroll-into-view;
+            // on desktop filter via keyboard. Verify confirm-first, Cancel focus, Escape, and zero mutations.
+            const beforePauseCount = wsSent.filter((s) => s.includes('"routines.pause"')).length;
             await page.keyboard.press("Control+k");
             const searchDialog2 = page.getByRole("dialog", { name: "Search workspace" });
             await expect(searchDialog2).toBeVisible();
-            const searchInput2 = searchDialog2.getByRole("searchbox");
-            await searchInput2.fill("pause all routines");
-            await searchInput2.press("Enter");
+            if (vp.isPhone) {
+              const pauseAction = searchDialog2.getByRole("button", { name: /Pause all routines/ });
+              await pauseAction.scrollIntoViewIfNeeded();
+              await pauseAction.click();
+            } else {
+              const searchInput2 = searchDialog2.getByRole("searchbox");
+              await searchInput2.fill("pause all routines");
+              await searchInput2.press("Enter");
+            }
             const pauseConfirm = searchDialog2.getByTestId("pause-routines-confirm");
             await expect(pauseConfirm).toBeVisible();
+            const cancelPauseBtn = pauseConfirm.getByRole("button", { name: "Cancel" });
+            await expect(cancelPauseBtn).toBeFocused();
             if (vp.isPhone) {
+              const confirmRect = await pauseConfirm.boundingBox();
+              const cancelRect = await cancelPauseBtn.boundingBox();
+              expect(confirmRect, "pause confirmation bounding box missing").not.toBeNull();
+              expect(cancelRect, "Cancel button bounding box missing").not.toBeNull();
+              expect(confirmRect!.y).toBeGreaterThanOrEqual(0);
+              expect(confirmRect!.y + confirmRect!.height).toBeLessThanOrEqual(vp.height);
+              expect(cancelRect!.y).toBeGreaterThanOrEqual(0);
+              expect(cancelRect!.y + cancelRect!.height).toBeLessThanOrEqual(vp.height);
               await assertMobileOperatorTargets(page, `pause-confirm-${design}-${scheme}`, [
                 '[data-testid="pause-routines-confirm"] .btn',
               ]);
@@ -568,6 +602,9 @@ test.describe.serial("Phase 2 Operator UI matrix (Classic/Alpine Ã— light/dark Ã
             await expect(pauseConfirm).toBeHidden();
             await page.keyboard.press("Escape");
             await expect(searchDialog2).toBeHidden();
+            expect(wsSent.filter((s) => s.includes('"routines.pause"')).length).toBe(
+              beforePauseCount,
+            );
 
             const afterLocalAskCount = wsSent.filter((s) => s.includes('"operator.ask"')).length;
             expect(afterLocalAskCount).toBe(beforeAskCount);
@@ -605,7 +642,10 @@ test.describe.serial("Phase 2 Operator UI matrix (Classic/Alpine Ã— light/dark Ã
             await expect(operatorPanel.getByTestId("operator-turn-cancelled")).toBeVisible({
               timeout: 15_000,
             });
-            await expect(operatorPanel.getByText("Stopped.")).toBeVisible();
+            await expect(operatorPanel.getByText("Stopped.", { exact: true })).toBeVisible();
+            await expect(operatorPanel.getByTestId("operator-live-announcement")).toHaveText(
+              "Operator response stopped.",
+            );
             await expect(stopButton).toHaveCount(0);
 
             // Reset after stopping before proceeding to completed plan/apply/receipt and promotion.

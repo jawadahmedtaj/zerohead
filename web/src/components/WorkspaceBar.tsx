@@ -102,6 +102,8 @@ interface WorkspaceBarProps {
   navigation: Destination[];
   agents: Agent[];
   tasks: Task[];
+  agentsLoading?: boolean;
+  tasksLoading?: boolean;
   openRequest?: CommandBarOpenRequest | null;
   onConsumeOpenRequest?: (seq: number) => void;
 }
@@ -116,6 +118,8 @@ export function WorkspaceBar({
   navigation,
   agents,
   tasks,
+  agentsLoading = false,
+  tasksLoading = false,
   openRequest,
   onConsumeOpenRequest,
 }: WorkspaceBarProps) {
@@ -144,6 +148,7 @@ export function WorkspaceBar({
   const recallSeq = useRef(0);
   const resultsRef = useRef<HTMLDivElement | null>(null);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
+  const confirmPauseBoxRef = useRef<HTMLDivElement | null>(null);
   const cancelPauseBtnRef = useRef<HTMLButtonElement | null>(null);
   const lastOpenSeqRef = useRef(0);
   const connectedRef = useRef(connection.state === "connected");
@@ -288,10 +293,11 @@ export function WorkspaceBar({
     }
   }, [dialog]);
 
-  // Focus Cancel first when opening the Pause all routines confirmation (DESIGN.md safety).
+  // Bring the Pause all routines confirmation into view and focus Cancel first (DESIGN.md safety).
   useEffect(() => {
     if (confirmPauseRoutines) {
-      cancelPauseBtnRef.current?.focus({ preventScroll: true });
+      confirmPauseBoxRef.current?.scrollIntoView?.({ block: "nearest", behavior: "auto" });
+      cancelPauseBtnRef.current?.focus();
     }
   }, [confirmPauseRoutines]);
 
@@ -720,11 +726,14 @@ export function WorkspaceBar({
   const localSourcesLoading =
     searchOpen &&
     drawerMode === "search" &&
-    Boolean(companyId) &&
     connection.state === "connected" &&
-    ((hasRoutines(server) && routinesQuery.isPending) ||
-      connectorsQuery.isPending ||
-      memoryPagesQuery.isPending);
+    (companiesQuery.isPending ||
+      (Boolean(companyId) &&
+        (agentsLoading ||
+          tasksLoading ||
+          (hasRoutines(server) && routinesQuery.isPending) ||
+          connectorsQuery.isPending ||
+          memoryPagesQuery.isPending)));
 
   const operatorEnterIntent = useMemo(
     () => classifyOperatorIntent(trimmedQuery),
@@ -732,15 +741,17 @@ export function WorkspaceBar({
   );
 
   // Single source of truth for both Enter dispatch and the visible "Enter" affordance.
-  // Never fires on partial local matches, ambiguous noun phrases, or while local sources /
-  // debounced recall are still loading for non-question instructions.
+  // Both questions and natural-language instructions require local lookups (local lists and
+  // debounced notes/people recall) to settle with zero matches before Enter submits to Operator.
+  // Never queues deferred automatic inference after results arrive.
+  const localLookupReady = !recallPending && !localSourcesLoading;
   const enterWillAskOperator =
     operatorReady &&
     trimmedQuery.length > 0 &&
     exactLocalMatch === null &&
     matchedLocal.total === 0 &&
-    (operatorEnterIntent === "question" ||
-      (operatorEnterIntent === "instruction" && !recallPending && !localSourcesLoading));
+    localLookupReady &&
+    operatorEnterIntent !== null;
 
   function openOperatorWithPrompt(promptText: string) {
     if (!operatorSupported) return;
@@ -833,6 +844,7 @@ export function WorkspaceBar({
 
         {confirmPauseRoutines ? (
           <div
+            ref={confirmPauseBoxRef}
             className="workspace-confirm-box"
             role="group"
             aria-label="Confirm pause all routines"
@@ -874,7 +886,7 @@ export function WorkspaceBar({
 
         {!hasAnyLocal ? (
           <p role="status" data-testid="workspace-local-empty">
-            {(recallPending || localSourcesLoading) && !enterWillAskOperator
+            {!localLookupReady
               ? localSourcesLoading
                 ? "Searching workspace…"
                 : "Searching notes and people…"

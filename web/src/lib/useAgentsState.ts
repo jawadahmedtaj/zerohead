@@ -147,6 +147,7 @@ export function useAgentsState(companyId: CompanyId | null) {
     result,
     failed,
     agents: agents.data ?? [],
+    agentsPending: agents.isPending,
     approvals: approvals.data ?? [],
     /** The failed runs the owner has not opened; empty on a computer without the seen mark. */
     unseenFailed: seenMark ? (unseenFailed.data ?? []) : [],

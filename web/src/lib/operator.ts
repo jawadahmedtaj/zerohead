@@ -53,7 +53,7 @@ const INTERROGATIVE_SENTENCE_RE =
   /^(?:why|what|what's|whats|who|who's|whos|how|which)\s+(?:is|are|was|were|do|does|did|can|could|should|would|has|have|much|many|happened|failed|changed|blocked|paused|running|agents|tasks|routines|connectors|teams|projects)\b/i;
 
 const EXPLICIT_NL_INSTRUCTION_RE =
-  /^(?:ask\s+operator|explain|summarize|compare|diagnose|investigate|troubleshoot|recommend|suggest|show\s+me|tell\s+me|give\s+me|help\s+me|inspect\s+(?:our|my|the|company|agents|tasks|spend|routines|connectors|settings)|draft\s+(?:a|an|the|our|my)|propose\s+(?:a|an|the|our|my)|plan\s+(?:a|an|the|our|my|how|to)|create\s+(?:a|an)|set\s+(?:the|a|our|my)|raise\s+(?:the|our|my)|lower\s+(?:the|our|my)|update\s+(?:the|our|my)|list\s+(?:all|every|the|our|my)|find\s+(?:all|every|why|which|what)|check\s+(?:why|what|how|if|whether|our|my|the)|hire\s+(?:a|an)|pause\s+(?:every|the|our|my)|resume\s+(?:all|every|the|our|my))\b/i;
+  /^(?:ask\s+operator|explain|summarize|compare|diagnose|investigate|troubleshoot|recommend|suggest|show\s+me|tell\s+me|give\s+me|help\s+me|spin\s+up\s+(?:a|an|the|our|my)|inspect\s+(?:our|my|the|company|agents|tasks|spend|routines|connectors|settings)|draft\s+(?:a|an|the|our|my)|propose\s+(?:a|an|the|our|my)|plan\s+(?:a|an|the|our|my|how|to)|create\s+(?:a|an)|set\s+(?:the|a|our|my)|raise\s+(?:the|our|my)|lower\s+(?:the|our|my)|update\s+(?:the|our|my)|list\s+(?:all|every|the|our|my)|find\s+(?:all|every|why|which|what)|check\s+(?:why|what|how|if|whether|our|my|the)|hire\s+(?:a|an)|pause\s+(?:every|the|our|my)|resume\s+(?:all|every|the|our|my))\b/i;
 
 /**
  * Classifies whether pressing Enter in the command bar's search input should submit to the

@@ -46,12 +46,27 @@ interface PendingAskRef {
   expectedSessionId: string | null;
   localId: string;
   cancelRequested: boolean;
+  abortController: AbortController;
 }
 
 const UNCERTAIN_APPLY_WARNING =
   "Connection lost or timed out while applying this plan. Selected changes may have been saved — check your company state before proceeding.";
 
+function isUnsentCancelError(err: unknown): boolean {
+  const msg = isApiError(err) ? err.message : err instanceof Error ? err.message : "";
+  return /request cancelled before it was sent/i.test(msg);
+}
+
+function isUnsentRequestError(err: unknown): boolean {
+  const msg = isApiError(err) ? err.message : err instanceof Error ? err.message : "";
+  return (
+    /request cancelled before it was sent/i.test(msg) ||
+    /your request was not sent/i.test(msg)
+  );
+}
+
 function isUncertainApplyError(err: unknown): boolean {
+  if (isUnsentRequestError(err)) return false;
   if (isApiError(err)) {
     if (err.code !== "internal") return false;
     return (
@@ -113,10 +128,11 @@ export interface OperatorSessionState {
 
 /**
  * Manages a single connection-scoped, company-scoped ephemeral Operator drawer session.
- * Handles out-of-order early events, strict session/turn/company filtering, cancellation,
- * up to 6 turns, persistent per-plan selection/drift/pending state across drawer transitions,
- * uncertain-apply warnings on mid-apply disconnects, idle/config expiry conflicts,
- * promotion, and safe resets across company or connection changes.
+ * Handles out-of-order early events, strict session/turn/company filtering, queued backpressure
+ * withdrawal on Stop/Reset/company change/disconnect, up to 6 turns, persistent per-plan
+ * selection/drift/pending state across drawer transitions, uncertain-apply warnings across every
+ * expiry path, idle/config expiry conflicts, promotion, and safe resets across company/connection
+ * changes.
  */
 export function useOperatorSession(companyId: CompanyId | null): OperatorSessionState {
   const { client, connection } = useApi();
@@ -141,6 +157,8 @@ export function useOperatorSession(companyId: CompanyId | null): OperatorSession
   const activeTurnRef = useRef<ActiveTurnRef | null>(null);
   const pendingAskRef = useRef<PendingAskRef | null>(null);
   const pendingApplyPlanIdsRef = useRef<Set<UiBlockId>>(new Set());
+  const pendingApplyAbortsRef = useRef<Map<UiBlockId, AbortController>>(new Map());
+  const pendingPromoteAbortRef = useRef<AbortController | null>(null);
   const uncertainApplyPlanIdsRef = useRef<Set<UiBlockId>>(new Set());
   const earlyEventsRef = useRef<Map<string, BufferedOperatorEvent[]>>(new Map());
   const genRef = useRef(0);
@@ -155,6 +173,16 @@ export function useOperatorSession(companyId: CompanyId | null): OperatorSession
   connectedRef.current = connection.state === "connected";
 
   const isStreaming = turns.some((t) => t.status === "streaming");
+
+  const abortAllQueued = useCallback(() => {
+    pendingAskRef.current?.abortController.abort();
+    for (const controller of pendingApplyAbortsRef.current.values()) {
+      controller.abort();
+    }
+    pendingApplyAbortsRef.current.clear();
+    pendingPromoteAbortRef.current?.abort();
+    pendingPromoteAbortRef.current = null;
+  }, []);
 
   const applyEventToTurn = useCallback(
     (localId: string, event: BufferedOperatorEvent) => {
@@ -263,10 +291,14 @@ export function useOperatorSession(companyId: CompanyId | null): OperatorSession
     (targetClient: typeof client, active: ActiveTurnRef | null) => {
       if (!active) return;
       void targetClient
-        .rpc("operator.cancel", {
-          session_id: active.sessionId,
-          turn_id: active.turnId,
-        })
+        .rpc(
+          "operator.cancel",
+          {
+            session_id: active.sessionId,
+            turn_id: active.turnId,
+          },
+          { connectionScoped: true },
+        )
         .catch(() => {});
     },
     [],
@@ -281,8 +313,16 @@ export function useOperatorSession(companyId: CompanyId | null): OperatorSession
         uncertainPlanIds?: ReadonlySet<UiBlockId>;
       },
     ) => {
-      const uncertainIds = options?.uncertainPlanIds;
+      // Always preserve every previously-recorded uncertain apply warning across any subsequent
+      // expiry path (e.g. Apply timeout followed by idle/config session-unavailable conflict)
+      // until explicit Reset or company/client change.
+      const preservedUncertain = new Set<UiBlockId>(uncertainApplyPlanIdsRef.current);
+      if (options?.uncertainPlanIds) {
+        for (const id of options.uncertainPlanIds) preservedUncertain.add(id);
+      }
+
       genRef.current += 1;
+      abortAllQueued();
       activeTurnRef.current = null;
       pendingAskRef.current = null;
       pendingApplyPlanIdsRef.current.clear();
@@ -300,23 +340,22 @@ export function useOperatorSession(companyId: CompanyId | null): OperatorSession
       setPromoteError(null);
       setSessionExpiredNotice(notice);
 
-      if (uncertainIds && uncertainIds.size > 0) {
+      if (preservedUncertain.size > 0) {
+        uncertainApplyPlanIdsRef.current = preservedUncertain;
         setPlanStates((prev) => {
           const next: Record<UiBlockId, ActionProposalDraftState> = {};
-          for (const planId of uncertainIds) {
-            uncertainApplyPlanIdsRef.current.add(planId);
+          for (const planId of preservedUncertain) {
             next[planId] = {
               selectedIndices: prev[planId]?.selectedIndices,
               drift: null,
               pending: false,
               error: null,
-              uncertainOutcome: UNCERTAIN_APPLY_WARNING,
+              uncertainOutcome: prev[planId]?.uncertainOutcome ?? UNCERTAIN_APPLY_WARNING,
             };
           }
           return next;
         });
       } else {
-        uncertainApplyPlanIdsRef.current.clear();
         setPlanStates({});
       }
 
@@ -326,7 +365,7 @@ export function useOperatorSession(companyId: CompanyId | null): OperatorSession
           ...t,
           blocks: t.blocks.map((block) => {
             if (block.status !== "active") return block;
-            if (uncertainIds?.has(block.id)) return block;
+            if (preservedUncertain.has(block.id)) return block;
             return { ...block, status: "expired", resolved_at: expiredAt };
           }),
           ...(options?.failedLocalId &&
@@ -340,12 +379,13 @@ export function useOperatorSession(companyId: CompanyId | null): OperatorSession
         })),
       );
     },
-    [],
+    [abortAllQueued],
   );
 
   const reset = useCallback(() => {
     const active = activeTurnRef.current;
     genRef.current += 1;
+    abortAllQueued();
     activeTurnRef.current = null;
     pendingAskRef.current = null;
     pendingApplyPlanIdsRef.current.clear();
@@ -365,14 +405,15 @@ export function useOperatorSession(companyId: CompanyId | null): OperatorSession
     setSessionExpiredNotice(null);
     setPlanStates({});
     cancelBestEffort(client, active);
-  }, [client, cancelBestEffort]);
+  }, [client, cancelBestEffort, abortAllQueued]);
 
-  // Reset completely when switching companies or computers/clients.
+  // Reset completely when switching companies or computers/clients, withdrawing any unsent queued RPCs.
   useEffect(() => {
     const boundClient = client;
     return () => {
       const active = activeTurnRef.current;
       genRef.current += 1;
+      abortAllQueued();
       activeTurnRef.current = null;
       pendingAskRef.current = null;
       pendingApplyPlanIdsRef.current.clear();
@@ -393,12 +434,12 @@ export function useOperatorSession(companyId: CompanyId | null): OperatorSession
       setPlanStates({});
       cancelBestEffort(boundClient, active);
     };
-  }, [companyId, client, cancelBestEffort]);
+  }, [companyId, client, cancelBestEffort, abortAllQueued]);
 
   // Connection-scoped sessions and unapplied plans expire immediately if the WebSocket drops.
-  // Any plan whose Apply RPC was in flight or rejected due to socket loss retains an explicit
-  // uncertain-outcome warning (regardless of whether ws.ts rejected before React's effect ran),
-  // instead of collapsing to "Proposal expired", and is never auto-replayed.
+  // Any plan whose Apply RPC was sent and in flight (or rejected due to socket loss) retains an
+  // explicit uncertain-outcome warning (regardless of whether ws.ts rejected before React's effect
+  // ran), instead of collapsing to "Proposal expired", and is never auto-replayed.
   useEffect(() => {
     const isNowConnected = connection.state === "connected";
     if (prevConnectedRef.current && !isNowConnected) {
@@ -456,6 +497,7 @@ export function useOperatorSession(companyId: CompanyId | null): OperatorSession
       const expectedSessionId = startingFreshAfterExpiry ? null : sessionIdRef.current;
       localSeqRef.current += 1;
       const localId = `op-local-${localSeqRef.current}`;
+      const abortController = new AbortController();
 
       sessionExpiredRef.current = false;
       setSessionExpiredNotice(null);
@@ -471,6 +513,7 @@ export function useOperatorSession(companyId: CompanyId | null): OperatorSession
         expectedSessionId,
         localId,
         cancelRequested: false,
+        abortController,
       };
       const nextTurn: OperatorTurn = {
         localId,
@@ -484,11 +527,15 @@ export function useOperatorSession(companyId: CompanyId | null): OperatorSession
       setTurns((prev) => (startingFreshAfterExpiry ? [nextTurn] : [...prev, nextTurn]));
 
       try {
-        const res = await client.rpc("operator.ask", {
-          ...(expectedSessionId ? { session_id: expectedSessionId } : {}),
-          company_id: companyId,
-          prompt,
-        });
+        const res = await client.rpc(
+          "operator.ask",
+          {
+            ...(expectedSessionId ? { session_id: expectedSessionId } : {}),
+            company_id: companyId,
+            prompt,
+          },
+          { signal: abortController.signal, connectionScoped: true },
+        );
         if (gen !== genRef.current) {
           cancelBestEffort(client, {
             sessionId: res.session_id,
@@ -525,23 +572,36 @@ export function useOperatorSession(companyId: CompanyId | null): OperatorSession
           applyEventToTurn(localId, ev);
         }
 
-        // Honor a Stop click that happened while `operator.ask` was still in flight.
+        // Honor a Stop click that happened after `operator.ask` was already sent on the wire.
         if (pending?.cancelRequested && activeTurnRef.current?.localId === localId) {
           setIsCancelling(true);
           void client
-            .rpc("operator.cancel", {
-              session_id: res.session_id,
-              turn_id: res.turn_id,
-            })
+            .rpc(
+              "operator.cancel",
+              {
+                session_id: res.session_id,
+                turn_id: res.turn_id,
+              },
+              { connectionScoped: true },
+            )
             .catch(() => {
               if (gen === genRef.current) setIsCancelling(false);
             });
         }
       } catch (err) {
         if (gen !== genRef.current) return;
+        const wasCancelRequested = pendingAskRef.current?.cancelRequested ?? false;
         pendingAskRef.current = null;
         earlyEventsRef.current.clear();
         setIsCancelling(false);
+        if (wasCancelRequested && isUnsentCancelError(err)) {
+          setTurns((prev) =>
+            prev.map((t) =>
+              t.localId === localId ? { ...t, status: "cancelled", error: null } : t,
+            ),
+          );
+          return;
+        }
         if (expectedSessionId && isSessionUnavailableError(err)) {
           expireSession(
             "This operator session expired or was reset after a configuration change. Unapplied plans expired. Ask a new question to start a fresh conversation.",
@@ -578,16 +638,24 @@ export function useOperatorSession(companyId: CompanyId | null): OperatorSession
     if (pendingAskRef.current) {
       pendingAskRef.current.cancelRequested = true;
       setIsCancelling(true);
+      // If still unsent in ws.ts's backpressure queue, this withdraws it immediately without
+      // burning a server turn; if already sent on the wire, ws.ts detached the abort listener
+      // and post-dispatch `operator.cancel` runs when `operator.ask` responds.
+      pendingAskRef.current.abortController.abort();
       return;
     }
     const active = activeTurnRef.current;
     if (!active) return;
     setIsCancelling(true);
     try {
-      await client.rpc("operator.cancel", {
-        session_id: active.sessionId,
-        turn_id: active.turnId,
-      });
+      await client.rpc(
+        "operator.cancel",
+        {
+          session_id: active.sessionId,
+          turn_id: active.turnId,
+        },
+        { connectionScoped: true },
+      );
     } catch {
       setIsCancelling(false);
     }
@@ -634,7 +702,9 @@ export function useOperatorSession(companyId: CompanyId | null): OperatorSession
       }
 
       const gen = genRef.current;
+      const abortController = new AbortController();
       pendingApplyPlanIdsRef.current.add(blockId);
+      pendingApplyAbortsRef.current.set(blockId, abortController);
       setPlanStates((prev) => ({
         ...prev,
         [blockId]: {
@@ -651,8 +721,10 @@ export function useOperatorSession(companyId: CompanyId | null): OperatorSession
           plan_id: blockId,
           selected_op_indices: selectedOpIndices,
           ...(forceOnDrift ? { force_on_drift: true } : {}),
+          rpcOptions: { signal: abortController.signal, connectionScoped: true },
         });
         pendingApplyPlanIdsRef.current.delete(blockId);
+        pendingApplyAbortsRef.current.delete(blockId);
         if (gen !== genRef.current) return res;
 
         if (res.drifted) {
@@ -681,6 +753,23 @@ export function useOperatorSession(companyId: CompanyId | null): OperatorSession
         }
         return res;
       } catch (err) {
+        pendingApplyAbortsRef.current.delete(blockId);
+        if (isUnsentRequestError(err)) {
+          // Withdrawn while still unsent in the client queue — zero write reached the server.
+          pendingApplyPlanIdsRef.current.delete(blockId);
+          if (gen === genRef.current) {
+            setPlanStates((prev) => ({
+              ...prev,
+              [blockId]: {
+                ...prev[blockId],
+                selectedIndices: selectedOpIndices,
+                pending: false,
+                error: formatErrorMessage(err, "Request was not sent."),
+              },
+            }));
+          }
+          throw err;
+        }
         const uncertain =
           uncertainApplyPlanIdsRef.current.has(blockId) ||
           !connectedRef.current ||
@@ -775,16 +864,21 @@ export function useOperatorSession(companyId: CompanyId | null): OperatorSession
     promotingRef.current = true;
     setPromoteError(null);
     const gen = genRef.current;
+    const abortController = new AbortController();
+    pendingPromoteAbortRef.current = abortController;
     try {
       const chat = await promoteMutation.mutateAsync({
         session_id: sid,
         company_id: companyId,
+        rpcOptions: { signal: abortController.signal, connectionScoped: true },
       });
+      pendingPromoteAbortRef.current = null;
       if (gen !== genRef.current) return null;
       promotedChatIdRef.current = chat.id;
       setPromotedChatId(chat.id);
       return chat;
     } catch (err) {
+      pendingPromoteAbortRef.current = null;
       if (gen === genRef.current) {
         if (isSessionUnavailableError(err)) {
           expireSession(
@@ -792,7 +886,9 @@ export function useOperatorSession(companyId: CompanyId | null): OperatorSession
           );
           return null;
         }
-        setPromoteError(formatErrorMessage(err, "Could not continue in Chat."));
+        if (!isUnsentRequestError(err)) {
+          setPromoteError(formatErrorMessage(err, "Could not continue in Chat."));
+        }
       }
       return null;
     } finally {

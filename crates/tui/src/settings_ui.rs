@@ -1780,9 +1780,11 @@ mod tests {
         // 80x20 is the inner settings content area of an 80x24 terminal (header + keybar chrome);
         // 60x16 exercises a narrower terminal with heavier line wrapping.
         for (width, height) in [(80u16, 20u16), (60u16, 16u16)] {
-            let mut app = AppState::default();
-            app.connection = ConnectionStatus::Connected;
-            app.api_level = OPERATOR_API_LEVEL;
+            let mut app = AppState {
+                connection: ConnectionStatus::Connected,
+                api_level: OPERATOR_API_LEVEL,
+                ..Default::default()
+            };
             app.settings.section = Section::Operator;
             app.settings
                 .apply(crate::settings::SettingsResult::Operator(Ok(Box::new(

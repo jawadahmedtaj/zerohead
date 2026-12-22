@@ -519,6 +519,8 @@ describe("Command bar local flows and API level gating", () => {
     expect(classifyOperatorIntent("Q4 Launch Plan")).toBeNull();
     expect(classifyOperatorIntent("quarterly payroll archive")).toBeNull();
     expect(classifyOperatorIntent("Plan Q4 launch")).toBeNull();
+    expect(classifyOperatorIntent("Spin up docs checklist")).toBeNull();
+    expect(classifyOperatorIntent("Spin up Q4 launch")).toBeNull();
     expect(classifyOperatorIntent("billing migration checklist")).toBeNull();
     expect(classifyOperatorIntent("xyztypo")).toBeNull();
     expect(classifyOperatorIntent("why?")).toBeNull();
@@ -526,6 +528,11 @@ describe("Command bar local flows and API level gating", () => {
     expect(classifyOperatorIntent("What's running?")).toBe("question");
     expect(classifyOperatorIntent("Explain why Ada is paused")).toBe("instruction");
     expect(classifyOperatorIntent("Draft a $15 monthly budget")).toBe("instruction");
+    expect(
+      classifyOperatorIntent(
+        "Spin up a Docs team under Maya with a $25/mo budget and a Friday changelog routine",
+      ),
+    ).toBe("instruction");
 
     const pendingRecall: Array<{ id: string; query: string; folder: string }> = [];
     const { sockets, calls, emitInstall } = await renderInShell({
@@ -632,20 +639,61 @@ describe("Command bar local flows and API level gating", () => {
     expect(screen.queryByTestId("operator-panel")).toBeNull();
     expect(calls.filter((c) => c.method === "operator.ask")).toHaveLength(0);
 
-    // 4. Instruction-shaped query while recall is STILL pending does NOT auto-submit on Enter.
-    fireEvent.change(input, { target: { value: "Explain why Ada is paused" } });
+    // 4. Question AND instruction while recall is still pending do NOT auto-submit on Enter
+    //    and never trigger deferred inference once a matching note arrives.
+    fireEvent.change(input, { target: { value: "Why is Ada paused?" } });
+    expect(within(dialog).queryByTestId("operator-enter-hint")).toBeNull();
+    expect(within(dialog).getByTestId("workspace-local-empty")).toHaveTextContent(
+      "Searching notes and people…",
+    );
+    fireEvent.keyDown(input, { key: "Enter" });
+    expect(screen.queryByTestId("operator-panel")).toBeNull();
+    expect(calls.filter((c) => c.method === "operator.ask")).toHaveLength(0);
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(200);
+    });
+    const adaQReqs = pendingRecall.filter((r) => r.query === "Why is Ada paused?");
+    await act(async () => {
+      for (const req of adaQReqs) {
+        ws.replyOk(req.id, {
+          hits:
+            req.folder === "notes"
+              ? [
+                  {
+                    path: "notes/2026-12-21-ada.md",
+                    title: "Why is Ada paused?",
+                    snippet: [{ text: "Why is Ada paused?", matched: true }],
+                    score: 0.95,
+                    captured_at: 1_766_200_000_000,
+                  },
+                ]
+              : [],
+        });
+      }
+      await Promise.resolve();
+    });
+    // No deferred automatic operator.ask fired when the delayed note resolved; hint stays absent.
+    expect(calls.filter((c) => c.method === "operator.ask")).toHaveLength(0);
+    expect(within(dialog).queryByTestId("operator-enter-hint")).toBeNull();
+    expect(within(dialog).getByRole("link", { name: /Why is Ada paused\?/ })).toBeInTheDocument();
+
+    // Instruction-shaped query ("Spin up a Docs team...") while recall is pending stays local;
+    // once recall settles with zero local hits, Enter hint appears and Enter submits to Operator.
+    const spinUpPrompt =
+      "Spin up a Docs team under Maya with a $25/mo budget and a Friday changelog routine";
+    fireEvent.change(input, { target: { value: spinUpPrompt } });
     expect(within(dialog).queryByTestId("operator-enter-hint")).toBeNull();
     fireEvent.keyDown(input, { key: "Enter" });
     expect(screen.queryByTestId("operator-panel")).toBeNull();
     expect(calls.filter((c) => c.method === "operator.ask")).toHaveLength(0);
 
-    // Once recall settles with zero local hits, UI shows explicit Enter hint and Enter submits to Operator.
     await act(async () => {
       await vi.advanceTimersByTimeAsync(200);
     });
-    const explainReqs = pendingRecall.filter((r) => r.query === "Explain why Ada is paused");
+    const spinUpReqs = pendingRecall.filter((r) => r.query === spinUpPrompt);
     await act(async () => {
-      for (const req of explainReqs) ws.replyOk(req.id, { hits: [] });
+      for (const req of spinUpReqs) ws.replyOk(req.id, { hits: [] });
       await Promise.resolve();
     });
     expect(within(dialog).getByTestId("operator-enter-hint")).toHaveTextContent("Enter");
@@ -659,9 +707,7 @@ describe("Command bar local flows and API level gating", () => {
     fireEvent.keyDown(input, { key: "Enter" });
     expect(screen.getByTestId("operator-panel")).toBeInTheDocument();
     expect(calls.filter((c) => c.method === "operator.ask")).toHaveLength(1);
-    expect(calls.find((c) => c.method === "operator.ask")?.params.prompt).toBe(
-      "Explain why Ada is paused",
-    );
+    expect(calls.find((c) => c.method === "operator.ask")?.params.prompt).toBe(spinUpPrompt);
 
     // 5. Complete turn 1, then confirm explicit Ask Operator row still works for ambiguous multiword terms.
     await emitInstall("operator.completed", {
@@ -729,7 +775,17 @@ describe("Command bar local flows and API level gating", () => {
     expect(screen.queryByTestId("operator-panel")).toBeNull();
     expect(calls.filter((c) => c.method === "operator.ask")).toHaveLength(0);
 
-    // Instruction-shaped query while routines.list is still delayed stays local.
+    // Question AND instruction-shaped query while routines.list is still delayed stay local
+    // (no misleading Enter hint, zero operator.ask).
+    fireEvent.change(input, { target: { value: "Why are agents paused?" } });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(200);
+    });
+    expect(within(dialog).queryByTestId("operator-enter-hint")).toBeNull();
+    fireEvent.keyDown(input, { key: "Enter" });
+    expect(screen.queryByTestId("operator-panel")).toBeNull();
+    expect(calls.filter((c) => c.method === "operator.ask")).toHaveLength(0);
+
     fireEvent.change(input, { target: { value: "Explain our release routine" } });
     await act(async () => {
       await vi.advanceTimersByTimeAsync(200);
@@ -1194,8 +1250,10 @@ describe("Operator streaming, cancel, multi-turn, promote, and proposal apply/dr
     const dialog = await screen.findByRole("dialog", { name: "Search workspace" });
     const input = within(dialog).getByRole("searchbox");
 
-    // Natural-language Enter opens Operator mode inside the same drawer.
-    await user.type(input, "Why are agents paused right now?{Enter}");
+    // Natural-language question Enter opens Operator mode once local lookups settle.
+    await user.type(input, "Why are agents paused right now?");
+    await within(dialog).findByTestId("operator-enter-hint");
+    await user.keyboard("{Enter}");
     expect(await screen.findByTestId("operator-panel")).toBeInTheDocument();
     expect(pendingAsks).toHaveLength(1);
 
@@ -1917,5 +1975,303 @@ describe("Operator streaming, cancel, multi-turn, promote, and proposal apply/dr
     expect(within(panel).getByTestId("operator-live-announcement")).toHaveTextContent(
       "Operator response complete with 1 card.",
     );
+  });
+
+  it("preserves uncertain Apply warning and disabled controls if a follow-up hits 'Operator session or plan unavailable.' after an Apply timeout", async () => {
+    const user = userEvent.setup();
+    let askNum = 0;
+    const { calls, emitInstall } = await renderInShell({
+      entry: "/",
+      routes: ROUTES,
+      serverApiLevel: OPERATOR_API_LEVEL,
+      handlers: {
+        "companies.list": () => ({ companies: [COMPANY] }),
+        "agents.list": () => ({ agents: [ADA] }),
+        "operator.config_get": () => ENABLED_CONFIG,
+        "operator.ask": (params) => {
+          askNum += 1;
+          if (askNum === 1) return { session_id: "sess-to-exp", turn_id: "turn-1" };
+          if (params.session_id === "sess-to-exp") {
+            throw new RpcFailure("conflict", "Operator session or plan unavailable.");
+          }
+          return { session_id: "sess-after", turn_id: "turn-2" };
+        },
+        "operator.apply_plan": () => {
+          throw new RpcFailure(
+            "internal",
+            "Request operator.apply_plan timed out. Your change may have been saved — check the latest state before retrying.",
+          );
+        },
+      },
+    });
+
+    await user.click(await screen.findByTestId("home-ask-plan-toggle"));
+    const panel = await screen.findByTestId("operator-panel");
+    await user.type(within(panel).getByRole("textbox"), "Draft budget{Enter}");
+    await emitInstall("operator.completed", {
+      session_id: "sess-to-exp",
+      turn_id: "turn-1",
+      company_id: COMPANY.id,
+      text: "Ready.",
+      blocks: [makeProposalBlock("plan-to-exp", "active")],
+    });
+
+    // 1. Apply times out -> card becomes visibly uncertain and disabled.
+    const card = within(panel).getByTestId("ui-block-plan-to-exp");
+    await user.click(within(card).getByRole("button", { name: "Apply 2 changes" }));
+    expect(await within(card).findByTestId("proposal-uncertain-outcome")).toBeInTheDocument();
+    expect(calls.filter((c) => c.method === "operator.apply_plan")).toHaveLength(1);
+
+    // 2. Follow-up triggers session-unavailable conflict -> expireSession runs -> uncertain warning MUST persist.
+    await user.type(within(panel).getByRole("textbox"), "Check status{Enter}");
+    expect(await within(panel).findByTestId("operator-session-expired")).toBeInTheDocument();
+    expect(within(card).getByTestId("proposal-uncertain-outcome")).toBeInTheDocument();
+    expect(card).toHaveAttribute("data-status", "uncertain");
+    expect(within(card).queryByText("Proposal expired")).toBeNull();
+    expect(within(card).queryByRole("button", { name: /Apply/ })).toBeNull();
+    for (const cb of within(card).getAllByRole("checkbox")) {
+      expect(cb).toBeDisabled();
+    }
+    expect(calls.filter((c) => c.method === "operator.apply_plan")).toHaveLength(1);
+  });
+
+  it("blocks Enter inference while tasks, agents, or companies are delayed and on immediate company switch, while explicit Ask / Plan still works", async () => {
+    const user = userEvent.setup();
+    const secondCompany: Company = { id: "comp-2", name: "Beta Labs", created_at: 2, updated_at: 2 };
+    const { calls } = await renderInShell({
+      entry: "/",
+      routes: ROUTES,
+      serverApiLevel: OPERATOR_API_LEVEL,
+      companies: [COMPANY, secondCompany],
+      handlers: {
+        "companies.list": () => ({ companies: [COMPANY, secondCompany] }),
+        "agents.list": (params) =>
+          params.company_id === "comp-2" ? NEVER_ANSWERED : { agents: [ADA] },
+        "tasks.list": (params) =>
+          params.company_id === "comp-2" ? NEVER_ANSWERED : { tasks: [] },
+        "routines.list": () => ({ routines: [] }),
+        "connectors.list": () => ({ connectors: [] }),
+        "memory.list": () => ({ pages: [] }),
+        "memory.search": () => ({ hits: [] }),
+        "operator.config_get": () => ENABLED_CONFIG,
+        "operator.ask": () => ({ session_id: "sess-sw", turn_id: "turn-sw-1" }),
+      },
+    });
+
+    // Switch to Beta Labs where tasks.list & agents.list are delayed (pending).
+    fireEvent.keyDown(window, { key: "k", ctrlKey: true });
+    const dialog1 = await screen.findByRole("dialog", { name: "Search workspace" });
+    await user.type(within(dialog1).getByRole("searchbox"), "Beta Labs{Enter}");
+    expect(window.localStorage.getItem("zerohead.active_company_id")).toBe("comp-2");
+
+    // Immediately open Ctrl+K in Beta Labs and type a question matching a potential pending task title.
+    fireEvent.keyDown(window, { key: "k", ctrlKey: true });
+    const dialog2 = await screen.findByRole("dialog", { name: "Search workspace" });
+    const input2 = within(dialog2).getByRole("searchbox");
+    await user.type(input2, "Why is billing blocked?");
+    expect(within(dialog2).queryByTestId("operator-enter-hint")).toBeNull();
+    expect(within(dialog2).getByTestId("workspace-local-empty")).toHaveTextContent(
+      "Searching workspace…",
+    );
+    await user.keyboard("{Enter}");
+    expect(screen.queryByTestId("operator-panel")).toBeNull();
+    expect(calls.filter((c) => c.method === "operator.ask")).toHaveLength(0);
+
+    // Explicit Ask / Plan button still works even while local lists are loading.
+    await user.click(within(dialog2).getByTestId("command-bar-ask-plan"));
+    expect(await screen.findByTestId("operator-panel")).toBeInTheDocument();
+    await waitFor(() =>
+      expect(calls.filter((c) => c.method === "operator.ask")).toHaveLength(1),
+    );
+  });
+
+  it("withdraws unsent queued operator.ask under Connect backpressure (maxInFlight: 1) on Stop, Reset, and disconnect without leaking inference on either socket", async () => {
+    async function mountBackpressureHarness() {
+      window.localStorage.setItem("zerohead.device_token", "tok-bp");
+      window.localStorage.setItem("zerohead.active_company_id", COMPANY.id);
+      const sockets: FakeWebSocket[] = [];
+      const sentOnSocket: Array<Array<{ id: string; method: string; params?: unknown }>> = [];
+      const heldCapacity: Array<{ socket: FakeWebSocket; id: string }> = [];
+      let blockNextNonAuth = false;
+
+      const RELAY_DEVICE = "connect-device-1";
+      const client = new ZeroheadClient({
+        url: "https://connect.test",
+        relay: { deviceId: RELAY_DEVICE, maxInFlight: 1 },
+        baseReconnectMs: 20,
+        maxReconnectMs: 50,
+        jitterRatio: 0,
+        createSocket: () => {
+          const ws = new FakeWebSocket();
+          const idx = sockets.length;
+          sockets.push(ws);
+          sentOnSocket.push([]);
+          ws.onSend = (frame, socket) => {
+            sentOnSocket[idx]!.push({
+              id: frame.id,
+              method: frame.method,
+              params: frame.params,
+            });
+            if (frame.method === "connect.status") {
+              socket.replyOk(frame.id, {
+                status: { linked: true, relay: "online", devices: [] },
+                server: { version: "0.1.0", api_level: OPERATOR_API_LEVEL, min_app_level: 1 },
+              });
+              return;
+            }
+            if (frame.method === "devices.list") {
+              socket.replyOk(frame.id, {
+                devices: [{ ...SAMPLE_DEVICE, connect_device_id: RELAY_DEVICE }],
+              });
+              return;
+            }
+            if (frame.method === "operator.config_get") {
+              socket.replyOk(frame.id, ENABLED_CONFIG);
+              return;
+            }
+            if (blockNextNonAuth && frame.method === "companies.list") {
+              heldCapacity.push({ socket, id: frame.id });
+              return;
+            }
+            if (frame.method === "companies.list") {
+              socket.replyOk(frame.id, { companies: [COMPANY] });
+              return;
+            }
+            socket.replyOk(frame.id, {});
+          };
+          return ws;
+        },
+      });
+
+      const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+      const view = render(
+        <QueryClientProvider client={queryClient}>
+          <ApiProvider client={client} hosted>
+            <MemoryRouter initialEntries={["/"]}>
+              <Routes>
+                <Route
+                  path="*"
+                  element={
+                    <WorkspaceBar
+                      companyId={COMPANY.id}
+                      companyName={COMPANY.name}
+                      navigation={[]}
+                      agents={[ADA]}
+                      tasks={[]}
+                    />
+                  }
+                />
+              </Routes>
+            </MemoryRouter>
+          </ApiProvider>
+        </QueryClientProvider>,
+      );
+
+      await act(async () => {
+        sockets[sockets.length - 1]!.triggerOpen();
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+
+      const holdCapacity = () => {
+        blockNextNonAuth = true;
+        void client.rpc("companies.list").catch(() => {});
+        expect(heldCapacity.length).toBeGreaterThanOrEqual(1);
+      };
+      const releaseCapacity = async () => {
+        blockNextNonAuth = false;
+        await act(async () => {
+          for (const h of heldCapacity.splice(0)) {
+            h.socket.replyOk(h.id, { companies: [COMPANY] });
+          }
+          await Promise.resolve();
+          await Promise.resolve();
+        });
+      };
+
+      return { view, client, sockets, sentOnSocket, holdCapacity, releaseCapacity };
+    }
+
+    const user = userEvent.setup();
+
+    // Case A: Stop withdraws queued operator.ask before capacity frees -> zero asks sent, clean Stopped UI.
+    {
+      const h = await mountBackpressureHarness();
+      fireEvent.keyDown(window, { key: "k", ctrlKey: true });
+      await user.click(await screen.findByTestId("command-bar-ask-plan"));
+      const panel = await screen.findByTestId("operator-panel");
+      h.holdCapacity();
+
+      await user.type(within(panel).getByRole("textbox"), "Queued question stop{Enter}");
+      expect(within(panel).getByTestId("operator-turn-streaming")).toBeInTheDocument();
+      await user.click(within(panel).getByRole("button", { name: "Stop" }));
+      await h.releaseCapacity();
+
+      expect(await within(panel).findByText("Stopped.")).toBeInTheDocument();
+      expect(within(panel).getByTestId("operator-turn-counter")).toHaveTextContent("0 / 6 turns");
+      expect(within(panel).getByRole("textbox")).not.toBeDisabled();
+      expect(
+        h.sentOnSocket.flat().filter((f) => f.method === "operator.ask"),
+      ).toHaveLength(0);
+      h.view.unmount();
+    }
+
+    // Case B: Reset withdraws queued operator.ask before capacity frees -> zero asks sent, clean reset UI.
+    {
+      const h = await mountBackpressureHarness();
+      fireEvent.keyDown(window, { key: "k", ctrlKey: true });
+      await user.click(await screen.findByTestId("command-bar-ask-plan"));
+      const panel = await screen.findByTestId("operator-panel");
+      h.holdCapacity();
+
+      await user.type(within(panel).getByRole("textbox"), "Queued question reset{Enter}");
+      expect(within(panel).getByTestId("operator-turn-streaming")).toBeInTheDocument();
+      await user.click(within(panel).getByRole("button", { name: "Reset" }));
+      await h.releaseCapacity();
+
+      expect(within(panel).queryByTestId("operator-turn-streaming")).toBeNull();
+      expect(within(panel).getByTestId("operator-turn-counter")).toHaveTextContent("0 / 6 turns");
+      expect(within(panel).getByRole("textbox")).not.toBeDisabled();
+      expect(
+        h.sentOnSocket.flat().filter((f) => f.method === "operator.ask"),
+      ).toHaveLength(0);
+      h.view.unmount();
+    }
+
+    // Case C: Disconnect while operator.ask is queued -> reconnect on socket #2 -> zero asks sent on EITHER socket.
+    {
+      const h = await mountBackpressureHarness();
+      fireEvent.keyDown(window, { key: "k", ctrlKey: true });
+      await user.click(await screen.findByTestId("command-bar-ask-plan"));
+      const panel = await screen.findByTestId("operator-panel");
+      h.holdCapacity();
+
+      await user.type(within(panel).getByRole("textbox"), "Queued question disconnect{Enter}");
+      expect(within(panel).getByTestId("operator-turn-streaming")).toBeInTheDocument();
+
+      await act(async () => {
+        h.sockets[0]!.triggerClose({ code: 1006, reason: "network" });
+        await new Promise((r) => setTimeout(r, 80));
+      });
+      expect(h.sockets.length).toBeGreaterThanOrEqual(2);
+      await act(async () => {
+        h.sockets[1]!.triggerOpen();
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+
+      expect(within(panel).getByRole("alert")).toHaveTextContent(
+        /Connection lost before request was sent\. Your request was not sent\./,
+      );
+      expect(within(panel).getByTestId("operator-turn-counter")).toHaveTextContent("0 / 6 turns");
+      expect(within(panel).getByRole("textbox")).not.toBeDisabled();
+      expect(
+        h.sentOnSocket[0]!.filter((f) => f.method === "operator.ask"),
+      ).toHaveLength(0);
+      expect(
+        h.sentOnSocket[1]!.filter((f) => f.method === "operator.ask"),
+      ).toHaveLength(0);
+      h.view.unmount();
+    }
   });
 });
