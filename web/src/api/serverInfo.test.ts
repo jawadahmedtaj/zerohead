@@ -9,6 +9,7 @@ import {
   hasSlashCommands,
   hasSlashDispatch,
   hasVoiceSetup,
+  hasTrackers,
 } from "./serverInfo";
 
 it.each([
@@ -21,6 +22,7 @@ it.each([
   ["slash dispatch", 59, hasSlashDispatch],
   ["instance settings", 60, hasInstanceSettings],
   ["voice setup", 61, hasVoiceSetup],
+  ["project trackers", 67, hasTrackers],
 ] as const)("enables %s starting at API level %i", (_, level, supported) => {
   const server = { version: null, apiLevel: level, minAppLevel: 1 };
   expect(supported(null)).toBe(false);

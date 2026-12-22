@@ -167,7 +167,9 @@ use crate::ids::{AttachmentId, DeviceId, RemoteId, StandaloneChatId, StandaloneC
 /// `browser.policy_{get,set}`, `browser.profile_reset`, `browser.sessions`), and `browser_enabled`
 /// on agent create/update RPCs (`plan/49`).
 /// 63: owner-only personal tasks, explicit work delegation and personal todo capture.
-pub const API_LEVEL: u32 = 63;
+/// 67: direct company project trackers.
+pub const API_LEVEL: u32 = 67;
+pub const TRACKERS_API_LEVEL: u32 = 67;
 
 pub const PERSONAL_TODOS_API_LEVEL: u32 = 63;
 

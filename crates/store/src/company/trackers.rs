@@ -39,7 +39,7 @@ fn integration(r: &Row<'_>) -> rusqlite::Result<TrackerIntegration> {
             rusqlite::types::ValueRef::Null
         ),
         webhook_enabled: enabled,
-        webhook_path_hint: enabled.then(|| "/trackers/webhooks/••••".into()),
+        webhook_path_hint: enabled.then(|| "/api/webhooks/trackers/••••".into()),
         sync_mode: get_enum(r, "sync_mode")?,
         poll_interval_s: r.get("poll_interval_s")?,
         pull_enabled: r.get("pull_enabled")?,
@@ -113,6 +113,17 @@ impl CompanyDb {
     /// Insert or edit settings without overwriting the poller's cursor or result.
     /// The kind and workspace are immutable. A replacement target needs a new integration.
     pub fn save_tracker(&self, stored: &StoredTracker, new_token: Option<&str>) -> Result<()> {
+        self.configure_tracker(stored, new_token, None, false)
+    }
+
+    /// Commit the settings, optional full mapping replacement, revocation and audit together.
+    pub fn configure_tracker(
+        &self,
+        stored: &StoredTracker,
+        new_token: Option<&str>,
+        mappings: Option<&[TrackerMapping]>,
+        revoke: bool,
+    ) -> Result<()> {
         let i = &stored.integration;
         let mut conn = self.conn();
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -131,7 +142,10 @@ impl CompanyDb {
                 |r| r.get::<_, String>(0),
             )
             .optional()?;
-        if previous.is_some_and(|old| old != stored.sealed_credentials) {
+        if previous
+            .as_ref()
+            .is_some_and(|old| revoke || *old != stored.sealed_credentials)
+        {
             revoke_writes(&tx, &i.id)?;
         }
         changed(tx.execute(
@@ -164,6 +178,31 @@ impl CompanyDb {
                 now_ms()
             ],
         )?)?;
+        if let Some(rows) = mappings {
+            tx.execute(
+                "DELETE FROM tracker_mappings WHERE integration_id=?",
+                [i.id.as_str()],
+            )?;
+            for row in rows {
+                if row.integration_id != i.id {
+                    return Err(StoreError::Invalid("wrong tracker mapping".into()));
+                }
+                Self::upsert_mapping(&tx, row)?;
+            }
+        }
+        tasks::insert_activity(
+            &tx,
+            &Actor::User,
+            if previous.is_some() {
+                "tracker.updated"
+            } else {
+                "tracker.created"
+            },
+            "tracker",
+            i.id.as_str(),
+            json!({}),
+            now_ms(),
+        )?;
         tx.commit()?;
         Ok(())
     }
@@ -174,6 +213,19 @@ impl CompanyDb {
             .prepare("SELECT * FROM tracker_integrations ORDER BY id")?
             .query_map([], integration)?
             .collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// One query per company and tick. A malformed integration must not hide its peers.
+    pub fn tracker_schedule(&self) -> Result<Vec<(TrackerIntegration, bool)>> {
+        let conn = self.conn();
+        let mut stmt = conn.prepare(
+            "SELECT i.*, EXISTS(SELECT 1 FROM tracker_task_links l JOIN tracker_outbox o
+                ON o.link_id=l.id WHERE l.integration_id=i.id) AS has_edits
+             FROM tracker_integrations i
+             WHERE pull_enabled OR push_status_enabled OR push_comments_enabled ORDER BY id",
+        )?;
+        let rows = stmt.query_map([], |r| Ok((integration(r)?, r.get("has_edits")?)))?;
+        Ok(rows.filter_map(std::result::Result::ok).collect())
     }
 
     pub fn stored_tracker(&self, id: &TrackerIntegrationId) -> Result<StoredTracker> {
@@ -203,10 +255,59 @@ impl CompanyDb {
     }
 
     pub fn delete_tracker(&self, id: &TrackerIntegrationId) -> Result<()> {
-        changed(
-            self.conn()
-                .execute("DELETE FROM tracker_integrations WHERE id=?", [id.as_str()])?,
-        )
+        let mut conn = self.conn();
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        changed(tx.execute("DELETE FROM tracker_integrations WHERE id=?", [id.as_str()])?)?;
+        tasks::insert_activity(
+            &tx,
+            &Actor::User,
+            "tracker.deleted",
+            "tracker",
+            id.as_str(),
+            json!({}),
+            now_ms(),
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn tracker_views(&self, id: Option<&TrackerIntegrationId>) -> Result<Vec<TrackerView>> {
+        let conn = self.conn();
+        let mut views = std::collections::BTreeMap::new();
+        let id = id.map(TrackerIntegrationId::as_str);
+        let mut query = conn.prepare(
+            "SELECT i.*, count(l.id) AS linked,
+                count(*) FILTER (WHERE l.sync_state='pending_approval') AS pending,
+                count(*) FILTER (WHERE l.last_error IS NOT NULL) AS failed
+             FROM tracker_integrations i LEFT JOIN tracker_task_links l ON l.integration_id=i.id
+             WHERE ?1 IS NULL OR i.id=?1 GROUP BY i.id ORDER BY i.id",
+        )?;
+        for row in query.query_map([id], |r| {
+            let integration = integration(r)?;
+            Ok(TrackerView {
+                enabled: integration.enabled(),
+                linked_task_count: r.get("linked")?,
+                pending_task_count: r.get("pending")?,
+                failed_task_count: r.get("failed")?,
+                last_report: None,
+                webhook_path: integration.webhook_path_hint.clone(),
+                integration,
+                mappings: vec![],
+            })
+        })? {
+            let view = row?;
+            views.insert(view.integration.id.clone(), view);
+        }
+        let mut query = conn.prepare(
+            "SELECT * FROM tracker_mappings WHERE ?1 IS NULL OR integration_id=?1 ORDER BY id",
+        )?;
+        for row in query.query_map([id], mapping)? {
+            let m = row?;
+            if let Some(view) = views.get_mut(&m.integration_id) {
+                view.mappings.push(m);
+            }
+        }
+        Ok(views.into_values().collect())
     }
 
     pub fn record_tracker_pull(
@@ -221,7 +322,11 @@ impl CompanyDb {
         };
         changed(self.conn().execute(
             "UPDATE tracker_integrations SET sync_cursor=coalesce(?2,sync_cursor),
-            last_synced_at=?3,last_sync_status=?4,last_error=?5 WHERE id=?1 AND updated_at=?6",
+            last_synced_at=?3,last_sync_status=CASE WHEN ?5 IS NULL AND EXISTS
+                (SELECT 1 FROM tracker_task_links WHERE integration_id=?1 AND last_error IS NOT NULL)
+                THEN 'error' ELSE ?4 END,
+            last_error=coalesce(?5,(SELECT last_error FROM tracker_task_links WHERE integration_id=?1 AND last_error IS NOT NULL LIMIT 1))
+            WHERE id=?1 AND updated_at=?6",
             params![id.as_str(), cursor, now_ms(), status, error, revision],
         )?)
     }
@@ -229,6 +334,12 @@ impl CompanyDb {
     pub fn save_tracker_mapping(&self, m: &TrackerMapping) -> Result<()> {
         let mut conn = self.conn();
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        Self::upsert_mapping(&tx, m)?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    fn upsert_mapping(tx: &Connection, m: &TrackerMapping) -> Result<()> {
         changed(tx.execute(
             "INSERT INTO tracker_mappings(id,integration_id,external_container_id,external_container_name,
             external_container_kind,project_id,assignee_agent_id,assignee_team_id,default_priority,status_map_override_json,created_at,updated_at)
@@ -254,7 +365,7 @@ impl CompanyDb {
             "UPDATE tracker_integrations SET sync_cursor=NULL,last_synced_at=NULL,updated_at=updated_at+1 WHERE id=?",
             [m.integration_id.as_str()],
         )?;
-        tx.commit()?;
+
         Ok(())
     }
 
@@ -305,24 +416,64 @@ impl CompanyDb {
     }
 
     pub fn tracker_summaries(&self, task: &TaskId) -> Result<Vec<TaskTrackerLinkSummary>> {
+        Ok(self
+            .tracker_links(Some(std::slice::from_ref(task)))?
+            .links
+            .remove(task)
+            .unwrap_or_default())
+    }
+
+    pub fn tracker_links(&self, ids: Option<&[TaskId]>) -> Result<TrackerLinksResult> {
         let conn = self.conn();
-        Ok(conn
-            .prepare("SELECT l.*,coalesce(l.last_pushed_status,l.external_status) AS effective_status,i.name,i.kind FROM tracker_task_links l JOIN tracker_integrations i ON i.id=l.integration_id WHERE l.task_id=? ORDER BY l.id")?
-            .query_map([task.as_str()], |r| {
-                Ok(TaskTrackerLinkSummary {
-                    integration_id: get_id(r, "integration_id")?,
-                    kind: get_enum(r, "kind")?,
-                    integration_name: r.get("name")?,
-                    external_id: r.get("external_id")?,
-                    external_key: r.get("external_key")?,
-                    external_url: r.get("external_url")?,
-                    external_status: r.get("effective_status")?,
-                    sync_state: get_enum(r, "sync_state")?,
-                    last_error: r.get("last_error")?,
-                    last_synced_at: r.get("last_synced_at")?,
-                })
+        let filter = ids.map(|v| encode(&v)).transpose()?;
+        if let Some(ids) = ids {
+            let count: i64 = conn.query_row(
+                "SELECT count(*) FROM tasks WHERE id IN (SELECT value FROM json_each(?))",
+                [&filter],
+                |r| r.get(0),
+            )?;
+            if count != ids.iter().collect::<std::collections::HashSet<_>>().len() as i64 {
+                return Err(StoreError::Invalid("Unknown task".into()));
+            }
+        }
+        let mut links = std::collections::BTreeMap::new();
+        // Keep the filtered query indexable even for a single task in a large company.
+        let predicate = if filter.is_some() {
+            "l.task_id IN (SELECT value FROM json_each(?1))"
+        } else {
+            "?1 IS NULL"
+        };
+        let mut stmt=conn.prepare(&format!(
+            "SELECT l.*,coalesce(l.last_pushed_status,l.external_status) AS effective_status,i.name,i.kind FROM tracker_task_links l JOIN tracker_integrations i ON i.id=l.integration_id
+             WHERE {predicate} ORDER BY l.id LIMIT 5001"
+        ))?;
+        for (index, row) in stmt
+            .query_map([filter], |r| {
+                Ok((
+                    get_id(r, "task_id")?,
+                    TaskTrackerLinkSummary {
+                        integration_id: get_id(r, "integration_id")?,
+                        kind: get_enum(r, "kind")?,
+                        integration_name: r.get("name")?,
+                        external_id: r.get("external_id")?,
+                        external_key: r.get("external_key")?,
+                        external_url: r.get("external_url")?,
+                        external_status: r.get("effective_status")?,
+                        sync_state: get_enum(r, "sync_state")?,
+                        last_error: r.get("last_error")?,
+                        last_synced_at: r.get("last_synced_at")?,
+                    },
+                ))
             })?
-            .collect::<rusqlite::Result<_>>()?)
+            .enumerate()
+        {
+            if index >= 5000 {
+                return Err(StoreError::Invalid("Request fewer tasks".into()));
+            }
+            let (id, summary) = row?;
+            links.entry(id).or_insert_with(Vec::new).push(summary);
+        }
+        Ok(TrackerLinksResult { links })
     }
 
     pub fn save_tracker_link(&self, l: &TrackerTaskLink) -> Result<()> {
@@ -576,7 +727,7 @@ fn revoke_writes(tx: &rusqlite::Transaction<'_>, id: &TrackerIntegrationId) -> R
         params![now, id.as_str()],
     )?;
     tx.execute(
-        "UPDATE approvals SET used_at=?1,status='rejected',decided_at=?1,updated_at=?1,decided_by='system',reason='Tracker credentials changed'
+        "UPDATE approvals SET used_at=?1,status='rejected',decided_at=?1,updated_at=?1,decided_by='system',reason='Tracker configuration changed'
         WHERE used_at IS NULL AND status IN ('pending','approved') AND tracker_link_id IN (SELECT id FROM tracker_task_links WHERE integration_id=?2)",
         params![now, id.as_str()],
     )?;
@@ -820,6 +971,7 @@ impl CompanyDb {
         id: &TrackerTaskLinkId,
         request: &TrackerWriteRequest,
         hash: &str,
+        approval: Option<&ApprovalId>,
         receipt: std::result::Result<Option<&str>, &str>,
         external_updated_at: Option<i64>,
     ) -> Result<()> {
@@ -863,13 +1015,16 @@ impl CompanyDb {
                 "tracker.write_failed"
             }
         };
+        if receipt.is_err() {
+            tx.execute("UPDATE tracker_integrations SET last_sync_status='error',last_error='Tracker write failed' WHERE id=?",[request.integration_id.as_str()])?;
+        }
         tasks::insert_activity(
             &tx,
             &request.actor,
             action,
             "task",
             request.task_id.as_str(),
-            json!({"link_id":id}),
+            json!({"link_id":id,"approval_id":approval}),
             now,
         )?;
         tx.commit()?;

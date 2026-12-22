@@ -9,6 +9,9 @@ publish.workspace = true
 [lints]
 workspace = true
 
+[features]
+test-trackers = ["zerohead-trackers/test-support"]
+
 [dependencies]
 zerohead-trackers.workspace = true
 zerohead-connectors.workspace = true

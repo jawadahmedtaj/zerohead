@@ -129,6 +129,8 @@ pub fn default_device_name() -> String {
 
 fn http_agent() -> ureq::Agent {
     ureq::Agent::config_builder()
+        .proxy(None)
+        .max_redirects(0)
         .timeout_global(Some(HTTP_TIMEOUT))
         .http_status_as_error(false)
         .build()

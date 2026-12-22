@@ -14,6 +14,21 @@ use crate::run_event::RunLogEntry;
 #[serde(tag = "event", content = "data")]
 #[ts(export)]
 pub enum Event {
+    #[serde(rename = "tracker.updated")]
+    TrackerUpdated {
+        integration_id: TrackerIntegrationId,
+    },
+    #[serde(rename = "tracker.deleted")]
+    TrackerDeleted {
+        integration_id: TrackerIntegrationId,
+    },
+    #[serde(rename = "tracker.synced")]
+    TrackerSynced {
+        integration_id: TrackerIntegrationId,
+        report: crate::TrackerSyncReport,
+    },
+    #[serde(rename = "approval.updated")]
+    ApprovalUpdated { approval_id: ApprovalId },
     #[serde(rename = "company.created")]
     CompanyCreated { company: Company },
     #[serde(rename = "company.updated")]

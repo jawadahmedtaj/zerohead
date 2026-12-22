@@ -4644,6 +4644,7 @@ version = "0.25.1"
 dependencies = [
  "anyhow",
  "async-trait",
+ "axum",
  "base64 0.22.1",
  "clap",
  "etcetera",
@@ -4882,6 +4883,7 @@ dependencies = [
  "zerohead-runner",
  "zerohead-server",
  "zerohead-store",
+ "zerohead-trackers",
  "zerohead-update",
  "zeroize",
  "zip",

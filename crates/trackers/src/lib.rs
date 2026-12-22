@@ -38,29 +38,13 @@ type Result<T> = std::result::Result<T, TrackerError>;
 pub struct TrackerAuth {
     pub kind: TrackerAuthKind,
     pub token: Secret,
+    /// Used only to reject reflected provider content. Never sent to the provider.
+    pub webhook_secret: Option<Secret>,
 }
 
-#[derive(Debug)]
-pub struct TrackerWorkspaceInfo {
-    pub id: String,
-    pub name: String,
-}
-
-#[derive(Debug, Clone)]
-pub struct TrackerTargetState {
-    pub id: String,
-    pub name: String,
-    pub state_type: Option<String>,
-}
-
-#[derive(Debug)]
-pub struct TrackerContainer {
-    pub id: String,
-    pub name: String,
-    pub kind: String,
-    pub workspace_id: String,
-    pub states: Vec<TrackerTargetState>,
-}
+pub use zerohead_core::{
+    TrackerContainer, TrackerParent, TrackerTargetState, TrackerWorkspaceInfo,
+};
 
 pub struct TrackerPullScope {
     pub workspace_id: String,
@@ -225,7 +209,12 @@ impl Transport {
             bytes.extend_from_slice(&chunk);
         }
         let value = serde_json::from_slice(&bytes).map_err(|_| TrackerError::Invalid)?;
-        if auth.token.reflected_in(&value) {
+        if auth.token.reflected_in(&value)
+            || auth
+                .webhook_secret
+                .as_ref()
+                .is_some_and(|s| s.reflected_in(&value))
+        {
             return Err(TrackerError::Invalid);
         }
         Ok(value)

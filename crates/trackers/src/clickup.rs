@@ -45,7 +45,7 @@ impl ClickUp {
     async fn lists(
         &self,
         auth: &TrackerAuth,
-        workspace: &str,
+        parents: &[TrackerParent],
         parent: &str,
         budget: &mut usize,
         containers: &mut Vec<TrackerContainer>,
@@ -68,7 +68,8 @@ impl ClickUp {
                 id,
                 name: field(list, "name")?,
                 kind: "list".into(),
-                workspace_id: workspace.into(),
+                workspace_id: parents[0].id.clone(),
+                parents: parents.to_vec(),
                 states,
             });
         }
@@ -127,7 +128,11 @@ impl TrackerProvider for ClickUp {
         let team = array(&data["teams"])?
             .first()
             .ok_or(TrackerError::Invalid)?;
+        let viewer = self.get(auth, "/user", &mut budget).await?;
         Ok(TrackerWorkspaceInfo {
+            viewer_label: field(&viewer["user"], "username")
+                .or_else(|_| field(&viewer["user"], "id"))
+                .ok(),
             id: field(team, "id")?,
             name: field(team, "name")?,
         })
@@ -147,16 +152,26 @@ impl TrackerProvider for ClickUp {
                 )
                 .await?;
             for space in array(&spaces["spaces"])? {
+                let location = |v: &Value| -> Result<TrackerParent> {
+                    let id = field(v, "id")?;
+                    Ok(TrackerParent {
+                        name: field(v, "name").unwrap_or_else(|_| id.clone()),
+                        id,
+                    })
+                };
+                let mut parents = vec![location(team)?, location(space)?];
                 let parent = format!("/space/{}", segment(&field(space, "id")?)?);
                 let folders = self
                     .get(auth, &format!("{parent}/folder"), &mut budget)
                     .await?;
                 for folder in array(&folders["folders"])? {
                     let path = format!("/folder/{}", segment(&field(folder, "id")?)?);
-                    self.lists(auth, &workspace, &path, &mut budget, &mut containers)
+                    parents.push(location(folder)?);
+                    self.lists(auth, &parents, &path, &mut budget, &mut containers)
                         .await?;
+                    parents.pop();
                 }
-                self.lists(auth, &workspace, &parent, &mut budget, &mut containers)
+                self.lists(auth, &parents, &parent, &mut budget, &mut containers)
                     .await?;
             }
         }

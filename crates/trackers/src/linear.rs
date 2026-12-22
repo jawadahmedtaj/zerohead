@@ -91,13 +91,16 @@ impl TrackerProvider for Linear {
         let data = self
             .query(
                 auth,
-                "query Viewer { viewer { id organization { id name } } }",
+                "query Viewer { viewer { id name organization { id name } } }",
                 json!({}),
                 &mut budget,
             )
             .await?;
         let org = &data["viewer"]["organization"];
         Ok(TrackerWorkspaceInfo {
+            viewer_label: field(&data["viewer"], "name")
+                .or_else(|_| field(&data["viewer"], "id"))
+                .ok(),
             id: field(org, "id")?,
             name: field(org, "name")?,
         })
@@ -133,6 +136,7 @@ impl TrackerProvider for Linear {
                     .map(state)
                     .collect::<Result<_>>()?;
                 containers.push(TrackerContainer {
+                    parents: vec![],
                     id,
                     name: field(&row, "name")?,
                     kind: kind.into(),

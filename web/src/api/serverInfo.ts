@@ -633,3 +633,9 @@ export const PERSONAL_TODOS_API_LEVEL = 63;
 export function hasPersonalTodos(server: ServerInfo | null): boolean {
   return (server?.apiLevel ?? 0) >= PERSONAL_TODOS_API_LEVEL;
 }
+
+export const TRACKERS_API_LEVEL = 67;
+
+export function hasTrackers(server: ServerInfo | null): boolean {
+  return (server?.apiLevel ?? 0) >= TRACKERS_API_LEVEL;
+}

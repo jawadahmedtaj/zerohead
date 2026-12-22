@@ -52,6 +52,7 @@ case ",${server_line##*|}," in
   *,test-openrouter,*) echo "the release program would be built with zerohead-server's test-openrouter: $server_line" >&2; exit 1 ;;
 esac
 case ",${server_line##*|}," in
+  *,test-trackers,*) echo "tracker test support is enabled" >&2; exit 1 ;;
   *,test-chat,*) echo "the release program would be built with zerohead-server's test-chat: $server_line" >&2; exit 1 ;;
 esac
 [ -n "$connectors_line" ] || { echo "the release program does not depend on zerohead-connectors" >&2; exit 1; }

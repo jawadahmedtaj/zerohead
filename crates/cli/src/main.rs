@@ -11,6 +11,7 @@ mod harness;
 mod service;
 #[cfg(feature = "test-update")]
 mod test_update;
+mod tracker;
 mod update;
 #[cfg(test)]
 #[path = "../../update/tests/common/mod.rs"]
@@ -139,6 +140,11 @@ enum Command {
     Chat {
         #[command(subcommand)]
         action: chat::ChatAction,
+    },
+    /// Inspect or sync company project trackers through the local server.
+    Tracker {
+        #[command(subcommand)]
+        action: tracker::Action,
     },
     /// Check voice transcription readiness and install `whisper-cli` or GGML models locally.
     Voice {
@@ -462,6 +468,9 @@ fn main() -> Result<()> {
             HarnessAction::Disconnect { name } => harness::disconnect(&home, name),
         },
         Command::Chat { action } => chat::run(&home, action),
+        Command::Tracker { action } => {
+            tracker::run(&home, local_address(cli.bind, cli.port), action)
+        }
         Command::Voice { action } => voice::run(&home, action),
         Command::Browser { action } => browser::run(&home, action),
         Command::Company { action } => match action {
