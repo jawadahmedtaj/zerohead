@@ -1,6 +1,6 @@
 # 46. Agentic GUI — Phased Implementation Plan
 
-> **Status:** Phase 1 backend (§§4.1–4.5) implemented at API level 64. Rendering and later phases remain planned. Covers all proposed directions — **Phase 1** (Schema-Driven Interactive UI Blocks), **Phase 2** (Global Control-Plane Command Bar / Operator), and **Phase 3** (Bounded Live Lenses / Adaptive Views) — so each phase can be implemented independently in future PRs without re-litigating architecture, security, or design constraints.
+> **Status:** Phase 1 (§§4.1–4.6: backend, Web UI, TUI, and Chat Bridge rendering) implemented at API level 64. Later phases remain planned. Covers all proposed directions — **Phase 1** (Schema-Driven Interactive UI Blocks), **Phase 2** (Global Control-Plane Command Bar / Operator), and **Phase 3** (Bounded Live Lenses / Adaptive Views) — so each phase can be implemented independently in future PRs without re-litigating architecture, security, or design constraints.
 
 ---
 

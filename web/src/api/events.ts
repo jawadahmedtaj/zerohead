@@ -29,9 +29,27 @@ import type {
   StandaloneChatMessage,
   StandaloneChatMessageId,
   StandaloneChatSummary,
+  StandaloneChatUiBlockRecord,
   Team,
   Trigger,
+  UiBlockRecord,
+  UiBlockStatus,
 } from "./types";
+
+export interface UiBlocksFilter {
+  task_id?: TaskId;
+  assistant_thread_id?: TaskId;
+  status?: UiBlockStatus;
+}
+
+function uiBlockFitsFilter(block: UiBlockRecord, filter: UiBlocksFilter): boolean {
+  if (filter.task_id && block.task_id !== filter.task_id) return false;
+  if (filter.assistant_thread_id && block.assistant_thread_id !== filter.assistant_thread_id) {
+    return false;
+  }
+  if (filter.status && block.status !== filter.status) return false;
+  return true;
+}
 
 export interface RunsFilter {
   agent_id?: AgentId;
@@ -207,6 +225,11 @@ export const queryKeys = {
     ["task-attachments", companyId, taskId] as const,
   standaloneChatAttachments: (chatId: StandaloneChatId) =>
     ["standalone-chat-attachments", chatId] as const,
+  uiBlocksAll: (companyId: CompanyId) => ["ui-blocks", companyId] as const,
+  uiBlocks: (companyId: CompanyId, filter?: UiBlocksFilter) =>
+    ["ui-blocks", companyId, filter ?? {}] as const,
+  standaloneChatUiBlocks: (chatId: StandaloneChatId) =>
+    ["standalone-chat-ui-blocks", chatId] as const,
   browserStatus: () => ["browser-status"] as const,
   browserConfig: () => ["browser-config"] as const,
   browserPolicy: (companyId: CompanyId) => ["browser-policy", companyId] as const,
@@ -829,6 +852,12 @@ export function applyEventToQueryCache(
       return;
     }
 
+    case "ui_block.created":
+    case "ui_block.updated": {
+      applyUiBlockEvent(queryClient, companyId, frame.data.block);
+      return;
+    }
+
     case "attachment.created": {
       const { attachment } = frame.data;
       applyTaskAttachmentCreated(queryClient, companyId, attachment);
@@ -1015,6 +1044,53 @@ export function applyStandaloneChatDeleted(
   }
   queryClient.removeQueries({ queryKey: queryKeys.standaloneChat(chatId), exact: true });
   queryClient.removeQueries({ queryKey: queryKeys.standaloneChatAttachments(chatId), exact: true });
+  queryClient.removeQueries({ queryKey: queryKeys.standaloneChatUiBlocks(chatId), exact: true });
+}
+
+export function applyUiBlockEvent(
+  queryClient: QueryClient,
+  companyId: CompanyId,
+  block: UiBlockRecord,
+): void {
+  const cached = queryClient.getQueriesData<UiBlockRecord[]>({
+    queryKey: queryKeys.uiBlocksAll(companyId),
+  });
+  for (const [key, prev] of cached) {
+    if (!prev) continue;
+    const filter = (key[2] as UiBlocksFilter | undefined) ?? {};
+    if (!uiBlockFitsFilter(block, filter)) {
+      if (prev.some((existing) => existing.id === block.id)) {
+        queryClient.setQueryData<UiBlockRecord[]>(
+          key,
+          prev.filter((existing) => existing.id !== block.id),
+        );
+      }
+      continue;
+    }
+    const next = upsertIfLoaded(prev, block) ?? prev;
+    queryClient.setQueryData<UiBlockRecord[]>(
+      key,
+      [...next].sort((a, b) => a.created_at - b.created_at || a.id.localeCompare(b.id)),
+    );
+  }
+  if (block.inbox_item_id) {
+    void queryClient.invalidateQueries({ queryKey: queryKeys.inbox(companyId) });
+  }
+}
+
+export function applyStandaloneChatUiBlockEvent(
+  queryClient: QueryClient,
+  chatId: StandaloneChatId,
+  block: StandaloneChatUiBlockRecord,
+): void {
+  queryClient.setQueryData<StandaloneChatUiBlockRecord[]>(
+    queryKeys.standaloneChatUiBlocks(chatId),
+    (prev) => {
+      const next = upsertIfLoaded(prev, block);
+      if (!next) return undefined;
+      return [...next].sort((a, b) => a.created_at - b.created_at || a.id.localeCompare(b.id));
+    },
+  );
 }
 
 export function applyTaskAttachmentCreated(

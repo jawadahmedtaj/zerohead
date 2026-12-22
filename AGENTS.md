@@ -152,15 +152,20 @@ Only an owner can convert between work and personal via `tasks.update.kind`. Qui
 `personal_todo` saves a separate note in company memory. Run the isolated browser audit with
 `pnpm --dir web e2e personal-todos.spec.ts` after the web build.
 
-Agentic GUI Phase 1 backend (`plan/46` §§2, 4.1–4.5, API level 64, company migration
-`0039_ui_blocks.sql`, instance migration `0025_standalone_chat_ui_blocks.sql`) adds `present_ui`,
-`ui_blocks.{list,resolve,toggle_check}` and `standalone_chat.{ui_blocks,resolve_ui_block}`.
-Snapshots and proposals treat personal todos as missing, including during forced apply.
-Only the proposing agent can manage a proposed hire. Only task decisions can wait
-through Inbox. Standalone Chat accepts decision cards, tables
-and checklists in `zerohead-ui` fences with MCP disabled. Proposal steps commit separately
-after a durable claim. Interrupted claims expire at restart and must never be replayed.
-Run `cargo test -p zerohead-server --test ui_blocks` for the MCP and WebSocket paths.
+Agentic GUI Phase 1 (`plan/46` §§2, 4.1–4.6, API level 64, `UI_BLOCKS_API_LEVEL = 64`, company
+migration `0039_ui_blocks.sql`, instance migration `0025_standalone_chat_ui_blocks.sql`) adds
+`present_ui`, `ui_blocks.{list,resolve,toggle_check}`, `standalone_chat.{ui_blocks,resolve_ui_block}`,
+Web rendering (`web/src/components/ui-blocks/`, `web/src/styles/ui-blocks.css`, wired into Tasks,
+Inbox, Standalone Chat, and Assistants without re-adding Assistants nav), TUI rendering and `u`
+interactive overlays (`crates/tui/src/ui_blocks.rs`), and Chat Bridge plain-text formatting and
+`chat_callbacks` handling (`crates/server/src/chat/ui_blocks.rs`, keeping `ActionProposal` review
+web-only). Snapshots and proposals treat personal todos as missing, including during forced apply.
+Only the proposing agent can manage a proposed hire. Only task decisions can wait through Inbox.
+Standalone Chat accepts decision cards, tables and checklists in `zerohead-ui` fences with MCP
+disabled. Proposal steps commit separately after a durable claim. Interrupted claims expire at
+restart and must never be replayed. Run `cargo test -p zerohead-server --test ui_blocks`,
+`cargo test -p zerohead-server --test chat_bridge`, `cargo test -p zerohead-tui`, and
+`pnpm --dir web e2e e2e/ui-blocks.spec.ts`.
 
 ## Repo layout
 

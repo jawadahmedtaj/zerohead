@@ -42,6 +42,7 @@ pub mod teams;
 pub mod theme;
 pub mod triggers;
 pub mod ui;
+pub mod ui_blocks;
 pub mod updates;
 pub mod what_happened;
 pub mod worktrees;
@@ -1135,6 +1136,14 @@ pub(crate) fn spawn_browse_call(
                     task_id,
                     result,
                 });
+            });
+        }
+        Call::UiBlocks(call) => {
+            let c = client.clone();
+            let tx = action_tx.clone();
+            tokio::spawn(async move {
+                let res = crate::ui_blocks::execute(&c, call).await;
+                let _ = tx.send(ActionResult::UiBlocks(res));
             });
         }
         Call::Cancel(params) => {

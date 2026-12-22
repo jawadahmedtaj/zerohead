@@ -89,7 +89,7 @@ fn clip(s: &str, max: usize) -> String {
     }
 }
 
-fn company_prefix(state: &AppState, company_id: &CompanyId) -> String {
+pub(crate) fn company_prefix(state: &AppState, company_id: &CompanyId) -> String {
     let companies = state.store.list_companies().unwrap_or_default();
     if companies.len() <= 1 {
         return String::new();
@@ -174,6 +174,14 @@ pub(crate) fn format_inbox_outbound(
 ) -> (String, Vec<InlineButton>) {
     let prefix = company_prefix(state, company_id);
     let db = state.store.company(company_id).ok();
+    if let Some(d) = db.as_ref()
+        && let Some(block) =
+            crate::chat::ui_blocks::find_active_block_for_inbox(d, company_id, &item.id)
+    {
+        return crate::chat::ui_blocks::format_ui_block_outbound(
+            state, bridge, company_id, &prefix, &block,
+        );
+    }
     let agent_name = item
         .agent_id
         .as_ref()
@@ -862,6 +870,22 @@ pub(crate) fn handle_inbound_callback(
                 }
             }
         }
+        "ui_block_decision" | "ui_block_dismiss" | "ui_block_apply" => {
+            crate::chat::ui_blocks::handle_ui_block_callback(
+                state,
+                &stored,
+                &payload,
+                delivery.as_ref(),
+                original_text,
+                now,
+            )
+            .unwrap_or(CallbackOutcome {
+                toast: "Unknown action.".into(),
+                edit_text: None,
+                follow_up: None,
+                follow_up_link_task: None,
+            })
+        }
         "voice_cancel" => {
             if let Some(del) = &delivery {
                 let _ = state.store.mark_chat_delivery_resolved(&del.id, now);
@@ -929,6 +953,69 @@ pub(crate) fn handle_reply_to_delivery(
     reply_msg_id: &str,
     from_voice: bool,
 ) -> Result<OutboundReply, String> {
+    // 0. Active UI block delivery (either direct `ui_block:<id>` or linked via `inbox_item_id`).
+    if delivery.resolved_at.is_none()
+        && let Ok(db) = state.store.company(&delivery.company_id)
+    {
+        let linked_block = if let Some(block_id) =
+            crate::chat::ui_blocks::block_id_from_delivery_kind(&delivery.kind)
+        {
+            db.ui_block(&block_id).ok().map(|(b, _)| b)
+        } else if let Some(item_id) = &delivery.inbox_item_id {
+            crate::chat::ui_blocks::find_active_block_for_inbox(&db, &delivery.company_id, item_id)
+        } else {
+            None
+        };
+        if let Some(block) = linked_block
+            && block.status == zerohead_core::UiBlockStatus::Active
+        {
+            match block.kind {
+                zerohead_core::UiBlockKind::ActionProposal => {
+                    return Ok(plain_reply(
+                        "Action proposals must be reviewed and applied in the zerohead web app."
+                            .into(),
+                        Some(reply_msg_id.to_owned()),
+                    ));
+                }
+                zerohead_core::UiBlockKind::DecisionCard => {
+                    if from_voice {
+                        return Ok(plain_reply(
+                            "Voice replies cannot confirm decisions. Type your reply or tap the button instead."
+                                .into(),
+                            Some(reply_msg_id.to_owned()),
+                        ));
+                    }
+                    match crate::chat::ui_blocks::resolve_decision_from_reply(
+                        state,
+                        &delivery.company_id,
+                        &block,
+                        text,
+                    ) {
+                        Ok(Some(summary)) => {
+                            return Ok(plain_reply(
+                                format!("Answered: {summary}."),
+                                Some(reply_msg_id.to_owned()),
+                            ));
+                        }
+                        Err(err) => {
+                            return Ok(plain_reply(err, Some(reply_msg_id.to_owned())));
+                        }
+                        Ok(None) if delivery.inbox_item_id.is_none() => {
+                            return Ok(plain_reply(
+                                "Open zerohead to fill out this multi-field decision.".into(),
+                                Some(reply_msg_id.to_owned()),
+                            ));
+                        }
+                        Ok(None) => {
+                            // Fall through to standard inbox reply (which answers and expires the card).
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
     // 1. Open question, action_needed, or decision inbox item.
     if let Some(item_id) = &delivery.inbox_item_id
         && matches!(

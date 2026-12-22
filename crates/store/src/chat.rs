@@ -681,6 +681,28 @@ impl Store {
         Ok(row)
     }
 
+    pub fn find_chat_delivery_by_kind(
+        &self,
+        platform: ChatPlatform,
+        company_id: &CompanyId,
+        kind: &str,
+    ) -> Result<Option<StoredChatDelivery>> {
+        let row = self
+            .conn()
+            .query_row(
+                "SELECT id, platform, company_id, inbox_item_id, task_id, approval_id,
+                        kind, external_chat_id, external_message_id, text_snapshot,
+                        resolved_at, created_at
+                 FROM chat_deliveries
+                 WHERE platform = ?1 AND company_id = ?2 AND kind = ?3
+                 ORDER BY created_at DESC LIMIT 1",
+                params![platform.as_str(), company_id.as_str(), kind],
+                delivery_from_row,
+            )
+            .optional()?;
+        Ok(row)
+    }
+
     pub fn list_open_chat_deliveries_for_company(
         &self,
         platform: ChatPlatform,
