@@ -438,6 +438,14 @@ export function applyEventToQueryCache(
       void queryClient.invalidateQueries({ queryKey: queryKeys.assistantThreadsAll(companyId) });
       void queryClient.invalidateQueries({ queryKey: queryKeys.activityAll(companyId) });
       void queryClient.invalidateQueries({ queryKey: queryKeys.inbox(companyId) });
+      if (
+        frame.event === "task.updated" &&
+        (task.status === "done" || task.status === "cancelled")
+      ) {
+        // Closing/cancelling a task retires waiting Inbox UI blocks via SQLite trigger 0039
+        // without a separate `ui_block.updated` frame.
+        void queryClient.invalidateQueries({ queryKey: queryKeys.uiBlocksAll(companyId) });
+      }
       return;
     }
 
@@ -712,6 +720,9 @@ export function applyEventToQueryCache(
     case "inbox.updated":
     case "inbox.bulk_read": {
       void queryClient.invalidateQueries({ queryKey: queryKeys.inbox(companyId) });
+      // Ordinary Inbox answers, replacement flags, and bulk reads retire waiting UI blocks via
+      // SQLite trigger 0039 without emitting `ui_block.updated`.
+      void queryClient.invalidateQueries({ queryKey: queryKeys.uiBlocksAll(companyId) });
       return;
     }
 

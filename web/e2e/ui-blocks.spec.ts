@@ -103,6 +103,15 @@ if (mcpUrl && mcpAuth) {
           label: "Enable 10% canary",
           default_value: true,
         },
+        {
+          input: "text",
+          key: "notes",
+          label: "Rollout notes",
+          placeholder: "Optional rollout notes",
+          multiline: true,
+          max_len: 200,
+          required: false,
+        },
       ],
       submit_label: "Confirm region",
     }, true);
@@ -248,12 +257,14 @@ interface CspViolationRecord {
 
 /**
  * Rewrites the test's isolated `server.webDir/index.html` to enforce the exact strict Connect CSP
- * (`connect/src/hosted-app.ts`: `script-src 'self'; style-src 'self' 'nonce-...'`, no `'unsafe-inline'`,
- * no `data:` images, no `eval`) natively from the real local server without `route.fulfill`, and
- * accumulates every `securitypolicyviolation` across ALL navigations via `exposeFunction`.
+ * (`connect/src/hosted-app.ts`: `script-src 'self'; style-src 'self' 'nonce-...'`, exact
+ * `connect-src 'self' <ws-origin>`, no `'unsafe-inline'`, no `data:` images, no `eval`) natively
+ * from the real local server without `route.fulfill`, and accumulates every
+ * `securitypolicyviolation` across ALL navigations via `exposeFunction`.
  */
-async function installConnectCspCheck(page: Page, webDir: string) {
+async function installConnectCspCheck(page: Page, webDir: string, baseUrl: string) {
   const nonce = "e2etestnonce123456";
+  const wsOrigin = new URL(baseUrl).origin.replace(/^http/, "ws");
   const csp = [
     "default-src 'none'",
     "script-src 'self'",
@@ -261,7 +272,7 @@ async function installConnectCspCheck(page: Page, webDir: string) {
     "img-src 'self' blob:",
     "media-src 'self' blob:",
     "font-src 'self'",
-    "connect-src 'self' ws: wss:",
+    `connect-src 'self' ${wsOrigin}`,
     "manifest-src 'self'",
     "worker-src 'self'",
     "base-uri 'none'",
@@ -326,15 +337,32 @@ async function installConnectCspCheck(page: Page, webDir: string) {
   };
 }
 
+interface MobileMetricsExpectation {
+  minTargets: number;
+  requiredSelectors: string[];
+  minTables?: number;
+}
+
 /**
- * Verifies actual clickable targets (labels, links, buttons, inputs, summaries — never just
- * wrapper `<li>` containers), horizontal-scroll safety on tables, and zero viewport overflow
- * on mobile (`390×844`).
+ * Verifies actual clickable targets (labels, links, buttons, inputs, textareas, summaries — never
+ * just wrapper `<li>` containers) have BOTH width and height `>= 44px`, asserts expected controls
+ * are non-empty so checks cannot pass vacuously, and verifies horizontal-scroll safety on tables
+ * and zero viewport overflow on mobile (`390×844`).
  */
-async function assertMobileUiBlockMetrics(page: Page, surface: string) {
-  const metrics = await page.evaluate(() => {
+async function assertMobileUiBlockMetrics(
+  page: Page,
+  surface: string,
+  expected: MobileMetricsExpectation,
+) {
+  const metrics = await page.evaluate((requiredSelectors: string[]) => {
     const docOverflow = document.documentElement.scrollWidth - window.innerWidth;
-    const targets: Array<{ tag: string; cls: string; label: string; height: number }> = [];
+    const targets: Array<{
+      tag: string;
+      cls: string;
+      label: string;
+      width: number;
+      height: number;
+    }> = [];
     const selector = [
       ".ui-block-card button",
       "label.ui-block-option",
@@ -344,6 +372,7 @@ async function assertMobileUiBlockMetrics(page: Page, surface: string) {
       "a.ui-block-row-link",
       ".ui-block-details > summary",
       "input.ui-block-input",
+      "textarea.ui-block-textarea",
     ].join(", ");
     for (const el of Array.from(document.querySelectorAll(selector))) {
       const rect = el.getBoundingClientRect();
@@ -351,27 +380,55 @@ async function assertMobileUiBlockMetrics(page: Page, surface: string) {
       targets.push({
         tag: el.tagName.toLowerCase(),
         cls: (el as HTMLElement).className,
-        label: (el.textContent ?? "").trim().slice(0, 40),
+        label: (el.textContent ?? (el as HTMLInputElement).placeholder ?? "").trim().slice(0, 40),
+        width: Math.round(rect.width),
         height: Math.round(rect.height),
       });
+    }
+    const selectorCounts: Record<string, number> = {};
+    for (const reqSel of requiredSelectors) {
+      selectorCounts[reqSel] = Array.from(document.querySelectorAll(reqSel)).filter((el) => {
+        const rect = el.getBoundingClientRect();
+        return rect.width > 0 && rect.height > 0;
+      }).length;
     }
     const tableWraps = Array.from(document.querySelectorAll(".ui-block-table-wrap")).map((el) => ({
       clientWidth: el.clientWidth,
       scrollWidth: el.scrollWidth,
       overflowX: getComputedStyle(el).overflowX,
     }));
-    return { docOverflow, targets, tableWraps };
-  });
+    return { docOverflow, targets, selectorCounts, tableWraps };
+  }, expected.requiredSelectors);
 
   expect(
     metrics.docOverflow,
     `Viewport horizontal overflow on mobile (${surface}): ${metrics.docOverflow}px`,
   ).toBeLessThanOrEqual(1);
+  expect(
+    metrics.targets.length,
+    `Expected at least ${expected.minTargets} visible mobile UI block controls on ${surface}, found ${metrics.targets.length}`,
+  ).toBeGreaterThanOrEqual(expected.minTargets);
+  for (const reqSel of expected.requiredSelectors) {
+    expect(
+      metrics.selectorCounts[reqSel] ?? 0,
+      `Expected visible control matching "${reqSel}" on ${surface}`,
+    ).toBeGreaterThanOrEqual(1);
+  }
   for (const t of metrics.targets) {
     expect(
-      t.height,
-      `Mobile clickable target <${t.tag} class="${t.cls}"> "${t.label}" on ${surface}: ${t.height}px < 44px`,
+      t.width,
+      `Mobile clickable target width <${t.tag} class="${t.cls}"> "${t.label}" on ${surface}: ${t.width}px < 44px`,
     ).toBeGreaterThanOrEqual(44);
+    expect(
+      t.height,
+      `Mobile clickable target height <${t.tag} class="${t.cls}"> "${t.label}" on ${surface}: ${t.height}px < 44px`,
+    ).toBeGreaterThanOrEqual(44);
+  }
+  if (expected.minTables !== undefined) {
+    expect(
+      metrics.tableWraps.length,
+      `Expected at least ${expected.minTables} table wrappers on ${surface}`,
+    ).toBeGreaterThanOrEqual(expected.minTables);
   }
   for (const w of metrics.tableWraps) {
     expect(["auto", "scroll"]).toContain(w.overflowX);
@@ -408,7 +465,7 @@ for (const design of ["classic", "alpine"] as const) {
         const watch = watchPage(page);
         try {
           watch.setAllowedHost(new URL(server.baseUrl).host);
-          const cspCheck = await installConnectCspCheck(page, server.webDir);
+          const cspCheck = await installConnectCspCheck(page, server.webDir, server.baseUrl);
           const gateFile = path.join(server.homeDir, "release-work.flag");
 
           await page.setViewportSize(size);
@@ -504,7 +561,17 @@ for (const design of ["classic", "alpine"] as const) {
           await expect(page.locator('[data-kind="checklist_card"][data-waiting="true"]')).toHaveCount(0);
 
           if (isPhone) {
-            await assertMobileUiBlockMetrics(page, "tasks-active");
+            await assertMobileUiBlockMetrics(page, "tasks-active", {
+              minTargets: 8,
+              requiredSelectors: [
+                ".ui-block-card button",
+                "label.ui-block-option",
+                "label.ui-block-toggle-row",
+                "label.ui-block-check-label",
+                "textarea.ui-block-textarea",
+              ],
+              minTables: 1,
+            });
           } else {
             await assertScreenLayout(page, `tasks-${label}`, { ...size, isPhone });
           }
@@ -525,8 +592,18 @@ for (const design of ["classic", "alpine"] as const) {
           });
 
           if (isPhone) {
-            // Re-check mobile touch targets now that collapsed receipt links & Details summary exist.
-            await assertMobileUiBlockMetrics(page, "tasks-receipt");
+            // Re-check mobile touch targets now that collapsed receipt links (including short "QA")
+            // & Details summary exist.
+            await assertMobileUiBlockMetrics(page, "tasks-receipt", {
+              minTargets: 6,
+              requiredSelectors: [
+                "a.ui-block-receipt-link",
+                ".ui-block-details > summary",
+                "textarea.ui-block-textarea",
+                "label.ui-block-check-label",
+              ],
+              minTables: 1,
+            });
           }
 
           // Toggle ChecklistCard item via UI, then verify live WS update from an out-of-band RPC
@@ -565,7 +642,15 @@ for (const design of ["classic", "alpine"] as const) {
           await expect(inboxDecision).toBeVisible();
 
           if (isPhone) {
-            await assertMobileUiBlockMetrics(page, "inbox");
+            await assertMobileUiBlockMetrics(page, "inbox", {
+              minTargets: 5,
+              requiredSelectors: [
+                ".ui-block-card button",
+                "label.ui-block-option",
+                "label.ui-block-toggle-row",
+                "textarea.ui-block-textarea",
+              ],
+            });
           }
           await inboxDecision.getByLabel(/US East/).click();
           await inboxDecision.getByRole("button", { name: "Confirm region" }).click();
@@ -592,7 +677,11 @@ for (const design of ["classic", "alpine"] as const) {
           await expect(page.getByText("Standalone latency matrix")).toBeVisible();
           await expect(page.getByText("Standalone steps")).toBeVisible();
           if (isPhone) {
-            await assertMobileUiBlockMetrics(page, "standalone-chat");
+            await assertMobileUiBlockMetrics(page, "standalone-chat", {
+              minTargets: 2,
+              requiredSelectors: ["label.ui-block-check-label"],
+              minTables: 1,
+            });
           }
           const chatChecklist = page.locator('[data-kind="checklist_card"]');
           await chatChecklist.getByLabel(/Run local verification/).click();
@@ -623,7 +712,12 @@ for (const design of ["classic", "alpine"] as const) {
           await expect(page.getByText("Live team overview")).toBeVisible();
           await expect(page.getByText("Assistant summary")).toBeVisible();
           if (isPhone) {
-            await assertMobileUiBlockMetrics(page, "assistants");
+            // EntitySnapshot renders short "Ada" link (`a.ui-block-row-link`).
+            await assertMobileUiBlockMetrics(page, "assistants", {
+              minTargets: 1,
+              requiredSelectors: ["a.ui-block-row-link"],
+              minTables: 1,
+            });
           }
           await cspCheck.assertNoCspViolations("assistants");
 
@@ -641,7 +735,17 @@ for (const design of ["classic", "alpine"] as const) {
           });
           await expect(page.getByText("Wide benchmark matrix")).toBeVisible();
           if (isPhone) {
-            await assertMobileUiBlockMetrics(page, "tasks-stopped");
+            await assertMobileUiBlockMetrics(page, "tasks-stopped", {
+              minTargets: 8,
+              requiredSelectors: [
+                ".ui-block-card button",
+                "label.ui-block-option",
+                "label.ui-block-toggle-row",
+                "label.ui-block-check-label",
+                "textarea.ui-block-textarea",
+              ],
+              minTables: 1,
+            });
           } else {
             await assertScreenLayout(page, `tasks-stopped-${label}`, { ...size, isPhone });
           }

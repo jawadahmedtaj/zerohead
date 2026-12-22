@@ -1137,4 +1137,111 @@ describe("UiBlockStream and 5 card renderers", () => {
     expect(bar).toHaveAttribute("value", "350000000");
     expect(bar).toHaveAttribute("max", "1000000000");
   });
+
+  it("renders existing routines in their persisted time_zone while new create_routine proposals remain UTC", async () => {
+    const klRoutine: Routine = {
+      ...ROUTINE,
+      id: "routine-kl",
+      title: "Morning digest",
+      schedule: { kind: "daily", at: "09:00" },
+      time_zone: "Asia/Kuala_Lumpur",
+      paused: false,
+    };
+    const snap = snapshotBlock({
+      id: "blk-snap-routine-tz",
+      payload: {
+        kind: "entity_snapshot",
+        title: "Routines",
+        refs: [{ kind: "routine", id: klRoutine.id }],
+      },
+    });
+    const prop = proposalBlock({
+      id: "blk-prop-routine-utc",
+      payload: {
+        kind: "action_proposal",
+        title: "Add nightly routine",
+        rationale: null,
+        operations: [
+          {
+            op: "create_routine",
+            name: "Nightly check",
+            schedule: { kind: "daily", at: "22:00" },
+            prompt: "Check logs.",
+            assignee_agent_id: ADA.id,
+            notify: null,
+          },
+        ],
+        impact_notes: [],
+      },
+    });
+
+    await mountTask([snap, prop], {
+      "routines.list": () => ({ routines: [klRoutine] }),
+    });
+
+    const snapCard = await screen.findByTestId("ui-block-blk-snap-routine-tz");
+    expect(within(snapCard).getByText(/daily at 09:00 Asia\/Kuala_Lumpur/)).toBeInTheDocument();
+    expect(snapCard.textContent).not.toContain("UTC");
+
+    const propCard = await screen.findByTestId("ui-block-blk-prop-routine-utc");
+    expect(within(propCard).getByText(/daily at 22:00 UTC/)).toBeInTheDocument();
+  });
+
+  it("refreshes active UI block views on inbox.updated, inbox.bulk_read, and closing task.updated (live expiry)", async () => {
+    const inboxItem: InboxItem = {
+      id: "inbox-live-exp",
+      kind: "decision",
+      source: "agent",
+      title: "Choose cluster",
+      body: "Pick cluster.",
+      options: [],
+      agent_id: ADA.id,
+      task_id: TASK.id,
+      run_id: RUN.id,
+      created_at: NOW - 60_000,
+      updated_at: NOW - 60_000,
+    };
+    let blockState: UiBlockRecord = decisionBlock({
+      id: "blk-live-exp",
+      inbox_item_id: inboxItem.id,
+    });
+    let listCalls = 0;
+
+    const { emit } = await mountTask([], {
+      "ui_blocks.list": () => {
+        listCalls += 1;
+        return [blockState];
+      },
+    });
+
+    const card = await screen.findByTestId("ui-block-blk-live-exp");
+    expect(card).toHaveAttribute("data-waiting", "true");
+    const callsAfterMount = listCalls;
+
+    // 1. Ordinary inbox.updated triggers refetch and collapses the expired card without ui_block.updated!
+    blockState = { ...blockState, status: "expired", resolved_at: NOW };
+    await emit("inbox.updated", {
+      item: { ...inboxItem, done_at: NOW, updated_at: NOW },
+    });
+    await waitFor(() => {
+      expect(listCalls).toBeGreaterThan(callsAfterMount);
+      expect(screen.getByTestId("ui-block-blk-live-exp")).toHaveAttribute("data-status", "expired");
+    });
+
+    // 2. inbox.bulk_read also refreshes ui_blocks.
+    const callsBeforeBulk = listCalls;
+    await emit("inbox.bulk_read", { count: 1 });
+    await waitFor(() => {
+      expect(listCalls).toBeGreaterThan(callsBeforeBulk);
+    });
+
+    // 3. Closing task.updated (done/cancelled) refreshes ui_blocks.
+    const callsBeforeClose = listCalls;
+    await emit("task.updated", {
+      task: { ...TASK, status: "done", updated_at: NOW + 1_000 },
+    });
+    await waitFor(() => {
+      expect(listCalls).toBeGreaterThan(callsBeforeClose);
+    });
+  });
 });

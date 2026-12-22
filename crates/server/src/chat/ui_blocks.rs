@@ -206,9 +206,29 @@ fn format_cents(cents: i64) -> String {
     }
 }
 
-fn format_schedule(schedule: &RoutineSchedule) -> String {
+fn format_money_e7(e7: i64) -> String {
+    let negative = e7 < 0;
+    let abs = (e7 as i128).abs();
+    let cent: i128 = 100_000;
+    let cents = (abs + cent - 1) / cent;
+    let sign = if negative { "-" } else { "" };
+    let dollars = (cents / 100).to_string();
+    let mut grouped = String::with_capacity(dollars.len() + dollars.len() / 3);
+    let bytes = dollars.as_bytes();
+    for (idx, &b) in bytes.iter().enumerate() {
+        if idx > 0 && (bytes.len() - idx).is_multiple_of(3) {
+            grouped.push(',');
+        }
+        grouped.push(b as char);
+    }
+    format!("{sign}${grouped}.{:02}", cents % 100)
+}
+
+fn format_schedule(schedule: &RoutineSchedule, time_zone: &str) -> String {
+    let tz = time_zone.trim();
+    let tz = if tz.is_empty() { "UTC" } else { tz };
     match schedule {
-        RoutineSchedule::Daily { at } => format!("daily at {at} UTC"),
+        RoutineSchedule::Daily { at } => format!("daily at {at} {tz}"),
         RoutineSchedule::Weekdays { days, at } => {
             let names: Vec<&str> = days
                 .iter()
@@ -222,7 +242,7 @@ fn format_schedule(schedule: &RoutineSchedule) -> String {
                     Weekday::Sun => "Sun",
                 })
                 .collect();
-            format!("{} at {at} UTC", names.join(", "))
+            format!("{} at {at} {tz}", names.join(", "))
         }
         RoutineSchedule::EveryHours { hours } => {
             if *hours == 1 {
@@ -334,7 +354,7 @@ fn describe_proposed_action(db: Option<&CompanyDb>, op: &ProposedAction) -> Stri
             ..
         } => format!(
             "Create routine {name} ({}, {})",
-            format_schedule(schedule),
+            format_schedule(schedule, "UTC"),
             agent_name(assignee_agent_id)
         ),
         ProposedAction::ToggleRoutine { routine_id, paused } => format!(
@@ -424,7 +444,7 @@ fn describe_entity_ref(db: Option<&CompanyDb>, entity: &EntityRef) -> String {
                     "Routine {} ({}, {})",
                     r.title,
                     if r.paused { "paused" } else { "active" },
-                    format_schedule(&r.schedule)
+                    format_schedule(&r.schedule, &r.time_zone)
                 ),
                 None => "Routine (unavailable)".into(),
             }
@@ -448,9 +468,9 @@ fn describe_entity_ref(db: Option<&CompanyDb>, entity: &EntityRef) -> String {
                 .and_then(|list| list.into_iter().find(|b| b.id == *id));
             match budget {
                 Some(b) => format!(
-                    "Budget ({:?}, limit ${}/mo)",
+                    "Budget ({:?}, limit {}/mo)",
                     b.scope,
-                    b.limit_e7 / 10_000_000
+                    format_money_e7(b.limit_e7)
                 ),
                 None => "Budget (unavailable)".into(),
             }
@@ -480,13 +500,18 @@ pub(crate) fn format_ui_block_plain(
                     out.push_str(&clip(sum, 240));
                 }
                 if !fields.is_empty() {
+                    let single_field = fields.len() == 1;
                     out.push('\n');
                     for field in fields {
                         match field {
                             DecisionField::SingleChoice { label, options, .. } => {
                                 out.push_str(&format!("\n{label}:"));
                                 for (idx, opt) in options.iter().enumerate() {
-                                    out.push_str(&format!("\n{}. {}", idx + 1, opt.label));
+                                    if single_field {
+                                        out.push_str(&format!("\n{}. {}", idx + 1, opt.label));
+                                    } else {
+                                        out.push_str(&format!("\n• {}", opt.label));
+                                    }
                                     if let Some(hint) = &opt.hint
                                         && !hint.trim().is_empty()
                                     {
@@ -495,11 +520,19 @@ pub(crate) fn format_ui_block_plain(
                                 }
                             }
                             DecisionField::MultiChoice { label, options, .. } => {
-                                out.push_str(&format!(
-                                    "\n{label} (reply with numbers, e.g. 1, 2):"
-                                ));
+                                if single_field {
+                                    out.push_str(&format!(
+                                        "\n{label} (reply with numbers, e.g. 1, 2):"
+                                    ));
+                                } else {
+                                    out.push_str(&format!("\n{label}:"));
+                                }
                                 for (idx, opt) in options.iter().enumerate() {
-                                    out.push_str(&format!("\n{}. {}", idx + 1, opt.label));
+                                    if single_field {
+                                        out.push_str(&format!("\n{}. {}", idx + 1, opt.label));
+                                    } else {
+                                        out.push_str(&format!("\n• {}", opt.label));
+                                    }
                                     if let Some(hint) = &opt.hint
                                         && !hint.trim().is_empty()
                                     {
@@ -508,7 +541,11 @@ pub(crate) fn format_ui_block_plain(
                                 }
                             }
                             DecisionField::Text { label, .. } => {
-                                out.push_str(&format!("\n{label}: (reply with text)"));
+                                if single_field {
+                                    out.push_str(&format!("\n{label}: (reply with text)"));
+                                } else {
+                                    out.push_str(&format!("\n{label}"));
+                                }
                             }
                             DecisionField::Toggle {
                                 label,
@@ -624,31 +661,18 @@ pub(crate) fn format_ui_block_plain(
 }
 
 /// Checks if a `DecisionCard` can be answered directly via one-tap inline choice buttons
-/// (a single `SingleChoice` field plus optional `Toggle` fields with defaults, and at most 4 options).
+/// (genuinely single-field `SingleChoice` with at most 4 options).
 fn single_choice_button_field(
     fields: &[DecisionField],
 ) -> Option<(&str, &[zerohead_core::ChoiceOption])> {
-    let mut choice: Option<(&str, &[zerohead_core::ChoiceOption])> = None;
-    for field in fields {
-        match field {
-            DecisionField::SingleChoice { key, options, .. } => {
-                if choice.is_some()
-                    || options.is_empty()
-                    || options.len() > MAX_INLINE_CHOICE_BUTTONS
-                {
-                    return None;
-                }
-                choice = Some((key.as_str(), options.as_slice()));
-            }
-            DecisionField::Toggle { .. } => {}
-            DecisionField::MultiChoice { required, .. } | DecisionField::Text { required, .. } => {
-                if *required {
-                    return None;
-                }
-            }
-        }
+    if fields.len() == 1
+        && let DecisionField::SingleChoice { key, options, .. } = &fields[0]
+        && !options.is_empty()
+        && options.len() <= MAX_INLINE_CHOICE_BUTTONS
+    {
+        return Some((key.as_str(), options.as_slice()));
     }
-    choice
+    None
 }
 
 /// Checks if a `DecisionCard` consists solely of one `Toggle` field so it can be answered
@@ -662,26 +686,39 @@ fn single_toggle_button_field(fields: &[DecisionField]) -> Option<&str> {
     None
 }
 
-/// Whether a plain-text chat reply can uniquely resolve this `DecisionCard` (single non-toggle
-/// required/editable field, or a single toggle-only field).
+/// Whether a plain-text chat reply can uniquely resolve this `DecisionCard` (genuinely
+/// single-field decisions only; any mixed or multi-field card directs to the web app).
 fn can_reply_resolve_decision(fields: &[DecisionField]) -> bool {
-    let non_toggle: Vec<&DecisionField> = fields
+    fields.len() == 1
+}
+
+/// Builds unambiguous inline button labels for a single-choice field: preserves clean clipped
+/// labels when distinct, and prefixes `1. `, `2. `, ... when any two clipped labels collide.
+fn format_choice_button_labels(options: &[zerohead_core::ChoiceOption]) -> Vec<String> {
+    let clipped: Vec<String> = options
         .iter()
-        .filter(|f| !matches!(f, DecisionField::Toggle { .. }))
+        .map(|opt| clip(&opt.label, CLIP_LABEL))
         .collect();
-    if non_toggle.is_empty() {
-        return fields.len() == 1 && matches!(fields[0], DecisionField::Toggle { .. });
+    let has_collision = clipped.iter().enumerate().any(|(i, label)| {
+        clipped
+            .iter()
+            .skip(i + 1)
+            .any(|other| other.eq_ignore_ascii_case(label))
+    });
+    if !has_collision {
+        return clipped;
     }
-    let required_non_toggle = non_toggle
+    options
         .iter()
-        .filter(|f| match f {
-            DecisionField::SingleChoice { required, .. }
-            | DecisionField::MultiChoice { required, .. }
-            | DecisionField::Text { required, .. } => *required,
-            DecisionField::Toggle { .. } => false,
+        .enumerate()
+        .map(|(idx, opt)| {
+            format!(
+                "{}. {}",
+                idx + 1,
+                clip(&opt.label, CLIP_LABEL.saturating_sub(3))
+            )
         })
-        .count();
-    required_non_toggle == 1 || (required_non_toggle == 0 && non_toggle.len() == 1)
+        .collect()
 }
 
 /// Formats an outbound chat bridge message and opaque `chat_callbacks` buttons for `block`.
@@ -761,17 +798,18 @@ pub(crate) fn format_ui_block_outbound(
         if !bridge.config.titles_only
             && let Some((field_key, options)) = single_choice_button_field(fields)
         {
-            for opt in options {
+            let button_labels = format_choice_button_labels(options);
+            for (opt, btn_label) in options.iter().zip(button_labels) {
                 if let Some(tok) = make_cb(
                     "ui_block_decision",
                     json!({
                         "field": field_key,
                         "value": opt.value,
-                        "label": opt.label,
+                        "label": btn_label,
                     }),
                 ) {
                     buttons.push(InlineButton {
-                        label: clip(&opt.label, CLIP_LABEL),
+                        label: btn_label,
                         callback_data: tok,
                     });
                 }
@@ -912,8 +950,99 @@ pub(crate) enum DecisionReplyResult {
     NeedsWebUi,
 }
 
-/// Attempts to parse a plain-text reply (number `1..=N`, option label/value, or text response)
-/// against an active `DecisionCard` and resolve it via `crate::ui_blocks::resolve`.
+/// Matches a single user reply token against choice options:
+/// 1. Number-first (`1..=N`, always unambiguous)
+/// 2. Unique visible label (exact trimmed, then case-insensitive trimmed); rejects duplicates
+/// 3. Never matches an earlier opaque `value` when any visible label matches; rejects ambiguous
+///    duplicate values without mutating.
+fn match_choice_option<'a>(
+    options: &'a [zerohead_core::ChoiceOption],
+    raw: &str,
+    titles_only: bool,
+    is_multi: bool,
+) -> Result<&'a zerohead_core::ChoiceOption, String> {
+    if let Ok(num) = raw.parse::<usize>()
+        && num >= 1
+        && num <= options.len()
+    {
+        return Ok(&options[num - 1]);
+    }
+
+    let ambiguous_err = || {
+        if titles_only {
+            "Reply with a valid choice number, or open zerohead.".to_owned()
+        } else if is_multi {
+            "Multiple options match — reply with option numbers (e.g. `1, 2`).".to_owned()
+        } else {
+            format!(
+                "Multiple options match — reply with a number from 1 to {}.",
+                options.len()
+            )
+        }
+    };
+
+    let exact_labels: Vec<&zerohead_core::ChoiceOption> =
+        options.iter().filter(|o| o.label.trim() == raw).collect();
+    if exact_labels.len() == 1 {
+        return Ok(exact_labels[0]);
+    }
+    if exact_labels.len() > 1 {
+        return Err(ambiguous_err());
+    }
+
+    let ci_labels: Vec<&zerohead_core::ChoiceOption> = options
+        .iter()
+        .filter(|o| o.label.trim().eq_ignore_ascii_case(raw))
+        .collect();
+    if ci_labels.len() == 1 {
+        return Ok(ci_labels[0]);
+    }
+    if ci_labels.len() > 1 {
+        return Err(ambiguous_err());
+    }
+
+    // Only check opaque `value` when NO visible label matched (and only when unique).
+    let exact_values: Vec<&zerohead_core::ChoiceOption> =
+        options.iter().filter(|o| o.value.trim() == raw).collect();
+    if exact_values.len() == 1 {
+        return Ok(exact_values[0]);
+    }
+    if exact_values.len() > 1 {
+        return Err(ambiguous_err());
+    }
+
+    let ci_values: Vec<&zerohead_core::ChoiceOption> = options
+        .iter()
+        .filter(|o| o.value.trim().eq_ignore_ascii_case(raw))
+        .collect();
+    if ci_values.len() == 1 {
+        return Ok(ci_values[0]);
+    }
+    if ci_values.len() > 1 {
+        return Err(ambiguous_err());
+    }
+
+    if titles_only {
+        if is_multi {
+            Err("Unknown option. Reply with option numbers (e.g. `1, 2`).".into())
+        } else {
+            Err("Reply with a valid choice number, or open zerohead.".into())
+        }
+    } else if is_multi {
+        Err(format!(
+            "Unknown option \"{raw}\". Reply with option numbers (e.g. `1, 2`)."
+        ))
+    } else {
+        Err(format!(
+            "Reply with a number from 1 to {} (or the exact option label).",
+            options.len()
+        ))
+    }
+}
+
+/// Attempts to parse a plain-text reply (number `1..=N`, unique visible label, or text response)
+/// against an active single-field `DecisionCard` and resolve it via `crate::ui_blocks::resolve`.
+/// Multi-field cards always return `NeedsWebUi` without mutating or falling through.
 /// Verifies the actual returned resolution (never claiming success if the card was already
 /// closed differently) and respects `titles_only` so hidden option labels or user answers are
 /// never echoed.
@@ -932,58 +1061,20 @@ pub(crate) fn resolve_decision_from_reply(
     let UiBlockPayload::DecisionCard { fields, .. } = &block.payload else {
         return Ok(DecisionReplyResult::NeedsWebUi);
     };
+    if fields.len() != 1 {
+        return Ok(DecisionReplyResult::NeedsWebUi);
+    }
     let trimmed = reply_text.trim();
     if trimmed.is_empty() {
         return Ok(DecisionReplyResult::NeedsWebUi);
     }
 
-    // Identify required non-toggle fields (or the single editable field if all are optional).
-    let non_toggle: Vec<&DecisionField> = fields
-        .iter()
-        .filter(|f| !matches!(f, DecisionField::Toggle { .. }))
-        .collect();
-    let required_non_toggle: Vec<&DecisionField> = non_toggle
-        .iter()
-        .copied()
-        .filter(|f| match f {
-            DecisionField::SingleChoice { required, .. }
-            | DecisionField::MultiChoice { required, .. }
-            | DecisionField::Text { required, .. } => *required,
-            DecisionField::Toggle { .. } => false,
-        })
-        .collect();
-
-    let target_field = if required_non_toggle.len() == 1 {
-        required_non_toggle[0]
-    } else if required_non_toggle.is_empty() && non_toggle.len() == 1 {
-        non_toggle[0]
-    } else if non_toggle.is_empty() && fields.len() == 1 {
-        &fields[0]
-    } else {
-        return Ok(DecisionReplyResult::NeedsWebUi);
-    };
-
-    let mut answers = default_toggle_answers(fields);
+    let target_field = &fields[0];
+    let mut answers = BTreeMap::new();
 
     let (target_key, expected_answer, summary_label) = match target_field {
         DecisionField::SingleChoice { key, options, .. } => {
-            let picked = if let Ok(num) = trimmed.parse::<usize>()
-                && num >= 1
-                && num <= options.len()
-            {
-                &options[num - 1]
-            } else if let Some(opt) = options.iter().find(|o| {
-                o.value.eq_ignore_ascii_case(trimmed) || o.label.eq_ignore_ascii_case(trimmed)
-            }) {
-                opt
-            } else if titles_only {
-                return Err("Reply with a valid choice number, or open zerohead.".into());
-            } else {
-                return Err(format!(
-                    "Reply with a number from 1 to {} (or the exact option label).",
-                    options.len()
-                ));
-            };
+            let picked = match_choice_option(options, trimmed, titles_only, false)?;
             let ans = DecisionAnswer::Text(picked.value.clone());
             answers.insert(key.clone(), ans.clone());
             (key.clone(), ans, picked.label.clone())
@@ -1001,22 +1092,7 @@ pub(crate) fn resolve_decision_from_reply(
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
             {
-                let picked = if let Ok(num) = token.parse::<usize>()
-                    && num >= 1
-                    && num <= options.len()
-                {
-                    &options[num - 1]
-                } else if let Some(opt) = options.iter().find(|o| {
-                    o.value.eq_ignore_ascii_case(token) || o.label.eq_ignore_ascii_case(token)
-                }) {
-                    opt
-                } else if titles_only {
-                    return Err("Unknown option. Reply with option numbers (e.g. `1, 2`).".into());
-                } else {
-                    return Err(format!(
-                        "Unknown option \"{token}\". Reply with option numbers (e.g. `1, 2`)."
-                    ));
-                };
+                let picked = match_choice_option(options, token, titles_only, true)?;
                 if !chosen_values.contains(&picked.value) {
                     chosen_values.push(picked.value.clone());
                     chosen_labels.push(picked.label.clone());
@@ -1108,11 +1184,7 @@ pub(crate) fn handle_ui_block_callback(
 ) -> Option<CallbackOutcome> {
     let company_id = &stored.company_id;
     let target_id = stored.target_id.as_str();
-    let edit_base = if titles_only {
-        original_text.lines().next().unwrap_or("")
-    } else {
-        original_text
-    };
+    let edit_base = crate::chat::router::edit_base_text(original_text, titles_only);
     match stored.action_kind.as_str() {
         "ui_block_apply" => Some(CallbackOutcome {
             toast: "Action proposals must be reviewed and applied in the zerohead web app.".into(),
@@ -1548,5 +1620,144 @@ mod tests {
             message: Some("conflict".into()),
         }]);
         assert_eq!(proposal_status_footer(&failed), "! 1 failed");
+    }
+
+    #[test]
+    fn choice_matching_prefers_number_then_unique_visible_label_and_rejects_duplicates() {
+        // "Proceed" has opaque value "stop"; "Stop" has opaque value "hold".
+        let options = vec![
+            ChoiceOption {
+                value: "stop".into(),
+                label: "Proceed".into(),
+                hint: None,
+            },
+            ChoiceOption {
+                value: "hold".into(),
+                label: "Stop".into(),
+                hint: None,
+            },
+        ];
+        assert_eq!(
+            match_choice_option(&options, "Stop", false, false)
+                .unwrap()
+                .value,
+            "hold"
+        );
+        assert_eq!(
+            match_choice_option(&options, "stop", false, false)
+                .unwrap()
+                .value,
+            "hold"
+        );
+        assert_eq!(
+            match_choice_option(&options, "1", false, false)
+                .unwrap()
+                .value,
+            "stop"
+        );
+        assert_eq!(
+            match_choice_option(&options, "2", false, false)
+                .unwrap()
+                .value,
+            "hold"
+        );
+
+        // Duplicate visible labels are rejected unambiguously without picking the first arbitrarily.
+        let dupes = vec![
+            ChoiceOption {
+                value: "fast".into(),
+                label: "Retry".into(),
+                hint: None,
+            },
+            ChoiceOption {
+                value: "slow".into(),
+                label: "Retry".into(),
+                hint: None,
+            },
+        ];
+        assert!(match_choice_option(&dupes, "Retry", false, false).is_err());
+        assert_eq!(
+            match_choice_option(&dupes, "2", false, false)
+                .unwrap()
+                .value,
+            "slow"
+        );
+        // Colliding inline button labels are disambiguated with 1-based numbering.
+        assert_eq!(
+            format_choice_button_labels(&dupes),
+            vec!["1. Retry", "2. Retry"]
+        );
+    }
+
+    #[test]
+    fn multi_field_decisions_omit_conflicting_reply_hints_and_disallow_shortcuts() {
+        let mixed = sample_block(UiBlockPayload::DecisionCard {
+            title: "Configure deploy".into(),
+            summary: None,
+            fields: vec![
+                DecisionField::Text {
+                    key: "tag".into(),
+                    label: "Release tag".into(),
+                    placeholder: None,
+                    multiline: false,
+                    max_len: Some(64),
+                    required: true,
+                },
+                DecisionField::SingleChoice {
+                    key: "region".into(),
+                    label: "Optional region".into(),
+                    options: vec![
+                        ChoiceOption {
+                            value: "us".into(),
+                            label: "US East".into(),
+                            hint: None,
+                        },
+                        ChoiceOption {
+                            value: "eu".into(),
+                            label: "EU Central".into(),
+                            hint: None,
+                        },
+                    ],
+                    default_value: None,
+                    required: false,
+                },
+            ],
+            submit_label: None,
+        });
+        let UiBlockPayload::DecisionCard { fields, .. } = &mixed.payload else {
+            unreachable!()
+        };
+        assert!(single_choice_button_field(fields).is_none());
+        assert!(single_toggle_button_field(fields).is_none());
+        assert!(!can_reply_resolve_decision(fields));
+
+        let plain = format_ui_block_plain(None, &mixed, false);
+        assert!(!plain.contains("(reply with text)"), "plain: {plain}");
+        assert!(!plain.contains("1. US East"), "plain: {plain}");
+        assert!(plain.contains("• US East"), "plain: {plain}");
+    }
+
+    #[test]
+    fn formats_schedule_with_timezone_and_money_without_truncating_cents() {
+        assert_eq!(
+            format_schedule(
+                &RoutineSchedule::Daily { at: "09:00".into() },
+                "Asia/Kuala_Lumpur"
+            ),
+            "daily at 09:00 Asia/Kuala_Lumpur"
+        );
+        assert_eq!(
+            format_schedule(
+                &RoutineSchedule::Weekdays {
+                    days: vec![Weekday::Mon, Weekday::Fri],
+                    at: "08:30".into()
+                },
+                "Asia/Kuala_Lumpur"
+            ),
+            "Mon, Fri at 08:30 Asia/Kuala_Lumpur"
+        );
+        assert_eq!(format_money_e7(7_500_000), "$0.75");
+        assert_eq!(format_money_e7(0), "$0.00");
+        assert_eq!(format_money_e7(300_000_000), "$30.00");
     }
 }

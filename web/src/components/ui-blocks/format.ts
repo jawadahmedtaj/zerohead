@@ -63,13 +63,14 @@ export function formatCentsMonthly(cents: number): string {
   return `${neg ? "-" : ""}${formatted}/mo`;
 }
 
-export function formatRoutineSchedule(schedule: RoutineSchedule): string {
+export function formatRoutineSchedule(schedule: RoutineSchedule, timeZone = "UTC"): string {
+  const tz = timeZone.trim() || "UTC";
   switch (schedule.kind) {
     case "daily":
-      return `daily at ${schedule.at} UTC`;
+      return `daily at ${schedule.at} ${tz}`;
     case "weekdays": {
       const days = schedule.days.map((d) => WEEKDAY_LABELS[d] ?? d).join(", ");
-      return `${days || "weekdays"} at ${schedule.at} UTC`;
+      return `${days || "weekdays"} at ${schedule.at} ${tz}`;
     }
     case "every_hours":
       return schedule.hours === 1 ? "every hour" : `every ${schedule.hours}h`;

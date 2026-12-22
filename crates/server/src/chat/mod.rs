@@ -30,9 +30,9 @@ use zerohead_store::{
 use crate::AppState;
 use crate::chat::router::{
     InboundCallback, InboundText, OutboundReply, append_footer, approval_footer,
-    build_voice_confirm_reply, config_allows_remote_read_only, format_inbox_outbound,
-    handle_inbound_callback, handle_inbound_message, handle_reply_to_delivery,
-    record_task_reply_delivery, should_mirror_inbox_item,
+    build_voice_confirm_reply, config_allows_remote_read_only, edit_base_text,
+    format_inbox_outbound, handle_inbound_callback, handle_inbound_message,
+    handle_reply_to_delivery, record_task_reply_delivery, should_mirror_inbox_item,
 };
 use crate::chat::secrets::{
     SlackSecrets, TelegramSecrets, WhatsappSecrets, open_json, seal_json, seal_voice_key,
@@ -989,16 +989,6 @@ fn can_edit_delivery(
         && bridge.paired_at.is_none_or(|paired_at| {
             delivery.created_at >= paired_at && entity_created_at >= paired_at
         })
-}
-
-/// Returns the base text for an in-place resolution edit, stripping any detailed body when
-/// `titles_only` was turned on after the original message was sent.
-fn edit_base_text(snapshot: &str, titles_only: bool) -> &str {
-    if titles_only {
-        snapshot.lines().next().unwrap_or("")
-    } else {
-        snapshot
-    }
 }
 
 async fn handle_inbox_event(state: &AppState, company_id: &CompanyId, item: &InboxItem) {
