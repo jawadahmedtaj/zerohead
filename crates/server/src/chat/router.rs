@@ -1078,6 +1078,16 @@ pub(crate) fn handle_reply_to_delivery(
     reply_msg_id: &str,
     from_voice: bool,
 ) -> Result<OutboundReply, String> {
+    // Reject text or voice replies to any delivery from before the current pairing (including
+    // after same-chat unpair + re-pair) before card, Inbox, approval, or task dispatch, keeping
+    // old message snapshot details private.
+    if is_pre_pairing(bridge, delivery.created_at) {
+        return Ok(plain_reply(
+            "This message is from before your current pairing — open zerohead to handle it.".into(),
+            Some(reply_msg_id.to_owned()),
+        ));
+    }
+
     let linked_block = state
         .store
         .company(&delivery.company_id)
@@ -1093,20 +1103,13 @@ pub(crate) fn handle_reply_to_delivery(
                 None
             }
         });
-    let is_ui_block_delivery = crate::chat::ui_blocks::block_id_from_delivery_kind(&delivery.kind)
-        .is_some()
-        || linked_block.is_some();
 
-    // Reject text or voice replies to pre-pairing UI block deliveries before resolution, edit,
-    // or any generic Inbox/task fallback, keeping old snapshot details private.
-    if is_ui_block_delivery
-        && (is_pre_pairing(bridge, delivery.created_at)
-            || linked_block
-                .as_ref()
-                .is_some_and(|b| is_pre_pairing(bridge, b.created_at)))
+    if linked_block
+        .as_ref()
+        .is_some_and(|b| is_pre_pairing(bridge, b.created_at))
     {
         return Ok(plain_reply(
-            "This card is from before your current pairing — open zerohead to handle it.".into(),
+            "This message is from before your current pairing — open zerohead to handle it.".into(),
             Some(reply_msg_id.to_owned()),
         ));
     }

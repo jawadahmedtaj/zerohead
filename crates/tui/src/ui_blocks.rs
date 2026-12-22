@@ -3682,8 +3682,10 @@ mod tests {
         // While inbox.loading is true, another InboxUpdated does not spam duplicate InboxCall::List (no refresh loop).
         assert!(app.inbox.loading);
 
-        // 6b. Replacement InboxUpdated (`done_at: None`, new run_id) still emits refresh calls
-        //     without duplicating an in-flight InboxCall::List.
+        // 6b. Several mid-list events (InboxUpdated + InboxBulkRead + inbox-linked UiBlockUpdated)
+        //     while `inbox.loading` is true must coalesce into `pending_refresh` with ZERO
+        //     overlapping InboxCall::List requests, then trigger AT MOST ONE follow-up when the
+        //     stale in-flight list returns, updating rows & counts cleanly with no loop!
         let replaced_item: zerohead_core::InboxItem = serde_json::from_value(serde_json::json!({
             "id": inbox_id.as_str(),
             "kind": "question",
@@ -3702,7 +3704,7 @@ mod tests {
             company_id: company_id.clone(),
             seq: 3,
             event: zerohead_core::Event::InboxUpdated {
-                item: Box::new(replaced_item),
+                item: Box::new(replaced_item.clone()),
             },
         });
         assert!(matches!(
@@ -3711,7 +3713,62 @@ mod tests {
                 if !calls.iter().any(|c| matches!(c, crate::browse::Call::Inbox { .. }))
                 && calls.iter().any(|c| matches!(c, crate::browse::Call::UiBlocks(UiBlockCall::ListCompany { params, scope: UiBlockListScope::Inbox }) if params.status.is_none()))
         ));
-        app.inbox.loading = false;
+        assert!(app.inbox.pending_refresh);
+
+        // Additional mid-flight bulk read & UiBlockUpdated keep pending_refresh coalesced without overlapping calls.
+        let bulk_mid = app.apply_event(&zerohead_core::EventFrame {
+            company_id: company_id.clone(),
+            seq: 30,
+            event: zerohead_core::Event::InboxBulkRead { read_at: 610 },
+        });
+        assert!(matches!(
+            bulk_mid,
+            crate::state::EventSideEffect::Calls(ref calls)
+                if !calls.iter().any(|c| matches!(c, crate::browse::Call::Inbox { .. }))
+        ));
+        let block_mid = app.apply_event(&zerohead_core::EventFrame {
+            company_id: company_id.clone(),
+            seq: 31,
+            event: zerohead_core::Event::UiBlockUpdated {
+                block: Box::new(waiting.clone()),
+            },
+        });
+        assert_eq!(block_mid, crate::state::EventSideEffect::None);
+        assert!(app.inbox.pending_refresh);
+
+        // Stale in-flight list returns (predating bulk read / resolution) -> issues EXACTLY ONE follow-up List!
+        let stale_post = app.apply_action_result(crate::state::ActionResult::Inbox {
+            company_id: company_id.clone(),
+            result: crate::inbox::InboxResult::Listed(Ok(zerohead_core::InboxListResult {
+                items: vec![replaced_item],
+                unread_count: 2,
+                needs_count: 1,
+            })),
+        });
+        assert!(matches!(
+            stale_post,
+            crate::state::ActionPostEffect::Calls(ref calls)
+                if calls.len() == 1
+                && matches!(&calls[0], crate::browse::Call::Inbox { company_id: cid, call: crate::inbox::InboxCall::List { .. } } if cid == &company_id)
+        ));
+        assert!(app.inbox.loading);
+        assert!(!app.inbox.pending_refresh);
+
+        // Follow-up list returns with fresh rows & counts -> settles cleanly with ZERO loop.
+        let settled_post = app.apply_action_result(crate::state::ActionResult::Inbox {
+            company_id: company_id.clone(),
+            result: crate::inbox::InboxResult::Listed(Ok(zerohead_core::InboxListResult {
+                items: Vec::new(),
+                unread_count: 0,
+                needs_count: 0,
+            })),
+        });
+        assert_eq!(settled_post, crate::state::ActionPostEffect::None);
+        assert!(!app.inbox.loading);
+        assert!(!app.inbox.pending_refresh);
+        assert_eq!(app.inbox.unread_count, 0);
+        assert_eq!(app.inbox.needs_count, 0);
+        assert!(app.inbox.items.is_empty());
 
         // 6c. Closing TaskUpdated (`Done`) expires active inbox-linked cards, closes overlay,
         //     and refreshes both Inbox items and all-status Inbox/Task UI blocks.

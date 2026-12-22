@@ -58,6 +58,7 @@ pub struct InboxState {
     pub needs_count: u32,
     pub loaded: bool,
     pub loading: bool,
+    pub pending_refresh: bool,
     pub busy: bool,
     pub error: Option<String>,
     pub notice: Option<String>,
@@ -247,16 +248,28 @@ impl InboxState {
 
     pub fn request_list(&mut self, company_id: &CompanyId) -> Vec<InboxCall> {
         self.loading = true;
+        self.pending_refresh = false;
         self.error = None;
         vec![InboxCall::List {
             company_id: company_id.clone(),
         }]
     }
 
+    /// Requests a fresh Inbox list immediately if none is in flight, or coalesces a single
+    /// follow-up refresh to run once the current in-flight list returns.
+    pub fn request_or_queue_list(&mut self, company_id: &CompanyId) -> Vec<InboxCall> {
+        if self.loading {
+            self.pending_refresh = true;
+            return Vec::new();
+        }
+        self.request_list(company_id)
+    }
+
     pub fn apply(&mut self, result: InboxResult, company_id: Option<&CompanyId>) -> Vec<InboxCall> {
         match result {
             InboxResult::Listed(res) => {
                 self.loading = false;
+                let need_follow_up = std::mem::take(&mut self.pending_refresh);
                 match res {
                     Ok(list) => {
                         self.items = list.items;
@@ -278,6 +291,9 @@ impl InboxState {
                         });
                     }
                 }
+                if need_follow_up && let Some(cid) = company_id {
+                    return self.request_list(cid);
+                }
                 Vec::new()
             }
             InboxResult::MarkedRead(res) => {
@@ -286,7 +302,9 @@ impl InboxState {
                     Ok(_) => {
                         self.notice = Some("Marked read.".into());
                         self.error = None;
-                        company_id.map(|c| self.request_list(c)).unwrap_or_default()
+                        company_id
+                            .map(|c| self.request_or_queue_list(c))
+                            .unwrap_or_default()
                     }
                     Err(msg) => {
                         self.error = Some(msg);
@@ -304,7 +322,9 @@ impl InboxState {
                             format!("Marked {} read.", done.marked)
                         });
                         self.error = None;
-                        company_id.map(|c| self.request_list(c)).unwrap_or_default()
+                        company_id
+                            .map(|c| self.request_or_queue_list(c))
+                            .unwrap_or_default()
                     }
                     Err(msg) => {
                         self.error = Some(msg);
@@ -319,7 +339,9 @@ impl InboxState {
                         self.answering = None;
                         self.notice = Some("Answer sent.".into());
                         self.error = None;
-                        company_id.map(|c| self.request_list(c)).unwrap_or_default()
+                        company_id
+                            .map(|c| self.request_or_queue_list(c))
+                            .unwrap_or_default()
                     }
                     Err(msg) => {
                         self.error = Some(msg);
