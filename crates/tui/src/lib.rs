@@ -433,6 +433,8 @@ async fn event_loop(
                             app.assistants = crate::assistants::AssistantsState::default();
                             app.skills.reset_company();
                             app.invalidate_slash();
+                            app.ui_blocks_overlay.close();
+                            app.attachments_overlay.close();
                             app.scroll = 0;
                             app.selected_need = 0;
                             app.show_all_needs = false;

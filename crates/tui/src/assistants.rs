@@ -68,6 +68,9 @@ pub struct AssistantsState {
     pub runs: Vec<Run>,
     pub attachments: Vec<zerohead_core::Attachment>,
     pub ui_blocks: Vec<zerohead_core::UiBlockRecord>,
+    /// Monotonic generation bumped on every thread switch/create/leave so delayed UI block
+    /// responses from a previous thread cannot overwrite the current thread's state.
+    pub nav_gen: u64,
     pub scroll: usize,
     pub show_details: bool,
     pub compose: Option<ComposeMode>,
@@ -95,6 +98,7 @@ pub enum AssistantsCall {
         thread_id: TaskId,
     },
     LoadUiBlocks {
+        nav_gen: u64,
         company_id: CompanyId,
         thread_id: TaskId,
     },
@@ -133,6 +137,7 @@ pub enum AssistantsResult {
         attachments: Result<Vec<zerohead_core::Attachment>, String>,
     },
     LoadedUiBlocks {
+        nav_gen: u64,
         thread_id: TaskId,
         blocks: Result<Vec<zerohead_core::UiBlockRecord>, String>,
     },
@@ -223,6 +228,7 @@ pub async fn execute(client: &RpcClient, call: AssistantsCall) -> AssistantsResu
             }
         }
         AssistantsCall::LoadUiBlocks {
+            nav_gen,
             company_id,
             thread_id,
         } => {
@@ -238,7 +244,11 @@ pub async fn execute(client: &RpcClient, call: AssistantsCall) -> AssistantsResu
                 )
                 .await
                 .map_err(crate::format_tui_error);
-            AssistantsResult::LoadedUiBlocks { thread_id, blocks }
+            AssistantsResult::LoadedUiBlocks {
+                nav_gen,
+                thread_id,
+                blocks,
+            }
         }
         AssistantsCall::CreateThread {
             company_id,
@@ -481,6 +491,36 @@ impl AssistantsState {
         self.request_list(company_id)
     }
 
+    pub fn bump_nav_gen(&mut self) -> u64 {
+        self.nav_gen = self.nav_gen.wrapping_add(1);
+        self.nav_gen
+    }
+
+    pub fn reload_calls(&mut self, company_id: &CompanyId, api_level: u32) -> Vec<AssistantsCall> {
+        let mut calls = self.request_list(company_id);
+        if let AssistantsView::Chat { thread_id } = &self.view {
+            let tid = thread_id.clone();
+            calls.push(AssistantsCall::LoadThread {
+                company_id: company_id.clone(),
+                thread_id: tid.clone(),
+            });
+            if api_level >= crate::attachments::ATTACHMENTS_API_LEVEL {
+                calls.push(AssistantsCall::LoadAttachments {
+                    company_id: company_id.clone(),
+                    thread_id: tid.clone(),
+                });
+            }
+            if api_level >= crate::ui_blocks::UI_BLOCKS_API_LEVEL {
+                calls.push(AssistantsCall::LoadUiBlocks {
+                    nav_gen: self.nav_gen,
+                    company_id: company_id.clone(),
+                    thread_id: tid,
+                });
+            }
+        }
+        calls
+    }
+
     pub fn request_list(&mut self, company_id: &CompanyId) -> Vec<AssistantsCall> {
         self.loading = true;
         self.error = None;
@@ -538,12 +578,24 @@ impl AssistantsState {
                 }
                 Vec::new()
             }
-            AssistantsResult::LoadedUiBlocks { thread_id, blocks } => {
-                if self.view != (AssistantsView::Chat { thread_id }) {
+            AssistantsResult::LoadedUiBlocks {
+                nav_gen,
+                thread_id,
+                blocks,
+            } => {
+                if nav_gen != self.nav_gen
+                    || self.view
+                        != (AssistantsView::Chat {
+                            thread_id: thread_id.clone(),
+                        })
+                {
                     return Vec::new();
                 }
                 if let Ok(list) = blocks {
-                    self.ui_blocks = list;
+                    self.ui_blocks = list
+                        .into_iter()
+                        .filter(|b| b.assistant_thread_id.as_ref() == Some(&thread_id))
+                        .collect();
                 }
                 Vec::new()
             }
@@ -556,11 +608,14 @@ impl AssistantsState {
                         self.slash_notice = None;
                         self.notice = Some(format!("Started chat: {}", created.thread.title));
                         let tid = created.thread.id.clone();
+                        self.bump_nav_gen();
                         self.view = AssistantsView::Chat {
                             thread_id: tid.clone(),
                         };
                         self.comments = vec![created.comment];
                         self.runs.clear();
+                        self.attachments.clear();
+                        self.ui_blocks.clear();
                         if let Some(cid) = company_id {
                             return vec![
                                 AssistantsCall::ListThreads {
@@ -670,9 +725,11 @@ impl AssistantsState {
         self.error = None;
         self.notice = None;
         self.slash_notice = Some(notice);
+        self.bump_nav_gen();
         self.comments.clear();
         self.runs.clear();
         self.attachments.clear();
+        self.ui_blocks.clear();
         self.scroll = 0;
         self.view = AssistantsView::Chat {
             thread_id: thread_id.clone(),
@@ -765,12 +822,14 @@ impl AssistantsState {
                     KeyCode::Enter => {
                         let thread = threads.get(self.selected_thread_idx)?;
                         let tid = thread.id.clone();
+                        let nav_gen = self.bump_nav_gen();
                         self.view = AssistantsView::Chat {
                             thread_id: tid.clone(),
                         };
                         self.comments.clear();
                         self.runs.clear();
                         self.attachments.clear();
+                        self.ui_blocks.clear();
                         self.scroll = 0;
                         self.notice = None;
                         self.slash_notice = None;
@@ -786,6 +845,7 @@ impl AssistantsState {
                         }
                         if api_level >= crate::ui_blocks::UI_BLOCKS_API_LEVEL {
                             calls.push(AssistantsCall::LoadUiBlocks {
+                                nav_gen,
                                 company_id: company_id.clone(),
                                 thread_id: tid,
                             });
@@ -814,7 +874,12 @@ impl AssistantsState {
             }
             AssistantsView::Chat { thread_id } => match key.code {
                 KeyCode::Esc => {
+                    self.bump_nav_gen();
                     self.view = AssistantsView::List;
+                    self.comments.clear();
+                    self.runs.clear();
+                    self.attachments.clear();
+                    self.ui_blocks.clear();
                     self.notice = None;
                     self.slash_notice = None;
                     Some(AssistantsEffect::Handled)
@@ -901,6 +966,7 @@ impl AssistantsState {
                     }
                     if api_level >= crate::ui_blocks::UI_BLOCKS_API_LEVEL {
                         calls.push(AssistantsCall::LoadUiBlocks {
+                            nav_gen: self.nav_gen,
                             company_id: company_id.clone(),
                             thread_id,
                         });
@@ -1273,15 +1339,18 @@ pub fn render(frame: &mut Frame, area: Rect, app: &AppState, now_ms: i64, palett
                 }
                 lines.push(Line::default());
             }
-            if !app.assistants.ui_blocks.is_empty() {
-                for block in &app.assistants.ui_blocks {
-                    lines.extend(crate::ui_blocks::render_block_lines(
-                        block,
-                        Some(&app.company_data),
-                        palette,
-                    ));
-                    lines.push(Line::default());
-                }
+            for block in app
+                .assistants
+                .ui_blocks
+                .iter()
+                .filter(|b| b.assistant_thread_id.as_ref() == Some(thread_id))
+            {
+                lines.extend(crate::ui_blocks::render_block_lines(
+                    block,
+                    Some(&app.company_data),
+                    palette,
+                ));
+                lines.push(Line::default());
             }
             if !app.assistants.attachments.is_empty() {
                 lines.push(Line::from(Span::styled(

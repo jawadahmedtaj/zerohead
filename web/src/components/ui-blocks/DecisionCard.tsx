@@ -17,7 +17,7 @@ import type {
 } from "../../api/types";
 import { agoWords } from "../../lib/agentsState";
 import { formatErrorMessage } from "../../lib/errors";
-import { formatDecisionAnswerValue, summarizeDecisionAnswers } from "./format";
+import { formatDecisionAnswerValue, summarizeDecisionAnswers, unicodeCharCount } from "./format";
 
 export type UiBlockScope =
   | { kind: "company"; companyId: CompanyId }
@@ -34,32 +34,43 @@ export interface DecisionCardProps {
 
 const DEFAULT_TEXT_MAX_LEN = 2000;
 
-function initialValues(fields: ReadonlyArray<DecisionField>): Record<string, DecisionAnswer> {
-  const init: Record<string, DecisionAnswer> = {};
+function initialValues(fields: ReadonlyArray<DecisionField>): Map<string, DecisionAnswer> {
+  const init = new Map<string, DecisionAnswer>();
   for (const field of fields) {
     switch (field.input) {
       case "single_choice":
-        init[field.key] = field.default_value ?? "";
+        if (field.default_value !== null && field.default_value !== undefined) {
+          init.set(field.key, field.default_value);
+        }
         break;
       case "multi_choice":
-        init[field.key] = [];
+        init.set(field.key, []);
         break;
       case "text":
-        init[field.key] = "";
+        init.set(field.key, "");
         break;
       case "toggle":
-        init[field.key] = field.default_value;
+        init.set(field.key, field.default_value);
         break;
     }
   }
   return init;
 }
 
+function setAnswerProp(target: DecisionAnswers, key: string, value: DecisionAnswer): void {
+  Object.defineProperty(target, key, {
+    value,
+    enumerable: true,
+    writable: true,
+    configurable: true,
+  });
+}
+
 export function DecisionCard({ block, payload, scope, now }: DecisionCardProps) {
   const idPrefix = useId();
   const resolveCompany = useResolveUiBlock();
   const resolveChat = useResolveStandaloneChatUiBlock();
-  const [values, setValues] = useState<Record<string, DecisionAnswer>>(() =>
+  const [values, setValues] = useState<Map<string, DecisionAnswer>>(() =>
     initialValues(payload.fields),
   );
   const [error, setError] = useState<string | null>(null);
@@ -105,10 +116,17 @@ export function DecisionCard({ block, payload, scope, now }: DecisionCardProps) 
             {payload.summary ? <p className="ui-block-summary">{payload.summary}</p> : null}
             {submittedAnswers ? (
               <dl className="ui-block-answer-dl">
-                {payload.fields.map((field) => (
-                  <div key={field.key} className="ui-block-answer-row">
+                {payload.fields.map((field, idx) => (
+                  <div key={`${idx}-${field.key}`} className="ui-block-answer-row">
                     <dt>{field.label}</dt>
-                    <dd>{formatDecisionAnswerValue(field, submittedAnswers[field.key])}</dd>
+                    <dd>
+                      {formatDecisionAnswerValue(
+                        field,
+                        Object.prototype.hasOwnProperty.call(submittedAnswers, field.key)
+                          ? submittedAnswers[field.key]
+                          : undefined,
+                      )}
+                    </dd>
                   </div>
                 ))}
               </dl>
@@ -122,17 +140,18 @@ export function DecisionCard({ block, payload, scope, now }: DecisionCardProps) 
   function validateAndBuildAnswers(): { ok: true; answers: DecisionAnswers } | { ok: false; message: string } {
     const answers: DecisionAnswers = {};
     for (const field of payload.fields) {
-      const raw = values[field.key];
+      const raw = values.get(field.key);
       switch (field.input) {
         case "single_choice": {
-          const picked = typeof raw === "string" ? raw.trim() : "";
-          if (!picked) {
+          const picked = typeof raw === "string" ? raw : undefined;
+          if (picked === undefined || !field.options.some((opt) => opt.value === picked)) {
             if (field.required) {
               return { ok: false, message: `Choose an option for “${field.label}”.` };
             }
             continue;
           }
-          answers[field.key] = picked;
+          // Preserve opaque option value verbatim (e.g. leading/trailing whitespace).
+          setAnswerProp(answers, field.key, picked);
           break;
         }
         case "multi_choice": {
@@ -143,7 +162,7 @@ export function DecisionCard({ block, payload, scope, now }: DecisionCardProps) 
             }
             continue;
           }
-          answers[field.key] = picked;
+          setAnswerProp(answers, field.key, picked);
           break;
         }
         case "text": {
@@ -156,17 +175,17 @@ export function DecisionCard({ block, payload, scope, now }: DecisionCardProps) 
             }
             continue;
           }
-          if (text.length > cap) {
+          if (unicodeCharCount(text) > cap) {
             return {
               ok: false,
               message: `“${field.label}” must be ${cap} characters or fewer.`,
             };
           }
-          answers[field.key] = trimmed;
+          setAnswerProp(answers, field.key, trimmed);
           break;
         }
         case "toggle": {
-          answers[field.key] = raw === true;
+          setAnswerProp(answers, field.key, raw === true);
           break;
         }
       }
@@ -227,18 +246,25 @@ export function DecisionCard({ block, payload, scope, now }: DecisionCardProps) 
   }
 
   function setFieldValue(key: string, next: DecisionAnswer) {
-    setValues((prev) => ({ ...prev, [key]: next }));
+    setValues((prev) => {
+      const updated = new Map(prev);
+      updated.set(key, next);
+      return updated;
+    });
     if (error) setError(null);
   }
 
   function toggleMultiChoice(key: string, optionValue: string) {
     setValues((prev) => {
-      const current = Array.isArray(prev[key]) ? (prev[key] as string[]) : [];
+      const updated = new Map(prev);
+      const raw = prev.get(key);
+      const current = Array.isArray(raw) ? (raw as string[]) : [];
       const exists = current.includes(optionValue);
-      return {
-        ...prev,
-        [key]: exists ? current.filter((v) => v !== optionValue) : [...current, optionValue],
-      };
+      updated.set(
+        key,
+        exists ? current.filter((v) => v !== optionValue) : [...current, optionValue],
+      );
+      return updated;
     });
     if (error) setError(null);
   }
@@ -261,22 +287,23 @@ export function DecisionCard({ block, payload, scope, now }: DecisionCardProps) 
       </div>
 
       <form className="ui-block-fields" onSubmit={(e) => void handleSubmit(e)} noValidate>
-        {payload.fields.map((field) => {
-          const fieldId = `${idPrefix}-${field.key}`;
+        {payload.fields.map((field, fieldIndex) => {
+          const fieldId = `${idPrefix}-f${fieldIndex}`;
           if (field.input === "single_choice") {
-            const current = typeof values[field.key] === "string" ? (values[field.key] as string) : "";
+            const raw = values.get(field.key);
+            const current = typeof raw === "string" ? raw : undefined;
             return (
-              <fieldset key={field.key} className="ui-block-fieldset">
+              <fieldset key={`${fieldIndex}-${field.key}`} className="ui-block-fieldset">
                 <legend className="ui-block-field-label">
                   <span>{field.label}</span>
                   {field.required ? <span className="ui-block-required">Required</span> : null}
                 </legend>
                 <div className="ui-block-options">
-                  {field.options.map((opt) => {
+                  {field.options.map((opt, optIndex) => {
                     const checked = current === opt.value;
                     return (
                       <label
-                        key={opt.value}
+                        key={`${optIndex}-${opt.value}`}
                         className="ui-block-option"
                         data-checked={checked ? "true" : undefined}
                       >
@@ -301,19 +328,20 @@ export function DecisionCard({ block, payload, scope, now }: DecisionCardProps) 
           }
 
           if (field.input === "multi_choice") {
-            const current = Array.isArray(values[field.key]) ? (values[field.key] as string[]) : [];
+            const raw = values.get(field.key);
+            const current = Array.isArray(raw) ? (raw as string[]) : [];
             return (
-              <fieldset key={field.key} className="ui-block-fieldset">
+              <fieldset key={`${fieldIndex}-${field.key}`} className="ui-block-fieldset">
                 <legend className="ui-block-field-label">
                   <span>{field.label}</span>
                   {field.required ? <span className="ui-block-required">Required</span> : null}
                 </legend>
                 <div className="ui-block-options">
-                  {field.options.map((opt) => {
+                  {field.options.map((opt, optIndex) => {
                     const checked = current.includes(opt.value);
                     return (
                       <label
-                        key={opt.value}
+                        key={`${optIndex}-${opt.value}`}
                         className="ui-block-option"
                         data-checked={checked ? "true" : undefined}
                       >
@@ -337,10 +365,12 @@ export function DecisionCard({ block, payload, scope, now }: DecisionCardProps) 
           }
 
           if (field.input === "text") {
-            const textVal = typeof values[field.key] === "string" ? (values[field.key] as string) : "";
+            const raw = values.get(field.key);
+            const textVal = typeof raw === "string" ? raw : "";
             const cap = field.max_len ?? DEFAULT_TEXT_MAX_LEN;
+            const charCount = unicodeCharCount(textVal);
             return (
-              <div key={field.key} className="ui-block-fieldset">
+              <div key={`${fieldIndex}-${field.key}`} className="ui-block-fieldset">
                 <label className="ui-block-field-label" htmlFor={fieldId}>
                   <span>{field.label}</span>
                   {field.required ? <span className="ui-block-required">Required</span> : null}
@@ -350,7 +380,6 @@ export function DecisionCard({ block, payload, scope, now }: DecisionCardProps) 
                     id={fieldId}
                     className="ui-block-textarea"
                     rows={3}
-                    maxLength={cap}
                     placeholder={field.placeholder ?? undefined}
                     value={textVal}
                     disabled={pending}
@@ -361,7 +390,6 @@ export function DecisionCard({ block, payload, scope, now }: DecisionCardProps) 
                     id={fieldId}
                     type="text"
                     className="ui-block-input"
-                    maxLength={cap}
                     placeholder={field.placeholder ?? undefined}
                     value={textVal}
                     disabled={pending}
@@ -369,15 +397,15 @@ export function DecisionCard({ block, payload, scope, now }: DecisionCardProps) 
                   />
                 )}
                 <span className="ui-block-char-count" aria-live="polite">
-                  {textVal.length} / {cap}
+                  {charCount} / {cap}
                 </span>
               </div>
             );
           }
 
-          const checked = values[field.key] === true;
+          const checked = values.get(field.key) === true;
           return (
-            <label key={field.key} className="ui-block-toggle-row" htmlFor={fieldId}>
+            <label key={`${fieldIndex}-${field.key}`} className="ui-block-toggle-row" htmlFor={fieldId}>
               <span className="ui-block-option-label">{field.label}</span>
               <input
                 id={fieldId}

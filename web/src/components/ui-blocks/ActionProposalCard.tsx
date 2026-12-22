@@ -203,12 +203,31 @@ export function ActionProposalCard({ block, payload, companyId, now }: ActionPro
                       ? "Failed"
                       : "Skipped";
                 return (
-                  <li key={idx} className="ui-block-row">
-                    <div className="ui-block-check-text">
-                      <span className="ui-block-row-label">{desc.summary}</span>
-                      {step?.message ? <span className="ui-block-row-note">{step.message}</span> : null}
+                  <li key={idx} className="ui-block-row ui-block-row-col">
+                    <div className="ui-block-row-top">
+                      <div className="ui-block-check-text">
+                        <span className="ui-block-row-label">{desc.summary}</span>
+                        {desc.detail ? <span className="ui-block-row-note">{desc.detail}</span> : null}
+                        {step?.message ? <span className="ui-block-row-note">{step.message}</span> : null}
+                      </div>
+                      <span className="ui-block-row-meta">{statusWord}</span>
                     </div>
-                    <span className="ui-block-row-meta">{statusWord}</span>
+                    {desc.textFields && desc.textFields.length > 0 ? (
+                      <div className="ui-block-op-fields">
+                        {desc.textFields.map((tf, tfIdx) => (
+                          <div key={tfIdx} className="ui-block-op-field">
+                            <span className="ui-block-op-field-label">{tf.label}</span>
+                            {tf.value.length === 0 ? (
+                              <span className="ui-block-op-empty">
+                                {tf.clearsWhenEmpty ? "(empty — clears existing)" : "(empty)"}
+                              </span>
+                            ) : (
+                              <pre className="ui-block-literal-text">{tf.value}</pre>
+                            )}
+                          </div>
+                        ))}
+                      </div>
+                    ) : null}
                   </li>
                 );
               })}
@@ -294,7 +313,7 @@ export function ActionProposalCard({ block, payload, companyId, now }: ActionPro
           const desc = describeProposedAction(op, lookup);
           const checked = selected.has(idx);
           return (
-            <li key={idx} className="ui-block-check-item">
+            <li key={idx} className="ui-block-check-item ui-block-check-item-col">
               <label className="ui-block-check-label">
                 <input
                   type="checkbox"
@@ -307,6 +326,22 @@ export function ActionProposalCard({ block, payload, companyId, now }: ActionPro
                   {desc.detail ? <span className="ui-block-row-note">{desc.detail}</span> : null}
                 </span>
               </label>
+              {desc.textFields && desc.textFields.length > 0 ? (
+                <div className="ui-block-op-fields">
+                  {desc.textFields.map((tf, tfIdx) => (
+                    <div key={tfIdx} className="ui-block-op-field">
+                      <span className="ui-block-op-field-label">{tf.label}</span>
+                      {tf.value.length === 0 ? (
+                        <span className="ui-block-op-empty">
+                          {tf.clearsWhenEmpty ? "(empty — clears existing)" : "(empty)"}
+                        </span>
+                      ) : (
+                        <pre className="ui-block-literal-text">{tf.value}</pre>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              ) : null}
             </li>
           );
         })}

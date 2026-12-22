@@ -4081,5 +4081,1281 @@ async fn telegram_ui_blocks_decision_callback_reply_and_action_proposal_boundary
     assert_eq!(still_active.status, UiBlockStatus::Active);
     assert!(db.list_teams().unwrap().is_empty());
 
+    // 4. Numbered MultiChoice decision answered via reply ("1, 2").
+    //    Finish the first run and claim a fresh run to stay within the 4-cards-per-run cap.
+    db.finish_run(
+        &run_id,
+        zerohead_store::RunFinish {
+            status: zerohead_core::RunStatus::Succeeded,
+            exit_code: Some(0),
+            error: None,
+            result_text: None,
+        },
+    )
+    .unwrap();
+    db.add_wakeup(&ada.id, Some(&task.id), zerohead_core::WakeReason::Manual)
+        .unwrap();
+    let run2_wakeup = db.pending_wakeups().unwrap().pop().unwrap();
+    let run2_id = db.claim_wakeup(&run2_wakeup).unwrap().expect("run2").id;
+
+    let mut multi_choice = UiBlockRecord {
+        id: UiBlockId::new(),
+        company_id: company_id.clone(),
+        run_id: run2_id.clone(),
+        task_id: Some(task.id.clone()),
+        comment_id: None,
+        assistant_thread_id: None,
+        assistant_message_id: None,
+        agent_id: ada.id.clone(),
+        inbox_item_id: None,
+        state_hash: None,
+        kind: UiBlockKind::DecisionCard,
+        status: UiBlockStatus::Active,
+        payload: UiBlockPayload::DecisionCard {
+            title: "Choose target regions".into(),
+            summary: None,
+            fields: vec![DecisionField::MultiChoice {
+                key: "regions".into(),
+                label: "Regions".into(),
+                options: vec![
+                    ChoiceOption {
+                        value: "us".into(),
+                        label: "US East".into(),
+                        hint: None,
+                    },
+                    ChoiceOption {
+                        value: "eu".into(),
+                        label: "EU Central".into(),
+                        hint: None,
+                    },
+                ],
+                required: true,
+            }],
+            submit_label: None,
+        },
+        resolution: None,
+        created_at: now_ms(),
+        resolved_at: None,
+    };
+    db.insert_ui_block(&mut multi_choice, &BTreeMap::new(), false)
+        .unwrap();
+    server.server.engine().publish(
+        &company_id,
+        Event::UiBlockCreated {
+            block: Box::new(multi_choice.clone()),
+        },
+    );
+    wait_for(|| {
+        standin.sent().iter().any(|m| {
+            m["text"]
+                .as_str()
+                .unwrap_or("")
+                .contains("Choose target regions")
+        })
+    })
+    .await;
+    let multi_msg = standin
+        .sent()
+        .into_iter()
+        .find(|m| {
+            m["text"]
+                .as_str()
+                .unwrap_or("")
+                .contains("Choose target regions")
+        })
+        .unwrap();
+    let multi_text = multi_msg["text"].as_str().unwrap();
+    assert!(multi_text.contains("1. US East"), "numbered: {multi_text}");
+    assert!(
+        multi_text.contains("2. EU Central"),
+        "numbered: {multi_text}"
+    );
+    let multi_mid = multi_msg["_message_id"].as_i64().unwrap();
+    standin.push_update(json!({
+        "update_id": 5,
+        "message": {
+            "message_id": 23,
+            "chat": { "id": 4242, "type": "private" },
+            "from": { "id": 777, "username": "alice" },
+            "reply_to_message": { "message_id": multi_mid },
+            "text": "1, 2"
+        }
+    }));
+    let multi_ack = wait_for_reply_text(&standin, 23).await;
+    assert!(
+        multi_ack.contains("US East, EU Central"),
+        "ack: {multi_ack}"
+    );
+    let (resolved_multi, _) = db.ui_block(&multi_choice.id).unwrap();
+    assert_eq!(resolved_multi.status, UiBlockStatus::Resolved);
+    match resolved_multi.resolution {
+        Some(UiBlockResolution::Submit { answers }) => {
+            assert_eq!(
+                answers.0.get("regions"),
+                Some(&DecisionAnswer::Choices(vec!["us".into(), "eu".into()]))
+            );
+        }
+        other => panic!("expected Submit Choices, got {other:?}"),
+    }
+
+    // 5. Toggle-only DecisionCard: Yes/No + Dismiss buttons AND plain-text reply ("yes").
+    let mut toggle_card = UiBlockRecord {
+        id: UiBlockId::new(),
+        company_id: company_id.clone(),
+        run_id: run2_id.clone(),
+        task_id: Some(task.id.clone()),
+        comment_id: None,
+        assistant_thread_id: None,
+        assistant_message_id: None,
+        agent_id: ada.id.clone(),
+        inbox_item_id: None,
+        state_hash: None,
+        kind: UiBlockKind::DecisionCard,
+        status: UiBlockStatus::Active,
+        payload: UiBlockPayload::DecisionCard {
+            title: "Enable canary rollout".into(),
+            summary: None,
+            fields: vec![DecisionField::Toggle {
+                key: "canary".into(),
+                label: "Canary".into(),
+                default_value: false,
+            }],
+            submit_label: None,
+        },
+        resolution: None,
+        created_at: now_ms(),
+        resolved_at: None,
+    };
+    db.insert_ui_block(&mut toggle_card, &BTreeMap::new(), false)
+        .unwrap();
+    server.server.engine().publish(
+        &company_id,
+        Event::UiBlockCreated {
+            block: Box::new(toggle_card.clone()),
+        },
+    );
+    wait_for(|| {
+        standin.sent().iter().any(|m| {
+            m["text"]
+                .as_str()
+                .unwrap_or("")
+                .contains("Enable canary rollout")
+        })
+    })
+    .await;
+    let toggle_msg = standin
+        .sent()
+        .into_iter()
+        .find(|m| {
+            m["text"]
+                .as_str()
+                .unwrap_or("")
+                .contains("Enable canary rollout")
+        })
+        .unwrap();
+    let toggle_labels: Vec<String> = collect_buttons(&toggle_msg)
+        .into_iter()
+        .map(|(l, _)| l)
+        .collect();
+    assert_eq!(toggle_labels, vec!["Yes", "No", "Dismiss"]);
+    let toggle_mid = toggle_msg["_message_id"].as_i64().unwrap();
+    standin.push_update(json!({
+        "update_id": 6,
+        "message": {
+            "message_id": 24,
+            "chat": { "id": 4242, "type": "private" },
+            "from": { "id": 777, "username": "alice" },
+            "reply_to_message": { "message_id": toggle_mid },
+            "text": "yes"
+        }
+    }));
+    let toggle_ack = wait_for_reply_text(&standin, 24).await;
+    assert!(toggle_ack.contains("Answered: Yes"), "ack: {toggle_ack}");
+    let (resolved_toggle, _) = db.ui_block(&toggle_card.id).unwrap();
+    assert_eq!(resolved_toggle.status, UiBlockStatus::Resolved);
+    match resolved_toggle.resolution {
+        Some(UiBlockResolution::Submit { answers }) => {
+            assert_eq!(answers.0.get("canary"), Some(&DecisionAnswer::Toggle(true)));
+        }
+        other => panic!("expected Submit Toggle, got {other:?}"),
+    }
+
+    // 6. Multi-field DecisionCard WITH inbox_item_id: replying must return an honest message
+    //    and NEVER fall through to generic Inbox resolution (card stays Active!).
+    let mut multi_field_inbox = UiBlockRecord {
+        id: UiBlockId::new(),
+        company_id: company_id.clone(),
+        run_id: run2_id.clone(),
+        task_id: Some(task.id.clone()),
+        comment_id: None,
+        assistant_thread_id: None,
+        assistant_message_id: None,
+        agent_id: ada.id.clone(),
+        inbox_item_id: None,
+        state_hash: None,
+        kind: UiBlockKind::DecisionCard,
+        status: UiBlockStatus::Active,
+        payload: UiBlockPayload::DecisionCard {
+            title: "Configure release window".into(),
+            summary: None,
+            fields: vec![
+                DecisionField::Text {
+                    key: "version".into(),
+                    label: "Version tag".into(),
+                    placeholder: None,
+                    multiline: false,
+                    max_len: Some(64),
+                    required: true,
+                },
+                DecisionField::Text {
+                    key: "notes".into(),
+                    label: "Release notes".into(),
+                    placeholder: None,
+                    multiline: false,
+                    max_len: Some(120),
+                    required: true,
+                },
+            ],
+            submit_label: None,
+        },
+        resolution: None,
+        created_at: now_ms(),
+        resolved_at: None,
+    };
+    let multi_flag = db
+        .insert_ui_block(&mut multi_field_inbox, &BTreeMap::new(), true)
+        .unwrap()
+        .expect("waiting multi-field decision creates inbox item");
+    server.server.engine().publish(
+        &company_id,
+        Event::InboxUpdated {
+            item: Box::new(multi_flag.item),
+        },
+    );
+    wait_for(|| {
+        standin.sent().iter().any(|m| {
+            m["text"]
+                .as_str()
+                .unwrap_or("")
+                .contains("Configure release window")
+        })
+    })
+    .await;
+    let mf_msg = standin
+        .sent()
+        .into_iter()
+        .find(|m| {
+            m["text"]
+                .as_str()
+                .unwrap_or("")
+                .contains("Configure release window")
+        })
+        .unwrap();
+    assert!(
+        mf_msg["text"]
+            .as_str()
+            .unwrap()
+            .contains("multiple fields — open zerohead"),
+        "honest prompt: {}",
+        mf_msg["text"]
+    );
+    let mf_mid = mf_msg["_message_id"].as_i64().unwrap();
+    standin.push_update(json!({
+        "update_id": 7,
+        "message": {
+            "message_id": 25,
+            "chat": { "id": 4242, "type": "private" },
+            "from": { "id": 777, "username": "alice" },
+            "reply_to_message": { "message_id": mf_mid },
+            "text": "v1.0"
+        }
+    }));
+    let mf_reply = wait_for_reply_text(&standin, 25).await;
+    assert!(
+        mf_reply.contains("multiple fields — open zerohead"),
+        "honest reply: {mf_reply}"
+    );
+    let (mf_after, _) = db.ui_block(&multi_field_inbox.id).unwrap();
+    assert_eq!(
+        mf_after.status,
+        UiBlockStatus::Active,
+        "multi-field card must NOT be expired by generic inbox fallback"
+    );
+
+    // 7. Reachable informational blocks (EntitySnapshot, MetricTable, ChecklistCard) attached on
+    //    real mirrored Inbox delivery from the same run (no unsolicited standalone floods) AND
+    //    redacted when titles_only is enabled.
+    db.finish_run(
+        &run2_id,
+        zerohead_store::RunFinish {
+            status: zerohead_core::RunStatus::Succeeded,
+            exit_code: Some(0),
+            error: None,
+            result_text: None,
+        },
+    )
+    .unwrap();
+    db.add_wakeup(&ada.id, Some(&task.id), zerohead_core::WakeReason::Manual)
+        .unwrap();
+    let info_wakeup = db.pending_wakeups().unwrap().pop().unwrap();
+    let info_run = db
+        .claim_wakeup(&info_wakeup)
+        .unwrap()
+        .expect("claimed info run");
+    let info_run_id = info_run.id.clone();
+
+    let mut snap = UiBlockRecord {
+        id: UiBlockId::new(),
+        company_id: company_id.clone(),
+        run_id: info_run_id.clone(),
+        task_id: Some(task.id.clone()),
+        comment_id: None,
+        assistant_thread_id: None,
+        assistant_message_id: None,
+        agent_id: ada.id.clone(),
+        inbox_item_id: None,
+        state_hash: None,
+        kind: UiBlockKind::EntitySnapshot,
+        status: UiBlockStatus::Active,
+        payload: UiBlockPayload::EntitySnapshot {
+            title: Some("Cluster status".into()),
+            refs: vec![zerohead_core::EntityRef::Agent { id: ada.id.clone() }],
+        },
+        resolution: None,
+        created_at: now_ms(),
+        resolved_at: None,
+    };
+    let mut table = UiBlockRecord {
+        id: UiBlockId::new(),
+        company_id: company_id.clone(),
+        run_id: info_run_id.clone(),
+        task_id: Some(task.id.clone()),
+        comment_id: None,
+        assistant_thread_id: None,
+        assistant_message_id: None,
+        agent_id: ada.id.clone(),
+        inbox_item_id: None,
+        state_hash: None,
+        kind: UiBlockKind::MetricTable,
+        status: UiBlockStatus::Active,
+        payload: UiBlockPayload::MetricTable {
+            title: "Build metrics".into(),
+            columns: vec!["Check".into(), "Result".into()],
+            rows: vec![vec!["Smoke".into(), "Pass".into()]],
+            footnote: None,
+        },
+        resolution: None,
+        created_at: now_ms() + 1,
+        resolved_at: None,
+    };
+    let mut checklist = UiBlockRecord {
+        id: UiBlockId::new(),
+        company_id: company_id.clone(),
+        run_id: info_run_id.clone(),
+        task_id: Some(task.id.clone()),
+        comment_id: None,
+        assistant_thread_id: None,
+        assistant_message_id: None,
+        agent_id: ada.id.clone(),
+        inbox_item_id: None,
+        state_hash: None,
+        kind: UiBlockKind::ChecklistCard,
+        status: UiBlockStatus::Active,
+        payload: UiBlockPayload::ChecklistCard {
+            title: "Release checks".into(),
+            items: vec![zerohead_core::ChecklistItem {
+                label: "Verify checksums".into(),
+                checked: true,
+                note: None,
+            }],
+            interactive: false,
+        },
+        resolution: None,
+        created_at: now_ms() + 2,
+        resolved_at: None,
+    };
+    db.insert_ui_block(&mut snap, &BTreeMap::new(), false)
+        .unwrap();
+    db.insert_ui_block(&mut table, &BTreeMap::new(), false)
+        .unwrap();
+    db.insert_ui_block(&mut checklist, &BTreeMap::new(), false)
+        .unwrap();
+
+    // Publishing UiBlockCreated for informational cards must NOT trigger unsolicited messages.
+    let sent_before_info = standin.sent().len();
+    for b in [&snap, &table, &checklist] {
+        server.server.engine().publish(
+            &company_id,
+            Event::UiBlockCreated {
+                block: Box::new(b.clone()),
+            },
+        );
+    }
+    tokio::time::sleep(Duration::from_millis(120)).await;
+    assert_eq!(
+        standin.sent().len(),
+        sent_before_info,
+        "standalone snapshot/table/checklist must not cause unsolicited chat floods"
+    );
+
+    // When a real mirrored Inbox item for that run arrives, all 3 render as concise plain text!
+    let review_flagged = db
+        .flag_for_owner(
+            AgentNoticeParams {
+                agent_id: ada.id.clone(),
+                kind: AgentFlagKind::Review,
+                title: "Nightly check complete".into(),
+                body: "Summary ready.".into(),
+                options: Vec::new(),
+                task_id: None,
+                run_id: Some(info_run_id.clone()),
+                wait: false,
+            },
+            now_ms(),
+        )
+        .unwrap();
+    server.server.engine().publish(
+        &company_id,
+        Event::InboxUpdated {
+            item: Box::new(review_flagged.item),
+        },
+    );
+    wait_for(|| {
+        standin.sent().iter().any(|m| {
+            m["text"]
+                .as_str()
+                .unwrap_or("")
+                .contains("Nightly check complete")
+        })
+    })
+    .await;
+    let review_msg = standin
+        .sent()
+        .into_iter()
+        .find(|m| {
+            m["text"]
+                .as_str()
+                .unwrap_or("")
+                .contains("Nightly check complete")
+        })
+        .unwrap();
+    let review_text = review_msg["text"].as_str().unwrap();
+    assert!(!review_text.contains('{'), "no raw JSON: {review_text}");
+    assert!(
+        review_text.contains("Agent Ada (active)"),
+        "snapshot rendered: {review_text}"
+    );
+    assert!(
+        review_text.contains("Smoke | Pass"),
+        "metric table rendered: {review_text}"
+    );
+    assert!(
+        review_text.contains("[x] Verify checksums"),
+        "checklist rendered: {review_text}"
+    );
+
+    // Enabling titles_only redacts informational blocks on subsequent mirrored Inbox deliveries.
+    client
+        .ok(
+            "chat.set_options",
+            json!({
+                "platform": "telegram",
+                "config": {
+                    "enabled": true,
+                    "titles_only": true,
+                    "default_company_id": company_id.as_str(),
+                    "default_agent_id": ada.id.as_str(),
+                    "max_tasks_per_hour": 10
+                }
+            }),
+        )
+        .await;
+    let task_redacted = db
+        .create_task(NewTask {
+            title: "Redacted task".into(),
+            description: String::new(),
+            status: TaskStatus::Todo,
+            priority: TaskPriority::Medium,
+            kind: TaskKind::Work,
+            assignee_agent_id: Some(ada.id.clone()),
+            assignee_team_id: None,
+            parent_task_id: None,
+            project_id: None,
+            blocked_by: Vec::new(),
+            created_by: Actor::User,
+            workspace_mode: None,
+            model_override: None,
+            effort_override: None,
+            model_override_set_by: None,
+            inherit_default_project: false,
+            invoked_skill_path: None,
+            invocation: None,
+        })
+        .unwrap();
+    let redacted_flagged = db
+        .flag_for_owner(
+            AgentNoticeParams {
+                agent_id: ada.id.clone(),
+                kind: AgentFlagKind::Review,
+                title: "Redacted check complete".into(),
+                body: "Private details.".into(),
+                options: Vec::new(),
+                task_id: Some(task_redacted.id.clone()),
+                run_id: Some(info_run_id.clone()),
+                wait: false,
+            },
+            now_ms(),
+        )
+        .unwrap();
+    server.server.engine().publish(
+        &company_id,
+        Event::InboxUpdated {
+            item: Box::new(redacted_flagged.item),
+        },
+    );
+    wait_for(|| {
+        standin.sent().iter().any(|m| {
+            m["text"]
+                .as_str()
+                .unwrap_or("")
+                .contains("Redacted check complete")
+        })
+    })
+    .await;
+    let redacted_msg = standin
+        .sent()
+        .into_iter()
+        .find(|m| {
+            m["text"]
+                .as_str()
+                .unwrap_or("")
+                .contains("Redacted check complete")
+        })
+        .unwrap();
+    let redacted_text = redacted_msg["text"].as_str().unwrap();
+    assert!(
+        !redacted_text.contains("Smoke | Pass") && !redacted_text.contains("Verify checksums"),
+        "titles_only must redact informational blocks: {redacted_text}"
+    );
+
+    // 8. Under titles_only, numbered reply to a DecisionCard resolves it with a generic
+    //    acknowledgement — NEVER echoing hidden option labels or user text!
+    db.finish_run(
+        &info_run_id,
+        zerohead_store::RunFinish {
+            status: zerohead_core::RunStatus::Succeeded,
+            exit_code: Some(0),
+            error: None,
+            result_text: None,
+        },
+    )
+    .unwrap();
+    db.add_wakeup(&ada.id, Some(&task.id), zerohead_core::WakeReason::Manual)
+        .unwrap();
+    let run3_wakeup = db.pending_wakeups().unwrap().pop().unwrap();
+    let run3_id = db.claim_wakeup(&run3_wakeup).unwrap().expect("run3").id;
+
+    let mut secret_decision = UiBlockRecord {
+        id: UiBlockId::new(),
+        company_id: company_id.clone(),
+        run_id: run3_id.clone(),
+        task_id: Some(task.id.clone()),
+        comment_id: None,
+        assistant_thread_id: None,
+        assistant_message_id: None,
+        agent_id: ada.id.clone(),
+        inbox_item_id: None,
+        state_hash: None,
+        kind: UiBlockKind::DecisionCard,
+        status: UiBlockStatus::Active,
+        payload: UiBlockPayload::DecisionCard {
+            title: "Pick secret cluster".into(),
+            summary: Some("Confidential detail".into()),
+            fields: vec![DecisionField::SingleChoice {
+                key: "cluster".into(),
+                label: "Cluster".into(),
+                options: vec![
+                    ChoiceOption {
+                        value: "alpha".into(),
+                        label: "SecretAlphaCluster".into(),
+                        hint: None,
+                    },
+                    ChoiceOption {
+                        value: "beta".into(),
+                        label: "SecretBetaCluster".into(),
+                        hint: None,
+                    },
+                ],
+                default_value: None,
+                required: true,
+            }],
+            submit_label: None,
+        },
+        resolution: None,
+        created_at: now_ms(),
+        resolved_at: None,
+    };
+    db.insert_ui_block(&mut secret_decision, &BTreeMap::new(), false)
+        .unwrap();
+    server.server.engine().publish(
+        &company_id,
+        Event::UiBlockCreated {
+            block: Box::new(secret_decision.clone()),
+        },
+    );
+    wait_for(|| {
+        standin.sent().iter().any(|m| {
+            m["text"]
+                .as_str()
+                .unwrap_or("")
+                .contains("Pick secret cluster")
+        })
+    })
+    .await;
+    let secret_msg = standin
+        .sent()
+        .into_iter()
+        .find(|m| {
+            m["text"]
+                .as_str()
+                .unwrap_or("")
+                .contains("Pick secret cluster")
+        })
+        .unwrap();
+    assert!(
+        !secret_msg["text"]
+            .as_str()
+            .unwrap()
+            .contains("SecretAlphaCluster"),
+        "titles_only must hide option labels"
+    );
+    let secret_mid = secret_msg["_message_id"].as_i64().unwrap();
+    standin.push_update(json!({
+        "update_id": 8,
+        "message": {
+            "message_id": 26,
+            "chat": { "id": 4242, "type": "private" },
+            "from": { "id": 777, "username": "alice" },
+            "reply_to_message": { "message_id": secret_mid },
+            "text": "1"
+        }
+    }));
+    let generic_ack = wait_for_reply_text(&standin, 26).await;
+    assert_eq!(generic_ack, "Answered.");
+    assert!(!generic_ack.contains("SecretAlphaCluster"));
+
+    // 9. Stale/racing callback: if a decision was ALREADY resolved differently via RPC before the
+    //    user taps a stale Telegram button, bridge reports honestly and never claims the rejected choice!
+    client
+        .ok(
+            "chat.set_options",
+            json!({
+                "platform": "telegram",
+                "config": {
+                    "enabled": true,
+                    "titles_only": false,
+                    "default_company_id": company_id.as_str(),
+                    "default_agent_id": ada.id.as_str(),
+                    "max_tasks_per_hour": 10
+                }
+            }),
+        )
+        .await;
+    let mut race_decision = UiBlockRecord {
+        id: UiBlockId::new(),
+        company_id: company_id.clone(),
+        run_id: run3_id.clone(),
+        task_id: Some(task.id.clone()),
+        comment_id: None,
+        assistant_thread_id: None,
+        assistant_message_id: None,
+        agent_id: ada.id.clone(),
+        inbox_item_id: None,
+        state_hash: None,
+        kind: UiBlockKind::DecisionCard,
+        status: UiBlockStatus::Active,
+        payload: UiBlockPayload::DecisionCard {
+            title: "Racing choice".into(),
+            summary: None,
+            fields: vec![DecisionField::SingleChoice {
+                key: "pick".into(),
+                label: "Pick".into(),
+                options: vec![
+                    ChoiceOption {
+                        value: "a".into(),
+                        label: "Option A".into(),
+                        hint: None,
+                    },
+                    ChoiceOption {
+                        value: "b".into(),
+                        label: "Option B".into(),
+                        hint: None,
+                    },
+                ],
+                default_value: None,
+                required: true,
+            }],
+            submit_label: None,
+        },
+        resolution: None,
+        created_at: now_ms(),
+        resolved_at: None,
+    };
+    db.insert_ui_block(&mut race_decision, &BTreeMap::new(), false)
+        .unwrap();
+    server.server.engine().publish(
+        &company_id,
+        Event::UiBlockCreated {
+            block: Box::new(race_decision.clone()),
+        },
+    );
+    wait_for(|| {
+        standin
+            .sent()
+            .iter()
+            .any(|m| m["text"].as_str().unwrap_or("").contains("Racing choice"))
+    })
+    .await;
+    let race_msg = standin
+        .sent()
+        .into_iter()
+        .find(|m| m["text"].as_str().unwrap_or("").contains("Racing choice"))
+        .unwrap();
+    let race_buttons = collect_buttons(&race_msg);
+    let opt_a_tok = race_buttons[0].1.clone();
+    let race_mid = race_msg["_message_id"].as_i64().unwrap();
+
+    // Resolve via RPC with Option B first!
+    client
+        .ok(
+            "ui_blocks.resolve",
+            json!({
+                "company_id": company_id.as_str(),
+                "block_id": race_decision.id.as_str(),
+                "action": "submit",
+                "answers": { "pick": "b" }
+            }),
+        )
+        .await;
+    // Now tap stale Option A callback button -> must report "Already answered differently." and NOT "Option A"!
+    standin.push_update(json!({
+        "update_id": 9,
+        "callback_query": {
+            "id": "cbq-race-a",
+            "from": { "id": 777, "username": "alice" },
+            "message": { "message_id": race_mid, "chat": { "id": 4242, "type": "private" } },
+            "data": opt_a_tok
+        }
+    }));
+    wait_for(|| {
+        standin
+            .state
+            .lock()
+            .unwrap()
+            .callback_answers
+            .iter()
+            .any(|c| c["callback_query_id"].as_str() == Some("cbq-race-a"))
+    })
+    .await;
+    let race_cb = standin
+        .state
+        .lock()
+        .unwrap()
+        .callback_answers
+        .iter()
+        .find(|c| c["callback_query_id"].as_str() == Some("cbq-race-a"))
+        .unwrap()
+        .clone();
+    let race_toast = race_cb["text"].as_str().unwrap_or("");
+    assert!(
+        race_toast.contains("Already answered differently"),
+        "expected honest stale race toast, got: {race_toast}"
+    );
+    assert!(!race_toast.contains("Option A"));
+
+    // 10. ActionProposal resolved with pending approval edits message with actual outcome footer
+    //     ("1 approval pending"), never unconditionally "✓ Applied".
+    let mut approval_prop = UiBlockRecord {
+        id: UiBlockId::new(),
+        company_id: company_id.clone(),
+        run_id: run3_id.clone(),
+        task_id: Some(task.id.clone()),
+        comment_id: None,
+        assistant_thread_id: None,
+        assistant_message_id: None,
+        agent_id: ada.id.clone(),
+        inbox_item_id: None,
+        state_hash: Some("h-ap".into()),
+        kind: UiBlockKind::ActionProposal,
+        status: UiBlockStatus::Active,
+        payload: UiBlockPayload::ActionProposal {
+            title: "Hire QA reviewer".into(),
+            rationale: None,
+            operations: vec![ProposedAction::CreateAgent {
+                name: "Lin".into(),
+                role: "QA".into(),
+                adapter: zerohead_core::AdapterKind::ClaudeCode,
+                model: None,
+                effort: None,
+                manager_agent_id: Some(ada.id.clone()),
+                team_id: None,
+                instructions: "Check regressions.".into(),
+                paused: true,
+            }],
+            impact_notes: Vec::new(),
+        },
+        resolution: None,
+        created_at: now_ms(),
+        resolved_at: None,
+    };
+    db.insert_ui_block(&mut approval_prop, &BTreeMap::new(), false)
+        .unwrap();
+    server.server.engine().publish(
+        &company_id,
+        Event::UiBlockCreated {
+            block: Box::new(approval_prop.clone()),
+        },
+    );
+    wait_for(|| {
+        standin.sent().iter().any(|m| {
+            m["text"]
+                .as_str()
+                .unwrap_or("")
+                .contains("Hire QA reviewer")
+        })
+    })
+    .await;
+    let ap_mid = standin
+        .sent()
+        .into_iter()
+        .find(|m| {
+            m["text"]
+                .as_str()
+                .unwrap_or("")
+                .contains("Hire QA reviewer")
+        })
+        .unwrap()["_message_id"]
+        .as_i64()
+        .unwrap();
+    let mut resolved_ap = approval_prop.clone();
+    resolved_ap.status = UiBlockStatus::Resolved;
+    resolved_ap.resolution = Some(UiBlockResolution::Apply {
+        result: zerohead_core::ActionProposalExecutionResult {
+            steps: vec![zerohead_core::ProposedActionStepResult {
+                index: 0,
+                status: zerohead_core::ProposedActionStepStatus::Succeeded,
+                entity: None,
+                approval_id: Some(zerohead_core::ApprovalId::from("ap-hire-1")),
+                message: Some("Approval requested".into()),
+            }],
+        },
+    });
+    server.server.engine().publish(
+        &company_id,
+        Event::UiBlockUpdated {
+            block: Box::new(resolved_ap),
+        },
+    );
+    wait_for(|| {
+        standin.edited().iter().any(|m| {
+            m["message_id"].as_i64() == Some(ap_mid)
+                && m["text"]
+                    .as_str()
+                    .unwrap_or("")
+                    .contains("1 approval pending")
+        })
+    })
+    .await;
+
+    server.stop().await;
+}
+
+#[tokio::test]
+async fn telegram_ui_block_resolution_edits_respect_pause_repair_and_titles_only() {
+    use std::collections::BTreeMap;
+    use zerohead_core::{
+        ChoiceOption, DecisionField, Event, UiBlockId, UiBlockKind, UiBlockPayload, UiBlockRecord,
+        UiBlockStatus, now_ms,
+    };
+
+    let standin = TelegramStandin::start("bot-guard").await;
+    let server = TestServer::start().await;
+    server.server.point_telegram_at(&standin.url, 1);
+    let mut client = server.client().await;
+
+    let company = client
+        .ok("companies.create", json!({"name": "GuardCo"}))
+        .await;
+    let company_id = CompanyId::from(company["company"]["id"].as_str().unwrap().to_owned());
+    let db = server.server.store().company(&company_id).unwrap();
+    let ada = db
+        .create_agent(NewAgent {
+            name: "Ada".into(),
+            title: "Engineer".into(),
+            reports_to: None,
+            adapter: zerohead_core::AdapterKind::Process,
+            adapter_config: json!({}),
+            trust: zerohead_core::AgentTrust::Trusted,
+            heartbeat_interval_s: None,
+            instructions: String::new(),
+            independent: false,
+            paused: false,
+            project_ids: Vec::new(),
+            default_project_id: None,
+            fallback_chain: Vec::new(),
+            fallback_mode: None,
+            workspace_mode: None,
+            full_subagent_control: None,
+        })
+        .unwrap();
+    let task = db
+        .create_task(NewTask {
+            title: "Guard task".into(),
+            description: String::new(),
+            status: zerohead_core::TaskStatus::Todo,
+            priority: zerohead_core::TaskPriority::Medium,
+            kind: TaskKind::Work,
+            assignee_agent_id: Some(ada.id.clone()),
+            assignee_team_id: None,
+            parent_task_id: None,
+            project_id: None,
+            blocked_by: Vec::new(),
+            created_by: zerohead_core::Actor::User,
+            workspace_mode: None,
+            model_override: None,
+            effort_override: None,
+            model_override_set_by: None,
+            inherit_default_project: false,
+            invoked_skill_path: None,
+            invocation: None,
+        })
+        .unwrap();
+    db.add_wakeup(&ada.id, Some(&task.id), zerohead_core::WakeReason::Manual)
+        .unwrap();
+    let wakeup = db.pending_wakeups().unwrap().pop().unwrap();
+    let run_id = db.claim_wakeup(&wakeup).unwrap().expect("run").id;
+
+    client
+        .ok(
+            "chat.configure",
+            json!({
+                "platform": "telegram",
+                "bot_token": "bot-guard",
+                "config": {
+                    "enabled": true,
+                    "titles_only": false,
+                    "default_company_id": company_id.as_str(),
+                    "default_agent_id": ada.id.as_str(),
+                    "max_tasks_per_hour": 10
+                }
+            }),
+        )
+        .await;
+    let pair1 = client
+        .ok("chat.pair_start", json!({"platform": "telegram"}))
+        .await;
+    let code1 = pair1["pair"]["code"].as_str().unwrap().to_owned();
+    standin.push_update(json!({
+        "update_id": 100,
+        "message": {
+            "message_id": 100,
+            "chat": { "id": 4242, "type": "private" },
+            "from": { "id": 777, "username": "alice" },
+            "text": format!("/pair {code1}")
+        }
+    }));
+    wait_for(|| {
+        standin.sent().iter().any(|m| {
+            m["text"]
+                .as_str()
+                .unwrap_or("")
+                .contains("Paired with zerohead")
+        })
+    })
+    .await;
+
+    let make_card = |title: &str, secret_detail: &str| UiBlockRecord {
+        id: UiBlockId::new(),
+        company_id: company_id.clone(),
+        run_id: run_id.clone(),
+        task_id: Some(task.id.clone()),
+        comment_id: None,
+        assistant_thread_id: None,
+        assistant_message_id: None,
+        agent_id: ada.id.clone(),
+        inbox_item_id: None,
+        state_hash: None,
+        kind: UiBlockKind::DecisionCard,
+        status: UiBlockStatus::Active,
+        payload: UiBlockPayload::DecisionCard {
+            title: title.into(),
+            summary: Some(secret_detail.into()),
+            fields: vec![DecisionField::SingleChoice {
+                key: "k".into(),
+                label: "Option".into(),
+                options: vec![ChoiceOption {
+                    value: "v1".into(),
+                    label: "DetailedSecretChoice".into(),
+                    hint: None,
+                }],
+                default_value: None,
+                required: true,
+            }],
+            submit_label: None,
+        },
+        resolution: None,
+        created_at: now_ms(),
+        resolved_at: None,
+    };
+
+    // A) Turning on titles_only AFTER delivery must redact the resolution edit (never replay old detailed snapshot).
+    let mut redact_card = make_card("Redact after flip", "ConfidentialBodyText");
+    db.insert_ui_block(&mut redact_card, &BTreeMap::new(), false)
+        .unwrap();
+    server.server.engine().publish(
+        &company_id,
+        Event::UiBlockCreated {
+            block: Box::new(redact_card.clone()),
+        },
+    );
+    wait_for(|| {
+        standin.sent().iter().any(|m| {
+            m["text"]
+                .as_str()
+                .unwrap_or("")
+                .contains("ConfidentialBodyText")
+        })
+    })
+    .await;
+    let redact_mid = standin
+        .sent()
+        .into_iter()
+        .find(|m| {
+            m["text"]
+                .as_str()
+                .unwrap_or("")
+                .contains("Redact after flip")
+        })
+        .unwrap()["_message_id"]
+        .as_i64()
+        .unwrap();
+
+    // Flip titles_only ON, then resolve via RPC.
+    client
+        .ok(
+            "chat.set_options",
+            json!({
+                "platform": "telegram",
+                "config": {
+                    "enabled": true,
+                    "titles_only": true,
+                    "default_company_id": company_id.as_str(),
+                    "default_agent_id": ada.id.as_str(),
+                    "max_tasks_per_hour": 10
+                }
+            }),
+        )
+        .await;
+    client
+        .ok(
+            "ui_blocks.resolve",
+            json!({
+                "company_id": company_id.as_str(),
+                "block_id": redact_card.id.as_str(),
+                "action": "dismiss"
+            }),
+        )
+        .await;
+    wait_for(|| {
+        standin
+            .edited()
+            .iter()
+            .any(|m| m["message_id"].as_i64() == Some(redact_mid))
+    })
+    .await;
+    let redact_edit = standin
+        .edited()
+        .into_iter()
+        .find(|m| m["message_id"].as_i64() == Some(redact_mid))
+        .unwrap();
+    let edit_text = redact_edit["text"].as_str().unwrap();
+    assert!(edit_text.contains("Redact after flip"), "edit: {edit_text}");
+    assert!(edit_text.contains("✓ Dismissed"), "edit: {edit_text}");
+    assert!(
+        !edit_text.contains("ConfidentialBodyText") && !edit_text.contains("DetailedSecretChoice"),
+        "titles_only edit must not replay old detailed snapshot: {edit_text}"
+    );
+
+    // B) Emergency pause (`enabled: false`) blocks resolution edits for both standalone and inbox-linked cards.
+    client
+        .ok(
+            "chat.set_options",
+            json!({
+                "platform": "telegram",
+                "config": {
+                    "enabled": true,
+                    "titles_only": false,
+                    "default_company_id": company_id.as_str(),
+                    "default_agent_id": ada.id.as_str(),
+                    "max_tasks_per_hour": 10
+                }
+            }),
+        )
+        .await;
+    let mut paused_card = make_card("Paused card", "Detail A");
+    db.insert_ui_block(&mut paused_card, &BTreeMap::new(), false)
+        .unwrap();
+    server.server.engine().publish(
+        &company_id,
+        Event::UiBlockCreated {
+            block: Box::new(paused_card.clone()),
+        },
+    );
+    let mut paused_inbox_card = make_card("Paused inbox card", "Detail B");
+    let flag = db
+        .insert_ui_block(&mut paused_inbox_card, &BTreeMap::new(), true)
+        .unwrap()
+        .expect("inbox item");
+    server.server.engine().publish(
+        &company_id,
+        Event::InboxUpdated {
+            item: Box::new(flag.item),
+        },
+    );
+    wait_for(|| {
+        let sent = standin.sent();
+        sent.iter()
+            .any(|m| m["text"].as_str().unwrap_or("").contains("Paused card"))
+            && sent.iter().any(|m| {
+                m["text"]
+                    .as_str()
+                    .unwrap_or("")
+                    .contains("Paused inbox card")
+            })
+    })
+    .await;
+
+    // Emergency pause the channel!
+    client
+        .ok(
+            "chat.set_options",
+            json!({
+                "platform": "telegram",
+                "config": {
+                    "enabled": false,
+                    "titles_only": false,
+                    "default_company_id": company_id.as_str(),
+                    "default_agent_id": ada.id.as_str(),
+                    "max_tasks_per_hour": 10
+                }
+            }),
+        )
+        .await;
+    let edits_before_pause = standin.edited().len();
+    client
+        .ok(
+            "ui_blocks.resolve",
+            json!({
+                "company_id": company_id.as_str(),
+                "block_id": paused_card.id.as_str(),
+                "action": "dismiss"
+            }),
+        )
+        .await;
+    client
+        .ok(
+            "ui_blocks.resolve",
+            json!({
+                "company_id": company_id.as_str(),
+                "block_id": paused_inbox_card.id.as_str(),
+                "action": "dismiss"
+            }),
+        )
+        .await;
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    assert_eq!(
+        standin.edited().len(),
+        edits_before_pause,
+        "paused bridge must not send resolution edits"
+    );
+
+    // C) Unpair + re-pair to a DIFFERENT chat (9999): resolving a delivery from old chat 4242 must NOT edit chat 4242!
+    client
+        .ok(
+            "chat.set_options",
+            json!({
+                "platform": "telegram",
+                "config": {
+                    "enabled": true,
+                    "titles_only": false,
+                    "default_company_id": company_id.as_str(),
+                    "default_agent_id": ada.id.as_str(),
+                    "max_tasks_per_hour": 10
+                }
+            }),
+        )
+        .await;
+    let mut old_chat_card = make_card("Old chat card", "Old chat detail");
+    db.insert_ui_block(&mut old_chat_card, &BTreeMap::new(), false)
+        .unwrap();
+    server.server.engine().publish(
+        &company_id,
+        Event::UiBlockCreated {
+            block: Box::new(old_chat_card.clone()),
+        },
+    );
+    wait_for(|| {
+        standin
+            .sent()
+            .iter()
+            .any(|m| m["text"].as_str().unwrap_or("").contains("Old chat card"))
+    })
+    .await;
+
+    client
+        .ok("chat.unpair", json!({"platform": "telegram"}))
+        .await;
+    let pair2 = client
+        .ok("chat.pair_start", json!({"platform": "telegram"}))
+        .await;
+    let code2 = pair2["pair"]["code"].as_str().unwrap().to_owned();
+    standin.push_update(json!({
+        "update_id": 101,
+        "message": {
+            "message_id": 101,
+            "chat": { "id": 9999, "type": "private" },
+            "from": { "id": 888, "username": "bob" },
+            "text": format!("/pair {code2}")
+        }
+    }));
+    wait_for(|| {
+        standin.sent().iter().any(|m| {
+            m["chat_id"].as_str() == Some("9999")
+                && m["text"]
+                    .as_str()
+                    .unwrap_or("")
+                    .contains("Paired with zerohead")
+        })
+    })
+    .await;
+
+    let edits_before_old_resolve = standin.edited().len();
+    client
+        .ok(
+            "ui_blocks.resolve",
+            json!({
+                "company_id": company_id.as_str(),
+                "block_id": old_chat_card.id.as_str(),
+                "action": "dismiss"
+            }),
+        )
+        .await;
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    assert_eq!(
+        standin.edited().len(),
+        edits_before_old_resolve,
+        "re-paired bridge must NEVER edit a delivery from the old chat"
+    );
+
     server.stop().await;
 }

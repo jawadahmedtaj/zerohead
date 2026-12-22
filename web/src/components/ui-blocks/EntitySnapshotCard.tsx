@@ -18,6 +18,7 @@ import type {
   UiBlockRecord,
 } from "../../api/types";
 import { formatMoneyE7, sumE7 } from "../../lib/money";
+import { teamPeople } from "../../lib/teams";
 import { useThisMonth } from "../../lib/useNow";
 import {
   entityRefHref,
@@ -65,7 +66,16 @@ export function EntitySnapshotCard({ block, payload, companyId }: EntitySnapshot
   const runningAgentIds = useMemo(() => {
     const set = new Set<string>();
     for (const r of runsQuery.data ?? []) {
-      if (r.status === "running" || r.status === "queued") {
+      if (r.status === "running") {
+        set.add(r.agent_id);
+      }
+    }
+    return set;
+  }, [runsQuery.data]);
+  const queuedAgentIds = useMemo(() => {
+    const set = new Set<string>();
+    for (const r of runsQuery.data ?? []) {
+      if (r.status === "queued") {
         set.add(r.agent_id);
       }
     }
@@ -108,6 +118,7 @@ export function EntitySnapshotCard({ block, payload, companyId }: EntitySnapshot
       case "agent": {
         const agent = agentsById.get(ref.id);
         const running = Boolean(agent && runningAgentIds.has(agent.id));
+        const queued = Boolean(agent && !running && queuedAgentIds.has(agent.id));
         const statusText = !agent
           ? "Unavailable"
           : agent.deleted_at
@@ -118,9 +129,11 @@ export function EntitySnapshotCard({ block, payload, companyId }: EntitySnapshot
                 ? `Held · ${agent.hold_reason}`
                 : running
                   ? "Running"
-                  : agent.status === "paused"
-                    ? "Paused"
-                    : "Idle";
+                  : queued
+                    ? "Queued"
+                    : agent.status === "paused"
+                      ? "Paused"
+                      : "Idle";
         return (
           <li key={`${ref.kind}-${ref.id}-${idx}`} className="ui-block-row">
             <span className="ui-block-row-main">
@@ -239,21 +252,38 @@ export function EntitySnapshotCard({ block, payload, companyId }: EntitySnapshot
         } else if (budget.scope === "agent" && budget.agent_id) {
           spentE7 = spendByAgent.get(budget.agent_id) ?? 0;
         } else if (budget.scope === "team" && budget.team_id) {
-          const teamMemberIds = (knownAgents.data ?? [])
-            .filter((a) => a.team_id === budget.team_id)
-            .map((a) => a.id);
-          spentE7 = sumE7(teamMemberIds.map((id) => spendByAgent.get(id) ?? 0));
+          const people = teamPeople(budget.team_id, liveAgents.data ?? [], teamsQuery.data ?? []);
+          spentE7 = sumE7(people.map((a) => spendByAgent.get(a.id) ?? 0));
         }
         const limitText = formatMoneyE7(budget.limit_e7);
         const spentText = costsQuery.data ? `${formatMoneyE7(spentE7)} / ${limitText}` : limitText;
+        const progressMax = budget.limit_e7 > 0 ? budget.limit_e7 : 1;
+        const progressValue =
+          budget.limit_e7 > 0
+            ? Math.max(0, Math.min(spentE7, budget.limit_e7))
+            : spentE7 > 0
+              ? 1
+              : 0;
+        const overLimit = budget.limit_e7 <= 0 ? spentE7 > 0 : spentE7 >= budget.limit_e7;
         return (
-          <li key={`${ref.kind}-${ref.id}-${idx}`} className="ui-block-row">
-            <span className="ui-block-row-main">
-              <Link to={href} className="ui-block-row-link">
-                {label}
-              </Link>
-            </span>
-            <span className="ui-block-row-meta">{spentText}</span>
+          <li key={`${ref.kind}-${ref.id}-${idx}`} className="ui-block-row ui-block-row-col">
+            <div className="ui-block-row-top">
+              <span className="ui-block-row-main">
+                <Link to={href} className="ui-block-row-link">
+                  {label}
+                </Link>
+              </span>
+              <span className="ui-block-row-meta">{spentText}</span>
+            </div>
+            {costsQuery.data ? (
+              <progress
+                className="ui-block-progress"
+                value={progressValue}
+                max={progressMax}
+                data-over={overLimit ? "true" : undefined}
+                aria-label={`${label}: ${spentText}`}
+              />
+            ) : null}
           </li>
         );
       }

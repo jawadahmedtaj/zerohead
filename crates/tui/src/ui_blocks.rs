@@ -8,6 +8,7 @@
 //!   optimistic-concurrency drift confirmation (`Confirm`), dismissal (`Confirm`), and
 //!   interactive checklist toggling
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
@@ -15,20 +16,21 @@ use ratatui::Frame;
 use ratatui::layout::Rect;
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, Borders, Clear, Paragraph, Wrap};
+use ratatui::widgets::{Block, Borders, Clear};
 use zerohead_core::{
     ActionProposalExecutionResult, Agent, CompanyId, CompanyPolicyField, Connector, DecisionAnswer,
     DecisionAnswers, DecisionField, EntityRef, ProposedAction, ProposedActionStepStatus,
-    RoutineSchedule, Run, RunStatus, StandaloneChatId, StandaloneChatResolveUiBlockParams,
-    StandaloneChatUiBlockAction, StandaloneChatUiBlockRecord, Task, TaskStatus, Team,
-    UiBlockAction, UiBlockDriftSummary, UiBlockId, UiBlockPayload, UiBlockRecord,
-    UiBlockResolution, UiBlockStatus, UiBlocksListParams, UiBlocksResolveParams,
-    UiBlocksResolveResult, UiBlocksToggleCheckParams, Weekday,
+    RoutineNotify, RoutineSchedule, Run, RunStatus, StandaloneChatId,
+    StandaloneChatResolveUiBlockParams, StandaloneChatUiBlockAction, StandaloneChatUiBlockRecord,
+    Task, TaskPriority, TaskStatus, Team, UiBlockAction, UiBlockDriftSummary, UiBlockId,
+    UiBlockPayload, UiBlockRecord, UiBlockResolution, UiBlockStatus, UiBlocksListParams,
+    UiBlocksResolveParams, UiBlocksResolveResult, UiBlocksToggleCheckParams, Weekday,
 };
 
 use crate::attachments::sanitize_terminal_text;
 use crate::client::RpcClient;
 use crate::confirm::{Confirm, ConfirmKey};
+use crate::settings::{FieldKind, Form, FormField, FormKey};
 use crate::state::CompanyData;
 use crate::theme::Palette;
 
@@ -286,8 +288,39 @@ pub enum DecisionFieldState {
     },
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DecisionFieldMeta {
+    SingleChoice {
+        key: String,
+        label: String,
+        option_values: Vec<String>,
+        has_blank_placeholder: bool,
+        required: bool,
+    },
+    Text {
+        key: String,
+        label: String,
+        max_len: usize,
+        required: bool,
+    },
+    Toggle {
+        key: String,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DecisionFormMeta {
+    pub fields: Vec<DecisionFieldMeta>,
+}
+
+#[derive(Debug, Clone)]
 pub enum UiBlockEditor {
+    /// Reuses `settings::Form` for DecisionCards whose fields are all compatible
+    /// (`SingleChoice`, `Text`, `Toggle`) while keeping typed choice/toggle extraction.
+    SettingsForm {
+        form: Box<Form<DecisionFormMeta>>,
+    },
+    /// Retains typed multi-select choice handling for DecisionCards containing `MultiChoice`.
     DecisionForm {
         fields: Vec<DecisionFieldState>,
         focus: usize,
@@ -314,6 +347,8 @@ pub struct UiBlockOverlay {
     pub confirm: Option<Confirm<UiBlockConfirmKind>>,
     pub submitting: bool,
     pub error: Option<String>,
+    /// Manual vertical scroll offset (`PgUp`/`PgDn`/`J`/`K`); `None` auto-tracks focus/errors.
+    pub scroll: Option<u16>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -338,6 +373,7 @@ impl UiBlockOverlay {
         self.confirm = None;
         self.submitting = false;
         self.error = None;
+        self.scroll = None;
         if self.targets.len() == 1 {
             self.editor = Some(build_editor(&self.targets[0]));
         } else {
@@ -354,6 +390,7 @@ impl UiBlockOverlay {
         self.confirm = None;
         self.submitting = false;
         self.error = None;
+        self.scroll = None;
     }
 
     pub fn is_capturing_text(&self) -> bool {
@@ -363,11 +400,85 @@ impl UiBlockOverlay {
         if self.confirm.is_some() {
             return false;
         }
-        matches!(
-            &self.editor,
-            Some(UiBlockEditor::DecisionForm { fields, focus, .. })
-                if matches!(fields.get(*focus), Some(DecisionFieldState::Text { .. }))
-        )
+        match &self.editor {
+            Some(UiBlockEditor::SettingsForm { form }) => form
+                .fields
+                .get(form.focus)
+                .is_some_and(|f| matches!(f.kind, FieldKind::Text { .. })),
+            Some(UiBlockEditor::DecisionForm { fields, focus, .. }) => {
+                matches!(fields.get(*focus), Some(DecisionFieldState::Text { .. }))
+            }
+            _ => false,
+        }
+    }
+
+    pub fn close_for_standalone_chat(&mut self, chat_id: &StandaloneChatId) {
+        if !self.open {
+            return;
+        }
+        if self.targets.iter().any(
+            |t| matches!(t, UiBlockTarget::StandaloneChat { chat_id: cid, .. } if cid == chat_id),
+        ) {
+            self.close();
+        }
+    }
+
+    pub fn sync_company_list(&mut self, company_id: &CompanyId, blocks: &[UiBlockRecord]) {
+        if !self.open {
+            return;
+        }
+        let mut active_still_valid = true;
+        for (idx, target) in self.targets.iter_mut().enumerate() {
+            if let UiBlockTarget::Company {
+                company_id: cid,
+                block: existing,
+            } = target
+                && cid == company_id
+            {
+                if let Some(updated) = blocks.iter().find(|b| b.id == existing.id) {
+                    **existing = updated.clone();
+                    if idx == self.picked && updated.status != UiBlockStatus::Active {
+                        active_still_valid = false;
+                    }
+                } else if idx == self.picked {
+                    active_still_valid = false;
+                }
+            }
+        }
+        if !active_still_valid {
+            self.close();
+        }
+    }
+
+    pub fn sync_standalone_list(
+        &mut self,
+        chat_id: &StandaloneChatId,
+        blocks: &[StandaloneChatUiBlockRecord],
+    ) {
+        if !self.open {
+            return;
+        }
+        let mut active_still_valid = true;
+        for (idx, target) in self.targets.iter_mut().enumerate() {
+            if let UiBlockTarget::StandaloneChat {
+                chat_id: cid,
+                block: existing,
+            } = target
+                && cid == chat_id
+            {
+                if let Some(updated) = blocks.iter().find(|b| b.id == existing.id) {
+                    **existing = updated.clone();
+                    if idx == self.picked && updated.status != UiBlockStatus::Active {
+                        active_still_valid = false;
+                    }
+                } else if idx == self.picked {
+                    active_still_valid = false;
+                }
+            }
+        }
+        if !active_still_valid {
+            self.close();
+        }
     }
 
     pub fn sync_company_block(&mut self, block: &UiBlockRecord) {
@@ -461,6 +572,10 @@ impl UiBlockOverlay {
                     Err(err) => {
                         if let Some(confirm) = &mut self.confirm {
                             confirm.fail(err);
+                        } else if let Some(UiBlockEditor::SettingsForm { form }) = &mut self.editor
+                        {
+                            form.fail(err, false);
+                            self.error = None;
                         } else {
                             self.error = Some(err.clone());
                         }
@@ -505,6 +620,10 @@ impl UiBlockOverlay {
                     Err(err) => {
                         if let Some(confirm) = &mut self.confirm {
                             confirm.fail(err);
+                        } else if let Some(UiBlockEditor::SettingsForm { form }) = &mut self.editor
+                        {
+                            form.fail(err, false);
+                            self.error = None;
                         } else {
                             self.error = Some(err.clone());
                         }
@@ -562,6 +681,38 @@ impl UiBlockOverlay {
             return UiBlockOverlayEffect::Consumed;
         }
 
+        // Scrollable overlay navigation (`PgUp`/`PgDn`, plus `J`/`K` when not typing text)
+        // so long proposal details (instructions, prompts, descriptions) stay reachable on small terminals.
+        if !self.is_capturing_text() {
+            match key.code {
+                KeyCode::PageDown => {
+                    let next = self.scroll.unwrap_or(0).saturating_add(5);
+                    self.scroll = Some(next);
+                    return UiBlockOverlayEffect::Consumed;
+                }
+                KeyCode::PageUp => {
+                    let next = self.scroll.unwrap_or(0).saturating_sub(5);
+                    self.scroll = if next == 0 { None } else { Some(next) };
+                    return UiBlockOverlayEffect::Consumed;
+                }
+                KeyCode::Char('J') => {
+                    let next = self.scroll.unwrap_or(0).saturating_add(1);
+                    self.scroll = Some(next);
+                    return UiBlockOverlayEffect::Consumed;
+                }
+                KeyCode::Char('K') => {
+                    let next = self.scroll.unwrap_or(0).saturating_sub(1);
+                    self.scroll = if next == 0 { None } else { Some(next) };
+                    return UiBlockOverlayEffect::Consumed;
+                }
+                _ => {
+                    self.scroll = None;
+                }
+            }
+        } else {
+            self.scroll = None;
+        }
+
         // Picker mode when multiple interactive blocks exist
         if self.editor.is_none() {
             match key.code {
@@ -595,6 +746,9 @@ impl UiBlockOverlay {
         };
 
         let effect = match &mut editor {
+            UiBlockEditor::SettingsForm { form } => {
+                handle_settings_form_key(key, form, &target, &mut self.confirm, &mut self.error)
+            }
             UiBlockEditor::DecisionForm { fields, focus, .. } => handle_decision_key(
                 key,
                 fields,
@@ -680,10 +834,145 @@ fn dismiss_call(target: &UiBlockTarget) -> UiBlockCall {
 fn build_editor(target: &UiBlockTarget) -> UiBlockEditor {
     match target.payload() {
         UiBlockPayload::DecisionCard {
+            title,
+            summary,
             fields,
             submit_label,
-            ..
         } => {
+            let clean_submit = submit_label
+                .as_deref()
+                .map(sanitize_terminal_text)
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| "Send answer".into());
+            let compatible_with_settings_form = fields
+                .iter()
+                .all(|f| !matches!(f, DecisionField::MultiChoice { .. }));
+            if compatible_with_settings_form {
+                let mut form_fields = Vec::with_capacity(fields.len());
+                let mut meta_fields = Vec::with_capacity(fields.len());
+                for field in fields {
+                    match field {
+                        DecisionField::SingleChoice {
+                            key,
+                            label,
+                            options,
+                            default_value,
+                            required,
+                        } => {
+                            let clean_label = sanitize_terminal_text(label);
+                            let default_idx = default_value
+                                .as_ref()
+                                .and_then(|def| options.iter().position(|o| &o.value == def));
+                            let has_blank_placeholder = default_idx.is_none();
+                            let mut pick_options: Vec<Cow<'static, str>> = Vec::new();
+                            if has_blank_placeholder {
+                                pick_options.push(Cow::Borrowed("(choose…)"));
+                            }
+                            for opt in options {
+                                let opt_label = sanitize_terminal_text(&opt.label);
+                                let display = match opt
+                                    .hint
+                                    .as_deref()
+                                    .map(sanitize_terminal_text)
+                                    .filter(|h| !h.is_empty())
+                                {
+                                    Some(h) => format!("{opt_label} — {h}"),
+                                    None => opt_label,
+                                };
+                                pick_options.push(Cow::Owned(display));
+                            }
+                            let index = default_idx.unwrap_or(0);
+                            let hint = if *required {
+                                Some(Cow::Borrowed("required · ←/→"))
+                            } else {
+                                Some(Cow::Borrowed("←/→"))
+                            };
+                            form_fields.push(FormField::pick(
+                                clean_label.clone(),
+                                hint,
+                                pick_options,
+                                index,
+                            ));
+                            meta_fields.push(DecisionFieldMeta::SingleChoice {
+                                key: key.clone(),
+                                label: clean_label,
+                                option_values: options.iter().map(|o| o.value.clone()).collect(),
+                                has_blank_placeholder,
+                                required: *required,
+                            });
+                        }
+                        DecisionField::Text {
+                            key,
+                            label,
+                            placeholder,
+                            max_len,
+                            required,
+                            ..
+                        } => {
+                            let clean_label = sanitize_terminal_text(label);
+                            let max = max_len.map(|n| n as usize).unwrap_or(DEFAULT_TEXT_MAX_LEN);
+                            let hint = match (
+                                *required,
+                                placeholder
+                                    .as_deref()
+                                    .map(sanitize_terminal_text)
+                                    .filter(|p| !p.is_empty()),
+                            ) {
+                                (true, Some(p)) => Some(Cow::Owned(format!("required · {p}"))),
+                                (true, None) => Some(Cow::Borrowed("required")),
+                                (false, Some(p)) => Some(Cow::Owned(p)),
+                                (false, None) => None,
+                            };
+                            form_fields.push(FormField::text_owned(
+                                clean_label.clone(),
+                                hint,
+                                "",
+                                max,
+                            ));
+                            meta_fields.push(DecisionFieldMeta::Text {
+                                key: key.clone(),
+                                label: clean_label,
+                                max_len: max,
+                                required: *required,
+                            });
+                        }
+                        DecisionField::Toggle {
+                            key,
+                            label,
+                            default_value,
+                        } => {
+                            let clean_label = sanitize_terminal_text(label);
+                            form_fields.push(FormField::pick(
+                                clean_label,
+                                Some(Cow::Borrowed("←/→")),
+                                vec![Cow::Borrowed("No"), Cow::Borrowed("Yes")],
+                                usize::from(*default_value),
+                            ));
+                            meta_fields.push(DecisionFieldMeta::Toggle { key: key.clone() });
+                        }
+                        DecisionField::MultiChoice { .. } => unreachable!(),
+                    }
+                }
+                let intro = summary
+                    .as_deref()
+                    .map(sanitize_terminal_text)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or_else(|| {
+                        "Tab to move, ←/→ to choose, Enter to submit, or d to dismiss.".into()
+                    });
+                return UiBlockEditor::SettingsForm {
+                    form: Box::new(Form::new(
+                        DecisionFormMeta {
+                            fields: meta_fields,
+                        },
+                        sanitize_terminal_text(title),
+                        intro,
+                        form_fields,
+                        clean_submit,
+                        "Sending…",
+                    )),
+                };
+            }
             let states = fields
                 .iter()
                 .map(|field| match field {
@@ -763,11 +1052,7 @@ fn build_editor(target: &UiBlockTarget) -> UiBlockEditor {
             UiBlockEditor::DecisionForm {
                 fields: states,
                 focus: 0,
-                submit_label: submit_label
-                    .as_deref()
-                    .map(sanitize_terminal_text)
-                    .filter(|s| !s.is_empty())
-                    .unwrap_or_else(|| "Send answer".into()),
+                submit_label: clean_submit,
             }
         }
         UiBlockPayload::ActionProposal { operations, .. } => UiBlockEditor::ProposalSelect {
@@ -786,6 +1071,147 @@ fn build_editor(target: &UiBlockTarget) -> UiBlockEditor {
                 item_count: 0,
             }
         }
+    }
+}
+
+fn submit_decision_call(target: &UiBlockTarget, answers: DecisionAnswers) -> UiBlockCall {
+    match target {
+        UiBlockTarget::Company { company_id, block } => {
+            UiBlockCall::ResolveCompany(UiBlocksResolveParams {
+                company_id: company_id.clone(),
+                block_id: block.id.clone(),
+                action: UiBlockAction::Submit,
+                answers: Some(answers),
+                selected_op_indices: None,
+                force_on_drift: None,
+            })
+        }
+        UiBlockTarget::StandaloneChat { chat_id, block } => {
+            UiBlockCall::ResolveStandalone(StandaloneChatResolveUiBlockParams {
+                chat_id: chat_id.clone(),
+                block_id: block.id.clone(),
+                action: StandaloneChatUiBlockAction::Submit,
+                answers: Some(answers),
+                item_index: None,
+                checked: None,
+            })
+        }
+    }
+}
+
+fn extract_settings_form_answers(form: &Form<DecisionFormMeta>) -> Result<DecisionAnswers, String> {
+    let mut map = BTreeMap::new();
+    for (field, meta) in form.fields.iter().zip(form.kind.fields.iter()) {
+        match (meta, &field.kind) {
+            (
+                DecisionFieldMeta::SingleChoice {
+                    key,
+                    label,
+                    option_values,
+                    has_blank_placeholder,
+                    required,
+                },
+                FieldKind::Pick { index, .. },
+            ) => {
+                let opt_idx = if *has_blank_placeholder {
+                    index.checked_sub(1)
+                } else {
+                    Some(*index)
+                };
+                if let Some(val) = opt_idx.and_then(|i| option_values.get(i)) {
+                    map.insert(key.clone(), DecisionAnswer::Text(val.clone()));
+                } else if *required {
+                    return Err(format!("Choose an option for \"{label}\"."));
+                }
+            }
+            (
+                DecisionFieldMeta::Text {
+                    key,
+                    label,
+                    max_len,
+                    required,
+                },
+                FieldKind::Text { value, .. },
+            ) => {
+                let trimmed = value.trim();
+                if trimmed.is_empty() {
+                    if *required {
+                        return Err(format!("Enter a response for \"{label}\"."));
+                    }
+                } else if value.chars().count() > *max_len {
+                    return Err(format!(
+                        "\"{label}\" must be {max_len} characters or fewer."
+                    ));
+                } else {
+                    map.insert(key.clone(), DecisionAnswer::Text(trimmed.to_owned()));
+                }
+            }
+            (DecisionFieldMeta::Toggle { key }, FieldKind::Pick { index, .. }) => {
+                map.insert(key.clone(), DecisionAnswer::Toggle(*index == 1));
+            }
+            _ => {}
+        }
+    }
+    Ok(DecisionAnswers(map))
+}
+
+fn handle_settings_form_key(
+    key: KeyEvent,
+    form: &mut Form<DecisionFormMeta>,
+    target: &UiBlockTarget,
+    confirm: &mut Option<Confirm<UiBlockConfirmKind>>,
+    error: &mut Option<String>,
+) -> EditorOutcome {
+    let on_text = form
+        .fields
+        .get(form.focus)
+        .is_some_and(|f| matches!(f.kind, FieldKind::Text { .. }));
+
+    if key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('s') {
+        return match extract_settings_form_answers(form) {
+            Ok(answers) => {
+                form.submitting = true;
+                form.held = true;
+                form.error = None;
+                *error = None;
+                EditorOutcome::Call(submit_decision_call(target, answers))
+            }
+            Err(msg) => {
+                form.reject(msg.clone());
+                *error = Some(msg);
+                EditorOutcome::Stay
+            }
+        };
+    }
+
+    if !on_text && key.code == KeyCode::Char('d') {
+        *confirm = Some(Confirm::new(
+            UiBlockConfirmKind::Dismiss,
+            "Dismiss this decision?",
+            "No answer will be chosen.",
+            "Dismiss",
+            "Dismissing…",
+        ));
+        return EditorOutcome::Stay;
+    }
+
+    match form.key(key) {
+        FormKey::Stay => {
+            *error = None;
+            EditorOutcome::Stay
+        }
+        FormKey::Close => EditorOutcome::Close,
+        FormKey::Send => match extract_settings_form_answers(form) {
+            Ok(answers) => {
+                *error = None;
+                EditorOutcome::Call(submit_decision_call(target, answers))
+            }
+            Err(msg) => {
+                form.reject(msg.clone());
+                *error = Some(msg);
+                EditorOutcome::Stay
+            }
+        },
     }
 }
 
@@ -1020,28 +1446,7 @@ fn try_submit_decision(
     }
 
     let answers = DecisionAnswers(map);
-    let call = match target {
-        UiBlockTarget::Company { company_id, block } => {
-            UiBlockCall::ResolveCompany(UiBlocksResolveParams {
-                company_id: company_id.clone(),
-                block_id: block.id.clone(),
-                action: UiBlockAction::Submit,
-                answers: Some(answers),
-                selected_op_indices: None,
-                force_on_drift: None,
-            })
-        }
-        UiBlockTarget::StandaloneChat { chat_id, block } => {
-            UiBlockCall::ResolveStandalone(StandaloneChatResolveUiBlockParams {
-                chat_id: chat_id.clone(),
-                block_id: block.id.clone(),
-                action: StandaloneChatUiBlockAction::Submit,
-                answers: Some(answers),
-                item_index: None,
-                checked: None,
-            })
-        }
-    };
+    let call = submit_decision_call(target, answers);
     *error = None;
     EditorOutcome::Call(call)
 }
@@ -1202,40 +1607,110 @@ pub fn describe_action(op: &ProposedAction, data: Option<&CompanyData>) -> Strin
             .map(|t| format!("#{} {}", t.number, sanitize_terminal_text(&t.title)))
             .unwrap_or_else(|| sanitize_terminal_text(id))
     };
+    let project_name = |id: &str| -> String {
+        data.and_then(|d| d.projects.iter().find(|p| p.id.as_str() == id))
+            .map(|p| sanitize_terminal_text(&p.name))
+            .unwrap_or_else(|| sanitize_terminal_text(id))
+    };
     let routine_name = |id: &str| -> String { sanitize_terminal_text(id) };
     let connector_name = |id: &str| -> String {
         data.and_then(|d| d.connectors.iter().find(|c| c.id.as_str() == id))
             .map(|c| sanitize_terminal_text(&c.name))
             .unwrap_or_else(|| sanitize_terminal_text(id))
     };
+    let non_empty_or_tag = |field: &str, value: &str| -> String {
+        if value.is_empty() {
+            format!("{field} (empty)")
+        } else {
+            format!("{field} {}", sanitize_terminal_text(value))
+        }
+    };
 
     match op {
-        ProposedAction::CreateTeam { name, .. } => {
-            format!("Create team {}", sanitize_terminal_text(name))
+        ProposedAction::CreateTeam {
+            name,
+            parent_team_id,
+            manager_agent_id,
+        } => {
+            let mut bits = Vec::new();
+            if let Some(pid) = parent_team_id {
+                bits.push(format!("inside {}", team_name(pid.as_str())));
+            }
+            if let Some(mid) = manager_agent_id {
+                bits.push(format!("under {}", agent_name(mid.as_str())));
+            }
+            if bits.is_empty() {
+                format!("Create team {}", sanitize_terminal_text(name))
+            } else {
+                format!(
+                    "Create team {} ({})",
+                    sanitize_terminal_text(name),
+                    bits.join(", ")
+                )
+            }
         }
         ProposedAction::CreateAgent {
-            name, role, paused, ..
+            name,
+            role,
+            adapter,
+            model,
+            effort,
+            manager_agent_id,
+            team_id,
+            paused,
+            ..
         } => {
-            let suffix = if *paused { " (paused)" } else { "" };
+            let mut bits = vec![
+                sanitize_terminal_text(role),
+                format!("{adapter:?}").to_lowercase(),
+            ];
+            if let Some(m) = model {
+                bits.push(non_empty_or_tag("model", m));
+            }
+            if let Some(e) = effort {
+                bits.push(format!("{} effort", e.as_str()));
+            }
+            if let Some(tid) = team_id {
+                bits.push(format!("team {}", team_name(tid.as_str())));
+            }
+            if let Some(mid) = manager_agent_id {
+                bits.push(format!("reports to {}", agent_name(mid.as_str())));
+            }
+            if *paused {
+                bits.push("paused".into());
+            }
             format!(
-                "Hire agent {} — {}{suffix}",
+                "Hire agent {} ({})",
                 sanitize_terminal_text(name),
-                sanitize_terminal_text(role)
+                bits.join(", ")
             )
         }
         ProposedAction::UpdateAgent { agent_id, patch } => {
             let mut bits = Vec::new();
             if let Some(name) = &patch.name {
-                bits.push(format!("rename to {}", sanitize_terminal_text(name)));
+                bits.push(non_empty_or_tag("rename to", name));
             }
             if let Some(role) = &patch.role {
-                bits.push(format!("role {}", sanitize_terminal_text(role)));
+                bits.push(non_empty_or_tag("role", role));
             }
             if let Some(model) = &patch.model {
-                bits.push(format!("model {}", sanitize_terminal_text(model)));
+                bits.push(non_empty_or_tag("model", model));
+            }
+            if let Some(effort) = patch.effort {
+                bits.push(format!("{} effort", effort.as_str()));
+            }
+            if let Some(tid) = &patch.team_id {
+                bits.push(format!("team {}", team_name(tid.as_str())));
             }
             if let Some(paused) = patch.paused {
                 bits.push(if paused { "pause" } else { "resume" }.into());
+            }
+            if let Some(instr) = &patch.instructions {
+                bits.push(if instr.is_empty() {
+                    "clear instructions".into()
+                } else {
+                    "replace instructions".into()
+                });
             }
             if bits.is_empty() {
                 format!("Update agent {}", agent_name(agent_id.as_str()))
@@ -1247,33 +1722,81 @@ pub fn describe_action(op: &ProposedAction, data: Option<&CompanyData>) -> Strin
                 )
             }
         }
-        ProposedAction::CreateTask { title, .. } => {
-            format!("Create task: {}", sanitize_terminal_text(title))
+        ProposedAction::CreateTask {
+            title,
+            assignee_agent_id,
+            assignee_team_id,
+            project_id,
+            priority,
+            ..
+        } => {
+            let mut bits = Vec::new();
+            if let Some(aid) = assignee_agent_id {
+                bits.push(format!("for {}", agent_name(aid.as_str())));
+            } else if let Some(tid) = assignee_team_id {
+                bits.push(format!("for team {}", team_name(tid.as_str())));
+            }
+            if let Some(pid) = project_id {
+                bits.push(format!("project {}", project_name(pid.as_str())));
+            }
+            if let Some(p) = priority {
+                bits.push(format!("{} priority", priority_label(*p)));
+            }
+            if bits.is_empty() {
+                format!("Create task: {}", sanitize_terminal_text(title))
+            } else {
+                format!(
+                    "Create task: {} ({})",
+                    sanitize_terminal_text(title),
+                    bits.join(", ")
+                )
+            }
         }
         ProposedAction::UpdateTask {
-            task_id, status, ..
+            task_id,
+            status,
+            assignee_agent_id,
+            assignee_team_id,
         } => {
+            let mut bits = Vec::new();
             if let Some(st) = status {
-                format!(
-                    "Update task {} → {}",
-                    task_name(task_id.as_str()),
-                    task_status_label(*st)
-                )
-            } else {
+                bits.push(format!("status {}", task_status_label(*st)));
+            }
+            if let Some(aid) = assignee_agent_id {
+                bits.push(format!("assign to {}", agent_name(aid.as_str())));
+            } else if let Some(tid) = assignee_team_id {
+                bits.push(format!("assign to team {}", team_name(tid.as_str())));
+            }
+            if bits.is_empty() {
                 format!("Update task {}", task_name(task_id.as_str()))
+            } else {
+                format!(
+                    "Update task {} ({})",
+                    task_name(task_id.as_str()),
+                    bits.join(", ")
+                )
             }
         }
         ProposedAction::CreateRoutine {
             name,
             schedule,
             assignee_agent_id,
+            notify,
             ..
-        } => format!(
-            "Create routine {} ({}, {})",
-            sanitize_terminal_text(name),
-            schedule_label(schedule),
-            agent_name(assignee_agent_id.as_str())
-        ),
+        } => {
+            let mut bits = vec![
+                schedule_label(schedule),
+                agent_name(assignee_agent_id.as_str()),
+            ];
+            if let Some(n) = notify {
+                bits.push(notify_label(*n).into());
+            }
+            format!(
+                "Create routine {} ({})",
+                sanitize_terminal_text(name),
+                bits.join(", ")
+            )
+        }
         ProposedAction::ToggleRoutine { routine_id, paused } => format!(
             "{} routine {}",
             if *paused { "Pause" } else { "Resume" },
@@ -1316,6 +1839,64 @@ pub fn describe_action(op: &ProposedAction, data: Option<&CompanyData>) -> Strin
             };
             format!("{} {name}", if *enabled { "Enable" } else { "Disable" })
         }
+    }
+}
+
+/// Returns all full literal text fields proposed by `op` (agent instructions, empty replacements,
+/// task descriptions, routine prompts) so owners can inspect every effective change before Apply.
+pub fn describe_action_details(op: &ProposedAction) -> Vec<(&'static str, String)> {
+    let clean_multiline = |raw: &str, empty_label: &str| -> String {
+        if raw.is_empty() {
+            empty_label.to_owned()
+        } else {
+            raw.lines()
+                .map(sanitize_terminal_text)
+                .collect::<Vec<_>>()
+                .join("\n")
+        }
+    };
+    match op {
+        ProposedAction::CreateAgent { instructions, .. } => {
+            vec![("Instructions", clean_multiline(instructions, "(empty)"))]
+        }
+        ProposedAction::UpdateAgent { patch, .. } => {
+            if let Some(instructions) = &patch.instructions {
+                vec![(
+                    "Instructions",
+                    clean_multiline(instructions, "(empty — clears existing)"),
+                )]
+            } else {
+                Vec::new()
+            }
+        }
+        ProposedAction::CreateTask { description, .. } => {
+            if let Some(desc) = description {
+                vec![("Description", clean_multiline(desc, "(empty)"))]
+            } else {
+                Vec::new()
+            }
+        }
+        ProposedAction::CreateRoutine { prompt, .. } => {
+            vec![("Routine prompt", clean_multiline(prompt, "(empty)"))]
+        }
+        _ => Vec::new(),
+    }
+}
+
+fn priority_label(priority: TaskPriority) -> &'static str {
+    match priority {
+        TaskPriority::Low => "low",
+        TaskPriority::Medium => "medium",
+        TaskPriority::High => "high",
+        TaskPriority::Urgent => "urgent",
+    }
+}
+
+fn notify_label(notify: RoutineNotify) -> &'static str {
+    match notify {
+        RoutineNotify::EachTime => "notify each time",
+        RoutineNotify::OnlyWhenNeeded => "notify only when needed",
+        RoutineNotify::Never => "no routine notifications",
     }
 }
 
@@ -1599,6 +2180,16 @@ fn render_payload_lines(
                         format!("  {}. {}", i + 1, describe_action(op, data)),
                         secondary,
                     )));
+                    for (field_label, value) in describe_action_details(op) {
+                        lines.push(Line::from(Span::styled(
+                            format!("     {field_label}:"),
+                            muted,
+                        )));
+                        for row in value.lines() {
+                            lines
+                                .push(Line::from(Span::styled(format!("       {row}"), secondary)));
+                        }
+                    }
                 }
                 for note in impact_notes {
                     lines.push(Line::from(Span::styled(
@@ -1736,10 +2327,16 @@ fn render_entity_ref_line(
         EntityRef::Agent { id } => {
             let agent: Option<&Agent> = data.and_then(|d| d.known().find(|a| a.id == *id));
             let running = data.is_some_and(|d| {
-                d.runs.iter().any(|r: &Run| {
-                    r.agent_id == *id && matches!(r.status, RunStatus::Running | RunStatus::Queued)
-                })
+                d.runs
+                    .iter()
+                    .any(|r: &Run| r.agent_id == *id && r.status == RunStatus::Running)
             });
+            let queued = !running
+                && data.is_some_and(|d| {
+                    d.runs
+                        .iter()
+                        .any(|r: &Run| r.agent_id == *id && r.status == RunStatus::Queued)
+                });
             let (name, state) = match agent {
                 Some(a) => {
                     let s = if a.deleted_at.is_some() {
@@ -1750,6 +2347,8 @@ fn render_entity_ref_line(
                         format!("Held: {}", sanitize_terminal_text(hold))
                     } else if running {
                         "Running".to_owned()
+                    } else if queued {
+                        "Queued".to_owned()
                     } else if a.status == zerohead_core::AgentStatus::Paused {
                         "Paused".to_owned()
                     } else {
@@ -1845,8 +2444,16 @@ pub fn draw_overlay(
         return;
     }
 
-    let popup_w = area.width.saturating_sub(6).clamp(44, 76);
-    let popup_h = area.height.saturating_sub(4).clamp(12, 24);
+    if let Some(UiBlockEditor::SettingsForm { form }) = &overlay.editor {
+        crate::settings_ui::render_form(frame, form, palette);
+        if let Some(confirm) = &overlay.confirm {
+            crate::confirm::render(frame, confirm, palette);
+        }
+        return;
+    }
+
+    let popup_w = area.width.saturating_sub(4).min(78).max(area.width.min(36));
+    let popup_h = area.height.saturating_sub(2).max(area.height.min(6));
     let rect = Rect {
         x: area.x + area.width.saturating_sub(popup_w) / 2,
         y: area.y + area.height.saturating_sub(popup_h) / 2,
@@ -1854,6 +2461,46 @@ pub fn draw_overlay(
         height: popup_h,
     };
 
+    let title = match (&overlay.editor, overlay.targets.get(overlay.picked)) {
+        (None, _) => "Interactive cards".to_owned(),
+        (Some(_), Some(target)) => target.title(),
+        (Some(_), None) => "Interactive card".to_owned(),
+    };
+
+    let block = Block::default()
+        .title(format!(" {title} "))
+        .borders(Borders::ALL)
+        .border_style(Style::default().fg(palette.line))
+        .style(Style::default().bg(palette.raised_bg).fg(palette.text));
+    let inner = block.inner(rect);
+    let inner_w = usize::from(inner.width).max(1);
+
+    let (lines, scroll) = build_overlay_view(overlay, data, palette, inner_w, inner.height);
+
+    frame.render_widget(Clear, rect);
+    frame.render_widget(block, rect);
+    crate::memory_ui::paint_on(frame, inner, lines, scroll, palette.raised_bg);
+
+    if let Some(confirm) = &overlay.confirm {
+        crate::confirm::render(frame, confirm, palette);
+    }
+}
+
+fn push_wrapped(lines: &mut Vec<Line<'static>>, text: &str, style: Style, width: usize) {
+    for raw in text.lines() {
+        for part in crate::memory_ui::wrap_plain(raw, width) {
+            lines.push(Line::from(Span::styled(part, style)));
+        }
+    }
+}
+
+fn build_overlay_view(
+    overlay: &UiBlockOverlay,
+    data: Option<&CompanyData>,
+    palette: &Palette,
+    width: usize,
+    viewport_height: u16,
+) -> (Vec<Line<'static>>, u16) {
     let mut lines: Vec<Line<'static>> = Vec::new();
     let bold_text = Style::default()
         .fg(palette.text)
@@ -1865,14 +2512,11 @@ pub fn draw_overlay(
         .bg(palette.current_bg)
         .add_modifier(Modifier::BOLD);
 
-    let title = match (&overlay.editor, overlay.targets.get(overlay.picked)) {
-        (None, _) => "Interactive cards".to_owned(),
-        (Some(_), Some(target)) => target.title(),
-        (Some(_), None) => "Interactive card".to_owned(),
-    };
+    let mut focused_row = 0usize;
 
     if let Some(editor) = &overlay.editor {
         match editor {
+            UiBlockEditor::SettingsForm { .. } => unreachable!(),
             UiBlockEditor::DecisionForm {
                 fields,
                 focus,
@@ -1895,10 +2539,12 @@ pub fn draw_overlay(
                                 .and_then(|i| options.get(i))
                                 .map(|(_, l, _)| l.as_str())
                                 .unwrap_or("choose with ←/→");
-                            lines.push(Line::from(vec![
-                                Span::styled(format!("{prefix}{label}{req}: "), label_style),
-                                Span::styled(format!("[{current}]"), secondary),
-                            ]));
+                            push_wrapped(
+                                &mut lines,
+                                &format!("{prefix}{label}{req}: [{current}]"),
+                                label_style,
+                                width,
+                            );
                         }
                         DecisionFieldState::MultiChoice {
                             label,
@@ -1909,24 +2555,29 @@ pub fn draw_overlay(
                             ..
                         } => {
                             let req = if *required { " *" } else { "" };
-                            lines.push(Line::from(Span::styled(
-                                format!("{prefix}{label}{req} (←/→ move, Space toggle):"),
+                            push_wrapped(
+                                &mut lines,
+                                &format!("{prefix}{label}{req} (←/→ move, Space toggle):"),
                                 label_style,
-                            )));
-                            let opts: Vec<Span<'static>> = options
-                                .iter()
-                                .enumerate()
-                                .flat_map(|(oi, (_, l, _))| {
-                                    let mark = if selected.contains(&oi) { "[x]" } else { "[ ]" };
-                                    let st = if focused && oi == *cursor {
-                                        selected_style
-                                    } else {
-                                        secondary
-                                    };
-                                    vec![Span::raw("  "), Span::styled(format!("{mark} {l}"), st)]
-                                })
-                                .collect();
-                            lines.push(Line::from(opts));
+                                width,
+                            );
+                            for (oi, (_, opt_label, opt_hint)) in options.iter().enumerate() {
+                                let mark = if selected.contains(&oi) { "[x]" } else { "[ ]" };
+                                let st = if focused && oi == *cursor {
+                                    selected_style
+                                } else {
+                                    secondary
+                                };
+                                let line_text = match opt_hint.as_deref().filter(|h| !h.is_empty())
+                                {
+                                    Some(h) => format!("    {mark} {opt_label} — {h}"),
+                                    None => format!("    {mark} {opt_label}"),
+                                };
+                                push_wrapped(&mut lines, &line_text, st, width);
+                                if focused && oi == *cursor {
+                                    focused_row = lines.len().saturating_sub(1);
+                                }
+                            }
                         }
                         DecisionFieldState::Text {
                             label,
@@ -1937,30 +2588,41 @@ pub fn draw_overlay(
                         } => {
                             let req = if *required { " *" } else { "" };
                             let caret = if focused { "_" } else { "" };
-                            lines.push(Line::from(vec![
-                                Span::styled(format!("{prefix}{label}{req}: "), label_style),
-                                Span::styled(format!("{value}{caret}"), secondary),
-                                Span::styled(
-                                    format!(" ({}/{max_len})", value.chars().count()),
-                                    muted,
+                            push_wrapped(
+                                &mut lines,
+                                &format!(
+                                    "{prefix}{label}{req}: {value}{caret} ({}/{max_len})",
+                                    value.chars().count()
                                 ),
-                            ]));
+                                label_style,
+                                width,
+                            );
                         }
                         DecisionFieldState::Toggle { label, value, .. } => {
                             let mark = if *value { "[x]" } else { "[ ]" };
-                            lines.push(Line::from(Span::styled(
-                                format!("{prefix}{mark} {label}"),
+                            push_wrapped(
+                                &mut lines,
+                                &format!("{prefix}{mark} {label}"),
                                 label_style,
-                            )));
+                                width,
+                            );
                         }
+                    }
+                    if focused && !matches!(field, DecisionFieldState::MultiChoice { .. }) {
+                        focused_row = lines.len().saturating_sub(1);
                     }
                 }
                 lines.push(Line::raw(""));
                 let on_submit = *focus >= fields.len();
-                lines.push(Line::from(Span::styled(
-                    format!("  [ {} ]  (d Dismiss, Esc Close)", submit_label),
+                push_wrapped(
+                    &mut lines,
+                    &format!("  [ {submit_label} ]  (d Dismiss, Esc Close)"),
                     if on_submit { selected_style } else { secondary },
-                )));
+                    width,
+                );
+                if on_submit {
+                    focused_row = lines.len().saturating_sub(1);
+                }
             }
             UiBlockEditor::ProposalSelect {
                 selected, cursor, ..
@@ -1984,28 +2646,49 @@ pub fn draw_overlay(
                         } else {
                             secondary
                         };
-                        lines.push(Line::from(Span::styled(
-                            format!("{prefix}{mark} {}", describe_action(op, data)),
+                        let start_row = lines.len();
+                        push_wrapped(
+                            &mut lines,
+                            &format!("{prefix}{mark} {}", describe_action(op, data)),
                             style,
-                        )));
+                            width,
+                        );
+                        if idx == *cursor {
+                            focused_row = start_row;
+                        }
+                        for (field_label, value) in describe_action_details(op) {
+                            push_wrapped(&mut lines, &format!("     {field_label}:"), muted, width);
+                            for detail_line in value.lines() {
+                                push_wrapped(
+                                    &mut lines,
+                                    &format!("       {detail_line}"),
+                                    secondary,
+                                    width,
+                                );
+                            }
+                        }
                     }
                     if !impact_notes.is_empty() {
                         lines.push(Line::raw(""));
                         for note in impact_notes {
-                            lines.push(Line::from(Span::styled(
-                                format!("  Note: {}", sanitize_terminal_text(note)),
+                            push_wrapped(
+                                &mut lines,
+                                &format!("  Note: {}", sanitize_terminal_text(note)),
                                 muted,
-                            )));
+                                width,
+                            );
                         }
                     }
                     lines.push(Line::raw(""));
-                    lines.push(Line::from(Span::styled(
-                        format!(
-                            "  Space Toggle  Enter Apply {}  d Dismiss  Esc Close",
+                    push_wrapped(
+                        &mut lines,
+                        &format!(
+                            "  Space Toggle  Enter Apply {}  PgUp/PgDn Scroll  d Dismiss  Esc Close",
                             selected.len()
                         ),
                         muted,
-                    )));
+                        width,
+                    );
                 }
             }
             UiBlockEditor::Checklist { cursor, .. } => {
@@ -2020,16 +2703,27 @@ pub fn draw_overlay(
                         } else {
                             secondary
                         };
-                        lines.push(Line::from(Span::styled(
-                            format!("{prefix}{mark} {}", sanitize_terminal_text(&item.label)),
-                            style,
-                        )));
+                        let start_row = lines.len();
+                        let label = match &item.note {
+                            Some(n) if !n.trim().is_empty() => format!(
+                                "{prefix}{mark} {} — {}",
+                                sanitize_terminal_text(&item.label),
+                                sanitize_terminal_text(n)
+                            ),
+                            _ => format!("{prefix}{mark} {}", sanitize_terminal_text(&item.label)),
+                        };
+                        push_wrapped(&mut lines, &label, style, width);
+                        if idx == *cursor {
+                            focused_row = start_row;
+                        }
                     }
                     lines.push(Line::raw(""));
-                    lines.push(Line::from(Span::styled(
+                    push_wrapped(
+                        &mut lines,
                         "  j/k Move  Space Toggle  Esc Close",
                         muted,
-                    )));
+                        width,
+                    );
                 }
             }
         }
@@ -2041,42 +2735,46 @@ pub fn draw_overlay(
             } else {
                 secondary
             };
-            lines.push(Line::from(Span::styled(
-                format!("{prefix}{}", target.title()),
+            let start_row = lines.len();
+            push_wrapped(
+                &mut lines,
+                &format!("{prefix}{}", target.title()),
                 style,
-            )));
+                width,
+            );
+            if idx == overlay.picked {
+                focused_row = start_row;
+            }
         }
         lines.push(Line::raw(""));
-        lines.push(Line::from(Span::styled(
+        push_wrapped(
+            &mut lines,
             "  j/k Move  Enter Open  Esc Close",
             muted,
-        )));
+            width,
+        );
     }
 
     if overlay.submitting {
         lines.push(Line::raw(""));
-        lines.push(Line::from(Span::styled("  Sending…", muted)));
+        push_wrapped(&mut lines, "  Sending…", muted, width);
     } else if let Some(err) = &overlay.error {
         lines.push(Line::raw(""));
-        lines.push(Line::from(Span::styled(
-            format!("  {}", sanitize_terminal_text(err)),
+        push_wrapped(
+            &mut lines,
+            &format!("  {}", sanitize_terminal_text(err)),
             Style::default().fg(palette.light),
-        )));
+            width,
+        );
+        focused_row = lines.len().saturating_sub(1);
     }
 
-    frame.render_widget(Clear, rect);
-    let widget = Paragraph::new(lines).wrap(Wrap { trim: false }).block(
-        Block::default()
-            .title(format!(" {title} "))
-            .borders(Borders::ALL)
-            .border_style(Style::default().fg(palette.line))
-            .style(Style::default().bg(palette.raised_bg).fg(palette.text)),
-    );
-    frame.render_widget(widget, rect);
-
-    if let Some(confirm) = &overlay.confirm {
-        crate::confirm::render(frame, confirm, palette);
-    }
+    let max_scroll = lines.len().saturating_sub(usize::from(viewport_height));
+    let scroll = match overlay.scroll {
+        Some(manual) => manual.min(u16::try_from(max_scroll).unwrap_or(u16::MAX)),
+        None => crate::memory_ui::into_view(focused_row, viewport_height, 1),
+    };
+    (lines, scroll)
 }
 
 pub fn overlay_keybar(overlay: &UiBlockOverlay) -> &'static str {
@@ -2085,6 +2783,9 @@ pub fn overlay_keybar(overlay: &UiBlockOverlay) -> &'static str {
     }
     match &overlay.editor {
         None => "j/k Move  Enter Open  Esc Close",
+        Some(UiBlockEditor::SettingsForm { .. }) => {
+            "Tab Next  ←/→ Change  Enter Press  Ctrl+S Send  d Dismiss  Esc Cancel"
+        }
         Some(UiBlockEditor::DecisionForm { .. }) => {
             "Tab Field  ←/→/Space Edit  Ctrl+S Send  d Dismiss  Esc Close"
         }
@@ -2410,6 +3111,471 @@ mod tests {
         assert_eq!(
             app.browse.ui_blocks.get("t1").unwrap()[0].status,
             UiBlockStatus::Resolved
+        );
+    }
+
+    #[test]
+    fn decision_overlay_reuses_settings_form_and_retains_multichoice_and_confirm() {
+        // Compatible fields (SingleChoice + Text + Toggle) use `settings::Form`.
+        let block = sample_decision(UiBlockStatus::Active);
+        let mut overlay = UiBlockOverlay::default();
+        assert!(overlay.open_for(vec![UiBlockTarget::Company {
+            company_id: CompanyId::from("c1"),
+            block: Box::new(block),
+        }]));
+        assert!(matches!(
+            overlay.editor,
+            Some(UiBlockEditor::SettingsForm { .. })
+        ));
+
+        // Pressing `d` on non-text field opens `Confirm` for Dismiss.
+        overlay.on_key(key(KeyCode::Char('d')));
+        assert!(overlay.confirm.is_some());
+        overlay.on_key(key(KeyCode::Esc));
+        assert!(overlay.confirm.is_none());
+
+        // Pick option 1 ("us"), tab through fields to Send button, press Enter -> submits typed answers.
+        overlay.on_key(key(KeyCode::Right));
+        overlay.on_key(key(KeyCode::Tab)); // Text
+        assert!(overlay.is_capturing_text());
+        overlay.on_key(key(KeyCode::Char('h')));
+        overlay.on_key(key(KeyCode::Char('i')));
+        overlay.on_key(key(KeyCode::Tab)); // Toggle
+        overlay.on_key(key(KeyCode::Left)); // Flip default true -> false ("No")
+        overlay.on_key(key(KeyCode::Tab)); // Send button
+        let effect = overlay.on_key(key(KeyCode::Enter));
+        match effect {
+            UiBlockOverlayEffect::Call(UiBlockCall::ResolveCompany(params)) => {
+                let answers = params.answers.expect("answers");
+                assert_eq!(
+                    answers.0.get("region"),
+                    Some(&DecisionAnswer::Text("us".into()))
+                );
+                assert_eq!(
+                    answers.0.get("note"),
+                    Some(&DecisionAnswer::Text("hi".into()))
+                );
+                assert_eq!(
+                    answers.0.get("canary"),
+                    Some(&DecisionAnswer::Toggle(false))
+                );
+            }
+            other => panic!("expected Submit from settings::Form, got {other:?}"),
+        }
+
+        // MultiChoice retains typed DecisionForm handling.
+        let mut multi = sample_decision(UiBlockStatus::Active);
+        multi.payload = UiBlockPayload::DecisionCard {
+            title: "Pick targets".into(),
+            summary: None,
+            fields: vec![DecisionField::MultiChoice {
+                key: "envs".into(),
+                label: "Environments".into(),
+                options: vec![
+                    ChoiceOption {
+                        value: "staging".into(),
+                        label: "Staging".into(),
+                        hint: None,
+                    },
+                    ChoiceOption {
+                        value: "prod".into(),
+                        label: "Production".into(),
+                        hint: None,
+                    },
+                ],
+                required: true,
+            }],
+            submit_label: None,
+        };
+        let mut multi_overlay = UiBlockOverlay::default();
+        assert!(multi_overlay.open_for(vec![UiBlockTarget::Company {
+            company_id: CompanyId::from("c1"),
+            block: Box::new(multi),
+        }]));
+        assert!(matches!(
+            multi_overlay.editor,
+            Some(UiBlockEditor::DecisionForm { .. })
+        ));
+        multi_overlay.on_key(key(KeyCode::Char(' ')));
+        multi_overlay.on_key(key(KeyCode::Right));
+        multi_overlay.on_key(key(KeyCode::Char(' ')));
+        let effect = multi_overlay.on_key(ctrl('s'));
+        match effect {
+            UiBlockOverlayEffect::Call(UiBlockCall::ResolveCompany(params)) => {
+                let answers = params.answers.expect("answers");
+                assert_eq!(
+                    answers.0.get("envs"),
+                    Some(&DecisionAnswer::Choices(vec![
+                        "staging".into(),
+                        "prod".into()
+                    ]))
+                );
+            }
+            other => panic!("expected MultiChoice submit, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn assistants_and_standalone_chat_clear_scope_guard_and_refresh_ui_blocks() {
+        let company_id = CompanyId::from("c1");
+        let agent_id = AgentId::from("a1");
+        let thread_a = TaskId::from("thr-a");
+        let thread_b = TaskId::from("thr-b");
+
+        let mut block_a = sample_decision(UiBlockStatus::Active);
+        block_a.id = UiBlockId::from("blk-a");
+        block_a.task_id = None;
+        block_a.assistant_thread_id = Some(thread_a.clone());
+
+        let mut app = crate::state::AppState {
+            connection: crate::state::ConnectionStatus::Connected,
+            companies: vec![zerohead_core::Company {
+                id: company_id.clone(),
+                name: "Acme".into(),
+                created_at: 1,
+                updated_at: 1,
+            }],
+            active_company_id: Some(company_id.clone()),
+            api_level: UI_BLOCKS_API_LEVEL,
+            screen: crate::state::Screen::Assistants,
+            ..Default::default()
+        };
+        let assistant_agent: Agent = serde_json::from_value(serde_json::json!({
+            "id": agent_id.as_str(),
+            "name": "Maya",
+            "title": "Assistant",
+            "reports_to": null,
+            "adapter": "claude_code",
+            "adapter_config": {},
+            "status": "active",
+            "trust": "trusted",
+            "heartbeat_interval_s": null,
+            "instructions": "",
+            "independent": true,
+            "created_at": 1,
+            "updated_at": 1
+        }))
+        .unwrap();
+        app.company_data.agents.push(assistant_agent);
+        let make_thread = |id: &TaskId, title: &str| zerohead_core::ChatThreadSummary {
+            id: id.clone(),
+            agent_id: agent_id.clone(),
+            title: title.into(),
+            status: TaskStatus::Todo,
+            last_message_at: 100,
+            last_preview: String::new(),
+            has_running_run: false,
+            pending_approvals: 0,
+            unseen_failed: false,
+            cost_e7: 0,
+            created_at: 100,
+        };
+        app.assistants.threads = vec![
+            make_thread(&thread_a, "Thread A"),
+            make_thread(&thread_b, "Thread B"),
+        ];
+        app.assistants.view = crate::assistants::AssistantsView::Chat {
+            thread_id: thread_a.clone(),
+        };
+        app.assistants.ui_blocks = vec![block_a.clone()];
+        let stale_gen = app.assistants.nav_gen;
+
+        // Open overlay on Thread A, then leave Thread A -> ui_blocks cleared & overlay closed.
+        app.handle_key(key(KeyCode::Char('u')));
+        assert!(app.ui_blocks_overlay.open);
+        app.ui_blocks_overlay.close();
+        app.handle_key(key(KeyCode::Esc));
+        assert!(app.assistants.ui_blocks.is_empty());
+
+        // Open Thread B (index 1).
+        app.assistants.selected_thread_idx = 1;
+        let open_action = app.handle_key(key(KeyCode::Enter));
+        assert!(app.assistants.ui_blocks.is_empty());
+        assert!(matches!(open_action, crate::state::KeyAction::Calls(_)));
+
+        // Delayed response for Thread A with old nav_gen is dropped.
+        app.assistants.apply(
+            crate::assistants::AssistantsResult::LoadedUiBlocks {
+                nav_gen: stale_gen,
+                thread_id: thread_a.clone(),
+                blocks: Ok(vec![block_a.clone()]),
+            },
+            Some(&company_id),
+        );
+        assert!(app.assistants.ui_blocks.is_empty());
+
+        // Even if a foreign block existed in assistants.ui_blocks, active_ui_block_targets filters it out.
+        app.assistants.ui_blocks.push(block_a.clone());
+        assert!(app.active_ui_block_targets().is_empty());
+
+        // Reconnect snapshot refresh reloads assistant thread UI blocks.
+        let snap_calls = app.after_snapshot();
+        assert!(snap_calls.iter().any(|c| matches!(
+            c,
+            crate::browse::Call::Assistants {
+                call: crate::assistants::AssistantsCall::LoadUiBlocks { thread_id, .. },
+                ..
+            } if thread_id == &thread_b
+        )));
+
+        // Standalone Chat: selecting another chat clears ui_blocks, guards stale nav_gen, and reloads on reconnect.
+        let chat_a = StandaloneChatId::from("chat-a");
+        let chat_b = StandaloneChatId::from("chat-b");
+        let make_chat = |id: &StandaloneChatId, title: &str| zerohead_core::StandaloneChatSummary {
+            id: id.clone(),
+            title: title.into(),
+            adapter: zerohead_core::AdapterKind::ClaudeCode,
+            model: None,
+            effort: None,
+            company_id: None,
+            company_name: None,
+            is_running: false,
+            archived_at: None,
+            last_message_at: 100,
+            last_preview: None,
+            created_at: 100,
+            updated_at: 100,
+        };
+        let sc_block_a = StandaloneChatUiBlockRecord {
+            id: UiBlockId::from("sc-a"),
+            chat_id: chat_a.clone(),
+            turn_id: zerohead_core::StandaloneChatMessageId::from("m1"),
+            kind: UiBlockKind::ChecklistCard,
+            status: UiBlockStatus::Active,
+            payload: UiBlockPayload::ChecklistCard {
+                title: "A steps".into(),
+                items: vec![ChecklistItem {
+                    label: "Step".into(),
+                    checked: false,
+                    note: None,
+                }],
+                interactive: true,
+            },
+            resolution: None,
+            created_at: 10,
+            resolved_at: None,
+        };
+        app.screen = crate::state::Screen::StandaloneChat;
+        app.standalone_chat.chats =
+            vec![make_chat(&chat_a, "Chat A"), make_chat(&chat_b, "Chat B")];
+        app.standalone_chat.active_chat = Some(make_chat(&chat_a, "Chat A"));
+        app.standalone_chat.view = crate::standalone_chat::StandaloneChatView::Chat {
+            chat_id: chat_a.clone(),
+            scroll: 0,
+            follow_tail: true,
+        };
+        app.standalone_chat.ui_blocks = vec![sc_block_a.clone()];
+        let stale_chat_gen = app.standalone_chat.nav_gen;
+
+        // Leave Chat A -> clears ui_blocks, bumps nav_gen.
+        app.handle_key(key(KeyCode::Esc));
+        assert!(app.standalone_chat.ui_blocks.is_empty());
+
+        // Select Chat B -> ui_blocks stay empty, stale LoadedUiBlocks for Chat A dropped.
+        app.standalone_chat.selected = 1;
+        app.handle_key(key(KeyCode::Enter));
+        assert!(app.standalone_chat.ui_blocks.is_empty());
+        app.standalone_chat.apply(
+            crate::standalone_chat::StandaloneChatResult::LoadedUiBlocks {
+                nav_gen: stale_chat_gen,
+                chat_id: chat_a.clone(),
+                result: Ok(vec![sc_block_a.clone()]),
+            },
+        );
+        assert!(app.standalone_chat.ui_blocks.is_empty());
+
+        // Foreign block in standalone_chat.ui_blocks is excluded from active_ui_block_targets.
+        app.standalone_chat.ui_blocks.push(sc_block_a);
+        assert!(app.active_ui_block_targets().is_empty());
+
+        // Reconnect reload_calls includes LoadUiBlocks at API level 64.
+        let reload = app.standalone_chat.reload_calls(UI_BLOCKS_API_LEVEL);
+        assert!(reload.iter().any(|c| matches!(
+            c,
+            crate::standalone_chat::StandaloneChatCall::LoadUiBlocks { chat_id, .. } if chat_id == &chat_b
+        )));
+    }
+
+    #[test]
+    fn proposal_preview_shows_full_literal_fields_overlay_scrolls_and_queued_has_no_water_dot() {
+        let palette = Palette::for_state(ColorMode::TrueColor, None);
+        let company_id = CompanyId::from("c1");
+        let agent_id = AgentId::from("a1");
+
+        // 1. Proposal preview includes instructions, empty replacement, description, and routine prompt.
+        let mut rich = sample_proposal();
+        rich.payload = UiBlockPayload::ActionProposal {
+            title: "Full field review".into(),
+            rationale: None,
+            operations: vec![
+                ProposedAction::CreateAgent {
+                    name: "Sam".into(),
+                    role: "QA".into(),
+                    adapter: zerohead_core::AdapterKind::ClaudeCode,
+                    model: None,
+                    effort: None,
+                    manager_agent_id: Some(agent_id.clone()),
+                    team_id: None,
+                    instructions: "Line one of instructions\nLine two of instructions".into(),
+                    paused: true,
+                },
+                ProposedAction::UpdateAgent {
+                    agent_id: agent_id.clone(),
+                    patch: zerohead_core::ProposedAgentPatch {
+                        name: None,
+                        role: None,
+                        instructions: Some(String::new()),
+                        model: None,
+                        effort: None,
+                        team_id: None,
+                        paused: None,
+                    },
+                },
+                ProposedAction::CreateTask {
+                    title: "Audit".into(),
+                    description: Some("Full task description text".into()),
+                    assignee_agent_id: Some(agent_id.clone()),
+                    assignee_team_id: None,
+                    project_id: None,
+                    priority: Some(TaskPriority::High),
+                },
+                ProposedAction::CreateRoutine {
+                    name: "Daily".into(),
+                    schedule: RoutineSchedule::Daily { at: "09:00".into() },
+                    prompt: "Literal routine prompt text".into(),
+                    assignee_agent_id: agent_id.clone(),
+                    notify: Some(RoutineNotify::OnlyWhenNeeded),
+                },
+            ],
+            impact_notes: Vec::new(),
+        };
+        let inline_text: String = render_block_lines(&rich, None, &palette)
+            .into_iter()
+            .map(|l| {
+                l.spans
+                    .into_iter()
+                    .map(|s| s.content.into_owned())
+                    .collect::<String>()
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(inline_text.contains("Line one of instructions"));
+        assert!(inline_text.contains("Line two of instructions"));
+        assert!(inline_text.contains("(empty — clears existing)"));
+        assert!(inline_text.contains("Full task description text"));
+        assert!(inline_text.contains("Literal routine prompt text"));
+        assert!(inline_text.contains("notify only when needed"));
+        assert!(!inline_text.contains("\"op\""));
+
+        // 2. Tall checklist overlay scrolls smoothly to keep bottom focused item visible on a 10-row viewport.
+        let mut long_check = sample_decision(UiBlockStatus::Active);
+        long_check.kind = UiBlockKind::ChecklistCard;
+        long_check.payload = UiBlockPayload::ChecklistCard {
+            title: "Long checklist".into(),
+            items: (0..30)
+                .map(|i| ChecklistItem {
+                    label: format!("Step {i}"),
+                    checked: false,
+                    note: None,
+                })
+                .collect(),
+            interactive: true,
+        };
+        let mut overlay = UiBlockOverlay::default();
+        assert!(overlay.open_for(vec![UiBlockTarget::Company {
+            company_id: company_id.clone(),
+            block: Box::new(long_check),
+        }]));
+        for _ in 0..25 {
+            overlay.on_key(key(KeyCode::Down));
+        }
+        let (lines, scroll) = build_overlay_view(&overlay, None, &palette, 50, 10);
+        assert!(scroll > 0, "overlay must scroll to keep row 25 in view");
+        let visible_slice: String = lines
+            .iter()
+            .skip(usize::from(scroll))
+            .take(10)
+            .map(|l| {
+                l.spans
+                    .iter()
+                    .map(|s| s.content.as_ref())
+                    .collect::<String>()
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(
+            visible_slice.contains("Step 25"),
+            "visible: {visible_slice}"
+        );
+
+        // 3. EntitySnapshot shows water dot ONLY for Running, never for Queued.
+        let mut data = CompanyData::default();
+        let agent: Agent = serde_json::from_value(serde_json::json!({
+            "id": agent_id.as_str(),
+            "name": "Ada",
+            "title": "Engineer",
+            "reports_to": null,
+            "adapter": "claude_code",
+            "adapter_config": {},
+            "status": "active",
+            "trust": "trusted",
+            "heartbeat_interval_s": null,
+            "instructions": "",
+            "independent": false,
+            "created_at": 1,
+            "updated_at": 1
+        }))
+        .unwrap();
+        data.agents.push(agent);
+        let queued_run: Run = serde_json::from_value(serde_json::json!({
+            "id": "run-q",
+            "agent_id": agent_id.as_str(),
+            "task_id": "t1",
+            "status": "queued",
+            "created_at": 1,
+            "updated_at": 1
+        }))
+        .unwrap();
+        data.runs.push(queued_run);
+        let queued_line = render_entity_ref_line(
+            &EntityRef::Agent {
+                id: agent_id.clone(),
+            },
+            Some(&data),
+            &palette,
+        );
+        assert!(
+            queued_line
+                .spans
+                .iter()
+                .all(|s| s.style.fg != Some(palette.water)),
+            "queued agent must not show water dot"
+        );
+        let queued_text: String = queued_line
+            .spans
+            .iter()
+            .map(|s| s.content.as_ref())
+            .collect();
+        assert!(queued_text.contains("Queued"), "text: {queued_text}");
+
+        // 4. browse.ui_blocks_asked recovers on load failure and on task reopen.
+        let mut app = crate::state::AppState {
+            connection: crate::state::ConnectionStatus::Connected,
+            active_company_id: Some(company_id.clone()),
+            api_level: UI_BLOCKS_API_LEVEL,
+            ..Default::default()
+        };
+        app.browse.ui_blocks_asked.insert("t1".into());
+        app.apply_action_result(crate::state::ActionResult::UiBlocks(
+            UiBlockResult::CompanyList {
+                company_id,
+                scope: UiBlockListScope::Task(TaskId::from("t1")),
+                result: Err("network error".into()),
+            },
+        ));
+        assert!(
+            !app.browse.ui_blocks_asked.contains("t1"),
+            "failed load must clear ui_blocks_asked so retry/reopen can re-fetch"
         );
     }
 }
