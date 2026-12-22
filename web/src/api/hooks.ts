@@ -10,10 +10,13 @@ import {
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
   applyStandaloneChatDeleted,
+  applyStandaloneChatUiBlockEvent,
   applyStandaloneChatUpdated,
+  applyUiBlockEvent,
   mergeStandaloneChatMessage,
   mergeRunLogEntries,
   queryKeys,
+  type UiBlocksFilter,
 } from "./events";
 import { fetchHealth } from "./http";
 import { useApi } from "./provider";
@@ -45,6 +48,7 @@ import {
   hasSeenMark,
   hasTaskCosts,
   hasTriggers,
+  hasUiBlocks,
   hasUpdates,
   hasWorktrees,
 } from "./serverInfo";
@@ -102,11 +106,17 @@ import type {
   StandaloneChatDeleteResult,
   StandaloneChatGetResult,
   StandaloneChatId,
+  StandaloneChatResolveUiBlockParams,
   StandaloneChatSendParams,
   StandaloneChatSendResult,
   StandaloneChatSummary,
+  StandaloneChatUiBlockRecord,
   StandaloneChatUpdateParams,
   StandaloneChatUpdateResult,
+  UiBlockRecord,
+  UiBlocksResolveParams,
+  UiBlocksResolveResult,
+  UiBlocksToggleCheckParams,
   FallbackClearCooldownParams,
   OpenRouterSetKeyParams,
   OpenRouterSetKeyResult,
@@ -3766,6 +3776,120 @@ export function useBrowserInput() {
         throw new Error("Update zerohead to control the browser.");
       }
       return client.rpc("browser.input", params);
+    },
+  });
+}
+
+export function useUiBlocks(
+  companyId: CompanyId | null,
+  filter?: UiBlocksFilter,
+  enabled = true,
+) {
+  const { client, connection } = useApi();
+  const connected = useIsConnected();
+  return useQuery<UiBlockRecord[]>({
+    queryKey: queryKeys.uiBlocks(companyId ?? "", filter),
+    queryFn: async () =>
+      client.rpc("ui_blocks.list", {
+        company_id: companyId!,
+        ...(filter?.task_id ? { task_id: filter.task_id } : {}),
+        ...(filter?.assistant_thread_id
+          ? { assistant_thread_id: filter.assistant_thread_id }
+          : {}),
+        ...(filter?.status ? { status: filter.status } : {}),
+      }),
+    enabled: connected && enabled && hasUiBlocks(connection.server) && Boolean(companyId),
+  });
+}
+
+export function useResolveUiBlock() {
+  const { client, connection } = useApi();
+  const cache = useQueryClient();
+  return useMutation<UiBlocksResolveResult, Error, UiBlocksResolveParams>({
+    mutationFn: async (params) => {
+      if (!hasUiBlocks(connection.server)) {
+        throw new Error("Update zerohead to resolve interactive cards.");
+      }
+      return client.rpc("ui_blocks.resolve", params);
+    },
+    onSuccess: (result, params) => {
+      if (result.drifted) return;
+      applyUiBlockEvent(cache, params.company_id, result.block);
+      if (result.block.task_id) {
+        void cache.invalidateQueries({
+          queryKey: queryKeys.taskComments(params.company_id, result.block.task_id),
+        });
+        void cache.invalidateQueries({
+          queryKey: queryKeys.task(params.company_id, result.block.task_id),
+        });
+      }
+      if (result.block.assistant_thread_id) {
+        void cache.invalidateQueries({
+          queryKey: queryKeys.taskComments(params.company_id, result.block.assistant_thread_id),
+        });
+        void cache.invalidateQueries({
+          queryKey: queryKeys.assistantThreadsAll(params.company_id),
+        });
+      }
+      if (params.action === "apply") {
+        void cache.invalidateQueries({ queryKey: queryKeys.agents(params.company_id) });
+        void cache.invalidateQueries({ queryKey: queryKeys.teams(params.company_id) });
+        void cache.invalidateQueries({ queryKey: queryKeys.tasksAll(params.company_id) });
+        void cache.invalidateQueries({ queryKey: queryKeys.routines(params.company_id) });
+        void cache.invalidateQueries({ queryKey: queryKeys.budgets(params.company_id) });
+        void cache.invalidateQueries({ queryKey: queryKeys.connectors(params.company_id) });
+        void cache.invalidateQueries({ queryKey: queryKeys.approvalsAll(params.company_id) });
+        void cache.invalidateQueries({ queryKey: queryKeys.companySettings(params.company_id) });
+        void cache.invalidateQueries({ queryKey: queryKeys.activityAll(params.company_id) });
+      }
+    },
+  });
+}
+
+export function useToggleUiBlockCheck() {
+  const { client, connection } = useApi();
+  const cache = useQueryClient();
+  return useMutation<UiBlockRecord, Error, UiBlocksToggleCheckParams>({
+    mutationFn: async (params) => {
+      if (!hasUiBlocks(connection.server)) {
+        throw new Error("Update zerohead to update checklists.");
+      }
+      return client.rpc("ui_blocks.toggle_check", params);
+    },
+    onSuccess: (block, params) => {
+      applyUiBlockEvent(cache, params.company_id, block);
+    },
+  });
+}
+
+export function useStandaloneChatUiBlocks(
+  chatId: StandaloneChatId | null,
+  enabled = true,
+) {
+  const { client, connection } = useApi();
+  const connected = useIsConnected();
+  return useQuery<StandaloneChatUiBlockRecord[]>({
+    queryKey: queryKeys.standaloneChatUiBlocks(chatId ?? ""),
+    queryFn: async () => client.rpc("standalone_chat.ui_blocks", { chat_id: chatId! }),
+    enabled: connected && enabled && hasUiBlocks(connection.server) && Boolean(chatId),
+  });
+}
+
+export function useResolveStandaloneChatUiBlock() {
+  const { client, connection } = useApi();
+  const cache = useQueryClient();
+  return useMutation<StandaloneChatUiBlockRecord, Error, StandaloneChatResolveUiBlockParams>({
+    mutationFn: async (params) => {
+      if (!hasUiBlocks(connection.server)) {
+        throw new Error("Update zerohead to update interactive cards.");
+      }
+      return client.rpc("standalone_chat.resolve_ui_block", params);
+    },
+    onSuccess: (block, params) => {
+      applyStandaloneChatUiBlockEvent(cache, params.chat_id, block);
+      if (params.action === "submit") {
+        void cache.invalidateQueries({ queryKey: queryKeys.standaloneChat(params.chat_id) });
+      }
     },
   });
 }

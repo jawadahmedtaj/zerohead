@@ -1530,6 +1530,7 @@ fn render_keybar(
             || app.browse.comment_armed
             || app.worktrees.is_open()
             || app.attachments_overlay.open
+            || app.ui_blocks_overlay.open
         {
             bar
         } else {

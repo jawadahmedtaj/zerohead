@@ -20,8 +20,8 @@ use crate::memory_ui::{
     text_style, wrap_plain,
 };
 use crate::settings::{
-    AddKind, CHAT_VOICE_NOTES_API_LEVEL, FieldKind, Form, Load, MANAGED_BROWSER_API_LEVEL,
-    ON_THE_COMPUTER, Overlay, Section, Settings, SettingsView, overview_rows,
+    CHAT_VOICE_NOTES_API_LEVEL, FieldKind, Form, Load, MANAGED_BROWSER_API_LEVEL, ON_THE_COMPUTER,
+    Overlay, Section, Settings, SettingsView, overview_rows,
 };
 use crate::state::{AppState, ConnectionStatus, ago_words};
 use crate::theme::Palette;
@@ -1463,7 +1463,7 @@ fn managed_browser(
 
 // ---- A form ------------------------------------------------------------------------
 
-pub fn render_form(frame: &mut Frame, form: &Form<AddKind>, palette: &Palette) {
+pub fn render_form<K>(frame: &mut Frame, form: &Form<K>, palette: &Palette) {
     let area = frame.area();
     let width = area.width.saturating_sub(4).clamp(30, 70);
     let intro_rows = wrap_plain(&clean(&form.intro), usize::from(width.saturating_sub(4))).len();
@@ -1481,11 +1481,12 @@ pub fn render_form(frame: &mut Frame, form: &Form<AddKind>, palette: &Palette) {
         lines.push(muted_line(part, palette));
     }
     lines.push(Line::raw(""));
+    let mut focused_line = 0usize;
     for (i, field) in form.fields.iter().enumerate() {
         let focused = form.focus == i;
-        let label = match field.hint {
+        let label = match field.hint.as_deref() {
             Some(hint) => format!("{} ({hint})", field.label),
-            None => field.label.to_owned(),
+            None => field.label.as_ref().to_owned(),
         };
         // Wrapped here, so the rows of the form are counted as they are drawn.
         for part in wrap_plain(&label, w.max(1)) {
@@ -1503,22 +1504,33 @@ pub fn render_form(frame: &mut Frame, form: &Form<AddKind>, palette: &Palette) {
                 };
                 input_value(&shown, "", focused, palette)
             }
-            FieldKind::Pick { options, index } => {
-                picker_value(options.get(*index).copied().unwrap_or(""), focused, palette)
-            }
+            FieldKind::Pick { options, index } => picker_value(
+                options
+                    .get(*index)
+                    .map(std::borrow::Cow::as_ref)
+                    .unwrap_or(""),
+                focused,
+                palette,
+            ),
         });
+        if focused {
+            focused_line = lines.len().saturating_sub(1);
+        }
     }
     lines.push(Line::raw(""));
     let label = if form.submitting {
-        form.busy_label
+        form.busy_label.as_ref()
     } else {
-        form.submit_label
+        form.submit_label.as_ref()
     };
     lines.push(Line::from(vec![
         button(label, form.on_send(), palette),
         Span::raw("  "),
         button("Cancel", form.on_close(), palette),
     ]));
+    if form.on_send() || form.on_close() {
+        focused_line = lines.len().saturating_sub(1);
+    }
     if let Some(error) = form.error.as_deref() {
         lines.push(Line::raw(""));
         for part in wrap_plain(&clean(error), w.max(1)) {
@@ -1526,13 +1538,11 @@ pub fn render_form(frame: &mut Frame, form: &Form<AddKind>, palette: &Palette) {
         }
     }
     let _ = (muted_style, secondary_style);
-    // What the service answered is the last thing in the form. On a terminal too short for all
-    // of it the top rows give way, so the answer is never the part that is cut off.
-    let over = lines.len().saturating_sub(usize::from(inner.height));
+    // Keep the focused field/buttons in view, and when an error appears ensure it is never clipped.
     let scroll = if form.error.is_some() {
-        u16::try_from(over).unwrap_or(u16::MAX)
+        u16::try_from(lines.len().saturating_sub(usize::from(inner.height))).unwrap_or(u16::MAX)
     } else {
-        0
+        crate::memory_ui::into_view(focused_line, inner.height, 1)
     };
     paint_on(frame, inner, lines, scroll, palette.raised_bg);
 }
