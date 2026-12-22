@@ -1,5 +1,7 @@
 import { useState } from "react";
 import { Link } from "react-router";
+import { useApproval } from "../api/hooks";
+import { ApiError } from "../api/types";
 import type { Agent, AgentId, Approval, CompanyId, Task } from "../api/types";
 import { agoWords } from "../lib/agentsState";
 import { ApprovalDecision } from "./ApprovalDecision";
@@ -8,9 +10,9 @@ import { DeleteCard } from "./DeleteCard";
 import { HireCard } from "./HireCard";
 import { TrackerWriteCard } from "./TrackerWriteCard";
 import { SafeMarkdown } from "./memory/SafeMarkdown";
-import { trackerWriteFromApproval } from "../lib/trackers";
+import { TRACKER_WRITE_KIND, trackerWriteFromApproval } from "../lib/trackers";
 import { Sheet } from "./Sheet";
-import { InlineAlert } from "./ui";
+import { Button, InlineAlert } from "./ui";
 
 /** "Task 14, Fix the login redirect", for the line that says which task a request is about. */
 export function taskLabel(task: Task | undefined): string | null {
@@ -42,7 +44,35 @@ export function ApproveSheet({
   onDecided: (message: string) => void;
 }) {
   const [stale, setStale] = useState<string | null>(null);
-  const trackerWrite = trackerWriteFromApproval(approval);
+  const isTrackerWrite = approval.kind === TRACKER_WRITE_KIND;
+  const liveQuery = useApproval(
+    isTrackerWrite ? companyId : null,
+    isTrackerWrite ? approval.id : null,
+  );
+  const activeApproval = isTrackerWrite && liveQuery.data ? liveQuery.data : approval;
+  const trackerWrite = trackerWriteFromApproval(activeApproval);
+
+  const liveNotFound =
+    isTrackerWrite &&
+    liveQuery.isError &&
+    liveQuery.error instanceof ApiError &&
+    liveQuery.error.code === "not_found";
+  const liveLoadError = isTrackerWrite && liveQuery.isError && !liveNotFound;
+  const liveChecking = isTrackerWrite && !liveQuery.data && liveQuery.isPending;
+  const liveSettled =
+    isTrackerWrite && !liveQuery.isError && activeApproval.status !== "pending";
+
+  const settledNotice = (() => {
+    if (!liveSettled) return null;
+    const statusWord = activeApproval.status === "approved" ? "Approved" : "Rejected";
+    const why = activeApproval.reason?.trim();
+    return why
+      ? `This request is no longer pending (${statusWord}: ${why}). Nothing was changed.`
+      : `This request is no longer pending (${statusWord}). Nothing was changed.`;
+  })();
+
+  const canDecide = !stale && !liveChecking && !liveNotFound && !liveLoadError && !liveSettled;
+
   return (
     <Sheet
       open
@@ -50,46 +80,81 @@ export function ApproveSheet({
         if (!open) onClose();
       }}
       title="Approve this request?"
-      description={`${agentName} asked ${agoWords(approval.created_at, now)}.`}
+      description={`${agentName} asked ${agoWords(activeApproval.created_at, now)}.`}
     >
       <div className="space-y-4">
         {stale ? <InlineAlert className="text-sm">{stale}</InlineAlert> : null}
+        {!stale && liveNotFound ? (
+          <InlineAlert className="text-sm">
+            This approval no longer exists. Nothing was changed.
+          </InlineAlert>
+        ) : null}
+        {!stale && liveLoadError ? (
+          <InlineAlert className="text-sm">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span>
+                Could not verify the current approval status. Try again or open the approval before
+                deciding.
+              </span>
+              <Button
+                type="button"
+                variant="secondary"
+                size="sm"
+                onClick={() => void liveQuery.refetch()}
+              >
+                Try again
+              </Button>
+            </div>
+          </InlineAlert>
+        ) : null}
+        {!stale && settledNotice ? (
+          <InlineAlert className="text-sm">{settledNotice}</InlineAlert>
+        ) : null}
         <div className="space-y-2">
-          <p className="text-sm font-semibold break-words text-[var(--text)]">{approval.title}</p>
+          <p className="text-sm font-semibold break-words text-[var(--text)]">
+            {activeApproval.title}
+          </p>
           {taskLabel(task) ? (
             <p className="text-xs text-[var(--text-muted)]">{taskLabel(task)}</p>
           ) : null}
           {trackerWrite ? (
             <TrackerWriteCard request={trackerWrite} agentsById={agentsById} />
-          ) : approval.external ? (
-            <ExternalActionCard approval={approval} />
-          ) : approval.hire ? (
-            <HireCard hire={approval.hire} askedBy={agentName} />
-          ) : approval.delete ? (
-            <DeleteCard request={approval.delete} askedBy={agentName} why={approval.details} />
-          ) : approval.details.trim() ? (
-            <SafeMarkdown content={approval.details} />
+          ) : activeApproval.external ? (
+            <ExternalActionCard approval={activeApproval} />
+          ) : activeApproval.hire ? (
+            <HireCard hire={activeApproval.hire} askedBy={agentName} />
+          ) : activeApproval.delete ? (
+            <DeleteCard
+              request={activeApproval.delete}
+              askedBy={agentName}
+              why={activeApproval.details}
+            />
+          ) : activeApproval.details.trim() ? (
+            <SafeMarkdown content={activeApproval.details} />
           ) : (
             <p className="text-sm text-[var(--text-muted)]">The agent gave no details.</p>
           )}
           <Link
-            to={`/approvals/${approval.id}`}
+            to={`/approvals/${activeApproval.id}`}
             onClick={onClose}
             className="inline-flex min-h-11 items-center text-sm underline underline-offset-2 sm:min-h-0"
           >
             Open the approval
           </Link>
         </div>
-        {stale ? null : (
+        {liveChecking ? (
+          <p className="text-sm text-[var(--text-muted)]">Checking current approval status…</p>
+        ) : null}
+        {canDecide ? (
           <ApprovalDecision
             companyId={companyId}
-            approval={approval}
+            approval={activeApproval}
             agentName={agentName}
             initialChoice="approved"
             onDecided={onDecided}
             onStale={setStale}
           />
-        )}
+        ) : null}
       </div>
     </Sheet>
   );

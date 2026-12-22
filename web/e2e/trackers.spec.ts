@@ -389,13 +389,27 @@ for (const design of ["classic", "alpine"] as const) {
           await editor.getByRole("button", { name: /^Discover$/i }).click();
           await expect(editor).toContainText("Discovered 1 container");
           await editor.getByRole("button", { name: /Add mapping/i }).click();
+          await editor.getByLabel(/Auto-sync/i).check();
           await editor.getByRole("button", { name: /Save settings/i }).click();
           await expect(editor).toContainText("Tracker settings saved.");
           await card.getByRole("button", { name: /Sync now/i }).click();
           await expect(card).toContainText("1 new · 1 updated · 1 queued for approval");
+
+          // Verify saved state survives full TrackersCard & editor remount across Settings sections.
+          const settingsNav = page.getByRole("navigation", { name: "Settings sections" });
+          await settingsNav.getByRole("link", { name: /^General/ }).click();
+          await expect(page.getByTestId("trackers-settings-card")).toHaveCount(0);
+          await settingsNav.getByRole("link", { name: /^Tools & integrations/ }).click();
+          const remountedCard = page.getByTestId("trackers-settings-card");
+          await expect(remountedCard).toBeVisible();
+          await remountedCard.getByRole("button", { name: /Configure/i }).click();
+          const remountedEditor = remountedCard.getByTestId("tracker-editor-tr-linear-1");
+          await expect(remountedEditor).toContainText("Engineering");
+          await expect(remountedEditor.getByLabel(/Auto-sync/i)).toBeChecked();
+
           if (isPhone) {
             // Every interactive control inside the Project trackers card itself must be >= 44px tall and wide.
-            const smallInCard = await card.evaluate((root) => {
+            const smallInCard = await remountedCard.evaluate((root) => {
               const bad: Array<{ tag: string; text: string; w: number; h: number }> = [];
               for (const el of root.querySelectorAll<HTMLElement>(
                 'button, select, textarea, input:not([type="hidden"]):not([type="checkbox"]):not([type="radio"]), label:has(input[type="checkbox"], input[type="radio"])',
@@ -552,470 +566,510 @@ test("All four company states stay token-clean with tracker badges", async ({ pa
   }
 });
 
-test("Remote Connect session enforces local-only Sync now and edits while allowing status, mappings, saved-identity test, and approvals", async ({
-  page,
-}, info) => {
-  const server = await startZeroheadServer({ connectHarnesses: false });
-  const watch = watchPage(page);
-  const now = Date.now();
-  const REMOTE_ID = "rem-trackers-e2e";
-  const REMOTE_DEVICE_ID = "connect-dev-trackers-e2e";
-  const REMOTE_COMPANY_ID = "comp-remote-trackers";
-  const REMOTE_TASK_ID = "t-remote-trackers";
-  const REMOTE_APPROVAL_ID = "ap-remote-tw";
+for (const design of ["classic", "alpine"] as const) {
+  for (const colorScheme of ["light", "dark"] as const) {
+    for (const isPhone of [false, true]) {
+      const size = isPhone ? { width: 390, height: 844 } : { width: 1280, height: 800 };
+      const tag = `remote-${design}-${colorScheme}-${size.width}`;
 
-  const remoteIntegration = {
-    integration: {
-      id: "tr-linear-remote",
-      kind: "linear",
-      name: "Engineering Linear",
-      auth_kind: "api_token",
-      has_credentials: true,
-      has_webhook_secret: false,
-      webhook_enabled: false,
-      webhook_path_hint: "/api/webhooks/trackers/9f4c…",
-      workspace_id: "ws-linear-1",
-      workspace_name: "Acme Engineering",
-      sync_mode: "approval_required",
-      poll_interval_s: 120,
-      pull_enabled: true,
-      push_status_enabled: true,
-      push_comments_enabled: true,
-      status_map: [
-        {
-          task_status: "done",
-          external_state_id: "st-done",
-          external_state_name: "Done",
-          external_state_type: "completed",
-        },
-      ],
-      last_synced_at: now - 60_000,
-      last_sync_status: "ok",
-      last_error: null,
-      created_at: now - 120_000,
-      updated_at: now - 60_000,
-    },
-    enabled: true,
-    linked_task_count: 1,
-    pending_task_count: 1,
-    failed_task_count: 0,
-    last_report: null,
-    mappings: [
-      {
-        id: "map-1",
-        integration_id: "tr-linear-remote",
-        external_container_id: "team-eng",
-        external_container_name: "Engineering",
-        external_container_kind: "team",
-        project_id: null,
-        assignee_agent_id: null,
-        assignee_team_id: null,
-        default_priority: "medium",
-        created_at: now - 120_000,
-        updated_at: now - 120_000,
-      },
-    ],
-    webhook_path: "/api/webhooks/trackers/9f4c…",
-  };
-  const remoteTask = {
-    id: REMOTE_TASK_ID,
-    number: 7,
-    title: "Remote tracked task",
-    description: "Synced with Linear.",
-    kind: "work",
-    status: "in_progress",
-    priority: "medium",
-    project_id: null,
-    assignee_agent_id: null,
-    parent_task_id: null,
-    blocked_by: [],
-    created_by: "user",
-    checkout_run_id: null,
-    status_version: 0,
-    created_at: now - 60_000,
-    updated_at: now - 60_000,
-  };
-  let remoteApproval = {
-    id: REMOTE_APPROVAL_ID,
-    kind: "tracker_write",
-    title: "Update ENG-99 status to Done",
-    details: JSON.stringify({
-      integration_id: "tr-linear-remote",
-      integration_name: "Engineering Linear",
-      kind: "linear",
-      task_id: REMOTE_TASK_ID,
-      task_number: 7,
-      external_id: "lin-rem-1",
-      external_key: "ENG-99",
-      external_url: "https://linear.app/acme/issue/ENG-99",
-      action: {
-        type: "update_status",
-        from_status: "in_progress",
-        to_status: "done",
-        external_state_id: "st-done",
-        external_state_name: "Done",
-      },
-      actor: "user",
-    }),
-    agent_id: "",
-    run_id: "",
-    task_id: REMOTE_TASK_ID,
-    blocked_task: false,
-    status: "pending",
-    decided_by: null as string | null,
-    decided_at: null as number | null,
-    reason: null as string | null,
-    created_at: now - 15_000,
-    updated_at: now - 15_000,
-  };
+      test(`Remote Connect tracker guard matrix: ${tag}`, async ({ page }, info) => {
+        const server = await startZeroheadServer({ connectHarnesses: false });
+        const watch = watchPage(page);
+        const now = Date.now();
+        const REMOTE_ID = "rem-trackers-e2e";
+        const REMOTE_DEVICE_ID = "connect-dev-trackers-e2e";
+        const REMOTE_COMPANY_ID = "comp-remote-trackers";
+        const REMOTE_TASK_ID = "t-remote-trackers";
+        const REMOTE_APPROVAL_ID = "ap-remote-tw";
 
-  try {
-    watch.setAllowedHost(new URL(server.baseUrl).host);
-    await page.setViewportSize({ width: 1280, height: 800 });
-    await page.emulateMedia({ colorScheme: "dark", reducedMotion: "reduce" });
-
-    // Pair and create a local company first on the real server (same pattern as remotes.spec.ts).
-    await page.goto(`${server.baseUrl}/pair#code=${server.pairingCode}`);
-    await page.getByLabel("Company name").fill("LocalCo");
-    await page.getByRole("button", { name: "Create company" }).click();
-    await expect(page.getByRole("heading", { name: "All quiet." })).toBeVisible();
-
-    await page.routeWebSocket(/\/ws(\?.*)?$/, (ws) => {
-      let mode: "unknown" | "local" | "remote" = "unknown";
-      let serverWs: ReturnType<typeof ws.connectToServer> | null = null;
-
-      ws.onMessage((raw) => {
-        const text = typeof raw === "string" ? raw : raw.toString("utf8");
-        const frame = JSON.parse(text) as {
-          id?: string;
-          method?: string;
-          params?: Record<string, unknown>;
+        const remoteIntegration = {
+          integration: {
+            id: "tr-linear-remote",
+            kind: "linear",
+            name: "Engineering Linear",
+            auth_kind: "api_token",
+            has_credentials: true,
+            has_webhook_secret: false,
+            webhook_enabled: false,
+            webhook_path_hint: "/api/webhooks/trackers/9f4c…",
+            workspace_id: "ws-linear-1",
+            workspace_name: "Acme Engineering",
+            sync_mode: "approval_required",
+            poll_interval_s: 120,
+            pull_enabled: true,
+            push_status_enabled: true,
+            push_comments_enabled: true,
+            status_map: [
+              {
+                task_status: "done",
+                external_state_id: "st-done",
+                external_state_name: "Done",
+                external_state_type: "completed",
+              },
+            ],
+            last_synced_at: now - 60_000,
+            last_sync_status: "ok",
+            last_error: null,
+            created_at: now - 120_000,
+            updated_at: now - 60_000,
+          },
+          enabled: true,
+          linked_task_count: 1,
+          pending_task_count: 1,
+          failed_task_count: 0,
+          last_report: null,
+          mappings: [
+            {
+              id: "map-1",
+              integration_id: "tr-linear-remote",
+              external_container_id: "team-eng",
+              external_container_name: "Engineering",
+              external_container_kind: "team",
+              project_id: null,
+              assignee_agent_id: null,
+              assignee_team_id: null,
+              default_priority: "medium",
+              created_at: now - 120_000,
+              updated_at: now - 120_000,
+            },
+          ],
+          webhook_path: "/api/webhooks/trackers/9f4c…",
         };
-        const reply = (result: unknown) =>
-          ws.send(JSON.stringify({ id: frame.id, ok: true, result }));
-        const fail = (code: string, message: string) =>
-          ws.send(JSON.stringify({ id: frame.id, ok: false, error: { code, message } }));
+        const remoteTask = {
+          id: REMOTE_TASK_ID,
+          number: 7,
+          title: "Remote tracked task",
+          description: "Synced with Linear.",
+          kind: "work",
+          status: "in_progress",
+          priority: "medium",
+          project_id: null,
+          assignee_agent_id: null,
+          parent_task_id: null,
+          blocked_by: [],
+          created_by: "user",
+          checkout_run_id: null,
+          status_version: 0,
+          created_at: now - 60_000,
+          updated_at: now - 60_000,
+        };
+        let remoteApproval = {
+          id: REMOTE_APPROVAL_ID,
+          kind: "tracker_write",
+          title: "Update ENG-99 status to Done",
+          details: JSON.stringify({
+            integration_id: "tr-linear-remote",
+            integration_name: "Engineering Linear",
+            kind: "linear",
+            task_id: REMOTE_TASK_ID,
+            task_number: 7,
+            external_id: "lin-rem-1",
+            external_key: "ENG-99",
+            external_url: "https://linear.app/acme/issue/ENG-99",
+            action: {
+              type: "update_status",
+              from_status: "in_progress",
+              to_status: "done",
+              external_state_id: "st-done",
+              external_state_name: "Done",
+            },
+            actor: "user",
+          }),
+          agent_id: "",
+          run_id: "",
+          task_id: REMOTE_TASK_ID,
+          blocked_task: false,
+          status: "pending",
+          decided_by: null as string | null,
+          decided_at: null as number | null,
+          reason: null as string | null,
+          created_at: now - 15_000,
+          updated_at: now - 15_000,
+        };
 
-        if (mode === "unknown" && frame.method === "auth.login") {
-          if (frame.params?.remote_id === REMOTE_ID) {
-            mode = "remote";
-            reply({
-              device: { id: "dev-local", name: "Browser", created_at: 1000, last_seen_at: 2000 },
-              server: { version: "0.1.0", api_level: 67, min_app_level: 1 },
-              remote: {
-                id: REMOTE_ID,
-                name: "Home Studio",
-                connect_device_id: REMOTE_DEVICE_ID,
-              },
+        try {
+          watch.setAllowedHost(new URL(server.baseUrl).host);
+          await page.setViewportSize(size);
+          await page.emulateMedia({ colorScheme, reducedMotion: "reduce" });
+          await page.addInitScript((value) => localStorage.setItem("zerohead.design", value), design);
+
+          // Pair and create a local company first on the real server (same pattern as remotes.spec.ts).
+          await page.goto(`${server.baseUrl}/pair#code=${server.pairingCode}`);
+          await page.getByLabel("Company name").fill("LocalCo");
+          await page.getByRole("button", { name: "Create company" }).click();
+          await expect(page.getByRole("heading", { name: "All quiet." })).toBeVisible();
+
+          await page.routeWebSocket(/\/ws(\?.*)?$/, (ws) => {
+            let mode: "unknown" | "local" | "remote" = "unknown";
+            let serverWs: ReturnType<typeof ws.connectToServer> | null = null;
+
+            ws.onMessage((raw) => {
+              const text = typeof raw === "string" ? raw : raw.toString("utf8");
+              const frame = JSON.parse(text) as {
+                id?: string;
+                method?: string;
+                params?: Record<string, unknown>;
+              };
+              const reply = (result: unknown) =>
+                ws.send(JSON.stringify({ id: frame.id, ok: true, result }));
+              const fail = (code: string, message: string) =>
+                ws.send(JSON.stringify({ id: frame.id, ok: false, error: { code, message } }));
+
+              if (mode === "unknown" && frame.method === "auth.login") {
+                if (frame.params?.remote_id === REMOTE_ID) {
+                  mode = "remote";
+                  reply({
+                    device: {
+                      id: "dev-local",
+                      name: "Browser",
+                      created_at: 1000,
+                      last_seen_at: 2000,
+                    },
+                    server: { version: "0.1.0", api_level: 67, min_app_level: 1 },
+                    remote: {
+                      id: REMOTE_ID,
+                      name: "Home Studio",
+                      connect_device_id: REMOTE_DEVICE_ID,
+                    },
+                  });
+                  return;
+                }
+                mode = "local";
+                serverWs = ws.connectToServer();
+                serverWs.onMessage((sRaw) => ws.send(sRaw));
+                serverWs.send(text);
+                return;
+              }
+
+              if (mode === "local") {
+                if (frame.method === "remotes.list") {
+                  reply({
+                    local_name: "Work PC",
+                    remotes: [
+                      {
+                        id: REMOTE_ID,
+                        name: "Home Studio",
+                        computer_id: "comp-home-studio",
+                        device_id: REMOTE_DEVICE_ID,
+                        added_at: now - 3600_000,
+                        last_connected_at: now - 60_000,
+                      },
+                    ],
+                  });
+                  return;
+                }
+                serverWs?.send(text);
+                return;
+              }
+
+              // Simulated remote computer responses at API level 67.
+              switch (frame.method) {
+                case "connect.status":
+                  reply({
+                    status: { linked: true, relay: "online", devices: [] },
+                    server: { version: "0.1.0", api_level: 67, min_app_level: 1 },
+                  });
+                  break;
+                case "devices.list":
+                  reply({
+                    devices: [
+                      {
+                        id: "dev-remote-1",
+                        name: "Work PC",
+                        connect_device_id: REMOTE_DEVICE_ID,
+                        created_at: 1000,
+                        last_seen_at: 2000,
+                      },
+                    ],
+                  });
+                  break;
+                case "companies.list":
+                  reply({
+                    companies: [
+                      { id: REMOTE_COMPANY_ID, name: "Home Co", created_at: 1, updated_at: 1 },
+                    ],
+                  });
+                  break;
+                case "tasks.list":
+                  reply({ tasks: [remoteTask] });
+                  break;
+                case "tasks.get":
+                  reply({ task: remoteTask });
+                  break;
+                case "tasks.comments":
+                  reply({ comments: [] });
+                  break;
+                case "agents.list":
+                case "agents.archived":
+                case "agents.deleted":
+                  reply({ agents: [] });
+                  break;
+                case "projects.list":
+                  reply({ projects: [] });
+                  break;
+                case "teams.list":
+                  reply({ teams: [] });
+                  break;
+                case "runs.list":
+                  reply({ runs: [] });
+                  break;
+                case "approvals.list":
+                  reply({
+                    approvals:
+                      frame.params?.status === "pending" && remoteApproval.status !== "pending"
+                        ? []
+                        : [remoteApproval],
+                  });
+                  break;
+                case "approvals.get":
+                  reply({ approval: remoteApproval });
+                  break;
+                case "approvals.decide":
+                  remoteApproval = {
+                    ...remoteApproval,
+                    status: frame.params?.decision === "approved" ? "approved" : "rejected",
+                    decided_by: "user",
+                    decided_at: Date.now(),
+                  };
+                  reply({ approval: remoteApproval });
+                  break;
+                case "trackers.list":
+                  reply({ integrations: [remoteIntegration] });
+                  break;
+                case "trackers.test":
+                  if (!frame.params?.integration_id) {
+                    fail("conflict", "Do this on the computer itself.");
+                  } else {
+                    reply({
+                      id: "ws-linear-1",
+                      name: "Acme Engineering",
+                      viewer_label: "owner@acme.test",
+                    });
+                  }
+                  break;
+                case "trackers.sync_now":
+                case "trackers.create":
+                case "trackers.update":
+                case "trackers.delete":
+                  fail("conflict", "Do this on the computer itself.");
+                  break;
+                case "trackers.links_list":
+                  reply({
+                    links: {
+                      [REMOTE_TASK_ID]: [
+                        {
+                          integration_id: "tr-linear-remote",
+                          kind: "linear",
+                          integration_name: "Engineering Linear",
+                          external_id: "lin-rem-1",
+                          external_key: "ENG-99",
+                          external_url: "https://linear.app/acme/issue/ENG-99",
+                          external_status: "In Progress",
+                          sync_state:
+                            remoteApproval.status === "pending" ? "pending_approval" : "synced",
+                          last_synced_at: now - 60_000,
+                          last_error: null,
+                        },
+                      ],
+                    },
+                  });
+                  break;
+                case "connectors.list":
+                  reply({ connectors: [] });
+                  break;
+                case "connectors.presets":
+                  reply({ presets: [] });
+                  break;
+                case "memory.list":
+                  reply({ pages: [] });
+                  break;
+                case "memory.proposals":
+                  reply({ proposals: [] });
+                  break;
+                case "budgets.list":
+                  reply({ budgets: [] });
+                  break;
+                case "costs.summary":
+                case "costs.by_task":
+                  reply({ rows: [] });
+                  break;
+                case "usage.windows":
+                  reply({ windows: [] });
+                  break;
+                case "harness.list":
+                  reply({ harnesses: [] });
+                  break;
+                case "harness.models":
+                  reply({ catalogs: [] });
+                  break;
+                case "inbox.list":
+                  reply({ items: [], unread_count: 0, needs_count: 0 });
+                  break;
+                case "attachments.list":
+                  reply({ attachments: [] });
+                  break;
+                case "routines.list":
+                  reply({ routines: [] });
+                  break;
+                case "triggers.list":
+                  reply({ triggers: [] });
+                  break;
+                case "fallback.cooldowns":
+                  reply({ cooldowns: [] });
+                  break;
+                case "standalone_chat.list":
+                  reply({ chats: [] });
+                  break;
+                case "assistants.list_threads":
+                  reply({ threads: [] });
+                  break;
+                case "personal_skills.list":
+                case "skills.list":
+                  reply({ skills: [] });
+                  break;
+                case "openrouter.status":
+                case "composio.status":
+                  reply({ key: { set: false } });
+                  break;
+                case "openrouter.models":
+                  reply({ source: "fallback", models: [] });
+                  break;
+                case "openrouter.waiting":
+                  reply({ agents: [] });
+                  break;
+                case "voice.status":
+                  reply({
+                    mode: "off",
+                    provider: "openai_compatible",
+                    api_key_set: false,
+                    whisper_detected: false,
+                    ready: false,
+                    checks: [],
+                    model_presets: [],
+                  });
+                  break;
+                case "chat.status":
+                  reply({ channels: [] });
+                  break;
+                case "browser.status":
+                  reply({
+                    status: "missing",
+                    ready: false,
+                    message: "No Chromium-based browser detected.",
+                    warnings: [],
+                    config: { max_concurrent_pages: 4, idle_shutdown_secs: 600, updated_at: 0 },
+                    profiles: [],
+                    active_sessions: [],
+                  });
+                  break;
+                case "browser.config_get":
+                  reply({
+                    config: { max_concurrent_pages: 4, idle_shutdown_secs: 600, updated_at: 0 },
+                  });
+                  break;
+                case "browser.policy_get":
+                  reply({
+                    policy: {
+                      allow_localhost: false,
+                      allowed_domains: [],
+                      blocked_domains: [],
+                      approval_policy: "consequential_writes",
+                      updated_at: 0,
+                    },
+                  });
+                  break;
+                case "browser.sessions":
+                  reply({ sessions: [] });
+                  break;
+                case "update.status":
+                  reply({
+                    mode: "notify",
+                    running: "0.25.1",
+                    phase: { state: "idle" },
+                    runs_going: 0,
+                    can_update: true,
+                    checked_at: 1,
+                    result: "Up to date.",
+                    whats_new_unseen: false,
+                  });
+                  break;
+                default:
+                  reply({});
+              }
             });
-            return;
+          });
+
+          const auditRemote = async (stage: string, targetWidth = true) => {
+            await page.evaluate(() => document.fonts.ready);
+            await assertScreenLayout(page, `${tag}-${stage}`, { ...size, isPhone }, { targetWidth });
+            await page.screenshot({
+              path: info.outputPath(`${tag}-${stage}.png`),
+              animations: "disabled",
+            });
+          };
+
+          await page.reload();
+          if (isPhone) {
+            await page
+              .getByRole("button", { name: "More", exact: true })
+              .filter({ visible: true })
+              .click();
+            await page.getByRole("menuitem", { name: "Home Studio" }).click();
+          } else {
+            const switcher = page.getByRole("button", { name: "Switch computer" });
+            await expect(switcher).toBeVisible();
+            await switcher.click();
+            await page.getByRole("menuitem", { name: "Home Studio" }).click();
+            await expect(page.getByRole("button", { name: "Switch computer" })).toHaveText(
+              "Home Studio",
+            );
           }
-          mode = "local";
-          serverWs = ws.connectToServer();
-          serverWs.onMessage((sRaw) => ws.send(sRaw));
-          serverWs.send(text);
-          return;
-        }
+          await expect(page.getByRole("button", { name: "Switch company" })).toContainText(
+            "Home Co",
+          );
 
-        if (mode === "local") {
-          if (frame.method === "remotes.list") {
-            reply({
-              local_name: "Work PC",
-              remotes: [
-                {
-                  id: REMOTE_ID,
-                  name: "Home Studio",
-                  computer_id: "comp-home-studio",
-                  device_id: REMOTE_DEVICE_ID,
-                  added_at: now - 3600_000,
-                  last_connected_at: now - 60_000,
-                },
-              ],
-            });
-            return;
-          }
-          serverWs?.send(text);
-          return;
-        }
+          // Settings → Tools & integrations → Project trackers on remote computer.
+          await openSection(page, isPhone, "Settings");
+          await page
+            .getByRole("navigation", { name: "Settings sections" })
+            .getByRole("link", { name: /^Tools & integrations/ })
+            .click();
+          const card = page.getByTestId("trackers-settings-card");
+          await expect(card.getByTestId("trackers-remote-notice")).toBeVisible();
+          await expect(card.getByRole("button", { name: /Connect tracker/i })).toHaveCount(0);
 
-        // Simulated remote computer responses at API level 67.
-        switch (frame.method) {
-          case "connect.status":
-            reply({
-              status: { linked: true, relay: "online", devices: [] },
-              server: { version: "0.1.0", api_level: 67, min_app_level: 1 },
-            });
-            break;
-          case "devices.list":
-            reply({
-              devices: [
-                {
-                  id: "dev-remote-1",
-                  name: "Work PC",
-                  connect_device_id: REMOTE_DEVICE_ID,
-                  created_at: 1000,
-                  last_seen_at: 2000,
-                },
-              ],
-            });
-            break;
-          case "companies.list":
-            reply({
-              companies: [
-                { id: REMOTE_COMPANY_ID, name: "Home Co", created_at: 1, updated_at: 1 },
-              ],
-            });
-            break;
-          case "tasks.list":
-            reply({ tasks: [remoteTask] });
-            break;
-          case "tasks.get":
-            reply({ task: remoteTask });
-            break;
-          case "tasks.comments":
-            reply({ comments: [] });
-            break;
-          case "agents.list":
-          case "agents.archived":
-          case "agents.deleted":
-            reply({ agents: [] });
-            break;
-          case "projects.list":
-            reply({ projects: [] });
-            break;
-          case "teams.list":
-            reply({ teams: [] });
-            break;
-          case "runs.list":
-            reply({ runs: [] });
-            break;
-          case "approvals.list":
-            reply({
-              approvals:
-                frame.params?.status === "pending" && remoteApproval.status !== "pending"
-                  ? []
-                  : [remoteApproval],
-            });
-            break;
-          case "approvals.get":
-            reply({ approval: remoteApproval });
-            break;
-          case "approvals.decide":
-            remoteApproval = {
-              ...remoteApproval,
-              status: frame.params?.decision === "approved" ? "approved" : "rejected",
-              decided_by: "user",
-              decided_at: Date.now(),
-            };
-            reply({ approval: remoteApproval });
-            break;
-          case "trackers.list":
-            reply({ integrations: [remoteIntegration] });
-            break;
-          case "trackers.test":
-            if (!frame.params?.integration_id) {
-              fail("conflict", "Do this on the computer itself.");
-            } else {
-              reply({ id: "ws-linear-1", name: "Acme Engineering", viewer_label: "owner@acme.test" });
-            }
-            break;
-          case "trackers.sync_now":
-          case "trackers.create":
-          case "trackers.update":
-          case "trackers.delete":
-            fail("conflict", "Do this on the computer itself.");
-            break;
-          case "trackers.links_list":
-            reply({
-              links: {
-                [REMOTE_TASK_ID]: [
-                  {
-                    integration_id: "tr-linear-remote",
-                    kind: "linear",
-                    integration_name: "Engineering Linear",
-                    external_id: "lin-rem-1",
-                    external_key: "ENG-99",
-                    external_url: "https://linear.app/acme/issue/ENG-99",
-                    external_status: "In Progress",
-                    sync_state:
-                      remoteApproval.status === "pending" ? "pending_approval" : "synced",
-                    last_synced_at: now - 60_000,
-                    last_error: null,
-                  },
-                ],
-              },
-            });
-            break;
-          case "connectors.list":
-            reply({ connectors: [] });
-            break;
-          case "connectors.presets":
-            reply({ presets: [] });
-            break;
-          case "memory.list":
-            reply({ pages: [] });
-            break;
-          case "memory.proposals":
-            reply({ proposals: [] });
-            break;
-          case "budgets.list":
-            reply({ budgets: [] });
-            break;
-          case "costs.summary":
-          case "costs.by_task":
-            reply({ rows: [] });
-            break;
-          case "usage.windows":
-            reply({ windows: [] });
-            break;
-          case "harness.list":
-            reply({ harnesses: [] });
-            break;
-          case "harness.models":
-            reply({ catalogs: [] });
-            break;
-          case "inbox.list":
-            reply({ items: [], unread_count: 0, needs_count: 0 });
-            break;
-          case "attachments.list":
-            reply({ attachments: [] });
-            break;
-          case "routines.list":
-            reply({ routines: [] });
-            break;
-          case "triggers.list":
-            reply({ triggers: [] });
-            break;
-          case "fallback.cooldowns":
-            reply({ cooldowns: [] });
-            break;
-          case "standalone_chat.list":
-            reply({ chats: [] });
-            break;
-          case "assistants.list_threads":
-            reply({ threads: [] });
-            break;
-          case "personal_skills.list":
-          case "skills.list":
-            reply({ skills: [] });
-            break;
-          case "openrouter.status":
-          case "composio.status":
-            reply({ key: { set: false } });
-            break;
-          case "openrouter.models":
-            reply({ source: "fallback", models: [] });
-            break;
-          case "openrouter.waiting":
-            reply({ agents: [] });
-            break;
-          case "voice.status":
-            reply({
-              mode: "off",
-              provider: "openai_compatible",
-              api_key_set: false,
-              whisper_detected: false,
-              ready: false,
-              checks: [],
-              model_presets: [],
-            });
-            break;
-          case "chat.status":
-            reply({ channels: [] });
-            break;
-          case "browser.status":
-            reply({
-              status: "missing",
-              ready: false,
-              message: "No Chromium-based browser detected.",
-              warnings: [],
-              config: { max_concurrent_pages: 4, idle_shutdown_secs: 600, updated_at: 0 },
-              profiles: [],
-              active_sessions: [],
-            });
-            break;
-          case "browser.config_get":
-            reply({ config: { max_concurrent_pages: 4, idle_shutdown_secs: 600, updated_at: 0 } });
-            break;
-          case "browser.policy_get":
-            reply({
-              policy: {
-                allow_localhost: false,
-                allowed_domains: [],
-                blocked_domains: [],
-                approval_policy: "consequential_writes",
-                updated_at: 0,
-              },
-            });
-            break;
-          case "browser.sessions":
-            reply({ sessions: [] });
-            break;
-          case "update.status":
-            reply({
-              mode: "notify",
-              running: "0.25.1",
-              phase: { state: "idle" },
-              runs_going: 0,
-              can_update: true,
-              checked_at: 1,
-              result: "Up to date.",
-              whats_new_unseen: false,
-            });
-            break;
-          default:
-            reply({});
+          const row = card.getByTestId("tracker-row-tr-linear-remote");
+          await expect(row.getByRole("button", { name: /Sync now/i })).toBeDisabled();
+          await row.getByRole("button", { name: /^Test$/i }).click();
+          await expect(row).toContainText("Verified Acme Engineering");
+          await row.getByRole("button", { name: /View mappings/i }).click();
+          const editor = row.getByTestId("tracker-editor-tr-linear-remote");
+          await expect(editor).toContainText("Engineering");
+          await expect(editor.getByRole("button", { name: /Save settings/i })).toHaveCount(0);
+          await expect(editor.getByRole("button", { name: /Remove tracker/i })).toHaveCount(0);
+          await auditRemote("settings-trackers", false);
+
+          // Task detail panel on remote computer: Sync now disabled, approval link works, decision succeeds remotely.
+          await openSection(page, isPhone, "Tasks");
+          await page.getByRole("link", { name: /Remote tracked task/ }).click();
+          const detailPanel = page.getByTestId("task-tracker-panel");
+          await expect(detailPanel).toBeVisible();
+          await expect(detailPanel.getByRole("button", { name: /Sync now/i })).toBeDisabled();
+          await expect(detailPanel).toContainText("Manual sync runs on this computer itself.");
+          await auditRemote("task-detail");
+
+          await detailPanel.getByRole("link", { name: /Review in Approvals/i }).click();
+          await expect(page.getByTestId("tracker-write-card")).toContainText("ENG-99");
+          await page.getByRole("button", { name: /^Approve$/i }).click();
+          await page.getByRole("button", { name: /Confirm approval/i }).click();
+          await expect(page.getByText(/Sent the update to Linear \(ENG-99\)/)).toBeVisible();
+
+          watch.assertClean();
+        } finally {
+          await server.stop();
+          server.cleanup();
         }
       });
-    });
-
-    await page.reload();
-    const switcher = page.getByRole("button", { name: "Switch computer" });
-    await expect(switcher).toBeVisible();
-    await switcher.click();
-    await page.getByRole("menuitem", { name: "Home Studio" }).click();
-    await expect(page.getByRole("button", { name: "Switch computer" })).toHaveText("Home Studio");
-    await expect(page.getByRole("button", { name: "Switch company" })).toContainText("Home Co");
-
-    // Settings → Tools & integrations → Project trackers on remote computer.
-    await openSection(page, false, "Settings");
-    await page
-      .getByRole("navigation", { name: "Settings sections" })
-      .getByRole("link", { name: /^Tools & integrations/ })
-      .click();
-    const card = page.getByTestId("trackers-settings-card");
-    await expect(card.getByTestId("trackers-remote-notice")).toBeVisible();
-    await expect(card.getByRole("button", { name: /Connect tracker/i })).toHaveCount(0);
-
-    const row = card.getByTestId("tracker-row-tr-linear-remote");
-    await expect(row.getByRole("button", { name: /Sync now/i })).toBeDisabled();
-    await row.getByRole("button", { name: /^Test$/i }).click();
-    await expect(row).toContainText("Verified Acme Engineering");
-    await row.getByRole("button", { name: /View mappings/i }).click();
-    const editor = row.getByTestId("tracker-editor-tr-linear-remote");
-    await expect(editor).toContainText("Engineering");
-    await expect(editor.getByRole("button", { name: /Save settings/i })).toHaveCount(0);
-    await expect(editor.getByRole("button", { name: /Remove tracker/i })).toHaveCount(0);
-    await page.screenshot({ path: info.outputPath("remote-settings-trackers.png"), animations: "disabled" });
-
-    // Task detail panel on remote computer: Sync now disabled, approval link works, decision succeeds remotely.
-    await page.getByRole("link", { name: /^Tasks/ }).click();
-    await page.getByRole("link", { name: /Remote tracked task/ }).click();
-    const detailPanel = page.getByTestId("task-tracker-panel");
-    await expect(detailPanel).toBeVisible();
-    await expect(detailPanel.getByRole("button", { name: /Sync now/i })).toBeDisabled();
-    await expect(detailPanel).toContainText("Manual sync runs on this computer itself.");
-    await page.screenshot({ path: info.outputPath("remote-task-detail.png"), animations: "disabled" });
-
-    await detailPanel.getByRole("link", { name: /Review in Approvals/i }).click();
-    await expect(page.getByTestId("tracker-write-card")).toContainText("ENG-99");
-    await page.getByRole("button", { name: /^Approve$/i }).click();
-    await page.getByRole("button", { name: /Confirm approval/i }).click();
-    await expect(page.getByText(/Sent the update to Linear \(ENG-99\)/)).toBeVisible();
-
-    watch.assertClean();
-  } finally {
-    await server.stop();
-    server.cleanup();
+    }
   }
-});
+}

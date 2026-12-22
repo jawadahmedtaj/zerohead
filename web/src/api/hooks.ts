@@ -812,6 +812,35 @@ export function useUpdateTask() {
       void queryClient.invalidateQueries({
         queryKey: queryKeys.tasksAll(params.company_id),
       });
+      if (params.kind === "personal") {
+        queryClient.setQueriesData<Record<string, TaskTrackerLinkSummary[]>>(
+          { queryKey: queryKeys.trackerLinksAll(params.company_id) },
+          (prev) => {
+            if (!prev || !(task.id in prev)) return prev;
+            const next = { ...prev };
+            delete next[task.id];
+            return next;
+          },
+        );
+        void queryClient.invalidateQueries({
+          queryKey: queryKeys.trackerLinksAll(params.company_id),
+        });
+        void queryClient.invalidateQueries({
+          queryKey: queryKeys.trackers(params.company_id),
+        });
+        void queryClient.invalidateQueries({
+          queryKey: queryKeys.trackerAll(params.company_id),
+        });
+        void queryClient.invalidateQueries({
+          queryKey: queryKeys.approvalsAll(params.company_id),
+        });
+        void queryClient.invalidateQueries({
+          queryKey: queryKeys.approvalAll(params.company_id),
+        });
+        void queryClient.invalidateQueries({
+          queryKey: queryKeys.inbox(params.company_id),
+        });
+      }
     },
   });
 }

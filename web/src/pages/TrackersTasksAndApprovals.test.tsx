@@ -274,6 +274,7 @@ describe("Tasks external tracker badges and deep links", () => {
         "teams.list": () => ({ teams: [] }),
         "runs.list": () => ({ runs: [] }),
         "approvals.list": () => ({ approvals: [agentApproval] }),
+        "approvals.get": () => ({ approval: agentApproval }),
         "connectors.list": () => ({ connectors: [] }),
         "memory.list": () => ({ pages: [] }),
         "costs.by_task": () => ({ rows: [] }),
@@ -540,5 +541,201 @@ describe("tracker_write approvals and Inbox rendering", () => {
       data: { integration_id: "tr-1" },
     });
     expect(qc.getQueryState(key)?.isInvalidated).toBe(true);
+  });
+
+  it("subscribes live in ApproveSheet for tracker writes, hides confirmation when revoked while open, and keeps non-tracker flows untouched", async () => {
+    const task = workTask();
+    let liveApproval: Approval = trackerWriteApproval({ id: "ap-live-tw" });
+    const { calls, sockets } = await renderInShell({
+      entry: `/tasks/${task.id}`,
+      routes: [{ path: "/tasks/:taskId", element: <TaskDetailPage /> }],
+      serverApiLevel: 67,
+      handlers: {
+        "companies.list": () => ({ companies: [COMPANY] }),
+        "agents.list": () => ({ agents: [ADA] }),
+        "tasks.get": () => ({ task }),
+        "tasks.list": () => ({ tasks: [task] }),
+        "tasks.comments": () => ({ comments: [] }),
+        "projects.list": () => ({ projects: [] }),
+        "teams.list": () => ({ teams: [] }),
+        "runs.list": () => ({ runs: [] }),
+        "approvals.list": () => ({ approvals: [liveApproval] }),
+        "approvals.get": () => ({ approval: liveApproval }),
+        "connectors.list": () => ({ connectors: [] }),
+        "memory.list": () => ({ pages: [] }),
+        "costs.by_task": () => ({ rows: [] }),
+        "attachments.list": () => ({ attachments: [] }),
+        "trackers.links_list": () => ({ links: { [task.id]: [linearLink()] } }),
+      },
+    });
+
+    fireEvent.click(await screen.findByRole("button", { name: /^Approve$/i }));
+    await screen.findByTestId("tracker-write-card");
+    expect(await screen.findByRole("button", { name: /Confirm approval/i })).toBeEnabled();
+    expect(
+      calls.filter(
+        (c) => c.method === "approvals.get" && c.params?.approval_id === "ap-live-tw",
+      ).length,
+    ).toBeGreaterThanOrEqual(1);
+
+    // Server revokes the approval while the sheet stays open on its initial snapshot.
+    liveApproval = {
+      ...liveApproval,
+      status: "rejected",
+      decided_by: "system",
+      decided_at: Date.now(),
+      reason: "Tracker link removed",
+    };
+    sockets[0]!.triggerMessage({
+      seq: 10,
+      event: "task.updated",
+      company_id: COMPANY.id,
+      data: { task: { ...task, kind: "personal" } },
+    });
+
+    expect(
+      await screen.findByText(/This request is no longer pending \(Rejected: Tracker link removed\)/i),
+    ).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /Confirm approval/i })).toBeNull();
+    expect(calls.some((c) => c.method === "approvals.decide")).toBe(false);
+  });
+
+  it("handles live approval fetch errors in ApproveSheet for tracker writes and never calls approvals.get for non-tracker approvals", async () => {
+    const task = workTask();
+    const twApproval = trackerWriteApproval({ id: "ap-err-tw" });
+    let shouldFail = true;
+    await renderInShell({
+      entry: `/tasks/${task.id}`,
+      routes: [{ path: "/tasks/:taskId", element: <TaskDetailPage /> }],
+      serverApiLevel: 67,
+      handlers: {
+        "companies.list": () => ({ companies: [COMPANY] }),
+        "agents.list": () => ({ agents: [ADA] }),
+        "tasks.get": () => ({ task }),
+        "tasks.list": () => ({ tasks: [task] }),
+        "tasks.comments": () => ({ comments: [] }),
+        "projects.list": () => ({ projects: [] }),
+        "teams.list": () => ({ teams: [] }),
+        "runs.list": () => ({ runs: [] }),
+        "approvals.list": () => ({ approvals: [twApproval] }),
+        "approvals.get": () => {
+          if (shouldFail) {
+            throw new RpcFailure("internal", "Temporary error");
+          }
+          return { approval: twApproval };
+        },
+        "connectors.list": () => ({ connectors: [] }),
+        "memory.list": () => ({ pages: [] }),
+        "costs.by_task": () => ({ rows: [] }),
+        "attachments.list": () => ({ attachments: [] }),
+        "trackers.links_list": () => ({ links: { [task.id]: [linearLink()] } }),
+      },
+    });
+
+    fireEvent.click(await screen.findByRole("button", { name: /^Approve$/i }));
+    expect(
+      await screen.findByText(/Could not verify the current approval status/i),
+    ).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /Confirm approval/i })).toBeNull();
+
+    // Retrying recovers cleanly once the server answers.
+    shouldFail = false;
+    fireEvent.click(screen.getByRole("button", { name: /Try again/i }));
+    expect(await screen.findByRole("button", { name: /Confirm approval/i })).toBeEnabled();
+
+    // Non-tracker approvals preserve the standard flow without calling approvals.get.
+    const normalApproval: Approval = {
+      id: "ap-normal-1",
+      kind: "general",
+      title: "Run database migration",
+      details: "Apply schema update.",
+      agent_id: ADA.id,
+      run_id: "run-1",
+      task_id: task.id,
+      blocked_task: true,
+      status: "pending",
+      decided_by: null,
+      decided_at: null,
+      reason: null,
+      created_at: 2_000,
+      updated_at: 2_000,
+    };
+    const { calls: normalCalls } = await renderInShell({
+      entry: `/tasks/${task.id}`,
+      routes: [{ path: "/tasks/:taskId", element: <TaskDetailPage /> }],
+      serverApiLevel: 67,
+      handlers: {
+        "companies.list": () => ({ companies: [COMPANY] }),
+        "agents.list": () => ({ agents: [ADA] }),
+        "tasks.get": () => ({ task }),
+        "tasks.list": () => ({ tasks: [task] }),
+        "tasks.comments": () => ({ comments: [] }),
+        "projects.list": () => ({ projects: [] }),
+        "teams.list": () => ({ teams: [] }),
+        "runs.list": () => ({ runs: [] }),
+        "approvals.list": () => ({ approvals: [normalApproval] }),
+        "connectors.list": () => ({ connectors: [] }),
+        "memory.list": () => ({ pages: [] }),
+        "costs.by_task": () => ({ rows: [] }),
+        "attachments.list": () => ({ attachments: [] }),
+        "trackers.links_list": () => ({ links: {} }),
+      },
+    });
+
+    fireEvent.click(await screen.findByRole("button", { name: /^Approve$/i }));
+    expect(await screen.findByRole("button", { name: /Confirm approval/i })).toBeEnabled();
+    expect(normalCalls.some((c) => c.method === "approvals.get")).toBe(false);
+  });
+
+  it("scrubs tracker links and invalidates approvals, approval detail, trackers, and inbox on work-to-Personal task.updated without churning on already-personal edits", () => {
+    const qc = new QueryClient();
+    const task = workTask();
+    const linksKey = queryKeys.trackerLinks(COMPANY.id, task.id);
+    const trackersKey = queryKeys.trackers(COMPANY.id);
+    const trackerKey = queryKeys.tracker(COMPANY.id, "tr-1");
+    const approvalsKey = queryKeys.approvals(COMPANY.id, "pending");
+    const approvalKey = queryKeys.approval(COMPANY.id, "ap-tw-1");
+    const inboxKey = queryKeys.inbox(COMPANY.id);
+
+    qc.setQueryData(queryKeys.task(COMPANY.id, task.id), task);
+    qc.setQueryData(linksKey, { [task.id]: [linearLink()], "t-other": [linearLink()] });
+    qc.setQueryData(trackersKey, []);
+    qc.setQueryData(trackerKey, { integration: { id: "tr-1" } });
+    qc.setQueryData(approvalsKey, [trackerWriteApproval()]);
+    qc.setQueryData(approvalKey, trackerWriteApproval());
+    qc.setQueryData(inboxKey, { items: [], unread_count: 0, needs_count: 0 });
+
+    const personalVersion: Task = { ...task, kind: "personal", updated_at: 3_000 };
+    applyEventToQueryCache(qc, {
+      seq: 3,
+      event: "task.updated",
+      company_id: COMPANY.id,
+      data: { task: personalVersion },
+    });
+
+    // Cached tracker link for the converted task is removed immediately while other links stay.
+    const cachedLinks = qc.getQueryData<Record<string, TaskTrackerLinkSummary[]>>(linksKey);
+    expect(cachedLinks?.[task.id]).toBeUndefined();
+    expect(cachedLinks?.["t-other"]).toHaveLength(1);
+    expect(qc.getQueryState(linksKey)?.isInvalidated).toBe(true);
+    expect(qc.getQueryState(trackersKey)?.isInvalidated).toBe(true);
+    expect(qc.getQueryState(trackerKey)?.isInvalidated).toBe(true);
+    expect(qc.getQueryState(approvalsKey)?.isInvalidated).toBe(true);
+    expect(qc.getQueryState(approvalKey)?.isInvalidated).toBe(true);
+    expect(qc.getQueryState(inboxKey)?.isInvalidated).toBe(true);
+
+    // Subsequent edit on an already-Personal task does not churn trackers or approvals.
+    qc.setQueryData(trackersKey, []);
+    qc.setQueryData(approvalsKey, []);
+    qc.setQueryData(approvalKey, trackerWriteApproval());
+    applyEventToQueryCache(qc, {
+      seq: 4,
+      event: "task.updated",
+      company_id: COMPANY.id,
+      data: { task: { ...personalVersion, title: "Updated personal title", updated_at: 4_000 } },
+    });
+    expect(qc.getQueryState(trackersKey)?.isInvalidated).toBe(false);
+    expect(qc.getQueryState(approvalsKey)?.isInvalidated).toBe(false);
+    expect(qc.getQueryState(approvalKey)?.isInvalidated).toBe(false);
   });
 });

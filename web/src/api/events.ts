@@ -23,6 +23,7 @@ import type {
   TaskComment,
   TaskId,
   TaskStatus,
+  TaskTrackerLinkSummary,
   Routine,
   StandaloneChatGetResult,
   StandaloneChatId,
@@ -215,6 +216,7 @@ export const queryKeys = {
   browserSessions: (companyId?: CompanyId | null) =>
     ["browser-sessions", companyId ?? "all"] as const,
   trackers: (companyId: CompanyId) => ["trackers", companyId] as const,
+  trackerAll: (companyId: CompanyId) => ["tracker", companyId] as const,
   tracker: (companyId: CompanyId, integrationId: string) =>
     ["tracker", companyId, integrationId] as const,
   trackerLinksAll: (companyId: CompanyId) => ["tracker-links", companyId] as const,
@@ -410,6 +412,22 @@ export function applyEventToQueryCache(
     case "task.created":
     case "task.updated": {
       const task: Task = frame.data.task;
+      const prevTask =
+        queryClient.getQueryData<Task>(queryKeys.task(companyId, task.id)) ??
+        queryClient
+          .getQueriesData<Task[]>({ queryKey: queryKeys.tasksAll(companyId) })
+          .flatMap(([, list]) => list ?? [])
+          .find((existing) => existing.id === task.id);
+      const hadCachedTrackerLink = queryClient
+        .getQueriesData<Record<string, TaskTrackerLinkSummary[]>>({
+          queryKey: queryKeys.trackerLinksAll(companyId),
+        })
+        .some(([, links]) => Boolean(links?.[task.id]?.length));
+      const detachedTrackerCandidate =
+        frame.event === "task.updated" &&
+        task.kind === "personal" &&
+        (prevTask?.kind !== "personal" || hadCachedTrackerLink);
+
       queryClient.setQueryData<Task>(queryKeys.task(companyId, task.id), task);
       // Update loaded unfiltered task list immediately and invalidate all task lists.
       // Chat threads (`task.kind === "chat"`) never belong in the work tasks list (`plan/31`).
@@ -417,6 +435,24 @@ export function applyEventToQueryCache(
         queryClient.setQueryData<Task[]>(queryKeys.tasks(companyId, {}), (prev) =>
           upsertIfLoaded(prev, task),
         );
+      }
+      if (detachedTrackerCandidate) {
+        // Converting a linked work task to Personal detaches tracker_task_links and rejects
+        // pending tracker_write approvals via SQLite triggers while only emitting task.updated.
+        queryClient.setQueriesData<Record<string, TaskTrackerLinkSummary[]>>(
+          { queryKey: queryKeys.trackerLinksAll(companyId) },
+          (prev) => {
+            if (!prev || !(task.id in prev)) return prev;
+            const next = { ...prev };
+            delete next[task.id];
+            return next;
+          },
+        );
+        void queryClient.invalidateQueries({ queryKey: queryKeys.trackerLinksAll(companyId) });
+        void queryClient.invalidateQueries({ queryKey: queryKeys.trackers(companyId) });
+        void queryClient.invalidateQueries({ queryKey: queryKeys.trackerAll(companyId) });
+        void queryClient.invalidateQueries({ queryKey: queryKeys.approvalsAll(companyId) });
+        void queryClient.invalidateQueries({ queryKey: queryKeys.approvalAll(companyId) });
       }
       void queryClient.invalidateQueries({ queryKey: queryKeys.tasksAll(companyId) });
       void queryClient.invalidateQueries({ queryKey: queryKeys.assistantThreadsAll(companyId) });

@@ -2379,6 +2379,7 @@ impl AppState {
                             self.company_data.decided = Some(merged);
                             self.company_data.decided_loaded = true;
                             self.company_data.decided_failed = false;
+                            self.reconcile_approve_dialog();
                         }
                         Err(()) => {
                             if !self.company_data.decided_loaded {
@@ -2945,6 +2946,7 @@ impl AppState {
     /// A settled seen-mark is not sent again. A failed decided-load can be asked again.
     pub fn after_snapshot(&mut self) -> Vec<Call> {
         self.follow.approvals_inflight = false;
+        self.reconcile_approve_dialog();
         let mut calls = Vec::new();
         if self.browse.open_id.is_some() {
             calls.extend(self.reload_open_task());
@@ -2980,6 +2982,73 @@ impl AppState {
             && let Some(call) = self.slash.ensure_catalog(key, self.api_level)
         {
             calls.push(Call::Slash(call));
+        }
+        calls
+    }
+
+    fn reconcile_approve_dialog(&mut self) {
+        if !self.company_data.loaded {
+            return;
+        }
+        let Some(Dialog::Approve(dialog)) = self.dialog.as_mut() else {
+            return;
+        };
+        if dialog.approval.status != ApprovalStatus::Pending || dialog.submitting {
+            return;
+        }
+        let still_pending = self
+            .company_data
+            .approvals
+            .iter()
+            .any(|approval| approval.id == dialog.approval.id);
+        if still_pending {
+            return;
+        }
+        if let Some(decided) = self.company_data.decided.as_ref().and_then(|list| {
+            list.iter()
+                .find(|approval| approval.id == dialog.approval.id)
+        }) && decided.status != ApprovalStatus::Pending
+        {
+            dialog.note_counted(decided);
+        }
+        if dialog.stale.is_none() {
+            dialog.stale = Some(
+                if dialog.approval.kind == zerohead_core::TRACKER_WRITE_KIND {
+                    "This tracker write request is no longer pending (it may have been decided, revoked, or detached). Nothing was changed."
+                        .into()
+                } else {
+                    "This approval is no longer pending. Nothing was changed.".into()
+                },
+            );
+        }
+    }
+
+    fn tracker_invalidation_calls(&mut self) -> Vec<Call> {
+        self.settings.trackers.asked = false;
+        self.inbox.loaded = false;
+        self.company_data.decided_loaded = false;
+        let mut calls = Vec::new();
+        let Some(company_id) = self.active_company_id.clone() else {
+            return calls;
+        };
+        if self.screen == Screen::Settings
+            && self.settings.section == crate::settings::Section::Trackers
+            && self.api_level >= crate::trackers::TRACKERS_API_LEVEL
+        {
+            calls.push(Call::Settings(crate::settings::SettingsCall::LoadTrackers(
+                company_id.clone(),
+            )));
+        }
+        if self.screen == Screen::Inbox && self.api_level >= crate::inbox::INBOX_API_LEVEL {
+            calls.extend(
+                self.inbox
+                    .ensure_loaded(&company_id, self.api_level)
+                    .into_iter()
+                    .map(|call| Call::Inbox {
+                        company_id: company_id.clone(),
+                        call,
+                    }),
+            );
         }
         calls
     }
@@ -6291,9 +6360,52 @@ impl AppState {
                 EventSideEffect::None
             }
             Event::TaskCreated { task } | Event::TaskUpdated { task } => {
+                let prev_kind = self
+                    .company_data
+                    .tasks
+                    .iter()
+                    .find(|t| t.id == task.id)
+                    .map(|t| t.kind);
+                let had_tracker_link = self.company_data.tracker_links.contains_key(&task.id);
+                let detached_tracker_candidate = matches!(frame.event, Event::TaskUpdated { .. })
+                    && task.kind == zerohead_core::TaskKind::Personal
+                    && (prev_kind != Some(zerohead_core::TaskKind::Personal) || had_tracker_link);
+
                 upsert_by_id(&mut self.company_data.tasks, task.clone(), |t| &t.id, false);
                 self.assistants.on_task_event(task);
-                self.refresh_active_composer_catalog_if_changed()
+                let slash_effect = self.refresh_active_composer_catalog_if_changed();
+
+                if detached_tracker_candidate {
+                    // Converting a linked work task to Personal detaches tracker_task_links and
+                    // rejects pending tracker_write approvals via SQLite triggers while the engine
+                    // only emits task.updated.
+                    self.company_data.tracker_links.remove(&task.id);
+                    self.company_data.approvals.retain(|a| {
+                        !(a.kind == zerohead_core::TRACKER_WRITE_KIND
+                            && a.task_id.as_ref() == Some(&task.id))
+                    });
+                    if let Some(Dialog::Approve(dialog)) = self.dialog.as_mut()
+                        && dialog.approval.kind == zerohead_core::TRACKER_WRITE_KIND
+                        && dialog.approval.task_id.as_ref() == Some(&task.id)
+                        && dialog.stale.is_none()
+                        && dialog.counted.is_none()
+                    {
+                        dialog.stale = Some(
+                            "This task was converted to Personal, so its external tracker link was detached and this write request was revoked. Nothing was changed."
+                                .into(),
+                        );
+                    }
+                    let mut calls = self.tracker_invalidation_calls();
+                    if let EventSideEffect::Calls(extra) = slash_effect {
+                        calls.extend(extra);
+                    }
+                    return if calls.is_empty() {
+                        EventSideEffect::RefreshCompanySummary
+                    } else {
+                        EventSideEffect::RefreshCompanyAndCalls(calls)
+                    };
+                }
+                slash_effect
             }
             Event::WorktreeUpdated { task_id, worktree } => {
                 if let Some(task) = self
@@ -6537,16 +6649,12 @@ impl AppState {
             | Event::TrackerDeleted { .. }
             | Event::TrackerSynced { .. }
             | Event::ApprovalUpdated { .. } => {
-                self.settings.trackers.asked = false;
-                if self.screen == Screen::Settings
-                    && self.settings.section == crate::settings::Section::Trackers
-                    && let Some(company_id) = self.active_company_id.clone()
-                {
-                    return EventSideEffect::RefreshCompanyAndCalls(vec![Call::Settings(
-                        crate::settings::SettingsCall::LoadTrackers(company_id),
-                    )]);
+                let calls = self.tracker_invalidation_calls();
+                if calls.is_empty() {
+                    EventSideEffect::RefreshCompanySummary
+                } else {
+                    EventSideEffect::RefreshCompanyAndCalls(calls)
                 }
-                EventSideEffect::RefreshCompanySummary
             }
             Event::FallbackChanged { cooldowns } => {
                 self.spending.cooldowns = cooldowns.clone();
@@ -11806,6 +11914,201 @@ mod tests {
                 .as_deref()
                 .unwrap_or_default()
                 .contains("Nothing was changed")
+        );
+    }
+
+    #[test]
+    fn task_updated_work_to_personal_detaches_link_invalidates_inbox_and_stales_open_approve_dialog()
+     {
+        let company_id = CompanyId::from("co-1");
+        let task_id = TaskId::from("t-linked");
+        let work_task = Task {
+            id: task_id.clone(),
+            number: 1,
+            title: "Ship OAuth callback fix".into(),
+            description: String::new(),
+            status: zerohead_core::TaskStatus::InProgress,
+            priority: zerohead_core::TaskPriority::Medium,
+            kind: zerohead_core::TaskKind::Work,
+            assignee_agent_id: None,
+            assignee_team_id: None,
+            asked_agent_id: None,
+            parent_task_id: None,
+            project_id: None,
+            blocked_by: Vec::new(),
+            created_by: zerohead_core::Actor::User,
+            checkout_run_id: None,
+            status_version: 1,
+            last_message_at: None,
+            promoted_from_task_id: None,
+            workspace_mode: None,
+            worktree: None,
+            model_override: None,
+            effort_override: None,
+            model_override_set_by: None,
+            invoked_skill_path: None,
+            invocation: None,
+            created_at: 1,
+            updated_at: 1,
+        };
+        let approval = zerohead_core::Approval {
+            id: ApprovalId::from("ap-tw-1"),
+            kind: zerohead_core::TRACKER_WRITE_KIND.into(),
+            title: "Update ENG-123".into(),
+            details: "{}".into(),
+            agent_id: AgentId::from(""),
+            run_id: RunId::from(""),
+            task_id: Some(task_id.clone()),
+            blocked_task: false,
+            status: ApprovalStatus::Pending,
+            decided_by: None,
+            decided_at: None,
+            reason: None,
+            external: None,
+            hire: None,
+            delete: None,
+            created_at: 1,
+            updated_at: 1,
+        };
+        let mut app = AppState {
+            connection: ConnectionStatus::Connected,
+            api_level: crate::trackers::TRACKERS_API_LEVEL,
+            active_company_id: Some(company_id.clone()),
+            screen: Screen::Inbox,
+            ..Default::default()
+        };
+        app.company_data.loaded = true;
+        app.company_data.tasks.push(work_task.clone());
+        app.company_data.approvals.push(approval.clone());
+        app.company_data.decided_loaded = true;
+        app.settings.trackers.asked = true;
+        app.inbox.loaded = true;
+        app.company_data.tracker_links.insert(
+            task_id.clone(),
+            vec![zerohead_core::TaskTrackerLinkSummary {
+                integration_id: "tr-1".into(),
+                kind: zerohead_core::TrackerKind::Linear,
+                integration_name: "Linear".into(),
+                external_id: "lin-1".into(),
+                external_key: "ENG-123".into(),
+                external_url: "https://linear.app/acme/issue/ENG-123".into(),
+                external_status: "In Progress".into(),
+                sync_state: zerohead_core::TrackerLinkSyncState::PendingApproval,
+                last_synced_at: Some(10),
+                last_error: None,
+            }],
+        );
+        app.dialog = Some(Dialog::Approve(Box::new(
+            crate::actions::ApproveDialog::new(company_id.clone(), approval, "You".into(), None),
+        )));
+
+        let mut personal_task = work_task.clone();
+        personal_task.kind = zerohead_core::TaskKind::Personal;
+        let effect = app.apply_event(&EventFrame {
+            seq: 1,
+            company_id: company_id.clone(),
+            event: Event::TaskUpdated {
+                task: personal_task.clone(),
+            },
+        });
+
+        assert!(!app.company_data.tracker_links.contains_key(&task_id));
+        assert!(app.company_data.approvals.is_empty());
+        assert!(!app.settings.trackers.asked);
+        assert!(!app.inbox.loaded);
+        assert!(!app.company_data.decided_loaded);
+        assert!(matches!(
+            effect,
+            EventSideEffect::RefreshCompanyAndCalls(ref calls)
+                if calls.iter().any(|c| matches!(c, Call::Inbox { call: crate::inbox::InboxCall::List { .. }, .. }))
+        ));
+        let Some(Dialog::Approve(dialog)) = app.dialog.as_mut() else {
+            panic!("expected Approve dialog to stay open with stale warning");
+        };
+        assert!(
+            dialog
+                .stale
+                .as_deref()
+                .unwrap_or_default()
+                .contains("converted to Personal")
+        );
+        // Pressing Enter on Confirm must do nothing once revoked.
+        dialog.focus = crate::actions::ApproveFocus::Confirm;
+        assert_eq!(
+            dialog.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE)),
+            crate::actions::DialogOutcome::None
+        );
+
+        // Editing an already-Personal task must not trigger a full company refresh.
+        let mut renamed = personal_task;
+        renamed.title = "Updated title".into();
+        let next_effect = app.apply_event(&EventFrame {
+            seq: 2,
+            company_id,
+            event: Event::TaskUpdated { task: renamed },
+        });
+        assert_eq!(next_effect, EventSideEffect::None);
+    }
+
+    #[test]
+    fn after_snapshot_reconciles_stale_open_approve_dialog_when_approval_disappears() {
+        let company_id = CompanyId::from("co-1");
+        let approval = zerohead_core::Approval {
+            id: ApprovalId::from("ap-tw-gone"),
+            kind: zerohead_core::TRACKER_WRITE_KIND.into(),
+            title: "Update ENG-123".into(),
+            details: "{}".into(),
+            agent_id: AgentId::from(""),
+            run_id: RunId::from(""),
+            task_id: Some(TaskId::from("t-1")),
+            blocked_task: false,
+            status: ApprovalStatus::Pending,
+            decided_by: None,
+            decided_at: None,
+            reason: None,
+            external: None,
+            hire: None,
+            delete: None,
+            created_at: 1,
+            updated_at: 1,
+        };
+        let mut rejected = approval.clone();
+        rejected.status = ApprovalStatus::Rejected;
+        rejected.decided_by = Some("system".into());
+        rejected.reason = Some("Tracker link removed".into());
+
+        let mut app = AppState {
+            connection: ConnectionStatus::Connected,
+            api_level: crate::trackers::TRACKERS_API_LEVEL,
+            active_company_id: Some(company_id.clone()),
+            ..Default::default()
+        };
+        app.company_data.loaded = true;
+        app.company_data.approvals.clear();
+        app.company_data.decided = Some(vec![rejected]);
+        app.dialog = Some(Dialog::Approve(Box::new(
+            crate::actions::ApproveDialog::new(company_id, approval, "You".into(), None),
+        )));
+
+        let _ = app.after_snapshot();
+        let Some(Dialog::Approve(dialog)) = app.dialog.as_mut() else {
+            panic!("expected Approve dialog");
+        };
+        assert_eq!(
+            dialog.counted_decision_line().as_deref(),
+            Some("Rejected by System.")
+        );
+        assert!(
+            dialog
+                .stale
+                .as_deref()
+                .unwrap_or_default()
+                .contains("no longer pending")
+        );
+        dialog.focus = crate::actions::ApproveFocus::Confirm;
+        assert_eq!(
+            dialog.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE)),
+            crate::actions::DialogOutcome::None
         );
     }
 }
