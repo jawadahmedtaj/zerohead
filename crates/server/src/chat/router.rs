@@ -573,6 +573,27 @@ pub(crate) fn handle_inbound_callback(
         .unwrap_or("");
     let titles_only = bridge.config.titles_only;
     let edit_base = edit_base_text(original_text, titles_only);
+    let voice_edit_base = if titles_only {
+        "Voice note received."
+    } else {
+        original_text
+    };
+
+    // Reject callbacks from before the current pairing (including after same-chat unpair +
+    // re-pair) before common dispatch so old Mark read / approval / card buttons never act,
+    // edit, or expose old message snapshots.
+    if is_pre_pairing(&bridge, stored.created_at)
+        || delivery
+            .as_ref()
+            .is_some_and(|d| is_pre_pairing(&bridge, d.created_at))
+    {
+        return Ok(Some(CallbackOutcome {
+            toast: "This button has expired.".into(),
+            edit_text: None,
+            follow_up: None,
+            follow_up_link_task: None,
+        }));
+    }
 
     let outcome = match stored.action_kind.as_str() {
         "approve" | "reject" => {
@@ -783,7 +804,7 @@ pub(crate) fn handle_inbound_callback(
                 }
                 CallbackOutcome {
                     toast: "Empty transcript.".into(),
-                    edit_text: Some(append_footer(edit_base, "✓ Cancelled")),
+                    edit_text: Some(append_footer(voice_edit_base, "✓ Cancelled")),
                     follow_up: None,
                     follow_up_link_task: None,
                 }
@@ -807,7 +828,7 @@ pub(crate) fn handle_inbound_callback(
                         };
                         CallbackOutcome {
                             toast: clip(&msg, 160),
-                            edit_text: Some(append_footer(edit_base, "✗ Not saved")),
+                            edit_text: Some(append_footer(voice_edit_base, "✗ Not saved")),
                             follow_up: Some(msg),
                             follow_up_link_task: None,
                         }
@@ -820,7 +841,7 @@ pub(crate) fn handle_inbound_callback(
                             let msg = rate_limit_message(&bridge);
                             CallbackOutcome {
                                 toast: clip(&msg, 160),
-                                edit_text: Some(append_footer(edit_base, "✗ Not saved")),
+                                edit_text: Some(append_footer(voice_edit_base, "✗ Not saved")),
                                 follow_up: Some(msg),
                                 follow_up_link_task: None,
                             }
@@ -833,7 +854,10 @@ pub(crate) fn handle_inbound_callback(
                                     }
                                     CallbackOutcome {
                                         toast: "Saved.".into(),
-                                        edit_text: Some(append_footer(edit_base, "✓ Note saved")),
+                                        edit_text: Some(append_footer(
+                                            voice_edit_base,
+                                            "✓ Note saved",
+                                        )),
                                         follow_up: Some(saved.reply_text),
                                         follow_up_link_task: None,
                                     }
@@ -850,7 +874,10 @@ pub(crate) fn handle_inbound_callback(
                                     };
                                     CallbackOutcome {
                                         toast: clip(&msg, 160),
-                                        edit_text: Some(append_footer(edit_base, "✗ Not saved")),
+                                        edit_text: Some(append_footer(
+                                            voice_edit_base,
+                                            "✗ Not saved",
+                                        )),
                                         follow_up: Some(msg),
                                         follow_up_link_task: None,
                                     }
@@ -878,7 +905,7 @@ pub(crate) fn handle_inbound_callback(
                 }
                 CallbackOutcome {
                     toast: "Empty transcript.".into(),
-                    edit_text: Some(append_footer(edit_base, "✓ Cancelled")),
+                    edit_text: Some(append_footer(voice_edit_base, "✓ Cancelled")),
                     follow_up: None,
                     follow_up_link_task: None,
                 }
@@ -903,7 +930,7 @@ pub(crate) fn handle_inbound_callback(
                         }
                         CallbackOutcome {
                             toast: "Created.".into(),
-                            edit_text: Some(append_footer(edit_base, "✓ Task created")),
+                            edit_text: Some(append_footer(voice_edit_base, "✓ Task created")),
                             follow_up: Some(reply.text),
                             follow_up_link_task: reply.link_task,
                         }
@@ -914,7 +941,7 @@ pub(crate) fn handle_inbound_callback(
                         }
                         CallbackOutcome {
                             toast: clip(&reply.text, 160),
-                            edit_text: Some(append_footer(edit_base, "✗ Not created")),
+                            edit_text: Some(append_footer(voice_edit_base, "✗ Not created")),
                             follow_up: Some(reply.text),
                             follow_up_link_task: None,
                         }
@@ -927,7 +954,7 @@ pub(crate) fn handle_inbound_callback(
                         let msg = "Could not create task right now.".to_owned();
                         CallbackOutcome {
                             toast: msg.clone(),
-                            edit_text: Some(append_footer(edit_base, "✗ Not created")),
+                            edit_text: Some(append_footer(voice_edit_base, "✗ Not created")),
                             follow_up: Some(msg),
                             follow_up_link_task: None,
                         }
@@ -943,12 +970,7 @@ pub(crate) fn handle_inbound_callback(
                 .ok()
                 .and_then(|db| db.ui_block(&block_id).ok())
                 .is_some_and(|(b, _)| is_pre_pairing(&bridge, b.created_at));
-            if is_pre_pairing(&bridge, stored.created_at)
-                || delivery
-                    .as_ref()
-                    .is_some_and(|d| is_pre_pairing(&bridge, d.created_at))
-                || block_pre_pairing
-            {
+            if block_pre_pairing {
                 CallbackOutcome {
                     toast: "This button has expired.".into(),
                     edit_text: None,
@@ -979,7 +1001,7 @@ pub(crate) fn handle_inbound_callback(
             }
             CallbackOutcome {
                 toast: "Cancelled.".into(),
-                edit_text: Some(append_footer(edit_base, "✓ Cancelled")),
+                edit_text: Some(append_footer(voice_edit_base, "✓ Cancelled")),
                 follow_up: None,
                 follow_up_link_task: None,
             }

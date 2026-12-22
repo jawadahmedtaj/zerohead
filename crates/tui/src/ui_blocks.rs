@@ -3622,13 +3622,20 @@ mod tests {
 
         app.screen = crate::state::Screen::Inbox;
         app.browse.open_id = Some("t1".into());
-        app.apply_event(&zerohead_core::EventFrame {
+        let created_eff = app.apply_event(&zerohead_core::EventFrame {
             company_id: company_id.clone(),
             seq: 1,
             event: zerohead_core::Event::UiBlockCreated {
                 block: Box::new(waiting.clone()),
             },
         });
+        assert!(matches!(
+            created_eff,
+            crate::state::EventSideEffect::Calls(ref calls)
+                if calls.iter().any(|c| matches!(c, crate::browse::Call::Inbox { call: crate::inbox::InboxCall::List { .. }, .. }))
+        ));
+        // Simulate Inbox list refresh finishing before the next event arrives.
+        app.inbox.loading = false;
         assert!(app.ui_blocks_overlay.open_for(vec![UiBlockTarget::Company {
             company_id: company_id.clone(),
             block: Box::new(waiting.clone()),
@@ -3668,11 +3675,15 @@ mod tests {
         assert!(matches!(
             inbox_eff,
             crate::state::EventSideEffect::Calls(ref calls)
-                if calls.iter().any(|c| matches!(c, crate::browse::Call::UiBlocks(UiBlockCall::ListCompany { scope: UiBlockListScope::Inbox, .. })))
+                if calls.iter().any(|c| matches!(c, crate::browse::Call::Inbox { call: crate::inbox::InboxCall::List { .. }, .. }))
+                && calls.iter().any(|c| matches!(c, crate::browse::Call::UiBlocks(UiBlockCall::ListCompany { params, scope: UiBlockListScope::Inbox }) if params.status.is_none()))
                 && calls.iter().any(|c| matches!(c, crate::browse::Call::UiBlocks(UiBlockCall::ListCompany { scope: UiBlockListScope::Task(tid), .. }) if tid.as_str() == "t1"))
         ));
+        // While inbox.loading is true, another InboxUpdated does not spam duplicate InboxCall::List (no refresh loop).
+        assert!(app.inbox.loading);
 
-        // 6b. Replacement InboxUpdated (`done_at: None`, new run_id) still emits refresh calls.
+        // 6b. Replacement InboxUpdated (`done_at: None`, new run_id) still emits refresh calls
+        //     without duplicating an in-flight InboxCall::List.
         let replaced_item: zerohead_core::InboxItem = serde_json::from_value(serde_json::json!({
             "id": inbox_id.as_str(),
             "kind": "question",
@@ -3697,10 +3708,13 @@ mod tests {
         assert!(matches!(
             replace_eff,
             crate::state::EventSideEffect::Calls(ref calls)
-                if calls.iter().any(|c| matches!(c, crate::browse::Call::UiBlocks(UiBlockCall::ListCompany { .. })))
+                if !calls.iter().any(|c| matches!(c, crate::browse::Call::Inbox { .. }))
+                && calls.iter().any(|c| matches!(c, crate::browse::Call::UiBlocks(UiBlockCall::ListCompany { params, scope: UiBlockListScope::Inbox }) if params.status.is_none()))
         ));
+        app.inbox.loading = false;
 
-        // 6c. Closing TaskUpdated (`Done`) expires active inbox-linked cards, closes overlay, and refreshes.
+        // 6c. Closing TaskUpdated (`Done`) expires active inbox-linked cards, closes overlay,
+        //     and refreshes both Inbox items and all-status Inbox/Task UI blocks.
         let mut waiting2 = sample_decision(UiBlockStatus::Active);
         waiting2.id = UiBlockId::from("blk-expire-2");
         waiting2.company_id = company_id.clone();
@@ -3713,6 +3727,7 @@ mod tests {
                 block: Box::new(waiting2.clone()),
             },
         });
+        app.inbox.loading = false;
         assert!(app.ui_blocks_overlay.open_for(vec![UiBlockTarget::Company {
             company_id: company_id.clone(),
             block: Box::new(waiting2),
@@ -3737,7 +3752,7 @@ mod tests {
         }))
         .unwrap();
         let task_eff = app.apply_event(&zerohead_core::EventFrame {
-            company_id,
+            company_id: company_id.clone(),
             seq: 5,
             event: zerohead_core::Event::TaskUpdated { task: closed_task },
         });
@@ -3748,7 +3763,24 @@ mod tests {
         assert!(matches!(
             task_eff,
             crate::state::EventSideEffect::Calls(ref calls)
-                if calls.iter().any(|c| matches!(c, crate::browse::Call::UiBlocks(UiBlockCall::ListCompany { scope: UiBlockListScope::Task(tid), .. }) if tid.as_str() == "t1"))
+                if calls.iter().any(|c| matches!(c, crate::browse::Call::Inbox { call: crate::inbox::InboxCall::List { .. }, .. }))
+                && calls.iter().any(|c| matches!(c, crate::browse::Call::UiBlocks(UiBlockCall::ListCompany { params, scope: UiBlockListScope::Inbox }) if params.status.is_none()))
+                && calls.iter().any(|c| matches!(c, crate::browse::Call::UiBlocks(UiBlockCall::ListCompany { scope: UiBlockListScope::Task(tid), .. }) if tid.as_str() == "t1"))
+        ));
+
+        // 6d. Below API level 64, InboxUpdated still refreshes Inbox list but never sends ui_blocks.list.
+        app.api_level = UI_BLOCKS_API_LEVEL - 1;
+        app.inbox.loading = false;
+        let legacy_eff = app.apply_event(&zerohead_core::EventFrame {
+            company_id,
+            seq: 6,
+            event: zerohead_core::Event::InboxBulkRead { read_at: 800 },
+        });
+        assert!(matches!(
+            legacy_eff,
+            crate::state::EventSideEffect::Calls(ref calls)
+                if calls.iter().any(|c| matches!(c, crate::browse::Call::Inbox { .. }))
+                && !calls.iter().any(|c| matches!(c, crate::browse::Call::UiBlocks(_)))
         ));
     }
 }

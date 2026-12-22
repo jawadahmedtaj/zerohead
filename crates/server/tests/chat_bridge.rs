@@ -6546,3 +6546,380 @@ async fn telegram_ui_blocks_choice_precedence_mark_read_redaction_mixed_fields_t
 
     server.stop().await;
 }
+
+#[tokio::test]
+async fn telegram_pre_pairing_common_callbacks_and_voice_titles_only_redaction() {
+    use zerohead_core::{ApprovalStatus, Event, now_ms};
+
+    let standin = TelegramStandin::start("bot-common-guard").await;
+    standin.set_file_bytes(minimal_wav());
+    let voice_key = "sk-voice-redact";
+    let voice_api = VoiceApiStandin::start(voice_key, "ConfidentialVoiceTranscript").await;
+
+    let server = TestServer::start().await;
+    server.server.point_telegram_at(&standin.url, 1);
+    server.server.point_voice_api_at(&voice_api.url);
+    let mut client = server.client().await;
+
+    let company = client
+        .ok("companies.create", json!({"name": "CommonGuardCo"}))
+        .await;
+    let company_id = CompanyId::from(company["company"]["id"].as_str().unwrap().to_owned());
+    let db = server.server.store().company(&company_id).unwrap();
+    let ada = db
+        .create_agent(NewAgent {
+            name: "Ada".into(),
+            title: "Engineer".into(),
+            reports_to: None,
+            adapter: zerohead_core::AdapterKind::Process,
+            adapter_config: json!({}),
+            trust: zerohead_core::AgentTrust::Trusted,
+            heartbeat_interval_s: None,
+            instructions: String::new(),
+            independent: false,
+            paused: true,
+            project_ids: Vec::new(),
+            default_project_id: None,
+            fallback_chain: Vec::new(),
+            fallback_mode: None,
+            workspace_mode: None,
+            full_subagent_control: None,
+        })
+        .unwrap();
+
+    client
+        .ok(
+            "voice.configure",
+            json!({
+                "mode": "api",
+                "api_key": voice_key,
+            }),
+        )
+        .await;
+    client
+        .ok(
+            "chat.configure",
+            json!({
+                "platform": "telegram",
+                "bot_token": "bot-common-guard",
+                "config": {
+                    "enabled": true,
+                    "titles_only": false,
+                    "voice_confirm_first": true,
+                    "default_company_id": company_id.as_str(),
+                    "default_agent_id": ada.id.as_str(),
+                    "max_tasks_per_hour": 10
+                }
+            }),
+        )
+        .await;
+    pair_telegram(&mut client, &standin, 400).await;
+
+    // 1. Voice confirmation sent while titles_only=false -> flip titles_only=true -> tap Cancel
+    //    must replace line 1 (which contained the transcript!) with "Voice note received."
+    standin.push_update(json!({
+        "update_id": 401,
+        "message": {
+            "message_id": 4010,
+            "chat": { "id": 4242, "type": "private" },
+            "from": { "id": 777, "username": "alice" },
+            "voice": { "file_id": "f-secret-voice", "duration": 4, "file_size": 44 }
+        }
+    }));
+    wait_for(|| {
+        standin.sent().iter().any(|m| {
+            m["text"]
+                .as_str()
+                .unwrap_or("")
+                .contains("ConfidentialVoiceTranscript")
+        })
+    })
+    .await;
+    let voice_msg = standin
+        .sent()
+        .into_iter()
+        .find(|m| {
+            m["text"]
+                .as_str()
+                .unwrap_or("")
+                .contains("ConfidentialVoiceTranscript")
+        })
+        .unwrap();
+    let voice_mid = voice_msg["_message_id"].as_i64().unwrap();
+    let voice_cancel_tok = collect_buttons(&voice_msg)
+        .into_iter()
+        .find(|(l, _)| l == "Cancel")
+        .expect("Cancel button")
+        .1;
+
+    client
+        .ok(
+            "chat.set_options",
+            json!({
+                "platform": "telegram",
+                "config": {
+                    "enabled": true,
+                    "titles_only": true,
+                    "voice_confirm_first": true,
+                    "default_company_id": company_id.as_str(),
+                    "default_agent_id": ada.id.as_str(),
+                    "max_tasks_per_hour": 10
+                }
+            }),
+        )
+        .await;
+    standin.push_update(json!({
+        "update_id": 402,
+        "callback_query": {
+            "id": "cbq-voice-cancel-redact",
+            "from": { "id": 777, "username": "alice" },
+            "message": { "message_id": voice_mid, "chat": { "id": 4242, "type": "private" } },
+            "data": voice_cancel_tok
+        }
+    }));
+    wait_for(|| {
+        standin
+            .edited()
+            .iter()
+            .any(|e| e["message_id"].as_i64() == Some(voice_mid))
+    })
+    .await;
+    let edited_voice = standin
+        .edited()
+        .into_iter()
+        .find(|e| e["message_id"].as_i64() == Some(voice_mid))
+        .unwrap();
+    let edited_voice_text = edited_voice["text"].as_str().unwrap();
+    assert_eq!(edited_voice_text, "Voice note received.\n\n✓ Cancelled");
+    assert!(!edited_voice_text.contains("ConfidentialVoiceTranscript"));
+
+    // 2. Pre-pairing common callbacks (Mark read on a Review item + Approve on an approval)
+    //    must be rejected after same-chat unpair + re-pair without mutating or editing.
+    client
+        .ok(
+            "chat.set_options",
+            json!({
+                "platform": "telegram",
+                "config": {
+                    "enabled": true,
+                    "titles_only": false,
+                    "voice_confirm_first": true,
+                    "default_company_id": company_id.as_str(),
+                    "default_agent_id": ada.id.as_str(),
+                    "max_tasks_per_hour": 10
+                }
+            }),
+        )
+        .await;
+    let review_flag = db
+        .flag_for_owner(
+            AgentNoticeParams {
+                agent_id: ada.id.clone(),
+                kind: AgentFlagKind::Review,
+                title: "Pre-pair informational review".into(),
+                body: "Private review body".into(),
+                options: Vec::new(),
+                task_id: None,
+                run_id: None,
+                wait: false,
+            },
+            now_ms(),
+        )
+        .unwrap();
+    let review_item_id = review_flag.item.id.clone();
+    server.server.engine().publish(
+        &company_id,
+        Event::InboxUpdated {
+            item: Box::new(review_flag.item),
+        },
+    );
+    db.add_wakeup(&ada.id, None, zerohead_core::WakeReason::Manual)
+        .unwrap();
+    let ap_wakeup = db.pending_wakeups().unwrap().pop().unwrap();
+    let ap_run = db.claim_wakeup(&ap_wakeup).unwrap().expect("ap run");
+    let approval = db
+        .request_approval(&ApprovalRequest {
+            kind: "external_action".into(),
+            title: "Pre-pair approval summary".into(),
+            details: "Private approval body".into(),
+            agent_id: ada.id.clone(),
+            task_id: None,
+            run_id: ap_run.id.clone(),
+            actor: Actor::Agent(ada.id.clone()).to_string(),
+        })
+        .unwrap();
+    let ap_item = db
+        .list_inbox_items(false, now_ms())
+        .unwrap()
+        .items
+        .into_iter()
+        .find(|i| i.approval_id.as_ref() == Some(&approval.id))
+        .expect("approval inbox item");
+    server.server.engine().publish(
+        &company_id,
+        Event::InboxUpdated {
+            item: Box::new(ap_item),
+        },
+    );
+    wait_for(|| {
+        let sent = standin.sent();
+        sent.iter().any(|m| {
+            m["text"]
+                .as_str()
+                .unwrap_or("")
+                .contains("Pre-pair informational review")
+        }) && sent.iter().any(|m| {
+            m["text"]
+                .as_str()
+                .unwrap_or("")
+                .contains("Pre-pair approval summary")
+        })
+    })
+    .await;
+
+    let review_msg = standin
+        .sent()
+        .into_iter()
+        .find(|m| {
+            m["text"]
+                .as_str()
+                .unwrap_or("")
+                .contains("Pre-pair informational review")
+        })
+        .unwrap();
+    let review_mid = review_msg["_message_id"].as_i64().unwrap();
+    let mark_read_tok = collect_buttons(&review_msg)
+        .into_iter()
+        .find(|(l, _)| l == "Mark read")
+        .expect("Mark read button")
+        .1;
+
+    let approval_msg = standin
+        .sent()
+        .into_iter()
+        .find(|m| {
+            m["text"]
+                .as_str()
+                .unwrap_or("")
+                .contains("Pre-pair approval summary")
+        })
+        .unwrap();
+    let approval_mid = approval_msg["_message_id"].as_i64().unwrap();
+    let approve_tok = collect_buttons(&approval_msg)
+        .into_iter()
+        .find(|(l, _)| l == "Approve")
+        .expect("Approve button")
+        .1;
+
+    tokio::time::sleep(Duration::from_millis(10)).await;
+
+    // Unpair and re-pair to the SAME chat 4242 / user 777.
+    client
+        .ok("chat.unpair", json!({"platform": "telegram"}))
+        .await;
+    let pair2 = client
+        .ok("chat.pair_start", json!({"platform": "telegram"}))
+        .await;
+    let code2 = pair2["pair"]["code"].as_str().unwrap().to_owned();
+    let paired_before = standin
+        .sent()
+        .iter()
+        .filter(|m| {
+            m["text"]
+                .as_str()
+                .unwrap_or("")
+                .contains("Paired with zerohead")
+        })
+        .count();
+    standin.push_update(json!({
+        "update_id": 403,
+        "message": {
+            "message_id": 4030,
+            "chat": { "id": 4242, "type": "private" },
+            "from": { "id": 777, "username": "alice" },
+            "text": format!("/pair {code2}")
+        }
+    }));
+    wait_for(|| {
+        standin
+            .sent()
+            .iter()
+            .filter(|m| {
+                m["text"]
+                    .as_str()
+                    .unwrap_or("")
+                    .contains("Paired with zerohead")
+            })
+            .count()
+            > paired_before
+    })
+    .await;
+
+    let edits_before = standin.edited().len();
+
+    // Tap old Mark read and old Approve buttons.
+    standin.push_update(json!({
+        "update_id": 404,
+        "callback_query": {
+            "id": "cbq-old-mark-read",
+            "from": { "id": 777, "username": "alice" },
+            "message": { "message_id": review_mid, "chat": { "id": 4242, "type": "private" } },
+            "data": mark_read_tok
+        }
+    }));
+    standin.push_update(json!({
+        "update_id": 405,
+        "callback_query": {
+            "id": "cbq-old-approve",
+            "from": { "id": 777, "username": "alice" },
+            "message": { "message_id": approval_mid, "chat": { "id": 4242, "type": "private" } },
+            "data": approve_tok
+        }
+    }));
+    wait_for(|| {
+        let answers = standin.callback_answers();
+        answers
+            .iter()
+            .any(|c| c["callback_query_id"].as_str() == Some("cbq-old-mark-read"))
+            && answers
+                .iter()
+                .any(|c| c["callback_query_id"].as_str() == Some("cbq-old-approve"))
+    })
+    .await;
+
+    for qid in ["cbq-old-mark-read", "cbq-old-approve"] {
+        let toast = standin
+            .callback_answers()
+            .into_iter()
+            .find(|c| c["callback_query_id"].as_str() == Some(qid))
+            .unwrap()["text"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        assert_eq!(toast, "This button has expired.", "qid={qid}");
+    }
+    tokio::time::sleep(Duration::from_millis(120)).await;
+    assert_eq!(
+        standin.edited().len(),
+        edits_before,
+        "pre-pairing common callbacks must not edit old messages"
+    );
+    assert_eq!(
+        db.get_approval(&approval.id).unwrap().status,
+        ApprovalStatus::Pending,
+        "pre-pairing Approve must not approve pending approval"
+    );
+    assert!(
+        db.list_inbox_items(true, now_ms())
+            .unwrap()
+            .items
+            .iter()
+            .find(|i| i.id == review_item_id)
+            .unwrap()
+            .done_at
+            .is_none(),
+        "pre-pairing Mark read must not mark old review item read"
+    );
+
+    server.stop().await;
+}

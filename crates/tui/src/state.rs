@@ -5188,21 +5188,36 @@ impl AppState {
         }
     }
 
-    fn refresh_active_ui_block_calls(&self) -> Vec<Call> {
-        if self.api_level < crate::ui_blocks::UI_BLOCKS_API_LEVEL {
-            return Vec::new();
-        }
+    fn refresh_inbox_and_ui_block_calls(&mut self, refresh_inbox_list: bool) -> Vec<Call> {
         let Some(company_id) = self.active_company_id.clone() else {
             return Vec::new();
         };
         let mut calls = Vec::new();
+        if refresh_inbox_list
+            && self.api_level >= crate::inbox::INBOX_API_LEVEL
+            && (self.screen == Screen::Inbox || self.inbox.loaded)
+            && !self.inbox.loading
+        {
+            calls.extend(
+                self.inbox
+                    .request_list(&company_id)
+                    .into_iter()
+                    .map(|call| Call::Inbox {
+                        company_id: company_id.clone(),
+                        call,
+                    }),
+            );
+        }
+        if self.api_level < crate::ui_blocks::UI_BLOCKS_API_LEVEL {
+            return calls;
+        }
         if self.screen == Screen::Inbox || !self.inbox.ui_blocks.is_empty() {
             calls.push(Call::UiBlocks(crate::ui_blocks::UiBlockCall::ListCompany {
                 params: zerohead_core::UiBlocksListParams {
                     company_id: company_id.clone(),
                     task_id: None,
                     assistant_thread_id: None,
-                    status: Some(zerohead_core::UiBlockStatus::Active),
+                    status: None,
                 },
                 scope: crate::ui_blocks::UiBlockListScope::Inbox,
             }));
@@ -6808,7 +6823,7 @@ impl AppState {
                     )
                 {
                     self.expire_cached_ui_blocks_for_task(&task.id, task.updated_at);
-                    calls.extend(self.refresh_active_ui_block_calls());
+                    calls.extend(self.refresh_inbox_and_ui_block_calls(true));
                 }
                 if calls.is_empty() {
                     EventSideEffect::None
@@ -6820,7 +6835,7 @@ impl AppState {
                 if let Some(done_at) = item.done_at {
                     self.expire_cached_ui_blocks_for_inbox(&item.id, done_at);
                 }
-                let calls = self.refresh_active_ui_block_calls();
+                let calls = self.refresh_inbox_and_ui_block_calls(true);
                 if calls.is_empty() {
                     EventSideEffect::None
                 } else {
@@ -6828,7 +6843,7 @@ impl AppState {
                 }
             }
             Event::InboxBulkRead { .. } => {
-                let calls = self.refresh_active_ui_block_calls();
+                let calls = self.refresh_inbox_and_ui_block_calls(true);
                 if calls.is_empty() {
                     EventSideEffect::None
                 } else {
@@ -6847,7 +6862,27 @@ impl AppState {
                 EventSideEffect::None
             }
             Event::UiBlockCreated { block } | Event::UiBlockUpdated { block } => {
+                let has_inbox = block.inbox_item_id.is_some();
                 self.upsert_company_ui_block((**block).clone());
+                if has_inbox
+                    && self.api_level >= crate::inbox::INBOX_API_LEVEL
+                    && (self.screen == Screen::Inbox || self.inbox.loaded)
+                    && !self.inbox.loading
+                    && let Some(company_id) = self.active_company_id.clone()
+                {
+                    let calls: Vec<Call> = self
+                        .inbox
+                        .request_list(&company_id)
+                        .into_iter()
+                        .map(|call| Call::Inbox {
+                            company_id: company_id.clone(),
+                            call,
+                        })
+                        .collect();
+                    if !calls.is_empty() {
+                        return EventSideEffect::Calls(calls);
+                    }
+                }
                 EventSideEffect::None
             }
             Event::AttachmentCreated { attachment } => {

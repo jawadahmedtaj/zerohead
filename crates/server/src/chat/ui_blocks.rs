@@ -692,18 +692,39 @@ fn can_reply_resolve_decision(fields: &[DecisionField]) -> bool {
     fields.len() == 1
 }
 
-/// Builds unambiguous inline button labels for a single-choice field: preserves clean clipped
-/// labels when distinct, and prefixes `1. `, `2. `, ... when any two clipped labels collide.
-fn format_choice_button_labels(options: &[zerohead_core::ChoiceOption]) -> Vec<String> {
-    let clipped: Vec<String> = options
-        .iter()
-        .map(|opt| clip(&opt.label, CLIP_LABEL))
-        .collect();
+/// Final visible character limit for one choice button on `platform`, accounting for the
+/// trailing `Dismiss` button appended by `format_ui_block_outbound`.
+/// WhatsApp sends reply buttons (20-char limit) for <= 3 total buttons and an interactive list
+/// (24-char limit) for 4+ total buttons.
+fn choice_button_limit(platform: ChatPlatform, option_count: usize) -> usize {
+    match platform {
+        ChatPlatform::Whatsapp => {
+            if option_count.saturating_add(1) <= 3 {
+                20
+            } else {
+                24
+            }
+        }
+        ChatPlatform::Telegram | ChatPlatform::Slack => CLIP_LABEL,
+    }
+}
+
+/// Builds unambiguous inline button labels for a single-choice field at the platform's final
+/// visible truncation limit: preserves clean clipped labels when distinct (and distinct from
+/// the trailing `Dismiss` button), and prefixes `1. `, `2. `, ... when any two truncated labels
+/// collide or match `Dismiss`.
+fn format_choice_button_labels(
+    platform: ChatPlatform,
+    options: &[zerohead_core::ChoiceOption],
+) -> Vec<String> {
+    let limit = choice_button_limit(platform, options.len());
+    let clipped: Vec<String> = options.iter().map(|opt| clip(&opt.label, limit)).collect();
     let has_collision = clipped.iter().enumerate().any(|(i, label)| {
-        clipped
-            .iter()
-            .skip(i + 1)
-            .any(|other| other.eq_ignore_ascii_case(label))
+        label.eq_ignore_ascii_case("Dismiss")
+            || clipped
+                .iter()
+                .skip(i + 1)
+                .any(|other| other.eq_ignore_ascii_case(label))
     });
     if !has_collision {
         return clipped;
@@ -712,11 +733,9 @@ fn format_choice_button_labels(options: &[zerohead_core::ChoiceOption]) -> Vec<S
         .iter()
         .enumerate()
         .map(|(idx, opt)| {
-            format!(
-                "{}. {}",
-                idx + 1,
-                clip(&opt.label, CLIP_LABEL.saturating_sub(3))
-            )
+            let prefix = format!("{}. ", idx + 1);
+            let body_limit = limit.saturating_sub(prefix.chars().count());
+            format!("{prefix}{}", clip(&opt.label, body_limit))
         })
         .collect()
 }
@@ -798,7 +817,7 @@ pub(crate) fn format_ui_block_outbound(
         if !bridge.config.titles_only
             && let Some((field_key, options)) = single_choice_button_field(fields)
         {
-            let button_labels = format_choice_button_labels(options);
+            let button_labels = format_choice_button_labels(bridge.platform, options);
             for (opt, btn_label) in options.iter().zip(button_labels) {
                 if let Some(tok) = make_cb(
                     "ui_block_decision",
@@ -1684,8 +1703,71 @@ mod tests {
         );
         // Colliding inline button labels are disambiguated with 1-based numbering.
         assert_eq!(
-            format_choice_button_labels(&dupes),
+            format_choice_button_labels(ChatPlatform::Telegram, &dupes),
             vec!["1. Retry", "2. Retry"]
+        );
+
+        // WhatsApp reply buttons (<= 3 total incl. Dismiss -> 20-char limit) disambiguate labels
+        // that differ only after char 20.
+        let wa_btns = vec![
+            ChoiceOption {
+                value: "a".into(),
+                label: "Deploy production cluster east".into(),
+                hint: None,
+            },
+            ChoiceOption {
+                value: "b".into(),
+                label: "Deploy production cluster west".into(),
+                hint: None,
+            },
+        ];
+        let wa_btn_labels = format_choice_button_labels(ChatPlatform::Whatsapp, &wa_btns);
+        assert!(wa_btn_labels[0].starts_with("1. "));
+        assert!(wa_btn_labels[1].starts_with("2. "));
+        assert!(wa_btn_labels.iter().all(|l| l.chars().count() <= 20));
+        assert_ne!(wa_btn_labels[0], wa_btn_labels[1]);
+
+        // WhatsApp interactive list (4+ total incl. Dismiss -> 24-char limit) disambiguates labels
+        // that differ only after char 24.
+        let wa_list = vec![
+            ChoiceOption {
+                value: "us".into(),
+                label: "Deploy production cluster US".into(),
+                hint: None,
+            },
+            ChoiceOption {
+                value: "eu".into(),
+                label: "Deploy production cluster EU".into(),
+                hint: None,
+            },
+            ChoiceOption {
+                value: "ap".into(),
+                label: "Deploy production cluster AP".into(),
+                hint: None,
+            },
+        ];
+        let wa_list_labels = format_choice_button_labels(ChatPlatform::Whatsapp, &wa_list);
+        assert!(wa_list_labels[0].starts_with("1. "));
+        assert!(wa_list_labels[1].starts_with("2. "));
+        assert!(wa_list_labels[2].starts_with("3. "));
+        assert!(wa_list_labels.iter().all(|l| l.chars().count() <= 24));
+
+        // Option labeled "Dismiss" collides with the trailing Dismiss button -> numbered.
+        let dismiss_collision = vec![
+            ChoiceOption {
+                value: "d".into(),
+                label: "Dismiss".into(),
+                hint: None,
+            },
+            ChoiceOption {
+                value: "k".into(),
+                label: "Keep".into(),
+                hint: None,
+            },
+        ];
+        assert_eq!(
+            format_choice_button_labels(ChatPlatform::Whatsapp, &dismiss_collision),
+            vec!["1. Dismiss", "2. Keep"]
         );
     }
 
