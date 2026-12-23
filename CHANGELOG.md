@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.30.0] - 2026-12-24
+
+### Added
+
+- **Inbox search:** Find items in the web app's Inbox by title, agent name or message text. Approvals match by title and name only.
+- **Inbox kind filter:** Show one kind at a time, such as questions, approvals or failed runs, alone or together with search. Matching items under **Earlier** are listed too, and **Reset filters** brings everything back.
+
+### Changed
+
+- **Mark all read** is hidden while the Inbox is filtered, so it cannot mark items you are not seeing.
+
 ## [0.29.0] - 2026-12-23
 
 ### Added
