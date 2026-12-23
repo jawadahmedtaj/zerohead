@@ -655,7 +655,9 @@ fn sanitize_inbox_items(conn: &Connection, items: &mut [InboxItem]) -> Result<()
     Ok(())
 }
 
-fn validate_agent_notice(params: &AgentNoticeParams) -> Result<(String, String, Vec<String>)> {
+pub(super) fn validate_agent_notice(
+    params: &AgentNoticeParams,
+) -> Result<(String, String, Vec<String>)> {
     let title = params.title.trim();
     if title.is_empty() {
         return Err(StoreError::Invalid("Give it a title.".into()));
@@ -1654,7 +1656,7 @@ pub(super) fn handle_report_task_comment(
     }))
 }
 
-fn flag_for_owner_in_tx(
+pub(super) fn flag_for_owner_in_tx(
     tx: &Transaction<'_>,
     params: &AgentNoticeParams,
     title: &str,
@@ -1686,6 +1688,17 @@ fn flag_for_owner_in_tx(
         None
     };
 
+    if let Some(id) = &existing_id
+        && tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM ui_blocks WHERE inbox_item_id=? AND status='active')",
+            [id],
+            |r| r.get::<_, bool>(0),
+        )?
+    {
+        return Err(StoreError::Conflict(
+            "This task already has a waiting decision card.".into(),
+        ));
+    }
     let (item_id, replaced) = match existing_id {
         Some(id) => {
             tx.execute(
@@ -2079,8 +2092,22 @@ impl CompanyDb {
         body: Option<&str>,
         now: i64,
     ) -> Result<InboxAnswerResult> {
+        self.answer_inbox_item_and_ui_block(item_id, choice, body, now, None)
+    }
+
+    pub fn answer_inbox_item_and_ui_block(
+        &self,
+        item_id: &InboxItemId,
+        choice: Option<&str>,
+        body: Option<&str>,
+        now: i64,
+        block: Option<&zerohead_core::UiBlockRecord>,
+    ) -> Result<InboxAnswerResult> {
         let mut conn = self.conn();
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        if let Some(block) = block {
+            super::ui_blocks::finish(&tx, block)?;
+        }
         let current = get_item(&tx, item_id)?;
         if current.done_at.is_some() {
             return Err(StoreError::Conflict(

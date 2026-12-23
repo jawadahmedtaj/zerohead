@@ -9,19 +9,23 @@ import type { ComposioStatus } from "./ComposioStatus";
 import type { ConnectStatus } from "./ConnectStatus";
 import type { InstanceSettings } from "./InstanceSettings";
 import type { OpenRouterStatus } from "./OpenRouterStatus";
+import type { OperatorCompletedEvent } from "./OperatorCompletedEvent";
+import type { OperatorDeltaEvent } from "./OperatorDeltaEvent";
+import type { OperatorFailedEvent } from "./OperatorFailedEvent";
 import type { RemoteComputer } from "./RemoteComputer";
 import type { StandaloneChatId } from "./StandaloneChatId";
 import type { StandaloneChatMessage } from "./StandaloneChatMessage";
 import type { StandaloneChatMessageId } from "./StandaloneChatMessageId";
 import type { StandaloneChatSummary } from "./StandaloneChatSummary";
+import type { StandaloneChatUiBlockRecord } from "./StandaloneChatUiBlockRecord";
 import type { UpdateStatus } from "./UpdateStatus";
 import type { VoiceStatus } from "./VoiceStatus";
 
 /**
- * An event that concerns the whole install rather than one company. It reaches every
- * signed-in connection, and its frame has no `company_id`:
+ * An install frame has no top-level `company_id`. Operator events go only
+ * to the requesting connection. General install events reach signed-in connections:
  * `{"event":"connect.changed","seq":43,"data":{"status":{…}}}`.
  * `remotes.changed` is the list of remembered computers, and it is sent only to connections
  * that are not themselves remote.
  */
-export type InstallEvent = { "event": "connect.changed", "data": { status: ConnectStatus, } } | { "event": "remotes.changed", "data": { remotes: Array<RemoteComputer>, } } | { "event": "update.changed", "data": { status: UpdateStatus, } } | { "event": "composio.changed", "data": { status: ComposioStatus, } } | { "event": "openrouter.changed", "data": { status: OpenRouterStatus, } } | { "event": "chat.changed", "data": { status: ChatBridgeStatus, } } | { "event": "standalone_chat.updated", "data": { chat: StandaloneChatSummary, message?: StandaloneChatMessage, } } | { "event": "standalone_chat.delta", "data": { chat_id: StandaloneChatId, message_id: StandaloneChatMessageId, seq: number, delta: string, activity?: string, } } | { "event": "standalone_chat.deleted", "data": { chat_id: StandaloneChatId, } } | { "event": "standalone_chat.attachment_created", "data": { chat_id: StandaloneChatId, attachment: Attachment, } } | { "event": "standalone_chat.attachment_deleted", "data": { chat_id: StandaloneChatId, attachment_id: AttachmentId, } } | { "event": "personal_skills.changed", "data": Record<symbol, never> } | { "event": "harness.commands_updated", "data": { harness: AdapterKind, } } | { "event": "voice.changed", "data": { status: VoiceStatus, } } | { "event": "instance.settings_changed", "data": { settings: InstanceSettings, } } | { "event": "browser.session_changed", "data": { session: BrowserSessionSummary, } } | { "event": "browser.frame", "data": { company_id: CompanyId, tab_id?: string, mime_type: string, data_base64: string, width: number, height: number, seq: number, timestamp_ms: number, } };
+export type InstallEvent = { "event": "operator.delta", "data": OperatorDeltaEvent } | { "event": "operator.completed", "data": OperatorCompletedEvent } | { "event": "operator.failed", "data": OperatorFailedEvent } | { "event": "connect.changed", "data": { status: ConnectStatus, } } | { "event": "remotes.changed", "data": { remotes: Array<RemoteComputer>, } } | { "event": "update.changed", "data": { status: UpdateStatus, } } | { "event": "composio.changed", "data": { status: ComposioStatus, } } | { "event": "openrouter.changed", "data": { status: OpenRouterStatus, } } | { "event": "chat.changed", "data": { status: ChatBridgeStatus, } } | { "event": "standalone_chat.updated", "data": { chat: StandaloneChatSummary, message?: StandaloneChatMessage, } } | { "event": "standalone_chat.delta", "data": { chat_id: StandaloneChatId, message_id: StandaloneChatMessageId, seq: number, delta: string, activity?: string, } } | { "event": "standalone_chat.deleted", "data": { chat_id: StandaloneChatId, } } | { "event": "standalone_chat.ui_block_created", "data": { chat_id: StandaloneChatId, block: StandaloneChatUiBlockRecord, } } | { "event": "standalone_chat.ui_block_updated", "data": { chat_id: StandaloneChatId, block: StandaloneChatUiBlockRecord, } } | { "event": "standalone_chat.attachment_created", "data": { chat_id: StandaloneChatId, attachment: Attachment, } } | { "event": "standalone_chat.attachment_deleted", "data": { chat_id: StandaloneChatId, attachment_id: AttachmentId, } } | { "event": "personal_skills.changed", "data": Record<symbol, never> } | { "event": "harness.commands_updated", "data": { harness: AdapterKind, } } | { "event": "voice.changed", "data": { status: VoiceStatus, } } | { "event": "instance.settings_changed", "data": { settings: InstanceSettings, } } | { "event": "browser.session_changed", "data": { session: BrowserSessionSummary, } } | { "event": "browser.frame", "data": { company_id: CompanyId, tab_id?: string, mime_type: string, data_base64: string, width: number, height: number, seq: number, timestamp_ms: number, } };

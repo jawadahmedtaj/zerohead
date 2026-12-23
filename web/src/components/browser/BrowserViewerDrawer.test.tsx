@@ -116,6 +116,12 @@ describe("BrowserViewerDrawer", () => {
     });
     await screen.findByText(/Local stream · up to 12 fps/);
 
+    // Tabs preserve native button semantics inside semantic list items.
+    const tabList = screen.getByRole("list", { name: "Open browser tabs" });
+    expect(tabList.tagName).toBe("UL");
+    expect(tabList.querySelectorAll("li > button.browser-tab")).toHaveLength(2);
+    expect(tabList.querySelector("button[role='listitem']")).toBeNull();
+
     // Receive live frame -> decoded via Blob + createImageBitmap and drawn to canvas
     await emitInstall("browser.frame", {
       company_id: COMPANY.id,

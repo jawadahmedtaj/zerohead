@@ -39,7 +39,7 @@ fn stored_label(label: &str) -> &str {
     if label.is_empty() { "window" } else { label }
 }
 
-fn holds(window: &UsageWindow, now: i64) -> bool {
+pub(super) fn holds(window: &UsageWindow, now: i64) -> bool {
     window.used_pct >= 100.0 && reset_at(window) > now
 }
 

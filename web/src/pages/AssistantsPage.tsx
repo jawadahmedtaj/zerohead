@@ -35,6 +35,7 @@ import {
   useTaskAttachments,
   useTaskComments,
   useTeams,
+  useUiBlocks,
   useUpdateAssistantThread,
 } from "../api/hooks";
 import { useApi } from "../api/provider";
@@ -49,12 +50,14 @@ import type {
   Task,
   TaskComment,
   TaskPriority,
+  UiBlockRecord,
 } from "../api/types";
 import { AgentFace } from "../components/AgentFace";
 import { ApproveSheet } from "../components/ApproveSheet";
 import { ConfirmSheet } from "../components/ConfirmSheet";
 import { SafeMarkdown } from "../components/memory/SafeMarkdown";
 import { AttachmentGallery } from "../components/attachments/AttachmentGallery";
+import { UiBlockStream } from "../components/ui-blocks";
 import { Sheet } from "../components/Sheet";
 import { Button, InlineAlert, Input, Select, Textarea } from "../components/ui";
 import { agoWords } from "../lib/agentsState";
@@ -87,6 +90,7 @@ function AssistantRunTurn({
   agent,
   run,
   attachments,
+  uiBlocks,
   now,
   onPromote,
 }: {
@@ -94,6 +98,7 @@ function AssistantRunTurn({
   agent: Agent;
   run: Run;
   attachments: Attachment[];
+  uiBlocks: UiBlockRecord[];
   now: number;
   onPromote: (text: string) => void;
 }) {
@@ -161,6 +166,14 @@ function AssistantRunTurn({
         <div className="assistants-turn-markdown">
           <SafeMarkdown content={replyText} />
         </div>
+      ) : null}
+
+      {uiBlocks.length > 0 ? (
+        <UiBlockStream
+          blocks={uiBlocks}
+          scope={{ kind: "company", companyId }}
+          now={now}
+        />
       ) : null}
 
       {attachments.length > 0 ? (
@@ -305,6 +318,15 @@ export function AssistantsPage() {
   const unattachedThreadMedia = useMemo(
     () => threadAttachments.filter((a) => !a.run_id && !a.comment_id),
     [threadAttachments],
+  );
+  const uiBlocksQuery = useUiBlocks(
+    activeCompanyId,
+    selectedThreadId ? { assistant_thread_id: selectedThreadId } : undefined,
+    Boolean(selectedThreadId),
+  );
+  const threadUiBlocks = useMemo(
+    () => uiBlocksQuery.data ?? [],
+    [uiBlocksQuery.data],
   );
   const runsQuery = useRuns(
     activeCompanyId,
@@ -917,12 +939,24 @@ export function AssistantsPage() {
                         attachments={threadAttachments.filter(
                           (a) => a.run_id === entry.run.id && !a.comment_id,
                         )}
+                        uiBlocks={threadUiBlocks.filter((b) => b.run_id === entry.run.id)}
                         now={now}
                         onPromote={openPromote}
                       />
                     ),
                   )
                 )}
+
+                {selectedThreadId &&
+                threadUiBlocks.some((b) => !threadRuns.some((r) => r.id === b.run_id)) ? (
+                  <UiBlockStream
+                    blocks={threadUiBlocks.filter(
+                      (b) => !threadRuns.some((r) => r.id === b.run_id),
+                    )}
+                    scope={{ kind: "company", companyId: activeCompanyId }}
+                    now={now}
+                  />
+                ) : null}
 
                 {selectedThreadId && unattachedThreadMedia.length > 0 ? (
                   <AttachmentGallery

@@ -3,6 +3,7 @@ import { Link, useLocation, useNavigate } from "react-router";
 import { useApi } from "../api/provider";
 import { hasPersonalSkills, hasStandaloneChat, hasTemplates } from "../api/serverInfo";
 import { NewCompanyFlow } from "../components/NewCompanyFlow";
+import { WorkspaceBar } from "../components/WorkspaceBar";
 import { Button, Card } from "../components/ui";
 import { listRouteForDetailPath } from "../lib/routes";
 
@@ -20,8 +21,16 @@ export function FirstCompanyPage() {
   }
 
   return (
-    <div className="flex min-h-dvh items-center justify-center bg-[var(--bg)] px-4 py-8">
-      <div className="w-full max-w-lg space-y-4">
+    <div className="flex min-h-dvh flex-col bg-[var(--bg)]">
+      <WorkspaceBar
+        companyId={null}
+        companyName={undefined}
+        navigation={[]}
+        agents={[]}
+        tasks={[]}
+      />
+      <div className="flex flex-1 items-center justify-center px-4 py-8">
+        <div className="w-full max-w-lg space-y-4">
         <div className="flex items-center gap-2.5">
           <span className="flex h-9 w-9 items-center justify-center rounded-xl bg-[var(--accent-solid)] text-base font-bold text-[var(--accent-solid-text)]">
             z
@@ -82,6 +91,7 @@ export function FirstCompanyPage() {
             </Button>
           </div>
         ) : null}
+        </div>
       </div>
     </div>
   );

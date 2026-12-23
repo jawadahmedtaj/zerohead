@@ -25,7 +25,7 @@ Founders switch constantly between durable product tasks and quick 1-on-1 thinki
 
 - **Company tasks and org tree:** Assign work to a lead agent or specialist from the bottom task dock on Home, Tasks, or an agent's page. Agents work in finite runs that always end, and managers can create subtasks for direct reports.
 - **[Personal Assistants](/docs/using-zerohead/assistants):** Ongoing 1-on-1 threads with independent agents inside a company, backed by private agent memory. Any useful reply can be promoted into a tracked company task in one click.
-- **[Standalone Chat](/docs/using-zerohead/chat) (`/chat`):** A continuous 1-on-1 AI chat owned by your install that works even with zero companies, no MCP tools, and an optional read-only company context toggle that clears the harness session cleanly when disconnected.
+- **[Standalone Chat](/docs/using-zerohead/chat) (`/chat`):** Chat independently or connect a company to ask about its memory. The chat has read-only access, and disconnecting starts a fresh session.
 
 ## Build institutional memory that survives across sessions
 

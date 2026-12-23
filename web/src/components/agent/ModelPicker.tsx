@@ -1,15 +1,7 @@
-import { Check, ChevronDown } from "lucide-react";
-import { useEffect, useId, useMemo, useRef, useState } from "react";
-import type { ModelOption } from "../../api/types";
-import { OTHER_CHOICE } from "../../lib/agentSettings";
-import {
-  defaultModelLabel,
-  filterModels,
-  isLargeCatalog,
-  modelLabel,
-  resolveModelOption,
-} from "../../lib/models";
-import { Pick } from "./Pick";
+import { useMemo } from "react";
+import type { AdapterKind, EffortLevel, ModelOption } from "../../api/types";
+import { resolveModelOption } from "../../lib/models";
+import { UnifiedModelSelector } from "../model/UnifiedModelSelector";
 
 export interface ModelPickerValue {
   value: string;
@@ -22,8 +14,14 @@ export interface ModelPickerProps {
   models: readonly ModelOption[];
   draft: ModelPickerValue;
   onChange: (next: ModelPickerValue) => void;
+  /** Harness this catalog belongs to (used for descriptions and favorites persistence). */
+  harness?: AdapterKind;
+  /** Whether this picker represents OpenRouter models. */
+  openrouter?: boolean;
   /** Whether a blank/"Default" option is offered (true for harness models, false for OpenRouter). */
   allowDefault?: boolean;
+  /** Optional custom label for the Default option. */
+  defaultLabel?: string;
   placeholder?: string;
   disabled?: boolean;
   /** Quiet caption under the picker (e.g. subscription source + updated time, or fallback notice). */
@@ -32,16 +30,20 @@ export interface ModelPickerProps {
   refreshing?: boolean;
   /** Optional filter for options that the server would refuse (e.g. Pi + OpenRouter). */
   filterOption?: (id: string) => boolean;
+  /** Optional paired effort state for docked Effort Console. */
+  effort?: EffortLevel | string | null;
+  showEffortPane?: boolean;
+  onEffortChange?: (next: EffortLevel | null) => void;
+  /** Atomic combined callback when the user commits (model, effort) in one click from the docked Effort Console. */
+  onModelAndEffortChange?: (next: ModelPickerValue, effort: EffortLevel | null) => void;
   ariaInvalid?: boolean;
   ariaDescribedBy?: string;
 }
 
 /**
- * Adaptive model selector (`plan/30` §4.1):
- * - Short catalogs: native `<select>` with human labels, optional "Show older models" toggle for
- *   `secondary` models, and "Other model…" at the bottom.
- * - Large catalogs: accessible searchable listbox with instant client-side filtering and
- *   "Other model…" at the bottom.
+ * Unified model selector for agent creation, agent settings, and fallback chains.
+ * Uses `UnifiedModelSelector` for all catalog sizes with descriptions, instant search,
+ * favorites, `Older models ›` disclosure, `Other model…`, and catalog caption + Refresh.
  */
 export function ModelPicker({
   id,
@@ -49,13 +51,20 @@ export function ModelPicker({
   models,
   draft,
   onChange,
+  harness = "claude_code",
+  openrouter = false,
   allowDefault = true,
+  defaultLabel,
   placeholder,
   disabled = false,
   caption,
   onRefresh,
   refreshing = false,
   filterOption,
+  effort,
+  showEffortPane = false,
+  onEffortChange,
+  onModelAndEffortChange,
   ariaInvalid,
   ariaDescribedBy,
 }: ModelPickerProps) {
@@ -63,41 +72,13 @@ export function ModelPicker({
     () => (filterOption ? models.filter((m) => filterOption(m.id)) : [...models]),
     [models, filterOption],
   );
-  const large = isLargeCatalog(visibleModels);
 
-  const primaryModels = useMemo(
-    () => visibleModels.filter((m) => !m.secondary),
-    [visibleModels],
-  );
-  const olderModels = useMemo(
-    () => visibleModels.filter((m) => m.secondary),
-    [visibleModels],
+  const isCustomValue = useMemo(
+    () => draft.value !== "" && resolveModelOption(draft.value, visibleModels) === null,
+    [draft.value, visibleModels],
   );
 
-  // Auto-expand older models if the currently saved model is one of them.
-  const savedInOlder = useMemo(() => {
-    if (!draft.value) return false;
-    const match = resolveModelOption(draft.value, olderModels);
-    return match !== null;
-  }, [draft.value, olderModels]);
-  const [showOlder, setShowOlder] = useState(savedInOlder);
-  useEffect(() => {
-    if (savedInOlder) setShowOlder(true);
-  }, [savedInOlder]);
-
-  const shownInSelect = useMemo(
-    () => (showOlder ? [...primaryModels, ...olderModels] : primaryModels),
-    [primaryModels, olderModels, showOlder],
-  );
-  const resolvedInSelect = useMemo(
-    () => (draft.value !== "" ? resolveModelOption(draft.value, shownInSelect) : null),
-    [draft.value, shownInSelect],
-  );
-  const isCustomInSelect = draft.value !== "" && resolvedInSelect === null;
-
-  const selectDefaultLabel = defaultModelLabel(models);
-
-  const otherInput = (
+  const otherInput =
     draft.other !== null ? (
       <>
         <label className="line-sub" htmlFor={`${id}-other`}>
@@ -117,8 +98,7 @@ export function ModelPicker({
           disabled={disabled}
         />
       </>
-    ) : null
-  );
+    ) : null;
 
   const captionRow =
     caption || onRefresh ? (
@@ -137,280 +117,58 @@ export function ModelPicker({
       </div>
     ) : null;
 
-  if (!large) {
-    const selectValue =
-      draft.other !== null
-        ? OTHER_CHOICE
-        : resolvedInSelect
-          ? resolvedInSelect.option.id
-          : draft.value;
-    const resolvedOwnLabel = isCustomInSelect
-      ? modelLabel(draft.value, models)
-      : "";
-    return (
-      <>
-        <Pick
-          id={id}
-          value={selectValue}
-          onChange={(e) =>
-            onChange(
-              e.target.value === OTHER_CHOICE
-                ? { value: draft.value, other: isCustomInSelect ? draft.value : "" }
-                : { value: e.target.value, other: null },
-            )
-          }
-          disabled={disabled}
-          aria-invalid={ariaInvalid}
-          aria-describedby={ariaDescribedBy}
-        >
-          {allowDefault || draft.value === "" ? (
-            <option value="">{allowDefault ? selectDefaultLabel : "Choose a model…"}</option>
-          ) : null}
-          {primaryModels.map((m) => (
-            <option key={m.id} value={m.id}>
-              {m.label}
-            </option>
-          ))}
-          {showOlder && olderModels.length > 0 ? (
-            <optgroup label="Older models">
-              {olderModels.map((m) => (
-                <option key={m.id} value={m.id}>
-                  {m.label}
-                </option>
-              ))}
-            </optgroup>
-          ) : null}
-          {isCustomInSelect ? (
-            <option value={draft.value}>{resolvedOwnLabel}</option>
-          ) : null}
-          <option value={OTHER_CHOICE}>Other model…</option>
-        </Pick>
-        {olderModels.length > 0 ? (
-          <div className="model-older-row">
-            <button
-              type="button"
-              className="line-link"
-              onClick={() => setShowOlder((v) => !v)}
-              disabled={disabled}
-            >
-              {showOlder ? "Hide older models" : `Show older models (${olderModels.length})`}
-            </button>
-          </div>
-        ) : null}
-        {otherInput}
-        {captionRow}
-      </>
-    );
-  }
+  const effectiveDraftValue = draft.other !== null ? draft.other : draft.value;
 
   return (
-    <SearchableModelPicker
-      id={id}
-      label={label}
-      models={models}
-      visibleModels={visibleModels}
-      draft={draft}
-      onChange={onChange}
-      allowDefault={allowDefault}
-      disabled={disabled}
-      ariaInvalid={ariaInvalid}
-      ariaDescribedBy={ariaDescribedBy}
-      otherInput={otherInput}
-      captionRow={captionRow}
-    />
-  );
-}
-
-function SearchableModelPicker({
-  id,
-  label,
-  models,
-  visibleModels,
-  draft,
-  onChange,
-  allowDefault,
-  disabled,
-  ariaInvalid,
-  ariaDescribedBy,
-  otherInput,
-  captionRow,
-}: {
-  id: string;
-  label: string;
-  models: readonly ModelOption[];
-  visibleModels: readonly ModelOption[];
-  draft: ModelPickerValue;
-  onChange: (next: ModelPickerValue) => void;
-  allowDefault: boolean;
-  disabled: boolean;
-  ariaInvalid?: boolean;
-  ariaDescribedBy?: string;
-  otherInput: React.ReactNode;
-  captionRow: React.ReactNode;
-}) {
-  const [open, setOpen] = useState(false);
-  const [query, setQuery] = useState("");
-  const containerRef = useRef<HTMLDivElement>(null);
-  const triggerRef = useRef<HTMLButtonElement>(null);
-  const searchRef = useRef<HTMLInputElement>(null);
-  const listboxId = useId();
-
-  useEffect(() => {
-    if (open) {
-      searchRef.current?.focus();
-    }
-  }, [open]);
-
-  useEffect(() => {
-    if (!open) return;
-    function handleOutside(e: MouseEvent) {
-      if (containerRef.current && !containerRef.current.contains(e.target as Node)) {
-        setOpen(false);
-      }
-    }
-    document.addEventListener("mousedown", handleOutside);
-    return () => document.removeEventListener("mousedown", handleOutside);
-  }, [open]);
-
-  const filtered = useMemo(
-    () => filterModels(visibleModels, query),
-    [visibleModels, query],
-  );
-
-  const defLabel = defaultModelLabel(models);
-  const showDefaultOption =
-    allowDefault && (!query.trim() || defLabel.toLowerCase().includes(query.trim().toLowerCase()));
-
-  const triggerText =
-    draft.other !== null
-      ? "Other model…"
-      : draft.value === ""
-        ? allowDefault
-          ? defLabel
-          : "Choose a model…"
-        : modelLabel(draft.value, models);
-
-  const isQuietTrigger = draft.other === null && draft.value === "" && !allowDefault;
-
-  const isCustomValue =
-    draft.value !== "" && resolveModelOption(draft.value, visibleModels) === null;
-
-  function choose(next: ModelPickerValue) {
-    onChange(next);
-    setOpen(false);
-    setQuery("");
-  }
-
-  return (
-    <div ref={containerRef} className="model-combo">
-      <button
-        ref={triggerRef}
+    <div className="model-combo">
+      <UnifiedModelSelector
         id={id}
-        type="button"
-        className="line-input line-menu"
-        aria-label={`${label}: ${triggerText}`}
-        aria-expanded={open}
-        aria-haspopup="listbox"
-        aria-controls={open ? listboxId : undefined}
-        aria-invalid={ariaInvalid}
-        aria-describedby={ariaDescribedBy}
+        label={label}
+        harness={harness}
+        models={visibleModels}
+        value={effectiveDraftValue}
+        isOther={draft.other !== null}
+        effort={effort}
+        showEffortPane={showEffortPane}
+        allowDefault={allowDefault}
+        defaultLabel={defaultLabel}
+        allowOther
+        openrouter={openrouter}
         disabled={disabled}
-        onClick={() => setOpen((was) => !was)}
-      >
-        <span className={isQuietTrigger ? "line-menu-text line-quiet" : "line-menu-text"}>
-          {triggerText}
-        </span>
-        <ChevronDown aria-hidden="true" />
-      </button>
-
-      {open ? (
-        <div
-          className="model-popover"
-          onKeyDown={(e) => {
-            if (e.key === "Escape") {
-              e.preventDefault();
-              e.stopPropagation();
-              setOpen(false);
-              triggerRef.current?.focus();
-            }
-          }}
-        >
-          <input
-            ref={searchRef}
-            type="search"
-            className="line-input model-search-input"
-            aria-label="Filter models"
-            placeholder="Search models…"
-            autoComplete="off"
-            spellCheck={false}
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === "Enter") {
-                e.preventDefault();
-                e.stopPropagation();
+        variant="field"
+        align="start"
+        ariaInvalid={ariaInvalid}
+        ariaDescribedBy={ariaDescribedBy}
+        onEffortChange={
+          onModelAndEffortChange || onEffortChange
+            ? (nextEffort) => {
+                if (onModelAndEffortChange) {
+                  onModelAndEffortChange(draft, nextEffort);
+                } else {
+                  onEffortChange?.(nextEffort);
+                }
               }
-            }}
-          />
-          <div id={listboxId} role="listbox" aria-label={label} className="model-listbox">
-            {showDefaultOption ? (
-              <button
-                type="button"
-                role="option"
-                aria-selected={draft.other === null && draft.value === ""}
-                className="menu-item model-option"
-                data-current={draft.other === null && draft.value === "" ? "true" : undefined}
-                onClick={() => choose({ value: "", other: null })}
-              >
-                <span className="model-option-label">{defLabel}</span>
-                {draft.other === null && draft.value === "" ? (
-                  <Check className="model-option-check" aria-hidden="true" />
-                ) : null}
-              </button>
-            ) : null}
-            {filtered.map((m) => {
-              const selected = draft.other === null && draft.value === m.id;
-              return (
-                <button
-                  key={m.id}
-                  type="button"
-                  role="option"
-                  aria-selected={selected}
-                  className="menu-item model-option"
-                  data-current={selected ? "true" : undefined}
-                  onClick={() => choose({ value: m.id, other: null })}
-                >
-                  <span className="model-option-label">{m.label}</span>
-                  {selected ? <Check className="model-option-check" aria-hidden="true" /> : null}
-                </button>
-              );
-            })}
-            {filtered.length === 0 && !showDefaultOption ? (
-              <p className="model-empty">No matching models</p>
-            ) : null}
-            <div className="menu-sep" aria-hidden="true" />
-            <button
-              type="button"
-              role="option"
-              aria-selected={draft.other !== null}
-              className="menu-item model-option"
-              data-current={draft.other !== null ? "true" : undefined}
-              onClick={() =>
-                choose({
-                  value: draft.value,
-                  other: isCustomValue ? draft.value : "",
-                })
-              }
-            >
-              <span className="model-option-label">Other model…</span>
-              {draft.other !== null ? (
-                <Check className="model-option-check" aria-hidden="true" />
-              ) : null}
-            </button>
-          </div>
-        </div>
-      ) : null}
-
+            : undefined
+        }
+        onSelect={(selection) => {
+          if (selection.other) {
+            onChange({
+              value: draft.value,
+              other: draft.other !== null ? draft.other : isCustomValue ? draft.value : "",
+            });
+            return;
+          }
+          const nextDraft: ModelPickerValue = { value: selection.modelId, other: null };
+          if (selection.effort !== undefined && onModelAndEffortChange) {
+            onModelAndEffortChange(nextDraft, selection.effort);
+            return;
+          }
+          onChange(nextDraft);
+          if (selection.effort !== undefined && onEffortChange) {
+            onEffortChange(selection.effort);
+          }
+        }}
+      />
       {otherInput}
       {captionRow}
     </div>

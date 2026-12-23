@@ -294,20 +294,27 @@ for (const vp of VIEWPORTS) {
       await expect(line("Allowed tools")).toHaveCount(0);
       await shoot(page, vp, "pickers-closed");
 
-      // Model: the tool's default first, its models, and Other model… last, which opens a field
-      // for any id. A saved id that is on no list is in the menu as itself, chosen.
+      // Model: the unified selector offers the tool's default first, its models with guidance,
+      // and Other model… last, which opens a field for any id.
       await line("Model").click();
       const model = main.getByLabel("Model", { exact: true });
-      const models = await model.locator("option").allTextContents();
-      expect(models[0]).toBe("Default (Claude Opus)");
-      expect(models).toContain("Claude Sonnet");
-      expect(models.at(-1)).toBe("Other model…");
+      await expect(model).toContainText("Default (Claude Opus)");
+      await model.click();
+      const modelList = page.getByRole("listbox", { name: "Model" });
+      await expect(modelList).toBeVisible();
+      const modelLabels = await modelList
+        .locator(".ems-option-label, .ems-utility-btn[role='option']")
+        .allTextContents();
+      expect(modelLabels[0]).toBe("Default");
+      expect(modelLabels).toContain("Claude Sonnet");
+      expect(modelLabels.at(-1)).toBe("Other model…");
       await shoot(page, vp, "picker-model-field");
-      await model.selectOption("opus");
+      await modelList.getByRole("option", { name: /^Claude Opus/ }).click();
       await save().click();
       await expect(line("Model")).toContainText("Claude Opus");
       await line("Model").click();
-      await model.selectOption({ label: "Other model…" });
+      await main.getByLabel("Model", { exact: true }).click();
+      await page.getByRole("listbox", { name: "Model" }).getByRole("option", { name: /^Other model…/ }).click();
       const otherModel = main.getByLabel("Other model", { exact: true });
       await expect(otherModel).toBeFocused();
       await otherModel.fill("claude-own-model-1");
@@ -315,7 +322,7 @@ for (const vp of VIEWPORTS) {
       await otherModel.press("Enter");
       await expect(line("Model")).toContainText("claude-own-model-1");
       await line("Model").click();
-      await expect(model).toHaveValue("claude-own-model-1");
+      await expect(main.getByLabel("Model", { exact: true })).toContainText("claude-own-model-1");
       await page.keyboard.press("Escape");
       await expect(line("Model")).toBeFocused();
 
@@ -401,7 +408,7 @@ for (const vp of VIEWPORTS) {
         await openSection(page, vp.isPhone, "Tasks");
         await openNewTaskForm(page);
         const taskDialog = page.getByRole("dialog");
-        await taskDialog.getByLabel("Title").fill(title);
+        await taskDialog.getByLabel("Title", { exact: true }).fill(title);
         await taskDialog.getByLabel("Assignee", { exact: true }).selectOption({ label: agent });
         await taskDialog.getByText("More options").click();
         await taskDialog.getByLabel("Project", { exact: true }).selectOption({ label: "Core Platform" });

@@ -10,16 +10,19 @@ import {
   useMarkAllInboxRead,
   useMarkInboxRead,
   useRejectMemoryProposal,
+  useUiBlocks,
 } from "../api/hooks";
 import { useApi } from "../api/provider";
 import { hasInbox, hasManagedBrowser, hasSkills } from "../api/serverInfo";
-import type { CompanyId, InboxItem } from "../api/types";
+import type { CompanyId, InboxItem, UiBlockRecord } from "../api/types";
 import { SafeMarkdown } from "../components/memory/SafeMarkdown";
 import { RunFeedbackBar } from "../components/skills/RunFeedbackBar";
 import { ErrorState, InlineAlert, OfflineState } from "../components/ui";
+import { UiBlockStream } from "../components/ui-blocks";
 import { VoiceDictateButton } from "../components/voice/VoiceDictateButton";
 import { formatErrorMessage } from "../lib/errors";
 import { formatRelativeTime } from "../lib/format";
+import { useNow } from "../lib/useNow";
 import {
   INBOX_KIND_LABEL,
   cleanInboxText,
@@ -38,7 +41,19 @@ import { agentNameOf } from "./RoutinesPage";
  */
 export function InboxPage() {
   const { activeCompanyId, connection, reconnectNow } = useApi();
+  const now = useNow(true, 30_000);
   const inbox = useInbox(activeCompanyId);
+  const uiBlocksQuery = useUiBlocks(activeCompanyId);
+  const uiBlocksByInboxId = useMemo(() => {
+    const map = new Map<string, UiBlockRecord[]>();
+    for (const block of uiBlocksQuery.data ?? []) {
+      if (!block.inbox_item_id) continue;
+      const list = map.get(block.inbox_item_id);
+      if (list) list.push(block);
+      else map.set(block.inbox_item_id, [block]);
+    }
+    return map;
+  }, [uiBlocksQuery.data]);
   const browserSessions = useBrowserSessions(
     activeCompanyId,
     hasManagedBrowser(connection.server) && activeCompanyId !== null,
@@ -199,10 +214,14 @@ export function InboxPage() {
       needsAnswer: isNeeds,
       title: displayTitle,
     });
+    const itemUiBlocks = uiBlocksByInboxId.get(item.id) ?? [];
+    const hasActiveDecisionCard =
+      isNeeds &&
+      itemUiBlocks.some((b) => b.status === "active" && b.kind === "decision_card");
     const hasFeedbackBar =
       hasSkills(connection.server) && Boolean(item.run_id && item.kind !== "skill_proposal");
-    const hasDetails = truncated || hasFeedbackBar;
-    const isExpanded = Boolean(expanded[item.id]);
+    const hasDetails = truncated || hasFeedbackBar || itemUiBlocks.length > 0;
+    const isExpanded = expanded[item.id] ?? hasActiveDecisionCard;
 
     return (
       <li
@@ -263,6 +282,13 @@ export function InboxPage() {
                 <SafeMarkdown content={displayBody} className="needs-md" />
               </div>
             ) : null}
+            {itemUiBlocks.length > 0 ? (
+              <UiBlockStream
+                blocks={itemUiBlocks}
+                scope={{ kind: "company", companyId }}
+                now={now}
+              />
+            ) : null}
             {hasFeedbackBar && item.run_id ? (
               <RunFeedbackBar
                 runId={item.run_id}
@@ -276,7 +302,7 @@ export function InboxPage() {
           </div>
         ) : null}
 
-        {canAnswerInline && item.kind === "decision" && (item.options?.length ?? 0) > 0 ? (
+        {canAnswerInline && !hasActiveDecisionCard && item.kind === "decision" && (item.options?.length ?? 0) > 0 ? (
           <div className="inbox-options" role="group" aria-label={`Options for ${displayTitle}`}>
             {item.options!.map((option) => (
               <button
@@ -292,7 +318,7 @@ export function InboxPage() {
           </div>
         ) : null}
 
-        {canAnswerInline && (item.kind === "question" || item.kind === "action_needed") ? (
+        {canAnswerInline && !hasActiveDecisionCard && (item.kind === "question" || item.kind === "action_needed") ? (
           <InboxReplyForm
             companyId={activeCompanyId}
             item={item}
@@ -358,7 +384,10 @@ export function InboxPage() {
                 aria-expanded={isExpanded}
                 aria-controls={`inbox-details-${item.id}`}
                 onClick={() =>
-                  setExpanded((prev) => ({ ...prev, [item.id]: !prev[item.id] }))
+                  setExpanded((prev) => ({
+                    ...prev,
+                    [item.id]: !(prev[item.id] ?? hasActiveDecisionCard),
+                  }))
                 }
               >
                 {isExpanded ? "Hide details" : "Details"}

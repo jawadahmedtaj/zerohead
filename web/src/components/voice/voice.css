@@ -277,8 +277,8 @@
 @media (max-width: 599px), (pointer: coarse) {
   .voice-dictate-btn,
   .voice-dictate[data-variant="field"] .voice-dictate-btn {
-    width: 40px;
-    height: 40px;
+    width: 44px;
+    height: 44px;
   }
 
   .voice-dictate-ctrl {

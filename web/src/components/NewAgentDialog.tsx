@@ -11,12 +11,15 @@ import {
   type KeyboardEvent,
 } from "react";
 import { Link, useNavigate } from "react-router";
+import { useApi } from "../api/provider";
+import { hasModelCatalog } from "../api/serverInfo";
 import type {
   AdapterKind,
   Agent,
   AgentId,
   AgentsCreateParams,
   CompanyId,
+  EffortLevel,
   HarnessInfo,
   OpenRouterModelsResult,
   Project,
@@ -31,7 +34,7 @@ import {
   configForOpenRouter,
   slugProblem,
 } from "../lib/openrouter";
-import { fallbackOpenRouterCatalog, openRouterCatalogCaption } from "../lib/models";
+import { fallbackOpenRouterCatalog, openRouterCatalogCaption, validEffortLevels } from "../lib/models";
 import { ModelPicker } from "./agent/ModelPicker";
 import { ToolIcon } from "./agent/toolIcons";
 import { AgentFace } from "./AgentFace";
@@ -194,6 +197,8 @@ function NewAgentDialogBody({
   refreshingOpenRouterModels = false,
 }: NewAgentDialogProps) {
   const navigate = useNavigate();
+  const { connection } = useApi();
+  const canModelCatalog = hasModelCatalog(connection.server);
   const { setUnsavedGuard, confirmLeave } = useUnsavedGuard();
   const reducedMotion = useReducedMotion();
   const onClose = useCallback(() => onOpenChange(false), [onOpenChange]);
@@ -250,6 +255,7 @@ function NewAgentDialogBody({
   const [picked, setPicked] = useState<string | null>(null);
   const [model, setModel] = useState("");
   const [modelOther, setModelOther] = useState<string | null>(null);
+  const [openRouterEffort, setOpenRouterEffort] = useState<EffortLevel | null>(null);
   const [waitFirst, setWaitFirst] = useState(false);
   const [through, setThrough] = useState<AdapterKind | null>(null);
   const [reportsTo, setReportsTo] = useState<string>(firstRootId);
@@ -316,7 +322,10 @@ function NewAgentDialogBody({
   const selectedToolInfo = onOpenRouter
     ? null
     : (connectedTools.find((h) => h.harness === chosenAdapter) ?? null);
-  const effectiveOpenRouterCatalog = openRouterCatalog ?? fallbackOpenRouterCatalog();
+  const effectiveOpenRouterCatalog =
+    openRouterCatalog && openRouterCatalog.models.length > 0
+      ? openRouterCatalog
+      : fallbackOpenRouterCatalog();
   const effectiveModel = modelOther !== null ? modelOther : model;
   const modelProblem = onOpenRouter ? slugProblem(effectiveModel.trim()) : null;
   // Only a tool on the list has a limit line: not the fallback.
@@ -526,13 +535,19 @@ function NewAgentDialogBody({
     sending.current = true;
     setError(null);
     try {
+      const openRouterConfig = onOpenRouter
+        ? {
+            ...configForOpenRouter(chosenAdapter, effectiveModel),
+            ...(canModelCatalog && openRouterEffort ? { effort: openRouterEffort } : {}),
+          }
+        : undefined;
       const agent = await onCreate({
         company_id: companyId,
         name: name.trim(),
         title: roleSentence.trim(),
         ...(manager ? { reports_to: manager.id } : {}),
         adapter: chosenAdapter,
-        ...(onOpenRouter ? { adapter_config: configForOpenRouter(chosenAdapter, effectiveModel) } : {}),
+        ...(openRouterConfig ? { adapter_config: openRouterConfig } : {}),
         trust: "trusted",
         ...(independent ? { independent: true } : {}),
         ...(introduces ? { introduce: true } : {}),
@@ -871,11 +886,26 @@ function NewAgentDialogBody({
                                   <ModelPicker
                                     id="onboard-agent-model"
                                     label="Model"
+                                    harness={router.harness}
+                                    openrouter
                                     models={effectiveOpenRouterCatalog.models}
                                     draft={{ value: model, other: modelOther }}
+                                    effort={openRouterEffort}
+                                    showEffortPane={canModelCatalog}
                                     onChange={(next) => {
                                       setModel(next.value);
                                       setModelOther(next.other);
+                                      const nextId = next.other !== null ? next.other.trim() : next.value.trim();
+                                      const nextLevels = validEffortLevels(nextId, effectiveOpenRouterCatalog.models);
+                                      if (openRouterEffort && !nextLevels.includes(openRouterEffort)) {
+                                        setOpenRouterEffort(null);
+                                      }
+                                      setError(null);
+                                    }}
+                                    onModelAndEffortChange={(next, nextEffort) => {
+                                      setModel(next.value);
+                                      setModelOther(next.other);
+                                      setOpenRouterEffort(nextEffort);
                                       setError(null);
                                     }}
                                     allowDefault={false}

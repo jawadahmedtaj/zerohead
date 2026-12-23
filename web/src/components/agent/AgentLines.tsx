@@ -77,6 +77,7 @@ import { ToolNotice } from "../ToolNotice";
 import { Ticked } from "../ui";
 import { useUnsavedGuard } from "../UnsavedGuard";
 import { VoiceDictateButton } from "../voice/VoiceDictateButton";
+import { EffortSliderPopover } from "../model/EffortSliderPopover";
 import { ModelPicker, type ModelPickerValue } from "./ModelPicker";
 import { Pick } from "./Pick";
 import { SecretListEditor } from "./SecretListEditor";
@@ -226,7 +227,7 @@ function OpenLine<T>({
   // A line that goes away (it turned read-only underneath) leaves no guard behind.
   useEffect(() => () => setDirty(false), [setDirty]);
   useEffect(() => {
-    form.current?.querySelector<HTMLElement>("input, select, textarea, .line-menu")?.focus();
+    form.current?.querySelector<HTMLElement>("input, select, textarea, .line-menu, .ems-field-trigger")?.focus();
   }, []);
 
   function change(value: T) {
@@ -946,7 +947,10 @@ export function AgentLines({
 
   const names = savedNames(agent);
   const effectiveHarnessCatalog = modelCatalog ?? fallbackHarnessCatalog(agent.adapter);
-  const effectiveOpenRouterCatalog = openRouterCatalog ?? fallbackOpenRouterCatalog();
+  const effectiveOpenRouterCatalog =
+    openRouterCatalog && openRouterCatalog.models.length > 0
+      ? openRouterCatalog
+      : fallbackOpenRouterCatalog();
   const [effortResetNote, setEffortResetNote] = useState<string | null>(null);
   useEffect(() => {
     setEffortResetNote(null);
@@ -956,29 +960,40 @@ export function AgentLines({
     const stored = config[field.key];
     const hint = () => <Ticked text={field.hint} />;
     if (field.key === "model" && field.input === "choice") {
+      type ModelDraftWithEffort = Picked & {
+        savedEffort: string;
+        effortChoice: "unchanged" | EffortLevel | null;
+      };
       const models = effectiveHarnessCatalog.models;
       const saved = typeof stored === "string" ? stored : "";
       const refused = (value: string) =>
         value === saved ? null : settingProblem(agent.adapter, field, value, savedSettings(now.current));
-      const clean = (draft: Picked): Picked => ({
+      const currentEffort = canModelCatalog ? savedEffortValue(agent.adapter, config) : "";
+      const clean = (draft: ModelDraftWithEffort): ModelDraftWithEffort => ({
         value: draft.other?.trim() || draft.value,
         other: null,
+        savedEffort: draft.savedEffort,
+        effortChoice: draft.effortChoice,
       });
-      const currentEffort = savedEffortValue(agent.adapter, config);
-      const resetNoteFor = (nextModel: string): string | null => {
-        if (!canModelCatalog || !currentEffort || nextModel === saved) return null;
+      const resetNoteFor = (
+        nextModel: string,
+        effortChoice: "unchanged" | EffortLevel | null,
+      ): string | null => {
+        if (!canModelCatalog || effortChoice !== "unchanged" || !currentEffort || nextModel === saved) {
+          return null;
+        }
         const nextLevels = validEffortLevels(nextModel, models);
         if (nextLevels.includes(currentEffort as EffortLevel)) return null;
         return `Effort reset to Default — ${modelLabel(nextModel, models)} does not use ${effortLabel(currentEffort)}.`;
       };
       return (
-        <Line<Picked>
+        <Line<ModelDraftWithEffort>
           key={field.key}
           {...line}
           id={`setting-${field.key}`}
           label={field.label}
           shown={saved !== "" ? <span>{modelLabel(saved, models)}</span> : quiet(modelLabel("", models))}
-          saved={{ value: saved, other: null }}
+          saved={{ value: saved, other: null, savedEffort: currentEffort, effortChoice: "unchanged" }}
           clean={clean}
           check={(draft) => {
             if (draft.other !== null && draft.other.trim() === "") return field.otherEmpty;
@@ -988,9 +1003,28 @@ export function AgentLines({
             <ModelPicker
               id={id}
               label={field.label}
+              harness={agent.adapter}
               models={models}
-              draft={draft}
-              onChange={set}
+              draft={{ value: draft.value, other: draft.other }}
+              effort={
+                draft.effortChoice !== "unchanged"
+                  ? draft.effortChoice
+                  : (draft.savedEffort || null)
+              }
+              showEffortPane={canModelCatalog}
+              onChange={(next) => {
+                const nextId = next.other !== null ? next.other.trim() : next.value;
+                const nextLevels = validEffortLevels(nextId, models);
+                const keepEffort: "unchanged" | EffortLevel | null =
+                  draft.effortChoice !== "unchanged" &&
+                  (draft.effortChoice === null || nextLevels.includes(draft.effortChoice))
+                    ? draft.effortChoice
+                    : "unchanged";
+                set({ ...draft, ...next, effortChoice: keepEffort });
+              }}
+              onModelAndEffortChange={(next, nextEffort) =>
+                set({ ...draft, ...next, effortChoice: nextEffort })
+              }
               allowDefault={!refused("")}
               placeholder={field.placeholder}
               disabled={busy}
@@ -1002,11 +1036,15 @@ export function AgentLines({
           )}
           hint={(draft) => {
             const nextModel = clean(draft).value;
-            const note = resetNoteFor(nextModel);
+            const note = resetNoteFor(nextModel, draft.effortChoice);
             const missing = models.map((m) => refused(m.id)).find(Boolean) ?? refused("");
             return (
               <>
-                {note ? (
+                {draft.effortChoice !== "unchanged" ? (
+                  <p className="line-note" role="status">
+                    Effort will also save as {draft.effortChoice ? effortLabel(draft.effortChoice) : "Default"}.
+                  </p>
+                ) : note ? (
                   <p className="line-note" role="status">
                     {note}
                   </p>
@@ -1018,12 +1056,16 @@ export function AgentLines({
               </>
             );
           }}
-          save={({ value }) => {
-            const note = resetNoteFor(value);
+          save={({ value, effortChoice }) => {
+            const note = resetNoteFor(value, effortChoice);
             return settingsWith((settings) => {
               if (value === "") delete settings[field.key];
               else settings[field.key] = value;
-              if (note) {
+              if (canModelCatalog && effortChoice !== "unchanged") {
+                if (effortChoice === null) delete settings.effort;
+                else settings.effort = effortChoice;
+                if (agent.adapter === "pi") delete settings.thinking;
+              } else if (note) {
                 delete settings.effort;
                 if (agent.adapter === "pi") delete settings.thinking;
               }
@@ -1064,17 +1106,18 @@ export function AgentLines({
           saved={savedEffort}
           clean={(draft) => draft.trim()}
           field={({ draft, set, id, busy }) => (
-            <Pick id={id} value={draft} onChange={(e) => set(e.target.value)} disabled={busy}>
-              <option value="">{defLabel}</option>
-              {levels.map((level) => (
-                <option key={level} value={level}>
-                  {effortLabel(level)}
-                </option>
-              ))}
-              {savedEffort !== "" && !levels.includes(savedEffort as EffortLevel) ? (
-                <option value={savedEffort}>{effortLabel(savedEffort)}</option>
-              ) : null}
-            </Pick>
+            <EffortSliderPopover
+              id={id}
+              variant="field"
+              align="start"
+              value={draft || null}
+              levels={levels}
+              defaultEffort={effectiveModel?.default_effort ?? null}
+              defaultLabel={defLabel}
+              modelName={modelLabel(activeModelId, activeModels)}
+              onChange={(next) => set(next ?? "")}
+              disabled={busy}
+            />
           )}
           hint={() => (
             <>
@@ -1810,7 +1853,12 @@ export function AgentLines({
             }
           />
           {offersOpenRouter ? (
-            <Line<{ on: boolean; model: ModelPickerValue }>
+            <Line<{
+              on: boolean;
+              model: ModelPickerValue;
+              savedEffort: string;
+              effortChoice: "unchanged" | EffortLevel | null;
+            }>
               {...line}
               id="openrouter"
               label="Use OpenRouter"
@@ -1822,10 +1870,20 @@ export function AgentLines({
                   quiet("Off")
                 )
               }
-              saved={{ on: slug !== null, model: { value: savedModel, other: null } }}
+              saved={{
+                on: slug !== null,
+                model: { value: savedModel, other: null },
+                savedEffort: canModelCatalog ? savedEffortValue(agent.adapter, config) : "",
+                effortChoice: "unchanged",
+              }}
               clean={(draft) => {
                 const raw = draft.model.other !== null ? draft.model.other.trim() : draft.model.value.trim();
-                return { on: draft.on, model: { value: raw, other: null } };
+                return {
+                  on: draft.on,
+                  model: { value: raw, other: null },
+                  savedEffort: draft.savedEffort,
+                  effortChoice: draft.on ? draft.effortChoice : "unchanged",
+                };
               }}
               check={(draft) => {
                 if (!draft.on) return null;
@@ -1841,7 +1899,16 @@ export function AgentLines({
                     // Off hides the model, and a hidden field holds nothing: what was typed
                     // there is neither saved nor counted as a change.
                     onChange={(on) =>
-                      set(on ? { ...draft, on } : { on, model: { value: savedModel, other: null } })
+                      set(
+                        on
+                          ? { ...draft, on }
+                          : {
+                              on,
+                              model: { value: savedModel, other: null },
+                              savedEffort: draft.savedEffort,
+                              effortChoice: "unchanged",
+                            },
+                      )
                     }
                     disabled={busy}
                   />
@@ -1853,9 +1920,33 @@ export function AgentLines({
                       <ModelPicker
                         id={`${id}-model`}
                         label="OpenRouter model"
+                        harness={agent.adapter}
+                        openrouter
                         models={effectiveOpenRouterCatalog.models}
                         draft={draft.model}
-                        onChange={(model) => set({ ...draft, model })}
+                        effort={
+                          draft.effortChoice !== "unchanged"
+                            ? draft.effortChoice
+                            : (draft.savedEffort || null)
+                        }
+                        showEffortPane={canModelCatalog}
+                        onChange={(model) => {
+                          const nextId = model.other !== null ? model.other.trim() : model.value;
+                          const nextLevels = validEffortLevels(nextId, effectiveOpenRouterCatalog.models);
+                          const keepEffort: "unchanged" | EffortLevel | null =
+                            draft.effortChoice !== "unchanged" &&
+                            (draft.effortChoice === null || nextLevels.includes(draft.effortChoice))
+                              ? draft.effortChoice
+                              : "unchanged";
+                          set({
+                            ...draft,
+                            model,
+                            effortChoice: keepEffort,
+                          });
+                        }}
+                        onModelAndEffortChange={(model, nextEffort) =>
+                          set({ ...draft, model, effortChoice: nextEffort })
+                        }
                         allowDefault={false}
                         placeholder="anthropic/claude-sonnet-4-5"
                         disabled={busy}
@@ -1867,21 +1958,44 @@ export function AgentLines({
                   ) : null}
                 </>
               )}
-              hint={(draft) =>
-                draft.on && !ownKey && openRouter?.keySet === false ? (
-                  <p data-testid="openrouter-key-notice">
-                    No OpenRouter key is set, so this agent will wait.{" "}
-                    <Link to={OPENROUTER_SETTINGS_PATH} className="line-link">
-                      Add your OpenRouter key in Settings
-                    </Link>
-                  </p>
-                ) : null
-              }
+              hint={(draft) => (
+                <>
+                  {draft.on && draft.effortChoice !== "unchanged" ? (
+                    <p className="line-note" role="status">
+                      Effort will also save as {draft.effortChoice ? effortLabel(draft.effortChoice) : "Default"}.
+                    </p>
+                  ) : null}
+                  {draft.on && !ownKey && openRouter?.keySet === false ? (
+                    <p data-testid="openrouter-key-notice">
+                      No OpenRouter key is set, so this agent will wait.{" "}
+                      <Link to={OPENROUTER_SETTINGS_PATH} className="line-link">
+                        Add your OpenRouter key in Settings
+                      </Link>
+                    </p>
+                  ) : null}
+                </>
+              )}
               save={(value) => {
                 const settings = savedSettings(now.current);
                 if (value.on) {
+                  const nextSettings = configForOpenRouter(agent.adapter, value.model.value, settings);
+                  if (canModelCatalog && value.effortChoice !== "unchanged") {
+                    if (value.effortChoice === null) delete nextSettings.effort;
+                    else nextSettings.effort = value.effortChoice;
+                    if (agent.adapter === "pi") delete nextSettings.thinking;
+                  } else if (canModelCatalog) {
+                    const prevEffort = savedEffortValue(agent.adapter, settings);
+                    const nextLevels = validEffortLevels(
+                      value.model.value,
+                      effectiveOpenRouterCatalog.models,
+                    );
+                    if (prevEffort && !nextLevels.includes(prevEffort as EffortLevel)) {
+                      delete nextSettings.effort;
+                      if (agent.adapter === "pi") delete nextSettings.thinking;
+                    }
+                  }
                   return onUpdate({
-                    adapter_config: configForOpenRouter(agent.adapter, value.model.value, settings),
+                    adapter_config: nextSettings,
                   });
                 }
                 // Off: the tool's own provider and model again.

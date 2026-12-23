@@ -267,7 +267,7 @@ export function RunFeedbackBar({
                 type="text"
                 value={name}
                 onChange={(e) => setName(e.target.value)}
-                className="w-full rounded-md border border-[var(--border)] bg-[var(--bg)] px-2.5 py-1.5 text-sm text-[var(--text)]"
+                className="min-h-11 w-full rounded-md border border-[var(--border)] bg-[var(--bg)] px-2.5 py-1.5 text-base text-[var(--text)] sm:min-h-9 sm:text-sm"
                 required
               />
             </label>
@@ -277,7 +277,7 @@ export function RunFeedbackBar({
                 type="text"
                 value={slug}
                 onChange={(e) => setSlug(e.target.value)}
-                className="w-full rounded-md border border-[var(--border)] bg-[var(--bg)] px-2.5 py-1.5 font-mono text-sm text-[var(--text)]"
+                className="min-h-11 w-full rounded-md border border-[var(--border)] bg-[var(--bg)] px-2.5 py-1.5 font-mono text-base text-[var(--text)] sm:min-h-9 sm:text-sm"
                 required
               />
             </label>
@@ -288,7 +288,7 @@ export function RunFeedbackBar({
               type="text"
               value={whenToUse}
               onChange={(e) => setWhenToUse(e.target.value)}
-              className="w-full rounded-md border border-[var(--border)] bg-[var(--bg)] px-2.5 py-1.5 text-sm text-[var(--text)]"
+              className="min-h-11 w-full rounded-md border border-[var(--border)] bg-[var(--bg)] px-2.5 py-1.5 text-base text-[var(--text)] sm:min-h-9 sm:text-sm"
             />
           </label>
           <div className="block space-y-1 text-xs text-[var(--text-secondary)]">
@@ -310,7 +310,7 @@ export function RunFeedbackBar({
               rows={5}
               value={body}
               onChange={(e) => setBody(e.target.value)}
-              className="w-full rounded-md border border-[var(--border)] bg-[var(--bg)] px-2.5 py-1.5 font-mono text-xs text-[var(--text)]"
+              className="w-full rounded-md border border-[var(--border)] bg-[var(--bg)] px-2.5 py-1.5 font-mono text-base text-[var(--text)] sm:text-xs"
             />
           </div>
           <div className="flex flex-wrap items-center gap-2">
@@ -322,6 +322,7 @@ export function RunFeedbackBar({
                 type="button"
                 variant="secondary"
                 size="sm"
+                className="max-w-full whitespace-normal text-left [overflow-wrap:anywhere]"
                 disabled={createTask.isPending}
                 onClick={() => void handleAskAgentToDraft()}
               >
@@ -340,16 +341,16 @@ export function RunFeedbackBar({
           onSubmit={(e) => void handleAskAgentToFix(e)}
           className="space-y-2 rounded-lg border border-[var(--border)] bg-[var(--surface)] p-3"
         >
-          <p className="text-xs font-medium text-[var(--text)]">
+          <p className="text-xs font-medium text-[var(--text)] [overflow-wrap:anywhere]">
             {agentName ?? "This run"} read {usedSkills.length === 1 ? "this skill" : "these skills"}:
           </p>
           <div className="flex flex-wrap items-center gap-2">
             {usedSkills.map((u) => (
-              <div key={u.id} className="flex items-center gap-2">
+              <div key={u.id} className="flex max-w-full flex-wrap items-center gap-2">
                 <button
                   type="button"
                   onClick={() => setSelectedSkillPath(u.skill_path)}
-                  className={`rounded-md border px-2 py-1 font-mono text-xs ${
+                  className={`inline-flex min-h-11 max-w-full items-center rounded-md border px-2.5 py-1 text-left font-mono text-xs [overflow-wrap:anywhere] sm:min-h-8 ${
                     effectiveFixPath === u.skill_path
                       ? "border-[var(--text)] bg-[var(--accent-soft)] text-[var(--text)]"
                       : "border-[var(--border)] text-[var(--text-secondary)]"
@@ -359,7 +360,7 @@ export function RunFeedbackBar({
                 </button>
                 <Link
                   to={`${skillLinkBase}/${encodeURIComponent(u.skill_path)}`}
-                  className="text-xs text-[var(--text-secondary)] underline"
+                  className="inline-flex min-h-11 items-center text-xs text-[var(--text-secondary)] underline sm:min-h-8"
                 >
                   {u.skill_path.startsWith("external/") ? "View skill" : "Edit inline"}
                 </Link>
@@ -398,11 +399,17 @@ export function RunFeedbackBar({
                   placeholder="e.g. Never quote pricing in the first email"
                   value={fixNote}
                   onChange={(e) => setFixNote(e.target.value)}
-                  className="w-full rounded-md border border-[var(--border)] bg-[var(--bg)] px-2.5 py-1.5 text-sm text-[var(--text)]"
+                  className="min-h-11 w-full rounded-md border border-[var(--border)] bg-[var(--bg)] px-2.5 py-1.5 text-base text-[var(--text)] sm:min-h-9 sm:text-sm"
                 />
               </div>
-              <div className="flex items-center gap-2">
-                <Button type="submit" variant="primary" size="sm" disabled={createTask.isPending}>
+              <div className="flex flex-wrap items-center gap-2">
+                <Button
+                  type="submit"
+                  variant="primary"
+                  size="sm"
+                  className="max-w-full whitespace-normal text-left [overflow-wrap:anywhere]"
+                  disabled={createTask.isPending}
+                >
                   Ask {agentName ?? "agent"} to update skill
                 </Button>
                 <Button type="button" variant="ghost" size="sm" onClick={() => setMode("idle")}>

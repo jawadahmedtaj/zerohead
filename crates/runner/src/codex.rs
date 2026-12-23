@@ -137,6 +137,11 @@ fn arguments(spec: &RunSpec, config: &Config) -> Result<Vec<String>, RunnerError
     let resume = spec.resume_session.as_deref();
     let mut args = vec!["exec".to_owned()];
     if resume.is_some() {
+        // The sandbox flag belongs to exec, before the resume subcommand. Reassert
+        // the chat sandbox even if the saved session or local defaults differ.
+        if spec.is_standalone_chat() {
+            args.extend(["--sandbox".to_owned(), "read-only".to_owned()]);
+        }
         args.push("resume".to_owned());
     }
     args.push("--json".to_owned());
@@ -165,6 +170,9 @@ fn arguments(spec: &RunSpec, config: &Config) -> Result<Vec<String>, RunnerError
         args.push("--dangerously-bypass-approvals-and-sandbox".to_owned());
     } else if resume.is_none() {
         args.extend(["--sandbox".to_owned(), sandbox_mode(config)?.to_owned()]);
+    }
+    if spec.is_standalone_chat() {
+        args.extend(["-c".to_owned(), "features.shell_tool=false".to_owned()]);
     }
     if let Some(mcp) = &spec.mcp {
         args.extend([
@@ -241,6 +249,24 @@ mod tests {
     fn line(spec: &RunSpec, config: Value) -> Vec<String> {
         let config = parse_config(&config).unwrap();
         arguments(spec, &config).unwrap()
+    }
+
+    #[test]
+    fn resumed_chat_keeps_read_only_sandbox_and_disables_shell() {
+        let mut chat = spec();
+        chat.agent_id = "standalone-chat:example".into();
+        chat.resume_session = Some("session".into());
+        chat.mcp = Some(McpEndpoint {
+            url: "http://localhost/mcp".into(),
+            token: "secret".into(),
+        });
+        let args = line(&chat, serde_json::json!({"sandbox":"read-only"}));
+        assert!(args.iter().any(|arg| arg == "features.shell_tool=false"));
+        assert_eq!(&args[..4], ["exec", "--sandbox", "read-only", "resume"]);
+        assert!(
+            args.iter()
+                .any(|arg| arg.starts_with("mcp_servers.zerohead.url="))
+        );
     }
 
     #[test]
