@@ -554,16 +554,13 @@ test("Tasks and one task dock their box at the bottom and start where Home does"
     await page.setViewportSize({ width: 360, height: 780 });
     await page.goto(`${server.baseUrl}/tasks/${task.id}`);
     await expect(main(page).getByRole("heading", { level: 1, name: "Short task" })).toBeVisible();
-    await page.getByTestId("workspace-pane").evaluate((el) => {
-      el.scrollTop = 0;
-    });
     const phone = await page.evaluate(() => {
       const box = document.querySelector("main .write")!.getBoundingClientRect();
       const bar = document.querySelector('nav[aria-label="Primary navigation"]')!.getBoundingClientRect();
       return { boxBottom: box.bottom, barTop: bar.top };
     });
     expect(phone.boxBottom).toBeLessThanOrEqual(phone.barTop);
-    expect(phone.barTop - phone.boxBottom).toBeLessThan(90);
+    expect(phone.barTop - phone.boxBottom).toBeLessThan(40);
     watch.assertClean();
   } finally {
     await context.close();

@@ -125,8 +125,41 @@
 }
 
 @media (min-width: 960px) {
+  .settings-page {
+    height: 100%;
+    min-height: 0;
+    overflow: hidden;
+  }
+
+  .settings-shell {
+    height: 100%;
+    min-height: 0;
+    overflow: hidden;
+  }
+
+  .settings-grid {
+    height: 100%;
+    min-height: 0;
+    grid-template-rows: minmax(0, 1fr);
+    align-items: stretch;
+    overflow: hidden;
+  }
+
+  .settings-nav {
+    position: static;
+    align-self: start;
+    min-height: 0;
+    max-height: 100%;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+  }
+
   .settings-content {
-    max-height: calc(100dvh - 220px);
+    align-self: stretch;
+    min-height: 0;
+    max-height: 100%;
+    overflow-y: auto;
+    overscroll-behavior: contain;
   }
 }
 
@@ -182,6 +215,13 @@
 }
 
 @media (max-width: 959.98px) {
+  .settings-page,
+  .settings-shell,
+  .settings-grid {
+    height: auto;
+    overflow: visible;
+  }
+
   .settings-shell {
     padding: 22px 24px 40px;
   }
@@ -220,6 +260,7 @@
   }
 
   .settings-content {
+    max-height: none;
     overflow: visible;
     padding-right: 0;
   }

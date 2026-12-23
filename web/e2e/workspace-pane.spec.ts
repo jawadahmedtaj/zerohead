@@ -178,8 +178,7 @@ test("Workspace pane scrolling stays isolated across shell routes", async ({ pag
         for (const { width, height, isPhone } of VIEWPORTS) {
           await test.step(`${design}/${theme} ${width}x${height}`, async () => {
             await page.setViewportSize({ width, height });
-            const desktopSettingsHeight = !isPhone && height > 340 ? 260 : height;
-            if (!isPhone) await page.setViewportSize({ width, height: desktopSettingsHeight });
+            if (!isPhone) await page.setViewportSize({ width, height: 520 });
 
             await page.goto(`${server.baseUrl}/settings/tools`);
             await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
@@ -191,6 +190,7 @@ test("Workspace pane scrolling stays isolated across shell routes", async ({ pag
               const settingsNav = page.locator(".settings-nav");
               const settingsContent = page.locator(".settings-content");
               const pane = page.getByTestId("workspace-pane");
+              const main = page.locator(".main");
               await expect(settingsShell).toBeVisible();
               await expect(settingsNav).toBeVisible();
               await expect(settingsContent).toBeVisible();
@@ -211,32 +211,36 @@ test("Workspace pane scrolling stays isolated across shell routes", async ({ pag
               expect(contentLeft, "settings content should stay inside shell").toBeGreaterThanOrEqual(shellLeft - 1);
               expect(contentRight, "settings content should stay inside shell").toBeLessThanOrEqual(shellRight + 1);
               const contentMax = await settingsContent.evaluate((el) => Math.max(0, el.scrollHeight - el.clientHeight));
+              expect(contentMax, "Desktop settings content must overflow at 1280x520").toBeGreaterThan(0);
               await settingsContent.hover();
               await page.waitForTimeout(80);
               const beforePane = await scrollTop(pane);
               const beforeContent = await scrollTop(settingsContent);
+              const beforeNav = await scrollTop(settingsNav);
               const navBeforeY = (await settingsNav.boundingBox())?.y ?? 0;
+              const navBeforeX = (await settingsNav.boundingBox())?.x ?? 0;
+              const mainBefore = await main.boundingBox();
+              const shellBefore = await settingsShell.boundingBox();
               await page.mouse.wheel(0, 600);
-              if (contentMax > 0) {
-                await expect.poll(() => scrollTop(settingsContent), {
-                  timeout: 12_000,
-                  message: "Settings content column should scroll on desktop",
-                }).toBeGreaterThan(beforeContent);
-              } else {
-                await page.waitForTimeout(80);
-                expect(
-                  await scrollTop(settingsContent),
-                  "Short desktop settings content should stay still when it fits",
-                ).toBe(beforeContent);
-              }
+              await expect.poll(() => scrollTop(settingsContent), {
+                timeout: 12_000,
+                message: "Settings content column should scroll on desktop",
+              }).toBeGreaterThan(beforeContent);
               expect(
                 await scrollTop(pane),
                 "Desktop settings should scroll inside .settings-content, not the outer pane",
               ).toBe(beforePane);
+              expect(await scrollTop(settingsNav), "Settings nav scrollTop must stay fixed on content wheel").toBe(beforeNav);
               const navAfterY = (await settingsNav.boundingBox())?.y ?? 0;
+              const navAfterX = (await settingsNav.boundingBox())?.x ?? 0;
               expect(Math.round(navAfterY), "Settings nav should stay anchored while content scrolls").toBe(
                 Math.round(navBeforeY),
               );
+              expect(Math.round(navAfterX), "Settings nav x should stay anchored while content scrolls").toBe(
+                Math.round(navBeforeX),
+              );
+              expect(await settingsShell.boundingBox(), "Settings shell frame must stay anchored").toEqual(shellBefore);
+              expect(await main.boundingBox(), "Main frame must stay anchored").toEqual(mainBefore);
               await assertStationaryFrame(page, "Settings");
             }
 
@@ -246,16 +250,72 @@ test("Workspace pane scrolling stays isolated across shell routes", async ({ pag
               const settingsContent = page.locator(".settings-content");
               const paneBefore = await scrollTop(pane);
               const contentBefore = await scrollTop(settingsContent);
+              const navBefore = await scrollTop(nav);
               const navBeforeY = (await nav.boundingBox())?.y ?? 0;
               await nav.hover();
               await page.mouse.wheel(0, 600);
               await page.waitForTimeout(80);
               expect(await scrollTop(pane), "Settings nav wheel should not move outer pane").toBe(paneBefore);
               expect(await scrollTop(settingsContent), "Settings nav wheel should not move settings content").toBe(contentBefore);
+              expect(await scrollTop(nav), "Settings nav wheel should keep nav scrollTop fixed").toBe(navBefore);
               expect(Math.round((await nav.boundingBox())?.y ?? 0), "Settings nav stays anchored on wheel").toBe(
                 Math.round(navBeforeY),
               );
               await assertStationaryFrame(page, "Settings nav");
+
+              await page.setViewportSize({ width, height: Math.max(height, 2200) });
+              await page.goto(`${server.baseUrl}/settings/general`);
+              await expect(page.locator(".settings-content")).toBeVisible();
+              const fitNav = page.locator(".settings-nav");
+              const fitContent = page.locator(".settings-content");
+              const fitPane = page.getByTestId("workspace-pane");
+              const fitMax = await fitContent.evaluate((el) => Math.max(0, el.scrollHeight - el.clientHeight));
+              expect(fitMax, "Desktop fit check expects settings content to fit at taller viewport").toBe(0);
+              const fitPaneBefore = await scrollTop(fitPane);
+              const fitContentBefore = await scrollTop(fitContent);
+              const fitNavBefore = await scrollTop(fitNav);
+              await fitNav.hover();
+              await page.mouse.wheel(0, 600);
+              await page.waitForTimeout(80);
+              expect(await scrollTop(fitPane), "Fit-case nav wheel should not move outer pane").toBe(fitPaneBefore);
+              expect(await scrollTop(fitContent), "Fit-case nav wheel should not move settings content").toBe(fitContentBefore);
+              expect(await scrollTop(fitNav), "Fit-case nav wheel should not move nav").toBe(fitNavBefore);
+              await assertStationaryFrame(page, "Settings fit-case nav");
+
+              await page.setViewportSize({ width, height: 520 });
+              await page.goto(`${server.baseUrl}/settings/agent-tools/`);
+              await expect(page.getByTestId("agent-tools")).toBeVisible();
+              const shortPane = page.getByTestId("workspace-pane");
+              const summaries = page.locator(".tool-details > summary");
+              await expect.poll(() => summaries.count(), {
+                timeout: 12_000,
+                message: "Tool details summaries should load on the agent tools route",
+              }).toBeGreaterThan(0);
+              const summaryCount = await summaries.count();
+              expect(summaryCount, "Expected tool details summaries for agent tools route").toBeGreaterThan(0);
+              const lastSummary = summaries.nth(summaryCount - 1);
+              const beforeSummary = await lastSummary.boundingBox();
+              expect(beforeSummary, "Last tool summary must be measurable before scroll").not.toBeNull();
+              expect(beforeSummary!.y, "Last summary should begin below viewport on short desktop").toBeGreaterThan(520);
+              const shortBefore = await scrollTop(shortPane);
+              await shortPane.hover();
+              await page.mouse.wheel(0, 700);
+              await expect.poll(() => scrollTop(shortPane), {
+                timeout: 12_000,
+                message: "Agent tools route should scroll in shared pane",
+              }).toBeGreaterThan(shortBefore);
+              await expect(lastSummary).toBeInViewport();
+              await assertStationaryFrame(page, "Agent tools short desktop");
+              await lastSummary.focus();
+              await page.keyboard.press("Enter");
+              const lastRow = lastSummary.locator("xpath=ancestor::li[1]");
+              await expect(lastRow.locator(".tool-body")).toBeVisible();
+              await page.keyboard.press("Tab");
+              const keyboardReachedDetail = await lastRow.evaluate((el) => {
+                const active = document.activeElement as HTMLElement | null;
+                return Boolean(active && el.contains(active) && active.closest(".tool-body"));
+              });
+              expect(keyboardReachedDetail, "Keyboard should reach expanded controls in agent tools details").toBe(true);
             }
 
             if (!isPhone) await page.setViewportSize({ width, height });
@@ -264,6 +324,18 @@ test("Workspace pane scrolling stays isolated across shell routes", async ({ pag
             await expect(page.getByRole("heading", { level: 1, name: /tasks/i })).toBeVisible();
             await assertPaneScrolls(page, "Tasks list", isPhone);
             await assertLastListRowVisible(page.locator(".task-list"), "Tasks list");
+
+            const routeResetBefore = await scrollTop(page.getByTestId("workspace-pane"));
+            expect(routeResetBefore, "Tasks list should have positive scroll before SPA link reset check").toBeGreaterThan(0);
+            await openSection(page, isPhone, "Runs");
+            await expect(page.getByRole("navigation", { name: "Show runs" })).toBeVisible();
+            await expect.poll(() => scrollTop(page.getByTestId("workspace-pane")), {
+              timeout: 12_000,
+              message: "SPA route link should reset pane scroll on route change",
+            }).toBe(0);
+            await assertStationaryFrame(page, "Runs after route-link reset");
+            await openSection(page, isPhone, "Tasks");
+            await expect(page.getByRole("heading", { level: 1, name: /tasks/i })).toBeVisible();
 
             await page.getByRole("button", { name: "Board" }).click();
             const board = page.locator(".tasks-board");

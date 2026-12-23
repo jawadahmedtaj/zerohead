@@ -1370,7 +1370,7 @@
     padding: 20px 16px 14px;
   }
   .home-dock {
-    bottom: calc(54px + env(safe-area-inset-bottom));
+    bottom: 0;
     padding: 0 16px 16px;
   }
   .btn,
