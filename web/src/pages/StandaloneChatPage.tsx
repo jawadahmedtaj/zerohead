@@ -898,7 +898,7 @@ export function StandaloneChatPage() {
           mobilePane === "chat" ? "hidden md:flex" : "flex"
         } w-full md:w-[260px] shrink-0 flex-col border-r border-[var(--line)] bg-[var(--side)] min-h-0`}
       >
-        <div className="flex items-center justify-between gap-2 border-b border-[var(--line)] px-3 py-3">
+        <div className="flex shrink-0 items-center justify-between gap-2 border-b border-[var(--line)] px-3 py-3">
           <h1 className="text-sm font-semibold text-[var(--text)]">Chat</h1>
           <Button
             size="sm"
@@ -916,7 +916,7 @@ export function StandaloneChatPage() {
           </Button>
         </div>
 
-        <div className="border-b border-[var(--line)] px-3 py-2">
+        <div className="shrink-0 border-b border-[var(--line)] px-3 py-2">
           <div className="relative">
             <Search
               className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[var(--text-muted)]"
@@ -933,7 +933,7 @@ export function StandaloneChatPage() {
           </div>
         </div>
 
-        <div className="flex-1 overflow-y-auto px-2 py-2 space-y-1">
+        <div data-testid="chat-list" className="min-h-0 flex-1 overflow-y-auto px-2 py-2 space-y-1">
           {activeChats.length === 0 ? (
             <p className="px-2 py-6 text-center text-xs text-[var(--text-muted)]">
               {search ? "No matching chats." : "No chats yet. Tap New chat to start."}
@@ -992,7 +992,7 @@ export function StandaloneChatPage() {
         } flex-1 flex-col min-w-0 min-h-0 bg-[var(--page)]`}
       >
         {/* Header bar */}
-        <header className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--line)] px-4 py-2.5">
+        <header className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-[var(--line)] px-4 py-2.5">
           <div className="flex items-center gap-2 min-w-0">
             <button
               type="button"
@@ -1240,7 +1240,8 @@ export function StandaloneChatPage() {
         <div
           ref={scrollRef}
           onScroll={handleStreamScroll}
-          className="flex-1 overflow-y-auto px-4 py-6"
+          data-testid="chat-messages"
+          className="min-h-0 flex-1 overflow-y-auto px-4 py-6"
         >
           <div className="mx-auto w-full max-w-[var(--column-width)] space-y-5">
             {isChatLoading ? (
@@ -1426,7 +1427,7 @@ export function StandaloneChatPage() {
 
         {/* Docked composer */}
         {!isChatLoading && !isChatNotFound ? (
-          <div className="border-t border-[var(--line)] bg-[var(--page)] px-4 py-3">
+          <div className="shrink-0 border-t border-[var(--line)] bg-[var(--page)] px-4 py-3">
             {slash.feedback}
             <div className="mx-auto flex w-full max-w-[var(--column-width)] items-end gap-2">
               <SlashComposer

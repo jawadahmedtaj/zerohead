@@ -364,7 +364,7 @@ export function AppShell({ companies }: { companies: Company[] }) {
   return (
     <UnsavedGuardProvider>
       <CommandBarProvider value={commandBarValue}>
-      <div className="shell">
+      <div className={isStandaloneChat ? "shell shell-chat" : "shell"}>
         <a href="#content" className="skip-link">
           Skip to content
         </a>
