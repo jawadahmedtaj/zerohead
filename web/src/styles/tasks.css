@@ -1236,6 +1236,7 @@ details[open] > summary > .fold-icon {
     top: 20px;
     max-height: calc(100vh - 40px);
     overflow-y: auto;
+    overscroll-behavior: contain;
     min-width: 0;
   }
   .task-side .task-links {
@@ -1765,6 +1766,7 @@ a.rel-row:focus-visible {
   margin-top: 12px;
   padding: 2px 2px 12px;
   overflow: auto;
+  overscroll-behavior: contain;
   max-height: max(22rem, calc(100dvh - 23rem));
   scroll-snap-type: x proximity;
 }

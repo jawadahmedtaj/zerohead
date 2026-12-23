@@ -261,6 +261,8 @@ export function AppShell({ companies }: { companies: Company[] }) {
   const isHome = location.pathname === "/";
   const isStandaloneChat =
     location.pathname === "/chat" || location.pathname.startsWith("/chat/");
+  const isSettingsRoute =
+    location.pathname === "/settings" || location.pathname.startsWith("/settings/");
   const inboxOn = hasInbox(connection.server);
   const standaloneChatOn = hasStandaloneChat(connection.server);
   const hasCompanies = companies.length > 0;
@@ -636,7 +638,18 @@ export function AppShell({ companies }: { companies: Company[] }) {
             onConsumeOpenRequest={consumeCommandBarRequest}
           />
 
-          <main id="content" tabIndex={-1} className="main-area">
+          <main
+            id="content"
+            tabIndex={-1}
+            className={
+              isStandaloneChat
+                ? "main-area main-area-chat"
+                : isSettingsRoute
+                  ? "main-area main-area-settings"
+                  : "main-area main-area-pane"
+            }
+            data-testid="workspace-pane"
+          >
             {drawn ? (
               <Outlet key={isStandaloneChat ? "standalone-chat" : (activeCompanyId ?? "none")} />
             ) : (

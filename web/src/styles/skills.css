@@ -6,6 +6,7 @@
   display: flex;
   gap: 2px;
   overflow-x: auto;
+  overscroll-behavior-x: contain;
 }
 .skill-tabs button,
 .skill-alias {
@@ -73,6 +74,7 @@
   overflow-wrap: anywhere;
   max-height: 16rem;
   overflow-y: auto;
+  overscroll-behavior: contain;
   padding: 10px;
   background: var(--current);
 }

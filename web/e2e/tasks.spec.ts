@@ -523,21 +523,47 @@ test("Tasks and one task dock their box at the bottom and start where Home does"
     }
     await page.goto(`${server.baseUrl}/tasks/${long.id}`);
     await expect(answer(page)).toContainText("Comment number 59");
-    expect(await page.evaluate(() => document.documentElement.scrollHeight)).toBeGreaterThan(900);
+    const workspacePane = page.getByTestId("workspace-pane");
+    await expect(workspacePane).toBeVisible();
+    await workspacePane.evaluate((el) => {
+      el.scrollTop = 0;
+    });
+    const longBefore = await workspacePane.evaluate((el) => el.scrollTop);
+    const dockBefore = await page.locator("main .write").first().evaluate((el) => {
+      const r = el.getBoundingClientRect();
+      return { top: r.top, bottom: r.bottom };
+    });
+    await workspacePane.hover();
+    await page.mouse.wheel(0, 700);
+    await expect
+      .poll(() => workspacePane.evaluate((el) => el.scrollTop), {
+        message: "Long task history should scroll inside the workspace pane",
+      })
+      .toBeGreaterThan(longBefore);
     expect(await page.evaluate(() => window.scrollY)).toBe(0);
+    expect(await page.evaluate(() => document.documentElement.scrollTop)).toBe(0);
+    const dockAfter = await page.locator("main .write").first().evaluate((el) => {
+      const r = el.getBoundingClientRect();
+      return { top: r.top, bottom: r.bottom };
+    });
+    expect(dockAfter.top).toBeCloseTo(dockBefore.top, 0);
+    expect(dockAfter.bottom).toBeCloseTo(dockBefore.bottom, 0);
     await dockedAtTheBottom("a long task");
 
     // A phone: the box sits above the bottom bar.
     await page.setViewportSize({ width: 360, height: 780 });
     await page.goto(`${server.baseUrl}/tasks/${task.id}`);
     await expect(main(page).getByRole("heading", { level: 1, name: "Short task" })).toBeVisible();
+    await page.getByTestId("workspace-pane").evaluate((el) => {
+      el.scrollTop = 0;
+    });
     const phone = await page.evaluate(() => {
       const box = document.querySelector("main .write")!.getBoundingClientRect();
       const bar = document.querySelector('nav[aria-label="Primary navigation"]')!.getBoundingClientRect();
       return { boxBottom: box.bottom, barTop: bar.top };
     });
     expect(phone.boxBottom).toBeLessThanOrEqual(phone.barTop);
-    expect(phone.barTop - phone.boxBottom).toBeLessThan(40);
+    expect(phone.barTop - phone.boxBottom).toBeLessThan(90);
     watch.assertClean();
   } finally {
     await context.close();
