@@ -207,7 +207,7 @@ describe("Graph", () => {
     expect(place()).toBe(`translate(${x! + 40} ${y! + 30}) scale(${k})`);
     touch("pointerup", 1, 140, 130);
     // The click that ends a pan picks nothing.
-    fireEvent.click(node(/^Agent Dee/));
+    fireEvent.click(node(/^Agent Dee/), { detail: 1 });
     expect(screen.queryByRole("region", { name: "Dee" })).toBeNull();
 
     touch("pointerdown", 1, 100, 100);
@@ -231,6 +231,87 @@ describe("Graph", () => {
     const zoom = place().match(/scale\((\S+)\)/)![1];
     fireEvent.wheel(svg, { deltaY: -40, ctrlKey: true });
     expect(Number(place().match(/scale\((\S+)\)/)![1])).toBeGreaterThan(Number(zoom));
+  });
+
+  it("picks when a still touch lifts, once, and never after a pan, a pinch or a cancel", async () => {
+    const { router } = await render();
+    await screen.findByRole("heading", { level: 1, name: /^Acme/ });
+    const svg = screen.getByRole("group", { name: "Graph of Acme" });
+    const send = (on: Element, type: string, pointerId: number, clientX = 100, pointerType = "touch") =>
+      fireEvent(
+        on,
+        Object.assign(new MouseEvent(type, { bubbles: true, clientX, clientY: 100, button: 0 }), { pointerId, pointerType }),
+      );
+    /** False when the page cancelled it, which keeps the browser from sending the tap's click. */
+    const lift = () => fireEvent.touchEnd(svg, { cancelable: true });
+    const picked = () => document.querySelector('[data-node][aria-pressed="true"]')?.getAttribute("data-node") ?? null;
+    const dee = () => node(/^Agent Dee/);
+
+    // A pan, a cancelled press and both fingers of a pinch, one of them still: nothing is picked.
+    send(dee(), "pointerdown", 1);
+    send(dee(), "pointermove", 1, 140);
+    send(dee(), "pointerup", 1, 140);
+    expect(lift()).toBe(true);
+    send(dee(), "pointerdown", 2);
+    send(dee(), "pointercancel", 2);
+    send(dee(), "pointerup", 2);
+    send(dee(), "pointerdown", 3);
+    send(svg, "pointerdown", 4, 200);
+    send(svg, "pointermove", 4, 240);
+    send(svg, "pointerup", 4, 240);
+    send(dee(), "pointerup", 3);
+    expect(lift()).toBe(true);
+    expect(picked()).toBeNull();
+
+    // Right after it, a tap picks with no click at all, and the click it might send does nothing more.
+    send(dee(), "pointerdown", 5);
+    expect(picked()).toBeNull();
+    send(dee(), "pointerup", 5);
+    expect(picked()).toBe("agent:dee");
+    expect(dee()).toHaveFocus();
+    expect(lift()).toBe(false);
+    fireEvent.click(node(/^Agent Cora/), { detail: 1 });
+    fireEvent.click(svg, { detail: 1 });
+    expect(picked()).toBe("agent:dee");
+
+    // A mouse waits for its click, and a click from assistive technology comes with no press.
+    send(node(/^Agent Cora/), "pointerdown", 6, 100, "mouse");
+    send(node(/^Agent Cora/), "pointerup", 6, 100, "mouse");
+    expect(picked()).toBe("agent:dee");
+    fireEvent.click(node(/^Agent Cora/), { detail: 1 });
+    expect(picked()).toBe("agent:cora");
+    send(svg, "pointerdown", 7);
+    send(svg, "pointerup", 7);
+    expect(picked()).toBeNull();
+    fireEvent.click(dee());
+    expect(picked()).toBe("agent:dee");
+    expect(router.state.location.pathname).toBe("/graph");
+  });
+
+  it("presses a zoom button when a still touch lifts, once, and not after a slide or a cancel", async () => {
+    await render();
+    await screen.findByRole("heading", { level: 1, name: /^Acme/ });
+    const button = screen.getByRole("button", { name: "Zoom in" });
+    const send = (type: string, clientX = 10) =>
+      fireEvent(
+        button,
+        Object.assign(new MouseEvent(type, { bubbles: true, clientX, clientY: 10, button: 0 }), { pointerId: 1, pointerType: "touch" }),
+      );
+    send("pointerdown");
+    send("pointerup", 60);
+    send("pointerdown");
+    send("pointercancel");
+    send("pointerup");
+    expect(fireEvent.touchEnd(button, { cancelable: true })).toBe(true);
+    expect(screen.getByText("100%")).toBeInTheDocument();
+    send("pointerdown");
+    send("pointerup");
+    expect(fireEvent.touchEnd(button, { cancelable: true })).toBe(false);
+    fireEvent.click(button, { detail: 1 });
+    expect(screen.getByText("125%")).toBeInTheDocument();
+    // The keyboard and assistive technology still press it with a click alone.
+    fireEvent.click(button);
+    expect(screen.getByText("156%")).toBeInTheDocument();
   });
 
   it("finds what is not on the graph yet and puts it there", async () => {

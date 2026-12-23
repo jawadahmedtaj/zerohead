@@ -1,4 +1,4 @@
-import { expect, test, type Locator, type Page } from "@playwright/test";
+import { expect, test, type Browser, type BrowserContext, type Locator, type Page } from "@playwright/test";
 import { installLoopbackConnectCspSimulation } from "./connectCsp";
 import { assertScreenLayout, ensureScreenshotDirs, openSection, rpc, saveScreenshot, watchPage } from "./helpers";
 import { FAKE_AGENT_BIN, startZeroheadServer } from "./server";
@@ -77,11 +77,53 @@ async function seed(page: Page, projectDir: string) {
   return { company_id };
 }
 
-test("Graph shows a company, its work and every look, and works by mouse, keys and touch", async ({ browser }) => {
+const placeOf = (page: Page) => page.getByTestId("graph-scene").getAttribute("transform");
+const zoomIn = async (page: Page) => Number(/scale\((\S+)\)/.exec((await placeOf(page))!)![1]);
+
+/** The made-up company's Graph, under the hosted app's policy, for one test of how it is worked. */
+async function withGraph(
+  browser: Browser,
+  viewport: typeof DESKTOP,
+  work: (page: Page, context: BrowserContext, company_id: string) => Promise<void>,
+) {
+  test.setTimeout(60_000);
+  ensureScreenshotDirs();
+  const server = await startZeroheadServer();
+  const context = await browser.newContext({
+    viewport,
+    colorScheme: "light",
+    reducedMotion: "reduce",
+    hasTouch: viewport.isPhone,
+    isMobile: viewport.isPhone,
+  });
+  context.setDefaultTimeout(20_000);
+  try {
+    const page = await context.newPage();
+    const watch = watchPage(page);
+    watch.setAllowedHost(new URL(server.baseUrl).host);
+    const csp = await installLoopbackConnectCspSimulation(page, server.webDir, server.baseUrl);
+    await page.goto(`${server.baseUrl}/pair#code=${server.pairingCode}`);
+    await page.getByLabel("Company name").fill("Fieldnotes");
+    await page.getByRole("button", { name: "Create company" }).click();
+    await expect(page.getByRole("heading", { name: "All quiet." })).toBeVisible();
+    const { company_id } = await seed(page, server.projectDir);
+    await openSection(page, viewport.isPhone, "Graph");
+    await expect(node(page, /^Agent Cora/)).toBeVisible();
+    await work(page, context, company_id);
+    await csp.assertNoCspViolations("graph");
+    watch.assertClean();
+  } finally {
+    await context.close();
+    await server.stop();
+    server.cleanup();
+  }
+}
+
+test("Graph shows a company, its work and every look", async ({ browser }) => {
   test.setTimeout(300_000);
   ensureScreenshotDirs();
   const server = await startZeroheadServer();
-  const context = await browser.newContext({ viewport: DESKTOP, colorScheme: "light", reducedMotion: "reduce", hasTouch: true });
+  const context = await browser.newContext({ viewport: DESKTOP, colorScheme: "light", reducedMotion: "reduce" });
   try {
     context.setDefaultTimeout(20_000);
     const page = await context.newPage();
@@ -93,7 +135,7 @@ test("Graph shows a company, its work and every look, and works by mouse, keys a
     await page.getByLabel("Company name").fill("Fieldnotes");
     await page.getByRole("button", { name: "Create company" }).click();
     await expect(page.getByRole("heading", { name: "All quiet." })).toBeVisible();
-    const ids = await seed(page, server.projectDir);
+    await seed(page, server.projectDir);
 
     // ---- The way in, from the sidebar ----
     await openSection(page, false, "Graph");
@@ -147,90 +189,6 @@ test("Graph shows a company, its work and every look, and works by mouse, keys a
       await assertScreenLayout(page, `graph-${viewport.name}-filters`, viewport, { targetWidth: true });
       await saveScreenshot(page, `graph-${viewport.name}-alpine-dark-filters.png`);
     }
-
-    // ---- By touch: one finger pans, two pinch, a tap picks ----
-    await page.setViewportSize(PHONE);
-    await page.reload();
-    await expect(node(page, /^Agent Cora/)).toBeVisible();
-    const place = () => page.getByTestId("graph-scene").getAttribute("transform");
-    const zoomOf = async () => Number(/scale\((\S+)\)/.exec((await place())!)![1]);
-    const box = (await page.locator(".graph-canvas").boundingBox())!;
-    const at = (x: number, y: number, id = 0) => ({ x: box.x + x, y: box.y + y, id });
-    const touch = await context.newCDPSession(page);
-    const send = (type: "touchStart" | "touchMove" | "touchEnd", touchPoints: ReturnType<typeof at>[]) =>
-      touch.send("Input.dispatchTouchEvent", { type, touchPoints });
-    const untouched = await place();
-    await send("touchStart", [at(200, 250)]);
-    await send("touchMove", [at(200, 200)]);
-    await send("touchMove", [at(200, 150)]);
-    await send("touchEnd", []);
-    await expect.poll(place).not.toBe(untouched);
-    await expect(page.getByRole("button", { name: "Close details" })).toHaveCount(0);
-    const before = await zoomOf();
-    await send("touchStart", [at(150, 120, 0), at(200, 120, 1)]);
-    await send("touchMove", [at(120, 120, 0), at(230, 120, 1)]);
-    await send("touchMove", [at(100, 120, 0), at(260, 120, 1)]);
-    await send("touchEnd", []);
-    await expect.poll(zoomOf).toBeGreaterThan(before);
-    await page.getByRole("button", { name: "Reset the graph" }).click();
-    await expect.poll(place).toBe(untouched);
-    // Chromium sends no click for a tap that lands within a few frames of a pinch.
-    await page.waitForTimeout(500);
-    const cora = (await node(page, /^Agent Cora/).boundingBox())!;
-    await page.touchscreen.tap(cora.x + 60, cora.y + 20);
-    await expect(page.getByRole("region", { name: "Cora" })).toBeVisible();
-    await page.getByRole("link", { name: "Open agent" }).click();
-    await expect(page.getByRole("heading", { level: 1, name: "Cora" })).toBeVisible();
-
-    // ---- By mouse and keys, on a computer ----
-    await page.setViewportSize(DESKTOP);
-    await openSection(page, false, "Graph");
-    await expect(node(page, /^Agent Cora/)).toBeVisible();
-    const start = await place();
-    const map = (await page.locator(".graph-canvas").boundingBox())!;
-    await page.mouse.move(map.x + 40, map.y + 40);
-    await page.mouse.down();
-    await page.mouse.move(map.x + 140, map.y + 90, { steps: 4 });
-    await page.mouse.up();
-    await expect.poll(place).not.toBe(start);
-    await expect(page.getByRole("button", { name: "Close details" })).toHaveCount(0);
-    const mouseZoom = await zoomOf();
-    await page.keyboard.down("Control");
-    await page.mouse.wheel(0, -100);
-    await page.keyboard.up("Control");
-    await expect.poll(zoomOf).toBeGreaterThan(mouseZoom);
-    await page.getByRole("button", { name: "Reset the graph" }).click();
-    await expect.poll(place).toBe(start);
-    await node(page, /^Company Fieldnotes/).focus();
-    await page.keyboard.press("ArrowRight");
-    await expect(node(page, /^Agent Cora/)).toBeFocused();
-    await saveScreenshot(page, "graph-desktop-focus.png");
-    await page.keyboard.press("Enter");
-    await expect(page.getByRole("region", { name: "Cora" })).toBeVisible();
-    await page.keyboard.press("Escape");
-    await expect(page.getByRole("region", { name: "Cora" })).toHaveCount(0);
-
-    // ---- A live change arrives with no reload ----
-    await kinds(page).getByRole("button", { name: /^Tasks/ }).click();
-    await rpc(page, "tasks.create", { company_id: ids.company_id, title: "Order the stickers" });
-    await expect(node(page, /^Task .*Order the stickers\. Unassigned/)).toBeAttached();
-
-    // ---- A team opens in its own sheet ----
-    await node(page, /^Team Design/).click();
-    await page.getByRole("link", { name: "Open team" }).click();
-    await expect(page.getByRole("dialog").getByLabel("Name")).toHaveValue("Design");
-    await page.getByRole("dialog").getByRole("button", { name: "Cancel" }).click();
-
-    // ---- Another company starts afresh ----
-    await openSection(page, false, "Graph");
-    await node(page, /^Agent Cora/).click();
-    await rpc(page, "companies.create", { name: "Second company" });
-    await page.locator(".company-btn").click();
-    await page.getByRole("menuitem", { name: /Second company/ }).click();
-    await expect(page.getByRole("heading", { level: 1, name: "Second company has no agents yet." })).toBeVisible();
-    await expect(page.locator(".graph-page")).not.toContainText("Cora");
-    await expect(page.locator("[data-node]")).toHaveCount(1);
-    await csp.assertNoCspViolations("graph, everything");
     watch.assertClean();
   } finally {
     await context.close();
@@ -322,4 +280,105 @@ test("On a phone, a tapped item stays clear of the zoom buttons, and a project o
     await server.stop();
     server.cleanup();
   }
+});
+
+test("By touch, one finger pans, two pinch, and a tap right after picks and opens the agent", async ({ browser }) => {
+  await withGraph(browser, PHONE, async (page, context) => {
+    const place = () => placeOf(page);
+    const zoomOf = () => zoomIn(page);
+    const box = (await page.locator(".graph-canvas").boundingBox())!;
+    const at = (x: number, y: number, id = 0) => ({ x: box.x + x, y: box.y + y, id });
+    const touch = await context.newCDPSession(page);
+    const send = (type: "touchStart" | "touchMove" | "touchEnd", touchPoints: ReturnType<typeof at>[]) =>
+      touch.send("Input.dispatchTouchEvent", { type, touchPoints });
+    // What the page hears of the last touch on Cora.
+    await page.evaluate(() => {
+      for (const type of ["pointerdown", "pointerup", "click"]) {
+        document.addEventListener(
+          type,
+          (event) => {
+            const root = document.documentElement;
+            if (type === "pointerdown") root.dataset.presses = "";
+            root.dataset.presses = `${root.dataset.presses ?? ""} ${type}`;
+          },
+          true,
+        );
+      }
+    });
+    const presses = async () => ((await page.locator("html").getAttribute("data-presses")) ?? "").trim().split(" ");
+    const untouched = await place();
+    const cora = (await node(page, /^Agent Cora/).boundingBox())!;
+    await send("touchStart", [at(200, 250)]);
+    await send("touchMove", [at(200, 200)]);
+    await send("touchMove", [at(200, 150)]);
+    await send("touchEnd", []);
+    await expect.poll(place).not.toBe(untouched);
+    await expect(page.getByRole("button", { name: "Close details" })).toHaveCount(0);
+    const before = await zoomOf();
+    await send("touchStart", [at(150, 120, 0), at(200, 120, 1)]);
+    await send("touchMove", [at(120, 120, 0), at(230, 120, 1)]);
+    await send("touchMove", [at(100, 120, 0), at(260, 120, 1)]);
+    await send("touchEnd", []);
+    await expect.poll(zoomOf).toBeGreaterThan(before);
+    // At once: Chromium often sends no click for a tap this close to a pinch.
+    await page.getByRole("button", { name: "Reset the graph" }).tap();
+    expect(await place()).toBe(untouched);
+    await page.touchscreen.tap(cora.x + 60, cora.y + 20);
+    await expect(page.getByRole("region", { name: "Cora" })).toBeVisible();
+    await expect(node(page, /^Agent Cora/)).toHaveAttribute("aria-pressed", "true");
+    // The lift picked. No click follows it, so nothing is picked twice or pressed in the details.
+    expect(await presses()).toEqual(["pointerdown", "pointerup"]);
+    await page.getByRole("link", { name: "Open agent" }).tap();
+    await expect(page.getByRole("heading", { level: 1, name: "Cora" })).toBeVisible();
+  });
+});
+
+test("By mouse and keys, Graph pans, zooms, picks, follows a live change and starts afresh", async ({ browser }) => {
+  await withGraph(browser, DESKTOP, async (page, _context, company_id) => {
+    const place = () => placeOf(page);
+    const zoomOf = () => zoomIn(page);
+    const start = await place();
+    const map = (await page.locator(".graph-canvas").boundingBox())!;
+    await page.mouse.move(map.x + 40, map.y + 40);
+    await page.mouse.down();
+    await page.mouse.move(map.x + 140, map.y + 90, { steps: 4 });
+    await page.mouse.up();
+    await expect.poll(place).not.toBe(start);
+    await expect(page.getByRole("button", { name: "Close details" })).toHaveCount(0);
+    const mouseZoom = await zoomOf();
+    await page.keyboard.down("Control");
+    await page.mouse.wheel(0, -100);
+    await page.keyboard.up("Control");
+    await expect.poll(zoomOf).toBeGreaterThan(mouseZoom);
+    await page.getByRole("button", { name: "Reset the graph" }).click();
+    await expect.poll(place).toBe(start);
+    await node(page, /^Company Fieldnotes/).focus();
+    await page.keyboard.press("ArrowRight");
+    await expect(node(page, /^Agent Cora/)).toBeFocused();
+    await page.keyboard.press("Enter");
+    await expect(page.getByRole("region", { name: "Cora" })).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(page.getByRole("region", { name: "Cora" })).toHaveCount(0);
+
+    // ---- A live change arrives with no reload ----
+    await kinds(page).getByRole("button", { name: /^Tasks/ }).click();
+    await rpc(page, "tasks.create", { company_id, title: "Order the stickers" });
+    await expect(node(page, /^Task .*Order the stickers\. Unassigned/)).toBeAttached();
+
+    // ---- A team opens in its own sheet ----
+    await node(page, /^Team Design/).click();
+    await page.getByRole("link", { name: "Open team" }).click();
+    await expect(page.getByRole("dialog").getByLabel("Name")).toHaveValue("Design");
+    await page.getByRole("dialog").getByRole("button", { name: "Cancel" }).click();
+
+    // ---- Another company starts afresh ----
+    await openSection(page, false, "Graph");
+    await node(page, /^Agent Cora/).click();
+    await rpc(page, "companies.create", { name: "Second company" });
+    await page.locator(".company-btn").click();
+    await page.getByRole("menuitem", { name: /Second company/ }).click();
+    await expect(page.getByRole("heading", { level: 1, name: "Second company has no agents yet." })).toBeVisible();
+    await expect(page.locator(".graph-page")).not.toContainText("Cora");
+    await expect(page.locator("[data-node]")).toHaveCount(1);
+  });
 });

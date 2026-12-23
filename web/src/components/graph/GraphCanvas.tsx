@@ -1,5 +1,5 @@
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import type { KeyboardEvent, PointerEvent as ReactPointerEvent } from "react";
+import type { KeyboardEvent, PointerEvent as ReactPointerEvent, ReactNode } from "react";
 import { Maximize, Minus, Plus, RotateCcw } from "lucide-react";
 import { KIND_WORDS, type CompanyGraph, type GraphNode, type GraphView } from "../../lib/companyGraph";
 import {
@@ -181,6 +181,49 @@ const Scene = memo(function Scene({
   );
 });
 
+/**
+ * A button of the map. Like the map, it acts when a still touch lifts, since a browser may send no
+ * click right after a pinch. The mouse, the keyboard and assistive technology use the click.
+ */
+function MapButton({ label, onPress, children }: { label: string; onPress: () => void; children: ReactNode }) {
+  const press = useRef<{ id: number; x: number; y: number } | null>(null);
+  const tapped = useRef(false);
+  return (
+    <button
+      type="button"
+      aria-label={label}
+      title={label}
+      onPointerDown={(event) => {
+        tapped.current = false;
+        press.current =
+          event.pointerType === "touch" && !press.current
+            ? { id: event.pointerId, x: event.clientX, y: event.clientY }
+            : null;
+      }}
+      onPointerUp={(event) => {
+        const from = press.current;
+        press.current = null;
+        if (from?.id !== event.pointerId) return;
+        if (Math.hypot(event.clientX - from.x, event.clientY - from.y) >= TAP_SLOP) return;
+        tapped.current = true;
+        onPress();
+      }}
+      onPointerCancel={() => {
+        press.current = null;
+      }}
+      onTouchEnd={(event) => {
+        if (tapped.current && event.cancelable) event.preventDefault();
+      }}
+      onClick={(event) => {
+        if (event.detail > 0 && tapped.current) return;
+        onPress();
+      }}
+    >
+      {children}
+    </button>
+  );
+}
+
 export interface GraphCanvasProps {
   graph: CompanyGraph;
   view: GraphView;
@@ -299,13 +342,13 @@ export function GraphCanvas({ graph, view, selected, onSelect, onReset, placeKey
 
   // ---- Pointers: one pans, two pinch, and one that stays put picks ----
   const pointers = useRef(new Map<number, { x: number; y: number }>());
-  const press = useRef<{ x: number; y: number; dragged: boolean } | null>(null);
+  const press = useRef<{ x: number; y: number; dragged: boolean; tapped: boolean } | null>(null);
   const [panning, setPanning] = useState(false);
 
   function onPointerDown(event: ReactPointerEvent<SVGSVGElement>) {
     if (event.pointerType === "mouse" && event.button !== 0) return;
     const at = { x: event.clientX, y: event.clientY };
-    if (pointers.current.size === 0) press.current = { ...at, dragged: false };
+    if (pointers.current.size === 0) press.current = { ...at, dragged: false, tapped: false };
     else if (press.current) press.current.dragged = true;
     pointers.current.set(event.pointerId, at);
   }
@@ -339,6 +382,25 @@ export function GraphCanvas({ graph, view, selected, onSelect, onReset, placeKey
   function onPointerEnd(event: ReactPointerEvent<SVGSVGElement>) {
     pointers.current.delete(event.pointerId);
     if (pointers.current.size === 0) setPanning(false);
+  }
+
+  /** A touch that stayed put picks when it lifts: a browser may send no click for one that closely follows a pinch. */
+  function onPointerUp(event: ReactPointerEvent<SVGSVGElement>) {
+    const from = press.current;
+    const tapped = event.pointerType === "touch" && from && !from.dragged && pointers.current.has(event.pointerId);
+    onPointerEnd(event);
+    if (!tapped) return;
+    from.tapped = true;
+    const el = (event.target as Element).closest<SVGGElement>("[data-node]");
+    // What the click would have done to the focus.
+    if (el) el.focus({ preventScroll: true });
+    else if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
+    pick(el);
+  }
+  function pick(el: SVGGElement | null) {
+    const id = el?.dataset.node ?? null;
+    if (id) setActive(id);
+    onSelect(id);
   }
 
   const focusNode = useCallback(
@@ -414,21 +476,24 @@ export function GraphCanvas({ graph, view, selected, onSelect, onReset, placeKey
         data-panning={panning ? "true" : undefined}
         onPointerDown={onPointerDown}
         onPointerMove={onPointerMove}
-        onPointerUp={onPointerEnd}
-        onPointerCancel={onPointerEnd}
+        onPointerUp={onPointerUp}
+        onPointerCancel={(event) => {
+          if (press.current) press.current.dragged = true;
+          onPointerEnd(event);
+        }}
+        onTouchEnd={(event) => {
+          // The tap has picked already. Its click would land on whatever has opened under the finger.
+          if (press.current?.tapped && event.cancelable) event.preventDefault();
+        }}
         onPointerLeave={(event) => {
           // A press let go of outside, before it became a pan, never says so here.
           if (!event.currentTarget.hasPointerCapture?.(event.pointerId)) onPointerEnd(event);
         }}
         onKeyDown={onKeyDown}
         onClick={(event) => {
-          if (press.current?.dragged) {
-            press.current = null;
-            return;
-          }
-          const id = (event.target as Element).closest<SVGGElement>("[data-node]")?.dataset.node ?? null;
-          if (id) setActive(id);
-          onSelect(id);
+          // The click that ends a pan or a tap. One from assistive technology has no detail and always picks.
+          if (event.detail > 0 && (press.current?.dragged || press.current?.tapped)) return;
+          pick((event.target as Element).closest<SVGGElement>("[data-node]"));
         }}
         onFocus={(event) => {
           const id = (event.target as Element).closest<SVGGElement>("[data-node]")?.dataset.node;
@@ -444,22 +509,22 @@ export function GraphCanvas({ graph, view, selected, onSelect, onReset, placeKey
         zero fits everything, Escape clears the choice.
       </p>
       <div className="graph-zoom" role="group" aria-label="Zoom">
-        <button type="button" aria-label="Zoom out" title="Zoom out" onClick={() => zoom(1 / ZOOM_STEP)}>
+        <MapButton label="Zoom out" onPress={() => zoom(1 / ZOOM_STEP)}>
           <Minus className="icon" aria-hidden="true" />
-        </button>
+        </MapButton>
         <span className="graph-zoom-now">
           <span className="sr-only">Zoom </span>
           {Math.round(viewport.k * 100)}%
         </span>
-        <button type="button" aria-label="Zoom in" title="Zoom in" onClick={() => zoom(ZOOM_STEP)}>
+        <MapButton label="Zoom in" onPress={() => zoom(ZOOM_STEP)}>
           <Plus className="icon" aria-hidden="true" />
-        </button>
-        <button type="button" aria-label="Fit everything" title="Fit everything" onClick={fit}>
+        </MapButton>
+        <MapButton label="Fit everything" onPress={fit}>
           <Maximize className="icon" aria-hidden="true" />
-        </button>
-        <button type="button" aria-label="Reset the graph" title="Reset the graph" onClick={onReset}>
+        </MapButton>
+        <MapButton label="Reset the graph" onPress={onReset}>
           <RotateCcw className="icon" aria-hidden="true" />
-        </button>
+        </MapButton>
       </div>
     </div>
   );
