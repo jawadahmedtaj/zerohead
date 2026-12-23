@@ -48,6 +48,11 @@ fn choices(options: &mut [ChoiceOption]) -> Outcome<()> {
 fn operation(op: &mut ProposedAction) -> Outcome<()> {
     use ProposedAction::*;
     match op {
+        SaveLens {
+            title,
+            description,
+            sections,
+        } => validate_lens(title, description.as_deref(), sections).map_err(RpcError::invalid)?,
         CreateTeam { name, .. } => required(name, 80)?,
         CreateAgent {
             name,
@@ -129,7 +134,7 @@ pub(super) fn size(payload: &UiBlockPayload) -> Outcome<()> {
     Ok(())
 }
 
-pub(super) fn validate(payload: &mut UiBlockPayload) -> Outcome<()> {
+pub(crate) fn validate(payload: &mut UiBlockPayload) -> Outcome<()> {
     size(payload)?;
     match payload {
         UiBlockPayload::DecisionCard {

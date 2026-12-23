@@ -783,7 +783,7 @@ impl Parts {
     }
 }
 
-fn schedule_from_row(row: &Row<'_>) -> rusqlite::Result<RoutineSchedule> {
+pub(super) fn schedule_from_row(row: &Row<'_>) -> rusqlite::Result<RoutineSchedule> {
     let kind: String = row.get("kind")?;
     let at = || -> rusqlite::Result<String> {
         Ok(format_clock(

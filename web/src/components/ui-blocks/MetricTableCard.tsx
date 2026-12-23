@@ -1,5 +1,4 @@
 import type {
-  StandaloneChatUiBlockRecord,
   UiBlockPayload,
   UiBlockRecord,
 } from "../../api/types";
@@ -7,7 +6,7 @@ import type {
 type MetricTablePayload = Extract<UiBlockPayload, { kind: "metric_table" }>;
 
 export interface MetricTableCardProps {
-  block: UiBlockRecord | StandaloneChatUiBlockRecord;
+  block: Pick<UiBlockRecord, "id" | "status">;
   payload: MetricTablePayload;
 }
 

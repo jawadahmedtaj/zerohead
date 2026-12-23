@@ -170,7 +170,9 @@ use crate::ids::{AttachmentId, DeviceId, RemoteId, StandaloneChatId, StandaloneC
 /// 64: typed UI blocks for tasks, assistant threads and standalone chat, owner resolutions
 /// and live creation/update events.
 /// 65: private operator turns, reviewed plans and operator spend.
-pub const API_LEVEL: u32 = 65;
+/// 66: company-scoped saved views and owner-reviewed save_lens proposals.
+pub const API_LEVEL: u32 = 66;
+pub const LENSES_API_LEVEL: u32 = 66;
 pub const OPERATOR_API_LEVEL: u32 = 65;
 
 pub const UI_BLOCKS_API_LEVEL: u32 = 64;

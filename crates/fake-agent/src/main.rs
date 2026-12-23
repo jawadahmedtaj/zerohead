@@ -2735,7 +2735,16 @@ fn operator(args: &[String]) -> Result<ExitCode, String> {
             true
         );
     }
-    let block = json!({"kind":"action_proposal","title":"Draft","operations":[{"op":"set_budget","scope":"company","monthly_limit_cents":1500},{"op":"create_team","name":"Studio"}],"impact_notes":["spoofed"]});
+    let block = if question == "pin morning review" {
+        json!({"kind":"action_proposal","title":"Pin morning review","operations":[{
+            "op":"save_lens","title":"Morning review","sections":[
+                {"kind":"filtered_tasks","status":["blocked"],"limit":5},
+                {"kind":"spend_comparison","days":7}
+            ]
+        }]})
+    } else {
+        json!({"kind":"action_proposal","title":"Draft","operations":[{"op":"set_budget","scope":"company","monthly_limit_cents":1500},{"op":"create_team","name":"Studio"}],"impact_notes":["spoofed"]})
+    };
     assert_eq!(
         call("emit_operator_plan", json!({"block":block}))?["isError"],
         false

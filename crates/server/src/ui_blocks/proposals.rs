@@ -113,6 +113,17 @@ impl Snapshot<'_> {
         let db = self.db;
         let toggle = |paused: bool| if paused { "Pauses" } else { "Resumes" };
         Ok(match op {
+            SaveLens {
+                title, sections, ..
+            } => {
+                for id in sections.iter().flat_map(LensSection::teams) {
+                    self.team(id)?;
+                }
+                format!(
+                    "Pins “{title}” with {} sections under Views and Home.",
+                    sections.len()
+                )
+            }
             CreateTeam {
                 name,
                 parent_team_id,
@@ -336,6 +347,9 @@ pub(super) fn apply(
                     step.status = ProposedActionStepStatus::Succeeded;
                     step.entity = entity;
                     step.approval_id = approval_id;
+                    if let SaveLens { title, .. } = op {
+                        step.message = Some(format!("Saved “{title}” in Views."));
+                    }
                     if step.approval_id.is_some() {
                         step.message = Some("Hire requested. Separate approval required.".into());
                     }
@@ -377,6 +391,14 @@ fn execute(
 ) -> Outcome<(Option<EntityRef>, Option<ApprovalId>)> {
     let c = &b.company_id;
     let entity = match op {
+        SaveLens {
+            title,
+            description,
+            sections,
+        } => {
+            db.save_lens(None, title, description.as_deref(), sections)?;
+            return Ok((None, None));
+        }
         CreateTeam {
             name,
             parent_team_id,

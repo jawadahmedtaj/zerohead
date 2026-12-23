@@ -290,6 +290,23 @@ export function describeProposedAction(
       return {
         summary: `${op.disabled ? "Disable" : "Enable"} tool ${op.tool_name} on ${connectorName(op.connector_id)}`,
       };
+    case "save_lens":
+      return {
+        summary: `Save view “${op.title}”`,
+        detail: op.description ?? undefined,
+        textFields: op.sections.map((s, index) => {
+          const label = `Section ${index + 1}`;
+          switch (s.kind) {
+            case "filtered_tasks":
+              return { label, value: `Up to ${s.limit} tasks · ${s.status.map(formatTaskStatusLabel).join(", ") || "All statuses"} · ${teamName(s.team_id) ?? "All teams"}` };
+            case "team_budget_summary":
+              return { label, value: `Team budgets · ${s.team_ids?.map(teamName).join(", ") ?? "All teams"}` };
+            case "agent_roster": return { label, value: `Agent roster · ${s.filter}` };
+            case "routine_schedule": return { label, value: s.include_paused ? "All routines" : "Active routines" };
+            case "spend_comparison": return { label, value: `Compare agent spend over ${s.days}-day periods` };
+          }
+        }),
+      };
     case "update_company_policy":
       return {
         summary: `${op.enabled ? "Enable" : "Disable"} ${POLICY_FIELD_LABELS[op.field]}`,

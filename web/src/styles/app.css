@@ -13,6 +13,7 @@
 @import "./settings.css";
 @import "./browser.css";
 @import "./ui-blocks.css";
+@import "./views.css";
 @import "./operator.css";
 @import "../components/model/model-selector.css";
 

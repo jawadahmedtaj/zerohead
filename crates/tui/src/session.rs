@@ -189,6 +189,19 @@ impl Session {
                 self.events = Some(new_events);
                 self.flags = new_flags;
                 app.connection = ConnectionStatus::Connected;
+                if app.screen == crate::state::Screen::Views
+                    && self.api_level >= zerohead_core::LENSES_API_LEVEL
+                    && let Some(company) = app.active_company_id.as_ref()
+                {
+                    crate::spawn_browse_call(
+                        &self.client,
+                        &self.control,
+                        app.views.open(company),
+                        &self.action_tx,
+                        &self.note_tx,
+                        self.generation,
+                    );
+                }
                 self.auto_used = false;
                 crate::request_refresh(
                     &self.client,

@@ -1,6 +1,7 @@
 //! Governed cards emitted by company runs and non-mutating standalone chat turns.
 mod proposals;
 mod validation;
+pub(crate) use validation::validate;
 
 use crate::AppState;
 use crate::rpc::{self, Outcome};

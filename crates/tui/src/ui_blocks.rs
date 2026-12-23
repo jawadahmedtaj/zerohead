@@ -1627,6 +1627,9 @@ pub fn describe_action(op: &ProposedAction, data: Option<&CompanyData>) -> Strin
     };
 
     match op {
+        ProposedAction::SaveLens {
+            title, sections, ..
+        } => format!("Save view {title} ({} sections)", sections.len()),
         ProposedAction::CreateTeam {
             name,
             parent_team_id,
@@ -1856,6 +1859,20 @@ pub fn describe_action_details(op: &ProposedAction) -> Vec<(&'static str, String
         }
     };
     match op {
+        ProposedAction::SaveLens {
+            description,
+            sections,
+            ..
+        } => {
+            let mut details = Vec::new();
+            if let Some(desc) = description {
+                details.push(("Description", sanitize_terminal_text(desc)));
+            }
+            for section in sections {
+                details.push(("Section", serde_json::json!(section).to_string()));
+            }
+            details
+        }
         ProposedAction::CreateAgent { instructions, .. } => {
             vec![("Instructions", clean_multiline(instructions, "(empty)"))]
         }
@@ -2067,7 +2084,7 @@ pub fn render_standalone_block_lines(
     )
 }
 
-fn render_payload_lines(
+pub(crate) fn render_payload_lines(
     payload: &UiBlockPayload,
     status: UiBlockStatus,
     resolution: Option<&UiBlockResolution>,
@@ -2367,7 +2384,11 @@ fn render_entity_ref_line(
             Line::from(spans)
         }
         EntityRef::Task { id } => {
-            let task: Option<&Task> = data.and_then(|d| d.tasks.iter().find(|t| t.id == *id));
+            let task: Option<&Task> = data.and_then(|d| {
+                d.tasks
+                    .iter()
+                    .find(|t| t.id == *id && t.kind != zerohead_core::TaskKind::Personal)
+            });
             let text = match task {
                 Some(t) => format!(
                     "  #{} {} · {}",

@@ -71,6 +71,7 @@ id!(
     StandaloneChatId,
     StandaloneChatMessageId,
     AttachmentId,
+    LensId,
     UiBlockId,
 );
 

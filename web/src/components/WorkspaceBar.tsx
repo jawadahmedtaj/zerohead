@@ -17,6 +17,7 @@ import {
   useConnectors,
   useCreateTask,
   useMemoryPages,
+  useLenses,
   useOperatorConfig,
   usePauseRoutine,
   useProjects,
@@ -28,6 +29,7 @@ import {
   hasAgentProjects,
   hasNoteRecall,
   hasOperator,
+  hasLenses,
   hasPersonalSkills,
   hasQuickCapture,
   hasRoutines,
@@ -173,6 +175,7 @@ export function WorkspaceBar({
   const searchOpen = dialog === "search";
 
   const companiesQuery = useCompanies();
+  const viewsQuery = useLenses(searchOpen ? companyId : null);
   const routinesQuery = useRoutines(searchOpen && hasRoutines(server) ? companyId : null);
   const connectorsQuery = useConnectors(searchOpen ? companyId : null);
   const memoryPagesQuery = useMemoryPages(searchOpen ? companyId : null);
@@ -649,6 +652,9 @@ export function WorkspaceBar({
           (t) => `${t.label} ${t.rawTitle}`,
         )
       : [];
+    const views = rank((viewsQuery.data ?? []).map((v) => ({
+      to: "/views/" + v.id, label: v.title.trim(),
+    })), (v) => v.label);
     const matchedRoutines =
       companyId && hasRoutines(server)
         ? rank(
@@ -685,6 +691,7 @@ export function WorkspaceBar({
       : [];
 
     const total =
+      views.length +
       matchedActions.length +
       matchedCompanies.length +
       matchedScreens.length +
@@ -696,6 +703,7 @@ export function WorkspaceBar({
       visibleRecallHits.length;
 
     return {
+      views,
       actions: matchedActions,
       companies: matchedCompanies,
       screens: matchedScreens,
@@ -715,6 +723,7 @@ export function WorkspaceBar({
     companiesQuery.data,
     agents,
     tasks,
+    viewsQuery.data,
     routinesQuery.data,
     connectorsQuery.data,
     memoryPagesQuery.data,
@@ -737,6 +746,7 @@ export function WorkspaceBar({
     // 2. Exact local targets (screens, agents, raw or numbered task titles, routines,
     //    connectors, memory pages, notes/people recall hits, and companies) always stay local.
     const exactRoute =
+      matchedLocal.views.find((v) => v.label.toLowerCase() === lower)?.to ??
       matchedLocal.screens.find((s) => s.label.toLowerCase() === lower)?.to ??
       matchedLocal.agents.find((a) => a.label.toLowerCase() === lower)?.to ??
       matchedLocal.tasks.find(
@@ -777,6 +787,7 @@ export function WorkspaceBar({
       (Boolean(companyId) &&
         (agentsLoading ||
           tasksLoading ||
+          (hasLenses(server) && isSourceLoading(viewsQuery, ["lenses", companyId])) ||
           (hasRoutines(server) && isSourceLoading(routinesQuery, queryKeys.routines(companyId!))) ||
           isSourceLoading(connectorsQuery, queryKeys.connectors(companyId!)) ||
           isSourceLoading(memoryPagesQuery, queryKeys.memoryPages(companyId!)))));
@@ -790,6 +801,7 @@ export function WorkspaceBar({
       (Boolean(companyId) &&
         (agentsError ||
           tasksError ||
+          (hasLenses(server) && viewsQuery.isError) ||
           (hasRoutines(server) && routinesQuery.isError) ||
           connectorsQuery.isError ||
           memoryPagesQuery.isError)));
@@ -879,6 +891,7 @@ export function WorkspaceBar({
   function renderLocalResults() {
     const linkSections: Array<[string, Destination[]]> = [
       ["Screens", matchedLocal.screens],
+      ["Views", matchedLocal.views],
       ["Agents", matchedLocal.agents],
       ["Tasks", matchedLocal.tasks],
       ["Routines", matchedLocal.routines],

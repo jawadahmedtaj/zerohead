@@ -1,3 +1,11 @@
+export type { AgentFilter } from "./generated/AgentFilter";
+export type { LensId } from "./generated/LensId";
+export type { LensParams } from "./generated/LensParams";
+export type { LensSection } from "./generated/LensSection";
+export type { LensesCreateParams } from "./generated/LensesCreateParams";
+export type { LensesUpdateParams } from "./generated/LensesUpdateParams";
+export type { LensesListParams } from "./generated/LensesListParams";
+export type { SavedLens } from "./generated/SavedLens";
 export type { Activity } from "./generated/Activity";
 export type { ActivityId } from "./generated/ActivityId";
 export type { ActivityListParams } from "./generated/ActivityListParams";

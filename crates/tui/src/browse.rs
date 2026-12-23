@@ -243,6 +243,7 @@ pub enum Call {
         company_id: CompanyId,
         call: crate::connectors::ConnCall,
     },
+    Views(crate::lenses::Request),
     Activity {
         company_id: CompanyId,
         call: crate::activity::ActivityCall,

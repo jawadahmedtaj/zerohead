@@ -553,6 +553,10 @@ fn render_main(
         crate::connectors_ui::render(frame, inner, app, now_ms, palette);
         return;
     }
+    if app.screen == Screen::Views {
+        crate::lenses::render(frame, inner, app, palette);
+        return;
+    }
     if app.screen == Screen::Activity {
         crate::activity::render(frame, inner, app, now_ms, palette);
         return;
@@ -1571,6 +1575,8 @@ fn render_keybar(
         } else {
             format!("{bar}  q Quit")
         }
+    } else if app.screen == Screen::Views {
+        "j/k Move  Enter Open  r Refresh  d Delete  Esc Back".into()
     } else if app.screen == Screen::Activity {
         format!("{}  q Quit", crate::activity::keybar(app))
     } else if app.screen == Screen::Inbox {
