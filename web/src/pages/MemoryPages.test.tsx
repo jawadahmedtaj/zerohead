@@ -1,6 +1,7 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { useState } from "react";
 import { createMemoryRouter, RouterProvider } from "react-router";
 import { afterEach, describe, expect, it } from "vitest";
 import { ApiProvider } from "../api/provider";
@@ -15,7 +16,9 @@ import type {
 import { ZeroheadClient } from "../api/ws";
 import { AppShell } from "../components/AppShell";
 import { MemoryLayout } from "../components/memory/MemoryLayout";
+import { COMPANY_MEMORY, MemoryScopeContext, agentMemoryScope } from "../lib/memoryScope";
 import { FakeWebSocket, SAMPLE_DEVICE, type SentFrame } from "../test/fakeSocket";
+import { renderInShell } from "../test/harness";
 import { MemoryChangesPage } from "./MemoryChangesPage";
 import { MemoryNewPage } from "./MemoryNewPage";
 import { MemoryPageViewPage } from "./MemoryPageViewPage";
@@ -1375,5 +1378,213 @@ describe("Memory screens", () => {
         { path: "handoffs/task-4.md", base_revision: "rev-handoff-1" },
       ]);
     });
+  });
+});
+
+describe("Browsing memory pages", () => {
+  const TEAM_ID = "0b7e6a52-1c1d-4c55-9a55-aaaaaaaaaaaa";
+  const LOST_TEAM_ID = "0b7e6a52-1c1d-4c55-9a55-bbbbbbbbbbbb";
+  const LOST_AGENT_ID = "0b7e6a52-1c1d-4c55-9a55-cccccccccccc";
+  const YOU = { name: "user", id: "user" };
+  const BY_ADA = { name: "Ada", id: "agent:agent-1" };
+  const page = (
+    path: string,
+    title: string,
+    changed_at: number,
+    changed_by: MemoryPageInfo["changed_by"] = YOU,
+  ): MemoryPageInfo => ({ path, title, changed_at, changed_by });
+
+  const main = () => within(screen.getByRole("main"));
+  const folder = () => main().getByRole("combobox", { name: "Folder" });
+  const editor = () => main().getByRole("combobox", { name: "Last editor" });
+  const sortBy = () => main().getByRole("combobox", { name: "Sort by" });
+  const options = (select: HTMLElement) =>
+    within(select).getAllByRole("option").map((o) => o.textContent);
+  const titles = () =>
+    within(main().getByRole("list", { name: "Memory pages" }))
+      .getAllByRole("link")
+      .map((row) => row.querySelector(".task-title")?.textContent);
+
+  const pagesRoute = [{ path: "memory", element: <MemoryPagesPage /> }];
+  const base = {
+    "agents.list": (params: Record<string, unknown>) => ({
+      agents: params.archived || params.deleted ? [] : [ADA],
+    }),
+    "teams.list": () => ({
+      teams: [{ id: TEAM_ID, name: "Design", created_at: 1, updated_at: 1 }],
+    }),
+  };
+
+  afterEach(() => {
+    window.localStorage.clear();
+  });
+
+  it("filters and sorts before the cutoff, keeps the full total and asks nothing more", async () => {
+    const user = userEvent.setup();
+    // Ten newer decisions push every knowledge page past the first eight.
+    const pages = [
+      ...Array.from({ length: 10 }, (_, i) => page(`decisions/d${i}.md`, `Decision ${i}`, 1000 - i)),
+      ...Array.from({ length: 9 }, (_, i) =>
+        page(`knowledge/k${i}.md`, `Fact ${9 - i}`, 100 - i, i === 8 ? BY_ADA : YOU),
+      ),
+      page("knowledge/a.md", "apple", 1, BY_ADA),
+    ];
+    const { calls } = await renderInShell({
+      entry: "/memory",
+      routes: pagesRoute,
+      handlers: { ...base, "memory.list": () => ({ pages }) },
+      serverApiLevel: 22,
+    });
+    await main().findByRole("list", { name: "Memory pages" });
+    await waitFor(() => expect(options(editor())).toEqual(["All editors", "Ada", "You"]));
+    expect(sortBy()).toHaveDisplayValue("Newest change");
+    expect(titles()).toEqual(Array.from({ length: 8 }, (_, i) => `Decision ${i}`));
+    expect(main().getByRole("button", { name: "Show all 20" })).toBeInTheDocument();
+    const before = calls.length;
+
+    await user.selectOptions(sortBy(), "Title, A to Z");
+    expect(titles()[0]).toBe("apple");
+    await user.selectOptions(folder(), "Knowledge");
+    expect(titles()).toEqual(["apple", ...Array.from({ length: 7 }, (_, i) => `Fact ${i + 1}`)]);
+    expect(main().getByRole("status")).toHaveTextContent("10 of 20 pages");
+    expect(main().getByRole("link", { name: /^Pages/ })).toHaveTextContent("20");
+    await user.click(main().getByRole("button", { name: "Show all 10" }));
+    expect(titles()).toHaveLength(10);
+
+    await user.selectOptions(editor(), "Ada");
+    expect(titles()).toEqual(["apple", "Fact 1"]);
+    await user.selectOptions(folder(), "Decisions");
+    expect(main().getByRole("status")).toHaveTextContent("No pages match this folder and editor.");
+    expect(main().queryByRole("list", { name: "Memory pages" })).toBeNull();
+
+    // Reset works from the keyboard and leaves the focus on a control.
+    main().getByRole("button", { name: "Reset" }).focus();
+    await user.keyboard("{Enter}");
+    expect(folder()).toHaveFocus();
+    expect(folder()).toHaveDisplayValue("All folders");
+    expect(editor()).toHaveDisplayValue("All editors");
+    expect(sortBy()).toHaveDisplayValue("Newest change");
+    expect(titles()[0]).toBe("Decision 0");
+    expect(main().getByRole("button", { name: "Reset" })).toBeDisabled();
+    expect(calls).toHaveLength(before);
+  });
+
+  it("names teams and editors, and never shows an ID for one it does not know", async () => {
+    const { calls } = await renderInShell({
+      entry: "/memory",
+      routes: pagesRoute,
+      handlers: {
+        ...base,
+        "memory.list": () => ({
+          pages: [
+            page(`teams/${TEAM_ID}/brand.md`, "Brand", 5, BY_ADA),
+            page(`teams/${LOST_TEAM_ID}/old.md`, "Old", 4, { name: "", id: `agent:${LOST_AGENT_ID}` }),
+            page("notes/n.md", "Note", 3, { name: LOST_AGENT_ID, id: "someone" }),
+            page("people/p.md", "Person", 2, { name: "Ada", id: "agent:agent-9" }),
+            page("odd.md", "Odd", 1, { name: "system", id: "system" }),
+          ],
+        }),
+      },
+      serverApiLevel: 22,
+    });
+    await main().findByText("teams/Design/brand.md");
+    await waitFor(() =>
+      expect(options(editor())).toEqual(["All editors", "Ada", "Ada (2)", "Unknown editor", "zerohead"]),
+    );
+    expect(options(folder())).toEqual([
+      "All folders",
+      "Notes",
+      "Other",
+      "People",
+      "Team: Design",
+      "Unknown team",
+    ]);
+    expect(main().getByText("teams/Unknown team/old.md")).toBeInTheDocument();
+    const controls = main().getByRole("group", { name: "Browse memory pages" });
+    for (const id of [TEAM_ID, LOST_TEAM_ID, LOST_AGENT_ID, LOST_AGENT_ID.slice(0, 8), "agent-9"]) {
+      expect(controls.outerHTML).not.toContain(id);
+      expect(screen.getByRole("main").textContent).not.toContain(id);
+    }
+    expect(calls.filter((c) => c.method === "teams.list")).toHaveLength(1);
+    expect(calls.filter((c) => c.method === "memory.list")).toHaveLength(1);
+  });
+
+  it("starts over when the company changes", async () => {
+    const user = userEvent.setup();
+    await renderInShell({
+      entry: "/memory",
+      routes: pagesRoute,
+      companies: [COMPANY, COMPANY_B],
+      handlers: {
+        ...base,
+        "memory.list": (params) => ({
+          pages:
+            params.company_id === COMPANY.id
+              ? [page("decisions/a.md", "Acme choice", 2), page("knowledge/a.md", "Acme fact", 1)]
+              : [page("decisions/b.md", "Beta choice", 2), page("people/b.md", "Beta person", 1)],
+        }),
+      },
+      serverApiLevel: 22,
+    });
+    await main().findByText("Acme choice");
+    await user.selectOptions(folder(), "Decisions");
+    await user.selectOptions(sortBy(), "Title, A to Z");
+    expect(titles()).toEqual(["Acme choice"]);
+
+    await user.click(screen.getAllByRole("button", { name: "Switch company" })[0]!);
+    await user.click(await screen.findByRole("menuitem", { name: "Beta" }));
+    await main().findByText("Beta person");
+    expect(titles()).toEqual(["Beta choice", "Beta person"]);
+    expect(options(folder())).toEqual(["All folders", "Decisions", "People"]);
+    expect(folder()).toHaveDisplayValue("All folders");
+    expect(sortBy()).toHaveDisplayValue("Newest change");
+  });
+
+  it("starts over in an agent's own read-only memory, and search still asks the computer", async () => {
+    const user = userEvent.setup();
+    function Scopes() {
+      const [own, setOwn] = useState(false);
+      return (
+        <MemoryScopeContext.Provider value={own ? agentMemoryScope("sol", "Sol", true) : COMPANY_MEMORY}>
+          <button type="button" onClick={() => setOwn(true)}>
+            Open own memory
+          </button>
+          <MemoryPagesPage />
+        </MemoryScopeContext.Provider>
+      );
+    }
+    const { calls } = await renderInShell({
+      entry: "/memory",
+      routes: [{ path: "memory", element: <Scopes /> }],
+      handlers: {
+        ...base,
+        "memory.list": (params) => ({
+          pages: params.agent_id
+            ? [page("decisions/s.md", "Sol choice", 2), page("notes/s.md", "Sol note", 1)]
+            : [page("decisions/a.md", "Shared choice", 2), page("knowledge/a.md", "Shared fact", 1)],
+        }),
+        "memory.search": () => ({ hits: [{ path: "notes/s.md", title: "Sol note", snippet: [], score: 1 }] }),
+      },
+      serverApiLevel: 22,
+    });
+    await main().findByText("Shared fact");
+    await user.selectOptions(folder(), "Decisions");
+    await user.click(main().getByRole("button", { name: "Open own memory" }));
+    await main().findByText("Sol note");
+    expect(titles()).toEqual(["Sol choice", "Sol note"]);
+    expect(options(folder())).toEqual(["All folders", "Decisions", "Notes"]);
+    expect(main().queryByRole("link", { name: "New page" })).toBeNull();
+
+    // Search covers every page of this memory, whatever the folder is.
+    await user.selectOptions(folder(), "Decisions");
+    await user.type(main().getByRole("searchbox", { name: "Search memory" }), "note");
+    expect(await main().findByRole("list", { name: "Pages matching note" })).toHaveTextContent("Sol note");
+    expect(main().queryByRole("group", { name: "Browse memory pages" })).toBeNull();
+    expect(calls.find((c) => c.method === "memory.search")?.params).toMatchObject({
+      query: "note",
+      agent_id: "sol",
+    });
+    await user.clear(main().getByRole("searchbox", { name: "Search memory" }));
+    await waitFor(() => expect(folder()).toHaveDisplayValue("Decisions"));
   });
 });
