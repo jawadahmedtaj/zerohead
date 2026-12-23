@@ -296,6 +296,112 @@
   }
 }
 
+/* New task on a phone: the microphone sits inside the text box, in the dock (plain and with slash
+   commands) and in the New task sheet. The control and the button share one grid cell. */
+.task-dictate-field {
+  display: contents;
+}
+
+@media (max-width: 599.98px) {
+  .task-dictate-field,
+  .write[data-new-task] .slash-field,
+  .task-dictate-form-field {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 0;
+  }
+  .task-dictate-field,
+  .write[data-new-task] .slash-field {
+    flex: 1;
+    min-width: 0;
+  }
+  .task-dictate-form-field {
+    row-gap: 6px;
+  }
+  .task-dictate-form-field > * {
+    margin: 0;
+  }
+  .task-dictate-form-field > div:first-child,
+  :is(.task-dictate-field, .write[data-new-task], .task-dictate-form-field) .voice-dictate {
+    display: contents;
+  }
+  :is(.task-dictate-field, .write[data-new-task] .slash-field) > :is(input, textarea),
+  :is(.task-dictate-field, .write[data-new-task]) :is(.voice-dictate-btn, .voice-dictate-pill) {
+    grid-area: 1 / 1;
+  }
+  .task-dictate-form-field > :is(input, textarea),
+  .task-dictate-form-field :is(.voice-dictate-btn, .voice-dictate-pill) {
+    grid-area: 2 / 1;
+  }
+  :is(.task-dictate-field, .write[data-new-task], .task-dictate-form-field)
+    :is(.voice-dictate-btn, .voice-dictate-pill) {
+    align-self: end;
+    justify-self: end;
+    z-index: 1;
+  }
+  /* Text keeps clear of the button on every line. */
+  :is(.task-dictate-field, .write[data-new-task] .slash-field, .task-dictate-form-field):has(.voice-dictate-btn)
+    > :is(input, textarea) {
+    padding-right: 48px;
+  }
+  :is(.task-dictate-field, .write[data-new-task] .slash-field) > :is(input, textarea) {
+    width: 100%;
+  }
+  .task-dictate-form-field > textarea {
+    resize: none;
+  }
+
+  /* While it records or transcribes, the controls take the box's bottom row. The row is opaque, so
+     long text scrolls under it unseen, and the end of the text stops above it. */
+  :is(.task-dictate-field, .write[data-new-task], .task-dictate-form-field) .voice-dictate-pill {
+    justify-self: stretch;
+    justify-content: flex-end;
+    min-height: 48px;
+    padding: 2px 4px;
+    border: 0;
+    border-top: 1px solid var(--line);
+    border-radius: 0;
+  }
+  .task-dictate-form-field .voice-dictate-pill {
+    margin: 0 1px 1px;
+    border-radius: 0 0 var(--rounded-input) var(--rounded-input);
+  }
+  :is(.task-dictate-field, .write[data-new-task] .slash-field, .task-dictate-form-field):has(.voice-dictate-pill)
+    > :is(input, textarea) {
+    padding-bottom: 60px;
+    scroll-padding-bottom: 60px;
+  }
+  .write[data-new-task] .slash-field:has(.voice-dictate-pill) > textarea {
+    max-height: calc(9rem + 60px);
+  }
+  :is(.task-dictate-field, .write[data-new-task], .task-dictate-form-field) .voice-dictate-ctrl {
+    min-width: 44px;
+    min-height: 44px;
+  }
+  :is(.task-dictate-field, .write[data-new-task], .task-dictate-form-field)
+    :is(.voice-dictate-timer, .voice-dictate-status) {
+    margin-right: auto;
+  }
+  :is(.task-dictate-field, .write[data-new-task], .task-dictate-form-field) .voice-dictate-dot {
+    margin-left: 6px;
+  }
+
+  /* An error is a line of its own under the text, so its length never covers the text. */
+  :is(.task-dictate-field, .write[data-new-task], .task-dictate-form-field) .voice-dictate-error {
+    grid-column: 1;
+    max-width: none;
+    justify-content: space-between;
+  }
+  :is(.task-dictate-field, .write[data-new-task]) .voice-dictate-error {
+    grid-row: 2;
+    margin-bottom: 6px;
+    padding: 0 0 0 10px;
+  }
+  .task-dictate-form-field .voice-dictate-error {
+    grid-row: 3;
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   .voice-dictate-dot {
     animation: none;

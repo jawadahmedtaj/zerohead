@@ -99,6 +99,7 @@ export function Field({
   hint,
   error,
   action,
+  className = "",
   children,
 }: {
   label: string;
@@ -106,10 +107,11 @@ export function Field({
   hint?: string;
   error?: string | null;
   action?: ReactNode;
+  className?: string;
   children: ReactNode;
 }) {
   return (
-    <div className="space-y-1.5">
+    <div className={`space-y-1.5 ${className}`.trimEnd()}>
       {action ? (
         <div className="flex flex-wrap items-center justify-between gap-2">
           <label

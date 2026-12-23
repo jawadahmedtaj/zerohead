@@ -51,6 +51,36 @@ export async function saveScreenshot(page: Page, filename: string): Promise<void
   }
 }
 
+/** Copies what the window shows right now, only when the shared folder is asked for. */
+export async function saveViewport(page: Page, filename: string): Promise<void> {
+  if (!SHARED_SCREENSHOT_DIR) return;
+  fs.mkdirSync(SHARED_SCREENSHOT_DIR, { recursive: true });
+  await page.screenshot({ path: path.join(SHARED_SCREENSHOT_DIR, filename), animations: "disabled" });
+}
+
+/** Phones as a touch browser reports them, for what only a finger can do. */
+export const TOUCH_PHONES = [
+  { width: 375, height: 667 },
+  { width: 412, height: 915 },
+] as const;
+
+export const APPEARANCES = [
+  { design: "classic", theme: "light" },
+  { design: "classic", theme: "dark" },
+  { design: "alpine", theme: "light" },
+  { design: "alpine", theme: "dark" },
+] as const;
+
+export async function setAppearance(
+  page: Page,
+  { design, theme }: (typeof APPEARANCES)[number],
+): Promise<void> {
+  await page.evaluate((choice) => {
+    localStorage.setItem("zerohead.design", choice.design);
+    localStorage.setItem("zerohead.theme", choice.theme);
+  }, { design, theme });
+}
+
 /**
  * The page and raised colours of each theme (@zerohead/design/tokens.css). The agents' state
  * picks one of four sets a few shades apart (quiet, working, needs, stopped), so a theme check

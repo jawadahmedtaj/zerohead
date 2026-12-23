@@ -17,6 +17,9 @@
 .media-uploads .btn {
   gap: 8px;
 }
+.media-queue {
+  display: contents;
+}
 .media-chip {
   min-width: 0;
   padding-left: 8px;

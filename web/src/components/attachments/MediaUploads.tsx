@@ -193,11 +193,12 @@ export function MediaUploads({
       ) : (
         <>
           <button type="button" className="btn" disabled={disabled} onClick={() => picker.current?.click()}>
-            <Paperclip className="icon" aria-hidden="true" />{label}
+            <Paperclip className="icon" aria-hidden="true" /><span className="media-attach-label">{label}</span>
           </button>
-          {!files.length && <span>Paste or drop {queue.audio ? "images, video or audio" : "images or video"}</span>}
+          {!files.length && <span className="media-hint">Paste or drop {queue.audio ? "images, video or audio" : "images or video"}</span>}
         </>
       )}
+      {files.length > 0 || errors.length > 0 ? <div className="media-queue">
       {files.map((file, index) => (
         <div className="media-chip" key={index}>
           <span>{file.name} · {formatAttachmentBytes(file.size)}</span>
@@ -208,6 +209,7 @@ export function MediaUploads({
         </div>
       ))}
       {errors.map((error, index) => <p key={index} role="alert">{error}</p>)}
+      </div> : null}
     </div>
   );
 }

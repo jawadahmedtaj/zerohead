@@ -11,12 +11,14 @@ import {
   Check,
   ChevronDown,
   ChevronRight,
+  ChevronUp,
   Ellipsis,
   MessagesSquare,
   Plus,
   RotateCcw,
   Search,
   Send,
+  SlidersHorizontal,
   Square,
   Trash2,
   Unlink,
@@ -76,6 +78,9 @@ import {
 import { parseStoredModelId, serializeOpenRouterModelId } from "../lib/openrouter";
 import { formatMoneyE7 } from "../lib/money";
 import { useNow } from "../lib/useNow";
+import { usePhone } from "../lib/usePhone";
+import { useReadingMode } from "../lib/useReadingMode";
+import "../styles/chat.css";
 
 const CHAT_HARNESSES: AdapterKind[] = [
   "claude_code",
@@ -100,6 +105,16 @@ function isCoarsePointer(): boolean {
   return typeof window !== "undefined" && typeof window.matchMedia === "function"
     ? window.matchMedia("(pointer: coarse)").matches
     : false;
+}
+
+/** What a phone's reading mode hides above the messages. */
+function chromeAbove(pane: HTMLElement): (HTMLElement | null)[] {
+  const shell = pane.closest(".shell");
+  return [
+    shell?.querySelector<HTMLElement>(".side") ?? null,
+    shell?.querySelector<HTMLElement>(".workspace-bar") ?? null,
+    pane.parentElement?.querySelector<HTMLElement>(":scope > header") ?? null,
+  ];
 }
 
 function formatTokens(inp: number | null, out: number | null): string | null {
@@ -193,6 +208,9 @@ export function StandaloneChatPage() {
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const endRef = useRef<HTMLDivElement | null>(null);
   const nearBottomRef = useRef(true);
+  const composerRef = useRef<HTMLDivElement | null>(null);
+  const phone = usePhone();
+  const [settingsOpen, setSettingsOpen] = useState(false);
 
   const chatsQuery = useStandaloneChats(false, supported);
   const archivedChatsQuery = useStandaloneChats(true, supported && showArchived);
@@ -358,6 +376,15 @@ export function StandaloneChatPage() {
     return !connectedHarnesses.some((h) => h.harness === activeChat.adapter);
   }, [harnessesQuery.isLoading, activeChat, connectedHarnesses]);
 
+  const readingMode = useReadingMode({
+    enabled: phone && mobilePane === "chat" && Boolean(activeChat),
+    blocked: editingTitle || customModelOpen,
+    paneRef: scrollRef,
+    composerRef,
+    chromeAbove,
+  });
+  const { reading, keepPlace, reset: resetReading } = readingMode;
+
   // Keep mobile pane synced when navigating directly to `/chat/:chatId`.
   useEffect(() => {
     if (chatId) {
@@ -382,8 +409,10 @@ export function StandaloneChatPage() {
     setCustomModelHarness(null);
     setCustomModelDraft("");
     nearBottomRef.current = true;
+    setSettingsOpen(false);
+    resetReading();
     return () => { chatGenRef.current += 1; };
-  }, [chatId, client]);
+  }, [chatId, client, resetReading]);
 
   // Close open model/effort sheet & custom ID input immediately when a chat run starts.
   useEffect(() => {
@@ -443,6 +472,7 @@ export function StandaloneChatPage() {
     if (!el) return;
     const distance = el.scrollHeight - el.scrollTop - el.clientHeight;
     nearBottomRef.current = distance < 80;
+    readingMode.onScroll();
   }
 
   const activeChats = useMemo(() => {
@@ -934,8 +964,20 @@ export function StandaloneChatPage() {
   const showModelControls =
     !isChatLoading && !isChatNotFound && Boolean(effectiveAdapter) && (connectedHarnesses.length > 0 || Boolean(activeChat));
 
+  // A phone keeps the model and company out of the way once there is something to read.
+  const canFoldSettings = phone && Boolean(activeChat) && messages.length > 0;
+  const settingsFolded = canFoldSettings && !settingsOpen && !customModelOpen;
+  const settingsSummary = [
+    effectiveModelOpt?.label || currentDisplayModelId || (effectiveAdapter ? ADAPTER_LABELS[effectiveAdapter] : ""),
+    selectedCompanyName ? `${selectedCompanyName}, read-only` : "Independent",
+  ].filter(Boolean).join(" · ");
+
   return (
-    <div className="flex h-full min-h-0 bg-[var(--page)] text-[var(--text)]">
+    <div
+      className="chat-page flex h-full min-h-0 bg-[var(--page)] text-[var(--text)]"
+      data-pane={mobilePane}
+      data-reading={reading ? "true" : undefined}
+    >
       {/* Left rail: chat list */}
       <aside
         aria-label="Chats"
@@ -1037,8 +1079,8 @@ export function StandaloneChatPage() {
         } flex-1 flex-col min-w-0 min-h-0 bg-[var(--page)]`}
       >
         {/* Header bar */}
-        <header className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-[var(--line)] px-4 py-2.5">
-          <div className="flex items-center gap-2 min-w-0">
+        <header className="chat-head flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-[var(--line)] px-4 py-2.5">
+          <div className="chat-title flex items-center gap-2 min-w-0">
             <button
               type="button"
               aria-label="Back to chats"
@@ -1078,9 +1120,15 @@ export function StandaloneChatPage() {
                     setEditingTitle(true);
                   }}
                   title="Click to rename"
-                  className="min-h-11 md:min-h-8 truncate text-left text-sm font-medium text-[var(--text)] hover:underline cursor-pointer"
+                  aria-label={activeChat.title}
+                  className="min-h-11 md:min-h-8 min-w-0 truncate text-left text-sm font-medium text-[var(--text)] hover:underline cursor-pointer"
                 >
                   {activeChat.title}
+                  {settingsFolded ? (
+                    <span id="chat-settings-summary" className="block truncate text-xs font-normal text-[var(--text-muted)]">
+                      {settingsSummary}
+                    </span>
+                  ) : null}
                 </button>
               )
             ) : (
@@ -1088,7 +1136,22 @@ export function StandaloneChatPage() {
             )}
           </div>
 
-          <div className="flex flex-wrap items-center gap-2">
+          <div className="chat-head-actions flex flex-wrap items-center gap-2">
+            {canFoldSettings ? (
+              <button
+                type="button"
+                aria-label="Model and company"
+                aria-expanded={!settingsFolded}
+                aria-controls="chat-settings"
+                aria-describedby={settingsFolded ? "chat-settings-summary" : undefined}
+                disabled={customModelOpen}
+                onClick={() => keepPlace(() => setSettingsOpen((open) => !open))}
+                className="chat-settings-toggle flex h-11 w-11 items-center justify-center rounded-[var(--rounded-control)] text-[var(--text-secondary)] hover:bg-[var(--hover)] cursor-pointer aria-expanded:bg-[var(--current)]"
+              >
+                <SlidersHorizontal className="h-4 w-4" aria-hidden="true" />
+              </button>
+            ) : null}
+            <div id="chat-settings" className="chat-settings contents" data-folded={settingsFolded ? "true" : undefined}>
             {/* Unified Split-Cap Trigger (Editorial Model Sheet + Compact Effort Tuning Mode) */}
             {showModelControls && effectiveAdapter ? (
               <UnifiedModelSelector
@@ -1236,6 +1299,7 @@ export function StandaloneChatPage() {
                 </DropdownMenu.Portal>
               </DropdownMenu.Root>
             ) : null}
+            </div>
 
             {/* Overflow menu for existing chat */}
             {activeChat ? (
@@ -1244,7 +1308,7 @@ export function StandaloneChatPage() {
                   <button
                     type="button"
                     aria-label="Chat options"
-                    className="flex h-11 w-11 md:h-8 md:w-8 items-center justify-center rounded-[var(--rounded-control)] text-[var(--text-secondary)] hover:bg-[var(--hover)] cursor-pointer"
+                    className="chat-options flex h-11 w-11 md:h-8 md:w-8 items-center justify-center rounded-[var(--rounded-control)] text-[var(--text-secondary)] hover:bg-[var(--hover)] cursor-pointer"
                   >
                     <Ellipsis className="h-4 w-4" aria-hidden="true" />
                   </button>
@@ -1285,6 +1349,7 @@ export function StandaloneChatPage() {
         <div
           ref={scrollRef}
           onScroll={handleStreamScroll}
+          {...readingMode.inputProps}
           data-testid="chat-messages"
           className="min-h-0 flex-1 overflow-y-auto px-4 py-6"
         >
@@ -1469,14 +1534,15 @@ export function StandaloneChatPage() {
 
         {/* Docked composer */}
         {!isChatLoading && !isChatNotFound ? (
-          <div className="shrink-0 border-t border-[var(--line)] bg-[var(--page)] px-4 py-3"
+          <div ref={composerRef} data-testid="chat-composer"
+            className="chat-composer shrink-0 border-t border-[var(--line)] bg-[var(--page)] px-4 py-3"
             {...media.mediaTarget(mediaDisabled)}>
-            <div className="mx-auto w-full max-w-[var(--column-width)]">
+            <div className="chat-composer-extras mx-auto w-full max-w-[var(--column-width)]">
               {actionError && media.files.length > 0 && <InlineAlert tone="error">{actionError}</InlineAlert>}
               <MediaUploads queue={media} label="Attach media" disabled={mediaDisabled} />
               {slash.feedback}
             </div>
-            <div className="mx-auto flex w-full max-w-[var(--column-width)] items-end gap-2">
+            <div className="chat-composer-row mx-auto flex w-full max-w-[var(--column-width)] items-end gap-2">
               <SlashComposer
                 context={{ surface: "chat", ...target, adapter: effectiveAdapter ?? undefined }}
                 voiceCompanyId={activeChat?.company_id ?? null}
@@ -1490,10 +1556,10 @@ export function StandaloneChatPage() {
                 placeholder={
                   activeChat?.archived_at != null
                     ? "Unarchive this chat to send messages."
-                    : "Message… (Enter to send, Shift+Enter for new line)"
+                    : phone ? "Message…" : "Message… (Enter to send, Shift+Enter for new line)"
                 }
                 aria-label="Chat message"
-                rows={2}
+                rows={phone ? 1 : 2}
                 className="flex-1 resize-none rounded-input border border-[var(--field-line)] bg-[var(--raised)] p-2 text-base placeholder:text-[var(--text-muted)] disabled:opacity-60 sm:text-sm"
               />
               {isRunning && !(dispatch && allowedDuringReply(draft.trim())) ? (
@@ -1504,7 +1570,7 @@ export function StandaloneChatPage() {
                   disabled={cancelChat.isPending}
                 >
                   <Square className="h-3.5 w-3.5" aria-hidden="true" />
-                  Stop
+                  <span className="chat-send-label">Stop</span>
                 </Button>
               ) : (
                 <Button
@@ -1521,11 +1587,29 @@ export function StandaloneChatPage() {
                   }
                 >
                   <Send className="h-3.5 w-3.5" aria-hidden="true" />
-                  Send
+                  <span className="chat-send-label">Send</span>
                 </Button>
               )}
             </div>
           </div>
+        ) : null}
+        {reading ? (
+          <button
+            type="button"
+            className="chat-restore"
+            data-testid="chat-restore"
+            onClick={(e) => readingMode.restore(e.detail === 0)}
+          >
+            {/* Shown by the hidden composer's own dictation state (chat.css). */}
+            <span className="chat-restore-voice" data-voice="recording">
+              <span className="chat-restore-dot" aria-hidden="true" />
+              Recording ·
+            </span>
+            <span className="chat-restore-voice" data-voice="transcribing">Transcribing ·</span>
+            <span className="chat-restore-voice" data-voice="error">Dictation stopped ·</span>
+            Show message box
+            <ChevronUp className="icon" aria-hidden="true" />
+          </button>
         ) : null}
       </section>
 
