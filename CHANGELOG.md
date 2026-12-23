@@ -7,9 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.27.0] - 2026-12-23
+
 ### Added
 
 - **Runs per agent per hour (API level 69)** can be changed live in **Settings → General** on the computer itself (`1`–`240`, default `12`, saved in `instance.sqlite`). Raising it lets waiting agents start right away. `--runs-per-hour` and `ZEROHEAD_RUNS_PER_HOUR` override the saved value.
+- **Audio attachments and files in Chat (API level 68):** Tasks, comments and Chat accept audio files up to 25 MiB alongside images and video, and Chat messages can carry files for the first time (`company/0042_audio_attachments.sql`, `instance/0027_standalone_chat_audio_attachments.sql`).
+- **Paste and drop media** into task forms, task comments and Chat. Pasting plain text works as before.
+
+### Fixed
+
+- **Run pages** now format answers and expanded steps as Markdown, matching task pages.
 
 ## [0.26.1] - 2026-12-23
 
