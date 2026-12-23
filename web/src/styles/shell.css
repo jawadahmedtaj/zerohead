@@ -583,6 +583,7 @@
   outline: none;
 }
 .main-area-pane {
+  container-type: size;
   overflow-y: auto;
   overscroll-behavior: contain;
 }

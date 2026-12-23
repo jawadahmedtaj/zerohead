@@ -1234,7 +1234,7 @@ details[open] > summary > .fold-icon {
     grid-row: 1 / span 2;
     position: sticky;
     top: 20px;
-    max-height: calc(100vh - 40px);
+    max-height: calc(100cqh - 40px);
     overflow-y: auto;
     overscroll-behavior: contain;
     min-width: 0;
