@@ -114,6 +114,13 @@ function titles(): string[] {
     .map((link) => link.querySelector(".task-title")?.textContent ?? "");
 }
 
+/** The one state button drawn as chosen: `tasks.css` styles it only inside `.grouping`. */
+function expectChosen(main: HTMLElement, name: string) {
+  const chosen = main.querySelectorAll('.grouping .filter[aria-pressed="true"]');
+  expect(chosen).toHaveLength(1);
+  expect(chosen[0]).toHaveAccessibleName(name);
+}
+
 describe("Routines list filters", () => {
   it("orders without touching the loaded list: soonest first, undated last, ties stable", () => {
     const copy = [...LIST];
@@ -127,6 +134,7 @@ describe("Routines list filters", () => {
     const main = await screen.findByRole("main");
     expect(await within(main).findByRole("heading", { level: 1, name: "5 routines, 1 paused." })).toBeInTheDocument();
     expect(titles()).toEqual(["Undated", "Later", "Bo paused", "Sooner", "Also later"]);
+    expectChosen(main, "All");
     const before = calls.length;
 
     const agent = within(main).getByRole("combobox", { name: "Filter by agent" });
@@ -135,6 +143,7 @@ describe("Routines list filters", () => {
 
     await userEvent.click(within(main).getByRole("button", { name: "Paused" }));
     expect(within(main).getByRole("button", { name: "Paused" })).toHaveAttribute("aria-pressed", "true");
+    expectChosen(main, "Paused");
     expect(titles()).toEqual(["Bo paused"]);
     expect(within(main).getByRole("link", { name: /Bo paused/ })).toHaveAttribute("href", "/routines/Bo paused");
 
@@ -145,6 +154,7 @@ describe("Routines list filters", () => {
     expect(within(main).getByRole("heading", { level: 1, name: "5 routines, 1 paused." })).toBeInTheDocument();
 
     await userEvent.click(within(main).getByRole("button", { name: "Active" }));
+    expectChosen(main, "Active");
     await userEvent.selectOptions(within(main).getByRole("combobox", { name: "Order routines" }), "due");
     expect(titles()).toEqual(["Sooner", "Later", "Also later", "Undated"]);
 
@@ -152,6 +162,7 @@ describe("Routines list filters", () => {
     expect(titles()).toEqual(["Undated", "Later", "Bo paused", "Sooner", "Also later"]);
     expect(within(main).getByRole("combobox", { name: "Filter by agent" })).toHaveValue("");
     expect(within(main).getByRole("button", { name: "All" })).toHaveAttribute("aria-pressed", "true");
+    expectChosen(main, "All");
     expect(calls.slice(before)).toEqual([]);
   });
 

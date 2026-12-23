@@ -163,7 +163,7 @@ function RoutineList(props: {
 
   return (
     <>
-      <div className="filters" role="group" aria-label="Show routines">
+      <div className="grouping" role="group" aria-label="Show routines">
         {SHOWS.map(([key, label]) => (
           <button
             type="button"
