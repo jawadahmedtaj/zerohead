@@ -7,6 +7,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.26.0] - 2026-12-23
+
+### Added
+
+- **Personal todos (API level 63)** appear alongside company work on the Tasks board and list. Only the owner can manage them. They stay outside agent task scopes and never wake agents (`company/0038_personal_todos.sql`).
+- **Interactive cards (Agentic GUI Phase 1, API level 64)** bring decisions, checklists, tables, snapshots, and action proposals to the web app and terminal UI. The Chat bridge sends summaries and buttons for supported choices (`company/0039_ui_blocks.sql`, `instance/0025_standalone_chat_ui_blocks.sql`).
+- **Control-plane Operator (Agentic GUI Phase 2, API level 65)** inspects company records in an isolated, read-only session launched from the **Ctrl/Cmd+K** command bar (`WorkspaceBar`). Review a plan and choose which steps to apply. Configure it under **Settings → Tools & integrations → Operator** on the web, check its status under **Settings → Operator** in the terminal, and track its spend separately in Spending and Costs (`instance/0026_operator_settings.sql`).
+- **Saved views (Agentic GUI Phase 3, API level 66)** use `lenses.*` to query live company records deterministically without model calls. Create and edit views in **More → Views** on the web, open pinned views from Home or `WorkspaceBar`, and refresh them in **More → Saved views** in the terminal (`company/0040_saved_lenses.sql`).
+- **Direct Linear and ClickUp project trackers (API level 67)** sync work tasks through pure-Rust providers in `crates/trackers`. The providers poll for changes and accept optional signed webhook hints. Outbound status changes and comments require approval by default. Web and terminal users can check **Settings → Project trackers**, see sync status on linked task badges, and review proposed writes. The web app shows approval status in `TrackerWriteCard`. The integration adds nine `trackers.*` RPCs, `zerohead tracker list|status|test|sync`, and `company/0041_project_trackers.sql`.
+- **Standalone Chat company memory** grounds replies in a read-only page catalog and excerpts anchored to matching passages. Across adapters, an isolated per-reply `chat_` MCP grant permits only `memory_list`, `memory_search`, `memory_read`, and `people_resolve`. Switching companies resets the session, context boundary, and summary in one transaction while keeping history visible.
+
+### Changed
+
+- **Unified model and reasoning effort selector** saves `(model, effort)` together in Standalone Chat, agent setup and settings, fallback models, and task overrides. The single-column Editorial Model Sheet combines a horizontal strip of named tools, grouped cross-tool search, pinned favorites, a split-cap trigger with a micro-meter, and a docked, calibrated effort step bar.
+- **Runs tab** now aligns rows and controls consistently, improves mobile touch targets, and matches Classic and Alpine theme styling.
+- **Documentation** adds guides for interactive cards and saved views (`/docs/using-zerohead/agentic-gui`), the Operator (`/docs/using-zerohead/operator`), and project trackers (`/docs/using-zerohead/project-trackers`). Updated the Tasks and runs, Budgets and approvals, Connectors, Remote access, Settings, and Command line guides.
+
 ## [0.25.1] - 2026-12-22
 
 ### Changed
