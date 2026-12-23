@@ -1431,7 +1431,9 @@ pub(super) fn record_approval_inbox(
     } else {
         approval.details.clone()
     };
-    if let Some(task_id) = &approval.task_id {
+    if approval.kind != zerohead_core::TRACKER_WRITE_KIND
+        && let Some(task_id) = &approval.task_id
+    {
         close_system_blocked_items(tx, task_id, now)?;
     }
     upsert_system_item(
@@ -1441,9 +1443,9 @@ pub(super) fn record_approval_inbox(
             kind: InboxItemKind::Approval,
             title: approval.title.clone(),
             body,
-            agent_id: Some(approval.agent_id.clone()),
+            agent_id: (!approval.agent_id.as_str().is_empty()).then(|| approval.agent_id.clone()),
             task_id: approval.task_id.clone(),
-            run_id: Some(approval.run_id.clone()),
+            run_id: (!approval.run_id.as_str().is_empty()).then(|| approval.run_id.clone()),
             routine_id: None,
             approval_id: Some(approval.id.clone()),
             connector_id: None,

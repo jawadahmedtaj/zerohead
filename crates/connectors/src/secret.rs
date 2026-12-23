@@ -27,6 +27,38 @@ impl Secret {
         Self(Zeroizing::new(value.into()))
     }
 
+    /// Native HTTP adapters can authenticate without receiving a plaintext string.
+    pub fn authorization(&self, bearer: bool) -> Option<http::HeaderValue> {
+        if self.expose().trim().is_empty() {
+            return None;
+        }
+        let mut header = if bearer {
+            let value = Zeroizing::new(format!("Bearer {}", self.expose()));
+            http::HeaderValue::from_str(&value)
+        } else {
+            http::HeaderValue::from_str(self.expose())
+        }
+        .ok()?;
+        header.set_sensitive(true);
+        Some(header)
+    }
+
+    /// Reject responses reflecting a credential before exposing provider data.
+    pub fn reflected_in(&self, value: &Value) -> bool {
+        Redactor::new([self]).finds_value(value)
+    }
+
+    pub fn verify_hmac_sha256(&self, body: &[u8], signature: &[u8]) -> bool {
+        use ring::hmac;
+        !self.expose().is_empty()
+            && hmac::verify(
+                &hmac::Key::new(hmac::HMAC_SHA256, self.expose().as_bytes()),
+                body,
+                signature,
+            )
+            .is_ok()
+    }
+
     /// The value itself. Only the outgoing connection and the vault may call this.
     pub(crate) fn expose(&self) -> &str {
         &self.0

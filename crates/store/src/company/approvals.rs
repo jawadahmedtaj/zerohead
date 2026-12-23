@@ -864,13 +864,22 @@ impl CompanyDb {
                 params![task_id.as_str(), now],
             )?;
         }
-        super::tasks::insert_wakeup(
-            &tx,
-            &current.agent_id,
-            current.task_id.as_ref(),
-            WakeReason::Approval,
-            now,
-        )?;
+        if current.kind == zerohead_core::TRACKER_WRITE_KIND {
+            let link = tx.query_row(
+                "SELECT tracker_link_id FROM approvals WHERE id=?",
+                [id.as_str()],
+                |r| crate::db::get_id(r, "tracker_link_id"),
+            )?;
+            super::trackers::refresh_tracker_state(&tx, &link)?;
+        } else {
+            super::tasks::insert_wakeup(
+                &tx,
+                &current.agent_id,
+                current.task_id.as_ref(),
+                WakeReason::Approval,
+                now,
+            )?;
+        }
         tx.execute(
             "INSERT INTO activity (id, actor, action, entity_type, entity_id, details, created_at)
              VALUES (?1, ?2, 'approval.decided', 'approval', ?3, ?4, ?5)",
@@ -911,7 +920,7 @@ impl CompanyDb {
             "SELECT * FROM approvals
              WHERE agent_id = ?1
                AND status IN ('approved', 'rejected')
-               AND included_in_run_id IS NULL
+               AND kind <> 'tracker_write' AND included_in_run_id IS NULL
                AND ((?2 IS NULL AND task_id IS NULL) OR task_id = ?2)
              ORDER BY id",
         )?;
@@ -930,7 +939,7 @@ impl CompanyDb {
         for approval in approvals {
             let updated = tx.execute(
                 "UPDATE approvals SET included_in_run_id = ?2, updated_at = ?3
-                 WHERE id = ?1 AND included_in_run_id IS NULL",
+                 WHERE id = ?1 AND kind <> 'tracker_write' AND included_in_run_id IS NULL",
                 params![approval.id.as_str(), run_id.as_str(), now],
             )?;
             if updated != 1 {
@@ -974,8 +983,9 @@ pub(super) fn approval_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<App
         kind: row.get("kind")?,
         title: row.get("title")?,
         details: row.get("details")?,
-        agent_id: row.get::<_, String>("agent_id")?.into(),
-        run_id: row.get::<_, String>("run_id")?.into(),
+        // Level 66 has required strings. A tracker approval can originate outside a run.
+        agent_id: get_opt_id(row, "agent_id")?.unwrap_or_else(|| AgentId::from("")),
+        run_id: get_opt_id(row, "run_id")?.unwrap_or_else(|| RunId::from("")),
         task_id: get_opt_id(row, "task_id")?,
         blocked_task: row.get::<_, i64>("blocked_task")? != 0,
         status,

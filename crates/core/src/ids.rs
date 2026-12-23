@@ -73,6 +73,9 @@ id!(
     AttachmentId,
     LensId,
     UiBlockId,
+    TrackerIntegrationId,
+    TrackerMappingId,
+    TrackerTaskLinkId,
 );
 
 #[cfg(test)]
