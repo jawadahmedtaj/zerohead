@@ -261,6 +261,7 @@ describe("Inbox screen and routine Tell me", () => {
     expect(screen.queryByTestId("inbox-empty")).toBeNull();
     expect(screen.getByTestId("inbox-needs-list")).not.toBeVisible();
     const earlier = screen.getByTestId("inbox-earlier-active");
+    expect(screen.getByRole("heading", { level: 2, name: "Earlier" })).toBeVisible();
     expect(within(earlier).getByText("Release cleanup")).toBeInTheDocument();
   });
 

@@ -677,6 +677,7 @@ export function InboxPage() {
               hidden={visibleEarlierCount === 0}
             >
               <summary>Earlier ({earlier.length})</summary>
+              {filtering ? <h2 className="label">Earlier</h2> : null}
               <ul className="inbox-list" data-kind="rows">
                 {allSections.earlier.map((item) =>
                   renderItem(item, "earlier", visibleItemIds.has(item.id)),
