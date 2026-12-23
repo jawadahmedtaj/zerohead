@@ -4,6 +4,7 @@ import { AlertTriangle, ChevronRight } from "lucide-react";
 import { clockTime } from "../../lib/agentsState";
 import { memoryPageHref } from "../../lib/memory";
 import type { Did, Part, Passage } from "../../lib/whatHappened";
+import { SafeMarkdown } from "../memory/SafeMarkdown";
 
 /**
  * A sentence's pieces: a file or a command in the code font, a memory page as a link. `plain`
@@ -74,6 +75,27 @@ function DidLine({ did, base }: { did: Did; base: string }) {
 
 function Said({ passage, base }: { passage: Passage; base: string }) {
   const [whole, setWhole] = useState(false);
+  if (passage.full && passage.tone === "said") {
+    return (
+      <div className="said" data-tone={passage.tone}>
+        {whole ? (
+          <SafeMarkdown content={passage.full} className="said-md" />
+        ) : (
+          <span className="said-summary">
+            <Parts parts={passage.parts} base={base} />
+          </span>
+        )}
+        <button
+          type="button"
+          className="link-btn"
+          aria-expanded={whole}
+          onClick={() => setWhole((v) => !v)}
+        >
+          {whole ? "Show less" : "Show all"}
+        </button>
+      </div>
+    );
+  }
   return (
     <p className="said" data-tone={passage.tone}>
       {passage.tone === "you" ? <span className="dot" data-tone="you" aria-hidden="true" /> : null}

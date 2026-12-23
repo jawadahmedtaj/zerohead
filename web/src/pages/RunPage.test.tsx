@@ -4,7 +4,8 @@ import userEvent from "@testing-library/user-event";
 import { createMemoryRouter, RouterProvider } from "react-router";
 import { afterEach, describe, expect, it } from "vitest";
 import { ApiProvider } from "../api/provider";
-import type { Approval, Run, RunLogEntry } from "../api/types";
+import type { Approval, Attachment, Run, RunLogEntry } from "../api/types";
+import { ATTACHMENTS_API_LEVEL, TRACKERS_API_LEVEL } from "../api/serverInfo";
 import { ZeroheadClient } from "../api/ws";
 import { AppShell } from "../components/AppShell";
 import { FakeWebSocket } from "../test/fakeSocket";
@@ -81,10 +82,11 @@ const ROUTES = [
   { path: "runs", element: <div>Runs list</div> },
 ];
 
-async function open(the: Run, handlers: RpcHandlers = {}, entry = `/runs/${the.id}`) {
+async function open(the: Run, handlers: RpcHandlers = {}, entry = `/runs/${the.id}`, serverApiLevel?: number) {
   const view = await renderInShell({
     entry,
     routes: ROUTES,
+    serverApiLevel,
     handlers: {
       "agents.list": () => ({ agents: [ADA] }),
       "agents.get": () => ({ agent: ADA }),
@@ -119,6 +121,9 @@ describe("one run", () => {
 
     // The lead is the step going on now, with the water dot; the facts say for how long.
     await waitFor(() => expect(lead()).toHaveTextContent("Running the tests."));
+    expect(lead()).toHaveClass("lead");
+    expect(lead().querySelector("p.lead-now")).not.toBeNull();
+    expect(lead().querySelector(".answer-md")).toBeNull();
     expect(lead().querySelector('.dot[data-tone="alive"]')).not.toBeNull();
     expect(facts()).toHaveTextContent("Ada");
     expect(facts()).toHaveTextContent("5 min");
@@ -258,6 +263,9 @@ describe("one run", () => {
       run("failed", { error: "exited with code 1: error: could not connect to the database\nerror: gave up" }),
     );
     expect(lead()).toHaveTextContent("The run failed. Exited with code 1.");
+    expect(lead()).toHaveClass("lead");
+    expect(lead().querySelector("p.lead-now")).not.toBeNull();
+    expect(lead().querySelector(".answer-md")).toBeNull();
     expect(lead().querySelector("pre.cmd")!.textContent).toBe("error: could not connect to the database\nerror: gave up");
     expect(lead()).toHaveTextContent("It will not be retried automatically. Write to Ada on the task to have it try again.");
     expect(within(lead()).getByRole("link", { name: "Write to Ada on the task" })).toHaveAttribute("href", "/tasks/task-1");
@@ -285,7 +293,9 @@ describe("one run", () => {
     } as unknown as Approval;
     const { calls } = await open(the, { "approvals.list": () => ({ approvals: [asked] }) });
     await waitFor(() => expect(lead()).toHaveTextContent("It ended by asking you to approve: Run the database migration."));
+    expect(lead()).toHaveClass("lead");
     expect(lead().querySelector(".lead-now")).toHaveClass("you-text");
+    expect(lead().querySelector(".answer-md")).toBeNull();
     expect(within(lead()).getByRole("link", { name: "Answer on the task" })).toHaveAttribute("href", "/tasks/task-1");
     expect(facts().textContent).toMatch(/Ended \d\d:\d\d, after 4 min/);
     // Nothing here decides it: there is no Approve on a run.
@@ -295,9 +305,18 @@ describe("one run", () => {
 
   it("has not started: it says so, and there is nothing to stop", async () => {
     await open(run("queued"), { "runs.log": () => ({ entries: [] }) });
-    expect(lead()).toHaveTextContent("Ada is waiting to start.");
+    expect(lead()).toHaveClass("lead");
+    expect(lead().querySelector("p.lead-now")).toHaveTextContent("Ada is waiting to start.");
+    expect(lead().querySelector(".answer-md")).toBeNull();
     expect(facts()).toHaveTextContent("Waiting to start");
     expect(within(facts()).queryByRole("button", { name: "Stop" })).toBeNull();
+  });
+
+  it("was stopped: the plain lead stays in .lead > p.lead-now", async () => {
+    await open(run("cancelled"), { "runs.log": () => ({ entries: [] }) });
+    expect(lead()).toHaveClass("lead");
+    expect(lead().querySelector("p.lead-now")).toHaveTextContent("The run was stopped before it finished.");
+    expect(lead().querySelector(".answer-md")).toBeNull();
   });
 
   it("names a run with no task after its agent alone, and links to no task", async () => {
@@ -357,5 +376,184 @@ describe("one run", () => {
     expect(back).toHaveAttribute("href", "/tasks");
     expect(back).toHaveClass("back-link");
     expect(await within(main()).findByText("Offline — cannot load this run")).toBeInTheDocument();
+  });
+
+  it("renders a finished run's Markdown answer via SafeMarkdown in .answer without duplicating it in the story", async () => {
+    const answer = [
+      "Fixed the **redirect loop** in `auth/redirect.rs`.",
+      "",
+      "- Cleared the stale cookie",
+      "- Verified [OAuth docs](https://example.com/oauth) and ignored [bad](javascript:alert(1))",
+      "",
+      "```rust",
+      "clear_cookie(&mut resp);",
+      "```",
+      "",
+      "<script>window.__xss = 1;</script>",
+    ].join("\n");
+
+    await open(
+      run("succeeded", {
+        result_text: answer,
+      }),
+    );
+
+    const region = lead();
+    expect(region).toHaveClass("answer");
+    expect(region).not.toHaveClass("lead");
+    expect(region.querySelector("p.lead-now")).toBeNull();
+
+    const md = region.querySelector<HTMLElement>(".answer-md");
+    expect(md).not.toBeNull();
+    expect(md!.querySelector("strong")).toHaveTextContent("redirect loop");
+    expect(md!.querySelector("p code")).toHaveTextContent("auth/redirect.rs");
+    const items = md!.querySelectorAll("ul > li");
+    expect(items).toHaveLength(2);
+    expect(items[0]).toHaveTextContent("Cleared the stale cookie");
+    expect(md!.querySelector("pre code")).toHaveTextContent("clear_cookie(&mut resp);");
+
+    const link = within(md!).getByRole("link", { name: "OAuth docs" });
+    expect(link).toHaveAttribute("href", "https://example.com/oauth");
+    expect(link).toHaveAttribute("target", "_blank");
+    expect(link).toHaveAttribute("rel", "noopener noreferrer");
+    expect(within(md!).queryByRole("link", { name: "bad" })).toBeNull();
+    expect(within(md!).getByText("bad")).toBeInTheDocument();
+    expect(md!.querySelector("script")).toBeNull();
+
+    // Answer is not duplicated in What happened.
+    const words = within(main()).getByRole("region", { name: "What happened" });
+    expect(words).not.toHaveTextContent("redirect loop");
+  });
+
+  it("renders expanded Story passages with SafeMarkdown on the run page", async () => {
+    const user = userEvent.setup();
+    const longSpeech = [
+      "Investigated **session middleware** across two modules:",
+      "",
+      "- Checked `redirect.rs`",
+      "- Checked `session.rs`",
+    ].join("\n");
+
+    await open(run("succeeded", { result_text: "Done." }), {
+      "runs.log": () => ({
+        entries: [
+          { seq: 1, at: at(5), event: { type: "text", text: longSpeech } },
+          { seq: 2, at: at(10), event: { type: "tool_call", name: "Read", summary: "src/auth/redirect.rs" } },
+          { seq: 3, at: at(11), event: { type: "tool_result", name: "Read", ok: true, summary: "ok" } },
+        ],
+      }),
+    });
+
+    const words = within(main()).getByRole("region", { name: "What happened" });
+    const expand = within(words).getByRole("button", { name: "Show all" });
+    await user.click(expand);
+    expect(words.querySelector(".said-md strong")).toHaveTextContent("session middleware");
+    expect(words.querySelectorAll(".said-md ul > li")).toHaveLength(2);
+    expect(words.querySelector("p div, p ul, span div, span ul")).toBeNull();
+
+    await user.click(within(words).getByRole("button", { name: "Show less" }));
+    expect(words.querySelector(".said-md")).toBeNull();
+  });
+
+  it("does not request attachments below the attachments API level", async () => {
+    const the = run("succeeded", { result_text: "Attached the report." });
+    const attachments: Attachment[] = [
+      {
+        id: "att-this-run",
+        task_id: "task-1",
+        run_id: the.id,
+        kind: "link",
+        title: "This run report",
+        url: "https://example.com/this-run",
+        created_at: NOW,
+      },
+    ];
+
+    const low = await open(
+      the,
+      { "attachments.list": () => ({ attachments }) },
+      `/runs/${the.id}`,
+      ATTACHMENTS_API_LEVEL - 1,
+    );
+    expect(low.calls.some((c) => c.method === "attachments.list")).toBe(false);
+    expect(within(lead()).queryByRole("link", { name: /This run report/ })).toBeNull();
+  });
+
+  it("shows only this run's non-comment attachments read-only and never calls ui_blocks.list", async () => {
+    const the = run("succeeded", { result_text: "Attached the report." });
+    const attachments: Attachment[] = [
+      {
+        id: "att-this-run",
+        task_id: "task-1",
+        run_id: the.id,
+        kind: "link",
+        title: "This run report",
+        url: "https://example.com/this-run",
+        created_at: NOW,
+      },
+      {
+        id: "att-other-run",
+        task_id: "task-1",
+        run_id: "run-other",
+        kind: "link",
+        title: "Other run report",
+        url: "https://example.com/other-run",
+        created_at: NOW,
+      },
+      {
+        id: "att-task-level",
+        task_id: "task-1",
+        kind: "link",
+        title: "Owner task attachment",
+        url: "https://example.com/task-level",
+        created_at: NOW,
+      },
+      {
+        id: "att-comment",
+        task_id: "task-1",
+        run_id: the.id,
+        comment_id: "c-1",
+        kind: "link",
+        title: "Comment attachment",
+        url: "https://example.com/comment",
+        created_at: NOW,
+      },
+    ];
+
+    const high = await open(
+      the,
+      { "attachments.list": () => ({ attachments }) },
+      `/runs/${the.id}`,
+      TRACKERS_API_LEVEL,
+    );
+    await waitFor(() => expect(high.calls.some((c) => c.method === "attachments.list")).toBe(true));
+    expect(high.calls.some((c) => c.method === "ui_blocks.list")).toBe(false);
+    expect(await within(lead()).findByRole("link", { name: /This run report/ })).toHaveAttribute(
+      "href",
+      "https://example.com/this-run",
+    );
+    expect(within(main()).queryByRole("link", { name: /Other run report/ })).toBeNull();
+    expect(within(main()).queryByRole("link", { name: /Owner task attachment/ })).toBeNull();
+    expect(within(main()).queryByRole("link", { name: /Comment attachment/ })).toBeNull();
+    expect(within(main()).queryByRole("button", { name: /Delete/i })).toBeNull();
+  });
+
+  it("does not request attachments or ui blocks for a task-less run", async () => {
+    const noTask = run("succeeded", { id: "run-notask", task_id: null, result_text: "Quiet." });
+    const standalone = await renderInShell({
+      entry: `/runs/${noTask.id}`,
+      routes: ROUTES,
+      serverApiLevel: TRACKERS_API_LEVEL,
+      handlers: {
+        "agents.list": () => ({ agents: [ADA] }),
+        "agents.get": () => ({ agent: ADA }),
+        "runs.get": () => ({ run: noTask }),
+        "runs.log": () => ({ entries: [] }),
+        "attachments.list": () => ({ attachments: [] }),
+      },
+    });
+    await screen.findByRole("heading", { level: 1, name: "Ada's run" });
+    expect(standalone.calls.some((c) => c.method === "attachments.list")).toBe(false);
+    expect(standalone.calls.some((c) => c.method === "ui_blocks.list")).toBe(false);
   });
 });
