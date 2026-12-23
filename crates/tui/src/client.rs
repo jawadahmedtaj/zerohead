@@ -487,6 +487,15 @@ impl RpcClient {
         Ok(result.approvals)
     }
 
+    pub async fn load_approval(
+        &self,
+        params: &zerohead_core::governance::ApprovalsGetParams,
+    ) -> Result<Approval, TuiError> {
+        let result: zerohead_core::governance::ApprovalResult =
+            self.call("approvals.get", params).await?;
+        Ok(result.approval)
+    }
+
     pub async fn run_now(&self, params: &AgentsRunNowParams) -> Result<(), TuiError> {
         let _: Empty = self.call("agents.run_now", params).await?;
         Ok(())
@@ -1031,6 +1040,30 @@ impl RpcClient {
                         || s.watcher_count > 0
                         || s.takeover_state != zerohead_core::BrowserTakeoverState::None)
             });
+        }
+
+        // Linked external tracker tickets for eligible work tasks in batches <= 1,000 (API level 67).
+        if api_level >= crate::trackers::TRACKERS_API_LEVEL {
+            let work_ids: Vec<&zerohead_core::TaskId> = data
+                .tasks
+                .iter()
+                .filter(|t| t.kind == zerohead_core::TaskKind::Work)
+                .map(|t| &t.id)
+                .collect();
+            for chunk in work_ids.chunks(1000) {
+                if let Ok(res) = self
+                    .call::<_, zerohead_core::TrackerLinksResult>(
+                        "trackers.links_list",
+                        &serde_json::json!({
+                            "company_id": company_id,
+                            "task_ids": chunk,
+                        }),
+                    )
+                    .await
+                {
+                    data.tracker_links.extend(res.links);
+                }
+            }
         }
 
         // Load logs for currently running runs so Home can show each run's latest step.

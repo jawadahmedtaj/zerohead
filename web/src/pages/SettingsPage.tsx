@@ -25,6 +25,7 @@ import {
   hasSkills,
   hasSubagentControl,
   hasTemplates,
+  hasTrackers,
   hasWorktrees,
 } from "../api/serverInfo";
 import { ChatBridgeCard } from "../components/ChatBridgeCard";
@@ -58,6 +59,7 @@ import {
 import { VoiceCard } from "./settings/VoiceCard";
 import { BrowserCard } from "./settings/BrowserCard";
 import { OperatorCard } from "./settings/OperatorCard";
+import { TrackersCard } from "./settings/TrackersCard";
 import { AgentToolsSummaryCard } from "./settings/AgentToolsSummaryCard";
 import {
   ConnectionCard,
@@ -171,6 +173,7 @@ export function SettingsPage({ section: propSection }: SettingsPageProps = {}) {
     ...(hasOperator(server) ? ["operator"] : []),
     ...(hasOpenRouter(server) ? ["OpenRouter"] : []),
     ...(hasManagedBrowser(server) ? ["browser"] : []),
+    ...(hasTrackers(server) ? ["project trackers"] : []),
     ...(hasComposio(server) ? ["Composio"] : []),
     ...(hasQuickCapture(server) ? ["voice"] : []),
   ];
@@ -193,6 +196,7 @@ export function SettingsPage({ section: propSection }: SettingsPageProps = {}) {
     hasHarnesses(server) ||
     hasOperator(server) ||
     hasManagedBrowser(server) ||
+    hasTrackers(server) ||
     hasOpenRouter(server) ||
     hasComposio(server) ||
     hasQuickCapture(server);
@@ -308,6 +312,7 @@ export function SettingsPage({ section: propSection }: SettingsPageProps = {}) {
                   <OperatorCard />
                   <OpenRouterCard />
                   <BrowserCard />
+                  <TrackersCard />
                   <ComposioCard />
                   <VoiceCard />
                 </div>

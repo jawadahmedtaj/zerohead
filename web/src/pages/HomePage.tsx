@@ -58,6 +58,11 @@ import { OPENROUTER_SETTINGS_PATH } from "../lib/openrouter";
 import { formatProposalAuthor } from "../lib/memory";
 import { deleteSummary, hireSummary } from "../lib/hiring";
 import {
+  trackerWriteActorName,
+  trackerWriteFromApproval,
+  trackerWriteSummary,
+} from "../lib/trackers";
+import {
   canChangeUpdates,
   dismissLocalWhatsNew,
   holdSentence,
@@ -139,6 +144,11 @@ export function HomePage() {
     [known, state.agents],
   );
   const nameOf = (id: string) => namesById.get(id) ?? "An agent";
+  const approvalActor = (approval: Approval) => {
+    if (approval.agent_id) return nameOf(approval.agent_id);
+    const req = trackerWriteFromApproval(approval);
+    return req ? trackerWriteActorName(req, agentsById) : "You";
+  };
   const projectPaths = useMemo(
     () => new Map((projectsQuery.data ?? []).map((p) => [p.id as string, p.path])),
     [projectsQuery.data],
@@ -250,7 +260,10 @@ export function HomePage() {
       case "approval": {
         const { approval } = item;
         const task = approval.task_id ? tasksById.get(approval.task_id) : undefined;
-        const where = approval.external
+        const trackerWrite = trackerWriteFromApproval(approval);
+        const where = trackerWrite
+          ? `${trackerWriteSummary(trackerWrite)} `
+          : approval.external
           ? `Calls ${approval.external.tool} on ${approval.external.connector_name}. `
           : approval.hire
             ? `${hireSummary(approval.hire)} `
@@ -259,11 +272,12 @@ export function HomePage() {
             : task
             ? `${taskLabel(task)}. `
             : "";
+        const actor = approvalActor(approval);
         return (
           <Slip
             say={
               <>
-                <b>{nameOf(approval.agent_id)}</b> asks: {asSentence(approval.title)}
+                <b>{actor}</b> {actor === "You" ? "asked" : "asks"}: {asSentence(approval.title)}
               </>
             }
             meta={`${where}Asked ${agoWords(approval.created_at, now)}.`}
@@ -273,8 +287,10 @@ export function HomePage() {
             </button>
             <Link
               to={
-                chatHrefFor(approval.task_id) ??
-                (task ? `/tasks/${task.id}` : `/approvals/${approval.id}`)
+                trackerWrite
+                  ? `/approvals/${approval.id}`
+                  : (chatHrefFor(approval.task_id) ??
+                    (task ? `/tasks/${task.id}` : `/approvals/${approval.id}`))
               }
               className="btn btn-plain"
             >
@@ -676,7 +692,8 @@ export function HomePage() {
         <ApproveSheet
           companyId={companyId}
           approval={dialog.approval}
-          agentName={nameOf(dialog.approval.agent_id)}
+          agentName={approvalActor(dialog.approval)}
+          agentsById={agentsById}
           task={dialog.approval.task_id ? tasksById.get(dialog.approval.task_id) : undefined}
           now={now}
           onClose={close}

@@ -23,6 +23,7 @@ import type {
   TaskComment,
   TaskId,
   TaskStatus,
+  TaskTrackerLinkSummary,
   Routine,
   StandaloneChatGetResult,
   StandaloneChatId,
@@ -139,6 +140,7 @@ export const queryKeys = {
   /** `status` is "pending" or "all" (every status, newest first). */
   approvals: (companyId: CompanyId, status: "pending" | "all") =>
     ["approvals", companyId, status] as const,
+  approvalAll: (companyId: CompanyId) => ["approval", companyId] as const,
   approval: (companyId: CompanyId, approvalId: string) =>
     ["approval", companyId, approvalId] as const,
   budgets: (companyId: CompanyId) => ["budgets", companyId] as const,
@@ -237,6 +239,13 @@ export const queryKeys = {
   browserSessions: (companyId?: CompanyId | null) =>
     ["browser-sessions", companyId ?? "all"] as const,
   operatorConfig: () => ["operator-config"] as const,
+  trackers: (companyId: CompanyId) => ["trackers", companyId] as const,
+  trackerAll: (companyId: CompanyId) => ["tracker", companyId] as const,
+  tracker: (companyId: CompanyId, integrationId: string) =>
+    ["tracker", companyId, integrationId] as const,
+  trackerLinksAll: (companyId: CompanyId) => ["tracker-links", companyId] as const,
+  trackerLinks: (companyId: CompanyId, taskIdsKey = "all") =>
+    ["tracker-links", companyId, taskIdsKey] as const,
 };
 
 /**
@@ -427,6 +436,22 @@ export function applyEventToQueryCache(
     case "task.created":
     case "task.updated": {
       const task: Task = frame.data.task;
+      const prevTask =
+        queryClient.getQueryData<Task>(queryKeys.task(companyId, task.id)) ??
+        queryClient
+          .getQueriesData<Task[]>({ queryKey: queryKeys.tasksAll(companyId) })
+          .flatMap(([, list]) => list ?? [])
+          .find((existing) => existing.id === task.id);
+      const hadCachedTrackerLink = queryClient
+        .getQueriesData<Record<string, TaskTrackerLinkSummary[]>>({
+          queryKey: queryKeys.trackerLinksAll(companyId),
+        })
+        .some(([, links]) => Boolean(links?.[task.id]?.length));
+      const detachedTrackerCandidate =
+        frame.event === "task.updated" &&
+        task.kind === "personal" &&
+        (prevTask?.kind !== "personal" || hadCachedTrackerLink);
+
       queryClient.setQueryData<Task>(queryKeys.task(companyId, task.id), task);
       // Update loaded unfiltered task list immediately and invalidate all task lists.
       // Chat threads (`task.kind === "chat"`) never belong in the work tasks list (`plan/31`).
@@ -434,6 +459,24 @@ export function applyEventToQueryCache(
         queryClient.setQueryData<Task[]>(queryKeys.tasks(companyId, {}), (prev) =>
           upsertIfLoaded(prev, task),
         );
+      }
+      if (detachedTrackerCandidate) {
+        // Converting a linked work task to Personal detaches tracker_task_links and rejects
+        // pending tracker_write approvals via SQLite triggers while only emitting task.updated.
+        queryClient.setQueriesData<Record<string, TaskTrackerLinkSummary[]>>(
+          { queryKey: queryKeys.trackerLinksAll(companyId) },
+          (prev) => {
+            if (!prev || !(task.id in prev)) return prev;
+            const next = { ...prev };
+            delete next[task.id];
+            return next;
+          },
+        );
+        void queryClient.invalidateQueries({ queryKey: queryKeys.trackerLinksAll(companyId) });
+        void queryClient.invalidateQueries({ queryKey: queryKeys.trackers(companyId) });
+        void queryClient.invalidateQueries({ queryKey: queryKeys.trackerAll(companyId) });
+        void queryClient.invalidateQueries({ queryKey: queryKeys.approvalsAll(companyId) });
+        void queryClient.invalidateQueries({ queryKey: queryKeys.approvalAll(companyId) });
       }
       void queryClient.invalidateQueries({ queryKey: queryKeys.tasksAll(companyId) });
       void queryClient.invalidateQueries({ queryKey: queryKeys.assistantThreadsAll(companyId) });
@@ -627,6 +670,50 @@ export function applyEventToQueryCache(
       void queryClient.invalidateQueries({
         queryKey: queryKeys.activityAll(companyId),
       });
+      return;
+    }
+
+    case "approval.updated": {
+      const { approval_id } = frame.data;
+      void queryClient.invalidateQueries({ queryKey: queryKeys.approvalsAll(companyId) });
+      void queryClient.invalidateQueries({ queryKey: queryKeys.approval(companyId, approval_id) });
+      void queryClient.invalidateQueries({ queryKey: queryKeys.inbox(companyId) });
+      void queryClient.invalidateQueries({ queryKey: queryKeys.trackerLinksAll(companyId) });
+      return;
+    }
+
+    case "tracker.updated": {
+      const { integration_id } = frame.data;
+      void queryClient.invalidateQueries({ queryKey: queryKeys.trackers(companyId) });
+      void queryClient.invalidateQueries({ queryKey: queryKeys.tracker(companyId, integration_id) });
+      void queryClient.invalidateQueries({ queryKey: queryKeys.trackerLinksAll(companyId) });
+      void queryClient.invalidateQueries({ queryKey: queryKeys.approvalsAll(companyId) });
+      void queryClient.invalidateQueries({ queryKey: queryKeys.approvalAll(companyId) });
+      void queryClient.invalidateQueries({ queryKey: queryKeys.inbox(companyId) });
+      return;
+    }
+
+    case "tracker.deleted": {
+      const { integration_id } = frame.data;
+      void queryClient.invalidateQueries({ queryKey: queryKeys.trackers(companyId) });
+      queryClient.removeQueries({ queryKey: queryKeys.tracker(companyId, integration_id), exact: true });
+      void queryClient.invalidateQueries({ queryKey: queryKeys.trackerLinksAll(companyId) });
+      void queryClient.invalidateQueries({ queryKey: queryKeys.approvalsAll(companyId) });
+      void queryClient.invalidateQueries({ queryKey: queryKeys.approvalAll(companyId) });
+      void queryClient.invalidateQueries({ queryKey: queryKeys.inbox(companyId) });
+      return;
+    }
+
+    case "tracker.synced": {
+      const { integration_id } = frame.data;
+      void queryClient.invalidateQueries({ queryKey: queryKeys.trackers(companyId) });
+      void queryClient.invalidateQueries({ queryKey: queryKeys.tracker(companyId, integration_id) });
+      void queryClient.invalidateQueries({ queryKey: queryKeys.trackerLinksAll(companyId) });
+      void queryClient.invalidateQueries({ queryKey: queryKeys.tasksAll(companyId) });
+      void queryClient.invalidateQueries({ queryKey: queryKeys.approvalsAll(companyId) });
+      void queryClient.invalidateQueries({ queryKey: queryKeys.approvalAll(companyId) });
+      void queryClient.invalidateQueries({ queryKey: queryKeys.inbox(companyId) });
+      void queryClient.invalidateQueries({ queryKey: queryKeys.activityAll(companyId) });
       return;
     }
 

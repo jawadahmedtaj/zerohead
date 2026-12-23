@@ -1002,7 +1002,10 @@ fn push_need_card(
         }
         NeedItem::Approval { approval } => {
             action_hint = "[a] Approve";
-            let where_text = if let Some(ext) = &approval.external {
+            let tracker_req = crate::trackers::tracker_write_from_approval(approval);
+            let where_text = if let Some(req) = &tracker_req {
+                format!("{} ", crate::trackers::tracker_write_summary(req))
+            } else if let Some(ext) = &approval.external {
                 format!("Calls {} on {}. ", ext.tool, ext.connector_name)
             } else if let Some(hire) = &approval.hire {
                 format!(
@@ -1022,9 +1025,14 @@ fn push_need_card(
             } else {
                 String::new()
             };
+            let actor_label = if !approval.agent_id.as_str().is_empty() {
+                name_of(&approval.agent_id)
+            } else {
+                crate::trackers::approval_actor_name(approval, &app.company_data.agents)
+            };
             lines.push(Line::from(vec![
                 lead_first,
-                Span::styled(name_of(&approval.agent_id), strong),
+                Span::styled(actor_label, strong),
                 Span::styled(format!(" asks: {}", as_sentence(&approval.title)), body),
             ]));
             lines.push(Line::from(vec![
@@ -1729,7 +1737,20 @@ fn render_approve_dialog(
 
     // An outside call shows the arguments it is bound to, and not `details`.
     // The summary is the same text the app shows: already redacted, not cut further.
-    if let Some(ext) = dialog.approval.external.as_ref() {
+    if let Some(tracker_req) = crate::trackers::tracker_write_from_approval(&dialog.approval) {
+        for line in crate::trackers::tracker_write_lines_with_actor(
+            &tracker_req,
+            dialog.approval.status,
+            &dialog.agent_name,
+        ) {
+            push_text(
+                &mut body,
+                &line,
+                padded.width,
+                Style::default().fg(palette.text_secondary),
+            );
+        }
+    } else if let Some(ext) = dialog.approval.external.as_ref() {
         push_text(
             &mut body,
             &format!("Calls {} on {}.", ext.tool, ext.connector_name),
@@ -1795,6 +1816,31 @@ fn render_approve_dialog(
     }
 
     let approve_active = dialog.decision == ApprovalDecision::Approved;
+    let is_tracker_write = dialog.approval.kind == zerohead_core::TRACKER_WRITE_KIND;
+    let tracker_target = is_tracker_write.then(|| {
+        crate::trackers::tracker_write_from_approval(&dialog.approval)
+            .map(|req| {
+                format!(
+                    "{} ({})",
+                    crate::trackers::provider_label(req.kind),
+                    crate::memory_ui::clean(&req.external_key)
+                )
+            })
+            .unwrap_or_else(|| "the external tracker".into())
+    });
+    let confirm_prompt = if let Some(target) = tracker_target.as_deref() {
+        if approve_active {
+            format!("Approve this request? Zerohead will send this update to {target}.")
+        } else {
+            format!("Reject this request? Nothing will be sent to {target}.")
+        }
+    } else {
+        let verb = if approve_active { "Approve" } else { "Reject" };
+        format!(
+            "{verb} this request? {} will be woken once and told your decision.",
+            dialog.agent_name
+        )
+    };
     let mut pinned: Vec<Line<'static>> = Vec::new();
     if dialog.approval.external.is_some() {
         pinned.push(Line::from(Span::styled(
@@ -1821,6 +1867,26 @@ fn render_approve_dialog(
             "Press Esc to close.",
             Style::default().fg(palette.text_muted),
         )));
+    } else if dialog.verifying {
+        pinned.push(Line::from(Span::styled(
+            "Checking current approval status…",
+            Style::default().fg(palette.text_muted),
+        )));
+        pinned.push(Line::raw(""));
+        pinned.push(Line::from(Span::styled(
+            "Press Esc to close.",
+            Style::default().fg(palette.text_muted),
+        )));
+    } else if let Some(verify_error) = dialog.verify_error.as_deref() {
+        pinned.push(Line::from(Span::styled(
+            format!("▲ {verify_error}"),
+            Style::default().fg(palette.text),
+        )));
+        pinned.push(Line::raw(""));
+        pinned.push(Line::from(Span::styled(
+            "Press r to retry or Esc to close.",
+            Style::default().fg(palette.text_muted),
+        )));
     } else {
         body.push(Line::raw(""));
         body.push(Line::from(vec![
@@ -1831,13 +1897,21 @@ fn render_approve_dialog(
                     .add_modifier(Modifier::BOLD),
             ),
             Span::styled(
-                format!("{} sees this next run", dialog.agent_name),
+                if is_tracker_write {
+                    "Saved in the approval record for your audit trail".to_owned()
+                } else {
+                    format!("{} sees this next run", dialog.agent_name)
+                },
                 Style::default().fg(palette.text_muted),
             ),
         ]));
         body.push(input_line(
             &dialog.reason,
-            "Add a note for the agent",
+            if is_tracker_write {
+                "Add an optional note"
+            } else {
+                "Add a note for the agent"
+            },
             dialog.focus == ApproveFocus::Reason && !dialog.submitting,
             palette,
         ));
@@ -1899,13 +1973,8 @@ fn render_approve_dialog(
                 Style::default().fg(palette.text),
             )));
         }
-        let verb = if approve_active { "Approve" } else { "Reject" };
-        let wake = format!(
-            "{verb} this request? {} will be woken once and told your decision.",
-            dialog.agent_name
-        );
         pinned.push(Line::from(Span::styled(
-            wake,
+            confirm_prompt.clone(),
             Style::default().fg(palette.text_secondary),
         )));
         pinned.push(Line::raw(""));
@@ -1945,12 +2014,7 @@ fn render_approve_dialog(
         if let Some(err) = dialog.error.as_deref() {
             pinned_rows = pinned_rows.saturating_add(text_rows(&format!("▲ {err}"), padded.width));
         }
-        let verb = if approve_active { "Approve" } else { "Reject" };
-        let wake = format!(
-            "{verb} this request? {} will be woken once and told your decision.",
-            dialog.agent_name
-        );
-        pinned_rows = pinned_rows.saturating_add(text_rows(&wake, padded.width));
+        pinned_rows = pinned_rows.saturating_add(text_rows(&confirm_prompt, padded.width));
         pinned_rows = pinned_rows.saturating_add(2);
     }
     let pinned_rows = pinned_rows.min(padded.height.saturating_sub(1)).max(1);
@@ -6998,5 +7062,260 @@ mod tests {
             !help_view.contains("Assistants"),
             "expected `Assistants` to be absent from help overlay:\n{help_view}"
         );
+    }
+
+    #[test]
+    fn trackers_render_on_tasks_detail_approvals_and_settings() {
+        use zerohead_core::{
+            Actor, CommentId, TRACKER_WRITE_KIND, TaskId, TaskKind, TaskPriority, TaskStatus,
+            TaskTrackerLinkSummary, TrackerAuthKind, TrackerIntegration, TrackerIntegrationId,
+            TrackerKind, TrackerLinkSyncState, TrackerSyncMode, TrackerSyncStatus,
+            TrackerWriteAction, TrackerWriteRequest,
+        };
+
+        let mut app = AppState {
+            connection: ConnectionStatus::Connected,
+            api_level: crate::trackers::TRACKERS_API_LEVEL,
+            companies: vec![Company {
+                id: CompanyId::from("c1"),
+                name: "Acme".into(),
+                created_at: 1,
+                updated_at: 1,
+            }],
+            active_company_id: Some(CompanyId::from("c1")),
+            ..AppState::default()
+        };
+        app.company_data.loaded = true;
+        let work_task = Task {
+            id: TaskId::from("t-work"),
+            number: 11,
+            title: "Ship login fix".into(),
+            description: String::new(),
+            kind: TaskKind::Work,
+            status: TaskStatus::InProgress,
+            priority: TaskPriority::High,
+            project_id: None,
+            assignee_agent_id: None,
+            assignee_team_id: None,
+            asked_agent_id: None,
+            parent_task_id: None,
+            blocked_by: vec![],
+            created_by: Actor::User,
+            checkout_run_id: None,
+            status_version: 0,
+            invoked_skill_path: None,
+            invocation: None,
+            last_message_at: None,
+            promoted_from_task_id: None,
+            workspace_mode: None,
+            worktree: None,
+            model_override: None,
+            effort_override: None,
+            model_override_set_by: None,
+            created_at: 100,
+            updated_at: 100,
+        };
+        let personal_task = Task {
+            id: TaskId::from("t-personal"),
+            number: 12,
+            title: "Buy coffee".into(),
+            kind: TaskKind::Personal,
+            ..work_task.clone()
+        };
+        app.company_data.tasks = vec![work_task.clone(), personal_task.clone()];
+        let summary = TaskTrackerLinkSummary {
+            integration_id: TrackerIntegrationId::from("tr-1"),
+            kind: TrackerKind::Linear,
+            integration_name: "Engineering".into(),
+            external_id: "lin-1".into(),
+            external_key: "ENG-123".into(),
+            external_url: "https://linear.app/acme/issue/ENG-123".into(),
+            external_status: "In Progress".into(),
+            sync_state: TrackerLinkSyncState::PendingApproval,
+            last_synced_at: Some(NOW_2026 - 60_000),
+            last_error: None,
+        };
+        app.company_data
+            .tracker_links
+            .insert(work_task.id.clone(), vec![summary.clone()]);
+        // Even if a link existed for a personal todo, UI must never show it.
+        app.company_data
+            .tracker_links
+            .insert(personal_task.id.clone(), vec![summary]);
+
+        // 1. Tasks list shows [ENG-123 · approval] on work task, not on personal todo.
+        app.screen = Screen::Tasks;
+        let list_out = render_text_at(&app, 120, 30, NOW_2026);
+        assert!(list_out.contains("[ENG-123 · approval]"), "{list_out}");
+        let personal_line = list_out
+            .lines()
+            .find(|l| l.contains("Buy coffee"))
+            .unwrap_or_default();
+        assert!(!personal_line.contains("ENG-123"), "{list_out}");
+
+        // 2. Task detail renders tracker line & validated https link.
+        app.browse.open_id = Some(work_task.id.to_string());
+        let detail_out = render_text_at(&app, 120, 30, NOW_2026);
+        assert!(
+            detail_out.contains("Linear · ENG-123 (Engineering)"),
+            "{detail_out}"
+        );
+        assert!(detail_out.contains("Waiting for approval"), "{detail_out}");
+        assert!(
+            detail_out.contains("https://linear.app/acme/issue/ENG-123"),
+            "{detail_out}"
+        );
+
+        // 3. Approvals detail renders tracker_write cleanly without raw JSON.
+        let req = TrackerWriteRequest {
+            integration_id: TrackerIntegrationId::from("tr-1"),
+            integration_name: "Engineering".into(),
+            kind: TrackerKind::Linear,
+            task_id: work_task.id.clone(),
+            task_number: 11,
+            external_id: "lin-1".into(),
+            external_key: "ENG-123".into(),
+            external_url: "https://linear.app/acme/issue/ENG-123".into(),
+            action: TrackerWriteAction::PostComment {
+                body: "Ready for QA review.".into(),
+                comment_id: CommentId::from("cm-1"),
+            },
+            actor: Actor::User,
+        };
+        let approval = Approval {
+            id: ApprovalId::from("ap-tr-1"),
+            kind: TRACKER_WRITE_KIND.into(),
+            title: "Post comment to ENG-123".into(),
+            details: serde_json::to_string(&req).unwrap(),
+            agent_id: AgentId::from(""),
+            run_id: RunId::from(""),
+            task_id: Some(work_task.id.clone()),
+            blocked_task: false,
+            status: ApprovalStatus::Pending,
+            decided_by: None,
+            decided_at: None,
+            reason: None,
+            external: None,
+            hire: None,
+            delete: None,
+            created_at: NOW_2026 - 5_000,
+            updated_at: NOW_2026 - 5_000,
+        };
+        app.company_data.approvals = vec![approval.clone()];
+        app.screen = Screen::Approvals;
+        app.follow.open_approval = Some(approval.id.to_string());
+        let approval_out = render_text_at(&app, 120, 35, NOW_2026);
+        assert!(
+            approval_out.contains("This will update Linear."),
+            "{approval_out}"
+        );
+        assert!(
+            approval_out.contains("External ticket: ENG-123"),
+            "{approval_out}"
+        );
+        assert!(approval_out.contains("Triggered by: You"), "{approval_out}");
+        assert!(
+            approval_out.contains("Ready for QA review."),
+            "{approval_out}"
+        );
+        assert!(
+            !approval_out.contains("\"integration_id\""),
+            "{approval_out}"
+        );
+        assert!(
+            !approval_out.contains("The run that asked"),
+            "{approval_out}"
+        );
+
+        // 3b. Home screen renders user-triggered tracker_write actor ("You asks:") and summary.
+        app.screen = Screen::Home;
+        let home_out = render_text_at(&app, 120, 35, NOW_2026);
+        assert!(home_out.contains("You asks:"), "{home_out}");
+        assert!(home_out.contains("ENG-123"), "{home_out}");
+
+        // 3c. ApproveDialog renders tracker-specific audit/confirm copy (no agent wake) for both Approve and Reject.
+        let mut dialog = crate::actions::ApproveDialog::new(
+            CompanyId::from("c1"),
+            approval.clone(),
+            "You".into(),
+            Some(&work_task),
+        );
+        app.dialog = Some(crate::actions::Dialog::Approve(Box::new(dialog.clone())));
+        let approve_dialog_out = render_text_at(&app, 120, 35, NOW_2026);
+        assert!(
+            approve_dialog_out.contains("Saved in the approval record for your audit"),
+            "{approve_dialog_out}"
+        );
+        assert!(
+            approve_dialog_out.contains("Zerohead will send this update to Linear"),
+            "{approve_dialog_out}"
+        );
+        assert!(
+            approve_dialog_out.contains("(ENG-123)."),
+            "{approve_dialog_out}"
+        );
+        assert!(
+            !approve_dialog_out.contains("will be woken once"),
+            "{approve_dialog_out}"
+        );
+
+        dialog.decision = ApprovalDecision::Rejected;
+        app.dialog = Some(crate::actions::Dialog::Approve(Box::new(dialog)));
+        let reject_dialog_out = render_text_at(&app, 120, 35, NOW_2026);
+        assert!(
+            reject_dialog_out.contains("Nothing will be sent to Linear (ENG-123)."),
+            "{reject_dialog_out}"
+        );
+        assert!(
+            !reject_dialog_out.contains("will be woken once"),
+            "{reject_dialog_out}"
+        );
+        app.dialog = None;
+
+        // 4. Settings → Project trackers shows connected tracker & keybar.
+        app.screen = Screen::Settings;
+        app.settings.section = crate::settings::Section::Trackers;
+        app.settings.export_company = Some((CompanyId::from("c1"), "Acme".into()));
+        app.settings.trackers.asked = true;
+        app.settings.trackers.data = Some(vec![crate::trackers::TrackerSummary {
+            integration: TrackerIntegration {
+                id: TrackerIntegrationId::from("tr-1"),
+                kind: TrackerKind::Linear,
+                name: "Engineering".into(),
+                auth_kind: TrackerAuthKind::ApiToken,
+                has_credentials: true,
+                has_webhook_secret: false,
+                webhook_enabled: false,
+                webhook_path_hint: None,
+                workspace_id: "ws-1".into(),
+                workspace_name: "Acme Linear".into(),
+                sync_mode: TrackerSyncMode::ApprovalRequired,
+                poll_interval_s: 120,
+                pull_enabled: true,
+                push_status_enabled: true,
+                push_comments_enabled: true,
+                status_map: vec![],
+                last_synced_at: Some(NOW_2026 - 120_000),
+                last_sync_status: TrackerSyncStatus::Ok,
+                last_error: None,
+                created_at: 1,
+                updated_at: 1,
+            },
+            enabled: true,
+            linked_task_count: 4,
+            pending_task_count: 1,
+            failed_task_count: 0,
+            last_report: None,
+            mappings: vec![],
+        }]);
+        let settings_out = render_text_at(&app, 120, 30, NOW_2026);
+        assert!(settings_out.contains("Project trackers"), "{settings_out}");
+        assert!(
+            settings_out.contains("Linear · Engineering"),
+            "{settings_out}"
+        );
+        assert!(settings_out.contains("Acme Linear"), "{settings_out}");
+        assert!(settings_out.contains("4 linked"), "{settings_out}");
+        assert!(settings_out.contains("s Sync now"), "{settings_out}");
     }
 }

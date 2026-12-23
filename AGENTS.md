@@ -233,11 +233,19 @@ and `pnpm --dir web e2e e2e/views.spec.ts` after building.
 Unified model & reasoning effort selector (zero migrations, zero `API_LEVEL` bump, zero new npm
 dependencies) is built across Web UI (`web/src/components/model/{UnifiedModelSelector,EffortConsole,EffortSliderPopover,useAnchoredPopover,model-selector.css}`, `web/src/lib/modelFavorites.ts`): single-column Editorial Model Sheet with named horizontal tool strip + grouped cross-tool search, pinned models (`zerohead.model_favorites.v1`, cross-tab sync, write-failure session fallback, `⌘1`–`⌘4`/`Ctrl+1`–`4` shortcuts while open), inline `Older models` drill-down, Unified Split-Cap Trigger with Calibrated Micro-Meter and Compact Tuning Mode (`Switch model ›`), docked Calibrated Segmented Step Bar (`role="slider"`, release-only drag commit, calm monochrome copy, zero amber `--light`, zero shadows, static CSS Anchor Positioning with viewport-safe fallback and zero custom inline styles), per-chat and per-task serialized save queues, and combined single-save `(model, effort)` wiring across Standalone Chat, Agent settings/creation/fallback (`AgentLines`, `ModelPicker`, `NewAgentDialog`, `FallbackChainEditor`), and Task overrides (`TaskMetadataCard`, `TaskCreateForm`), backed by plain-English fallback descriptions in `crates/runner/src/models.rs` and `web/src/lib/models.ts`.
 
-Direct project trackers (API level 67, company migration `0041_project_trackers.sql`) expose nine `trackers.*` RPCs
-and `zerohead tracker list|status|test|sync`. Setup, changes, raw tests and manual sync
-are local-only. The signed webhook queues a hint for the existing engine poller.
-Only setup and rotation return the path. Disabling clears all directions, so re-enabling
-requires an explicit direction. The server's `test-trackers` feature is loopback-only.
+Direct project trackers (API level 67, company migration `0041_project_trackers.sql`, `hasTrackers`)
+are built end to end: direct Linear and ClickUp providers (`crates/trackers`), nine `trackers.*`
+RPCs, `zerohead tracker list|status|test|sync`, signed webhook hints, Web UI (`TrackersCard.tsx`
+at `/settings/tools#trackers`, batched `trackers.links_list` hairline badges on `TaskRow` and
+`TasksBoard`, `TaskTrackerPanel` on `TaskDetailPage`, and status-aware `TrackerWriteCard` for
+`tracker_write` approvals across Approvals/Inbox/Home), TUI parity (`crates/tui`: Settings →
+Project trackers `x` with local-only `s` Sync now, `[ENG-123]` badges on work tasks, and
+status-aware `tracker_write` approval rendering), and public `site/` docs
+(`29.project-trackers.md`). Setup, changes, pre-save raw tests (omitting `integration_id`) and
+manual sync are local-only; remote sessions view status, mappings, and linked tasks with Sync now
+disabled. The signed webhook queues a hint for the existing engine poller. Only setup and rotation
+return the one-time webhook path. Disabling clears all directions, so re-enabling requires an
+explicit direction. The server's `test-trackers` feature is loopback-only.
 
 ## Repo layout
 

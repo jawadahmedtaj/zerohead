@@ -163,6 +163,8 @@ const DEFAULT_RESULTS: Record<string, unknown> = {
     },
   },
   "browser.sessions": { sessions: [] },
+  "trackers.list": { integrations: [] },
+  "trackers.links_list": { links: {} },
   "routines.list": { routines: [] },
   "operator.config_get": {
     config: {

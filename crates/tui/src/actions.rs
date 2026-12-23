@@ -174,6 +174,10 @@ pub enum DialogOutcome {
     None,
     Close,
     DecideApproval(ApprovalsDecideParams),
+    VerifyApproval {
+        request_id: u64,
+        params: zerohead_core::governance::ApprovalsGetParams,
+    },
     AcknowledgeFault(BudgetsAcknowledgeFaultParams),
     SetBudget(BudgetsSetParams),
     CreateTask(TasksCreateParams),
@@ -480,6 +484,22 @@ pub struct ApproveDialog {
     pub confirm_held: bool,
     /// The approval from `approval.decided`, when it arrived while this dialog was open.
     pub counted: Option<Approval>,
+    /// True while an authoritative `approvals.get` check is in flight for a tracker write dialog
+    /// missing from a paginated or partial snapshot.
+    pub verifying: bool,
+    /// Transient failure while verifying live status via `approvals.get` (retryable with `r`).
+    pub verify_error: Option<String>,
+    /// Monotonic sequence guarding against stale out-of-order `approvals.get` responses.
+    pub verify_seq: u64,
+}
+
+/// True when `approvals.decide` already recorded the approval on the server, then outbound
+/// delivery to the external tracker failed or was no longer applicable.
+pub fn is_tracker_write_delivery_conflict(code: Option<ErrorCode>, message: &str) -> bool {
+    code == Some(ErrorCode::Conflict)
+        && message
+            .to_ascii_lowercase()
+            .contains("tracker write failed or is no longer applicable")
 }
 
 impl ApproveDialog {
@@ -503,7 +523,86 @@ impl ApproveDialog {
             body_scroll: 0,
             confirm_held: false,
             counted: None,
+            verifying: false,
+            verify_error: None,
+            verify_seq: 0,
         }
+    }
+
+    /// Starts an authoritative `approvals.get` check unless one is already in flight or the
+    /// dialog is submitting/settled.
+    pub fn begin_verify(&mut self) -> Option<(u64, zerohead_core::governance::ApprovalsGetParams)> {
+        if self.verifying || self.submitting || self.stale.is_some() {
+            return None;
+        }
+        self.verifying = true;
+        self.verify_error = None;
+        self.verify_seq = self.verify_seq.wrapping_add(1);
+        Some((
+            self.verify_seq,
+            zerohead_core::governance::ApprovalsGetParams {
+                company_id: self.company_id.clone(),
+                approval_id: self.approval.id.clone(),
+            },
+        ))
+    }
+
+    /// Applies an authoritative approval fetched from `approvals.get` (or confirmed in `decided`).
+    /// Keeps the dialog open and decidable if still pending; marks settled with neutral wording
+    /// (never claiming "Nothing was changed" on an already-decided approval) otherwise.
+    pub fn apply_verified_approval(&mut self, fresh: &Approval) {
+        self.verifying = false;
+        self.verify_error = None;
+        self.approval = fresh.clone();
+        if fresh.status == ApprovalStatus::Pending {
+            return;
+        }
+        self.note_counted(fresh);
+        let why = fresh
+            .reason
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        self.stale = Some(match fresh.status {
+            ApprovalStatus::Approved => {
+                if fresh.kind == zerohead_core::TRACKER_WRITE_KIND {
+                    match why {
+                        Some(reason) => format!(
+                            "This request is already approved ({reason}). Check this task or Settings → Project trackers for delivery status."
+                        ),
+                        None => "This request is already approved. Check this task or Settings → Project trackers for delivery status."
+                            .into(),
+                    }
+                } else {
+                    match why {
+                        Some(reason) => format!("This approval is already approved ({reason})."),
+                        None => "This approval is already approved.".into(),
+                    }
+                }
+            }
+            ApprovalStatus::Rejected => match why {
+                Some(reason) => format!("This request is no longer pending (Rejected: {reason})."),
+                None => "This request is no longer pending (Rejected).".into(),
+            },
+            ApprovalStatus::Pending => unreachable!(),
+        });
+    }
+
+    /// Handles a failed `approvals.get` verification: `NotFound` confirms the approval is gone;
+    /// transient failures pause confirmation and offer `r` retry without permanently staling.
+    pub fn fail_verify(&mut self, code: Option<ErrorCode>, message: &str) {
+        self.verifying = false;
+        if code == Some(ErrorCode::NotFound) {
+            self.verify_error = None;
+            self.stale = Some("This approval no longer exists.".into());
+            return;
+        }
+        let detail = message.trim();
+        self.verify_error = Some(if detail.is_empty() {
+            "Could not verify the current approval status.".into()
+        } else {
+            format!("Could not verify the current approval status: {detail}")
+        });
     }
 
     pub fn handle_key(&mut self, key: KeyEvent) -> DialogOutcome {
@@ -524,7 +623,17 @@ impl ApproveDialog {
             }
             _ => {}
         }
-        if self.stale.is_some() {
+        if self.stale.is_some() || self.verifying {
+            return DialogOutcome::None;
+        }
+        if self.verify_error.is_some() {
+            if key.code == KeyCode::Char('r')
+                && !key.modifiers.contains(KeyModifiers::CONTROL)
+                && !key.modifiers.contains(KeyModifiers::ALT)
+                && let Some((request_id, params)) = self.begin_verify()
+            {
+                return DialogOutcome::VerifyApproval { request_id, params };
+            }
             return DialogOutcome::None;
         }
 
@@ -592,16 +701,31 @@ impl ApproveDialog {
 
     pub fn fail(&mut self, code: Option<ErrorCode>, message: &str) {
         self.submitting = false;
+        if is_tracker_write_delivery_conflict(code, message) {
+            self.stale = Some(
+                "Your approval was recorded, but sending the update to the external tracker failed or is no longer applicable. Check the sync error on this task or in Settings → Project trackers."
+                    .into(),
+            );
+            self.error = None;
+            return;
+        }
         match code {
             Some(ErrorCode::Conflict) => {
-                self.stale = Some(
+                self.stale = Some(if self.approval.kind == zerohead_core::TRACKER_WRITE_KIND {
+                    "This tracker update was already decided, maybe from another device. Check the approval or task for status."
+                            .into()
+                } else {
                     "This approval was already decided, maybe from another device. The decision shown below is the one that counts. Nothing was changed."
-                        .into(),
-                );
+                            .into()
+                });
                 self.error = None;
             }
             Some(ErrorCode::NotFound) => {
-                self.stale = Some("This approval no longer exists. Nothing was changed.".into());
+                self.stale = Some(if self.approval.kind == zerohead_core::TRACKER_WRITE_KIND {
+                    "This approval no longer exists.".into()
+                } else {
+                    "This approval no longer exists. Nothing was changed.".into()
+                });
                 self.error = None;
             }
             _ => {
@@ -618,6 +742,37 @@ impl ApproveDialog {
     /// What the owner is told once the decision is saved. Approving a hire can come back
     /// rejected with the computer's words why (`plan/21`): said as it is, with nothing made.
     pub fn decided_message(&self, saved: &Approval) -> String {
+        if saved.kind == zerohead_core::TRACKER_WRITE_KIND
+            || self.approval.kind == zerohead_core::TRACKER_WRITE_KIND
+        {
+            let target = crate::trackers::tracker_write_from_approval(saved)
+                .or_else(|| crate::trackers::tracker_write_from_approval(&self.approval))
+                .map(|req| {
+                    format!(
+                        "{} ({})",
+                        crate::trackers::provider_label(req.kind),
+                        crate::memory_ui::clean(&req.external_key)
+                    )
+                })
+                .unwrap_or_else(|| "the external tracker".into());
+            return match self.decision {
+                ApprovalDecision::Approved if saved.status == ApprovalStatus::Approved => {
+                    format!("Approved. Sent the update to {target}.")
+                }
+                ApprovalDecision::Approved => {
+                    let why = saved
+                        .reason
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|why| !why.is_empty())
+                        .unwrap_or("Not sent.");
+                    format!("{why} Nothing was sent to {target}.")
+                }
+                ApprovalDecision::Rejected => {
+                    format!("Rejected. Nothing was sent to {target}.")
+                }
+            };
+        }
         let suffix = if self.reason.trim().is_empty() {
             ""
         } else {
@@ -2561,5 +2716,63 @@ mod tests {
         let line = dialog.counted_decision_line().unwrap();
         assert!(line.contains("Approved"), "{line}");
         assert!(line.contains("You"), "{line}");
+    }
+
+    #[test]
+    fn tracker_write_conflict_reports_recorded_delivery_failure_and_decided_copy_omits_agent_wake()
+    {
+        let req = zerohead_core::TrackerWriteRequest {
+            integration_id: zerohead_core::TrackerIntegrationId::from("tr-1"),
+            integration_name: "Engineering".into(),
+            kind: zerohead_core::TrackerKind::Linear,
+            task_id: TaskId::from("t-1"),
+            task_number: 11,
+            external_id: "lin-1".into(),
+            external_key: "ENG-123".into(),
+            external_url: "https://linear.app/acme/issue/ENG-123".into(),
+            action: zerohead_core::TrackerWriteAction::UpdateStatus {
+                from_status: TaskStatus::InProgress,
+                to_status: TaskStatus::Done,
+                external_state_id: "st-done".into(),
+                external_state_name: "Done".into(),
+            },
+            actor: zerohead_core::Actor::User,
+        };
+        let mut approval = sample_approval();
+        approval.kind = zerohead_core::TRACKER_WRITE_KIND.into();
+        approval.details = serde_json::to_string(&req).unwrap();
+        approval.agent_id = AgentId::from("");
+        approval.run_id = RunId::from("");
+
+        let mut dialog =
+            ApproveDialog::new(CompanyId::from("c1"), approval.clone(), "You".into(), None);
+
+        let mut approved = approval.clone();
+        approved.status = ApprovalStatus::Approved;
+        let ok_msg = dialog.decided_message(&approved);
+        assert!(
+            ok_msg.contains("Approved. Sent the update to Linear (ENG-123)."),
+            "{ok_msg}"
+        );
+        assert!(!ok_msg.contains("will run again"), "{ok_msg}");
+
+        dialog.decision = ApprovalDecision::Rejected;
+        let mut rejected = approval.clone();
+        rejected.status = ApprovalStatus::Rejected;
+        let rej_msg = dialog.decided_message(&rejected);
+        assert!(
+            rej_msg.contains("Rejected. Nothing was sent to Linear (ENG-123)."),
+            "{rej_msg}"
+        );
+        assert!(!rej_msg.contains("will run again"), "{rej_msg}");
+
+        dialog.fail(
+            Some(ErrorCode::Conflict),
+            "Tracker write failed or is no longer applicable",
+        );
+        let stale = dialog.stale.as_deref().unwrap_or_default();
+        assert!(stale.contains("approval was recorded"), "{stale}");
+        assert!(stale.contains("external tracker failed"), "{stale}");
+        assert!(!stale.contains("Nothing was changed"), "{stale}");
     }
 }

@@ -2,6 +2,8 @@ import { useMemo, useRef, useState } from "react";
 import { Link, useNavigate } from "react-router";
 import {
   useAnswerInbox,
+  useApproval,
+  useApprovals,
   useApproveMemoryProposal,
   useAssistantThreads,
   useBrowserSessions,
@@ -13,16 +15,23 @@ import {
   useUiBlocks,
 } from "../api/hooks";
 import { useApi } from "../api/provider";
-import { hasInbox, hasManagedBrowser, hasSkills } from "../api/serverInfo";
-import type { CompanyId, InboxItem, UiBlockRecord } from "../api/types";
+import { hasInbox, hasManagedBrowser, hasSkills, hasTrackers } from "../api/serverInfo";
+import type { Agent, AgentId, Approval, CompanyId, InboxItem, UiBlockRecord } from "../api/types";
 import { SafeMarkdown } from "../components/memory/SafeMarkdown";
 import { RunFeedbackBar } from "../components/skills/RunFeedbackBar";
+import { TrackerWriteCard, TrackerWriteSummary } from "../components/TrackerWriteCard";
 import { ErrorState, InlineAlert, OfflineState } from "../components/ui";
 import { UiBlockStream } from "../components/ui-blocks";
 import { VoiceDictateButton } from "../components/voice/VoiceDictateButton";
 import { formatErrorMessage } from "../lib/errors";
 import { formatRelativeTime } from "../lib/format";
 import { useNow } from "../lib/useNow";
+import {
+  TRACKER_WRITE_KIND,
+  looksLikeSerializedTrackerWrite,
+  trackerWriteActorName,
+  trackerWriteFromApproval,
+} from "../lib/trackers";
 import {
   INBOX_KIND_LABEL,
   cleanInboxText,
@@ -63,6 +72,23 @@ export function InboxPage() {
     [browserSessions.data, activeCompanyId],
   );
   const known = useKnownAgents(activeCompanyId);
+  const canTrackers = hasTrackers(connection.server);
+  const hasApprovalInboxItems = Boolean(
+    inbox.data?.items.some((i) => i.kind === "approval" && Boolean(i.approval_id)),
+  );
+  const approvalsCompanyId = canTrackers && hasApprovalInboxItems ? activeCompanyId : null;
+  const pendingApprovals = useApprovals(approvalsCompanyId, "pending");
+  const allApprovals = useApprovals(approvalsCompanyId, "all");
+  const approvalsById = useMemo(() => {
+    const map = new Map<string, Approval>();
+    for (const approval of allApprovals.data ?? []) map.set(approval.id, approval);
+    for (const approval of pendingApprovals.data ?? []) map.set(approval.id, approval);
+    return map;
+  }, [allApprovals.data, pendingApprovals.data]);
+  const agentsById = useMemo(
+    () => new Map((known.data ?? []).map((a) => [a.id, a])),
+    [known.data],
+  );
   const assistantThreads = useAssistantThreads(activeCompanyId, { include_archived: true });
   const chatAgentByThread = useMemo(() => {
     const map = new Map<string, string>();
@@ -202,13 +228,39 @@ export function InboxPage() {
       independentAgentIds,
       activeBrowserSession,
     );
-    const who = item.agent_id ? agentNameOf(known.data, item.agent_id) : null;
+    const matchedApproval =
+      canTrackers && item.kind === "approval" && item.approval_id
+        ? approvalsById.get(item.approval_id)
+        : undefined;
+    const isVerifiedTrackerApproval = matchedApproval?.kind === TRACKER_WRITE_KIND;
+    const trackerWrite = isVerifiedTrackerApproval
+      ? trackerWriteFromApproval(matchedApproval)
+      : null;
+    const malformedVerifiedTracker = isVerifiedTrackerApproval && !trackerWrite;
+    // Hide raw, clipped (INBOX_BODY_CHARS=4000 + ellipsis), sanitized, or malformed serialized
+    // tracker JSON when the authoritative approval record has not loaded yet, failed to load,
+    // or fell past the list cap. Never parse `item.body` to identify a tracker write or render
+    // links; resolve via `approvals.get` only when the owner deliberately expands this item.
+    const unresolvedSerializedTracker =
+      canTrackers &&
+      item.kind === "approval" &&
+      Boolean(item.approval_id) &&
+      !matchedApproval &&
+      looksLikeSerializedTrackerWrite(item.body);
+    const approvalsStillLoading = pendingApprovals.isPending || allApprovals.isPending;
+    const who = item.agent_id
+      ? agentNameOf(known.data, item.agent_id)
+      : trackerWrite
+        ? trackerWriteActorName(trackerWrite, agentsById)
+        : null;
     const when = formatRelativeTime(item.updated_at);
     const canAnswerInline =
       isNeeds &&
       (item.kind === "question" || item.kind === "action_needed" || item.kind === "decision");
     const displayTitle = cleanInboxText(item.title, entityNames, { fallbackIfEmpty: true });
-    const plainBody = cleanInboxText(item.body, entityNames);
+    const suppressRawBody =
+      Boolean(trackerWrite) || malformedVerifiedTracker || unresolvedSerializedTracker;
+    const plainBody = suppressRawBody ? "" : cleanInboxText(item.body, entityNames);
     const displayBody = cleanInboxText(item.body, entityNames, { escapeMarkdown: true });
     const { preview, truncated } = inboxBodyPreview(plainBody, {
       needsAnswer: isNeeds,
@@ -220,7 +272,12 @@ export function InboxPage() {
       itemUiBlocks.some((b) => b.status === "active" && b.kind === "decision_card");
     const hasFeedbackBar =
       hasSkills(connection.server) && Boolean(item.run_id && item.kind !== "skill_proposal");
-    const hasDetails = truncated || hasFeedbackBar || itemUiBlocks.length > 0;
+    const hasDetails =
+      Boolean(trackerWrite) ||
+      unresolvedSerializedTracker ||
+      truncated ||
+      hasFeedbackBar ||
+      itemUiBlocks.length > 0;
     const isExpanded = expanded[item.id] ?? hasActiveDecisionCard;
 
     return (
@@ -269,15 +326,42 @@ export function InboxPage() {
 
         <h3 className="inbox-item-title">{displayTitle}</h3>
 
+        {trackerWrite ? (
+          <TrackerWriteSummary request={trackerWrite} agentsById={agentsById} />
+        ) : null}
+
         {!isExpanded ? (
-          preview ? (
+          unresolvedSerializedTracker || malformedVerifiedTracker ? (
+            <p
+              className="inbox-item-preview"
+              data-testid="inbox-approval-fallback"
+              data-needs={isNeeds ? "true" : undefined}
+            >
+              {unresolvedSerializedTracker && approvalsStillLoading
+                ? "Loading approval details…"
+                : "Open the approval to review details."}
+            </p>
+          ) : !trackerWrite && preview ? (
             <p className="inbox-item-preview" data-needs={isNeeds ? "true" : undefined}>
               {preview}
             </p>
           ) : null
         ) : hasDetails ? (
           <div id={`inbox-details-${item.id}`} className="inbox-item-expanded">
-            {displayBody && (preview !== "" || truncated) ? (
+            {trackerWrite && matchedApproval ? (
+              <TrackerWriteCard
+                request={trackerWrite}
+                status={matchedApproval.status}
+                agentsById={agentsById}
+              />
+            ) : unresolvedSerializedTracker && item.approval_id ? (
+              <ExpandedUnresolvedApprovalDetails
+                companyId={companyId}
+                approvalId={item.approval_id}
+                agentsById={agentsById}
+                fallbackBody={displayBody}
+              />
+            ) : displayBody && (preview !== "" || truncated) ? (
               <div className="inbox-item-body">
                 <SafeMarkdown content={displayBody} className="needs-md" />
               </div>
@@ -536,4 +620,68 @@ function InboxReplyForm({
       </button>
     </form>
   );
+}
+
+/**
+ * Resolves an approval inbox item whose body looks like serialized tracker JSON ONLY when
+ * the user deliberately expands that item (no per-row fanout). If the fetched approval is
+ * verified as `tracker_write`, renders status-aware tracker details; if it is a non-tracker
+ * approval, renders its normal markdown body; on failure, never dumps raw JSON.
+ */
+function ExpandedUnresolvedApprovalDetails({
+  companyId,
+  approvalId,
+  agentsById,
+  fallbackBody,
+}: {
+  companyId: CompanyId;
+  approvalId: string;
+  agentsById: ReadonlyMap<AgentId, Agent>;
+  fallbackBody: string;
+}) {
+  const approvalQuery = useApproval(companyId, approvalId);
+
+  if (approvalQuery.isPending) {
+    return (
+      <p className="inbox-item-preview" data-testid="inbox-approval-loading">
+        Loading approval details…
+      </p>
+    );
+  }
+
+  if (approvalQuery.isError || !approvalQuery.data) {
+    return (
+      <p className="inbox-item-preview" data-testid="inbox-approval-error">
+        Could not load approval details. Use Open approval to view it.
+      </p>
+    );
+  }
+
+  const approval = approvalQuery.data;
+  if (approval.kind === TRACKER_WRITE_KIND) {
+    const trackerWrite = trackerWriteFromApproval(approval);
+    if (trackerWrite) {
+      return (
+        <div className="space-y-2">
+          <TrackerWriteSummary request={trackerWrite} agentsById={agentsById} />
+          <TrackerWriteCard
+            request={trackerWrite}
+            status={approval.status}
+            agentsById={agentsById}
+          />
+        </div>
+      );
+    }
+    return (
+      <p className="inbox-item-preview" data-testid="inbox-approval-error">
+        Could not read tracker update details. Use Open approval to view it.
+      </p>
+    );
+  }
+
+  return fallbackBody ? (
+    <div className="inbox-item-body">
+      <SafeMarkdown content={fallbackBody} className="needs-md" />
+    </div>
+  ) : null;
 }

@@ -335,6 +335,8 @@ pub struct CompanyData {
     /// Live managed browser session for this company (`browser.sessions` / `browser.session_changed`,
     /// API level 62).
     pub browser_session: Option<zerohead_core::BrowserSessionSummary>,
+    /// Linked external tracker summaries per work task (`trackers.links_list`, API level 67).
+    pub tracker_links: HashMap<TaskId, Vec<zerohead_core::TaskTrackerLinkSummary>>,
     /// False until `projects.list` succeeds. An empty list with this true is "No project".
     pub projects_known: bool,
     /// One unfiltered `approvals.list`. Kept apart from Home's pending-only list.
@@ -402,6 +404,7 @@ impl Default for CompanyData {
             full_subagent_control_company: None,
             default_fallback_chain: Vec::new(),
             browser_session: None,
+            tracker_links: HashMap::new(),
             projects_known: false,
             decided: None,
             decided_loaded: false,
@@ -562,6 +565,12 @@ pub enum ActionResult {
     Approvals {
         company_id: CompanyId,
         result: Result<Vec<Approval>, ()>,
+    },
+    ApprovalLoaded {
+        company_id: CompanyId,
+        approval_id: zerohead_core::ApprovalId,
+        request_id: u64,
+        result: Box<Result<Approval, (Option<ErrorCode>, String)>>,
     },
     CreateAgent {
         company_id: CompanyId,
@@ -2049,10 +2058,15 @@ impl AppState {
                     ActionPostEffect::None
                 }
                 Err((code, msg)) => {
+                    let refresh = crate::actions::is_tracker_write_delivery_conflict(code, &msg);
                     if let Some(Dialog::Approve(d)) = self.dialog.as_mut() {
                         d.fail(code, &msg);
                     }
-                    ActionPostEffect::None
+                    if refresh {
+                        ActionPostEffect::RefreshCompanySummary
+                    } else {
+                        ActionPostEffect::None
+                    }
                 }
             },
             ActionResult::AcknowledgeFault(Ok(())) => {
@@ -2481,6 +2495,9 @@ impl AppState {
                             self.company_data.decided = Some(merged);
                             self.company_data.decided_loaded = true;
                             self.company_data.decided_failed = false;
+                            if let Some(call) = self.reconcile_approve_dialog() {
+                                return ActionPostEffect::Calls(vec![call]);
+                            }
                         }
                         Err(()) => {
                             if !self.company_data.decided_loaded {
@@ -2488,6 +2505,43 @@ impl AppState {
                             }
                         }
                     }
+                }
+                ActionPostEffect::None
+            }
+            ActionResult::ApprovalLoaded {
+                company_id,
+                approval_id,
+                request_id,
+                result,
+            } => {
+                if !self.same_company(&company_id) {
+                    return ActionPostEffect::None;
+                }
+                let decided_fresh = {
+                    let Some(Dialog::Approve(dialog)) = self.dialog.as_mut() else {
+                        return ActionPostEffect::None;
+                    };
+                    if dialog.company_id != company_id
+                        || dialog.approval.id != approval_id
+                        || dialog.verify_seq != request_id
+                        || dialog.submitting
+                        || dialog.stale.is_some()
+                    {
+                        return ActionPostEffect::None;
+                    }
+                    match *result {
+                        Ok(fresh) => {
+                            dialog.apply_verified_approval(&fresh);
+                            (fresh.status != ApprovalStatus::Pending).then_some(fresh)
+                        }
+                        Err((code, message)) => {
+                            dialog.fail_verify(code, &message);
+                            None
+                        }
+                    }
+                };
+                if let Some(decided) = decided_fresh {
+                    self.note_decided(decided);
                 }
                 ActionPostEffect::None
             }
@@ -3100,6 +3154,9 @@ impl AppState {
     pub fn after_snapshot(&mut self) -> Vec<Call> {
         self.follow.approvals_inflight = false;
         let mut calls = Vec::new();
+        if let Some(call) = self.reconcile_approve_dialog() {
+            calls.push(call);
+        }
         if self.browse.open_id.is_some() {
             calls.extend(self.reload_open_task());
         }
@@ -3173,6 +3230,79 @@ impl AppState {
             && let Some(call) = self.slash.ensure_catalog(key, self.api_level)
         {
             calls.push(Call::Slash(call));
+        }
+        calls
+    }
+
+    fn reconcile_approve_dialog(&mut self) -> Option<Call> {
+        if !self.company_data.loaded {
+            return None;
+        }
+        let Some(Dialog::Approve(dialog)) = self.dialog.as_mut() else {
+            return None;
+        };
+        if dialog.approval.kind != zerohead_core::TRACKER_WRITE_KIND
+            || dialog.approval.status != ApprovalStatus::Pending
+            || dialog.submitting
+            || dialog.stale.is_some()
+        {
+            return None;
+        }
+        if self.active_company_id.as_ref() != Some(&dialog.company_id) {
+            return None;
+        }
+        let still_pending = self
+            .company_data
+            .approvals
+            .iter()
+            .any(|approval| approval.id == dialog.approval.id);
+        if still_pending {
+            dialog.verifying = false;
+            dialog.verify_error = None;
+            dialog.verify_seq = dialog.verify_seq.wrapping_add(1);
+            return None;
+        }
+        if let Some(decided) = self.company_data.decided.as_ref().and_then(|list| {
+            list.iter()
+                .find(|approval| approval.id == dialog.approval.id)
+        }) && decided.status != ApprovalStatus::Pending
+        {
+            dialog.apply_verified_approval(decided);
+            return None;
+        }
+        // Snapshot pending lists are capped at the server default (50) and can partially fail:
+        // verify authoritatively with `approvals.get` before inferring revocation.
+        dialog
+            .begin_verify()
+            .map(|(request_id, params)| Call::LoadApproval { request_id, params })
+    }
+
+    fn tracker_invalidation_calls(&mut self) -> Vec<Call> {
+        self.settings.trackers.asked = false;
+        self.inbox.loaded = false;
+        self.company_data.decided_loaded = false;
+        let mut calls = Vec::new();
+        let Some(company_id) = self.active_company_id.clone() else {
+            return calls;
+        };
+        if self.screen == Screen::Settings
+            && self.settings.section == crate::settings::Section::Trackers
+            && self.api_level >= crate::trackers::TRACKERS_API_LEVEL
+        {
+            calls.push(Call::Settings(crate::settings::SettingsCall::LoadTrackers(
+                company_id.clone(),
+            )));
+        }
+        if self.screen == Screen::Inbox && self.api_level >= crate::inbox::INBOX_API_LEVEL {
+            calls.extend(
+                self.inbox
+                    .ensure_loaded(&company_id, self.api_level)
+                    .into_iter()
+                    .map(|call| Call::Inbox {
+                        company_id: company_id.clone(),
+                        call,
+                    }),
+            );
         }
         calls
     }
@@ -3366,6 +3496,9 @@ impl AppState {
                     KeyAction::None
                 }
                 DialogOutcome::DecideApproval(params) => KeyAction::DecideApproval(params),
+                DialogOutcome::VerifyApproval { request_id, params } => {
+                    KeyAction::Calls(vec![Call::LoadApproval { request_id, params }])
+                }
                 DialogOutcome::AcknowledgeFault(params) => {
                     self.hold_spending_key();
                     KeyAction::AcknowledgeFault(params)
@@ -3774,13 +3907,8 @@ impl AppState {
         let Some(company_id) = self.active_company_id.clone() else {
             return;
         };
-        let agent_name = self
-            .company_data
-            .agents
-            .iter()
-            .find(|a| a.id == approval.agent_id)
-            .map(|a| a.name.clone())
-            .unwrap_or_else(|| "An agent".into());
+        let known = self.company_data.known_agents();
+        let agent_name = crate::trackers::approval_actor_name(&approval, &known);
         let task = approval
             .task_id
             .as_ref()
@@ -6518,6 +6646,8 @@ impl AppState {
             self.settings.export_preview.clear();
             self.settings.export_last_path = None;
             self.settings.browser_policy.clear();
+            self.settings.trackers.clear();
+            self.settings.tracker_notice = None;
         }
     }
 
@@ -6536,6 +6666,8 @@ impl AppState {
             self.settings.export_preview.clear();
             self.settings.export_last_path = None;
             self.settings.browser_policy.clear();
+            self.settings.trackers.clear();
+            self.settings.tracker_notice = None;
         }
     }
 
@@ -6855,6 +6987,17 @@ impl AppState {
                 EventSideEffect::None
             }
             Event::TaskCreated { task } | Event::TaskUpdated { task } => {
+                let prev_kind = self
+                    .company_data
+                    .tasks
+                    .iter()
+                    .find(|t| t.id == task.id)
+                    .map(|t| t.kind);
+                let had_tracker_link = self.company_data.tracker_links.contains_key(&task.id);
+                let detached_tracker_candidate = matches!(frame.event, Event::TaskUpdated { .. })
+                    && task.kind == zerohead_core::TaskKind::Personal
+                    && (prev_kind != Some(zerohead_core::TaskKind::Personal) || had_tracker_link);
+
                 upsert_by_id(&mut self.company_data.tasks, task.clone(), |t| &t.id, false);
                 self.assistants.on_task_event(task);
                 let mut calls = match self.refresh_active_composer_catalog_if_changed() {
@@ -6869,6 +7012,36 @@ impl AppState {
                 {
                     self.expire_cached_ui_blocks_for_task(&task.id, task.updated_at);
                     calls.extend(self.refresh_inbox_and_ui_block_calls(true));
+                }
+
+                if detached_tracker_candidate {
+                    // Converting a linked work task to Personal detaches tracker_task_links and
+                    // rejects pending tracker_write approvals via SQLite triggers while the engine
+                    // only emits task.updated.
+                    self.company_data.tracker_links.remove(&task.id);
+                    self.company_data.approvals.retain(|a| {
+                        !(a.kind == zerohead_core::TRACKER_WRITE_KIND
+                            && a.task_id.as_ref() == Some(&task.id))
+                    });
+                    if let Some(Dialog::Approve(dialog)) = self.dialog.as_mut()
+                        && dialog.approval.kind == zerohead_core::TRACKER_WRITE_KIND
+                        && dialog.approval.task_id.as_ref() == Some(&task.id)
+                        && dialog.stale.is_none()
+                        && dialog.counted.is_none()
+                    {
+                        dialog.verifying = false;
+                        dialog.verify_error = None;
+                        dialog.stale = Some(
+                            "This task was converted to Personal, so its external tracker link was detached and this write request was revoked."
+                                .into(),
+                        );
+                    }
+                    calls.extend(self.tracker_invalidation_calls());
+                    return if calls.is_empty() {
+                        EventSideEffect::RefreshCompanySummary
+                    } else {
+                        EventSideEffect::RefreshCompanyAndCalls(calls)
+                    };
                 }
                 if calls.is_empty() {
                     EventSideEffect::None
@@ -7156,6 +7329,17 @@ impl AppState {
                 EventSideEffect::RefreshHarnessModels(*harness)
             }
             Event::OpenRouterModelsUpdated {} => EventSideEffect::RefreshOpenRouterModels,
+            Event::TrackerUpdated { .. }
+            | Event::TrackerDeleted { .. }
+            | Event::TrackerSynced { .. }
+            | Event::ApprovalUpdated { .. } => {
+                let calls = self.tracker_invalidation_calls();
+                if calls.is_empty() {
+                    EventSideEffect::RefreshCompanySummary
+                } else {
+                    EventSideEffect::RefreshCompanyAndCalls(calls)
+                }
+            }
             Event::FallbackChanged { cooldowns } => {
                 self.spending.cooldowns = cooldowns.clone();
                 EventSideEffect::None
@@ -9022,6 +9206,7 @@ mod tests {
                 | Call::LoadComments(_)
                 | Call::LoadRunLog { .. }
                 | Call::LoadApprovals(_)
+                | Call::LoadApproval { .. }
                 | Call::ReadMemoryPage(_)
                 | Call::SearchMemory(_)
                 | Call::LoadMemoryChanges(_)
@@ -12380,5 +12565,581 @@ mod tests {
             app.status_notice.as_deref(),
             Some("Managed browser stopped.")
         );
+    }
+
+    #[test]
+    fn tracker_write_delivery_conflict_refreshes_company_summary() {
+        let mut app = AppState::default();
+        let approval = zerohead_core::Approval {
+            id: ApprovalId::from("ap-tw-1"),
+            kind: zerohead_core::TRACKER_WRITE_KIND.into(),
+            title: "Update ENG-123".into(),
+            details: "{}".into(),
+            agent_id: AgentId::from(""),
+            run_id: RunId::from(""),
+            task_id: Some(TaskId::from("t-1")),
+            blocked_task: false,
+            status: ApprovalStatus::Pending,
+            decided_by: None,
+            decided_at: None,
+            reason: None,
+            external: None,
+            hire: None,
+            delete: None,
+            created_at: 1,
+            updated_at: 1,
+        };
+        app.dialog = Some(Dialog::Approve(Box::new(
+            crate::actions::ApproveDialog::new(CompanyId::from("c1"), approval, "You".into(), None),
+        )));
+
+        let effect = app.apply_action_result(ActionResult::DecideApproval(Box::new(Err((
+            Some(ErrorCode::Conflict),
+            "Tracker write failed or is no longer applicable".into(),
+        )))));
+        assert!(matches!(effect, ActionPostEffect::RefreshCompanySummary));
+        let Some(Dialog::Approve(d)) = &app.dialog else {
+            panic!("expected approve dialog to remain open with stale notice");
+        };
+        assert!(
+            d.stale
+                .as_deref()
+                .unwrap_or_default()
+                .contains("approval was recorded")
+        );
+        assert!(
+            !d.stale
+                .as_deref()
+                .unwrap_or_default()
+                .contains("Nothing was changed")
+        );
+    }
+
+    #[test]
+    fn task_updated_work_to_personal_detaches_link_invalidates_inbox_and_stales_open_approve_dialog()
+     {
+        let company_id = CompanyId::from("co-1");
+        let task_id = TaskId::from("t-linked");
+        let work_task = Task {
+            id: task_id.clone(),
+            number: 1,
+            title: "Ship OAuth callback fix".into(),
+            description: String::new(),
+            status: zerohead_core::TaskStatus::InProgress,
+            priority: zerohead_core::TaskPriority::Medium,
+            kind: zerohead_core::TaskKind::Work,
+            assignee_agent_id: None,
+            assignee_team_id: None,
+            asked_agent_id: None,
+            parent_task_id: None,
+            project_id: None,
+            blocked_by: Vec::new(),
+            created_by: zerohead_core::Actor::User,
+            checkout_run_id: None,
+            status_version: 1,
+            last_message_at: None,
+            promoted_from_task_id: None,
+            workspace_mode: None,
+            worktree: None,
+            model_override: None,
+            effort_override: None,
+            model_override_set_by: None,
+            invoked_skill_path: None,
+            invocation: None,
+            created_at: 1,
+            updated_at: 1,
+        };
+        let approval = zerohead_core::Approval {
+            id: ApprovalId::from("ap-tw-1"),
+            kind: zerohead_core::TRACKER_WRITE_KIND.into(),
+            title: "Update ENG-123".into(),
+            details: "{}".into(),
+            agent_id: AgentId::from(""),
+            run_id: RunId::from(""),
+            task_id: Some(task_id.clone()),
+            blocked_task: false,
+            status: ApprovalStatus::Pending,
+            decided_by: None,
+            decided_at: None,
+            reason: None,
+            external: None,
+            hire: None,
+            delete: None,
+            created_at: 1,
+            updated_at: 1,
+        };
+        let mut app = AppState {
+            connection: ConnectionStatus::Connected,
+            api_level: crate::trackers::TRACKERS_API_LEVEL,
+            active_company_id: Some(company_id.clone()),
+            screen: Screen::Inbox,
+            ..Default::default()
+        };
+        app.company_data.loaded = true;
+        app.company_data.tasks.push(work_task.clone());
+        app.company_data.approvals.push(approval.clone());
+        app.company_data.decided_loaded = true;
+        app.settings.trackers.asked = true;
+        app.inbox.loaded = true;
+        app.company_data.tracker_links.insert(
+            task_id.clone(),
+            vec![zerohead_core::TaskTrackerLinkSummary {
+                integration_id: "tr-1".into(),
+                kind: zerohead_core::TrackerKind::Linear,
+                integration_name: "Linear".into(),
+                external_id: "lin-1".into(),
+                external_key: "ENG-123".into(),
+                external_url: "https://linear.app/acme/issue/ENG-123".into(),
+                external_status: "In Progress".into(),
+                sync_state: zerohead_core::TrackerLinkSyncState::PendingApproval,
+                last_synced_at: Some(10),
+                last_error: None,
+            }],
+        );
+        app.dialog = Some(Dialog::Approve(Box::new(
+            crate::actions::ApproveDialog::new(company_id.clone(), approval, "You".into(), None),
+        )));
+
+        let mut personal_task = work_task.clone();
+        personal_task.kind = zerohead_core::TaskKind::Personal;
+        let effect = app.apply_event(&EventFrame {
+            seq: 1,
+            company_id: company_id.clone(),
+            event: Event::TaskUpdated {
+                task: personal_task.clone(),
+            },
+        });
+
+        assert!(!app.company_data.tracker_links.contains_key(&task_id));
+        assert!(app.company_data.approvals.is_empty());
+        assert!(!app.settings.trackers.asked);
+        assert!(!app.inbox.loaded);
+        assert!(!app.company_data.decided_loaded);
+        assert!(matches!(
+            effect,
+            EventSideEffect::RefreshCompanyAndCalls(ref calls)
+                if calls.iter().any(|c| matches!(c, Call::Inbox { call: crate::inbox::InboxCall::List { .. }, .. }))
+        ));
+        let Some(Dialog::Approve(dialog)) = app.dialog.as_mut() else {
+            panic!("expected Approve dialog to stay open with stale warning");
+        };
+        assert!(
+            dialog
+                .stale
+                .as_deref()
+                .unwrap_or_default()
+                .contains("converted to Personal")
+        );
+        // Pressing Enter on Confirm must do nothing once revoked.
+        dialog.focus = crate::actions::ApproveFocus::Confirm;
+        assert_eq!(
+            dialog.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE)),
+            crate::actions::DialogOutcome::None
+        );
+
+        // Editing an already-Personal task must not trigger a full company refresh.
+        let mut renamed = personal_task;
+        renamed.title = "Updated title".into();
+        let next_effect = app.apply_event(&EventFrame {
+            seq: 2,
+            company_id,
+            event: Event::TaskUpdated { task: renamed },
+        });
+        assert_eq!(next_effect, EventSideEffect::None);
+    }
+
+    #[test]
+    fn after_snapshot_verifies_missing_tracker_write_via_approvals_get_when_still_pending() {
+        let company_id = CompanyId::from("co-1");
+        let approval = zerohead_core::Approval {
+            id: ApprovalId::from("ap-tw-paged"),
+            kind: zerohead_core::TRACKER_WRITE_KIND.into(),
+            title: "Update ENG-123".into(),
+            details: "{}".into(),
+            agent_id: AgentId::from(""),
+            run_id: RunId::from(""),
+            task_id: Some(TaskId::from("t-1")),
+            blocked_task: false,
+            status: ApprovalStatus::Pending,
+            decided_by: None,
+            decided_at: None,
+            reason: None,
+            external: None,
+            hire: None,
+            delete: None,
+            created_at: 1,
+            updated_at: 1,
+        };
+
+        let mut app = AppState {
+            connection: ConnectionStatus::Connected,
+            api_level: crate::trackers::TRACKERS_API_LEVEL,
+            companies: vec![Company {
+                id: company_id.clone(),
+                name: "Acme".into(),
+                created_at: 1,
+                updated_at: 1,
+            }],
+            active_company_id: Some(company_id.clone()),
+            ..Default::default()
+        };
+        app.company_data.loaded = true;
+        // Simulate a paginated (50-row) or partially failed snapshot omitting `ap-tw-paged`.
+        app.company_data.approvals.clear();
+        app.company_data.partial_error = true;
+        app.dialog = Some(Dialog::Approve(Box::new(
+            crate::actions::ApproveDialog::new(
+                company_id.clone(),
+                approval.clone(),
+                "You".into(),
+                None,
+            ),
+        )));
+
+        // First after_snapshot triggers one authoritative approvals.get instead of falsely staling.
+        let calls = app.after_snapshot();
+        let req_id = match calls.as_slice() {
+            [Call::LoadApproval { request_id, params }] => {
+                assert_eq!(params.company_id, company_id);
+                assert_eq!(params.approval_id, approval.id);
+                *request_id
+            }
+            other => panic!("expected one LoadApproval call, got {other:?}"),
+        };
+        assert!(matches!(
+            &app.dialog,
+            Some(Dialog::Approve(d)) if d.verifying && d.stale.is_none()
+        ));
+
+        // Second snapshot while in-flight must not issue duplicate approvals.get (no N+1).
+        assert!(app.after_snapshot().is_empty());
+
+        // While verifying, pressing Enter on Confirm sends nothing.
+        if let Some(Dialog::Approve(d)) = app.dialog.as_mut() {
+            d.focus = crate::actions::ApproveFocus::Confirm;
+            assert_eq!(
+                d.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE)),
+                crate::actions::DialogOutcome::None
+            );
+        }
+
+        // Wrong company, wrong approval ID, or stale request_id responses are ignored.
+        let mut wrong_rejected = approval.clone();
+        wrong_rejected.status = ApprovalStatus::Rejected;
+        let _ = app.apply_action_result(ActionResult::ApprovalLoaded {
+            company_id: CompanyId::from("other-co"),
+            approval_id: approval.id.clone(),
+            request_id: req_id,
+            result: Box::new(Ok(wrong_rejected.clone())),
+        });
+        let _ = app.apply_action_result(ActionResult::ApprovalLoaded {
+            company_id: company_id.clone(),
+            approval_id: ApprovalId::from("ap-other"),
+            request_id: req_id,
+            result: Box::new(Ok(wrong_rejected.clone())),
+        });
+        let _ = app.apply_action_result(ActionResult::ApprovalLoaded {
+            company_id: company_id.clone(),
+            approval_id: approval.id.clone(),
+            request_id: req_id.wrapping_add(99),
+            result: Box::new(Ok(wrong_rejected)),
+        });
+        assert!(matches!(
+            &app.dialog,
+            Some(Dialog::Approve(d)) if d.verifying && d.stale.is_none()
+        ));
+
+        // Matching authoritative response confirming Pending clears verifying and allows Confirm.
+        let _ = app.apply_action_result(ActionResult::ApprovalLoaded {
+            company_id: company_id.clone(),
+            approval_id: approval.id.clone(),
+            request_id: req_id,
+            result: Box::new(Ok(approval.clone())),
+        });
+        let Some(Dialog::Approve(dialog)) = app.dialog.as_mut() else {
+            panic!("expected Approve dialog");
+        };
+        assert!(!dialog.verifying);
+        assert!(dialog.verify_error.is_none());
+        assert!(dialog.stale.is_none());
+        dialog.focus = crate::actions::ApproveFocus::Confirm;
+        assert!(matches!(
+            dialog.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE)),
+            crate::actions::DialogOutcome::DecideApproval(_)
+        ));
+    }
+
+    #[test]
+    fn after_snapshot_verifies_genuinely_revoked_and_approved_tracker_write_with_neutral_wording() {
+        let company_id = CompanyId::from("co-1");
+        let base_approval = zerohead_core::Approval {
+            id: ApprovalId::from("ap-tw-settled"),
+            kind: zerohead_core::TRACKER_WRITE_KIND.into(),
+            title: "Update ENG-123".into(),
+            details: "{}".into(),
+            agent_id: AgentId::from(""),
+            run_id: RunId::from(""),
+            task_id: Some(TaskId::from("t-1")),
+            blocked_task: false,
+            status: ApprovalStatus::Pending,
+            decided_by: None,
+            decided_at: None,
+            reason: None,
+            external: None,
+            hire: None,
+            delete: None,
+            created_at: 1,
+            updated_at: 1,
+        };
+
+        // Case 1: Genuinely rejected/revoked on server.
+        let mut rejected = base_approval.clone();
+        rejected.status = ApprovalStatus::Rejected;
+        rejected.decided_by = Some("system".into());
+        rejected.reason = Some("Tracker link removed".into());
+
+        let mut app = AppState {
+            connection: ConnectionStatus::Connected,
+            api_level: crate::trackers::TRACKERS_API_LEVEL,
+            companies: vec![Company {
+                id: company_id.clone(),
+                name: "Acme".into(),
+                created_at: 1,
+                updated_at: 1,
+            }],
+            active_company_id: Some(company_id.clone()),
+            ..Default::default()
+        };
+        app.company_data.loaded = true;
+        app.company_data.approvals.clear();
+        app.dialog = Some(Dialog::Approve(Box::new(
+            crate::actions::ApproveDialog::new(
+                company_id.clone(),
+                base_approval.clone(),
+                "You".into(),
+                None,
+            ),
+        )));
+        let calls = app.after_snapshot();
+        let req_id = match calls.as_slice() {
+            [Call::LoadApproval { request_id, .. }] => *request_id,
+            other => panic!("expected LoadApproval, got {other:?}"),
+        };
+        let _ = app.apply_action_result(ActionResult::ApprovalLoaded {
+            company_id: company_id.clone(),
+            approval_id: base_approval.id.clone(),
+            request_id: req_id,
+            result: Box::new(Ok(rejected)),
+        });
+        let Some(Dialog::Approve(dialog)) = app.dialog.as_mut() else {
+            panic!("expected Approve dialog");
+        };
+        assert_eq!(
+            dialog.counted_decision_line().as_deref(),
+            Some("Rejected by System.")
+        );
+        let stale_rej = dialog.stale.as_deref().unwrap_or_default();
+        assert!(stale_rej.contains("no longer pending (Rejected: Tracker link removed)"));
+        assert!(!stale_rej.contains("Nothing was changed"));
+
+        // Case 2: Already approved on another device (must NOT claim "Nothing was changed").
+        app.company_data.decided = None;
+        let mut approved = base_approval.clone();
+        approved.id = ApprovalId::from("ap-tw-approved");
+        approved.status = ApprovalStatus::Approved;
+        approved.decided_by = Some("user".into());
+        let mut pending_for_approved = base_approval.clone();
+        pending_for_approved.id = approved.id.clone();
+        app.dialog = Some(Dialog::Approve(Box::new(
+            crate::actions::ApproveDialog::new(
+                company_id.clone(),
+                pending_for_approved.clone(),
+                "You".into(),
+                None,
+            ),
+        )));
+        let calls = app.after_snapshot();
+        let req_id = match calls.as_slice() {
+            [Call::LoadApproval { request_id, .. }] => *request_id,
+            other => panic!("expected LoadApproval, got {other:?}"),
+        };
+        let _ = app.apply_action_result(ActionResult::ApprovalLoaded {
+            company_id: company_id.clone(),
+            approval_id: pending_for_approved.id,
+            request_id: req_id,
+            result: Box::new(Ok(approved)),
+        });
+        let Some(Dialog::Approve(dialog)) = app.dialog.as_mut() else {
+            panic!("expected Approve dialog");
+        };
+        assert_eq!(
+            dialog.counted_decision_line().as_deref(),
+            Some("Approved by You.")
+        );
+        let stale_app = dialog.stale.as_deref().unwrap_or_default();
+        assert!(stale_app.contains("already approved"));
+        assert!(stale_app.contains("delivery status"));
+        assert!(!stale_app.contains("Nothing was changed"));
+        dialog.focus = crate::actions::ApproveFocus::Confirm;
+        assert_eq!(
+            dialog.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE)),
+            crate::actions::DialogOutcome::None
+        );
+
+        // Case 3: Confirmed NotFound.
+        app.company_data.decided = None;
+        let mut pending_for_nf = base_approval.clone();
+        pending_for_nf.id = ApprovalId::from("ap-tw-nf");
+        app.dialog = Some(Dialog::Approve(Box::new(
+            crate::actions::ApproveDialog::new(
+                company_id.clone(),
+                pending_for_nf.clone(),
+                "You".into(),
+                None,
+            ),
+        )));
+        let calls = app.after_snapshot();
+        let req_id = match calls.as_slice() {
+            [Call::LoadApproval { request_id, .. }] => *request_id,
+            other => panic!("expected LoadApproval, got {other:?}"),
+        };
+        let _ = app.apply_action_result(ActionResult::ApprovalLoaded {
+            company_id,
+            approval_id: pending_for_nf.id,
+            request_id: req_id,
+            result: Box::new(Err((Some(ErrorCode::NotFound), "not found".into()))),
+        });
+        let Some(Dialog::Approve(dialog)) = app.dialog.as_ref() else {
+            panic!("expected Approve dialog");
+        };
+        let stale_nf = dialog.stale.as_deref().unwrap_or_default();
+        assert!(stale_nf.contains("no longer exists"));
+        assert!(!stale_nf.contains("Nothing was changed"));
+    }
+
+    #[test]
+    fn after_snapshot_handles_transient_verify_failure_with_retry_and_preserves_non_tracker_dialogs()
+     {
+        let company_id = CompanyId::from("co-1");
+        let tracker_approval = zerohead_core::Approval {
+            id: ApprovalId::from("ap-tw-err"),
+            kind: zerohead_core::TRACKER_WRITE_KIND.into(),
+            title: "Update ENG-123".into(),
+            details: "{}".into(),
+            agent_id: AgentId::from(""),
+            run_id: RunId::from(""),
+            task_id: Some(TaskId::from("t-1")),
+            blocked_task: false,
+            status: ApprovalStatus::Pending,
+            decided_by: None,
+            decided_at: None,
+            reason: None,
+            external: None,
+            hire: None,
+            delete: None,
+            created_at: 1,
+            updated_at: 1,
+        };
+
+        let mut app = AppState {
+            connection: ConnectionStatus::Connected,
+            api_level: crate::trackers::TRACKERS_API_LEVEL,
+            companies: vec![Company {
+                id: company_id.clone(),
+                name: "Acme".into(),
+                created_at: 1,
+                updated_at: 1,
+            }],
+            active_company_id: Some(company_id.clone()),
+            ..Default::default()
+        };
+        app.company_data.loaded = true;
+        app.company_data.approvals.clear();
+        app.dialog = Some(Dialog::Approve(Box::new(
+            crate::actions::ApproveDialog::new(
+                company_id.clone(),
+                tracker_approval.clone(),
+                "You".into(),
+                None,
+            ),
+        )));
+
+        let calls = app.after_snapshot();
+        let req_id_1 = match calls.as_slice() {
+            [Call::LoadApproval { request_id, .. }] => *request_id,
+            other => panic!("expected LoadApproval, got {other:?}"),
+        };
+
+        // Transient failure must not permanently mark stale; blocks Confirm and allows `r` retry.
+        let _ = app.apply_action_result(ActionResult::ApprovalLoaded {
+            company_id: company_id.clone(),
+            approval_id: tracker_approval.id.clone(),
+            request_id: req_id_1,
+            result: Box::new(Err((Some(ErrorCode::Internal), "timeout".into()))),
+        });
+        assert!(matches!(
+            &app.dialog,
+            Some(Dialog::Approve(d))
+                if !d.verifying
+                    && d.stale.is_none()
+                    && d.verify_error.as_deref().unwrap_or_default().contains("timeout")
+        ));
+
+        // Confirm stays blocked while verify_error is present.
+        if let Some(Dialog::Approve(d)) = app.dialog.as_mut() {
+            d.focus = crate::actions::ApproveFocus::Confirm;
+            assert_eq!(
+                d.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE)),
+                crate::actions::DialogOutcome::None
+            );
+        }
+
+        // Pressing `r` retries with a new request_id.
+        let retry_action = app.handle_key(KeyEvent::new(KeyCode::Char('r'), KeyModifiers::NONE));
+        let req_id_2 = match retry_action {
+            KeyAction::Calls(ref calls) => match calls.as_slice() {
+                [Call::LoadApproval { request_id, params }] => {
+                    assert_eq!(params.approval_id, tracker_approval.id);
+                    assert_ne!(*request_id, req_id_1);
+                    *request_id
+                }
+                other => panic!("expected single LoadApproval retry, got {other:?}"),
+            },
+            other => panic!("expected retry Call, got {other:?}"),
+        };
+
+        // Retry succeeding with Pending restores full Confirm capability.
+        let _ = app.apply_action_result(ActionResult::ApprovalLoaded {
+            company_id: company_id.clone(),
+            approval_id: tracker_approval.id.clone(),
+            request_id: req_id_2,
+            result: Box::new(Ok(tracker_approval)),
+        });
+        if let Some(Dialog::Approve(d)) = app.dialog.as_mut() {
+            assert!(d.verify_error.is_none());
+            assert!(d.stale.is_none());
+            d.focus = crate::actions::ApproveFocus::Confirm;
+            assert!(matches!(
+                d.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE)),
+                crate::actions::DialogOutcome::DecideApproval(_)
+            ));
+        }
+
+        // Non-tracker approval dialogs are preserved untouched when omitted from a snapshot.
+        let normal = make_approval("ap-gen-1", "a1", "Run deploy");
+        app.dialog = Some(Dialog::Approve(Box::new(
+            crate::actions::ApproveDialog::new(company_id, normal, "Ada".into(), None),
+        )));
+        assert!(app.after_snapshot().is_empty());
+        if let Some(Dialog::Approve(d)) = app.dialog.as_mut() {
+            assert!(!d.verifying);
+            assert!(d.stale.is_none());
+            assert!(d.verify_error.is_none());
+            d.focus = crate::actions::ApproveFocus::Confirm;
+            assert!(matches!(
+                d.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE)),
+                crate::actions::DialogOutcome::DecideApproval(_)
+            ));
+        }
     }
 }

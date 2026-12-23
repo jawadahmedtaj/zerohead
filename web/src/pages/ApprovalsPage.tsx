@@ -1,9 +1,11 @@
-import { useMemo } from "react";
+import { useMemo, useState } from "react";
 import { Link } from "react-router";
 import { CheckCircle2, ClipboardCheck, FileText, XCircle } from "lucide-react";
 import { useKnownAgents, useApprovals, useMemoryPages, useTasks } from "../api/hooks";
 import { useApi } from "../api/provider";
+import { hasTrackers } from "../api/serverInfo";
 import type { Actor, Agent, AgentId, Approval, Task, TaskId } from "../api/types";
+import { TrackerWriteCard, TrackerWriteSummary } from "../components/TrackerWriteCard";
 import {
   EmptyState,
   ErrorState,
@@ -18,9 +20,19 @@ import { capOutsideText } from "../lib/connectors";
 import { deleteSummary, hireSummary } from "../lib/hiring";
 import { memoryPageHref } from "../lib/memory";
 import { NOTIFICATIONS_SETTINGS_PATH } from "../lib/settings";
+import {
+  TRACKER_WRITE_KIND,
+  approvalKindLabel,
+  trackerWriteActorName,
+  trackerWriteFromApproval,
+} from "../lib/trackers";
 
-function agentName(agents: Map<AgentId, Agent>, id: AgentId): string {
-  return agents.get(id)?.name ?? `Agent ${id.slice(0, 8)}`;
+function approvalActor(agents: Map<AgentId, Agent>, approval: Approval): string {
+  if (approval.agent_id) {
+    return agents.get(approval.agent_id)?.name ?? `Agent ${approval.agent_id.slice(0, 8)}`;
+  }
+  const tracker = trackerWriteFromApproval(approval);
+  return tracker ? trackerWriteActorName(tracker, agents) : "You";
 }
 
 function TaskLink({ approval, tasks }: { approval: Approval; tasks: Map<TaskId, Task> }) {
@@ -38,6 +50,8 @@ function TaskLink({ approval, tasks }: { approval: Approval; tasks: Map<TaskId, 
 
 export function ApprovalsPage() {
   const { activeCompanyId, connection, reconnectNow } = useApi();
+  const [expandedTrackerIds, setExpandedTrackerIds] = useState<Record<string, boolean>>({});
+  const canTrackers = hasTrackers(connection.server);
   const pendingQuery = useApprovals(activeCompanyId, "pending");
   const allQuery = useApprovals(activeCompanyId, "all");
   const agentsQuery = useKnownAgents(activeCompanyId);
@@ -111,18 +125,24 @@ export function ApprovalsPage() {
             />
           ) : (
             <ul className="space-y-2.5">
-              {pending.map((approval) => (
+              {pending.map((approval) => {
+                const trackerWrite =
+                  canTrackers && approval.kind === TRACKER_WRITE_KIND
+                    ? trackerWriteFromApproval(approval)
+                    : null;
+                const isExpanded = Boolean(expandedTrackerIds[approval.id]);
+                return (
                 <li
                   key={approval.id}
-                  className="rounded-xl border border-[var(--border)] bg-[var(--surface)] p-3.5"
+                  className="min-w-0 rounded-xl border border-[var(--border)] bg-[var(--surface)] p-3.5"
                 >
                   <div className="flex flex-wrap items-center gap-2 text-xs text-[var(--text-muted)]">
                     <span className="rounded bg-[var(--surface-subtle)] px-1.5 py-0.5 font-medium text-[var(--text-secondary)] break-all">
-                      {approval.kind}
+                      {approvalKindLabel(approval.kind)}
                     </span>
                     <span>
                       <span className="font-medium text-[var(--text-secondary)]">
-                        {agentName(agentsById, approval.agent_id)}
+                        {approvalActor(agentsById, approval)}
                       </span>{" "}
                       asked{" "}
                       <time
@@ -135,11 +155,53 @@ export function ApprovalsPage() {
                   </div>
                   <Link
                     to={`/approvals/${approval.id}`}
-                    className="mt-1.5 flex min-h-11 items-center text-sm font-semibold break-words text-[var(--text)] hover:text-[var(--accent-text)]"
+                    className="mt-1.5 flex min-h-11 min-w-0 items-center text-sm font-semibold text-[var(--text)] hover:text-[var(--accent-text)]"
                   >
-                    {approval.title}
+                    <span className="min-w-0 [overflow-wrap:anywhere]">{approval.title}</span>
                   </Link>
-                  {approval.external ? (
+                  {trackerWrite ? (
+                    <>
+                      <TrackerWriteSummary
+                        request={trackerWrite}
+                        agentsById={agentsById}
+                        taskTitle={tasksById.get(trackerWrite.task_id)?.title}
+                      />
+                      <div className="tracker-write-summary-actions text-xs">
+                        <button
+                          type="button"
+                          className="btn btn-plain"
+                          aria-expanded={isExpanded}
+                          aria-controls={`approval-tracker-details-${approval.id}`}
+                          onClick={() =>
+                            setExpandedTrackerIds((prev) => ({
+                              ...prev,
+                              [approval.id]: !prev[approval.id],
+                            }))
+                          }
+                        >
+                          {isExpanded ? "Hide details" : "Details"}
+                        </button>
+                        <Link
+                          to={`/approvals/${approval.id}`}
+                          className="tracker-write-link text-xs font-medium"
+                        >
+                          Open approval
+                        </Link>
+                      </div>
+                      {isExpanded ? (
+                        <div
+                          id={`approval-tracker-details-${approval.id}`}
+                          className="tracker-write-expanded"
+                        >
+                          <TrackerWriteCard
+                            request={trackerWrite}
+                            status={approval.status}
+                            agentsById={agentsById}
+                          />
+                        </div>
+                      ) : null}
+                    </>
+                  ) : approval.external ? (
                     <p
                       data-testid="external-line"
                       className="text-xs break-words text-[var(--text-secondary)]"
@@ -157,11 +219,14 @@ export function ApprovalsPage() {
                       {deleteSummary(approval.delete)}
                     </p>
                   ) : null}
-                  <div className="text-xs">
-                    <TaskLink approval={approval} tasks={tasksById} />
-                  </div>
+                  {trackerWrite ? null : (
+                    <div className="text-xs">
+                      <TaskLink approval={approval} tasks={tasksById} />
+                    </div>
+                  )}
                 </li>
-              ))}
+                );
+              })}
             </ul>
           )}
         </section>
@@ -187,8 +252,13 @@ export function ApprovalsPage() {
             {decided.map((approval) => {
               const approved = approval.status === "approved";
               const decisionPath = findApprovalDecisionPath(approval.id, memoryPaths);
+              const trackerWrite =
+                canTrackers && approval.kind === TRACKER_WRITE_KIND
+                  ? trackerWriteFromApproval(approval)
+                  : null;
+              const isExpanded = Boolean(expandedTrackerIds[approval.id]);
               return (
-                <li key={approval.id} className="space-y-1 px-3.5 py-3">
+                <li key={approval.id} className="min-w-0 space-y-1 px-3.5 py-3">
                   <div className="flex flex-wrap items-center gap-2 text-xs">
                     <span
                       className={`inline-flex items-center gap-1 font-semibold ${
@@ -219,14 +289,57 @@ export function ApprovalsPage() {
                   </div>
                   <Link
                     to={`/approvals/${approval.id}`}
-                    className="flex min-h-11 items-center text-sm font-medium break-words text-[var(--text)] hover:text-[var(--accent-text)] sm:min-h-0"
+                    className="flex min-h-11 min-w-0 items-center text-sm font-medium text-[var(--text)] hover:text-[var(--accent-text)] sm:min-h-0"
                   >
-                    {approval.title}
+                    <span className="min-w-0 [overflow-wrap:anywhere]">{approval.title}</span>
                   </Link>
-                  <p className="text-xs text-[var(--text-muted)] break-words">
-                    {agentName(agentsById, approval.agent_id)} · {approval.kind}
+                  <p className="text-xs text-[var(--text-muted)] [overflow-wrap:anywhere]">
+                    {approvalActor(agentsById, approval)} · {approvalKindLabel(approval.kind)}
                     {approval.reason ? ` · Reason: ${approval.reason}` : ""}
                   </p>
+                  {trackerWrite ? (
+                    <>
+                      <TrackerWriteSummary
+                        request={trackerWrite}
+                        agentsById={agentsById}
+                        taskTitle={tasksById.get(trackerWrite.task_id)?.title}
+                      />
+                      <div className="tracker-write-summary-actions text-xs">
+                        <button
+                          type="button"
+                          className="btn btn-plain"
+                          aria-expanded={isExpanded}
+                          aria-controls={`approval-tracker-details-${approval.id}`}
+                          onClick={() =>
+                            setExpandedTrackerIds((prev) => ({
+                              ...prev,
+                              [approval.id]: !prev[approval.id],
+                            }))
+                          }
+                        >
+                          {isExpanded ? "Hide details" : "Details"}
+                        </button>
+                        <Link
+                          to={`/approvals/${approval.id}`}
+                          className="tracker-write-link text-xs font-medium"
+                        >
+                          Open approval
+                        </Link>
+                      </div>
+                      {isExpanded ? (
+                        <div
+                          id={`approval-tracker-details-${approval.id}`}
+                          className="tracker-write-expanded"
+                        >
+                          <TrackerWriteCard
+                            request={trackerWrite}
+                            status={approval.status}
+                            agentsById={agentsById}
+                          />
+                        </div>
+                      ) : null}
+                    </>
+                  ) : null}
                   {decisionPath ? (
                     <Link
                       to={memoryPageHref(decisionPath)}

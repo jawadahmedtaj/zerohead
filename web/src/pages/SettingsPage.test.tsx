@@ -193,6 +193,7 @@ describe("settings path helpers", () => {
     expect(sectionForSettingsHash("#openrouter")).toBe("tools");
     expect(sectionForSettingsHash("#operator")).toBe("tools");
     expect(sectionForSettingsHash("composio")).toBe("tools");
+    expect(sectionForSettingsHash("#trackers")).toBe("tools");
     expect(sectionForSettingsHash("#other-computers")).toBe("devices");
     expect(sectionForSettingsHash("#chat-bridge")).toBe("notifications");
     expect(sectionForSettingsHash("#connectors")).toBe("company");
@@ -274,6 +275,7 @@ describe("SettingsPage sections (plan/45)", () => {
       ["/settings#other-computers", "/settings/devices", "other-computers"],
       ["/settings#chat-bridge", "/settings/notifications", "chat-bridge-card"],
       ["/settings#composio", "/settings/tools", "composio-card"],
+      ["/settings#trackers", "/settings/tools", "trackers-settings-card"],
       ["/settings#connectors", "/settings/company", "connectors-for-agents-card"],
     ];
 
@@ -285,7 +287,7 @@ describe("SettingsPage sections (plan/45)", () => {
         const { router } = await renderInShell({
           entry,
           routes: ROUTES,
-          serverApiLevel: SUBAGENT_CONTROL_API_LEVEL,
+          serverApiLevel: entry.endsWith("#trackers") ? 67 : SUBAGENT_CONTROL_API_LEVEL,
           handlers: FULL_HANDLERS,
         });
         await waitFor(() => expect(router.state.location.pathname).toBe(expectedPath));

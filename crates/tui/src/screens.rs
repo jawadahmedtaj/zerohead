@@ -340,6 +340,23 @@ fn task_row<'a>(
         format!("#{} {}", task.number, task.title),
         base,
     )];
+    if task.kind != TaskKind::Personal
+        && app.api_level >= crate::trackers::TRACKERS_API_LEVEL
+        && let Some(links) = app.company_data.tracker_links.get(&task.id)
+        && let Some((badge, attention)) = crate::trackers::format_task_badges(links)
+    {
+        title.push(Span::raw(" "));
+        title.push(Span::styled(
+            badge,
+            if selected {
+                base
+            } else if attention {
+                amber(palette)
+            } else {
+                muted(palette)
+            },
+        ));
+    }
     title.extend(state_spans(&words.text, words.tone, words.alert, palette));
     vec![
         Line::from(title),
@@ -383,6 +400,55 @@ fn render_detail(
             Span::styled("Worktree: ", muted(palette)),
             Span::styled(badge, text_style(palette)),
         ]));
+    }
+    if task.kind != TaskKind::Personal
+        && app.api_level >= crate::trackers::TRACKERS_API_LEVEL
+        && let Some(links) = app.company_data.tracker_links.get(task_id)
+        && !links.is_empty()
+    {
+        for link in links {
+            let state_word = crate::trackers::link_state_label(link.sync_state);
+            let state_style = match link.sync_state {
+                zerohead_core::TrackerLinkSyncState::Synced => muted(palette),
+                zerohead_core::TrackerLinkSyncState::PendingApproval => amber(palette),
+                zerohead_core::TrackerLinkSyncState::Error => text_style(palette),
+            };
+            let mut spans = vec![
+                Span::styled("Tracker: ", muted(palette)),
+                Span::styled(
+                    format!(
+                        "{} · {} ({})",
+                        crate::trackers::provider_label(link.kind),
+                        crate::memory_ui::clean(&link.external_key),
+                        crate::memory_ui::clean(&link.integration_name),
+                    ),
+                    text_style(palette),
+                ),
+                Span::styled(" · ", muted(palette)),
+                Span::styled(state_word, state_style),
+            ];
+            if !link.external_status.trim().is_empty() {
+                spans.push(Span::styled(
+                    format!(" · {}", crate::memory_ui::clean(&link.external_status)),
+                    muted(palette),
+                ));
+            }
+            lines.push(Line::from(spans));
+            if let Some(url) = crate::trackers::safe_https_url(&link.external_url) {
+                lines.push(Line::from(vec![
+                    Span::styled("  Link: ", muted(palette)),
+                    Span::styled(crate::memory_ui::clean(url), muted(palette)),
+                ]));
+            }
+            if link.sync_state == zerohead_core::TrackerLinkSyncState::Error
+                && let Some(err) = link.last_error.as_deref().filter(|s| !s.trim().is_empty())
+            {
+                lines.push(Line::from(Span::styled(
+                    format!("  ▲ {}", crate::memory_ui::clean(err)),
+                    text_style(palette),
+                )));
+            }
+        }
     }
     if app.api_level >= zerohead_core::MANAGED_BROWSER_API_LEVEL
         && let Some(session) = app.company_data.browser_session.as_ref()
@@ -450,9 +516,7 @@ fn render_detail(
         })
         .collect();
     for approval in &pending {
-        let name = agent_of(&app.company_data.known_agents(), Some(&approval.agent_id))
-            .map(|agent| agent.name.clone())
-            .unwrap_or_else(|| "An agent".into());
+        let name = crate::trackers::approval_actor_name(approval, &app.company_data.known_agents());
         lines.push(Line::from(vec![
             Span::styled(name, amber(palette).add_modifier(Modifier::BOLD)),
             Span::styled(

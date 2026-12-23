@@ -1,4 +1,5 @@
 import { isApiError } from "../api/types";
+import { parseTrackerWriteRequest, TRACKER_WRITE_KIND, trackerWriteSummary } from "./trackers";
 
 /** Default path where the server writes a decision into company memory. */
 export function approvalDecisionPath(approvalId: string): string {
@@ -35,22 +36,44 @@ export function findApprovalDecisionPath(
   return bestSuffixedPath ?? (foundExact ? exact : null);
 }
 
+/** True when `approvals.decide` persisted the approval, then outbound tracker delivery failed. */
+export function isTrackerWriteDeliveryConflict(error: unknown): boolean {
+  return (
+    isApiError(error) &&
+    error.code === "conflict" &&
+    error.message.toLowerCase().includes("tracker write failed or is no longer applicable")
+  );
+}
+
 /** What the owner sees when a decision is refused, in plain words. */
-export function describeDecideError(error: unknown): {
+export function describeDecideError(
+  error: unknown,
+  options?: { isTrackerWrite?: boolean },
+): {
   message: string;
   stale: boolean;
 } {
   if (isApiError(error)) {
-    if (error.code === "conflict") {
+    if (isTrackerWriteDeliveryConflict(error)) {
       return {
         message:
-          "This approval was already decided, maybe from another device. The decision shown below is the one that counts. Nothing was changed.",
+          "Your approval was recorded, but sending the update to the external tracker failed or is no longer applicable. Check the sync error on this task or in Settings → Project trackers.",
+        stale: true,
+      };
+    }
+    if (error.code === "conflict") {
+      return {
+        message: options?.isTrackerWrite
+          ? "This tracker update was already decided, maybe from another device. Check the approval or task for status."
+          : "This approval was already decided, maybe from another device. The decision shown below is the one that counts. Nothing was changed.",
         stale: true,
       };
     }
     if (error.code === "not_found") {
       return {
-        message: "This approval no longer exists. Nothing was changed.",
+        message: options?.isTrackerWrite
+          ? "This approval no longer exists."
+          : "This approval no longer exists. Nothing was changed.",
         stale: true,
       };
     }
@@ -104,6 +127,7 @@ function firstSentence(text: string, max = 240): string {
  * Nothing is invented: with no details the reason says so.
  */
 export function approvalAsk(approval: {
+  kind?: string | undefined;
   details: string;
   external?: { connector_name: string; tool: string; arguments_summary: string } | undefined;
 }): ApprovalAsk {
@@ -113,6 +137,16 @@ export function approvalAsk(approval: {
       command: approval.external.arguments_summary.trim() || null,
       moreBlocks: 0,
     };
+  }
+  if (approval.kind === TRACKER_WRITE_KIND) {
+    const tracker = parseTrackerWriteRequest(approval.details);
+    if (tracker) {
+      return {
+        reason: trackerWriteSummary(tracker),
+        command: tracker.action.type === "post_comment" ? tracker.action.body : null,
+        moreBlocks: 0,
+      };
+    }
   }
   const fence = /```[^\n]*\n([\s\S]*?)```/.exec(approval.details);
   const command = fence ? fence[1]!.trim() || null : null;

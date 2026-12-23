@@ -12,6 +12,7 @@ import {
 import {
   useAgent,
   useApproval,
+  useKnownAgents,
   useMemoryPages,
   useProjects,
   useTask,
@@ -23,6 +24,7 @@ import { ApprovalDecision } from "../components/ApprovalDecision";
 import { ExternalActionCard } from "../components/connectors/ExternalActionCard";
 import { DeleteCard } from "../components/DeleteCard";
 import { HireCard } from "../components/HireCard";
+import { TrackerWriteCard } from "../components/TrackerWriteCard";
 import { SafeMarkdown } from "../components/memory/SafeMarkdown";
 import {
   Card,
@@ -36,6 +38,11 @@ import { findApprovalDecisionPath } from "../lib/approvals";
 import { formatErrorMessage } from "../lib/errors";
 import { formatActor, formatTimestamp } from "../lib/format";
 import { memoryPageHref } from "../lib/memory";
+import {
+  approvalKindLabel,
+  trackerWriteActorName,
+  trackerWriteFromApproval,
+} from "../lib/trackers";
 
 export function ApprovalDetailPage() {
   const { approvalId } = useParams<{ approvalId: string }>();
@@ -55,7 +62,10 @@ function ApprovalDetailView({ approvalId }: { approvalId: string | undefined }) 
 
   const approvalQuery = useApproval(activeCompanyId, approvalId ?? null);
   const approval = approvalQuery.data;
-  const agentQuery = useAgent(activeCompanyId, approval?.agent_id ?? null);
+  const hasAgent = Boolean(approval?.agent_id);
+  const hasRun = Boolean(approval?.run_id);
+  const agentQuery = useAgent(activeCompanyId, hasAgent ? approval!.agent_id : null);
+  const knownAgentsQuery = useKnownAgents(activeCompanyId);
   const taskQuery = useTask(activeCompanyId, approval?.task_id ?? null);
   const memoryQuery = useMemoryPages(activeCompanyId);
   const projectsQuery = useProjects(
@@ -103,7 +113,15 @@ function ApprovalDetailView({ approvalId }: { approvalId: string | undefined }) 
   }
 
   const companyId = activeCompanyId;
-  const agentName = agentQuery.data ? agentDisplayName(agentQuery.data) : `Agent ${approval.agent_id.slice(0, 8)}`;
+  const agentsById = new Map((knownAgentsQuery.data ?? []).map((a) => [a.id, a]));
+  const trackerWrite = trackerWriteFromApproval(approval);
+  const agentName = hasAgent
+    ? agentQuery.data
+      ? agentDisplayName(agentQuery.data)
+      : agentsById.get(approval.agent_id)?.name ?? `Agent ${approval.agent_id.slice(0, 8)}`
+    : trackerWrite
+      ? trackerWriteActorName(trackerWrite, agentsById)
+      : "You";
   const task = taskQuery.data;
   const decisionPath = findApprovalDecisionPath(
     approval.id,
@@ -124,7 +142,7 @@ function ApprovalDetailView({ approvalId }: { approvalId: string | undefined }) 
       <Card className="space-y-3 p-4">
         <div className="flex flex-wrap items-center gap-2 text-xs">
           <span className="rounded bg-[var(--surface-subtle)] px-1.5 py-0.5 font-medium text-[var(--text-secondary)] break-all">
-            {approval.kind}
+            {approvalKindLabel(approval.kind)}
           </span>
           {approval.status === "pending" ? (
             <span className="rounded bg-[var(--warning-soft)] px-1.5 py-0.5 font-semibold text-[var(--warning)]">
@@ -143,43 +161,51 @@ function ApprovalDetailView({ approvalId }: { approvalId: string | undefined }) 
           )}
         </div>
 
-        <h1 className="text-lg font-semibold break-words text-[var(--text)]">
+        <h1 className="text-lg font-semibold [overflow-wrap:anywhere] text-[var(--text)]">
           {approval.title}
         </h1>
 
         <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-sm">
-          <Link
-            to={`/agents/${approval.agent_id}`}
-            className="inline-flex min-h-11 items-center gap-1.5 font-medium text-[var(--text)] hover:text-[var(--accent-text)] sm:min-h-0"
-          >
-            <Bot className="h-4 w-4 text-[var(--accent)]" aria-hidden="true" />
-            {agentName}
-          </Link>
+          {hasAgent ? (
+            <Link
+              to={`/agents/${approval.agent_id}`}
+              className="inline-flex min-h-11 items-center gap-1.5 font-medium text-[var(--text)] hover:text-[var(--accent-text)] sm:min-h-0"
+            >
+              <Bot className="h-4 w-4 text-[var(--accent)]" aria-hidden="true" />
+              {agentName}
+            </Link>
+          ) : (
+            <span className="inline-flex min-h-11 items-center gap-1.5 font-medium text-[var(--text)] sm:min-h-0">
+              {agentName}
+            </span>
+          )}
           {approval.task_id ? (
             <Link
               to={`/tasks/${approval.task_id}`}
               className="inline-flex min-h-11 min-w-0 items-center gap-1.5 text-[var(--accent-text)] hover:underline sm:min-h-0"
             >
               <CheckSquare className="h-4 w-4 shrink-0" aria-hidden="true" />
-              <span className="break-words">
+              <span className="min-w-0 [overflow-wrap:anywhere]">
                 {task ? `#${task.number} ${task.title}` : `Task ${approval.task_id.slice(0, 8)}`}
               </span>
             </Link>
           ) : null}
-          <Link
-            to={`/runs/${approval.run_id}`}
-            className="inline-flex min-h-11 items-center gap-1.5 text-[var(--accent-text)] hover:underline sm:min-h-0"
-          >
-            <Play className="h-4 w-4 shrink-0" aria-hidden="true" />
-            The run that asked
-          </Link>
+          {hasRun ? (
+            <Link
+              to={`/runs/${approval.run_id}`}
+              className="inline-flex min-h-11 items-center gap-1.5 text-[var(--accent-text)] hover:underline sm:min-h-0"
+            >
+              <Play className="h-4 w-4 shrink-0" aria-hidden="true" />
+              The run that asked
+            </Link>
+          ) : null}
         </div>
 
         <p className="text-xs text-[var(--text-muted)] tabular-nums">
           Asked {formatTimestamp(approval.created_at)}
         </p>
 
-        {approval.external || approval.hire || approval.delete ? null : (
+        {approval.external || approval.hire || approval.delete || trackerWrite ? null : (
           <div className="border-t border-[var(--border)] pt-3">
             <h2 className="mb-1 text-xs font-semibold tracking-wide text-[var(--text-muted)] uppercase">
               Details written by the agent
@@ -193,6 +219,13 @@ function ApprovalDetailView({ approvalId }: { approvalId: string | undefined }) 
         )}
       </Card>
 
+      {trackerWrite ? (
+        <TrackerWriteCard
+          request={trackerWrite}
+          status={approval.status}
+          agentsById={agentsById}
+        />
+      ) : null}
       {approval.external ? <ExternalActionCard approval={approval} /> : null}
       {approval.hire ? (
         <HireCard hire={approval.hire} askedBy={agentName} projects={projectsQuery.data} />
