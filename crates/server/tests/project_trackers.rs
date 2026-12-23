@@ -118,7 +118,7 @@ fn safe(v: &Value) {
 
 impl Fixture {
     async fn new(kind: &str) -> Self {
-        assert_eq!(API_LEVEL, 67);
+        assert_eq!(API_LEVEL, 68);
         assert_eq!(TRACKERS_API_LEVEL, 67);
         let server = TestServer::start_unconnected().await;
         let remote = Arc::new(Mutex::new(Remote::default()));

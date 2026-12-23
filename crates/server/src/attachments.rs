@@ -35,10 +35,10 @@ use zerohead_core::{
     AttachmentsUploadChunkResult, AttachmentsUploadFinishParams, AttachmentsUploadFinishResult,
     AttachmentsUploadStartParams, AttachmentsUploadStartResult, CompanyId, DeviceId, Event,
     InstallEvent, MAX_ATTACHMENT_CAPTION_CHARS, MAX_ATTACHMENT_CHUNK_BYTES,
-    MAX_ATTACHMENT_TITLE_CHARS, MAX_ATTACHMENT_URL_BYTES, MAX_IMAGE_ATTACHMENT_BYTES,
-    MAX_VIDEO_ATTACHMENT_BYTES, MediaLibraryItem, MediaSourceKind, RpcError,
-    StandaloneChatAttachmentsParams, StandaloneChatAttachmentsResult, StandaloneChatId, TaskKind,
-    now_ms,
+    MAX_ATTACHMENT_TITLE_CHARS, MAX_ATTACHMENT_URL_BYTES, MAX_AUDIO_ATTACHMENT_BYTES,
+    MAX_IMAGE_ATTACHMENT_BYTES, MAX_VIDEO_ATTACHMENT_BYTES, MediaLibraryItem, MediaSourceKind,
+    RpcError, StandaloneChatAttachmentsParams, StandaloneChatAttachmentsResult, StandaloneChatId,
+    TaskKind, now_ms,
 };
 use zerohead_store::{MediaLibraryQuery, OwnerUpload, StoredAttachment};
 
@@ -117,6 +117,7 @@ pub fn new_media_cookie_key() -> [u8; 32] {
 
 /// Sniffs magic bytes on the first up to 64 bytes of a file.
 pub fn sniff_media(kind: AttachmentKind, header: &[u8]) -> Result<SniffedFormat, String> {
+    let header = &header[..header.len().min(SNIFF_HEADER_LEN)];
     if header.is_empty() {
         return Err("file is empty".to_owned());
     }
@@ -199,8 +200,60 @@ pub fn sniff_media(kind: AttachmentKind, header: &[u8]) -> Result<SniffedFormat,
             }
             Err("unsupported video format; only MP4, WebM, and MOV are allowed".to_owned())
         }
+        AttachmentKind::Audio => {
+            let (mime_type, ext) = if header.starts_with(b"ID3") || mpeg_frame(header) {
+                ("audio/mpeg", "mp3")
+            } else if header.starts_with(b"RIFF") && header.get(8..12) == Some(b"WAVE") {
+                ("audio/wav", "wav")
+            } else if header.starts_with(b"OggS") {
+                ("audio/ogg", "ogg")
+            } else if header.starts_with(b"fLaC") {
+                ("audio/flac", "flac")
+            } else if header.get(4..8) == Some(b"ftyp")
+                && matches!(
+                    header.get(8..12),
+                    Some(
+                        b"M4A "
+                            | b"M4B "
+                            | b"mp41"
+                            | b"mp42"
+                            | b"isom"
+                            | b"iso2"
+                            | b"dash"
+                            | b"3gp4"
+                            | b"3gp5"
+                    )
+                )
+            {
+                ("audio/mp4", "m4a")
+            } else if header.starts_with(&[0x1A, 0x45, 0xDF, 0xA3])
+                && header.windows(4).any(|w| w == b"webm")
+            {
+                ("audio/webm", "webm")
+            } else {
+                return Err(
+                    "unsupported audio format (expected MP3, WAV, Ogg, FLAC, M4A or WebM)".into(),
+                );
+            };
+            Ok(SniffedFormat {
+                kind,
+                mime_type,
+                ext,
+                max_bytes: MAX_AUDIO_ATTACHMENT_BYTES,
+            })
+        }
         AttachmentKind::Link => Err("link attachments do not accept a file path".to_owned()),
     }
+}
+
+fn mpeg_frame(header: &[u8]) -> bool {
+    let [0xff, flags, rest @ ..] = header else {
+        return false;
+    };
+    flags & 0xe0 == 0xe0
+        && flags & 0x18 != 0x08 // reserved version
+        && flags & 0x06 != 0 // reserved layer
+        && rest.first().is_none_or(|rate| (1..=14).contains(&(rate >> 4)) && rate & 0x0c != 0x0c)
 }
 
 fn looks_like_svg(header: &[u8]) -> bool {
@@ -317,8 +370,72 @@ pub fn sanitize_caption(raw: Option<&str>) -> Option<String> {
     }
 }
 
+/// Check each directory below the install root before creating anything inside it.
+/// Chat workspaces may contain files and links produced by the previous turn.
+pub(crate) fn check_directories(path: &Path, depth: usize) -> std::io::Result<()> {
+    if depth > 1
+        && let Some(parent) = path.parent()
+    {
+        check_directories(parent, depth - 1)?;
+    }
+    match path.symlink_metadata() {
+        Ok(meta) if meta.is_dir() && !is_reparse_point(&meta) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(e),
+        _ => Err(std::io::Error::other("unsafe attachment directory")),
+    }
+}
+
+fn is_reparse_point(meta: &std::fs::Metadata) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        meta.file_attributes() & 0x0400 != 0
+    }
+    #[cfg(not(windows))]
+    meta.is_symlink()
+}
+
+fn media_folder(kind: AttachmentKind) -> &'static str {
+    match kind {
+        AttachmentKind::Image => "images",
+        AttachmentKind::Video => "videos",
+        AttachmentKind::Audio => "audio",
+        AttachmentKind::Link => "links",
+    }
+}
+
+fn media_name(id: &AttachmentId, format: &SniffedFormat) -> String {
+    format!("{}/{id}.{}", media_folder(format.kind), format.ext)
+}
+
+fn ensure_media_dir(dir: &Path, kind: AttachmentKind) -> std::io::Result<()> {
+    let parent = dir.join(media_folder(kind));
+    check_directories(&parent, 4)?;
+    std::fs::create_dir_all(&parent)
+}
+
+// Older rows have a single filename. New rows have exactly one kind-specific prefix.
+fn stored_path(dir: &Path, kind: AttachmentKind, name: &str) -> Option<PathBuf> {
+    let leaf = match name.split_once('/') {
+        Some((folder, leaf)) if folder == media_folder(kind) => leaf,
+        Some(_) => return None,
+        None => name,
+    };
+    if leaf.is_empty() || leaf == "." || leaf.contains("..") || leaf.contains(['/', '\\', ':']) {
+        return None;
+    }
+    let path = dir.join(name);
+    check_directories(path.parent()?, if leaf == name { 3 } else { 4 }).ok()?;
+    match path.symlink_metadata() {
+        Ok(meta) if meta.is_file() && !is_reparse_point(&meta) => Some(path),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Some(path),
+        _ => None,
+    }
+}
+
 /// Validates a source file against `policy`, sniffs magic bytes on the opened FD, and atomically
-/// copies it into `dest_dir/<id>.<ext>` with mode `0600` while computing SHA-256.
+/// copies it into `dest_dir/<media folder>/<id>.<ext>` with mode `0600` while computing SHA-256.
 pub fn ingest_media_file(
     kind: AttachmentKind,
     raw_path: &str,
@@ -371,11 +488,7 @@ pub fn ingest_media_file(
         return Err(format!(
             "file exceeds maximum size of {} MiB for {}",
             sniffed.max_bytes / (1024 * 1024),
-            match kind {
-                AttachmentKind::Image => "images",
-                AttachmentKind::Video => "videos",
-                AttachmentKind::Link => "links",
-            }
+            media_folder(kind)
         ));
     }
     if declared_len > remaining_run_bytes {
@@ -383,10 +496,10 @@ pub fn ingest_media_file(
     }
 
     // Prepare destination directory and atomic temp file.
-    std::fs::create_dir_all(dest_dir)
-        .map_err(|e| format!("could not create attachments directory: {e}"))?;
     let id = AttachmentId::new();
-    let file_name = format!("{}.{}", id, sniffed.ext);
+    ensure_media_dir(dest_dir, kind)
+        .map_err(|e| format!("could not create attachments directory: {e}"))?;
+    let file_name = media_name(&id, &sniffed);
     let tmp_path = dest_dir.join(format!(".tmp-{id}"));
     let final_path = dest_dir.join(&file_name);
 
@@ -474,21 +587,17 @@ pub fn ingest_media_bytes(
         return Err(format!(
             "file exceeds maximum size of {} MiB for {}",
             sniffed.max_bytes / (1024 * 1024),
-            match kind {
-                AttachmentKind::Image => "images",
-                AttachmentKind::Video => "videos",
-                AttachmentKind::Link => "links",
-            }
+            media_folder(kind)
         ));
     }
     if total > remaining_run_bytes {
         return Err("attachment would exceed the per-run 100 MiB media limit".to_owned());
     }
 
-    std::fs::create_dir_all(dest_dir)
-        .map_err(|e| format!("could not create attachments directory: {e}"))?;
     let id = AttachmentId::new();
-    let file_name = format!("{}.{}", id, sniffed.ext);
+    ensure_media_dir(dest_dir, kind)
+        .map_err(|e| format!("could not create attachments directory: {e}"))?;
+    let file_name = media_name(&id, &sniffed);
     let tmp_path = dest_dir.join(format!(".tmp-{id}"));
     let final_path = dest_dir.join(&file_name);
 
@@ -754,7 +863,9 @@ pub fn hydrate_attachment(
     include_local_path: bool,
 ) -> Attachment {
     if include_local_path && let Some(ref file_name) = stored.file_name {
-        stored.attachment.local_path = Some(attachments_dir.join(file_name).display().to_string());
+        stored.attachment.local_path =
+            stored_path(attachments_dir, stored.attachment.kind, file_name)
+                .map(|p| p.display().to_string());
     }
     stored.attachment
 }
@@ -1015,18 +1126,16 @@ async fn serve_stored_media(
     let (Some(file_name), Some(mime_type)) = (stored.file_name, stored.attachment.mime_type) else {
         return StatusCode::NOT_FOUND.into_response();
     };
-    // Guard against any unexpected path separators in file_name.
-    if file_name.contains('/') || file_name.contains('\\') || file_name.contains("..") {
+    let Some(file_path) = stored_path(&dir, stored.attachment.kind, &file_name) else {
         return StatusCode::NOT_FOUND.into_response();
-    }
-    let file_path = dir.join(&file_name);
+    };
     let range_header = headers
         .get(RANGE)
         .and_then(|v| v.to_str().ok())
         .map(str::to_owned);
 
-    let mut file = match tokio::fs::File::open(&file_path).await {
-        Ok(f) => f,
+    let mut file = match open_regular_nofollow(&file_path) {
+        Ok(f) => tokio::fs::File::from_std(f),
         Err(_) => return StatusCode::NOT_FOUND.into_response(),
     };
     let total = match file.metadata().await {
@@ -1209,8 +1318,14 @@ struct UploadInner {
     sessions: HashMap<String, UploadSession>,
 }
 
+#[derive(PartialEq, Eq)]
+enum UploadTarget {
+    Company(CompanyId),
+    Chat(StandaloneChatId),
+}
+
 struct PendingUpload {
-    company_id: CompanyId,
+    target: UploadTarget,
     task_id: Option<zerohead_core::TaskId>,
     comment_id: Option<zerohead_core::CommentId>,
     kind: AttachmentKind,
@@ -1221,7 +1336,7 @@ struct PendingUpload {
 }
 
 struct UploadSession {
-    company_id: CompanyId,
+    target: UploadTarget,
     task_id: Option<zerohead_core::TaskId>,
     comment_id: Option<zerohead_core::CommentId>,
     kind: AttachmentKind,
@@ -1257,7 +1372,8 @@ impl AttachmentUploadManager {
         if inner.sessions.len() >= MAX_ACTIVE_UPLOADS {
             return Err("full".into());
         }
-        std::fs::create_dir_all(uploads_dir)
+        check_upload_parent(uploads_dir)
+            .and_then(|()| std::fs::create_dir_all(uploads_dir))
             .map_err(|e| format!("could not create upload directory: {e}"))?;
         let upload_id = AttachmentId::new().as_str().to_owned();
         let staging_path = uploads_dir.join(format!("{upload_id}.part"));
@@ -1265,7 +1381,7 @@ impl AttachmentUploadManager {
         inner.sessions.insert(
             upload_id.clone(),
             UploadSession {
-                company_id: upload.company_id,
+                target: upload.target,
                 task_id: upload.task_id,
                 comment_id: upload.comment_id,
                 kind: upload.kind,
@@ -1386,16 +1502,30 @@ impl AttachmentUploadManager {
         Ok(next)
     }
 
-    fn take(&self, upload_id: &str) -> Option<UploadSession> {
+    fn take_direct(&self, upload_id: &str) -> Outcome<UploadSession> {
         let mut inner = self.lock();
         sweep_expired(&mut inner);
-        inner.sessions.remove(upload_id)
+        if inner
+            .sessions
+            .get(upload_id)
+            .is_some_and(|s| s.task_id.is_none())
+        {
+            return Err(RpcError::invalid(
+                "Submit staged uploads with a task, comment or chat message.",
+            )
+            .into());
+        }
+        inner
+            .sessions
+            .remove(upload_id)
+            .ok_or_else(|| RpcError::not_found("upload not found or expired").into())
     }
 
-    fn take_staged(&self, company_id: &CompanyId, ids: &[String]) -> Outcome<Vec<UploadSession>> {
+    fn take_staged(&self, target: &UploadTarget, ids: &[String]) -> Outcome<Vec<UploadSession>> {
         let mut inner = self.lock();
         sweep_expired(&mut inner);
         let mut seen = std::collections::HashSet::new();
+        let mut bytes = 0;
         for id in ids {
             if !seen.insert(id) {
                 return Err(RpcError::invalid("staged upload IDs must be unique").into());
@@ -1403,9 +1533,19 @@ impl AttachmentUploadManager {
             let session = inner
                 .sessions
                 .get(id)
-                .filter(|session| &session.company_id == company_id && session.task_id.is_none())
-                .ok_or_else(|| RpcError::invalid("staged upload not found for this company"))?;
+                .filter(|session| &session.target == target && session.task_id.is_none())
+                .ok_or_else(|| RpcError::invalid("staged upload not found for this target"))?;
             validate_complete_upload(session)?;
+            bytes += session.total_bytes;
+            if matches!(target, UploadTarget::Chat(_))
+                && (ids.len() > zerohead_core::MAX_ATTACHMENTS_PER_RUN
+                    || bytes > zerohead_core::MAX_MEDIA_BYTES_PER_RUN)
+            {
+                return Err(RpcError::invalid(
+                    "Too many attachments or bytes for one chat message.",
+                )
+                .into());
+            }
         }
         // Claim the whole batch under one lock so concurrent finish/abort requests cannot split it.
         Ok(ids
@@ -1438,10 +1578,39 @@ fn sweep_expired(inner: &mut UploadInner) {
         .retain(|_, session| now.duration_since(session.updated_at) < UPLOAD_TTL);
 }
 
-/// Removes an uncommitted file when its session or task submission is dropped.
+fn check_upload_parent(parent: &Path) -> std::io::Result<()> {
+    check_directories(
+        parent,
+        if parent.ends_with(".chat-uploads") {
+            1
+        } else {
+            4
+        },
+    )
+}
+
+/// Removes an uncommitted file when its session or submission is dropped.
 struct UploadPath(Option<PathBuf>);
 
 impl UploadPath {
+    // Track the new location immediately so a later failure removes every moved file.
+    fn place(&mut self, dir: &Path, upload: &OwnerUpload) -> zerohead_store::Result<()> {
+        let source = self.0.as_mut().expect("prepared upload has a staging path");
+        let parent = source.parent().expect("staging directory");
+        check_upload_parent(parent)?;
+        let meta = source.symlink_metadata()?;
+        if !meta.is_file() || is_reparse_point(&meta) || meta.len() != upload.bytes {
+            return Err(zerohead_store::StoreError::Invalid(
+                "invalid staged file".into(),
+            ));
+        }
+        ensure_media_dir(dir, upload.kind)?;
+        let destination = dir.join(&upload.file_name);
+        std::fs::rename(&*source, &destination)?;
+        *source = destination;
+        Ok(())
+    }
+
     fn keep(mut self) {
         drop(self.0.take());
     }
@@ -1449,20 +1618,23 @@ impl UploadPath {
 
 impl Drop for UploadPath {
     fn drop(&mut self) {
-        if let Some(path) = &self.0 {
+        if let Some(path) = &self.0
+            && let Some(parent) = path.parent()
+            && check_upload_parent(parent).is_ok()
+        {
             let _ = std::fs::remove_file(path);
         }
     }
 }
 
 pub(crate) fn sweep_orphaned_uploads(store: &zerohead_store::Store) -> zerohead_store::Result<()> {
-    for company in store.list_companies()? {
-        let directory = uploads_dir(store, &company.id);
-        if !directory
-            .ancestors()
-            .take(2)
-            .all(|dir| dir.symlink_metadata().is_ok_and(|meta| meta.is_dir()))
-        {
+    let companies = store.list_companies()?;
+    let dirs = companies
+        .iter()
+        .map(|company| (uploads_dir(store, &company.id), 4))
+        .chain([(chat_uploads_dir(store), 1)]);
+    for (directory, depth) in dirs {
+        if check_directories(&directory, depth).is_err() || !directory.exists() {
             continue;
         }
         match std::fs::read_dir(&directory) {
@@ -1521,6 +1693,11 @@ fn plain_file_name(raw: Option<&str>) -> Option<String> {
     } else {
         Some(cleaned.chars().take(MAX_ATTACHMENT_TITLE_CHARS).collect())
     }
+}
+
+// Unsubmitted files must never be visible to a running chat.
+fn chat_uploads_dir(store: &zerohead_store::Store) -> PathBuf {
+    store.root().join(".chat-uploads")
 }
 
 fn uploads_dir(store: &zerohead_store::Store, company_id: &CompanyId) -> PathBuf {
@@ -1681,13 +1858,9 @@ pub(crate) async fn rpc_read(
                 "attachment file missing",
             )));
         };
-        if file_name.contains('/') || file_name.contains('\\') || file_name.contains("..") {
-            return Err(Failure::from(RpcError::not_found(
-                "attachment file missing",
-            )));
-        }
-        let path = dir.join(&file_name);
-        let mut file = File::open(&path)
+        let path = stored_path(&dir, stored.attachment.kind, &file_name)
+            .ok_or_else(|| RpcError::not_found("attachment file missing"))?;
+        let mut file = open_regular_nofollow(&path)
             .map_err(|_| Failure::from(RpcError::not_found("attachment file not found on disk")))?;
         let total_bytes = file
             .metadata()
@@ -1746,10 +1919,14 @@ pub(crate) async fn rpc_delete(
                 .delete_attachment(&attachment_id)
                 .map_err(Failure::from)?;
             if let Some(stored) = removed {
-                if let Some(file_name) = stored.file_name {
-                    let _ = std::fs::remove_file(
-                        store.company_attachments_dir(&company_id).join(file_name),
-                    );
+                if let Some(file_name) = stored.file_name
+                    && let Some(path) = stored_path(
+                        &store.company_attachments_dir(&company_id),
+                        stored.attachment.kind,
+                        &file_name,
+                    )
+                {
+                    let _ = std::fs::remove_file(path);
                 }
                 return Ok(Some((Some(company_id), stored.attachment.task_id, None)));
             }
@@ -1762,8 +1939,9 @@ pub(crate) async fn rpc_delete(
             if let Some(stored) = removed {
                 if let Some(file_name) = stored.file_name
                     && let Ok(dir) = store.standalone_chat_attachments_dir(&chat_id)
+                    && let Some(path) = stored_path(&dir, stored.attachment.kind, &file_name)
                 {
-                    let _ = std::fs::remove_file(dir.join(file_name));
+                    let _ = std::fs::remove_file(path);
                 }
                 return Ok(Some((None, None, Some(chat_id))));
             }
@@ -1801,7 +1979,7 @@ pub(crate) async fn rpc_upload_start(
 ) -> Outcome<serde_json::Value> {
     if params.kind == AttachmentKind::Link {
         return Err(Failure::from(RpcError::invalid(
-            "owner uploads accept images and videos only",
+            "owner uploads accept images, videos and audio only",
         )));
     }
     if params.total_bytes == 0 {
@@ -1812,6 +1990,7 @@ pub(crate) async fn rpc_upload_start(
     let max_bytes = match params.kind {
         AttachmentKind::Image => MAX_IMAGE_ATTACHMENT_BYTES,
         AttachmentKind::Video => MAX_VIDEO_ATTACHMENT_BYTES,
+        AttachmentKind::Audio => MAX_AUDIO_ATTACHMENT_BYTES,
         AttachmentKind::Link => 0,
     };
     if params.total_bytes > max_bytes {
@@ -1823,19 +2002,41 @@ pub(crate) async fn rpc_upload_start(
     let store = state.store.clone();
     let uploads = state.uploads.clone();
     let started = blocking(move || {
-        let db = store.company(&params.company_id).map_err(Failure::from)?;
-        if let Some(task_id) = &params.task_id {
-            db.get_task(task_id).map_err(Failure::from)?;
-            if let Some(comment_id) = &params.comment_id
-                && !db
-                    .comment_belongs_to_task(comment_id, task_id)
-                    .map_err(Failure::from)?
-            {
-                return Err(RpcError::invalid("comment does not belong to this task").into());
+        let (target, dir) = match (params.company_id, params.chat_id) {
+            (Some(company_id), None) => {
+                let db = store.company(&company_id).map_err(Failure::from)?;
+                if let Some(task_id) = &params.task_id {
+                    db.get_task(task_id).map_err(Failure::from)?;
+                    if let Some(comment_id) = &params.comment_id
+                        && !db
+                            .comment_belongs_to_task(comment_id, task_id)
+                            .map_err(Failure::from)?
+                    {
+                        return Err(
+                            RpcError::invalid("comment does not belong to this task").into()
+                        );
+                    }
+                } else if params.comment_id.is_some() {
+                    return Err(RpcError::invalid("comment_id requires a task_id").into());
+                }
+                let dir = uploads_dir(&store, &company_id);
+                (UploadTarget::Company(company_id), dir)
             }
-        } else if params.comment_id.is_some() {
-            return Err(RpcError::invalid("comment_id requires a task_id").into());
-        }
+            (None, Some(chat_id)) => {
+                if params.task_id.is_some() || params.comment_id.is_some() {
+                    return Err(
+                        RpcError::invalid("Chat uploads cannot target a task or comment.").into(),
+                    );
+                }
+                store.get_standalone_chat_summary(&chat_id)?;
+                (UploadTarget::Chat(chat_id), chat_uploads_dir(&store))
+            }
+            _ => {
+                return Err(
+                    RpcError::invalid("provide exactly one of company_id or chat_id").into(),
+                );
+            }
+        };
         let title = params.title.as_deref().and_then(|raw| {
             if raw.trim().is_empty() {
                 None
@@ -1845,10 +2046,9 @@ pub(crate) async fn rpc_upload_start(
         });
         let caption = sanitize_caption(params.caption.as_deref());
         let file_name = plain_file_name(params.file_name.as_deref());
-        let dir = uploads_dir(&store, &params.company_id);
         match uploads.begin(
             PendingUpload {
-                company_id: params.company_id,
+                target,
                 task_id: params.task_id,
                 comment_id: params.comment_id,
                 kind: params.kind,
@@ -1942,10 +2142,11 @@ fn finish_upload(
     upload_id: &str,
     remote: bool,
 ) -> Outcome<FinishedUpload> {
-    let session = uploads
-        .take(upload_id)
-        .ok_or_else(|| RpcError::not_found("upload not found or expired"))?;
-    let company_id = session.company_id.clone();
+    let session = uploads.take_direct(upload_id)?;
+    let UploadTarget::Company(company_id) = &session.target else {
+        return Err(RpcError::invalid("Chat uploads must be sent with a message.").into());
+    };
+    let company_id = company_id.clone();
     let task_id = session
         .task_id
         .clone()
@@ -1959,7 +2160,8 @@ fn finish_upload(
         return Err(RpcError::invalid("comment does not belong to this task").into());
     }
     let dest_dir = store.company_attachments_dir(&company_id);
-    let (upload, path) = prepare_upload(session, &dest_dir)?;
+    let (upload, mut path) = prepare_upload(session)?;
+    path.place(&dest_dir, &upload)?;
     let inserted = db.insert_attachment(upload.for_task(&task_id, comment_id.as_ref()))?;
     path.keep();
     let response = hydrate_attachment(inserted, &dest_dir, !remote);
@@ -1987,10 +2189,7 @@ fn validate_complete_upload(session: &UploadSession) -> Outcome<SniffedFormat> {
     Ok(sniffed)
 }
 
-fn prepare_upload(
-    mut session: UploadSession,
-    dest_dir: &Path,
-) -> Outcome<(OwnerUpload, UploadPath)> {
+fn prepare_upload(mut session: UploadSession) -> Outcome<(OwnerUpload, UploadPath)> {
     let sniffed = validate_complete_upload(&session)?;
     let io_failure = |error| RpcError::invalid(format!("could not store upload: {error}"));
     if let Some(mut file) = session.file.take() {
@@ -2005,19 +2204,7 @@ fn prepare_upload(
             .map_err(io_failure)?;
     }
     let id = AttachmentId::new();
-    let file_name = format!("{id}.{}", sniffed.ext);
-    let final_path = dest_dir.join(&file_name);
-    // The staging file was created with mode 0600. Rename preserves it.
-    std::fs::rename(
-        session
-            .staging_path
-            .0
-            .as_ref()
-            .expect("session has a staging path"),
-        &final_path,
-    )
-    .map_err(io_failure)?;
-    session.staging_path.0 = None;
+    let file_name = media_name(&id, &sniffed);
     let upload = OwnerUpload {
         id,
         kind: session.kind,
@@ -2031,7 +2218,7 @@ fn prepare_upload(
         bytes: session.total_bytes,
         sha256: hex_lower(&session.hasher.finalize()),
     };
-    Ok((upload, UploadPath(Some(final_path))))
+    Ok((upload, session.staging_path))
 }
 
 #[derive(Default)]
@@ -2046,16 +2233,40 @@ impl StagedUploads {
         company_id: &CompanyId,
         ids: Option<Vec<String>>,
     ) -> Outcome<Self> {
+        let mut batch = Self::prepare_for(state, UploadTarget::Company(company_id.clone()), ids)?;
+        batch.place(&state.store.company_attachments_dir(company_id))?;
+        Ok(batch)
+    }
+
+    pub(crate) fn prepare_chat(
+        state: &AppState,
+        chat_id: StandaloneChatId,
+        ids: Vec<String>,
+    ) -> Outcome<Self> {
+        Self::prepare_for(state, UploadTarget::Chat(chat_id), Some(ids))
+    }
+
+    fn prepare_for(
+        state: &AppState,
+        target: UploadTarget,
+        ids: Option<Vec<String>>,
+    ) -> Outcome<Self> {
         let mut batch = Self::default();
         if let Some(ids) = ids.filter(|ids| !ids.is_empty()) {
-            let dir = state.store.company_attachments_dir(company_id);
-            for session in state.uploads.take_staged(company_id, &ids)? {
-                let (upload, path) = prepare_upload(session, &dir)?;
+            for session in state.uploads.take_staged(&target, &ids)? {
+                let (upload, path) = prepare_upload(session)?;
                 batch.uploads.push(upload);
                 batch.paths.push(path);
             }
         }
         Ok(batch)
+    }
+
+    pub(crate) fn place(&mut self, dir: &Path) -> zerohead_store::Result<()> {
+        for (path, upload) in self.paths.iter_mut().zip(&self.uploads) {
+            path.place(dir, upload)?;
+        }
+        Ok(())
     }
 
     pub(crate) fn commit(self) {
@@ -2180,6 +2391,52 @@ fn parse_media_cursor(cursor: &str) -> Result<(i64, &str), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn audio_signatures_are_bounded_and_reject_spoofs() {
+        let audio = AttachmentKind::Audio;
+        for (header, mime, ext) in [
+            (b"ID3".as_slice(), "audio/mpeg", "mp3"),
+            (b"\xff\xfb\x90", "audio/mpeg", "mp3"),
+            (b"\xff\xf3", "audio/mpeg", "mp3"),
+            (b"RIFF....WAVE", "audio/wav", "wav"),
+            (b"OggS", "audio/ogg", "ogg"),
+            (b"fLaC", "audio/flac", "flac"),
+            (b"\0\0\0\x18ftypM4A ", "audio/mp4", "m4a"),
+            (b"\x1a\x45\xdf\xa3\x42\x82\x84webm", "audio/webm", "webm"),
+        ] {
+            let format = sniff_media(audio, header).unwrap();
+            assert_eq!(
+                (format.mime_type, format.ext, format.max_bytes),
+                (mime, ext, 25 * 1024 * 1024)
+            );
+        }
+        for header in [
+            b"".as_slice(),
+            b"\xff\xeb\x90",
+            b"\xff\xf9\x90",
+            b"\xff\xfb\x00",
+            b"\xff\xfb\xf0",
+            b"\xff\xfb\x9c",
+            b"<html>",
+            b"<?xml",
+            b"<svg/>",
+            b"\x89PNG\r\n\x1a\n",
+            b"\xff\xd8\xff",
+            b"PK\x03\x04",
+            b"%PDF",
+            b"RIFF....WEBP",
+            b"....ftypqt  ",
+            b"....ftypM4V ",
+            b"\x1a\x45\xdf\xa3matroska",
+        ] {
+            assert!(sniff_media(audio, header).is_err(), "{header:?}");
+        }
+        let mut ebml = b"\x1a\x45\xdf\xa3".to_vec();
+        ebml.resize(SNIFF_HEADER_LEN, 0);
+        ebml.extend_from_slice(b"webm");
+        assert!(sniff_media(audio, &ebml).is_err());
+    }
 
     #[test]
     fn magic_byte_sniffer_accepts_valid_and_rejects_svg_and_bad_bytes() {
@@ -2385,7 +2642,7 @@ mod tests {
     ) -> Result<(String, u32), String> {
         manager.begin(
             PendingUpload {
-                company_id: CompanyId::from("c"),
+                target: UploadTarget::Company(CompanyId::from("c")),
                 task_id: Some(zerohead_core::TaskId::from("t")),
                 comment_id: None,
                 kind,

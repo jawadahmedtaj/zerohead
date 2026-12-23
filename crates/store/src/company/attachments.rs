@@ -37,7 +37,7 @@ pub struct NewCompanyAttachment {
     pub url: Option<String>,
 }
 
-/// A prepared owner upload with its file already in the company attachments directory.
+/// A prepared owner upload with its file already in the destination attachments directory.
 pub struct OwnerUpload {
     pub id: AttachmentId,
     pub kind: AttachmentKind,

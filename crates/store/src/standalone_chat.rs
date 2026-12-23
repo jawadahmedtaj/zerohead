@@ -474,6 +474,13 @@ fn query_messages(
     Ok((rows, has_more))
 }
 
+type BegunTurn = (
+    StandaloneChatSummary,
+    StandaloneChatMessage,
+    StandaloneChatMessage,
+    StoredStandaloneChat,
+);
+
 impl Store {
     /// Isolated working directory for a standalone chat: `<data dir>/chats/<chat-id>/`.
     /// Rejects malformed IDs containing path separators or traversal characters.
@@ -769,7 +776,7 @@ impl Store {
         StandaloneChatMessage,
         StoredStandaloneChat,
     )> {
-        self.begin_standalone_chat_turn_inner(chat_id, user_content, None, expected, None, None)
+        self.begin_standalone_chat_turn_with_invocation(chat_id, user_content, None, expected)
     }
 
     /// Like [`Self::begin_standalone_chat_turn`], optionally persisting `invocation` on the user message.
@@ -785,28 +792,26 @@ impl Store {
         StandaloneChatMessage,
         StoredStandaloneChat,
     )> {
-        self.begin_standalone_chat_turn_with_invocation_and_ui_block(
+        self.begin_standalone_chat_turn_with_uploads(
             chat_id,
             user_content,
             user_invocation,
             expected,
             None,
+            || Ok(Vec::new()),
         )
+        .map(|(turn, _)| turn)
     }
 
-    pub fn begin_standalone_chat_turn_with_invocation_and_ui_block(
+    pub fn begin_standalone_chat_turn_with_uploads(
         &self,
         chat_id: &StandaloneChatId,
         user_content: &str,
         user_invocation: Option<&SlashInvocation>,
         expected: Option<ExpectedStandaloneChatConfig<'_>>,
         block: Option<&zerohead_core::StandaloneChatUiBlockRecord>,
-    ) -> Result<(
-        StandaloneChatSummary,
-        StandaloneChatMessage,
-        StandaloneChatMessage,
-        StoredStandaloneChat,
-    )> {
+        place_uploads: impl FnOnce() -> Result<Vec<crate::OwnerUpload>>,
+    ) -> Result<(BegunTurn, Vec<zerohead_core::Attachment>)> {
         self.begin_standalone_chat_turn_inner(
             chat_id,
             user_content,
@@ -814,6 +819,7 @@ impl Store {
             expected,
             None,
             block,
+            place_uploads,
         )
     }
 
@@ -838,9 +844,12 @@ impl Store {
             None,
             Some(expected),
             None,
+            || Ok(Vec::new()),
         )
+        .map(|(turn, _)| turn)
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn begin_standalone_chat_turn_inner(
         &self,
         chat_id: &StandaloneChatId,
@@ -849,12 +858,8 @@ impl Store {
         expected: Option<ExpectedStandaloneChatConfig<'_>>,
         expected_compaction: Option<ExpectedStandaloneChatCompaction<'_>>,
         block: Option<&zerohead_core::StandaloneChatUiBlockRecord>,
-    ) -> Result<(
-        StandaloneChatSummary,
-        StandaloneChatMessage,
-        StandaloneChatMessage,
-        StoredStandaloneChat,
-    )> {
+        place_uploads: impl FnOnce() -> Result<Vec<crate::OwnerUpload>>,
+    ) -> Result<(BegunTurn, Vec<zerohead_core::Attachment>)> {
         self.writable()?;
         let invocation_json = serialize_invocation(user_invocation)?;
         let mut conn = self.conn();
@@ -956,6 +961,29 @@ impl Store {
             ],
         )?;
 
+        // Only expose files in the workspace after the transaction has excluded other turns.
+        let uploads = place_uploads()?;
+        let mut attachments = Vec::with_capacity(uploads.len());
+        for upload in uploads {
+            let row = Self::insert_chat_attachment_row(
+                &tx,
+                crate::NewStandaloneChatAttachment {
+                    id: upload.id,
+                    chat_id: chat_id.clone(),
+                    message_id: user_id.clone(),
+                    kind: upload.kind,
+                    title: upload.title,
+                    caption: upload.caption,
+                    mime_type: Some(upload.mime_type),
+                    file_name: Some(upload.file_name),
+                    bytes: Some(upload.bytes),
+                    sha256: Some(upload.sha256),
+                    url: None,
+                },
+            )?;
+            attachments.push(row.attachment);
+        }
+
         let assistant_id = StandaloneChatMessageId::new();
         let adapter_str = enum_str(&stored.chat.adapter);
         let effort_str = stored.chat.effort.as_ref().map(enum_str);
@@ -1030,7 +1058,10 @@ impl Store {
         let updated_stored = query_stored(&tx, chat_id)?;
         let summary = query_summary(&tx, chat_id)?;
         tx.commit()?;
-        Ok((summary, user_message, assistant_message, updated_stored))
+        Ok((
+            (summary, user_message, assistant_message, updated_stored),
+            attachments,
+        ))
     }
 
     /// Appends a completed `command_notice` row (`role = 'assistant'`, `status = 'complete'`,

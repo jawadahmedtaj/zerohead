@@ -43,7 +43,7 @@ impl MediaLibraryQuery<'_> {
             values.push(enum_str(&kind).into());
         }
         if self.params.media_only == Some(true) {
-            sql.push_str(" AND a.kind IN ('image', 'video')");
+            sql.push_str(" AND a.kind IN ('image', 'video', 'audio')");
         }
         if let Some(from) = self.params.from_ts {
             sql.push_str(" AND a.created_at >= ?");
@@ -139,13 +139,20 @@ impl Store {
         input: NewStandaloneChatAttachment,
     ) -> Result<StoredAttachment> {
         self.writable()?;
+        Self::insert_chat_attachment_row(&self.conn(), input)
+    }
+
+    pub(crate) fn insert_chat_attachment_row(
+        conn: &Connection,
+        input: NewStandaloneChatAttachment,
+    ) -> Result<StoredAttachment> {
         let now = now_ms();
         let kind_str = enum_str(&input.kind);
         let bytes_i64 = input
             .bytes
             .map(|b| i64::try_from(b).map_err(|_| StoreError::Invalid("file too large".into())))
             .transpose()?;
-        let conn = self.conn();
+
         conn.execute(
             "INSERT INTO standalone_chat_attachments (
                 id, chat_id, message_id, kind, title, caption,
@@ -274,19 +281,22 @@ impl Store {
         let params = query.params;
         if !matches!(params.source, None | Some(MediaSourceKind::StandaloneChat))
             || params.agent_id.is_some()
-            || params.owner_only == Some(true)
         {
             return Ok((Vec::new(), 0));
+        }
+        let mut filters = vec![(
+            " AND c.company_id = ?",
+            params.company_id.to_string().into(),
+        )];
+        if params.owner_only == Some(true) {
+            filters.push((" AND m.role = ?", "user".to_owned().into()));
         }
         query.page(
             &self.conn(),
             "a.*, c.title AS chat_title",
-            "FROM standalone_chat_attachments a INNER JOIN standalone_chats c ON c.id = a.chat_id",
+            "FROM standalone_chat_attachments a INNER JOIN standalone_chats c ON c.id = a.chat_id INNER JOIN standalone_chat_messages m ON m.id = a.message_id AND m.chat_id = a.chat_id",
             "c.title",
-            &[(
-                " AND c.company_id = ?",
-                params.company_id.to_string().into(),
-            )],
+            &filters,
             |row| {
                 Ok(StandaloneLibraryAttachment {
                     stored: read_standalone_attachment(row)?,
@@ -328,6 +338,54 @@ mod tests {
     use super::*;
     use crate::{ExpectedStandaloneChatConfig, NewStandaloneChat};
     use zerohead_core::AdapterKind;
+
+    #[test]
+    fn audio_migrations_preserve_rows_indexes_and_foreign_keys() {
+        fn rows(conn: &Connection, sql: &str) -> Vec<Vec<Value>> {
+            let mut stmt = conn.prepare(sql).unwrap();
+            let count = stmt.column_count();
+            stmt.query_map([], |row| (0..count).map(|i| row.get(i)).collect())
+                .unwrap()
+                .collect::<rusqlite::Result<_>>()
+                .unwrap()
+        }
+
+        for (table, migrations, version, setup, columns, parent) in [
+            ("attachments", crate::company::MIGRATIONS, 41, "INSERT INTO tasks(id, number, title, status, kind, priority, created_by, created_at, updated_at)
+                VALUES ('t', 1, 'Files', 'todo', 'work', 'medium', 'owner', 1, 2);",
+                "task_id", "'t'"),
+            ("standalone_chat_attachments", crate::instance::MIGRATIONS, 26,
+                "INSERT INTO standalone_chats(id, title, adapter, created_at, updated_at, last_message_at)
+                VALUES ('c', 'Files', 'pi', 1, 2, 2);
+                INSERT INTO standalone_chat_messages(id, chat_id, role, content, status, created_at)
+                VALUES ('m', 'c', 'assistant', 'Files', 'complete', 2);",
+                "chat_id, message_id", "'c', 'm'"),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("upgrade.sqlite");
+            let conn = crate::db::open(&path, &migrations[..version]).unwrap();
+            conn.execute_batch(setup).unwrap();
+            let insert = format!("INSERT INTO {table} (id, {columns}, kind, title, caption, mime_type, file_name, bytes, sha256, url, created_at) VALUES ");
+            conn.execute_batch(&format!("{insert}
+                ('i', {parent}, 'image', 'Image', 'Caption', 'image/png', 'i.png', 120, 'abc', NULL, 10),
+                ('v', {parent}, 'video', 'Movie', NULL, 'video/mp4', 'v.mp4', 765, 'def', NULL, 11),
+                ('l', {parent}, 'link', 'Link', NULL, NULL, NULL, NULL, NULL, 'https://example.com', 12);")).unwrap();
+            let audio = format!("{insert} ('a', {parent}, 'audio', 'Audio', NULL, 'audio/ogg', 'audio/a.ogg', 512, 'ghi', NULL, 13)");
+            assert!(conn.execute(&audio, []).is_err());
+            let snapshot = |conn: &Connection| [
+                rows(conn, &format!("SELECT * FROM {table} ORDER BY id")),
+                rows(conn, &format!("SELECT name, sql FROM sqlite_schema WHERE type='index' AND tbl_name='{table}' ORDER BY name")),
+                rows(conn, &format!("PRAGMA foreign_key_list({table})")),
+            ];
+            let original = snapshot(&conn);
+            assert_eq!(original[0].len(), 3);
+            drop(conn);
+            let upgraded = crate::db::open(&path, &migrations[..=version]).unwrap();
+            assert_eq!(snapshot(&upgraded), original);
+            upgraded.execute(&audio, []).unwrap();
+            assert!(rows(&upgraded, "PRAGMA foreign_key_check").is_empty());
+        }
+    }
 
     #[test]
     fn standalone_chat_attachments_crud_and_cascade_delete() {

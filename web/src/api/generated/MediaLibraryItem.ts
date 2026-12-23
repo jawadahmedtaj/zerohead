@@ -4,6 +4,6 @@ import type { Attachment } from "./Attachment";
 import type { MediaSourceKind } from "./MediaSourceKind";
 
 /**
- * One image, video, or link in the company media library.
+ * One image, video, audio file, or link in the company media library.
  */
 export type MediaLibraryItem = { attachment: Attachment, source_kind: MediaSourceKind, assistant_id?: AgentId, task_number?: number, task_title?: string, agent_name?: string, chat_title?: string, };
