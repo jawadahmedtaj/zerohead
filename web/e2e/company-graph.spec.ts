@@ -1,4 +1,4 @@
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test, type Locator, type Page } from "@playwright/test";
 import { installLoopbackConnectCspSimulation } from "./connectCsp";
 import { assertScreenLayout, ensureScreenshotDirs, openSection, rpc, saveScreenshot, watchPage } from "./helpers";
 import { FAKE_AGENT_BIN, startZeroheadServer } from "./server";
@@ -231,6 +231,91 @@ test("Graph shows a company, its work and every look, and works by mouse, keys a
     await expect(page.locator(".graph-page")).not.toContainText("Cora");
     await expect(page.locator("[data-node]")).toHaveCount(1);
     await csp.assertNoCspViolations("graph, everything");
+    watch.assertClean();
+  } finally {
+    await context.close();
+    await server.stop();
+    server.cleanup();
+  }
+});
+
+test("On a phone, a tapped item stays clear of the zoom buttons, and a project opens at its row", async ({ browser }) => {
+  test.setTimeout(120_000);
+  ensureScreenshotDirs();
+  const server = await startZeroheadServer();
+  const context = await browser.newContext({ viewport: PHONE, colorScheme: "light", reducedMotion: "reduce", hasTouch: true, isMobile: true });
+  context.setDefaultTimeout(20_000);
+  try {
+    const page = await context.newPage();
+    const watch = watchPage(page);
+    watch.setAllowedHost(new URL(server.baseUrl).host);
+    await page.goto(`${server.baseUrl}/pair#code=${server.pairingCode}`);
+    await page.getByLabel("Company name").fill("Fieldnotes");
+    await page.getByRole("button", { name: "Create company" }).tap();
+    await expect(page.getByRole("heading", { name: "All quiet." })).toBeVisible();
+    const { company_id } = await seed(page, server.projectDir);
+    // Enough projects that the last one starts below the fold.
+    for (let i = 1; i <= 12; i += 1) {
+      await rpc(page, "projects.create", { company_id, name: `Side project ${i}`, path: server.projectDir, environment: "local", workspace_mode: "in_place" });
+    }
+    await openSection(page, true, "Graph");
+    await expect(node(page, /^Agent Cora/)).toBeVisible();
+
+    const rect = async (of: Locator) => (await of.boundingBox())!;
+    const zoomBar = page.getByRole("group", { name: "Zoom" });
+    const assertControls = async () => {
+      for (const button of [page.getByRole("button", { name: /^Filters/ }), ...(await kinds(page).getByRole("button").all()), ...(await zoomBar.getByRole("button").all())]) {
+        const r = await rect(button);
+        expect(Math.min(r.width, r.height)).toBeGreaterThanOrEqual(43.5);
+        expect(r.x).toBeGreaterThanOrEqual(0);
+        expect(r.x + r.width).toBeLessThanOrEqual(PHONE.width);
+      }
+    };
+    /** Whole in the map, or at least from its start when it is wider, and above the zoom buttons. */
+    const assertClear = async (picked: Locator) => {
+      await expect(picked).toHaveAttribute("aria-pressed", "true");
+      await expect(async () => {
+        const [n, bar, map] = [await rect(picked), await rect(zoomBar), await rect(page.locator(".graph-canvas"))];
+        expect(n.y).toBeGreaterThanOrEqual(map.y);
+        expect(n.y + n.height).toBeLessThanOrEqual(bar.y);
+        expect(n.x).toBeGreaterThanOrEqual(map.x - 1);
+      }).toPass();
+    };
+    await assertControls();
+    await saveScreenshot(page, "graph-phone-touch-overview.png");
+
+    // The lowest agent whose name can be tapped now: the details then take the space it was in.
+    const uma = node(page, /^Agent Uma/);
+    const before = await rect(uma);
+    await page.touchscreen.tap(before.x + 30, before.y + 20);
+    await expect(page.getByRole("region", { name: "Uma" })).toBeVisible();
+    await assertClear(uma);
+    await assertControls();
+    await saveScreenshot(page, "graph-phone-touch-selected.png");
+    for (let i = 0; i < 2; i += 1) {
+      await page.getByRole("button", { name: "Zoom in" }).tap();
+      await assertClear(uma);
+    }
+    await expect(zoomBar).toContainText("156%");
+    await saveScreenshot(page, "graph-phone-touch-zoomed.png");
+    await page.getByRole("button", { name: "Reset the graph" }).tap();
+    await expect(page.getByRole("region", { name: "Uma" })).toHaveCount(0);
+
+    // An agent in no team says so.
+    const cora = await rect(node(page, /^Agent Cora/));
+    await page.touchscreen.tap(cora.x + 60, cora.y + 20);
+    await expect(page.getByRole("region", { name: "Cora" })).toContainText("Not in a team.");
+    await saveScreenshot(page, "graph-phone-touch-no-team.png");
+
+    await page.getByLabel("Search the graph").fill("side project 12");
+    await page.getByRole("list", { name: "Search results" }).getByRole("button", { name: /Side project 12/ }).tap();
+    await assertClear(node(page, /^Project Side project 12/));
+    await page.getByRole("link", { name: "Open project" }).tap();
+    const row = page.getByRole("group", { name: "Side project 12", exact: true });
+    await expect(row).toBeFocused();
+    await expect(row).toBeInViewport({ ratio: 1 });
+    await expect(page.getByRole("dialog")).toHaveCount(0);
+    await page.screenshot({ path: "e2e/screenshots/graph-phone-touch-project-row.png" });
     watch.assertClean();
   } finally {
     await context.close();

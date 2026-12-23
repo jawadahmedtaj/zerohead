@@ -173,6 +173,33 @@ describe("what is not there", () => {
     expect(groupsOf(graph, everything(graph)).loose).toHaveLength(3);
   });
 
+  it("says an agent reports to the owner through its team only when every team above is known", () => {
+    const notes = (teams: Parameters<typeof teamOf>[], team_id = "t") =>
+      get(graphOf({ agents: [agentOf("a", { team_id }), agentOf("boss")], teams: teams.map((t) => teamOf(...t)) }), "agent:a").notes;
+    const through = ["Reports to you, through T."];
+    expect(notes([["t"]])).toEqual(through);
+    expect(notes([["t", { parent_team_id: "u" }], ["u"]])).toEqual(through);
+    // A missing team, a loop, a team inside itself, and an agent above: none of them ends with the owner.
+    expect(notes([["t", { parent_team_id: "gone" }]])).toEqual([]);
+    expect(notes([["t", { parent_team_id: "u" }], ["u", { parent_team_id: "gone" }]])).toEqual([]);
+    expect(notes([["t", { parent_team_id: "u" }], ["u", { parent_team_id: "t" }]])).toEqual([]);
+    expect(notes([["t", { parent_team_id: "t" }]])).toEqual([]);
+    expect(notes([["t", { parent_team_id: "u" }], ["u", { parent_agent_id: "boss" }]])).toEqual([]);
+    expect(notes([["t", { parent_agent_id: "gone" }]])).toEqual([]);
+  });
+
+  it("tells an agent in no team from one whose team is missing or not loaded", () => {
+    const agents = [agentOf("free"), agentOf("in", { team_id: "gone" }), agentOf("own", { independent: true })];
+    const said = (input: Parameters<typeof graphOf>[0]) => {
+      const graph = graphOf({ agents, ...input });
+      return ["free", "in", "own"].map((a) => [...get(graph, `agent:${a}`).notes, ...missingWords(get(graph, `agent:${a}`))].join());
+    };
+    const own = "Works on its own for you, outside the teams.";
+    expect(said({})).toEqual(["Not in a team.", "Its team is not available here.", own]);
+    expect(said({ teams: undefined })).toEqual(["Not in a team.", "In a team, but teams are not loaded.", own]);
+    expect(said({ teamsKnown: false, agents: agents.map(({ team_id: _, ...a }) => a) })).toEqual(["", "", own]);
+  });
+
   it("does not say anything about a list that is not loaded", () => {
     const graph = graphOf({
       agents: [agentOf("a", { team_id: "t", project_ids: ["p"] })],

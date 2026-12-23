@@ -58,6 +58,7 @@ export function graphOf(input: Partial<CompanyGraphInput>): CompanyGraph {
     projects: [],
     tasks: [],
     attachmentsKnown: true,
+    teamsKnown: true,
     lines: new Map(),
     runs: [],
     approvals: [],

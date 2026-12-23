@@ -263,8 +263,14 @@ export function GraphCanvas({ graph, view, selected, onSelect, onReset, placeKey
     setViewport(change);
   }, []);
   const zoom = useCallback(
-    (factor: number) => move((v) => zoomAt(v, factor, { x: box.width / 2, y: box.height / 2 })),
-    [move, box],
+    (factor: number) =>
+      move((v) => {
+        const next = zoomAt(v, factor, { x: box.width / 2, y: box.height / 2 });
+        // The picked node stays in sight, clear of these buttons.
+        const node = selected ? layout.at.get(selected) : undefined;
+        return node ? bringIn(next, node, box) : next;
+      }),
+    [move, box, layout, selected],
   );
   const fit = useCallback(() => move(() => fitWhole(layout, box)), [move, layout, box]);
 

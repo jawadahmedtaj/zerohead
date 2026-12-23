@@ -2,7 +2,7 @@ import type { Agent, Approval, Company, Project, Run, Task, Team } from "../api/
 import type { AgentLine } from "./agentsState";
 import { isOpenTask, latestRunsByTask, taskState, type StateTone } from "./tasks";
 import { onTheirOwn, roleWords } from "./team";
-import { agentAboveTeam, teamOutline } from "./teams";
+import { teamOutline } from "./teams";
 
 /**
  * The company as a graph: who is in it, where they sit, and the work and projects they are
@@ -117,6 +117,8 @@ export interface CompanyGraphInput {
   projects: readonly Pick<Project, "id" | "name">[] | undefined;
   tasks: readonly Task[] | undefined;
   attachmentsKnown: boolean;
+  /** Whether the computer has teams at all (API level 19). Below it, no agent is said to be in none. */
+  teamsKnown: boolean;
   lines: ReadonlyMap<string, AgentLine>;
   runs: readonly Run[];
   approvals: readonly Approval[];
@@ -143,6 +145,30 @@ function agentStatus(agent: Agent, line: AgentLine | undefined): string {
   if (line.text === `${role}, paused`) return `Paused · ${role}`;
   if (line.text === `${role}, idle`) return `Idle · ${role}`;
   return line.text;
+}
+
+/**
+ * Whether every team above this one is loaded and the last of them sits at the top. A missing
+ * team, a loop, or an agent on the way up makes it false: nobody then knows it ends with the owner.
+ */
+function endsAtTop(team: Team, teamById: ReadonlyMap<string, Team>): boolean {
+  const seen = new Set<string>();
+  let at: Team | undefined = team;
+  while (at && !seen.has(at.id)) {
+    if (at.parent_agent_id) return false;
+    if (!at.parent_team_id) return true;
+    seen.add(at.id);
+    at = teamById.get(at.parent_team_id);
+  }
+  return false;
+}
+
+/** What an agent's team field says when it makes no link, so that no team and an unknown one differ. */
+function teamNotes(agent: Agent, input: CompanyGraphInput): string[] {
+  if (agent.independent) return ["Works on its own for you, outside the teams."];
+  if (!input.teamsKnown) return [];
+  if (!agent.team_id) return ["Not in a team."];
+  return input.teams === undefined ? ["In a team, but teams are not loaded."] : [];
 }
 
 export function buildCompanyGraph(input: CompanyGraphInput): CompanyGraph {
@@ -234,7 +260,7 @@ export function buildCompanyGraph(input: CompanyGraphInput): CompanyGraph {
       tone: facet === "you" ? "you" : facet === "working" ? "alive" : "plain",
       facet,
       independent: Boolean(agent.independent),
-      notes: agent.independent ? ["Works on its own for you, outside the teams."] : [],
+      notes: teamNotes(agent, input),
     });
   }
   for (const { id, name } of input.projects ?? []) add({ kind: "project", refId: id, name });
@@ -297,8 +323,9 @@ export function buildCompanyGraph(input: CompanyGraphInput): CompanyGraph {
     if (agent.team_id && input.teams !== undefined) link("member", id, nodeId("team", agent.team_id), id);
     if (agent.reports_to) link("reports", id, nodeId("agent", agent.reports_to), id);
     else if (!agent.independent && !agent.team_id) link("top", id, root.id, id);
-    else if (agent.team_id && teamById.has(agent.team_id) && agentAboveTeam(agent.team_id, teams) === null) {
-      nodes.get(id)?.notes.push(`Reports to you, through ${teamById.get(agent.team_id)!.name}.`);
+    else {
+      const team = agent.team_id ? teamById.get(agent.team_id) : undefined;
+      if (team && endsAtTop(team, teamById)) nodes.get(id)!.notes.push(`Reports to you, through ${team.name}.`);
     }
     // Attached means the agent can work there. It says nothing about who owns the project.
     if (input.projects !== undefined && input.attachmentsKnown) {
@@ -657,7 +684,14 @@ export function missingWords(node: GraphNode): string[] {
   });
 }
 
-/** Where a node's own page is. A team opens in its sheet on Team. */
+/** What the page of a node without an address of its own needs to find it: only its ID. */
+export function nodeState(node: GraphNode): { openTeam: string } | { showProject: string } | undefined {
+  if (node.kind === "team") return { openTeam: node.refId };
+  if (node.kind === "project") return { showProject: node.refId };
+  return undefined;
+}
+
+/** Where a node's own page is. A team opens in its sheet on Team, a project at its row on Projects. */
 export function nodeHref(node: GraphNode): string {
   switch (node.kind) {
     case "company":

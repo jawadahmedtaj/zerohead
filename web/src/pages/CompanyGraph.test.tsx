@@ -7,6 +7,7 @@ import { agentOf, largeCompany, projectOf, taskOf, teamOf } from "../test/compan
 import { COMPANY, NEVER_ANSWERED, RpcFailure, renderInShell, type RpcHandlers } from "../test/harness";
 import { AgentsPage } from "./AgentsPage";
 import { CompanyGraphPage } from "./CompanyGraphPage";
+import { ProjectsPage } from "./ProjectsPage";
 
 let switchCompany: (id: string) => void = () => undefined;
 function Page() {
@@ -16,6 +17,7 @@ function Page() {
 const ROUTES = [
   { path: "graph", element: <Page /> },
   { path: "agents", element: <AgentsPage /> },
+  { path: "projects", element: <ProjectsPage /> },
   { path: "agents/:agentId", element: <p>agent page</p> },
   { path: "tasks/:taskId", element: <p>task page</p> },
 ];
@@ -115,6 +117,28 @@ describe("Graph", () => {
     await user.click(screen.getByRole("link", { name: "Open team" }));
     expect(router.state.location.pathname).toBe("/agents");
     expect(within(await screen.findByRole("dialog")).getByLabelText("Name")).toHaveValue("Design");
+  });
+
+  it("goes to a project's own row on Projects, and opens nothing there", async () => {
+    const user = userEvent.setup();
+    const { router, calls } = await render();
+    await screen.findByRole("heading", { level: 1, name: /^Acme/ });
+    await user.click(kind(/^Projects/));
+    await user.click(node(/^Project Idle/));
+    await user.click(screen.getByRole("link", { name: "Open project" }));
+    const row = await screen.findByRole("group", { name: "Idle" });
+    await waitFor(() => expect(row).toHaveFocus());
+    expect(router.state.location).toMatchObject({ pathname: "/projects", state: null });
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(calls.some((c) => /^projects\.(?!list)/.test(c.method))).toBe(false);
+  });
+
+  it("goes nowhere for a project that is not in the company", async () => {
+    const { router } = await render();
+    await act(() => router.navigate("/projects", { state: { showProject: "another-company-project" } }));
+    await screen.findByRole("group", { name: "Idle" });
+    await waitFor(() => expect(router.state.location.state).toBeNull());
+    expect(document.activeElement?.closest("[data-project]") ?? null).toBeNull();
   });
 
   it("works with the keyboard alone: one stop, arrows, Enter, Escape, zoom and pan", async () => {

@@ -6,6 +6,7 @@ import {
   missingWords,
   neighboursOf,
   nodeHref,
+  nodeState,
   type CompanyGraph,
   type GraphNode,
 } from "../../lib/companyGraph";
@@ -18,7 +19,7 @@ const OPEN_WORDS: Record<GraphNode["kind"], string> = {
   company: "Open Home",
   team: "Open team",
   agent: "Open agent",
-  project: "Open Projects",
+  project: "Open project",
   task: "Open task",
 };
 
@@ -83,11 +84,7 @@ export function GraphDetails({ graph, node, onSelect, onClose, fold, onShowWork 
         </p>
       ))}
       <div className="graph-details-acts">
-        <Link
-          className="btn"
-          to={nodeHref(node)}
-          state={node.kind === "team" ? { openTeam: node.refId } : undefined}
-        >
+        <Link className="btn" to={nodeHref(node)} state={nodeState(node)}>
           {OPEN_WORDS[node.kind]}
           <ArrowRight className="icon" aria-hidden="true" />
         </Link>
