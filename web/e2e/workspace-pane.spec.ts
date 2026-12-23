@@ -1,6 +1,7 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
 import { openSection, VIEWPORTS, rpc } from "./helpers";
 import { FAKE_AGENT_BIN, startZeroheadServer } from "./server";
+import { assertLinksRailWheelBehavior } from "./workspacePaneRail";
 
 const scrollTop = (node: Locator) => node.evaluate((el) => el.scrollTop);
 const scrollLeft = (node: Locator) => node.evaluate((el) => el.scrollLeft);
@@ -422,6 +423,16 @@ test("Workspace pane scrolling stays isolated across shell routes", async ({ pag
                   message: "Agent tools route should scroll in shared pane",
                 }).toBeGreaterThan(shortBefore);
                 await expect(lastSummary).toBeInViewport();
+                await lastSummary.focus();
+                await page.keyboard.press("Enter");
+                const lastRow = lastSummary.locator("xpath=ancestor::li[1]");
+                await expect(lastRow.locator(".tool-body")).toBeVisible();
+                await page.keyboard.press("Tab");
+                const keyboardReachedDetail = await lastRow.evaluate((el) => {
+                  const active = document.activeElement as HTMLElement | null;
+                  return Boolean(active && el.contains(active) && active.closest(".tool-body"));
+                });
+                expect(keyboardReachedDetail, "Keyboard should reach expanded controls in agent tools details").toBe(true);
                 await assertStationaryFrame(page, "Agent tools short desktop");
               }
             }
@@ -430,6 +441,20 @@ test("Workspace pane scrolling stays isolated across shell routes", async ({ pag
 
             await openSection(page, isPhone, "Tasks");
             await expect(page.getByRole("heading", { level: 1, name: /tasks/i })).toBeVisible();
+
+            const pageErrors: Error[] = [];
+            const onPageError = (err: Error) => {
+              pageErrors.push(err);
+            };
+            page.on("pageerror", onPageError);
+            try {
+              await page.goto(`${server.baseUrl}/tasks#%`);
+              await expect(page.getByRole("heading", { level: 1, name: /tasks/i })).toBeVisible();
+              expect(pageErrors, "Malformed hash route should not raise page errors").toEqual([]);
+            } finally {
+              page.off("pageerror", onPageError);
+            }
+
             await assertPaneScrolls(page, "Tasks list", isPhone);
             await assertLastListRowVisible(page.locator(".task-list"), "Tasks list");
 
@@ -517,68 +542,23 @@ test("Workspace pane scrolling stays isolated across shell routes", async ({ pag
               expect(sideBoundsBefore!.height, "Task side should fit the available pane height").toBeLessThanOrEqual(
                 paneBounds!.height + 1,
               );
+              expect(sideBoundsBefore!.y + sideBoundsBefore!.height, "Task side bottom should stay inside pane").toBeLessThanOrEqual(
+                paneBounds!.y + paneBounds!.height + 1,
+              );
               const linksRegion = page.getByRole("complementary", { name: "Links" });
               await expect(linksRegion, "Links region must be visible for side-rail overflow checks").toBeVisible();
-              const linksToggle = linksRegion.getByRole("button", { name: /^Links ·/ });
-              await expect(linksToggle, "Links toggle must be visible").toBeVisible();
-              await linksToggle.click();
-              const linksList = linksRegion.locator(".task-links-list");
-              await expect(linksList).toBeVisible();
-              await side.evaluate((el) => {
-                el.scrollTop = 0;
+              const railMetrics = await assertLinksRailWheelBehavior({
+                page,
+                pane,
+                side,
+                centre: taskCentre,
+                linksRegion,
+                lastLinkName: "example.test/task-links/side-rail/120",
               });
-              const links = linksList.getByRole("link");
-              const linkCount = await links.count();
-              expect(linkCount, "Expected many task links in the side rail").toBeGreaterThan(20);
-              const lastSeedLink = linksList.getByRole("link", { name: "example.test/task-links/side-rail/120" });
-              await expect(lastSeedLink).toBeAttached();
-              await expect(lastSeedLink, "Last seeded link should begin outside the current viewport").not.toBeInViewport();
-              const paneBeforeLinks = await scrollTop(pane);
-              const sideAfterExpand = await side.boundingBox();
-              const centreAfterExpand = await taskCentre.boundingBox();
-              const sideBefore = await scrollTop(side);
-              const sideMax = await side.evaluate((el) => Math.max(0, el.scrollHeight - el.clientHeight));
-              expect(sideMax, "Task side should overflow after Links expansion").toBeGreaterThan(0);
-              const sideBox = await side.boundingBox();
-              const paneBox = await pane.boundingBox();
-              expect(sideBox, "Task side bounds must be measurable for pointer checks").not.toBeNull();
-              expect(paneBox, "Pane bounds must be measurable for pointer checks").not.toBeNull();
-              const targetX = sideBox!.x + Math.min(sideBox!.width - 16, Math.max(16, sideBox!.width / 2));
-              const visibleTop = Math.max(sideBox!.y + 16, paneBox!.y + 16);
-              const visibleBottom = Math.min(sideBox!.y + sideBox!.height - 16, paneBox!.y + paneBox!.height - 16);
-              const targetY = visibleTop + Math.max(0, (visibleBottom - visibleTop) / 2);
-              await page.mouse.move(targetX, targetY);
-              await page.mouse.wheel(0, 700);
-              await expect.poll(() => scrollTop(side), {
-                timeout: 12_000,
-                message: "Task side should scroll independently",
-              }).toBeGreaterThan(sideBefore);
-              expect(await scrollTop(pane), "Task side wheel should not move pane").toBe(paneBeforeLinks);
-              await wheelToBottom(side);
-              await expect(lastSeedLink, "Last seeded link should be visible after side scrolling").toBeInViewport();
-              const sideAtBottom = await scrollTop(side);
-              await page.mouse.move(targetX, targetY);
-              await page.mouse.wheel(0, 900);
-              expect(await scrollTop(side), "Task side should stay at boundary after extra wheel").toBe(sideAtBottom);
-              expect(await scrollTop(pane), "Boundary wheel should not move pane").toBe(paneBeforeLinks);
-              expect(sideAfterExpand, "Task side bounds should remain measurable after Links expansion").not.toBeNull();
-              expect(centreAfterExpand, "Task centre bounds should remain measurable after Links expansion").not.toBeNull();
-              const sideAfterScroll = await side.boundingBox();
-              const centreAfterScroll = await taskCentre.boundingBox();
-              expect(sideAfterScroll, "Task side bounds should remain measurable after scrolling").not.toBeNull();
-              expect(centreAfterScroll, "Task centre bounds should remain measurable after scrolling").not.toBeNull();
-              expect(sideAfterScroll, "Task side frame must stay anchored while it scrolls").toEqual(sideAfterExpand);
-              expect(centreAfterScroll, "Task centre frame must stay anchored while side scrolls").toEqual(centreAfterExpand);
-              await assertStationaryFrame(page, "Task side links rail");
-              await wheelToTop(side);
-              await expect.poll(() => scrollTop(side), { timeout: 12_000 }).toBe(0);
-              expect(await scrollTop(pane), "Task side reset should not move pane").toBe(paneBeforeLinks);
-              await linksToggle.click();
-              await expect(linksList).not.toBeVisible();
-              const sideFitBefore = await scrollTop(side);
-              await page.mouse.move(targetX, targetY);
-              await page.mouse.wheel(0, 700);
-              expect(await scrollTop(side), "Collapsed links should keep side fixed").toBe(sideFitBefore);
+              expect(
+                railMetrics.railRect.bottom,
+                "Task side bottom should stay inside pane while sticky",
+              ).toBeLessThanOrEqual(railMetrics.paneRect.bottom + 1);
             }
 
             await page.goto(`${server.baseUrl}/runs`);

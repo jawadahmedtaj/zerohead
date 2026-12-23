@@ -1235,6 +1235,7 @@ details[open] > summary > .fold-icon {
     position: sticky;
     top: 20px;
     max-height: calc(100cqh - 40px);
+    z-index: 3;
     overflow-y: auto;
     overscroll-behavior: contain;
     min-width: 0;
@@ -1267,6 +1268,9 @@ details[open] > summary > .fold-icon {
   .task-page .home-dock .col {
     max-width: calc(var(--column-width) + var(--task-rail) + var(--task-gap));
     padding-right: calc(var(--task-rail) + var(--task-gap));
+  }
+  .task-page .home-dock {
+    z-index: 2;
   }
 }
 @media (max-width: 599.98px) {
