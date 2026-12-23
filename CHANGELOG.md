@@ -21,7 +21,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- **Independent pane scrolling:** Chat now adjusts to the visible screen height whether you open Chat directly or follow a link to a conversation. The conversation list and message pane scroll independently while the header and composer stay fixed. Other screens keep normal document scrolling.
+- **Stable workspace frame and independent pane scrolling:** The web app now keeps the workspace frame stable while overflowing panes scroll independently across Settings, Tasks, Runs, Memory, and Skills.
 
 ## [0.27.0] - 2026-12-23
 
@@ -34,6 +34,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - **Run pages** now format answers and expanded steps as Markdown, matching task pages.
+
+## [0.26.1] - 2026-12-23
+
+### Fixed
+
+- **Chat** now adjusts to the visible screen height whether you open Chat directly or follow a link to a conversation. The conversation list and message pane scroll independently while the header and composer stay fixed. Other screens keep normal document scrolling.
 
 ## [0.26.0] - 2026-12-23
 
