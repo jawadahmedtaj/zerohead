@@ -226,9 +226,7 @@ pub fn sniff_media(kind: AttachmentKind, header: &[u8]) -> Result<SniffedFormat,
                 )
             {
                 ("audio/mp4", "m4a")
-            } else if header.starts_with(&[0x1A, 0x45, 0xDF, 0xA3])
-                && header.windows(4).any(|w| w == b"webm")
-            {
+            } else if ebml_doctype(header) == Some(b"webm") {
                 ("audio/webm", "webm")
             } else {
                 return Err(
@@ -244,6 +242,43 @@ pub fn sniff_media(kind: AttachmentKind, header: &[u8]) -> Result<SniffedFormat,
         }
         AttachmentKind::Link => Err("link attachments do not accept a file path".to_owned()),
     }
+}
+
+// Walk only direct children of the EBML header. A DocType signature inside
+// another element's payload (or beyond the header) does not identify the file.
+fn ebml_doctype(header: &[u8]) -> Option<&[u8]> {
+    let (size, body) = ebml_size(header.strip_prefix(b"\x1a\x45\xdf\xa3")?)?;
+    let mut children = &body[..body.len().min(size)];
+    while let Some(first) = children.first() {
+        let width = first.leading_zeros() as usize + 1;
+        if width > 4 {
+            return None;
+        }
+        let (id, rest) = children.split_at_checked(width)?;
+        let (size, rest) = ebml_size(rest)?;
+        let (value, next) = rest.split_at_checked(size)?;
+        if id == b"\x42\x82" {
+            return Some(value);
+        }
+        children = next;
+    }
+    None
+}
+
+// The first set bit marks the width of an EBML size and is not part of its value.
+fn ebml_size(input: &[u8]) -> Option<(usize, &[u8])> {
+    let first = *input.first()?;
+    let width = first.leading_zeros() as usize + 1;
+    if width > 8 {
+        return None;
+    }
+    let (encoded, rest) = input.split_at_checked(width)?;
+    let size = encoded[1..]
+        .iter()
+        .fold(u64::from(first ^ (0x80 >> (width - 1))), |n, &byte| {
+            (n << 8) | u64::from(byte)
+        });
+    Some((usize::try_from(size).ok()?, rest))
 }
 
 fn mpeg_frame(header: &[u8]) -> bool {
@@ -2403,7 +2438,11 @@ mod tests {
             (b"OggS", "audio/ogg", "ogg"),
             (b"fLaC", "audio/flac", "flac"),
             (b"\0\0\0\x18ftypM4A ", "audio/mp4", "m4a"),
-            (b"\x1a\x45\xdf\xa3\x42\x82\x84webm", "audio/webm", "webm"),
+            (
+                b"\x1a\x45\xdf\xa3\x87\x42\x82\x84webm",
+                "audio/webm",
+                "webm",
+            ),
         ] {
             let format = sniff_media(audio, header).unwrap();
             assert_eq!(
@@ -2432,10 +2471,44 @@ mod tests {
         ] {
             assert!(sniff_media(audio, header).is_err(), "{header:?}");
         }
-        let mut ebml = b"\x1a\x45\xdf\xa3".to_vec();
-        ebml.resize(SNIFF_HEADER_LEN, 0);
-        ebml.extend_from_slice(b"webm");
-        assert!(sniff_media(audio, &ebml).is_err());
+    }
+
+    #[test]
+    fn webm_audio_requires_the_doctype_element() {
+        let audio = AttachmentKind::Audio;
+        let webm = b"\x1a\x45\xdf\xa3\x8b\x42\x86\x81\x01\x42\x82\x84webm";
+        assert_eq!(sniff_media(audio, webm).unwrap().mime_type, "audio/webm");
+        assert!(sniff_media(audio, b"\x1a\x45\xdf\xa3\x88\x42\x82\x40\x04webm").is_ok());
+        // The complete DocType must fit in the first 64 bytes, even after padding.
+        for padding in [50_u8, 51] {
+            let mut header = vec![
+                0x1a,
+                0x45,
+                0xdf,
+                0xa3,
+                0x80 + padding + 9,
+                0xec,
+                0x80 + padding,
+            ];
+            header.resize(7 + usize::from(padding), 0);
+            header.extend_from_slice(b"\x42\x82\x84webm");
+            assert_eq!(
+                sniff_media(audio, &header).is_ok(),
+                header.len() == SNIFF_HEADER_LEN
+            );
+        }
+        // A Void element can contain even the full signature.
+        assert!(sniff_media(audio, b"\x1a\x45\xdf\xa3\x89\xec\x87\x42\x82\x84webm").is_err());
+        let misleading = b"\x1a\x45\xdf\xa3\x91\x42\x82\x88matroska\xec\x84webm";
+        assert!(sniff_media(audio, misleading).is_err());
+        assert!(sniff_media(audio, b"\x1a\x45\xdf\xa3\x88\x42\x82\x85webm!").is_err());
+        assert!(sniff_media(audio, b"\x1a\x45\xdf\xa3\x86\xec\x84webm").is_err());
+        assert_eq!(
+            sniff_media(AttachmentKind::Video, misleading)
+                .unwrap()
+                .mime_type,
+            "video/webm"
+        );
     }
 
     #[test]
