@@ -1,11 +1,23 @@
 ---
 title: Changelog
-description: Shipped releases of zerohead through v0.26.1, including updates to the local server, web app, terminal UI, adapters, and safety controls.
+description: Shipped releases of zerohead through v0.27.0, including updates to the local server, web app, terminal UI, adapters, and safety controls.
 seo:
   title: Changelog · zerohead
 ---
 
 Every shipped release of zerohead is signed and published at zerohead.app. By default, zerohead checks once a day for a newer release and installs it between runs without cutting active work short. Read [Updates](/docs/using-zerohead/updates) to switch to notify-only or turn checks off, or follow the [Install guide](/docs/get-started/install) to install the latest release.
+
+## 0.27.0 — 2026-12-23
+
+### Added
+
+- **Runs per agent per hour** can be changed live in **Settings → General** on the computer itself (`1`–`240`, default `12`). Raising it lets waiting agents start right away. `--runs-per-hour` and `ZEROHEAD_RUNS_PER_HOUR` override the saved value. See [Settings](/docs/reference/settings).
+- **Audio attachments and files in Chat:** Tasks, comments and [Chat](/docs/using-zerohead/chat) accept audio files up to 25 MiB alongside images and video, and Chat messages can carry files for the first time. See [Media attachments](/docs/using-zerohead/media-attachments).
+- **Paste and drop media** into task forms, task comments and Chat. Pasting plain text works as before.
+
+### Fixed
+
+- **Run pages** now format answers and expanded steps as Markdown, matching task pages.
 
 ## 0.26.1 — 2026-12-23
 
