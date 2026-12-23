@@ -175,8 +175,7 @@ export function RunLimitCard({
               </div>
             </div>
             <p id={hintId} className="text-xs text-[var(--text-secondary)]">
-              Default is {current.defaultValue} ({current.min}–{current.max}).
-              {note}
+              Default is {current.defaultValue} ({current.min}–{current.max}). {note}
             </p>
             {problem ? (
               <p

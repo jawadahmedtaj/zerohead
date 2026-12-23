@@ -57,7 +57,7 @@ describe("Settings → General → Runs per agent per hour", () => {
     const updates = () => calls.filter((call) => call.method === "instance.update_settings");
     const input = await screen.findByLabelText(LABEL);
     expect(input).toHaveValue(12);
-    expect(screen.getByText(/Default is 12 \(1–240\)/)).toBeInTheDocument();
+    expect(screen.getByText(/Default is 12 \(1–240\)\. At the limit/)).toBeInTheDocument();
 
     await user.clear(input);
     await user.type(input, "0");
