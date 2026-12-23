@@ -1,11 +1,28 @@
 ---
 title: Changelog
-description: Shipped releases of zerohead through v0.25.1, including updates to the local server, web app, terminal UI, adapters, and safety controls.
+description: Shipped releases of zerohead through v0.26.0, including updates to the local server, web app, terminal UI, adapters, and safety controls.
 seo:
   title: Changelog · zerohead
 ---
 
 Every shipped release of zerohead is signed and published at zerohead.app. By default, zerohead checks once a day for a newer release and installs it between runs without cutting active work short. Read [Updates](/docs/using-zerohead/updates) to switch to notify-only or turn checks off, or follow the [Install guide](/docs/get-started/install) to install the latest release.
+
+## 0.26.0 — 2026-12-23
+
+### Added
+
+- **Personal todos** appear alongside company work on the [Tasks](/docs/using-zerohead/tasks-and-runs) board and list. Only you can manage them. They stay out of agent task lists and never wake agents.
+- **Interactive cards** let you answer questions, check off items, inspect tables and snapshots, and review proposed actions in the web app and terminal UI. The [Chat bridge](/docs/using-zerohead/chat-bridge) sends summaries and buttons for supported choices.
+- **Control-plane Operator** lets you ask questions from **Ctrl/Cmd+K** and review a plan before applying selected steps. The [Operator](/docs/using-zerohead/operator) inspects company records in an isolated, read-only session. Configure it under **Settings → Tools & integrations → Operator** on the web, check its status under **Settings → Operator** in the terminal, and track its spend separately in Spending and Costs.
+- **Saved views** show current tasks, spending, budgets, agents, and routines without model calls. Create or edit a view in **More → Views** on the web, open pinned views from Home or **Ctrl/Cmd+K**, and refresh them in **More → Saved views** in the terminal.
+- **Direct Linear and ClickUp sync** uses polling and optional signed webhooks to keep work tasks up to date. Status changes and comments require approval by default. Check **Settings → Project trackers**, see sync status on task badges, and review proposed writes in the web app and terminal UI. The [command line](/docs/reference/command-line) adds `zerohead tracker list|status|test|sync`.
+- **[Standalone Chat](/docs/using-zerohead/chat) with read-only company memory** uses a page catalog and relevant passages to ground replies. Each reply can list, search, and read [company memory](/docs/using-zerohead/company-memory) or look up people. Switching companies starts a fresh context and keeps earlier messages visible.
+
+### Changed
+
+- **Unified model and reasoning effort selector** saves both choices together in Chat, agent setup and settings, fallback models, and task overrides. The single-column sheet groups search results by tool and puts pinned favorites, an effort meter, and a stepped effort control in one place.
+- **Runs tab** now aligns rows and controls consistently, improves mobile touch targets, and matches Classic and Alpine theme styling.
+- **Documentation** adds guides for [Interactive cards and saved views](/docs/using-zerohead/agentic-gui), [Command bar and Operator](/docs/using-zerohead/operator), and [Project trackers](/docs/using-zerohead/project-trackers). Updated [Tasks and runs](/docs/using-zerohead/tasks-and-runs), [Budgets and approvals](/docs/using-zerohead/budgets-and-approvals), [Connectors](/docs/using-zerohead/connectors), [Remote access](/docs/using-zerohead/remote-access), [Settings](/docs/reference/settings), and [Command line](/docs/reference/command-line).
 
 ## 0.25.1 — 2026-12-22
 
