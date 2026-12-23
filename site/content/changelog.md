@@ -1,11 +1,17 @@
 ---
 title: Changelog
-description: Shipped releases of zerohead through v0.26.0, including updates to the local server, web app, terminal UI, adapters, and safety controls.
+description: Shipped releases of zerohead through v0.26.1, including updates to the local server, web app, terminal UI, adapters, and safety controls.
 seo:
   title: Changelog · zerohead
 ---
 
 Every shipped release of zerohead is signed and published at zerohead.app. By default, zerohead checks once a day for a newer release and installs it between runs without cutting active work short. Read [Updates](/docs/using-zerohead/updates) to switch to notify-only or turn checks off, or follow the [Install guide](/docs/get-started/install) to install the latest release.
+
+## 0.26.1 — 2026-12-23
+
+### Fixed
+
+- **Chat** now adjusts to the visible screen height whether you open Chat directly or follow a link to a conversation. The conversation list and message pane scroll independently while the header and composer stay fixed. Other screens keep normal document scrolling.
 
 ## 0.26.0 — 2026-12-23
 
