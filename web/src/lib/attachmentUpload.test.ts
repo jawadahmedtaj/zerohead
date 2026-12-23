@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import {
   classifyUploadFile, MAX_ATTACHMENT_CHUNK_BYTES, MAX_IMAGE_ATTACHMENT_BYTES,
-  MAX_VIDEO_ATTACHMENT_BYTES, uploadTaskAttachment,
+  MAX_AUDIO_ATTACHMENT_BYTES, MAX_VIDEO_ATTACHMENT_BYTES, stageStandaloneChatAttachment, uploadTaskAttachment,
 } from "./attachmentUpload";
 
 describe("classifyUploadFile", () => {
@@ -10,8 +10,11 @@ describe("classifyUploadFile", () => {
     ["x.JPEG", "", "image"], ["x.webp", "image/webp", "image"], ["x.gif", "image/gif", "image"],
     ["x.mp4", "video/mp4", "video"], ["x.webm", "video/webm", "video"],
     ["x.mov", "video/quicktime", "video"], ["x.MOV", "application/octet-stream", "video"],
-  ])("recognizes %s", (name, type, kind) => {
-    expect(classifyUploadFile(new File(["x"], name, { type }))).toEqual({ ok: true, kind });
+    ...["audio/mpeg", "audio/wav", "audio/x-wav", "audio/ogg", "audio/opus", "audio/mp4",
+      "audio/x-m4a", "audio/webm; codecs=opus", "audio/flac", "audio/x-flac"].map((mime) => ["blob", mime, "audio"]),
+    ...["mp3", "wav", "ogg", "opus", "m4a", "FLAC"].map((ext) => ["clip." + ext, "application/octet-stream", "audio"]),
+  ])("recognizes %s (%s)", (name, type, kind) => {
+    expect(classifyUploadFile(new File(["x"], name!, { type }))).toEqual({ ok: true, kind });
   });
 
   it.each([["x.png", "image/svg+xml"], ["x.SVG", "image/png"]])("blocks SVG by name or MIME", (name, type) => {
@@ -20,7 +23,7 @@ describe("classifyUploadFile", () => {
     });
   });
 
-  it.each([["x.jpg", MAX_IMAGE_ATTACHMENT_BYTES, "10 MiB"], ["x.mp4", MAX_VIDEO_ATTACHMENT_BYTES, "50 MiB"]] as const)(
+  it.each([["x.jpg", MAX_IMAGE_ATTACHMENT_BYTES, "10 MiB"], ["x.mp4", MAX_VIDEO_ATTACHMENT_BYTES, "50 MiB"], ["x.wav", MAX_AUDIO_ATTACHMENT_BYTES, "25 MiB"]] as const)(
     "includes the exact limit for %s", (name, size, limit) => {
       const file = new File(["x"], name);
       Object.defineProperty(file, "size", { value: size, configurable: true });
@@ -96,4 +99,17 @@ describe("uploadTaskAttachment", () => {
     await expect(uploadTaskAttachment({ ...base, client: { rpc } })).rejects.toThrow("Rejected");
     expect(rpc).toHaveBeenLastCalledWith("attachments.upload_abort", { upload_id: "u" });
   });
+});
+
+it("stages audio for a chat without a company, task or finish call", async () => {
+  const rpc = vi.fn().mockResolvedValueOnce(start).mockResolvedValueOnce({ received_bytes: 2 })
+    .mockResolvedValueOnce({ received_bytes: 3 });
+  await expect(stageStandaloneChatAttachment({
+    client: { rpc }, chatId: "ch", file: new File(["abc"], "sound.m4a"),
+  })).resolves.toBe("u");
+  expect(rpc.mock.calls).toEqual([
+    ["attachments.upload_start", { chat_id: "ch", kind: "audio", file_name: "sound.m4a", total_bytes: 3 }],
+    ["attachments.upload_chunk", { upload_id: "u", offset: 0, data_base64: "YWI=" }],
+    ["attachments.upload_chunk", { upload_id: "u", offset: 2, data_base64: "Yw==" }],
+  ]);
 });

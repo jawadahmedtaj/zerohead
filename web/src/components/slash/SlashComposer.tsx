@@ -172,7 +172,7 @@ function CommandField({
   }
 
   function keyDown(e: KeyboardEvent<HTMLTextAreaElement>) {
-    if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+    if (input.readOnly || e.nativeEvent.isComposing || e.keyCode === 229) return;
     if (!open || e.metaKey || e.altKey || e.shiftKey) return onKeyDown?.(e);
     const key = e.key.toLowerCase();
     const move =

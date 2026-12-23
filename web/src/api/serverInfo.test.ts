@@ -13,6 +13,8 @@ import {
   hasUiBlocks,
   hasVoiceSetup,
   hasTrackers,
+  hasAudioAttachments,
+  hasStandaloneChatUploads,
 } from "./serverInfo";
 
 it.each([
@@ -29,6 +31,8 @@ it.each([
   ["personal todos", 63, hasPersonalTodos],
   ["UI blocks", 64, hasUiBlocks],
   ["project trackers", 67, hasTrackers],
+  ["audio attachments", 68, hasAudioAttachments],
+  ["chat uploads", 68, hasStandaloneChatUploads],
 ] as const)("enables %s starting at API level %i", (_, level, supported) => {
   const server = { version: null, apiLevel: level, minAppLevel: 1 };
   expect(supported(null)).toBe(false);

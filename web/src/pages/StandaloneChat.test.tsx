@@ -9,7 +9,7 @@ import type {
   StandaloneChatMessage,
   StandaloneChatSummary,
 } from "../api/types";
-import { NEVER_ANSWERED, renderInShell } from "../test/harness";
+import { NEVER_ANSWERED, renderInShell, RpcFailure, type RpcHandlers } from "../test/harness";
 import { FirstCompanyPage } from "./FirstCompanyPage";
 import { StandaloneChatPage } from "./StandaloneChatPage";
 
@@ -1301,4 +1301,103 @@ it("preserves newer composer edits made while send awaits a pending settings sav
   });
   expect(await screen.findByText(/Send failed/i)).toBeInTheDocument();
   expect(composer).toHaveValue("Newer draft");
+});
+
+describe("Chat media", () => {
+  async function setup(entry: string, overrides: RpcHandlers = {}, serverApiLevel = 68) {
+    const result = await renderInShell({
+      entry, serverApiLevel,
+      routes: [
+        { path: "chat", element: <StandaloneChatPage /> },
+        { path: "chat/:chatId", element: <StandaloneChatPage /> },
+      ],
+      handlers: {
+        "harness.list": () => ({ harnesses: CONNECTED_HARNESSES }),
+        "standalone_chat.list": () => ({ chats: [makeChat()] }),
+        "standalone_chat.get": ({ chat_id }) => ({
+          chat: makeChat({ id: String(chat_id) }), messages: [], has_more: false,
+        }),
+        "standalone_chat.create": () => ({ chat: makeChat() }),
+        "attachments.upload_start": ({ file_name }) => ({ upload_id: file_name, chunk_size: 4 }),
+        "attachments.upload_chunk": () => ({ received_bytes: 1 }),
+        "attachments.upload_abort": () => ({ aborted: true }),
+        "standalone_chat.send": ({ content }) => ({
+          user_message: makeMessage({ content: String(content) }),
+          assistant_message: makeMessage({ id: "reply", role: "assistant" }),
+        }),
+        ...overrides,
+      },
+    });
+    const input = await screen.findByLabelText("Chat message");
+    return { ...result, input };
+  }
+
+  const recording = new File(["x"], "speech.wav", { type: "audio/wav" });
+
+  it("creates an empty chat before staging a media-only first turn", async () => {
+    const { input, calls, router } = await setup("/chat");
+    fireEvent.paste(input, { clipboardData: { files: [recording] } });
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+    await waitFor(() => expect(router.state.location.pathname).toBe("/chat/sc-1"));
+    const relevant = calls.filter(({ method }) => ["standalone_chat.create", "attachments.upload_start",
+      "attachments.upload_chunk", "standalone_chat.send"].includes(method));
+    expect(relevant).toEqual([
+      { method: "standalone_chat.create", params: { adapter: "claude_code" } },
+      { method: "attachments.upload_start", params: { chat_id: "sc-1", kind: "audio", file_name: "speech.wav", total_bytes: 1 } },
+      { method: "attachments.upload_chunk", params: { upload_id: "speech.wav", offset: 0, data_base64: "eA==" } },
+      { method: "standalone_chat.send", params: { chat_id: "sc-1", content: "", staged_upload_ids: ["speech.wav"] } },
+    ]);
+    expect(screen.queryByLabelText("Remove speech.wav")).toBeNull();
+  });
+
+  it("combines picker, drop and paste, and rolls back all remaining files on rejection", async () => {
+    const { input, calls } = await setup("/chat/sc-1", {
+      "standalone_chat.send": () => { throw new RpcFailure("invalid", "Message rejected"); },
+    });
+    fireEvent.change(screen.getByLabelText("Attach media"), { target: { files: [recording] } });
+    fireEvent.drop(input, { dataTransfer: { files: [new File(["a"], "film.mp4")] } });
+    fireEvent.paste(input, { clipboardData: { files: [new File(["b"], "screen.png")] } });
+    fireEvent.click(screen.getByLabelText("Remove film.mp4"));
+    fireEvent.change(input, { target: { value: "Review" } });
+    fireEvent.keyDown(input, { key: "Enter" });
+    await screen.findByText("Message rejected");
+    expect(input).toHaveValue("Review");
+    expect(calls).toContainEqual({ method: "standalone_chat.send", params: {
+      chat_id: "sc-1", content: "Review", staged_upload_ids: ["speech.wav", "screen.png"],
+    } });
+    expect(calls.filter(({ method }) => method === "attachments.upload_abort").map(({ params }) => params.upload_id))
+      .toEqual(["speech.wav", "screen.png"]);
+    expect(screen.getByLabelText("Remove speech.wav")).toBeEnabled();
+  });
+
+  it.each(["cancel", "switch"])("aborts late chunk acknowledgements on %s", async (action) => {
+    const { input, calls, sockets, router } = await setup("/chat/sc-1", {
+      "attachments.upload_chunk": () => NEVER_ANSWERED,
+    });
+    fireEvent.paste(input, { clipboardData: { files: [recording] } });
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+    const socket = sockets[0]!;
+    await waitFor(() => expect(socket.sent.some((f) => f.method === "attachments.upload_chunk")).toBe(true));
+    const chunk = socket.sent.find((f) => f.method === "attachments.upload_chunk")!;
+    if (action === "switch") await act(async () => { await router.navigate("/chat/sc-2"); });
+    else fireEvent.click(screen.getByRole("button", { name: "Cancel upload" }));
+    await act(async () => socket.replyOk(chunk.id, { received_bytes: 1 }));
+    await waitFor(() => expect(calls).toContainEqual({
+      method: "attachments.upload_abort", params: { upload_id: "speech.wav" },
+    }));
+    expect(calls.some(({ method }) => method === "standalone_chat.send")).toBe(false);
+    if (action === "switch") {
+      expect(screen.queryByLabelText("Remove speech.wav")).toBeNull();
+      expect(screen.getByRole("button", { name: "Send" })).toBeDisabled();
+      expect(screen.queryByText("Upload cancelled.")).toBeNull();
+    } else {
+      expect(await screen.findByText("Upload cancelled.")).toBeInTheDocument();
+    }
+  });
+
+  it("keeps paste native and the picker hidden before API 68", async () => {
+    const { input } = await setup("/chat/sc-1", {}, 67);
+    expect(screen.queryByLabelText("Attach media")).toBeNull();
+    expect(fireEvent.paste(input, { clipboardData: { files: [recording] } })).toBe(true);
+  });
 });

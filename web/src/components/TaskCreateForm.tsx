@@ -108,7 +108,7 @@ export function TaskCreateForm({
   onBusyChange,
 }: TaskCreateFormProps) {
   const { connection } = useApi();
-  const media = useMediaUploads(companyId);
+  const media = useMediaUploads({ companyId });
   const [pending, setPending] = useState(false);
   const sending = useRef(false);
   const titleRef = useRef<HTMLInputElement>(null);
@@ -420,7 +420,7 @@ export function TaskCreateForm({
   }
 
   return (
-    <form onSubmit={handleSubmit} className="space-y-4" {...media.dropTarget(submitting)}>
+    <form onSubmit={handleSubmit} className="space-y-4" {...media.mediaTarget(submitting)}>
       <Field
         label="Title"
         htmlFor="task-create-title"
@@ -503,7 +503,7 @@ export function TaskCreateForm({
         </Select>
       </Field>}
 
-      <MediaUploads queue={media} label="Attach photos or videos" disabled={submitting} />
+      <MediaUploads queue={media} label={media.audio ? "Attach media" : "Attach photos or videos"} disabled={submitting} />
 
       {/* The rest have defaults (To do, Medium, Work, none), so they wait under one toggle. */}
       <details className="group min-w-0" open={defaultParentTaskId ? true : undefined}>

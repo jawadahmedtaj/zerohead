@@ -114,7 +114,7 @@ function ImageAttachmentTile({
   );
 }
 
-function VideoAttachmentCard({
+function PlaybackAttachmentCard({
   attachment,
   scope,
   allowDelete,
@@ -125,25 +125,27 @@ function VideoAttachmentCard({
   allowDelete?: boolean;
   onOpen?: () => void;
 }) {
-  const [containerRef, inView] = useMediaInView();
+  const audio = attachment.kind === "audio";
+  const Player = audio ? "audio" : "video";
+  const [containerRef, inView] = useMediaInView(audio);
   // Local videos auto-prepare the session cookie and stream via HTTP Range;
   // remote/Connect videos wait for an explicit click to protect bandwidth.
   const media = useAttachmentMedia(attachment, scope, {
     enabled: inView,
-    autoLoad: false,
+    autoLoad: audio,
   });
-  const [videoFailed, setVideoFailed] = useState(false);
+  const [failed, setFailed] = useState(false);
   const sizeLabel = formatAttachmentBytes(attachment.bytes);
 
   useEffect(() => {
-    setVideoFailed(false);
+    setFailed(false);
   }, [media.url]);
 
   useEffect(() => {
-    if (inView && !media.isRemoteDelivery && !media.url && !media.loading && !media.error) {
+    if (!audio && inView && !media.isRemoteDelivery && !media.url && !media.loading && !media.error) {
       media.load();
     }
-  }, [inView, media]);
+  }, [audio, inView, media]);
 
   const pct =
     media.totalBytes > 0
@@ -152,21 +154,21 @@ function VideoAttachmentCard({
 
   return (
     <div ref={containerRef} className="attachment-video-card">
-      {media.url && !videoFailed ? (
-        <video
+      {media.url && !failed ? (
+        <Player
           src={media.url}
           controls
           preload="metadata"
-          playsInline
-          className="attachment-video-player"
+          playsInline={!audio}
+          className={audio ? "attachment-audio-player" : "attachment-video-player"}
           aria-label={attachment.title}
           onError={() => {
             if (!media.handleMediaError()) {
-              setVideoFailed(true);
+              setFailed(true);
             }
           }}
         />
-      ) : onOpen && media.isRemoteDelivery ? (
+      ) : !audio && onOpen && media.isRemoteDelivery ? (
         <div className="attachment-video-poster">
           <button type="button" className="btn" onClick={onOpen}>
             Preview video{sizeLabel ? ` · ${sizeLabel}` : ""}
@@ -176,35 +178,30 @@ function VideoAttachmentCard({
         <div className="attachment-video-poster">
           <span className="attachment-title">{attachment.title}</span>
           <span className="attachment-caption">
-            Video ({sizeLabel}) exceeds the 25 MB remote preview limit. Full playback is available locally.
+            {audio ? "Audio" : "Video"} ({sizeLabel}) exceeds the 25 MB remote preview limit. Full playback is available locally.
           </span>
         </div>
       ) : media.loading ? (
         <div className="attachment-video-poster">
           <span className="attachment-title">
-            Loading video{media.totalBytes > 0 ? ` · ${pct}%` : "…"}
+            Loading {attachment.kind}{media.totalBytes > 0 ? ` · ${pct}%` : "…"}
           </span>
           {media.totalBytes > 0 && (
-            <div className="attachment-progress-track">
-              <div
-                className="attachment-progress-fill"
-                style={{ width: `${pct}%` }}
-              />
-            </div>
+            <progress className="attachment-progress-track" value={pct} max={100} aria-label="Loading media" />
           )}
           <button type="button" className="attachment-btn" onClick={media.cancel}>
             <X size={14} aria-hidden="true" />
             <span>Cancel</span>
           </button>
         </div>
-      ) : media.error || videoFailed ? (
+      ) : media.error || failed ? (
         <div className="attachment-error">
-          <span>Could not load video</span>
+          <span>Could not load {attachment.kind}</span>
           <button
             type="button"
             className="attachment-btn"
             onClick={() => {
-              setVideoFailed(false);
+              setFailed(false);
               media.retry();
             }}
           >
@@ -215,7 +212,7 @@ function VideoAttachmentCard({
         <div className="attachment-video-poster">
           <button type="button" className="attachment-btn" onClick={media.load}>
             <Play size={14} aria-hidden="true" />
-            <span>Load video{sizeLabel ? ` · ${sizeLabel}` : ""}</span>
+            <span>Load {attachment.kind}{sizeLabel ? ` · ${sizeLabel}` : ""}</span>
           </button>
         </div>
       )}
@@ -230,7 +227,8 @@ function VideoAttachmentCard({
         </div>
         {onOpen && media.url && (
           <button type="button" className="btn btn-plain" onClick={() => {
-            containerRef.current?.querySelector("video")?.pause();
+            const player = containerRef.current?.querySelector<HTMLMediaElement>("video, audio");
+            player?.pause();
             onOpen();
           }}>Preview</button>
         )}
@@ -281,10 +279,10 @@ export function AttachmentGallery({ attachments, scope, allowDelete }: Attachmen
   if (attachments.length === 0) return null;
 
   const images = attachments.filter((a) => a.kind === "image");
-  const videos = attachments.filter((a) => a.kind === "video");
+  const playable = attachments.filter((a) => a.kind === "video" || a.kind === "audio");
   const links = attachments.filter((a) => a.kind === "link");
 
-  const previews = allowDelete ? [...images, ...videos] : images;
+  const previews = [...images, ...playable.filter((a) => allowDelete || a.kind === "audio")];
   const lightboxIndex = previews.findIndex((item) => item.id === openId);
 
   const imageGridClass =
@@ -310,15 +308,15 @@ export function AttachmentGallery({ attachments, scope, allowDelete }: Attachmen
         </div>
       )}
 
-      {videos.length > 0 && (
+      {playable.length > 0 && (
         <div className="attachment-video-stack">
-          {videos.map((attachment) => (
-            <VideoAttachmentCard
+          {playable.map((attachment) => (
+            <PlaybackAttachmentCard
               key={attachment.id}
               attachment={attachment}
               scope={scope}
               allowDelete={allowDelete && !attachment.agent_id}
-              onOpen={allowDelete ? () => setOpenId(attachment.id) : undefined}
+              onOpen={allowDelete || attachment.kind === "audio" ? () => setOpenId(attachment.id) : undefined}
             />
           ))}
         </div>

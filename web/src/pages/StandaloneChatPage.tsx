@@ -21,7 +21,7 @@ import {
   Trash2,
   Unlink,
 } from "lucide-react";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router";
 import { queryKeys, subscribeStandaloneChatDelta } from "../api/events";
 import {
@@ -53,6 +53,7 @@ import type {
 } from "../api/types";
 import { ConfirmSheet } from "../components/ConfirmSheet";
 import { SafeMarkdown } from "../components/memory/SafeMarkdown";
+import { MediaUploads, useMediaUploads } from "../components/attachments/MediaUploads";
 import { AttachmentGallery } from "../components/attachments/AttachmentGallery";
 import { UiBlockStream } from "../components/ui-blocks";
 import {
@@ -184,6 +185,10 @@ export function StandaloneChatPage() {
   activeChatIdRef.current = chatId ?? null;
 
   const sendingRef = useRef(false);
+  const media = useMediaUploads({ chatId });
+  const [sendingMedia, setSendingMedia] = useState(false);
+  // Keep the empty chat for a retry if staging failed before the first message.
+  const preparedChat = useRef<{ id: string; settings: string } | null>(null);
   const chatGenRef = useRef(0);
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const endRef = useRef<HTMLDivElement | null>(null);
@@ -361,8 +366,10 @@ export function StandaloneChatPage() {
   }, [chatId]);
 
   // Reset per-chat local UI state and bump async generation when switching chats.
-  useEffect(() => {
-    chatGenRef.current += 1;
+  useLayoutEffect(() => {
+    preparedChat.current = null;
+    sendingRef.current = false;
+    setSendingMedia(false);
     updateDraft("");
     setContextNotice(null);
     setActionError(null);
@@ -375,7 +382,8 @@ export function StandaloneChatPage() {
     setCustomModelHarness(null);
     setCustomModelDraft("");
     nearBottomRef.current = true;
-  }, [chatId]);
+    return () => { chatGenRef.current += 1; };
+  }, [chatId, client]);
 
   // Close open model/effort sheet & custom ID input immediately when a chat run starts.
   useEffect(() => {
@@ -475,10 +483,12 @@ export function StandaloneChatPage() {
 
   async function handleSend(overrideContent?: string, retry = false) {
     const text = (overrideContent ?? draft).trim();
-    if (!text || sendingRef.current) return;
+    const withMedia = !retry && media.files.length > 0;
+    if ((!text && !withMedia) || sendingRef.current) return;
+    if (withMedia && (!media.enabled || isRunning)) return;
     if (isChatLoading || isChatNotFound || activeChat?.archived_at != null) return;
     if (isRunning && !(dispatch && allowedDuringReply(text))) return;
-    const query = dispatch && isChatQuery(text);
+    const query = !withMedia && dispatch && isChatQuery(text);
     if (chatHarnessDisconnected && !query) return;
     const gen = chatGenRef.current;
     const submittedDraftRev = draftRevRef.current;
@@ -492,6 +502,7 @@ export function StandaloneChatPage() {
     setActionError(null);
     nearBottomRef.current = true;
     sendingRef.current = true;
+    setSendingMedia(withMedia);
     try {
       // Await any in-flight model/effort update on this chat before sending or running slash
       // commands so messages never run under an earlier selection. Preserve draft on failure.
@@ -502,6 +513,37 @@ export function StandaloneChatPage() {
           setActionError(saveErr);
           return;
         }
+      }
+      const settings = {
+        model: newModel.trim() || undefined,
+        effort: newEffort || undefined,
+        company_id: newCompanyId ?? undefined,
+      };
+      if (withMedia) {
+        // Only send can resolve a slash command with files. A separate slash.execute
+        // could run a control command before the server has a chance to reject it.
+        let id = activeChat?.id;
+        if (!id) {
+          if (!effectiveAdapter) throw new Error("Connect an agent tool in Settings → Agent tools first.");
+          const params = { adapter: effectiveAdapter, ...settings };
+          const key = JSON.stringify(params);
+          if (preparedChat.current?.settings !== key) {
+            const created = await createChat.mutateAsync(params);
+            if (chatGenRef.current !== gen) return;
+            preparedChat.current = { id: created.chat.id, settings: key };
+          }
+          id = preparedChat.current.id;
+        }
+        const chat_id = id;
+        await media.submitStaged((staged_upload_ids) =>
+          sendMessage.mutateAsync({ chat_id, content: text, staged_upload_ids }), chat_id);
+        if (chatGenRef.current !== gen) return;
+        clearSubmittedDraftIfUnchanged();
+        if (!activeChat) {
+          setMobilePane("chat");
+          void navigate(`/chat/${chat_id}`);
+        }
+        return;
       }
       if (!activeChat && query && /^\/(skills|help)$/.test(text)) {
         clearSubmittedDraftIfUnchanged();
@@ -527,9 +569,7 @@ export function StandaloneChatPage() {
         clearSubmittedDraftIfUnchanged();
         const res = await createChat.mutateAsync({
           adapter,
-          model: newModel.trim() || undefined,
-          effort: newEffort || undefined,
-          company_id: newCompanyId ?? undefined,
+          ...settings,
           initial_message: text,
         });
         if (chatGenRef.current === gen) {
@@ -545,7 +585,10 @@ export function StandaloneChatPage() {
         }
       }
     } finally {
-      sendingRef.current = false;
+      if (chatGenRef.current === gen) {
+        sendingRef.current = false;
+        setSendingMedia(false);
+      }
     }
   }
 
@@ -886,6 +929,8 @@ export function StandaloneChatPage() {
     ? activeChat.company_name
     : (companies.find((c) => c.id === newCompanyId)?.name ?? null);
 
+  const mediaDisabled = sendingMedia || createChat.isPending || sendMessage.isPending ||
+    chatHarnessDisconnected || activeChat?.archived_at != null || isRunning;
   const showModelControls =
     !isChatLoading && !isChatNotFound && Boolean(effectiveAdapter) && (connectedHarnesses.length > 0 || Boolean(activeChat));
 
@@ -1277,7 +1322,7 @@ export function StandaloneChatPage() {
                   </InlineAlert>
                 ) : null}
 
-                {actionError ? <InlineAlert tone="error">{actionError}</InlineAlert> : null}
+                {actionError && !media.files.length ? <InlineAlert tone="error">{actionError}</InlineAlert> : null}
 
                 {hasMore ? (
                   <div className="flex justify-center">
@@ -1318,11 +1363,16 @@ export function StandaloneChatPage() {
                       {msg.status === "running" ? "Compacting earlier messages…" : msg.error || msg.content}
                     </div>;
                   }
+                  const msgAttachments = chatAttachments.filter((a) => a.message_id === msg.id);
+                  const gallery = activeChat && msgAttachments.length > 0
+                    ? <AttachmentGallery attachments={msgAttachments} scope={{ chatId: activeChat.id }} />
+                    : null;
                   if (msg.role === "user") {
                     return (
                       <div key={msg.id} className="flex justify-end">
                         <div className="chat-owner max-w-[85%] rounded-[var(--rounded-card)] border border-[var(--line)] bg-[var(--raised)] px-3.5 py-2.5 text-sm text-[var(--text)] whitespace-pre-wrap [overflow-wrap:anywhere]">
                           <InvocationText invocation={msg.invocation} text={msg.content} />
+                          {gallery}
                           <div className="mt-1 text-right text-[11px] text-[var(--text-muted)]">
                             {agoWords(msg.created_at, now)}
                           </div>
@@ -1335,9 +1385,6 @@ export function StandaloneChatPage() {
                   const prevUser =
                     idx > 0 && messages[idx - 1]?.role === "user" ? messages[idx - 1] : null;
                   const activity = liveActivity[msg.id];
-                  const msgAttachments = activeChat
-                    ? chatAttachments.filter((a) => a.message_id === msg.id)
-                    : [];
                   const msgUiBlocks = activeChat
                     ? chatUiBlocks.filter((b) => b.turn_id === msg.id)
                     : [];
@@ -1363,16 +1410,11 @@ export function StandaloneChatPage() {
                           now={now}
                         />
                       ) : null}
-                      {activeChat && msgAttachments.length > 0 ? (
-                        <AttachmentGallery
-                          attachments={msgAttachments}
-                          scope={{ chatId: activeChat.id }}
-                        />
-                      ) : null}
+                      {gallery}
 
                       {msg.status === "running" ? (
                         <div
-                          className="flex items-center gap-2 text-xs text-[var(--water)]"
+                          className="flex items-center gap-2 text-xs text-[var(--text-secondary)]"
                           data-testid="streaming-indicator"
                         >
                           <span
@@ -1393,7 +1435,7 @@ export function StandaloneChatPage() {
                             {msg.error ||
                               (msg.status === "cancelled" ? "Stopped." : "Reply failed.")}
                           </span>
-                          {prevUser && !isRunning ? (
+                          {prevUser && !isRunning && !chatAttachments.some((a) => a.message_id === prevUser.id) ? (
                             <Button
                               size="sm"
                               variant="ghost"
@@ -1427,8 +1469,13 @@ export function StandaloneChatPage() {
 
         {/* Docked composer */}
         {!isChatLoading && !isChatNotFound ? (
-          <div className="shrink-0 border-t border-[var(--line)] bg-[var(--page)] px-4 py-3">
-            {slash.feedback}
+          <div className="shrink-0 border-t border-[var(--line)] bg-[var(--page)] px-4 py-3"
+            {...media.mediaTarget(mediaDisabled)}>
+            <div className="mx-auto w-full max-w-[var(--column-width)]">
+              {actionError && media.files.length > 0 && <InlineAlert tone="error">{actionError}</InlineAlert>}
+              <MediaUploads queue={media} label="Attach media" disabled={mediaDisabled} />
+              {slash.feedback}
+            </div>
             <div className="mx-auto flex w-full max-w-[var(--column-width)] items-end gap-2">
               <SlashComposer
                 context={{ surface: "chat", ...target, adapter: effectiveAdapter ?? undefined }}
@@ -1438,6 +1485,7 @@ export function StandaloneChatPage() {
                 onValueChange={updateDraft}
                 onRun={text => void handleSend(text)}
                 onKeyDown={handleComposerKeyDown}
+                readOnly={sendingMedia}
                 disabled={(chatHarnessDisconnected && !dispatch) || activeChat?.archived_at != null}
                 placeholder={
                   activeChat?.archived_at != null
@@ -1451,7 +1499,7 @@ export function StandaloneChatPage() {
               {isRunning && !(dispatch && allowedDuringReply(draft.trim())) ? (
                 <Button
                   variant="secondary"
-                  className="min-h-11 md:min-h-9"
+                  className="min-h-11"
                   onClick={() => void handleStop()}
                   disabled={cancelChat.isPending}
                 >
@@ -1461,10 +1509,11 @@ export function StandaloneChatPage() {
               ) : (
                 <Button
                   variant="primary"
-                  className="min-h-11 md:min-h-9"
+                  className="min-h-11"
                   onClick={() => void handleSend()}
                   disabled={
-                    !draft.trim() ||
+                    (!draft.trim() && !media.files.length) ||
+                    sendingMedia ||
                     (chatHarnessDisconnected && !(dispatch && isChatQuery(draft.trim()))) ||
                     activeChat?.archived_at != null ||
                     createChat.isPending ||

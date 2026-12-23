@@ -1,17 +1,25 @@
-import type { Attachment, CommentId, CompanyId, TaskId } from "../api/types";
+import type { Attachment, CommentId, CompanyId, StandaloneChatId, TaskId } from "../api/types";
 import type { ZeroheadClient } from "../api/ws";
 
 export const MAX_IMAGE_ATTACHMENT_BYTES = 10 * 1024 * 1024;
+export const MAX_AUDIO_ATTACHMENT_BYTES = 25 * 1024 * 1024;
 export const MAX_VIDEO_ATTACHMENT_BYTES = 50 * 1024 * 1024;
 export const MAX_ATTACHMENT_CHUNK_BYTES = 512 * 1024;
 
 const images = ["image/png", "image/jpeg", "image/webp", "image/gif"];
 const videos = ["video/mp4", "video/webm", "video/quicktime"];
-export const MEDIA_ACCEPT = [...images, ...videos].join(",");
+const audio = [
+  "audio/mpeg", "audio/wav", "audio/x-wav", "audio/ogg", "audio/opus", "audio/mp4",
+  "audio/x-m4a", "audio/webm", "audio/flac", "audio/x-flac",
+];
+export const VISUAL_MEDIA_ACCEPT = [...images, ...videos].join(",");
+export const MEDIA_ACCEPT = [
+  VISUAL_MEDIA_ACCEPT, ...audio, ".mp3", ".wav", ".ogg", ".opus", ".m4a", ".flac",
+].join(",");
 
-type Classification = { ok: true; kind: "image" | "video" } | { ok: false; error: string };
+type Classification = { ok: true; kind: "image" | "video" | "audio" } | { ok: false; error: string };
 
-export function classifyUploadFile(file: File): Classification {
+export function classifyUploadFile(file: File, allowAudio = true): Classification {
   const mime = file.type.toLowerCase().split(";")[0]!.trim();
   if (mime === "image/svg+xml" || /\.svgz?$/i.test(file.name)) {
     return { ok: false, error: "SVG files are not allowed; convert to PNG or WebP first." };
@@ -28,7 +36,15 @@ export function classifyUploadFile(file: File): Classification {
       ? { ok: true, kind: "video" }
       : { ok: false, error: "Videos must be 50 MiB or smaller." };
   }
-  return { ok: false, error: "Choose a PNG, JPEG, WebP, GIF, MP4, WebM or MOV file." };
+  if (audio.includes(mime) || (fallback && /\.(mp3|wav|ogg|opus|m4a|flac)$/i.test(file.name))) {
+    if (!allowAudio) return { ok: false, error: "Update zerohead on this computer to attach audio." };
+    return file.size <= MAX_AUDIO_ATTACHMENT_BYTES
+      ? { ok: true, kind: "audio" }
+      : { ok: false, error: "Audio files must be 25 MiB or smaller." };
+  }
+  return { ok: false, error: allowAudio
+    ? "Choose a PNG, JPEG, WebP, GIF, MP4, WebM, MOV, MP3, WAV, Ogg, Opus, M4A or FLAC file."
+    : "Choose a PNG, JPEG, WebP, GIF, MP4, WebM or MOV file." };
 }
 
 // FileReader also works in browsers and test environments without Blob.arrayBuffer().
@@ -52,9 +68,6 @@ export async function base64(slice: Blob): Promise<string> {
 
 interface UploadOptions {
   client: Pick<ZeroheadClient, "rpc">;
-  companyId: CompanyId;
-  taskId?: TaskId;
-  commentId?: CommentId;
   file: File;
   title?: string;
   caption?: string;
@@ -62,17 +75,33 @@ interface UploadOptions {
   signal?: AbortSignal;
 }
 
-export async function stageTaskAttachment({
-  client, companyId, taskId, commentId, file, title, caption, onProgress, signal,
-}: UploadOptions): Promise<string> {
+interface TaskUploadOptions extends UploadOptions {
+  companyId: CompanyId;
+  taskId?: TaskId;
+  commentId?: CommentId;
+}
+
+export function stageTaskAttachment({ companyId, taskId, commentId, ...options }: TaskUploadOptions) {
+  return stageAttachment(options, {
+    company_id: companyId,
+    ...(taskId && { task_id: taskId }),
+    ...(commentId && { comment_id: commentId }),
+  });
+}
+
+export function stageStandaloneChatAttachment({ chatId, ...options }: UploadOptions & { chatId: StandaloneChatId }) {
+  return stageAttachment(options, { chat_id: chatId });
+}
+
+async function stageAttachment(
+  { client, file, title, caption, onProgress, signal }: UploadOptions,
+  target: { company_id: CompanyId; task_id?: TaskId; comment_id?: CommentId } | { chat_id: StandaloneChatId },
+): Promise<string> {
   signal?.throwIfAborted();
   const result = classifyUploadFile(file);
   if (!result.ok) throw new Error(result.error);
   const { upload_id, chunk_size } = await client.rpc("attachments.upload_start", {
-    company_id: companyId, kind: result.kind,
-    ...(taskId && { task_id: taskId }),
-    file_name: file.name, total_bytes: file.size,
-    ...(commentId && { comment_id: commentId }),
+    ...target, kind: result.kind, file_name: file.name, total_bytes: file.size,
     ...(title && { title }),
     ...(caption && { caption }),
   });
@@ -106,7 +135,7 @@ export async function abortAttachmentUpload(client: UploadOptions["client"], upl
   }
 }
 
-export async function uploadTaskAttachment(options: UploadOptions & { taskId: TaskId }): Promise<Attachment> {
+export async function uploadTaskAttachment(options: TaskUploadOptions & { taskId: TaskId }): Promise<Attachment> {
   const upload_id = await stageTaskAttachment(options);
   try {
     options.signal?.throwIfAborted();
