@@ -375,7 +375,12 @@ export function AppShell({ companies }: { companies: Company[] }) {
     if (!pane) return;
     const raw = location.hash;
     if (!raw || raw.length <= 1) return;
-    const hashId = decodeURIComponent(raw.slice(1));
+    let hashId = raw.slice(1);
+    try {
+      hashId = decodeURIComponent(hashId);
+    } catch {
+      return;
+    }
     const target = pane.querySelector<HTMLElement>(`#${CSS.escape(hashId)}`);
     if (!target) return;
     target.scrollIntoView({ block: "start" });

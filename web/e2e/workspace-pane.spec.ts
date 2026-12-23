@@ -31,6 +31,38 @@ async function wheelToTop(node: Locator) {
   }
 }
 
+async function touchScrollPane(page: Page, pane: Locator, swipePixels: number) {
+  const box = await pane.boundingBox();
+  if (!box) throw new Error("Workspace pane is not visible for touch-scroll checks");
+  const session = await page.context().newCDPSession(page);
+  const x = box.x + box.width / 2;
+  const startY = box.y + Math.min(box.height - 24, Math.max(24, box.height * 0.75));
+  const endY = startY - swipePixels;
+  await session.send("Input.dispatchTouchEvent", {
+    type: "touchStart",
+    touchPoints: [{ x, y: startY, radiusX: 2, radiusY: 2, force: 1, id: 1 }],
+  });
+  for (let i = 1; i <= 7; i += 1) {
+    const y = startY + ((endY - startY) * i) / 7;
+    await session.send("Input.dispatchTouchEvent", {
+      type: "touchMove",
+      touchPoints: [{ x, y, radiusX: 2, radiusY: 2, force: 1, id: 1 }],
+    });
+  }
+  await session.send("Input.dispatchTouchEvent", {
+    type: "touchEnd",
+    touchPoints: [],
+  });
+  await session.detach();
+}
+
+function uniqueLinks(count: number, tag: string) {
+  return Array.from({ length: count }, (_unused, i) => {
+    const n = String(i + 1).padStart(2, "0");
+    return `https://example.test/task-links/${tag}/${n}?route=${i + 1}`;
+  });
+}
+
 async function assertPaneScrolls(page: Page, name: string, isPhone: boolean) {
   const pane = page.getByTestId("workspace-pane");
   const side = page.locator(".side");
@@ -120,6 +152,13 @@ test("Workspace pane scrolling stays isolated across shell routes", async ({ pag
       agent_id: assistant.id,
       message: "Seed assistant thread",
     });
+    for (let i = 0; i < 18; i += 1) {
+      await rpc(page, "assistants.create_thread", {
+        company_id: company.id,
+        agent_id: assistant.id,
+        message: `Seed assistant thread ${String(i + 2).padStart(2, "0")}`,
+      });
+    }
 
     for (let i = 0; i < 22; i += 1) {
       await rpc(page, "tasks.create", {
@@ -134,13 +173,34 @@ test("Workspace pane scrolling stays isolated across shell routes", async ({ pag
       title: "Task detail route",
       description: "Body\n".repeat(60),
     });
-    for (let i = 0; i < 26; i += 1) {
-      await rpc(page, "tasks.comment", {
+
+    const { agent: linker } = await rpc<{ agent: { id: string } }>(page, "agents.create", {
+      company_id: company.id,
+      name: "Lia",
+      title: "Link reporter",
+      adapter: "claude_code",
+      adapter_config: {
+        command: FAKE_AGENT_BIN,
+        env: {
+          ZEROHEAD_FAKE_SCENARIO: "text_only",
+          ZEROHEAD_FAKE_ECHO_PROMPT: "1",
+        },
+      },
+    });
+    const linkSeed = uniqueLinks(26, "side-rail");
+    const { task: linkTask } = await rpc<{ task: { id: string } }>(page, "tasks.create", {
+      company_id: company.id,
+      assignee_agent_id: linker.id,
+      title: "Task link rail route",
+      description: `Link report (deterministic fixture)\n\n${linkSeed.join("\n")}`,
+    });
+    await expect.poll(async () => {
+      const { task: seeded } = await rpc<{ task: { status: string } }>(page, "tasks.get", {
         company_id: company.id,
-        task_id: task.id,
-        body: `Comment number ${String(i + 1).padStart(2, "0")}: https://example.test/task-links/${String(i + 1).padStart(2, "0")}?route=${i + 1}`,
+        task_id: linkTask.id,
       });
-    }
+      return seeded.status;
+    }, { timeout: 30_000 }).toBe("done");
 
     for (let i = 0; i < 34; i += 1) {
       await rpc(page, "memory.write", {
@@ -153,7 +213,10 @@ test("Workspace pane scrolling stays isolated across shell routes", async ({ pag
       await rpc(page, "memory.write", {
         company_id: company.id,
         path: `skills/scroll-skill-${String(i + 1).padStart(2, "0")}.md`,
-        content: `# Scroll Skill ${i + 1}\n\n${"- step\n".repeat(6)}`,
+        content:
+          i === 0
+            ? `# Scroll Skill ${i + 1}\n\n${"- long detail line for alias route checks\n".repeat(220)}`
+            : `# Scroll Skill ${i + 1}\n\n${"- step\n".repeat(6)}`,
       });
     }
 
@@ -242,12 +305,42 @@ test("Workspace pane scrolling stays isolated across shell routes", async ({ pag
               expect(await settingsShell.boundingBox(), "Settings shell frame must stay anchored").toEqual(shellBefore);
               expect(await main.boundingBox(), "Main frame must stay anchored").toEqual(mainBefore);
               await assertStationaryFrame(page, "Settings");
+
+              await page.setViewportSize({ width, height: 300 });
+              await page.goto(`${server.baseUrl}/settings/tools`);
+              const shortNav = page.locator(".settings-nav");
+              const shortContent = page.locator(".settings-content");
+              const shortPane = page.getByTestId("workspace-pane");
+              await expect(shortNav).toBeVisible();
+              await expect(shortContent).toBeVisible();
+              const shortNavMax = await shortNav.evaluate((el) => Math.max(0, el.scrollHeight - el.clientHeight));
+              expect(shortNavMax, "Settings nav must overflow at 1280x300").toBeGreaterThan(0);
+              const shortNavBefore = await scrollTop(shortNav);
+              const shortContentBefore = await scrollTop(shortContent);
+              const shortPaneBefore = await scrollTop(shortPane);
+              await shortNav.hover();
+              await page.mouse.wheel(0, 700);
+              await expect.poll(() => scrollTop(shortNav), {
+                timeout: 12_000,
+                message: "Settings nav should scroll when it overflows",
+              }).toBeGreaterThan(shortNavBefore);
+              expect(await scrollTop(shortContent), "Settings nav wheel should not move content while nav scrolls").toBe(
+                shortContentBefore,
+              );
+              expect(await scrollTop(shortPane), "Settings nav wheel should not move pane while nav scrolls").toBe(shortPaneBefore);
+              await assertStationaryFrame(page, "Settings short nav overflow");
+
+              await page.goto(`${server.baseUrl}/settings/tools#agent-tools`);
+              const hashTarget = page.locator("#agent-tools");
+              await expect(hashTarget).toBeVisible();
+              await expect(hashTarget).toBeInViewport();
             }
 
             if (!isPhone) {
               const pane = page.getByTestId("workspace-pane");
               const nav = page.locator(".settings-nav");
               const settingsContent = page.locator(".settings-content");
+              const navMax = await nav.evaluate((el) => Math.max(0, el.scrollHeight - el.clientHeight));
               const paneBefore = await scrollTop(pane);
               const contentBefore = await scrollTop(settingsContent);
               const navBefore = await scrollTop(nav);
@@ -256,8 +349,17 @@ test("Workspace pane scrolling stays isolated across shell routes", async ({ pag
               await page.mouse.wheel(0, 600);
               await page.waitForTimeout(80);
               expect(await scrollTop(pane), "Settings nav wheel should not move outer pane").toBe(paneBefore);
-              expect(await scrollTop(settingsContent), "Settings nav wheel should not move settings content").toBe(contentBefore);
-              expect(await scrollTop(nav), "Settings nav wheel should keep nav scrollTop fixed").toBe(navBefore);
+              if (navMax > 0) {
+                await expect.poll(() => scrollTop(nav), {
+                  timeout: 12_000,
+                  message: "Overflowing settings nav should scroll on wheel",
+                }).toBeGreaterThan(navBefore);
+                expect(await scrollTop(settingsContent), "Overflowing settings nav should keep content fixed").toBe(
+                  contentBefore,
+                );
+              } else {
+                expect(await scrollTop(nav), "Fitting settings nav should keep nav scrollTop fixed").toBe(navBefore);
+              }
               expect(Math.round((await nav.boundingBox())?.y ?? 0), "Settings nav stays anchored on wheel").toBe(
                 Math.round(navBeforeY),
               );
@@ -355,41 +457,87 @@ test("Workspace pane scrolling stays isolated across shell routes", async ({ pag
               await scrollTop(page.getByTestId("workspace-pane")),
               "Board horizontal wheel should not move outer vertical pane",
             ).toBe(paneBeforeBoard);
+
+            if (!isPhone) {
+              const firstBoardColumn = page.locator(".board-column").first();
+              await expect(firstBoardColumn).toBeVisible();
+              const firstColumnMax = await firstBoardColumn.evaluate((el) => Math.max(0, el.scrollHeight - el.clientHeight));
+              const firstColumnBefore = await scrollTop(firstBoardColumn);
+              await firstBoardColumn.hover();
+              await page.mouse.wheel(0, 700);
+              if (firstColumnMax > 0) {
+                await expect.poll(() => scrollTop(firstBoardColumn), {
+                  timeout: 12_000,
+                  message: "Board column should scroll vertically on wheel",
+                }).toBeGreaterThan(firstColumnBefore);
+              } else {
+                await page.waitForTimeout(80);
+                expect(await scrollTop(firstBoardColumn), "Fitting board column should stay still on vertical wheel").toBe(
+                  firstColumnBefore,
+                );
+              }
+              expect(
+                await scrollTop(page.getByTestId("workspace-pane")),
+                "Board vertical wheel should not move outer pane",
+              ).toBe(paneBeforeBoard);
+              const boardCards = page.locator(".board-card");
+              const boardCardCount = await boardCards.count();
+              expect(boardCardCount, "Board needs cards for last-card visibility check").toBeGreaterThan(0);
+              await wheelToBottom(firstBoardColumn);
+              await expect(boardCards.nth(boardCardCount - 1)).toBeInViewport();
+            }
             await assertStationaryFrame(page, "Tasks board");
 
-            await page.goto(`${server.baseUrl}/tasks/${task.id}`);
-            await expect(page.getByRole("heading", { level: 1, name: "Task detail route" })).toBeVisible();
+            await page.goto(`${server.baseUrl}/tasks/${linkTask.id}`);
+            await expect(page.getByRole("heading", { level: 1, name: "Task link rail route" })).toBeVisible();
             await assertPaneScrolls(page, "Task detail", isPhone);
             if (!isPhone) {
               const side = page.locator(".task-side");
+              const taskMain = page.locator(".task-main");
               await expect(side).toBeVisible();
+              const pane = page.getByTestId("workspace-pane");
               const sideBefore = await scrollTop(side);
-              const sideMax = await side.evaluate((el) => Math.max(0, el.scrollHeight - el.clientHeight));
-              const paneBefore = await scrollTop(page.getByTestId("workspace-pane"));
+              const paneBefore = await scrollTop(pane);
+              const sideBoundsBefore = await side.boundingBox();
+              const mainBoundsBefore = await taskMain.boundingBox();
+              const paneBounds = await pane.boundingBox();
+              expect(sideBoundsBefore, "Task side bounds must be measurable").not.toBeNull();
+              expect(paneBounds, "Workspace pane bounds must be measurable").not.toBeNull();
+              expect(sideBoundsBefore!.y, "Task side should start inside pane").toBeGreaterThanOrEqual(paneBounds!.y - 1);
+              expect(sideBoundsBefore!.height, "Task side should fit the available pane height").toBeLessThanOrEqual(
+                paneBounds!.height + 1,
+              );
               const linksRegion = page.getByRole("complementary", { name: "Links" });
-              if (await linksRegion.isVisible()) {
-                const linksToggle = linksRegion.getByRole("button", { name: /^Links ·/ });
-                await linksToggle.click();
-                const linksList = linksRegion.locator(".task-links-list");
-                await expect(linksList).toBeVisible();
-                const links = linksList.getByRole("link");
-                const linkCount = await links.count();
-                expect(linkCount, "Expected many task links in the side rail").toBeGreaterThan(10);
-                await wheelToBottom(side);
-                await expect(links.nth(linkCount - 1)).toBeInViewport();
-                await page.waitForTimeout(80);
-              }
+              await expect(linksRegion, "Links region must be visible for side-rail overflow checks").toBeVisible();
+              const linksToggle = linksRegion.getByRole("button", { name: /^Links ·/ });
+              await expect(linksToggle, "Links toggle must be visible").toBeVisible();
+              await linksToggle.click();
+              const linksList = linksRegion.locator(".task-links-list");
+              await expect(linksList).toBeVisible();
+              const links = linksList.getByRole("link");
+              const linkCount = await links.count();
+              expect(linkCount, "Expected many task links in the side rail").toBeGreaterThan(20);
+              const lastSeedLink = page.getByRole("link", { name: "example.test/task-links/side-rail/26" });
+              await expect(lastSeedLink).toBeAttached();
+              expect(await lastSeedLink.isVisible(), "Last seeded link should begin outside the current side viewport").toBe(
+                false,
+              );
+              const sideMax = await side.evaluate((el) => Math.max(0, el.scrollHeight - el.clientHeight));
+              expect(sideMax, "Task side should overflow after Links expansion").toBeGreaterThan(0);
+              await side.hover();
+              await page.mouse.wheel(0, 700);
+              await expect.poll(() => scrollTop(side), {
+                timeout: 12_000,
+                message: "Task side should scroll independently",
+              }).toBeGreaterThan(sideBefore);
               await wheelToBottom(side);
-              if (sideMax > 0) {
-                await expect.poll(() => scrollTop(side), {
-                  timeout: 12_000,
-                  message: "Task side should scroll independently",
-                }).toBeGreaterThan(sideBefore);
-              } else {
-                await page.waitForTimeout(80);
-                expect(await scrollTop(side), "Task side with fitting content should stay still").toBe(sideBefore);
-              }
-              expect(await scrollTop(page.getByTestId("workspace-pane")), "Task side scroll should not move pane").toBe(paneBefore);
+              await expect(lastSeedLink).toBeInViewport();
+              expect(await scrollTop(pane), "Task side scroll should not move pane").toBe(paneBefore);
+              expect(await side.boundingBox(), "Task side frame must stay anchored while it scrolls").toEqual(sideBoundsBefore);
+              expect(await taskMain.boundingBox(), "Task main frame must stay anchored while side scrolls").toEqual(
+                mainBoundsBefore,
+              );
+              await assertStationaryFrame(page, "Task side links rail");
               await wheelToTop(side);
               await expect.poll(() => scrollTop(side), { timeout: 12_000 }).toBe(0);
             }
@@ -400,6 +548,12 @@ test("Workspace pane scrolling stays isolated across shell routes", async ({ pag
 
             await page.goto(`${server.baseUrl}/runs/${runId}?view=raw`);
             await expect(page.getByRole("link", { name: "Raw log", exact: true })).toHaveAttribute("aria-current", "true");
+            const rawLog = page.locator('[role="log"]');
+            await expect(rawLog).toBeVisible();
+            await expect.poll(() => rawLog.locator("li").count(), {
+              timeout: 12_000,
+              message: "Run raw log should load entries before scroll measurements",
+            }).toBeGreaterThan(isPhone ? 0 : 20);
             const runPane = page.getByTestId("workspace-pane");
             const runMax = await runPane.evaluate((el) => Math.max(0, el.scrollHeight - el.clientHeight));
             const runTop = await scrollTop(runPane);
@@ -490,6 +644,8 @@ test("Workspace pane scrolling stays isolated across shell routes", async ({ pag
             const stream = page.locator(".assistants-stream");
             if ((await rail.count()) > 0) {
               await expect(rail).toContainText("Maya", { timeout: 12_000 });
+              const railMax = await rail.evaluate((el) => Math.max(0, el.scrollHeight - el.clientHeight));
+              expect(railMax, "Assistants rail should overflow with seeded threads").toBeGreaterThan(0);
               const streamBefore = await scrollTop(stream);
               await wheelToBottom(rail);
               await page.waitForTimeout(80);
@@ -529,4 +685,52 @@ test("Workspace pane scrolling stays isolated across shell routes", async ({ pag
     await server.stop();
     server.cleanup();
   }
+});
+
+test.describe("Phone touch scrolling", () => {
+  test.use({ hasTouch: true, isMobile: true, viewport: { width: 360, height: 740 } });
+
+  test("Phone workspace pane scrolls from touch drag", async ({ page }) => {
+    test.setTimeout(180_000);
+    const server = await startZeroheadServer({ fakeScenario: "text_only" });
+    try {
+      await page.goto(`${server.baseUrl}/pair#code=${server.pairingCode}`);
+      await expect(page.getByText("Create your first company")).toBeVisible();
+      const { company } = await rpc<{ company: { id: string } }>(page, "companies.create", {
+        name: "Touch Co",
+      });
+      const { agent } = await rpc<{ agent: { id: string } }>(page, "agents.create", {
+        company_id: company.id,
+        name: "Tia",
+        title: "Scroller",
+        adapter: "claude_code",
+        adapter_config: { command: FAKE_AGENT_BIN },
+      });
+      for (let i = 0; i < 32; i += 1) {
+        await rpc(page, "tasks.create", {
+          company_id: company.id,
+          assignee_agent_id: agent.id,
+          title: `Touch task ${String(i + 1).padStart(2, "0")}`,
+        });
+      }
+
+      await openSection(page, true, "Tasks");
+      await expect(page.getByRole("heading", { level: 1, name: /tasks/i })).toBeVisible();
+      const pane = page.getByTestId("workspace-pane");
+      await expect(pane).toBeVisible();
+      await pane.evaluate((el) => {
+        el.scrollTop = 0;
+      });
+      const before = await scrollTop(pane);
+      await touchScrollPane(page, pane, 260);
+      await expect.poll(() => scrollTop(pane), {
+        timeout: 12_000,
+        message: "Phone pane should scroll from touch drag",
+      }).toBeGreaterThan(before);
+      await assertStationaryFrame(page, "Phone touch drag");
+    } finally {
+      await server.stop();
+      server.cleanup();
+    }
+  });
 });
