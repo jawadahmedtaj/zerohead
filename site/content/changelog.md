@@ -1,11 +1,19 @@
 ---
 title: Changelog
-description: Shipped releases of zerohead through v0.28.0, including updates to the local server, web app, terminal UI, adapters, and safety controls.
+description: Shipped releases of zerohead through v0.29.0, including updates to the local server, web app, terminal UI, adapters, and safety controls.
 seo:
   title: Changelog · zerohead
 ---
 
 Every shipped release of zerohead is signed and published at zerohead.app. By default, zerohead checks once a day for a newer release and installs it between runs without cutting active work short. Read [Updates](/docs/using-zerohead/updates) to switch to notify-only or turn checks off, or follow the [Install guide](/docs/get-started/install) to install the latest release.
+
+## 0.29.0 — 2026-12-23
+
+### Added
+
+- **Phone Chat reading mode:** In an existing conversation, the model and company controls move behind the sliders button so you can scroll back and read without losing your place.
+- **Draft, attachments, and recording stay ready while reading:** If the message box is hidden, your draft text, selected files, and active recording remain in place. Bring the box back with **Show message box** or by scrolling to the newest messages.
+- **Phone New task dictation in context:** The microphone now sits inside the text box on phones in both the quick-task dock and the full New task sheet.
 
 ## 0.28.0 — 2026-12-23
 

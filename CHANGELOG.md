@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.29.0] - 2026-12-23
+
+### Added
+
+- **Phone Chat reading mode:** In an existing conversation, the model and company controls are tucked behind the sliders button so you can scroll back and read without losing your place.
+- **Drafts and uploads stay in place while reading:** Your draft message, selected attachments, and an in-progress recording stay ready while the message box is hidden, and you can bring it back with **Show message box** or by scrolling to the newest messages.
+- **Phone New task dictation in context:** The microphone now sits inside the text box on phones in both the quick-task dock and the full New task sheet.
+
 ## [0.28.0] - 2026-12-23
 
 ### Added
