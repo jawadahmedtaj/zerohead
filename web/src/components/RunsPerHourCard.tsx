@@ -1,7 +1,8 @@
 import { Timer } from "lucide-react";
 import { useApi } from "../api/provider";
-import { hasRunsPerHour } from "../api/serverInfo";
+import { hasRunsPerHour, hasRunUsage } from "../api/serverInfo";
 import { RunLimitCard } from "./RunLimitCard";
+import { RunUsageBars } from "./RunUsageBars";
 
 /**
  * Settings → General → Runs per agent per hour (API level 69): how many runs one agent may start in
@@ -28,6 +29,7 @@ export function RunsPerHourCard() {
         source: settings.runs_per_hour_source,
       })}
       params={(runs_per_hour) => ({ runs_per_hour })}
+      usage={hasRunUsage(connection.server) ? (limit) => <RunUsageBars limit={limit} /> : undefined}
     />
   );
 }

@@ -4,6 +4,7 @@ import {
   hasChatVoiceNotes,
   hasInstanceSettings,
   hasRunsPerHour,
+  hasRunUsage,
   hasManagedBrowser,
   hasNoteRecall,
   hasPersonalSkills,
@@ -35,6 +36,7 @@ it.each([
   ["audio attachments", 68, hasAudioAttachments],
   ["chat uploads", 68, hasStandaloneChatUploads],
   ["runs per hour", 69, hasRunsPerHour],
+  ["run usage", 70, hasRunUsage],
 ] as const)("enables %s starting at API level %i", (_, level, supported) => {
   const server = { version: null, apiLevel: level, minAppLevel: 1 };
   expect(supported(null)).toBe(false);

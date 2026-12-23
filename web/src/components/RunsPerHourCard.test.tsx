@@ -1,8 +1,8 @@
 import { cleanup, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it } from "vitest";
-import { RUNS_PER_HOUR_API_LEVEL } from "../api/serverInfo";
-import type { InstanceSettings } from "../api/types";
+import { RUN_USAGE_API_LEVEL, RUNS_PER_HOUR_API_LEVEL } from "../api/serverInfo";
+import type { AgentRunUsage, InstanceSettings } from "../api/types";
 import { renderInShell, type RpcHandlers } from "../test/harness";
 import { mountHosted } from "../test/hostedHarness";
 import { RunsPerHourCard } from "./RunsPerHourCard";
@@ -113,5 +113,51 @@ describe("Settings → General → Runs per agent per hour", () => {
     expect(screen.getByTestId("runs-per-hour-remote")).toHaveTextContent(
       "Change this on the computer itself.",
     );
+  });
+
+  it("draws a bar per agent under the editor, and says when a full one can start again", async () => {
+    const used = (n: number, runs: number, next: number | null = null): AgentRunUsage => ({
+      company_id: n === 1 ? "company-2" : "company-1",
+      company_name: n === 1 ? "South" : "North",
+      agent_id: `agent-${n}`,
+      agent_name: `Agent ${n}`,
+      runs,
+      next_start_at: next,
+    });
+    const user = userEvent.setup();
+    await card(
+      {
+        "instance.settings": () => ({ settings: SETTINGS }),
+        "instance.run_usage": () => ({
+          agents: [used(1, 14, Date.now() + 60_000), used(2, 3), ...[3, 4, 5, 6].map((n) => used(n, 1))],
+        }),
+      },
+      RUN_USAGE_API_LEVEL,
+    );
+    const full = await screen.findByRole("progressbar", { name: /^Agent 1 \(South\)/ });
+    expect(full).toHaveAttribute("aria-valuenow", "100");
+    expect(full).toHaveAttribute("aria-valuetext", "14 of 12 used");
+    expect(screen.getAllByText(/Its next run can start at/)).toHaveLength(1);
+    expect(screen.getByRole("progressbar", { name: /^Agent 2/ })).toHaveAttribute(
+      "aria-valuenow",
+      "25",
+    );
+    expect(screen.getAllByRole("progressbar")).toHaveLength(5);
+    await user.click(screen.getByRole("button", { name: "Show all 6 agents" }));
+    expect(screen.getAllByRole("progressbar")).toHaveLength(6);
+  });
+
+  it("says when nothing is used, and asks nothing below API level 70", async () => {
+    const handlers: RpcHandlers = {
+      "instance.settings": () => ({ settings: SETTINGS }),
+      "instance.run_usage": () => ({ agents: [] }),
+    };
+    await card(handlers, RUN_USAGE_API_LEVEL);
+    expect(await screen.findByText("No agent has started a run in the last hour.")).toBeInTheDocument();
+    cleanup();
+    const { calls } = await card(handlers);
+    await screen.findByLabelText(LABEL);
+    expect(screen.queryByTestId("run-usage")).toBeNull();
+    expect(calls.some((call) => call.method === "instance.run_usage")).toBe(false);
   });
 });

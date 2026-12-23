@@ -321,6 +321,40 @@ impl Engine {
         self.inner.runs_per_hour.load(Ordering::Acquire)
     }
 
+    /// How much of the hourly run limit each agent has used at `now`, across all companies. Only
+    /// agents with a run in the last hour, the most used first.
+    pub fn run_usage(&self, now: i64) -> Result<Vec<zerohead_core::AgentRunUsage>> {
+        let limit = i64::from(self.runs_per_hour());
+        let since = now - scheduler::HOUR_MS;
+        let mut usage = Vec::new();
+        for company in self.inner.store.list_companies()? {
+            let db = self.inner.store.company(&company.id)?;
+            for agent in db.list_agents()? {
+                let runs = db.count_runs_since(&agent.id, since)?;
+                if runs == 0 {
+                    continue;
+                }
+                // Below the limit again once all but `limit - 1` of these runs left the window.
+                let next_start_at = if limit > 0 && runs >= limit {
+                    db.nth_run_since(&agent.id, since, runs - limit)?
+                        .map(|created_at| created_at + scheduler::HOUR_MS)
+                } else {
+                    None
+                };
+                usage.push(zerohead_core::AgentRunUsage {
+                    company_id: company.id.clone(),
+                    company_name: company.name.clone(),
+                    agent_id: agent.id,
+                    agent_name: agent.name,
+                    runs: u32::try_from(runs).unwrap_or(u32::MAX),
+                    next_start_at,
+                });
+            }
+        }
+        usage.sort_by_key(|agent| std::cmp::Reverse(agent.runs));
+        Ok(usage)
+    }
+
     /// Updates the hourly run limit live. Lowering never cancels a running agent. Raising wakes
     /// the scheduler, whose next pass lifts the hold of every agent now below the limit.
     pub fn set_runs_per_hour(&self, runs_per_hour: u32) {

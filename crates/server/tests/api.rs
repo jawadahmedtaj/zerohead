@@ -598,6 +598,7 @@ async fn every_method_in_the_design_is_implemented() {
                 | "voice.test"
                 | "voice.install_cancel"
                 | "instance.settings"
+                | "instance.run_usage"
         );
         match client.call(method, json!({})).await {
             Ok(_) => assert!(

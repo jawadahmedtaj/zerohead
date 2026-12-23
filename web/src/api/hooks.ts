@@ -33,6 +33,7 @@ import {
   hasHarnesses,
   hasInbox,
   hasInstanceSettings,
+  hasRunUsage,
   hasManagedBrowser,
   hasModelCatalog,
   hasOpenRouter,
@@ -82,6 +83,7 @@ import type {
   TrackersTestParams,
   TrackersUpdateParams,
   CaptureCreateParams,
+  AgentRunUsage,
   InstanceSettings,
   InstanceSettingsUpdateParams,
   PeopleResolveParams,
@@ -1962,6 +1964,21 @@ export function useInstanceSettings() {
     queryKey: queryKeys.instanceSettings(),
     queryFn: async () => (await client.rpc("instance.settings")).settings,
     enabled: connected && hasInstanceSettings(connection.server),
+  });
+}
+
+/**
+ * Each agent's use of the hourly run limit (`instance.run_usage`). Runs leave the rolling hour with
+ * no event, and other companies' runs send this session none, so it is also asked every 30 seconds.
+ */
+export function useRunUsage(limit: number) {
+  const { client, connection } = useApi();
+  const connected = useIsConnected();
+  return useQuery<AgentRunUsage[]>({
+    queryKey: queryKeys.runUsage(limit),
+    queryFn: async () => (await client.rpc("instance.run_usage")).agents,
+    enabled: connected && hasRunUsage(connection.server),
+    refetchInterval: 30_000,
   });
 }
 

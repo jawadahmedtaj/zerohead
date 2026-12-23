@@ -174,7 +174,10 @@ use crate::ids::{AttachmentId, DeviceId, RemoteId, StandaloneChatId, StandaloneC
 /// 67: direct company project trackers.
 /// 68: audio attachments and owner uploads in standalone chat.
 /// 69: the hourly run limit (`runs_per_hour`) in the install-wide settings.
-pub const API_LEVEL: u32 = 69;
+/// 70: each agent's use of the hourly run limit (`instance.run_usage`).
+pub const API_LEVEL: u32 = 70;
+/// First level with `instance.run_usage`.
+pub const RUN_USAGE_API_LEVEL: u32 = 70;
 /// First level whose install-wide settings hold `runs_per_hour`.
 pub const RUNS_PER_HOUR_API_LEVEL: u32 = 69;
 pub const AUDIO_ATTACHMENTS_API_LEVEL: u32 = 68;
