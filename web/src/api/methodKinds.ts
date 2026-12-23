@@ -275,6 +275,7 @@ export const READING_METHODS: ReadonlySet<string> = new Set([
   "attachments.read",
   "standalone_chat.attachments",
   "instance.settings",
+  "instance.run_usage",
   "browser.status",
   "browser.config_get",
   "browser.policy_get",

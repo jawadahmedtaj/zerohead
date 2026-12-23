@@ -387,6 +387,11 @@ pub(crate) fn dispatch(
                 settings: state.instance_settings.current(&state.engine),
             })
         }),
+        "instance.run_usage" => call(raw, |_: Empty| {
+            Ok(zerohead_core::InstanceRunUsageResult {
+                agents: state.engine.run_usage(now_ms())?,
+            })
+        }),
         "instance.update_settings" => {
             if remote {
                 return Err(RpcError::conflict("Do this on the computer itself.").into());

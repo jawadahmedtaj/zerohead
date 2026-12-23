@@ -163,6 +163,8 @@ export const queryKeys = {
   openRouterModels: () => ["openrouter-models"] as const,
   updateStatus: () => ["update-status"] as const,
   instanceSettings: () => ["instance-settings"] as const,
+  runUsageAll: () => ["run-usage"] as const,
+  runUsage: (limit: number) => ["run-usage", limit] as const,
   composioStatus: () => ["composio-status"] as const,
   composioCli: () => ["composio-cli"] as const,
   composioToolkits: (search?: string) => ["composio-toolkits", search ?? ""] as const,
@@ -526,6 +528,7 @@ export function applyEventToQueryCache(
           : incoming;
       queryClient.setQueryData<Run>(queryKeys.run(companyId, run.id), run);
       updateLoadedRunLists(queryClient, companyId, run);
+      void queryClient.invalidateQueries({ queryKey: queryKeys.runUsageAll() });
       void queryClient.invalidateQueries({ queryKey: queryKeys.runsAll(companyId) });
       void queryClient.invalidateQueries({ queryKey: queryKeys.assistantThreadsAll(companyId) });
       void queryClient.invalidateQueries({ queryKey: queryKeys.activityAll(companyId) });

@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState, type FormEvent } from "react";
+import { useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from "react";
 import type { LucideIcon } from "lucide-react";
 import { useInstanceSettings, useUpdateInstanceSettings } from "../api/hooks";
 import { useApi } from "../api/provider";
@@ -28,6 +28,8 @@ interface RunLimitCardProps {
   describe: (value: number) => string;
   read: (settings: InstanceSettings) => RunLimit;
   params: (value: number) => InstanceSettingsUpdateParams;
+  /** What is used of the limit in effect, drawn under the editor. */
+  usage?: (limit: number) => ReactNode;
 }
 
 /**
@@ -45,6 +47,7 @@ export function RunLimitCard({
   describe,
   read,
   params,
+  usage,
 }: RunLimitCardProps) {
   const { hosted, isRemote } = useApi();
   const settings = useInstanceSettings();
@@ -194,6 +197,7 @@ export function RunLimitCard({
           {settings.isError ? "Could not read this setting." : "Loading this setting."}
         </p>
       )}
+      {current && usage ? usage(current.value) : null}
     </Card>
   );
 }

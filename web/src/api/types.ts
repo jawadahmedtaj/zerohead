@@ -156,6 +156,7 @@ export type { Health } from "./generated/Health";
 export type { IncidentId } from "./generated/IncidentId";
 export type { InstallEvent } from "./generated/InstallEvent";
 export type { InstallEventFrame } from "./generated/InstallEventFrame";
+export type { AgentRunUsage } from "./generated/AgentRunUsage";
 export type { InstanceSettings } from "./generated/InstanceSettings";
 export type { InstanceSettingsResult } from "./generated/InstanceSettingsResult";
 export type { InstanceSettingsUpdateParams } from "./generated/InstanceSettingsUpdateParams";

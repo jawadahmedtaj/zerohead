@@ -2084,6 +2084,8 @@ pub struct Methods {
     pub instance_settings: MethodDef<Empty, InstanceSettingsResult>,
     #[ts(rename = "instance.update_settings")]
     pub instance_update_settings: MethodDef<InstanceSettingsUpdateParams, InstanceSettingsResult>,
+    #[ts(rename = "instance.run_usage")]
+    pub instance_run_usage: MethodDef<Empty, crate::instance::InstanceRunUsageResult>,
     #[ts(rename = "browser.status")]
     pub browser_status: MethodDef<Empty, crate::browser::BrowserStatus>,
     #[ts(rename = "browser.config_get")]
