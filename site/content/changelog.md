@@ -13,6 +13,15 @@ Every shipped release of zerohead is signed and published at zerohead.app. By de
 
 - **Inbox search:** Find items in the web app's [Inbox](/docs/using-zerohead/inbox) by title, agent name, or message text. Approvals match by title and name only.
 - **Inbox kind filter:** Show one kind at a time, such as questions, approvals, or failed runs, alone or together with search. Matching items under **Earlier** are listed too, and **Reset filters** brings everything back.
+- **Task search:** Narrow the web app's Tasks list or board by words in the title, or type `#` and a number such as `#42` to find that exact task.
+- **Task priority filter:** Show only tasks of one priority.
+- **Task hierarchy filter:** Show only top-level tasks or only subtasks.
+- **Routine state filter:** Switch the web app's Routines list between all, active, and paused routines.
+- **Routine agent filter:** Show only the routines of one agent.
+- **Routine order:** List routines by the soonest due time first. Routines with no next time come last.
+- **Memory folder filter:** Show only the pages in one Memory folder in the web app, including a team's folder.
+- **Memory editor filter:** Show only the pages last changed by you, by zerohead, or by one agent.
+- **Memory title order:** List pages by title from A to Z instead of by newest change.
 
 ### Changed
 
