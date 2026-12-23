@@ -369,6 +369,7 @@ mod tests {
             allowed_hosts: vec![],
             engine: Default::default(),
             max_runs_override: None,
+            runs_per_hour_override: None,
             push: None,
             connect_url: None,
             harness: crate::harness::HarnessOptions {

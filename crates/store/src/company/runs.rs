@@ -733,6 +733,24 @@ impl CompanyDb {
         )?)
     }
 
+    /// When the run at `position` (0 is the oldest) of the agent's runs since `since` was created.
+    pub fn nth_run_since(
+        &self,
+        agent_id: &AgentId,
+        since: i64,
+        position: i64,
+    ) -> Result<Option<i64>> {
+        Ok(self
+            .conn()
+            .query_row(
+                "SELECT created_at FROM runs WHERE agent_id = ?1 AND created_at > ?2
+                 ORDER BY created_at LIMIT 1 OFFSET ?3",
+                params![agent_id.as_str(), since, position],
+                |row| row.get(0),
+            )
+            .optional()?)
+    }
+
     pub fn oldest_run_since(&self, agent_id: &AgentId, since: i64) -> Result<Option<i64>> {
         Ok(self.conn().query_row(
             "SELECT MIN(created_at) FROM runs WHERE agent_id = ?1 AND created_at > ?2",

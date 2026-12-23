@@ -22,7 +22,7 @@ use crate::prompt::{self, LastRun, PROMPT_LAST_RUN_MAX_CHARS, TaskBrief};
 use crate::run_log::RunLog;
 use crate::{ActiveRun, Engine, EngineError, Result, RunContext, lock};
 
-const HOUR_MS: i64 = 60 * 60 * 1000;
+pub(crate) const HOUR_MS: i64 = 60 * 60 * 1000;
 
 /// A run that has been claimed and is ready to start.
 struct Planned {
@@ -253,8 +253,8 @@ impl Engine {
         planned: &mut Vec<Planned>,
     ) -> Result<()> {
         let mut agents: HashMap<AgentId, Agent> = HashMap::new();
+        let limit = i64::from(self.runs_per_hour());
         for mut agent in db.list_agents()? {
-            let limit = i64::from(self.inner.config.runs_per_hour);
             let since = now - HOUR_MS;
             let run_count = db.count_runs_since(&agent.id, since)?;
             if run_count >= limit {

@@ -42,7 +42,7 @@ pub use triggers::{OWN_ACTION_WINDOW_MS, TriggerDelivery};
 pub use update::{UPDATING, UpdateHold};
 
 use std::collections::{HashMap, HashSet};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
@@ -131,7 +131,7 @@ impl Default for EngineConfig {
             tick: Duration::from_millis(2000),
             max_runs: zerohead_core::DEFAULT_MAX_RUNS as usize,
             run_timeout: Duration::from_secs(30 * 60),
-            runs_per_hour: 12,
+            runs_per_hour: zerohead_core::DEFAULT_RUNS_PER_HOUR,
             mcp_url: None,
             mcp_bridge: None,
             require_connected_harness: true,
@@ -209,7 +209,10 @@ struct Inner {
     /// Effective concurrent run limit; initialized from `config.max_runs` and updated live via
     /// [`Engine::set_max_runs`].
     max_runs: AtomicUsize,
-    /// Wakes the scheduler loop early when `max_runs` is raised so waiting work starts right away.
+    /// Effective hourly run limit per agent; initialized from `config.runs_per_hour` and updated
+    /// live via [`Engine::set_runs_per_hour`].
+    runs_per_hour: AtomicU32,
+    /// Wakes the scheduler loop early when a run limit is raised so waiting work starts right away.
     wake_scheduler: Notify,
     events: broadcast::Sender<Published>,
     /// Memory repositories, opened lazily on first use: each company's, and the own memory of
@@ -262,12 +265,14 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 impl Engine {
     pub fn new(store: Arc<Store>, config: EngineConfig) -> Self {
         let max_runs = AtomicUsize::new(config.max_runs);
+        let runs_per_hour = AtomicU32::new(config.runs_per_hour);
         let (events, _) = broadcast::channel(1024);
         Self {
             inner: Arc::new(Inner {
                 store,
                 config,
                 max_runs,
+                runs_per_hour,
                 wake_scheduler: Notify::new(),
                 events,
                 memory: Mutex::default(),
@@ -307,6 +312,57 @@ impl Engine {
     pub fn set_max_runs(&self, max_runs: usize) {
         let previous = self.inner.max_runs.swap(max_runs, Ordering::AcqRel);
         if max_runs > previous {
+            self.inner.wake_scheduler.notify_one();
+        }
+    }
+
+    /// How many runs one agent may start in a rolling hour.
+    pub fn runs_per_hour(&self) -> u32 {
+        self.inner.runs_per_hour.load(Ordering::Acquire)
+    }
+
+    /// How much of the hourly run limit each agent has used at `now`, across all companies. Only
+    /// agents with a run in the last hour, the most used first.
+    pub fn run_usage(&self, now: i64) -> Result<Vec<zerohead_core::AgentRunUsage>> {
+        let limit = i64::from(self.runs_per_hour());
+        let since = now - scheduler::HOUR_MS;
+        let mut usage = Vec::new();
+        for company in self.inner.store.list_companies()? {
+            let db = self.inner.store.company(&company.id)?;
+            for agent in db.list_agents()? {
+                let runs = db.count_runs_since(&agent.id, since)?;
+                if runs == 0 {
+                    continue;
+                }
+                // Below the limit again once all but `limit - 1` of these runs left the window.
+                let next_start_at = if limit > 0 && runs >= limit {
+                    db.nth_run_since(&agent.id, since, runs - limit)?
+                        .map(|created_at| created_at + scheduler::HOUR_MS)
+                } else {
+                    None
+                };
+                usage.push(zerohead_core::AgentRunUsage {
+                    company_id: company.id.clone(),
+                    company_name: company.name.clone(),
+                    agent_id: agent.id,
+                    agent_name: agent.name,
+                    runs: u32::try_from(runs).unwrap_or(u32::MAX),
+                    next_start_at,
+                });
+            }
+        }
+        usage.sort_by_key(|agent| std::cmp::Reverse(agent.runs));
+        Ok(usage)
+    }
+
+    /// Updates the hourly run limit live. Lowering never cancels a running agent. Raising wakes
+    /// the scheduler, whose next pass lifts the hold of every agent now below the limit.
+    pub fn set_runs_per_hour(&self, runs_per_hour: u32) {
+        let previous = self
+            .inner
+            .runs_per_hour
+            .swap(runs_per_hour, Ordering::AcqRel);
+        if runs_per_hour > previous {
             self.inner.wake_scheduler.notify_one();
         }
     }

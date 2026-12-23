@@ -514,7 +514,7 @@ export function agentHolds(
       // It lifts by itself; the owner has nothing to decide (plan/07 §2), so it is not amber.
       tone: "info",
       title: "Held by the hourly run limit. It started too many runs in the last hour.",
-      ends: `Runs can start again at ${formatUtc(agent.limited_until)}. To allow more, raise ZEROHEAD_RUNS_PER_HOUR and restart the server.`,
+      ends: `Runs can start again at ${formatUtc(agent.limited_until)}. To allow more, raise Runs per agent per hour in Settings → General on the computer, or ZEROHEAD_RUNS_PER_HOUR if it was started with that.`,
       to: "/runs",
       toLabel: "See recent runs",
     });

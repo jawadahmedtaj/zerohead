@@ -92,6 +92,7 @@ async fn start_node(origin: &str, link: StoredLink) -> Node {
             ..EngineConfig::default()
         },
         max_runs_override: None,
+        runs_per_hour_override: None,
         push: Some(Arc::new(NoPush)),
         connect_url: Some(origin.to_owned()),
         update: Default::default(),

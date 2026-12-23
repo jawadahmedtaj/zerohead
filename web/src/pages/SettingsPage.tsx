@@ -17,6 +17,7 @@ import {
   hasHarnesses,
   hasHireWithoutApproval,
   hasInstanceSettings,
+  hasRunsPerHour,
   hasManagedBrowser,
   hasOpenRouter,
   hasOperator,
@@ -32,6 +33,7 @@ import { ChatBridgeCard } from "../components/ChatBridgeCard";
 import { CompanySkillsApprovalCard } from "../components/CompanySkillsApprovalCard";
 import { ComposioCard } from "../components/ComposioCard";
 import { ConcurrencyCard } from "../components/ConcurrencyCard";
+import { RunsPerHourCard } from "../components/RunsPerHourCard";
 import { ConnectorsForAgentsCard } from "../components/ConnectorsForAgentsCard";
 import { DefaultFallbackCard } from "../components/DefaultFallbackCard";
 import { ExportCompanyCard } from "../components/ExportCompanyCard";
@@ -238,6 +240,7 @@ export function SettingsPage({ section: propSection }: SettingsPageProps = {}) {
               <div className="settings-cards">
                 <ThemeCard />
                 {hasInstanceSettings(server) ? <ConcurrencyCard /> : null}
+                {hasRunsPerHour(server) ? <RunsPerHourCard /> : null}
                 <UpdatesCard />
                 {/* The account's own choice, at the service: a device paired with a code has no account. */}
                 {NewsByEmailCard && hosted?.account ? (

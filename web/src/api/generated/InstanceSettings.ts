@@ -24,4 +24,25 @@ max_max_runs: number,
 /**
  * Where `max_runs` came from.
  */
-max_runs_source: MaxRunsSource, };
+max_runs_source: MaxRunsSource, 
+/**
+ * Effective limit on runs one agent may start in a rolling hour (API level 69). A computer
+ * below that level does not send this or the fields after it; they then read as defaults.
+ */
+runs_per_hour: number, 
+/**
+ * Default hourly limit used when no saved setting or startup override is set.
+ */
+default_runs_per_hour: number, 
+/**
+ * Minimum hourly limit accepted by `instance.update_settings`.
+ */
+min_runs_per_hour: number, 
+/**
+ * Maximum hourly limit accepted by `instance.update_settings`.
+ */
+max_runs_per_hour: number, 
+/**
+ * Where `runs_per_hour` came from.
+ */
+runs_per_hour_source: MaxRunsSource, };
