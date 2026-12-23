@@ -80,15 +80,31 @@ async function setup(model = "fast") {
       }),
     },
   });
-  const input = screen.getByLabelText("Write");
+  const input = screen.getByLabelText<HTMLTextAreaElement>("Write");
   const change = (value: string) => fireEvent.change(input, { target: { value } });
   const press = (key: string, ctrlKey = false) => fireEvent.keyDown(input, { key, ctrlKey });
-  return { ...result, input, change, press, send };
+  /** Types `text` where `|` marks the caret, one change per key. */
+  const typeAt = (marked: string, text: string) => {
+    let before = marked.slice(0, marked.indexOf("|"));
+    const after = marked.slice(before.length + 1);
+    change(before + after);
+    input.focus();
+    for (const key of text) {
+      before += key;
+      const caret = { selectionStart: before.length, selectionEnd: before.length };
+      fireEvent.change(input, { target: { value: before + after, ...caret } });
+    }
+  };
+  return { ...result, input, change, press, send, typeAt };
 }
+
+const executions = (calls: { method: string; params: unknown }[]) =>
+  calls.filter((c) => c.method === "slash.execute").map((c) => c.params);
 
 it("navigates grouped cached options, completes qualified names and leaves paths alone", async () => {
   const { input, press, send, calls, change } = await setup();
-  fireEvent.click(screen.getByLabelText("Show slash commands"));
+  expect(screen.queryByRole("button", { name: "Show slash commands" })).toBeNull();
+  change("/");
   const menu = await screen.findByRole("listbox");
   expect(input).toHaveRole("combobox");
   expect(input).toHaveAttribute("aria-haspopup", "listbox");
@@ -257,4 +273,123 @@ it("uses the provider model's supported efforts for a prefixed model ID", async 
   change("/effort ");
   const picker = await screen.findByRole("listbox", { name: "Choose effort" });
   expect(within(picker).getByRole("option")).toHaveTextContent("medium");
+});
+
+it.each([
+  ["after prose", "Summarize the week |", "/rep", "/report Summarize the week |"],
+  ["between words", "Summarize | the week", "/rep", "/report Summarize |the week"],
+  ["right before a word", "Summarize |the week", "/rep", "/report Summarize |the week"],
+  ["before all the text", "|Summarize the week", "/rep", "/report |Summarize the week"],
+  ["on a later line", "Summarize:\n|\nthe week", "/rep", "/report Summarize:\n|\nthe week"],
+  ["after a path", "/usr/bin is full |", "/rep", "/report /usr/bin is full |"],
+])("picks a skill %s and keeps the text", async (_, marked, typed, expected) => {
+  const { input, press, typeAt, send, calls } = await setup();
+  typeAt(marked, typed);
+  const menu = await screen.findByRole("listbox");
+  expect(within(menu).getAllByRole("option")).toHaveLength(1);
+  expect(within(menu).getByRole("option")).toHaveTextContent("/report");
+  press("Enter");
+  const caret = expected.indexOf("|");
+  expect(input).toHaveValue(expected.replace("|", ""));
+  expect([input.selectionStart, input.selectionEnd]).toEqual([caret, caret]);
+  expect(screen.queryByRole("listbox")).toBeNull();
+  expect(send).not.toHaveBeenCalled();
+  expect(executions(calls)).toEqual([]);
+});
+
+it("offers only skills inside text, and takes a click or Tab", async () => {
+  const { input, press, typeAt, change } = await setup();
+  typeAt("Please |now", "/");
+  const menu = await screen.findByRole("listbox");
+  expect(within(menu).getAllByRole("option").map((o) => o.querySelector("code")!.textContent))
+    .toEqual(["/report", "/company:read"]);
+  fireEvent.click(within(menu).getByText("/company:read"));
+  expect(input).toHaveValue("/company:read Please now");
+  expect(input).toHaveFocus();
+  typeAt("Please |now", "/");
+  press("ArrowDown");
+  press("Tab");
+  expect(input).toHaveValue("/company:read Please now");
+  // A leading command keeps its own menus and its arguments.
+  typeAt("/report on |", "/rea");
+  expect(screen.queryByRole("listbox")).toBeNull();
+  change("/");
+  expect(within(screen.getByRole("listbox")).getAllByRole("option")).toHaveLength(8);
+});
+
+it("replaces all of an old token and closes when the caret leaves", async () => {
+  const { input, press, typeAt } = await setup();
+  typeAt("Fix /ret|", "");
+  fireEvent.change(input, { target: { value: "Fix /rept", selectionStart: 8, selectionEnd: 8 } });
+  expect(screen.queryByRole("listbox")).toBeNull();
+  typeAt("Fix |", "/rep");
+  expect(screen.getByRole("listbox")).toBeVisible();
+  input.setSelectionRange(1, 1);
+  fireEvent.keyUp(input, { key: "ArrowLeft" });
+  expect(screen.queryByRole("listbox")).toBeNull();
+  fireEvent.change(input, { target: { value: "Fix /ret" } });
+  fireEvent.change(input, { target: { value: "Fix /rept", selectionStart: 8, selectionEnd: 8 } });
+  fireEvent.change(input, { target: { value: "Fix /report", selectionStart: 9, selectionEnd: 9 } });
+  press("Enter");
+  expect(input).toHaveValue("/report Fix ");
+});
+
+it.each([
+  ["See |", "https://rep"],
+  ["Open |", "/usr/rep"],
+  ["Open ~|", "/rep"],
+  ["Open |usr/report", "/"],
+  ["read|", "/rep"],
+  ["1|", "/rep"],
+])("leaves ordinary text alone: %s%s", async (marked, typed) => {
+  const { typeAt, change } = await setup();
+  change("/");
+  await screen.findByRole("listbox");
+  typeAt(marked, typed);
+  expect(screen.queryByRole("listbox")).toBeNull();
+});
+
+it("does not open for a pasted path", async () => {
+  const { input, change } = await setup();
+  change("/");
+  await screen.findByRole("listbox");
+  fireEvent.input(input, { inputType: "insertFromPaste", target: { value: "Open /rep" } });
+  expect(input).toHaveValue("Open /rep");
+  expect(screen.queryByRole("listbox")).toBeNull();
+});
+
+it("keeps a dismissed token literal and never runs it as a command", async () => {
+  const { input, press, typeAt, send, calls } = await setup();
+  typeAt("Explain |", "/rep");
+  await screen.findByRole("listbox");
+  press("Escape");
+  expect(input).toHaveValue("Explain /rep");
+  fireEvent.change(input, { target: { value: "Explain /report" } });
+  expect(screen.queryByRole("listbox")).toBeNull();
+  press("Enter");
+  await waitFor(() => expect(send).toHaveBeenCalledWith("Explain /report"));
+  typeAt("Explain |", "/model fast");
+  press("Enter");
+  await waitFor(() => expect(send).toHaveBeenCalledWith("Explain /model fast"));
+  expect(executions(calls)).toEqual([]);
+  // Typing the slash again asks again.
+  typeAt("Explain |", "/rep");
+  expect(screen.getByRole("listbox")).toBeVisible();
+});
+
+it("runs a picked skill once on send, with the edited text", async () => {
+  const { input, press, typeAt, send, calls } = await setup();
+  typeAt("Summarize |the week", "/rep");
+  await screen.findByRole("listbox");
+  press("Enter");
+  expect(input).toHaveValue("/report Summarize the week");
+  const edited = "/report Summarize the week and /model fast";
+  fireEvent.change(input, { target: { value: edited } });
+  expect(executions(calls)).toEqual([]);
+  press("Enter");
+  await waitFor(() => expect(send).toHaveBeenCalledTimes(1));
+  expect(send).toHaveBeenCalledWith(edited);
+  expect(executions(calls)).toEqual([
+    { surface: "tasks", company_id: COMPANY.id, task_id: "task-1", input: edited },
+  ]);
 });

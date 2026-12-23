@@ -4,6 +4,7 @@ import {
   useId,
   useRef,
   useState,
+  type ChangeEvent,
   type TextareaHTMLAttributes,
   type KeyboardEvent,
 } from "react";
@@ -15,6 +16,36 @@ import { VoiceDictateButton } from "../voice/VoiceDictateButton";
 import { commandName, filterCommands, SlashMenu } from "./SlashMenu";
 import { SlashSubPicker, usePickerOptions } from "./SlashSubPicker";
 import "../../styles/slash.css";
+
+/** A `/query` typed at the caret inside other text. `end` reaches past the caret for old tokens. */
+interface InlineToken {
+  text: string;
+  start: number;
+  caret: number;
+  end: number;
+  whole: boolean;
+}
+
+function inlineToken(
+  text: string,
+  caret: number,
+  previous: string,
+  open: InlineToken | null,
+): InlineToken | null {
+  const match = /(?:^|\s)\/([^/\s]*)$/.exec(text.slice(0, caret));
+  if (!match) return null;
+  const start = caret - match[1]!.length - 1;
+  const existed = previous.startsWith(text.slice(0, start + 1));
+  const continuing =
+    existed && open?.start === start && previous.slice(open.caret) === text.slice(caret);
+  // Nothing on the right, or an edit to an existing command, is the leading command's own menu.
+  if (start === 0 && (caret === text.length || (existed && !continuing))) return null;
+  // A new slash keeps the word it touches as prose. Returning to an old token edits all of it.
+  const whole = continuing ? open.whole : existed;
+  const right = /^\S*/.exec(text.slice(caret))![0];
+  if (right.includes("/")) return null;
+  return { text, start, caret, whole, end: whole ? caret + right.length : caret };
+}
 
 interface Props extends Omit<TextareaHTMLAttributes<HTMLTextAreaElement>, "value" | "onChange"> {
   context: SlashCatalogParams;
@@ -83,6 +114,7 @@ function CommandField({
   onRun,
   onSubmissionBlocked,
   onKeyDown,
+  onSelect,
   ...input
 }: Props) {
   const catalog = useSlashCatalog(context);
@@ -100,13 +132,26 @@ function CommandField({
   const [dismissed, setDismissed] = useState<string | null>(null);
   const [selection, setSelection] = useState<number | null>(null);
   const [chosen, setChosen] = useState<SlashEntry>();
+  const [token, setToken] = useState<InlineToken | null>(null);
+  const mutedStart = useRef<number | null>(null);
+  const nextCaret = useRef<number | null>(null);
   const match = /^\/([^/\s]*)(?:\s([\s\S]*))?$/.exec(value);
   const name = match?.[1] ?? "";
   const args = match?.[2];
   const entries = (catalog.data ?? []).filter((e) => !dock || e.kind === "skill");
   const exact = entries.find((e) => commandName(e) === name || e.qualified_name === name);
-  const picker = args !== undefined ? exact?.picker : undefined;
-  const groups = match && args === undefined ? filterCommands(entries, name) : [];
+  // Inside other text only skills are offered, and never while a command already leads.
+  const inline = token?.text === value && (token.start === 0 || !exact) ? token : null;
+  const picker = !inline && args !== undefined ? exact?.picker : undefined;
+  const query = inline ? value.slice(inline.start + 1, inline.end) : name;
+  const groups = inline
+    ? filterCommands(
+        entries.filter((e) => e.kind === "skill"),
+        query,
+      )
+    : match && args === undefined
+      ? filterCommands(entries, name)
+      : [];
   const commands = groups.flatMap((group) => group.entries);
   const choices = picker
     ? (options[picker] ?? []).filter((o) =>
@@ -116,7 +161,7 @@ function CommandField({
   const count = picker ? choices.length : commands.length;
   const preferred = picker
     ? choices.findIndex((c) => c.value === args)
-    : commands.findIndex((e) => commandName(e) === name);
+    : commands.findIndex((e) => commandName(e) === query);
   const active = selection !== null && selection < count ? selection : Math.max(0, preferred);
 
   // Keep an explicitly chosen skill bound to its original scope across assignee changes.
@@ -145,7 +190,33 @@ function CommandField({
     if (open) document.getElementById(id + active)?.scrollIntoView?.({ block: "nearest" });
   }, [id, active, open, picker]);
 
+  useLayoutEffect(() => {
+    if (nextCaret.current === null) return;
+    ref.current?.setSelectionRange(nextCaret.current, nextCaret.current);
+    nextCaret.current = null;
+  }, [value]);
+
+  function type(e: ChangeEvent<HTMLTextAreaElement>) {
+    const text = e.target.value;
+    change(text);
+    if (/^insertFrom(Paste|Drop)/.test((e.nativeEvent as InputEvent).inputType ?? "")) return;
+    const next = inlineToken(text, e.target.selectionStart, value, token);
+    if (!next) return;
+    // A dismissed slash stays literal until it is removed and typed again.
+    const muted =
+      mutedStart.current === next.start && value.startsWith(text.slice(0, next.start + 1));
+    if (muted) return;
+    mutedStart.current = null;
+    setToken(next);
+  }
+
+  function dismiss() {
+    if (inline) mutedStart.current = inline.start;
+    setDismissed(value);
+  }
+
   function change(text: string) {
+    setToken(null);
     setSelection(null);
     setDismissed(null);
     if (chosen && !text.startsWith("/" + commandName(chosen))) setChosen(undefined);
@@ -162,6 +233,15 @@ function CommandField({
     }
     const entry = commands[index]!;
     const text = "/" + commandName(entry);
+    if (inline) {
+      const before = value.slice(0, inline.start);
+      let after = value.slice(inline.end);
+      if (before.endsWith(" ") && after.startsWith(" ")) after = after.slice(1);
+      change(text + " " + before + after);
+      nextCaret.current = text.length + 1 + before.length;
+      setChosen(entry);
+      return;
+    }
     if (!tab && !entry.picker && entry.runs_without_args) {
       setDismissed(value);
       onRun(text);
@@ -182,7 +262,7 @@ function CommandField({
           ? -1
           : 0;
     if (move) setSelection((active + move + count) % count);
-    else if (key === "escape") setDismissed(value);
+    else if (key === "escape") dismiss();
     else if (key === "enter" || key === "tab") choose(active, key === "tab");
     else return onKeyDown?.(e);
     e.preventDefault();
@@ -212,7 +292,13 @@ function CommandField({
         {...input}
         ref={ref}
         value={value}
-        onChange={(e) => change(e.target.value)}
+        onChange={type}
+        onSelect={(e) => {
+          const { selectionStart, selectionEnd } = e.currentTarget;
+          if (token && (selectionStart !== token.caret || selectionEnd !== token.caret))
+            setToken(null);
+          onSelect?.(e);
+        }}
         onKeyDown={keyDown}
         role="combobox"
         aria-haspopup="listbox"
@@ -224,20 +310,6 @@ function CommandField({
           if (!e.currentTarget.parentElement?.contains(e.relatedTarget)) setDismissed(value);
         }}
       />
-      <button
-        className="slash-trigger"
-        type="button"
-        aria-label="Show slash commands"
-        aria-expanded={open}
-        aria-controls={open ? id : undefined}
-        disabled={input.disabled || input.readOnly}
-        onClick={() => {
-          change(value.startsWith("/") ? value : "/" + value);
-          ref.current?.focus();
-        }}
-      >
-        /
-      </button>
       {!hideVoice ? (
         <VoiceDictateButton
           inputRef={ref}
