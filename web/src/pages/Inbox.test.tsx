@@ -3,7 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { InboxItem, Routine } from "../api/types";
 import { INBOX_API_LEVEL, SKILLS_API_LEVEL } from "../api/serverInfo";
-import { ADA, renderInShell } from "../test/harness";
+import { ADA, COMPANY, renderInShell } from "../test/harness";
 import { InboxPage } from "./InboxPage";
 import { RoutineDetailPage } from "./RoutineDetailPage";
 
@@ -135,6 +135,472 @@ describe("Inbox screen and routine Tell me", () => {
     // Press Mark all read
     await user.click(screen.getByRole("button", { name: "Mark all read" }));
     await waitFor(() => expect(markedAll).toBe(true));
+  });
+
+  it("filters by trimmed search and kind together, can reset both, and surfaces Earlier matches directly", async () => {
+    const user = userEvent.setup();
+    await renderInShell({
+      entry: "/inbox",
+      routes: [{ path: "inbox", element: <InboxPage /> }],
+      serverApiLevel: SKILLS_API_LEVEL,
+      handlers: {
+        "agents.list": () => ({ agents: [ADA] }),
+        "inbox.list": () => ({
+          items: [
+            inboxItem({
+              id: "need-1",
+              kind: "question",
+              title: "Need quick owner input",
+              body: "Should this ship now?",
+            }),
+            inboxItem({
+              id: "read-1",
+              kind: "review",
+              title: "Release notes ready",
+              body: "Please read when you can.",
+            }),
+            inboxItem({
+              id: "earlier-1",
+              kind: "note",
+              title: "Release cleanup",
+              body: "Done and archived.",
+              read_at: Date.now() - 10_000,
+              done_at: Date.now() - 9_000,
+            }),
+          ],
+          unread_count: 2,
+          needs_count: 1,
+        }),
+      },
+    });
+
+    const search = await screen.findByRole("searchbox", { name: "Search inbox items" });
+    const kind = screen.getByRole("combobox", { name: "Filter inbox by kind" });
+
+    await user.type(search, "  release ");
+    expect(await screen.findByText("Showing 2 of 3 items.")).toBeInTheDocument();
+    expect(screen.queryByTestId("inbox-needs-list")).toBeNull();
+    const earlierActive = screen.getByTestId("inbox-earlier-active");
+    expect(within(earlierActive).getByText("Release cleanup")).toBeInTheDocument();
+    expect(screen.queryByTestId("inbox-earlier")).toBeNull();
+
+    await user.selectOptions(kind, "review");
+    expect(await screen.findByText("Showing 1 of 3 items.")).toBeInTheDocument();
+    const toRead = screen.getByTestId("inbox-toread-list");
+    expect(within(toRead).getByText("Release notes ready")).toBeInTheDocument();
+    expect(screen.queryByText("Release cleanup")).toBeNull();
+
+    await user.click(screen.getByRole("button", { name: "Reset filters" }));
+    expect(await screen.findByText("1 needs you, 1 to read.")).toBeInTheDocument();
+    expect(search).toHaveValue("");
+    expect(kind).toHaveValue("all");
+    expect(screen.getByTestId("inbox-earlier")).toBeInTheDocument();
+  });
+
+  it("shows a distinct no-matches state and keeps mark-all hidden while filtering", async () => {
+    const user = userEvent.setup();
+    const { calls } = await renderInShell({
+      entry: "/inbox",
+      routes: [{ path: "inbox", element: <InboxPage /> }],
+      serverApiLevel: SKILLS_API_LEVEL,
+      handlers: {
+        "agents.list": () => ({ agents: [ADA] }),
+        "inbox.list": () => ({
+          items: [
+            inboxItem({ id: "read-1", kind: "review", title: "Release notes" }),
+            inboxItem({ id: "old-1", kind: "note", title: "Earlier note", read_at: 1, done_at: 1 }),
+          ],
+          unread_count: 1,
+          needs_count: 0,
+        }),
+      },
+    });
+
+    const search = await screen.findByRole("searchbox", { name: "Search inbox items" });
+    await user.type(search, "zzzz-no-match");
+    expect(await screen.findByText("Showing 0 of 2 items.")).toBeInTheDocument();
+    expect(await screen.findByTestId("inbox-no-matches")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Mark all read" })).toBeNull();
+    expect(screen.queryByTestId("inbox-empty")).toBeNull();
+
+    await user.click(screen.getByRole("button", { name: "Reset filters" }));
+    expect(await screen.findByRole("button", { name: "Mark all read" })).toBeInTheDocument();
+    expect(calls.filter((c) => c.method === "inbox.mark_all_read")).toHaveLength(0);
+  });
+
+  it("keeps caught-up messaging off when filters hide pending items and only Earlier matches", async () => {
+    const user = userEvent.setup();
+    await renderInShell({
+      entry: "/inbox",
+      routes: [{ path: "inbox", element: <InboxPage /> }],
+      serverApiLevel: SKILLS_API_LEVEL,
+      handlers: {
+        "agents.list": () => ({ agents: [ADA] }),
+        "inbox.list": () => ({
+          items: [
+            inboxItem({ id: "need-1", kind: "question", title: "Need owner input", body: "Ship now?" }),
+            inboxItem({
+              id: "old-1",
+              kind: "note",
+              title: "Release cleanup",
+              body: "Archived",
+              read_at: Date.now() - 3_000,
+              done_at: Date.now() - 2_000,
+            }),
+          ],
+          unread_count: 1,
+          needs_count: 1,
+        }),
+      },
+    });
+
+    const search = await screen.findByRole("searchbox", { name: "Search inbox items" });
+    await user.type(search, "release");
+    expect(await screen.findByText("Showing 1 of 2 items.")).toBeInTheDocument();
+    expect(screen.queryByText("You are all caught up.")).toBeNull();
+    expect(screen.queryByTestId("inbox-empty")).toBeNull();
+    expect(screen.queryByTestId("inbox-needs-list")).toBeNull();
+    const earlier = screen.getByTestId("inbox-earlier-active");
+    expect(within(earlier).getByText("Release cleanup")).toBeInTheDocument();
+  });
+
+  it("does not index serialized tracker approval payload internals", async () => {
+    const user = userEvent.setup();
+    const serialized =
+      '{"integration_id":"int-1","external_key":"ENG-5","external_id":"5","external_url":"https://tracker.local/ENG-5","integration_name":"Linear","task_id":"task-1","task_number":5,"kind":"linear","action":{"type":"post_comment","body":"token zebra","comment_id":"cid-1"},"actor":"agent:agent-1"}';
+
+    await renderInShell({
+      entry: "/inbox",
+      routes: [{ path: "inbox", element: <InboxPage /> }],
+      serverApiLevel: SKILLS_API_LEVEL,
+      handlers: {
+        "agents.list": () => ({ agents: [ADA] }),
+        "inbox.list": () => ({
+          items: [
+            inboxItem({
+              id: "appr-1",
+              kind: "approval",
+              approval_id: "approval-1",
+              title: "Tracker update pending",
+              body: serialized,
+            }),
+          ],
+          unread_count: 1,
+          needs_count: 1,
+        }),
+      },
+    });
+
+    const search = await screen.findByRole("searchbox", { name: "Search inbox items" });
+    await user.type(search, "zebra");
+    expect(await screen.findByTestId("inbox-no-matches")).toBeInTheDocument();
+
+    await user.clear(search);
+    await user.type(search, "tracker update pending");
+    const needs = await screen.findByTestId("inbox-needs-list");
+    expect(within(needs).getByText("Tracker update pending")).toBeInTheDocument();
+  });
+
+  it("does not index approval bodies when approval details are missing or incomplete", async () => {
+    const user = userEvent.setup();
+    await renderInShell({
+      entry: "/inbox",
+      routes: [{ path: "inbox", element: <InboxPage /> }],
+      serverApiLevel: SKILLS_API_LEVEL,
+      handlers: {
+        "agents.list": () => ({ agents: [ADA] }),
+        "inbox.list": () => ({
+          items: [
+            inboxItem({
+              id: "appr-1",
+              kind: "approval",
+              approval_id: "approval-1",
+              title: "Tracker comment pending",
+              body: '{"kind":"tracker_write","action":{"body":"zebra token"}',
+            }),
+            inboxItem({
+              id: "appr-2",
+              kind: "approval",
+              approval_id: "approval-2",
+              title: "Deployment approval",
+              body: "please approve urgent zebra rollout",
+            }),
+          ],
+          unread_count: 2,
+          needs_count: 2,
+        }),
+        "approvals.list": ({ status }: { status?: string }) => ({
+          approvals:
+            status === "all"
+              ? [
+                  {
+                    id: "approval-2",
+                    company_id: COMPANY.id,
+                    kind: "task_status",
+                    title: "Deployment approval",
+                    status: "pending",
+                    by: "owner",
+                    requested_at: Date.now() - 5_000,
+                    decided_at: undefined,
+                    details: "",
+                    task: undefined,
+                    hire: undefined,
+                    delete: undefined,
+                  },
+                ]
+              : [],
+        }),
+      },
+    });
+
+    const search = await screen.findByRole("searchbox", { name: "Search inbox items" });
+    await user.type(search, "zebra");
+    expect(await screen.findByTestId("inbox-no-matches")).toBeInTheDocument();
+
+    await user.clear(search);
+    await user.type(search, "deployment approval");
+    const needs = await screen.findByTestId("inbox-needs-list");
+    expect(within(needs).getByText("Deployment approval")).toBeInTheDocument();
+  });
+
+  it("keeps reply drafts and details expansion when an item is hidden then shown again by filters", async () => {
+    const user = userEvent.setup();
+    await renderInShell({
+      entry: "/inbox",
+      routes: [{ path: "inbox", element: <InboxPage /> }],
+      serverApiLevel: SKILLS_API_LEVEL,
+      handlers: {
+        "agents.list": () => ({ agents: [ADA] }),
+        "skills.run_context": () => ({ used: [], recent_feedback: [] }),
+        "inbox.list": () => ({
+          items: [
+            inboxItem({
+              id: "q-1",
+              kind: "question",
+              title: "API key needed",
+              body: "Can you provide the staging key?",
+            }),
+            inboxItem({
+              id: "run-1",
+              kind: "note",
+              run_id: "run-1",
+              title: "Release checklist",
+              body: "Release checklist",
+            }),
+          ],
+          unread_count: 2,
+          needs_count: 1,
+        }),
+      },
+    });
+
+    const needs = await screen.findByTestId("inbox-needs-list");
+    const reply = within(needs).getByRole("textbox", { name: "Answer API key needed" });
+    await user.type(reply, "Use the staging token.");
+
+    const toRead = screen.getByTestId("inbox-toread-list");
+    await user.click(within(toRead).getByRole("button", { name: "Details" }));
+    expect(await within(toRead).findByTestId("run-feedback-bar")).toBeInTheDocument();
+
+    const search = screen.getByRole("searchbox", { name: "Search inbox items" });
+    await user.type(search, "release");
+    expect(screen.queryByRole("textbox", { name: "Answer API key needed" })).toBeNull();
+    expect(await screen.findByTestId("inbox-toread-list")).toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "Reset filters" }));
+    const needsAgain = await screen.findByTestId("inbox-needs-list");
+    expect(within(needsAgain).getByRole("textbox", { name: "Answer API key needed" })).toHaveValue(
+      "Use the staging token.",
+    );
+    const toReadAgain = screen.getByTestId("inbox-toread-list");
+    expect(within(toReadAgain).getByRole("button", { name: "Hide details" })).toBeInTheDocument();
+    expect(within(toReadAgain).getByTestId("run-feedback-bar")).toBeInTheDocument();
+  });
+
+  it("resets inbox filters after switching to another company", async () => {
+    const user = userEvent.setup();
+    const beta = { ...COMPANY, id: "comp-2", name: "Beta", created_at: 2, updated_at: 2 };
+
+    await renderInShell({
+      entry: "/inbox",
+      routes: [{ path: "inbox", element: <InboxPage /> }],
+      serverApiLevel: SKILLS_API_LEVEL,
+      companies: [COMPANY, beta],
+      handlers: {
+        "agents.list": () => ({ agents: [ADA] }),
+        "inbox.list": (params) => {
+          if (params.company_id === beta.id) {
+            return {
+              items: [
+                inboxItem({ id: "beta-1", kind: "review", title: "Beta launch summary", body: "Ready" }),
+              ],
+              unread_count: 1,
+              needs_count: 0,
+            };
+          }
+          return {
+            items: [
+              inboxItem({ id: "acme-1", kind: "review", title: "Acme release note", body: "Ready" }),
+            ],
+            unread_count: 1,
+            needs_count: 0,
+          };
+        },
+      },
+    });
+
+    const search = await screen.findByRole("searchbox", { name: "Search inbox items" });
+    const kind = screen.getByRole("combobox", { name: "Filter inbox by kind" });
+    await user.type(search, "acme");
+    await user.selectOptions(kind, "review");
+    expect(await screen.findByText("Showing 1 of 1 items.")).toBeInTheDocument();
+
+    await user.click(screen.getAllByRole("button", { name: "Switch company" })[0]!);
+    await user.click(await screen.findByRole("menuitem", { name: "Beta" }));
+    await waitFor(() => {
+      expect(screen.getAllByRole("button", { name: "Switch company" })[0]).toHaveTextContent("Beta");
+    });
+    const searchAfter = await screen.findByRole("searchbox", { name: "Search inbox items" });
+    const kindAfter = screen.getByRole("combobox", { name: "Filter inbox by kind" });
+    expect(searchAfter).toHaveValue("");
+    expect(kindAfter).toHaveValue("all");
+    expect(await screen.findByText("Beta launch summary")).toBeInTheDocument();
+  });
+
+  it("supports keyboard-only filtering and leaves item actions working", async () => {
+    const user = userEvent.setup();
+    const marked: string[] = [];
+    await renderInShell({
+      entry: "/inbox",
+      routes: [{ path: "inbox", element: <InboxPage /> }],
+      serverApiLevel: SKILLS_API_LEVEL,
+      handlers: {
+        "agents.list": () => ({ agents: [ADA] }),
+        "inbox.list": () => ({
+          items: [
+            inboxItem({ id: "rev-1", kind: "review", title: "Release notes", body: "Ready" }),
+            inboxItem({
+              id: "run-1",
+              kind: "failed_run",
+              title: "Compile failed",
+              run_id: "run-12",
+              task_id: undefined,
+            }),
+          ],
+          unread_count: 2,
+          needs_count: 0,
+        }),
+        "inbox.mark_read": (params) => {
+          marked.push(String(params.item_id));
+          return { marked: 1 };
+        },
+      },
+    });
+
+    const search = screen.getByRole("searchbox", { name: "Search inbox items" });
+    search.focus();
+    expect(search).toHaveFocus();
+    await user.keyboard("release");
+    expect(await screen.findByText("Showing 1 of 2 items.")).toBeInTheDocument();
+    await user.keyboard("{Tab}");
+    expect(screen.getByRole("combobox", { name: "Filter inbox by kind" })).toHaveFocus();
+    await user.keyboard("{Tab}");
+    expect(screen.getByRole("button", { name: "Reset filters" })).toHaveFocus();
+    await user.keyboard("{Enter}");
+    expect(await screen.findByText("2 to read.")).toBeInTheDocument();
+
+    const list = await screen.findByTestId("inbox-toread-list");
+    const failed = within(list).getByRole("heading", { name: "Compile failed" }).closest("li");
+    expect(failed).not.toBeNull();
+    await user.click(within(failed!).getByRole("button", { name: "Mark read" }));
+    await waitFor(() => expect(marked).toContain("run-1"));
+  });
+
+  it("keeps filtered actions scoped to visible items with correct IDs and deep links", async () => {
+    const user = userEvent.setup();
+    const answered: string[] = [];
+    const marked: string[] = [];
+    await renderInShell({
+      entry: "/inbox",
+      routes: [{ path: "inbox", element: <InboxPage /> }],
+      serverApiLevel: SKILLS_API_LEVEL,
+      handlers: {
+        "agents.list": () => ({ agents: [ADA] }),
+        "inbox.list": () => ({
+          items: [
+            inboxItem({
+              id: "q-visible",
+              kind: "question",
+              title: "Release owner",
+              body: "Who should own release?",
+            }),
+            inboxItem({
+              id: "q-hidden",
+              kind: "question",
+              title: "Budget owner",
+              body: "Who should own budget?",
+            }),
+            inboxItem({
+              id: "a-visible",
+              kind: "approval",
+              approval_id: "ap-release",
+              title: "Release exception approval",
+              read_at: 1,
+            }),
+            inboxItem({
+              id: "r-visible",
+              kind: "review",
+              title: "Release task",
+              task_id: "task-release",
+              read_at: 1,
+            }),
+            inboxItem({
+              id: "m-visible",
+              kind: "review",
+              title: "Release checklist",
+              task_id: undefined,
+            }),
+            inboxItem({
+              id: "r-hidden",
+              kind: "review",
+              title: "Budget task",
+              task_id: "task-budget",
+            }),
+          ],
+          unread_count: 5,
+          needs_count: 3,
+        }),
+        "inbox.answer": (params) => {
+          answered.push(String(params.item_id));
+          return { item: inboxItem({ id: String(params.item_id), done_at: Date.now() }) };
+        },
+        "inbox.mark_read": (params) => {
+          marked.push(String(params.item_id));
+          return { marked: 1 };
+        },
+      },
+    });
+
+    const search = await screen.findByRole("searchbox", { name: "Search inbox items" });
+    await user.type(search, "release");
+    expect(await screen.findByText("Showing 4 of 6 items.")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Mark all read" })).toBeNull();
+
+    const needs = screen.getByTestId("inbox-needs-list");
+    const approvalLink = within(needs).getByRole("link", { name: "Open approval" });
+    expect(approvalLink).toHaveAttribute("href", "/approvals/ap-release");
+    await user.type(within(needs).getByRole("textbox", { name: "Answer Release owner" }), "Ada");
+    await user.click(within(needs).getByRole("button", { name: "Send" }));
+    await waitFor(() => expect(answered).toEqual(["q-visible"]));
+
+    const earlier = screen.getByTestId("inbox-earlier-active");
+    const taskLink = within(earlier).getByRole("link", { name: "Open task" });
+    expect(taskLink).toHaveAttribute("href", "/tasks/task-release");
+
+    const toRead = screen.getByTestId("inbox-toread-list");
+    await user.click(within(toRead).getByRole("button", { name: "Mark read" }));
+    await waitFor(() => expect(marked).toEqual(["m-visible"]));
+    expect(screen.queryByText("Budget task")).toBeNull();
   });
 
   it("strips internal UUIDs and collapses long verbose items behind Details", async () => {
@@ -529,7 +995,8 @@ describe("Inbox screen and routine Tell me", () => {
     expect(earlier.querySelector("ul.inbox-list")).toHaveAttribute("data-kind", "rows");
 
     // No false "Question" label anywhere when no item has kind === "question".
-    expect(screen.queryByText("Question")).toBeNull();
+    expect(within(needsList).queryByText("Question")).toBeNull();
+    expect(within(toReadList).queryByText("Question")).toBeNull();
     expect(within(needsList).getByText("Decision")).toBeInTheDocument();
     expect(within(toReadList).getByText("Review")).toBeInTheDocument();
     expect(within(toReadList).getByText("Note")).toBeInTheDocument();
@@ -572,7 +1039,7 @@ describe("Inbox screen and routine Tell me", () => {
 
     const needsList = await screen.findByTestId("inbox-needs-list");
     expect(within(needsList).getByText("Action needed")).toBeInTheDocument();
-    expect(screen.queryByText("Question")).toBeNull();
+    expect(within(needsList).queryByText("Question")).toBeNull();
     expect(within(needsList).getByText("Start local Postgres")).toBeInTheDocument();
 
     const input = within(needsList).getByRole("textbox", { name: "Reply to Start local Postgres" });

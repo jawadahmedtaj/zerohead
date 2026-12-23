@@ -30,6 +30,8 @@ export const INBOX_KIND_LABEL: Record<InboxItemKind, string> = {
   spend_anomaly: "Spend spike",
 };
 
+export const INBOX_KIND_FILTER_OPTIONS = Object.entries(INBOX_KIND_LABEL) as [InboxItemKind, string][];
+
 export interface InboxSections {
   needsYou: InboxItem[];
   toRead: InboxItem[];
@@ -112,6 +114,25 @@ export function inboxSubtitle(needsCount: number, toReadCount: number): string {
   if (toReadCount > 0) parts.push(`${toReadCount} to read`);
   if (parts.length === 0) return "You are all caught up.";
   return `${parts.join(", ")}.`;
+}
+
+const SEARCH_UUID_RE = /\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/gi;
+
+/** Local inbox search query normalization: trim and case-fold only. */
+export function normalizeInboxSearchTerm(value: string): string {
+  return value.trim().toLowerCase();
+}
+
+/**
+ * Search text normalization for local filtering. Keeps visible words and removes UUID-like IDs,
+ * then collapses whitespace and case-folds.
+ */
+export function normalizeInboxSearchText(value: string): string {
+  return value
+    .replace(SEARCH_UUID_RE, " ")
+    .replace(/\s+/g, " ")
+    .trim()
+    .toLowerCase();
 }
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
