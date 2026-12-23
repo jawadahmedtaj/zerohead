@@ -11,6 +11,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **Graph** draws the active company as a read-only map of teams, agents, projects and tasks with their real links. Search it, filter it by status or line, pan and zoom by mouse, touch or keyboard, and open anything on its own page.
 - **Hourly run limit usage (API level 70):** Under **Runs per agent per hour** in **Settings → General**, a bar for each agent shows how many runs it has started in the last hour and, at the limit, when its next run can start (`instance.run_usage`).
+- **Skills anywhere in a message:** In Chat, Assistants, Home's quick-task box and task replies in the web app, type `/` after a space or on a new line to pick a skill. It moves to the start of the message and your text stays in order. A `/name` you do not pick is sent as written.
+
+### Changed
+
+- The `/` button beside the web app's message boxes is gone. Type `/` instead.
 
 ## [0.27.0] - 2026-12-23
 

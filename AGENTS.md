@@ -91,7 +91,9 @@ so unpriced compactions count in `/cost`), Assistants, Tasks (`## Invoked skill`
 `personal_skill_uses` logging; `confirm_agent_update: true` gate for default config updates;
 remote `/mode` rejected), and Chat Bridge (`/skills` and active-company `/<skill-slug>`
 quick-task dispatch after built-in commands, blocking personal skills and native CLI passthrough).
-Web and TUI UI wiring is pending.
+The web `SlashComposer` has no `/` button. A slash typed at a word boundary at the caret offers skills
+only, and picking one moves it to the leading `/skill` form. Unpicked inline tokens stay literal. The
+terminal opens its menu only at index 0. Browser test `web/e2e/caret-skill-picker.spec.ts`.
 
 Customizable concurrent agent run limit (`max_runs`, API level 60, `INSTANCE_SETTINGS_API_LEVEL = 60`,
 208 RPCs, zero SQLite migrations) is built: persisted in `instance.sqlite`'s `settings` table via
