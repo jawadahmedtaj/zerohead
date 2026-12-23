@@ -1,11 +1,27 @@
 ---
 title: Changelog
-description: Shipped releases of zerohead through v0.27.0, including updates to the local server, web app, terminal UI, adapters, and safety controls.
+description: Shipped releases of zerohead through v0.28.0, including updates to the local server, web app, terminal UI, adapters, and safety controls.
 seo:
   title: Changelog · zerohead
 ---
 
 Every shipped release of zerohead is signed and published at zerohead.app. By default, zerohead checks once a day for a newer release and installs it between runs without cutting active work short. Read [Updates](/docs/using-zerohead/updates) to switch to notify-only or turn checks off, or follow the [Install guide](/docs/get-started/install) to install the latest release.
+
+## 0.28.0 — 2026-12-23
+
+### Added
+
+- **Company Graph:** Open a read-only map of teams, agents, projects, and tasks with their real links. Search, filter by status or line, pan and zoom by mouse/touch/keyboard, and open items on their own pages.
+- **Hourly run usage bars** in **Settings → General** show how many runs each agent started in the last hour and, at the limit, when the next run can start. See [Settings](/docs/reference/settings).
+- **Skill picker at the caret:** In Chat, Assistants, Home's quick-task box, and task replies, type `/` after a space or on a new line to pick a skill; it moves to the start of the message and keeps your text order.
+
+### Changed
+
+- The `/` button beside web message boxes is removed. Type `/` in the message instead.
+
+### Fixed
+
+- **Stable workspace frame and independent pane scrolling:** The web app keeps the workspace frame stable while overflowing panes scroll independently across Settings, Tasks, Runs, Memory, and Skills.
 
 ## 0.27.0 — 2026-12-23
 
