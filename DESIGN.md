@@ -230,7 +230,7 @@ Use Newsreader 500 for screen titles (36–48 px, up to 56 px on Home) and the w
 ## Layout
 
 - The app uses a 232 px sidebar and a centred working column up to 760 px wide. Home expands to 1000 px. The workspace bar provides search and task creation.
-- The sidebar groups navigation, agents and setup. Projects, Runs and Spending have direct links. More contains additional screens and settings.
+- The sidebar groups navigation, agents and setup. Graph, Projects, Runs and Spending have direct links. More contains additional screens and settings.
 - Below 900 px the sidebar narrows to 206 px. Below 600 px the agent strip and bottom navigation take its place. On current servers the tabs are Home, Inbox, Chat, Tasks and More.
 - Separate rows with hairlines. Give work that needs a decision its own actions. Keep live work and spending side by side where space permits.
 - The website uses a 1320 px container, a sticky header and responsive landscape artwork. Docs use a left tree, a central reading column and an outline on the right.

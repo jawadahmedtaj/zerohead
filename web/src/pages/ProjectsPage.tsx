@@ -1,6 +1,7 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import type { FormEvent } from "react";
 import { FolderGit2, FolderOpen, Pencil, Plus } from "lucide-react";
+import { useLocation, useNavigate } from "react-router";
 import {
   useCheckEnvironment,
   useCompanySettings,
@@ -70,6 +71,22 @@ export function ProjectsPage() {
   const [gitHint, setGitHint] = useState<string | null>(null);
   const [envCheckMsg, setEnvCheckMsg] = useState<string | null>(null);
   const [formError, setFormError] = useState<string | null>(null);
+
+  // Graph sends a project's ID here: its row comes into view and takes the focus. Nothing opens.
+  const location = useLocation();
+  const navigate = useNavigate();
+  const list = useRef<HTMLDivElement | null>(null);
+  const showProject = (location.state as { showProject?: string } | null)?.showProject;
+  const loadedProjects = projectsQuery.data;
+  useEffect(() => {
+    if (!showProject || !loadedProjects) return;
+    const row = Array.from(list.current?.querySelectorAll<HTMLElement>("[data-project]") ?? []).find(
+      (el) => el.dataset.project === showProject,
+    );
+    row?.scrollIntoView?.({ block: "center" });
+    row?.focus({ preventScroll: true });
+    void navigate("/projects", { replace: true, state: null });
+  }, [showProject, loadedProjects, navigate]);
 
   const projects = projectsQuery.data ?? [];
   const recentPaths = useMemo(() => {
@@ -300,11 +317,15 @@ export function ProjectsPage() {
           }
         />
       ) : (
-        <div className="divide-y divide-[var(--border)] overflow-hidden rounded-xl border border-[var(--border)] bg-[var(--surface)]">
+        <div ref={list} className="divide-y divide-[var(--border)] overflow-hidden rounded-xl border border-[var(--border)] bg-[var(--surface)]">
           {projects.map((project) => (
             <div
               key={project.id}
-              className="flex flex-col gap-2.5 px-4 py-3.5 sm:flex-row sm:items-center sm:justify-between"
+              role="group"
+              aria-label={project.name}
+              data-project={project.id}
+              tabIndex={-1}
+              className="flex flex-col focus:bg-[var(--surface-hover)] gap-2.5 px-4 py-3.5 sm:flex-row sm:items-center sm:justify-between"
             >
               <div className="min-w-0 space-y-1">
                 <div className="flex flex-wrap items-center gap-2">

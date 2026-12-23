@@ -1,0 +1,604 @@
+/*
+ * Graph: the company as a map. Tokens only (design/tokens.css), flat, with hairlines. The drawing is
+ * SVG with presentation attributes, styled here, so it needs no inline style.
+ */
+
+/* The map fills what the window has left, and scrolls inside itself. A short window scrolls. */
+@media (min-height: 560px) {
+  .shell:has(.graph-page) {
+    height: 100dvh;
+    grid-template-rows: minmax(0, 1fr);
+  }
+  .shell:has(.graph-page) :is(.main, .main-area) {
+    min-height: 0;
+  }
+}
+.graph-page {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+}
+
+/* ---------- the head ---------- */
+.graph-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 12px 24px;
+  padding: 20px 24px 14px;
+  border-bottom: 1px solid var(--line);
+}
+.graph-title {
+  flex: 1 1 280px;
+  min-width: 0;
+}
+.graph-title .say {
+  font-size: 26px;
+}
+.graph-title .sub {
+  margin-top: 3px;
+  font-size: 14px;
+}
+.graph-tools {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.graph-search {
+  position: relative;
+}
+.graph-search .search-in {
+  height: 34px;
+  margin: 0;
+}
+.graph-results {
+  position: absolute;
+  z-index: 5;
+  top: calc(100% + 6px);
+  left: 0;
+  width: max(100%, 300px);
+  max-height: 340px;
+  overflow-y: auto;
+  padding: 6px;
+  border: 1px solid var(--line);
+  border-radius: var(--rounded-card);
+  background: var(--raised);
+}
+.graph-results p {
+  padding: 4px 8px;
+  font-size: 13px;
+  color: var(--text-muted);
+}
+.graph-kinds {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+.graph-kind {
+  height: 34px;
+  border: 1px solid var(--line);
+  cursor: pointer;
+}
+.graph-kind[aria-pressed="true"],
+.graph-kind[aria-expanded="true"] {
+  border-color: var(--field-line);
+  background: var(--current);
+  color: var(--text);
+  font-weight: 600;
+}
+.graph-kind:disabled {
+  cursor: default;
+}
+.graph-failed {
+  flex-basis: 100%;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 14px;
+  font-size: 14px;
+  color: var(--text-secondary);
+}
+
+/* ---------- the map ---------- */
+.graph-body {
+  flex: 1;
+  display: flex;
+  min-width: 0;
+  min-height: 320px;
+}
+@media (min-height: 560px) {
+  .graph-body {
+    min-height: 0;
+  }
+}
+.graph-canvas {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+}
+.graph-svg {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  cursor: grab;
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+}
+/* The reduced-motion rule gives everything a very short transition, which would hold each pan back a frame. */
+.graph-svg * {
+  transition-property: none;
+}
+.graph-svg[data-panning="true"] {
+  cursor: grabbing;
+}
+.graph-node {
+  cursor: pointer;
+  outline: none;
+}
+.graph-box {
+  fill: var(--raised);
+  stroke: var(--line);
+}
+.graph-node[data-kind="team"] .graph-box {
+  fill: var(--side);
+}
+.graph-node[data-kind="task"] .graph-box,
+.graph-node[data-kind="project"] .graph-box {
+  fill: var(--page);
+}
+.graph-node:hover .graph-box,
+.graph-node[data-near="true"] .graph-box {
+  stroke: var(--field-line);
+}
+.graph-node[aria-pressed="true"] .graph-box {
+  stroke: var(--text);
+  stroke-width: 2;
+}
+/* The box shows the focus. The app's own outline would draw a second ring. */
+.graph-svg .graph-node:focus-visible {
+  outline: none;
+}
+.graph-node:focus-visible .graph-box {
+  stroke: var(--text);
+  stroke-width: 3;
+}
+.graph-node text {
+  pointer-events: none;
+}
+.graph-name {
+  fill: var(--text);
+  font-size: 14px;
+  font-weight: 650;
+}
+.graph-second {
+  fill: var(--text-secondary);
+  font-size: 12.5px;
+}
+.graph-second[data-tone="you"] {
+  fill: var(--light);
+}
+.graph-badge {
+  fill: var(--text-secondary);
+  font-size: 12.5px;
+  font-weight: 600;
+}
+.graph-initial {
+  fill: var(--text-secondary);
+  font-size: 12px;
+  font-weight: 700;
+}
+.graph-face-disc {
+  fill: var(--current);
+}
+.graph-ring {
+  fill: none;
+  stroke-width: 1.75;
+}
+.graph-face[data-tone="alive"] .graph-ring {
+  stroke: var(--water);
+  animation: pulse-dot 2.4s ease-in-out infinite;
+}
+.graph-face[data-tone="you"] .graph-ring {
+  stroke: var(--light);
+}
+.graph-dot[data-tone="alive"] {
+  fill: var(--water);
+}
+.graph-dot[data-tone="you"] {
+  fill: var(--light);
+}
+.graph-team-mark {
+  fill: none;
+  stroke: var(--field-line);
+  stroke-dasharray: 3 2.5;
+}
+.graph-icon {
+  color: var(--text-muted);
+}
+.graph-peaks path {
+  fill: none;
+  stroke: var(--text);
+  stroke-width: 2;
+  stroke-linejoin: round;
+  stroke-linecap: round;
+}
+.graph-label path {
+  stroke: var(--line);
+}
+.graph-label text {
+  fill: var(--text-muted);
+  font-size: 13px;
+  font-weight: 600;
+}
+
+/* ---------- the lines: told apart by dash, weight and end, never by colour ---------- */
+.graph-link {
+  --graph-line: var(--field-line);
+  pointer-events: none;
+}
+.graph-link[data-state="near"] {
+  --graph-line: var(--text);
+}
+.graph-link[data-state="far"] {
+  opacity: 0.45;
+}
+.graph-line {
+  fill: none;
+  stroke: var(--graph-line);
+  stroke-width: 1.25;
+  stroke-linejoin: round;
+}
+.graph-end {
+  fill: var(--page);
+  stroke: var(--graph-line);
+  stroke-width: 1.25;
+  stroke-linejoin: round;
+}
+.graph-end[data-filled="true"] {
+  fill: var(--graph-line);
+}
+.graph-link[data-kind="member"] .graph-line {
+  stroke-dasharray: 2 3;
+}
+.graph-link[data-kind="team_under"] .graph-line,
+.graph-link[data-kind="team_inside"] .graph-line {
+  stroke-dasharray: 7 3;
+}
+.graph-link[data-kind="attached"]:not([data-state]) {
+  opacity: 0.7;
+}
+.graph-link[data-kind="attached"] .graph-line {
+  stroke-dasharray: 9 3 2 3;
+}
+.graph-link[data-kind="in_project"] .graph-line {
+  stroke-width: 1;
+}
+.graph-link[data-kind="subtask"] .graph-line {
+  stroke-dasharray: 4 2;
+}
+.graph-link[data-kind="blocks"] :is(.graph-line, .graph-end) {
+  stroke-width: 2;
+}
+.graph-link:is([data-kind="assigned"], [data-kind="subtask"]) .graph-end {
+  fill: none;
+}
+.graph-link[data-kind="assigned"] .graph-line {
+  stroke-width: 1.5;
+}
+
+.graph-zoom {
+  position: absolute;
+  right: 14px;
+  bottom: 14px;
+  display: flex;
+  align-items: center;
+  border: 1px solid var(--line);
+  border-radius: var(--rounded-control);
+  background: var(--raised);
+}
+.graph-zoom button {
+  display: grid;
+  place-items: center;
+  width: 36px;
+  height: 36px;
+  border-radius: var(--rounded-control);
+  color: var(--text-secondary);
+  cursor: pointer;
+}
+.graph-zoom button:hover {
+  background: var(--hover);
+  color: var(--text);
+}
+.graph-zoom-now {
+  min-width: 42px;
+  text-align: center;
+  font-size: 12.5px;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-muted);
+}
+
+/* ---------- the panel ---------- */
+.graph-details,
+.graph-filter-panel {
+  flex: 0 0 316px;
+  min-width: 0;
+  overflow-y: auto;
+  padding: 16px 18px 24px;
+  border-left: 1px solid var(--line);
+}
+.graph-details-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+}
+.graph-details-title {
+  min-width: 0;
+}
+.graph-details-head h2 {
+  font-size: 17px;
+  font-weight: 650;
+  line-height: 1.3;
+  overflow-wrap: anywhere;
+}
+.graph-details-kind,
+.graph-note {
+  font-size: 13px;
+  color: var(--text-muted);
+}
+.graph-close {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 34px;
+  height: 34px;
+  margin: -4px -8px 0 0;
+  border-radius: var(--rounded-control);
+  color: var(--text-secondary);
+  cursor: pointer;
+}
+.graph-close:hover {
+  background: var(--hover);
+  color: var(--text);
+}
+.graph-details-status {
+  margin-top: 6px;
+  font-size: 14px;
+  color: var(--text-secondary);
+  overflow-wrap: anywhere;
+}
+.graph-details-status[data-you="true"] {
+  color: var(--light);
+}
+.graph-fact {
+  margin-top: 6px;
+  font-size: 13.5px;
+  color: var(--text-secondary);
+  overflow-wrap: anywhere;
+}
+.graph-details-acts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 14px;
+}
+.graph-details-acts .btn {
+  gap: 7px;
+}
+.graph-neighbours {
+  margin-top: 18px;
+}
+.graph-neighbours h3 {
+  padding-bottom: 5px;
+  border-bottom: 1px solid var(--line);
+  font-size: 13.5px;
+  font-weight: 650;
+}
+.graph-neighbours .graph-note {
+  padding: 6px 0 2px;
+}
+.graph-neighbour {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  width: 100%;
+  min-height: 34px;
+  padding: 6px 8px;
+  border-radius: var(--rounded-control);
+  text-align: left;
+  cursor: pointer;
+}
+.graph-neighbours .graph-neighbour {
+  margin-inline: -8px;
+  width: calc(100% + 16px);
+}
+.graph-neighbour:hover {
+  background: var(--hover);
+}
+.graph-neighbour-name {
+  min-width: 0;
+  font-size: 14px;
+  color: var(--text);
+  overflow-wrap: anywhere;
+}
+.graph-neighbour-kind {
+  flex: none;
+  max-width: 45%;
+  font-size: 12.5px;
+  text-align: right;
+  color: var(--text-muted);
+}
+.graph-more {
+  min-height: 34px;
+  font-size: 13.5px;
+  color: var(--text-secondary);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+  cursor: pointer;
+}
+.graph-selects {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+  margin-top: 12px;
+}
+.graph-selects label {
+  display: grid;
+  gap: 5px;
+  font-size: 13px;
+  color: var(--text-secondary);
+}
+.graph-selects select {
+  width: 100%;
+  height: 34px;
+  padding: 0 8px;
+  border: 1px solid var(--field-line);
+  border-radius: var(--rounded-control);
+  background: var(--page);
+  color: var(--text);
+  font: inherit;
+  font-size: 13.5px;
+}
+.graph-key {
+  margin-top: 18px;
+}
+.graph-key legend {
+  font-size: 13.5px;
+  font-weight: 650;
+}
+.graph-key .graph-note {
+  padding-block: 3px 6px;
+}
+.graph-key label {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 32px;
+  font-size: 13.5px;
+  color: var(--text-secondary);
+  cursor: pointer;
+}
+.graph-key .filter-count {
+  margin-left: auto;
+}
+.graph-key input {
+  width: 16px;
+  height: 16px;
+  accent-color: var(--action);
+}
+.graph-sample {
+  flex: none;
+  overflow: visible;
+}
+
+/* ---------- the foot ---------- */
+.graph-foot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 12px;
+  min-height: 44px;
+  padding: 5px 24px;
+  border-top: 1px solid var(--line);
+  font-size: 13px;
+  color: var(--text-muted);
+}
+
+@media (max-width: 900px) {
+  .graph-body {
+    flex-direction: column;
+  }
+  .graph-canvas {
+    min-height: 180px;
+  }
+  .graph-details,
+  .graph-filter-panel {
+    flex: 0 1 auto;
+    max-height: 52%;
+    padding: 12px 16px 18px;
+    border-top: 1px solid var(--field-line);
+    border-left: 0;
+  }
+}
+@media (max-width: 599.98px) {
+  @media (min-height: 560px) {
+    .shell:has(.graph-page) {
+      grid-template-rows: auto minmax(0, 1fr);
+    }
+  }
+  .graph-head {
+    gap: 8px;
+    padding: 10px 14px;
+  }
+  .graph-title {
+    flex-basis: 100%;
+  }
+  .graph-title .say {
+    font-size: 20px;
+  }
+  /* With the details open, the map needs the room more than the title does. */
+  .graph-page:has(.graph-details, .graph-filter-panel) .graph-title {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+  .graph-tools {
+    width: 100%;
+  }
+  .graph-search {
+    flex: 1;
+  }
+  .graph-search .search-in {
+    width: 100%;
+    height: 44px;
+    font-size: 16px;
+  }
+  .graph-kinds {
+    flex-wrap: nowrap;
+    width: 100%;
+    overflow-x: auto;
+    padding-bottom: 2px;
+  }
+  .graph-kind,
+  .graph-foot .btn,
+  .graph-failed .btn,
+  .graph-details-acts .btn {
+    flex: none;
+    min-width: 44px;
+    height: 44px;
+  }
+  .graph-neighbour,
+  .graph-key label,
+  .graph-more {
+    min-height: 44px;
+  }
+  .graph-neighbour {
+    align-items: center;
+  }
+  .graph-close,
+  .graph-zoom button {
+    width: 44px;
+    height: 44px;
+  }
+  .graph-selects select {
+    height: 44px;
+    font-size: 16px;
+  }
+  .graph-zoom {
+    right: 8px;
+    bottom: 8px;
+  }
+  .graph-foot {
+    padding: 2px 14px;
+  }
+}

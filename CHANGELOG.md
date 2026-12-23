@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Graph** draws the active company as a read-only map of teams, agents, projects and tasks with their real links. Search it, filter it by status or line, pan and zoom by mouse, touch or keyboard, and open anything on its own page.
 - **Hourly run limit usage (API level 70):** Under **Runs per agent per hour** in **Settings → General**, a bar for each agent shows how many runs it has started in the last hour and, at the limit, when its next run can start (`instance.run_usage`).
 
 ## [0.27.0] - 2026-12-23

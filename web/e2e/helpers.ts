@@ -71,7 +71,7 @@ export async function saveDarkScreenshot(page: Page, filename: string): Promise<
 }
 
 /** Sections with a direct sidebar link. */
-const MAIN_SECTIONS = ["Home", "Tasks", "Team", "Memory", "Projects", "Spending", "Runs"];
+const MAIN_SECTIONS = ["Home", "Tasks", "Team", "Graph", "Memory", "Projects", "Spending", "Runs"];
 
 /**
  * Makes an agent through the protocol, for a test that needs one that runs a command of its own

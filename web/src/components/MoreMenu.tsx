@@ -17,6 +17,7 @@ import {
   Settings,
   Users,
   Wallet,
+  Waypoints,
 } from "lucide-react";
 import { Link, useLocation, useNavigate } from "react-router";
 import { useApi } from "../api/provider";
@@ -27,6 +28,7 @@ import { useUnsavedGuard } from "./UnsavedGuard";
 
 /** What More holds (plan/07 §3), in this order. */
 export const MORE_ITEMS = [
+  { to: "/graph", label: "Graph", icon: Waypoints, match: ["/graph"] },
   // Only on a computer that keeps routines (`ROUTINES_API_LEVEL`).
   { to: "/routines", label: "Routines", icon: Repeat, match: ["/routines"] },
   { to: "/views", label: "Views", icon: PanelsTopLeft, match: ["/views"] },
@@ -81,7 +83,7 @@ export function MoreMenu({
   const memoryInMore = hasCompanies && variant === "tab" && inboxOn;
   const teamInMore = hasCompanies && variant === "tab" && standaloneChatOn;
   const current =
-    (isMorePath(pathname) && (variant === "tab" || !/^\/(projects|budgets)(\/|$)/.test(pathname))) ||
+    (isMorePath(pathname) && (variant === "tab" || !/^\/(graph|projects|budgets)(\/|$)/.test(pathname))) ||
     (variant === "tab" && skillsCurrent) ||
     (memoryInMore && (pathname === "/memory" || pathname.startsWith("/memory/"))) ||
     (teamInMore && (pathname === "/agents" || pathname.startsWith("/agents/")));
