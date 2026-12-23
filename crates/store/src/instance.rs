@@ -39,6 +39,7 @@ pub(crate) const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/instance/0024_browser_config.sql"),
     include_str!("../migrations/instance/0025_standalone_chat_ui_blocks.sql"),
     include_str!("../migrations/instance/0026_operator_settings.sql"),
+    include_str!("../migrations/instance/0027_standalone_chat_audio_attachments.sql"),
 ];
 
 /// All of zerohead's data under one data directory.

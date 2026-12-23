@@ -9,11 +9,11 @@ import type { MediaSourceKind } from "./MediaSourceKind";
  */
 export type AttachmentsListCompanyParams = { company_id: CompanyId, kind?: AttachmentKind, 
 /**
- * When `Some(true)`, only images and videos are returned.
+ * When `Some(true)`, only images, videos and audio are returned.
  */
 media_only?: boolean, source?: MediaSourceKind, agent_id?: AgentId, 
 /**
- * When `Some(true)`, only owner uploads (`agent_id` is null) on company tasks.
+ * When `Some(true)`, only owner uploads on tasks and linked chat messages.
  */
 owner_only?: boolean, 
 /**

@@ -1,4 +1,4 @@
-//! Agent media attachments (`plan/44`, API level 44): images, videos, and rich links
+//! Agent media attachments (`plan/44`, API level 44): images, videos, audio, and rich links
 //! attached to company tasks/assistant runs or standalone chat messages.
 
 use serde::{Deserialize, Serialize};
@@ -13,6 +13,7 @@ use crate::ids::{
 pub const MAX_IMAGE_ATTACHMENT_BYTES: u64 = 10 * 1024 * 1024;
 /// Maximum size for a video attachment (50 MiB).
 pub const MAX_VIDEO_ATTACHMENT_BYTES: u64 = 50 * 1024 * 1024;
+pub const MAX_AUDIO_ATTACHMENT_BYTES: u64 = 25 * 1024 * 1024;
 /// Maximum number of attachments created by one run or standalone chat turn.
 pub const MAX_ATTACHMENTS_PER_RUN: usize = 10;
 /// Maximum total media bytes attached by one run or standalone chat turn (100 MiB).
@@ -33,6 +34,7 @@ pub const MAX_ATTACHMENT_URL_BYTES: usize = 2_048;
 pub enum AttachmentKind {
     Image,
     Video,
+    Audio,
     Link,
 }
 
@@ -162,11 +164,16 @@ pub struct StandaloneChatAttachmentsResult {
     pub attachments: Vec<Attachment>,
 }
 
-/// Starts an owner upload, optionally staged for a subsequent task or comment submission.
+/// Starts an owner upload, optionally staged for a subsequent task, comment or standalone chat submission.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[ts(export, optional_fields)]
 pub struct AttachmentsUploadStartParams {
-    pub company_id: CompanyId,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub company_id: Option<CompanyId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub chat_id: Option<StandaloneChatId>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub task_id: Option<TaskId>,
@@ -250,7 +257,7 @@ pub struct AttachmentsListCompanyParams {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub kind: Option<AttachmentKind>,
-    /// When `Some(true)`, only images and videos are returned.
+    /// When `Some(true)`, only images, videos and audio are returned.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub media_only: Option<bool>,
@@ -260,7 +267,7 @@ pub struct AttachmentsListCompanyParams {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub agent_id: Option<AgentId>,
-    /// When `Some(true)`, only owner uploads (`agent_id` is null) on company tasks.
+    /// When `Some(true)`, only owner uploads on tasks and linked chat messages.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub owner_only: Option<bool>,
@@ -286,7 +293,7 @@ pub struct AttachmentsListCompanyParams {
     pub limit: Option<u32>,
 }
 
-/// One image, video, or link in the company media library.
+/// One image, video, audio file, or link in the company media library.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[ts(export, optional_fields)]
 pub struct MediaLibraryItem {

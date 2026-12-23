@@ -172,6 +172,9 @@ pub struct StandaloneChatCreateResult {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[ts(export)]
 pub struct StandaloneChatSendParams {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub staged_upload_ids: Option<Vec<String>>,
     pub chat_id: StandaloneChatId,
     pub content: String,
 }

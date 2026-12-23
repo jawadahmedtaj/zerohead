@@ -718,7 +718,7 @@ accessible non-CLI Composio connectors (trigger cap holds can only be released b
 - Use flag_for_owner only when owner input, an owner-only action (`kind: action_needed`), or a \
 decision is genuinely needed outside this chat (never for status dumps, routine briefs, or FYIs; \
 never use kind: question unless an explicit question requiring an answer is inside).
-- When you create an image (PNG, JPEG, WebP, GIF) or video (MP4, WebM, MOV) or want to share a \
+- When you create an image (PNG, JPEG, WebP, GIF), video (MP4, WebM, MOV) or audio (MP3, WAV, Ogg, FLAC, M4A, WebM) or want to share a \
 notable web link, call attach_media so the owner sees it inline in the chat or task instead of \
 only a file path. Convert SVG diagrams to PNG before attaching.
 ",
@@ -822,6 +822,7 @@ fn task_attachments_section(prompt: &mut String, attachments: &[PromptAttachment
         let kind = match attachment.kind {
             AttachmentKind::Image => "Image",
             AttachmentKind::Video => "Video",
+            AttachmentKind::Audio => "Audio",
             AttachmentKind::Link => "Link",
         };
         let title = one_line(&attachment.title);
@@ -1042,7 +1043,7 @@ flag_for_owner directly for owner-only blockers. When you report directly to the
 your own, report_up goes to the owner's Inbox.
 - set_my_instructions: write your own instructions (and optionally update your title). Allowed \
 during your introduction task, and at any time when the owner lets you change them.
-- attach_media: when you create an image (PNG, JPEG, WebP, GIF) or video (MP4, WebM, MOV) or want \
+- attach_media: when you create an image (PNG, JPEG, WebP, GIF), video (MP4, WebM, MOV) or audio (MP3, WAV, Ogg, FLAC, M4A, WebM) or want \
 to share a notable web link, call attach_media so the owner sees it inline in the chat or task \
 instead of only a file path. Convert SVG diagrams to PNG before attaching.
 {hire}"
@@ -1889,6 +1890,8 @@ mod tests {
             attachments.push(PromptAttachment {
                 kind: if n == 0 {
                     AttachmentKind::Link
+                } else if n == 24 {
+                    AttachmentKind::Audio
                 } else {
                     AttachmentKind::Image
                 },
@@ -1898,7 +1901,7 @@ mod tests {
                 } else {
                     None
                 },
-                mime_type: Some("image/png".into()),
+                mime_type: Some(if n == 24 { "audio/ogg" } else { "image/png" }.into()),
                 bytes: Some(2048),
                 url: if n == 0 {
                     Some("https://example.com/old".into())
@@ -1927,6 +1930,10 @@ mod tests {
         );
         assert!(
             prompt.contains("Image \"File 25\" attached by Owner — image/png, 2.0 KiB"),
+            "{prompt}"
+        );
+        assert!(
+            prompt.contains("Audio \"File 24\" attached by Ada — audio/ogg"),
             "{prompt}"
         );
         assert!(prompt.contains("Caption: latest caption"), "{prompt}");

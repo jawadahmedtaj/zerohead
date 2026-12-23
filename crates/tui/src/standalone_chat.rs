@@ -1123,6 +1123,7 @@ impl StandaloneChatState {
                         Some(id) => StandaloneChatCall::Send {
                             nav_gen,
                             params: StandaloneChatSendParams {
+                                staged_upload_ids: None,
                                 chat_id: id,
                                 content: trimmed,
                             },

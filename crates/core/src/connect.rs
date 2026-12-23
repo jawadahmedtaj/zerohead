@@ -172,7 +172,9 @@ use crate::ids::{AttachmentId, DeviceId, RemoteId, StandaloneChatId, StandaloneC
 /// 65: private operator turns, reviewed plans and operator spend.
 /// 66: company-scoped saved views and owner-reviewed save_lens proposals.
 /// 67: direct company project trackers.
-pub const API_LEVEL: u32 = 67;
+/// 68: audio attachments and owner uploads in standalone chat.
+pub const API_LEVEL: u32 = 68;
+pub const AUDIO_ATTACHMENTS_API_LEVEL: u32 = 68;
 pub const TRACKERS_API_LEVEL: u32 = 67;
 pub const LENSES_API_LEVEL: u32 = 66;
 pub const OPERATOR_API_LEVEL: u32 = 65;

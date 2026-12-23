@@ -5672,6 +5672,7 @@ impl AppState {
                 crate::standalone_chat::StandaloneChatCall::Send {
                     nav_gen,
                     params: zerohead_core::StandaloneChatSendParams {
+                        staged_upload_ids: None,
                         chat_id: id,
                         content: input,
                     },
@@ -6391,6 +6392,7 @@ impl AppState {
                                     Some(id) => crate::standalone_chat::StandaloneChatCall::Send {
                                         nav_gen,
                                         params: zerohead_core::StandaloneChatSendParams {
+                                            staged_upload_ids: None,
                                             chat_id: id,
                                             content: original_input,
                                         },

@@ -382,6 +382,7 @@ async fn dedicated_personal_skills_and_slash_commands_work_against_real_server()
         .call::<_, zerohead_core::StandaloneChatSendResult>(
             "standalone_chat.send",
             &StandaloneChatSendParams {
+                staged_upload_ids: None,
                 chat_id: chat_id.clone(),
                 content: "Remember the codename is Aurora.".into(),
             },
@@ -417,6 +418,7 @@ async fn dedicated_personal_skills_and_slash_commands_work_against_real_server()
         .call::<_, zerohead_core::StandaloneChatSendResult>(
             "standalone_chat.send",
             &StandaloneChatSendParams {
+                staged_upload_ids: None,
                 chat_id: chat_id.clone(),
                 content: "/compact".into(),
             },

@@ -551,9 +551,10 @@ pub(crate) async fn resolve_chat_input(
     state: &AppState,
     p: SlashExecuteParams,
     remote: bool,
+    allow_controls: bool,
 ) -> Outcome<ChatSlashResolution> {
     let state_for_sync = state.clone();
-    match blocking(move || execute_inner(&state_for_sync, p, remote, true)).await? {
+    match blocking(move || execute_inner(&state_for_sync, p, remote, allow_controls)).await? {
         ExecuteStep::Ready {
             result,
             chat_snapshot,
@@ -783,6 +784,12 @@ fn execute_inner(
     };
     let preview = match e.kind {
         SlashKind::ModelCommand | SlashKind::SessionCommand => {
+            if !allow_controls && p.surface == SlashSurface::Chat {
+                return Err(RpcError::invalid(
+                    "Send attachments separately from chat control commands.",
+                )
+                .into());
+            }
             if !allow_controls {
                 return Err(RpcError::invalid(
                     "Use slash.execute or an existing thread or task to run control commands.",

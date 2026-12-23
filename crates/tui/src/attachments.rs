@@ -106,6 +106,7 @@ pub fn format_summary_line(att: &Attachment) -> String {
     let tag = match att.kind {
         AttachmentKind::Image => "[Image]",
         AttachmentKind::Video => "[Video]",
+        AttachmentKind::Audio => "[Audio]",
         AttachmentKind::Link => "[Link]",
     };
     let title = sanitize_terminal_text(&att.title);
@@ -458,7 +459,7 @@ mod tests {
     }
 
     #[test]
-    fn formats_image_video_and_link_summaries() {
+    fn formats_media_and_link_summaries() {
         let img = Attachment {
             id: AttachmentId::from("a1"),
             task_id: None,
@@ -480,6 +481,15 @@ mod tests {
             format_summary_line(&img),
             "[Image] Q4 Revenue (142 KB) — Generated from CSV"
         );
+
+        let audio = Attachment {
+            kind: AttachmentKind::Audio,
+            title: "Recording".into(),
+            caption: None,
+            mime_type: Some("audio/ogg".into()),
+            ..img.clone()
+        };
+        assert_eq!(format_summary_line(&audio), "[Audio] Recording (142 KB)");
 
         let link = Attachment {
             id: AttachmentId::from("a2"),

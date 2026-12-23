@@ -709,10 +709,10 @@ const TOOLS: [Tool; 50] = [
     Tool {
         name: "attach_media",
         description: "Attach an image (PNG, JPEG, WebP, GIF <= 10 MiB), video (MP4, WebM, MOV <= 50 MiB), \
-                      or http(s) link directly to a task or assistant chat turn so the owner sees it inline. \
+                      audio (MP3, WAV, Ogg, FLAC, M4A, WebM <= 25 MiB) or http(s) link directly to a task or assistant chat turn so the owner sees it inline. \
                       SVG is disallowed; rasterize SVG to PNG/WebP before attaching. Max 10 attachments and \
                       100 MiB total media per run.",
-        properties: r#"{"kind": {"type": "string", "enum": ["image", "video", "link"]}, "path": {"type": "string", "description": "Local file path for image or video."}, "url": {"type": "string", "description": "http:// or https:// URL for link."}, "title": {"type": "string", "description": "Short display title (max 200 chars)."}, "caption": {"type": "string", "description": "Optional caption (max 1000 chars)."}, "task_id": {"type": "string", "description": "Optional; defaults to the current run's task."}, "comment_id": {"type": "string", "description": "Optional comment on task_id to bind the attachment to."}}"#,
+        properties: r#"{"kind": {"type": "string", "enum": ["image", "video", "audio", "link"]}, "path": {"type": "string", "description": "Local file path for image, video or audio."}, "url": {"type": "string", "description": "http:// or https:// URL for link."}, "title": {"type": "string", "description": "Short display title (max 200 chars)."}, "caption": {"type": "string", "description": "Optional caption (max 1000 chars)."}, "task_id": {"type": "string", "description": "Optional; defaults to the current run's task."}, "comment_id": {"type": "string", "description": "Optional comment on task_id to bind the attachment to."}}"#,
         required: &["kind"],
     },
     Tool {
@@ -1936,14 +1936,13 @@ impl Caller<'_> {
                     None,
                 )
             }
-            AttachmentKind::Image | AttachmentKind::Video => {
+            AttachmentKind::Image | AttachmentKind::Video | AttachmentKind::Audio => {
                 if args.url.is_some() {
-                    return Err("image and video attachments do not accept `url`".to_owned());
+                    return Err("image, video and audio attachments do not accept `url`".to_owned());
                 }
-                let raw_path = args
-                    .path
-                    .as_deref()
-                    .ok_or_else(|| "path is required for image and video attachments".to_owned())?;
+                let raw_path = args.path.as_deref().ok_or_else(|| {
+                    "path is required for image, video and audio attachments".to_owned()
+                })?;
                 let remaining_bytes = MAX_MEDIA_BYTES_PER_RUN.saturating_sub(usage.media_bytes);
                 if remaining_bytes == 0 {
                     return Err("per-run 100 MiB media byte limit reached for this run".to_owned());

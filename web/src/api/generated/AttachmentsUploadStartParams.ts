@@ -2,9 +2,10 @@
 import type { AttachmentKind } from "./AttachmentKind";
 import type { CommentId } from "./CommentId";
 import type { CompanyId } from "./CompanyId";
+import type { StandaloneChatId } from "./StandaloneChatId";
 import type { TaskId } from "./TaskId";
 
 /**
- * Starts an owner upload, optionally staged for a subsequent task or comment submission.
+ * Starts an owner upload, optionally staged for a subsequent task, comment or standalone chat submission.
  */
-export type AttachmentsUploadStartParams = { company_id: CompanyId, task_id?: TaskId, comment_id?: CommentId, kind: AttachmentKind, title?: string, caption?: string, file_name?: string, total_bytes: number, };
+export type AttachmentsUploadStartParams = { company_id?: CompanyId, chat_id?: StandaloneChatId, task_id?: TaskId, comment_id?: CommentId, kind: AttachmentKind, title?: string, caption?: string, file_name?: string, total_bytes: number, };
