@@ -17,6 +17,16 @@
   transition: background-color 0.5s var(--ease);
 }
 
+/* Chat scrolls inside its two panes. The phone layout adds a row for the strip. */
+.shell-chat {
+  height: 100dvh;
+  grid-template-rows: minmax(0, 1fr);
+}
+.shell-chat .main,
+.shell-chat .main-area {
+  min-height: 0;
+}
+
 .shell ::selection {
   background: color-mix(in srgb, var(--light) 34%, transparent);
   color: var(--text);
