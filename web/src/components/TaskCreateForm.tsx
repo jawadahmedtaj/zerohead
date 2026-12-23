@@ -424,6 +424,7 @@ export function TaskCreateForm({
       <Field
         label="Title"
         htmlFor="task-create-title"
+        className="task-dictate-form-field"
         error={error}
         action={
           <VoiceDictateButton
@@ -452,6 +453,7 @@ export function TaskCreateForm({
       <Field
         label="Description"
         htmlFor="task-create-description"
+        className="task-dictate-form-field"
         action={
           <VoiceDictateButton
             variant="field"

@@ -66,6 +66,10 @@ async function checkChatPanes(page: Page, isPhone: boolean) {
   await messages.hover();
   await page.mouse.wheel(0, -300);
   await expect.poll(() => scrollTop(messages)).toBeLessThan(bottom);
+  if (isPhone) {
+    // Reading back hides the controls. `chat-reading.spec.ts` covers the rest of that mode.
+    await page.getByRole("button", { name: "Show message box" }).click();
+  }
   expect(await positions()).toEqual(before);
   await expectStationaryShell(page);
 

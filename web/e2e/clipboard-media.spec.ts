@@ -106,7 +106,10 @@ for (const design of ["classic", "alpine"]) {
           const task = page.getByRole("region", { name: "Task attachments" });
           await task.scrollIntoViewIfNeeded();
           await expect(task.locator("img")).toHaveCount(1);
+          // Cards load as they enter view, and on a phone the video is below the fold.
+          await task.getByText("clip.webm", { exact: true }).scrollIntoViewIfNeeded();
           await expect(task.locator("video[controls]")).toHaveCount(1);
+          await task.getByText("memo.wav", { exact: true }).scrollIntoViewIfNeeded();
           await play(task.locator("audio[controls]"));
           await transfer(task, "paste", { ...audio, name: "revision.wav" });
           await expect(task.getByText("revision.wav", { exact: true })).toBeVisible();

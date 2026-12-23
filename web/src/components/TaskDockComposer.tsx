@@ -305,7 +305,7 @@ export function TaskDockComposer({
           </div>
         ) : null}
 
-        <form className="write" onSubmit={e => { e.preventDefault(); void handleSubmit(); }}>
+        <form className="write" data-new-task={fixedAssignee ? undefined : "true"} onSubmit={e => { e.preventDefault(); void handleSubmit(); }}>
           <label className="sr-only" htmlFor={inputId}>
             {label}
           </label>
@@ -323,7 +323,7 @@ export function TaskDockComposer({
               }
             }}
             onRun={text => void handleSubmit(text)}
-          /> : <>
+          /> : <div className="task-dictate-field">
             <input
               ref={inputRef}
               id={inputId}
@@ -349,7 +349,7 @@ export function TaskDockComposer({
               disabled={isPending}
               label="Dictate task"
             />
-          </>}
+          </div>}
           <button
             type="button"
             className="dock-details"

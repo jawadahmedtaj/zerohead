@@ -270,6 +270,16 @@ For a first message with files, create an empty chat before staging. Run
 `cargo test -p zerohead-server --test attachments` and, after building,
 `pnpm --dir web e2e e2e/clipboard-media.spec.ts`.
 
+Phone Chat and New task dictation (web only, no API level). Below 600 px a conversation has one row
+above and one below the messages (`web/src/styles/chat.css`), with the model and company behind
+the sliders button. `web/src/lib/useReadingMode.ts` hides the shell's top, the chat header and the
+composer while the owner reads back. Only a scroll that follows a wheel, touch or key may start it,
+and only with enough room to keep the messages still, so test with real input. The composer stays
+mounted, because a draft, queued files and a recording live in it. The New task microphone moves
+inside its field with CSS alone (`voice.css`), since a second button would end a recording when the
+layout changes. After building, run `pnpm --dir web e2e chat-reading.spec.ts
+new-task-dictation.spec.ts` (`web/e2e/mockVoice.ts` answers the voice calls).
+
 ## Repo layout
 
 | Path | Contents |
