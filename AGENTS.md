@@ -253,8 +253,11 @@ New media uses `images/`, `videos/` and `audio/` under the attachments directory
 legacy names. Audio is capped at 25 MiB. `attachments.upload_start` takes exactly one company or
 chat ID. Chat parts stay in `<data dir>/.chat-uploads/` until `standalone_chat.send` claims them.
 Place files inside turn admission, commit the user message and its attachments together, and
-keep paths out of stored transcripts. Control commands do not take uploads. Run
-`cargo test -p zerohead-server --test attachments`.
+keep paths out of stored transcripts. Control commands do not take uploads. Web pickers, drops
+and pastes share `MediaUploads.tsx` and `clipboardMedia.ts`. Gate audio and chat uploads at 68.
+For a first message with files, create an empty chat before staging. Run
+`cargo test -p zerohead-server --test attachments` and, after building,
+`pnpm --dir web e2e e2e/clipboard-media.spec.ts`.
 
 ## Repo layout
 

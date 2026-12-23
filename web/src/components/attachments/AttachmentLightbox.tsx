@@ -18,7 +18,7 @@ export interface AttachmentLightboxProps {
 }
 
 const FOCUSABLE_SELECTOR =
-  'a[href], video[controls], button:not([disabled]), textarea:not([disabled]), input:not([disabled]), select:not([disabled]), [tabindex]:not([tabindex="-1"])';
+  'a[href], video[controls], audio[controls], button:not([disabled]), textarea:not([disabled]), input:not([disabled]), select:not([disabled]), [tabindex]:not([tabindex="-1"])';
 
 export function AttachmentLightbox({
   images,
@@ -31,7 +31,7 @@ export function AttachmentLightbox({
   const dialogRef = useRef<HTMLDivElement | null>(null);
   const current = images[index];
   const isVideo = current?.kind === "video";
-  const navLabel = images.some((item) => item.kind === "video") ? "attachment" : "image";
+  const navLabel = images.some((item) => item.kind !== "image") ? "attachment" : "image";
   const hasMultiple = images.length > 1;
   const [imgFailed, setImgFailed] = useState(false);
 
@@ -69,7 +69,7 @@ export function AttachmentLightbox({
         onClose();
       } else if (hasMultiple && (event.key === "ArrowLeft" || event.key === "ArrowRight")) {
         if (event.target instanceof Element &&
-            event.target.closest("video, input, textarea, select, button, [contenteditable]")) return;
+            event.target.closest("video, audio, input, textarea, select, button, [contenteditable]")) return;
         event.preventDefault();
         const step = event.key === "ArrowLeft" ? -1 : 1;
         onIndexChange((index + step + images.length) % images.length);
@@ -145,7 +145,7 @@ export function AttachmentLightbox({
             type="button"
             className="attachment-btn"
             onClick={onClose}
-            aria-label={isVideo ? "Close video preview" : "Close image preview"}
+            aria-label={`Close ${current.kind} preview`}
           >
             <X size={16} aria-hidden="true" />
             <span>Close</span>
@@ -171,7 +171,10 @@ export function AttachmentLightbox({
         )}
 
         {media.url && !imgFailed ? (
-          isVideo ? (
+          current.kind === "audio" ? (
+            <audio className="attachment-audio-player" src={media.url} controls preload="metadata"
+              aria-label={current.title} onError={handleError} />
+          ) : isVideo ? (
             <video
               className="attachment-lightbox-img"
               controls

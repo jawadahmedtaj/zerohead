@@ -1,4 +1,4 @@
-import { screen } from "@testing-library/react";
+import { fireEvent, screen } from "@testing-library/react";
 import { COMPANY, renderInShell, renderWithApi as render } from "../test/harness";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
@@ -114,4 +114,23 @@ describe("TaskComments", () => {
     expect(input).not.toBeDisabled();
     expect(input).toHaveAttribute("readonly");
   });
+});
+
+it("stops file paste at the comment composer and shows limits on older computers", async () => {
+  const outer = vi.fn();
+  await renderInShell({
+    entry: "/comments", serverApiLevel: 67,
+    routes: [{ path: "comments", element: <div onPaste={outer}>
+      <TaskComments companyId={COMPANY.id} comments={[]} agentsById={new Map()} onAddComment={vi.fn()} />
+    </div> }],
+    handlers: {},
+  });
+  const input = await screen.findByLabelText("Add a comment");
+  expect(screen.getByLabelText("Attach to comment").getAttribute("accept")).not.toContain("audio/");
+  fireEvent.paste(input, { clipboardData: { files: [new File(["x"], "note.mp3"), new File(["y"], "map.png")] } });
+  expect(outer).not.toHaveBeenCalled();
+  expect(screen.getByRole("alert")).toHaveTextContent("Update zerohead");
+  expect(screen.getByRole("button", { name: "Remove map.png" })).toBeEnabled();
+  expect(fireEvent.paste(input, { clipboardData: { items: [{ kind: "string" }] } })).toBe(true);
+  expect(outer).toHaveBeenCalledOnce();
 });

@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 import { ApiProvider } from "../../api/provider";
@@ -223,5 +223,33 @@ describe("AttachmentGallery & SafeMarkdown security", () => {
 
     clearAttachmentMediaCache();
     expect(URL.revokeObjectURL).toHaveBeenCalledWith("blob:http://localhost/test-blob-1");
+  });
+
+  it.each([false, true])("plays audio via blob and reuses it in the lightbox (hosted=%s)", async (hosted) => {
+    const recording: Attachment = { id: "audio", title: "Meeting", kind: "audio", bytes: 3, created_at: 1 };
+    const client = makeClient(async () => ({
+      data_base64: "YWJj", mime_type: "audio/wav", bytes_read: 3, total_bytes: 3, done: true,
+    }));
+    const { container } = renderWithApi(
+      <AttachmentGallery attachments={[recording, sampleImage1]} scope={{ chatId: "ch" }} />,
+      { hosted, client },
+    );
+    const audio = await screen.findByLabelText("Meeting") as HTMLAudioElement;
+    expect(audio).toBe(container.querySelector("audio[controls]"));
+    expect(audio.src).toMatch(/^blob:/);
+    audio.pause = vi.fn();
+    fireEvent.click(screen.getByRole("button", { name: "Preview" }));
+    const modal = screen.getByRole("dialog");
+    expect(await within(modal).findByLabelText("Meeting")).toHaveAttribute("src", audio.src);
+    fireEvent.keyDown(modal.querySelector("audio")!, { key: "ArrowLeft" });
+    expect(modal).toHaveAccessibleName("Meeting");
+    if (hosted) {
+      expect(fetch).not.toHaveBeenCalled();
+      expect(client.rpc).toHaveBeenCalledWith("attachments.read", {
+        chat_id: "ch", attachment_id: "audio", offset: 0, limit: 524288,
+      });
+    } else {
+      expect(fetch).toHaveBeenCalledWith("/api/attachments/chat/ch/audio", expect.objectContaining({ credentials: "same-origin" }));
+    }
   });
 });

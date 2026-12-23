@@ -159,6 +159,7 @@ describe("Media", () => {
     const company_id = COMPANY.id;
     await user.click(screen.getByText("Images"));
     expect(list).toHaveBeenLastCalledWith({ company_id, kind: "image" });
+    expect(screen.queryByText("Audio")).toBeNull();
     await user.click(screen.getByText("Videos"));
     expect(list).toHaveBeenLastCalledWith({ company_id, kind: "video" });
     await user.click(screen.getByText("Links & media"));
@@ -253,4 +254,21 @@ describe("Media", () => {
     expect(!!within(menu).queryByRole("menuitem", { name: "Media" })).toBe(level === 52);
     expect(list).toHaveBeenCalledTimes(level === 52 ? 1 : 0);
   });
+});
+
+it("filters audio and plays a recording in the library and preview", async () => {
+  const user = userEvent.setup();
+  const recording = { ...photo, attachment: { ...photo.attachment, kind: "audio", title: "Voice memo" } };
+  vi.mocked(fetch).mockResolvedValue(new Response(null, { status: 200 }));
+  const { calls } = await setup({
+    "attachments.list_company": ({ kind }) => kind === "audio"
+      ? { items: [recording], total_count: 1 } : { items: [], total_count: 0 },
+  }, 68);
+  await user.click(await screen.findByRole("button", { name: "Audio" }));
+  expect(calls).toContainEqual({ method: "attachments.list_company", params: { company_id: COMPANY.id, kind: "audio" } });
+  const player = await screen.findByLabelText("Voice memo");
+  expect(player.matches("audio[controls]")).toBe(true);
+  expect(player).toHaveAttribute("src", "blob:preview");
+  await user.click(screen.getByRole("button", { name: "Open audio: Voice memo" }));
+  expect(await within(screen.getByRole("dialog")).findByLabelText("Voice memo")).toHaveAttribute("controls");
 });

@@ -35,7 +35,7 @@ export function TaskComments({
   listOnly = false,
   onAddComment,
 }: TaskCommentsProps) {
-  const media = useMediaUploads(companyId);
+  const media = useMediaUploads({ companyId });
   const sending = useRef(false);
   const commentRef = useRef<HTMLTextAreaElement>(null);
   const [pending, setPending] = useState(false);
@@ -155,7 +155,7 @@ export function TaskComments({
       )}
 
       {listOnly ? null : (
-        <form {...media.dropTarget(submitting)} onSubmit={handleSubmit} className="space-y-2 pt-1">
+        <form {...media.mediaTarget(submitting)} onSubmit={handleSubmit} className="space-y-2 pt-1">
           <label htmlFor="task-comment-input" className="sr-only">
             Add a comment
           </label>

@@ -137,8 +137,8 @@ export function TaskDetailPage() {
   const knownAgents = useKnownAgents(activeCompanyId).data;
   const projectsQuery = useProjects(activeCompanyId);
   const commentsQuery = useTaskComments(activeCompanyId, taskId ?? null);
-  const taskMedia = useMediaUploads(activeCompanyId, taskId);
-  const commentMedia = useMediaUploads(activeCompanyId, taskId);
+  const taskMedia = useMediaUploads({ companyId: activeCompanyId, taskId });
+  const commentMedia = useMediaUploads({ companyId: activeCompanyId, taskId });
   const attachmentsQuery = useTaskAttachments(activeCompanyId, taskId ?? null);
   const taskAttachments = useMemo(
     () => attachmentsQuery.data ?? [],
@@ -753,7 +753,7 @@ export function TaskDetailPage() {
       ) : null}
       <MediaUploads queue={commentMedia} label="Attach to comment" disabled={dockPending} />
       {slash.feedback}
-      <form className="write" {...commentMedia.dropTarget(dockPending)} onSubmit={(e) => { e.preventDefault(); void send(); }}>
+      <form className="write" {...commentMedia.mediaTarget(dockPending)} onSubmit={(e) => { e.preventDefault(); void send(); }}>
         <label className="sr-only" htmlFor="task-write">
           {label}
         </label>
@@ -792,8 +792,9 @@ export function TaskDetailPage() {
     </>
   );
 
+  const taskDrop = taskMedia.mediaTarget(false, true);
   return (
-    <div className="home task-page" {...taskMedia.dropTarget(false, true)}>
+    <div className="home task-page" onDragOver={taskDrop.onDragOver} onDrop={taskDrop.onDrop}>
       <div className="home-body">
         <div className="task-grid">
           <header className="task-head" ref={headRef}>
@@ -1104,7 +1105,7 @@ export function TaskDetailPage() {
             ) : null}
 
             {taskMedia.enabled && (
-              <section aria-label="Task attachments">
+              <section aria-label="Task attachments" tabIndex={0} onPaste={taskDrop.onPaste}>
                 <MediaUploads queue={taskMedia} label="Attach media" immediate />
                 <AttachmentGallery
                   attachments={taskAttachments.filter((a) => !a.comment_id && !a.run_id)}

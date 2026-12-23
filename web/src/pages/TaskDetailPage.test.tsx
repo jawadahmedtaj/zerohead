@@ -1000,3 +1000,35 @@ it("promotes only after explicit confirmation and sends the assignment together"
   await user.click(screen.getByRole("button", { name: "Confirm delegation" }));
   expect(changes).toEqual([expect.objectContaining({ kind: "work", assignee_agent_id: ADA.id })]);
 });
+
+it("pastes directly on the task but stages comment media exactly once", async () => {
+  const task = { ...TASK_1, assignee_agent_id: null };
+  const { calls } = await renderInShell({
+    entry: "/tasks/task-1", serverApiLevel: 68,
+    routes: [{ path: "tasks/:taskId", element: <TaskDetailPage /> }],
+    handlers: {
+      "tasks.get": () => ({ task }),
+      "tasks.comments": () => ({ comments: [] }),
+      "tasks.comment": ({ body }) => ({ comment: { id: "c", task_id: task.id, author: "user", body, created_at: 3 } }),
+      "attachments.upload_start": ({ file_name }) => ({ upload_id: file_name, chunk_size: 512 }),
+      "attachments.upload_chunk": () => ({ received_bytes: 1 }),
+      "attachments.upload_finish": () => ({
+        attachment: { id: "f", kind: "image", title: "reference", task_id: task.id, created_at: 2 },
+      }),
+    },
+  });
+  const input = await screen.findByLabelText("Write a comment on this task");
+  const starts = () => calls.filter((call) => call.method === "attachments.upload_start");
+  fireEvent.paste(input, { clipboardData: { files: [new File(["x"], "comment.wav")] } });
+  expect(starts()).toHaveLength(0);
+  fireEvent.paste(screen.getByRole("region", { name: "Task attachments" }), {
+    clipboardData: { files: [new File(["y"], "reference.png")] },
+  });
+  await waitFor(() => expect(calls.some((call) => call.method === "attachments.upload_finish")).toBe(true));
+  fireEvent.change(input, { target: { value: "Listen" } });
+  fireEvent.click(screen.getByRole("button", { name: "Send the comment" }));
+  await waitFor(() => expect(calls.find((call) => call.method === "tasks.comment")?.params)
+    .toMatchObject({ body: "Listen", staged_upload_ids: ["comment.wav"] }));
+  expect(starts().map(({ params }) => [params.file_name, params.task_id]))
+    .toEqual([["reference.png", task.id], ["comment.wav", undefined]]);
+});

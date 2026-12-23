@@ -39,7 +39,7 @@
 .media-filters input,
 .media-filters select {
   max-width: 100%;
-  height: 34px;
+  height: 44px;
   border: 1px solid var(--field-line);
   border-radius: var(--rounded-control);
   background: var(--page);
@@ -128,10 +128,44 @@
   padding-top: 8px;
   justify-content: space-between;
 }
-@media (max-width: 599px) {
-  .media-filters input,
-  .media-filters select,
-  .media-filters .filter {
-    height: 44px;
-  }
+
+.media-uploads .btn,
+.media-uploads .icon-btn,
+.media-filters .filter,
+.media-filters .btn,
+.media-tile .btn {
+  min-width: 44px;
+  min-height: 44px;
+}
+.media-chip span {
+  flex: 1;
+  min-width: 0;
+}
+.media-audio {
+  display: grid;
+  gap: 8px;
+  padding: 8px;
+  min-height: 122px;
+  background: var(--raised);
+  border-radius: var(--rounded-card);
+}
+.media-audio .btn {
+  justify-self: start;
+  gap: 8px;
+}
+.media-audio audio {
+  width: 100%;
+  min-width: 0;
+}
+.chat-owner:has(.attachment-gallery) {
+  width: min(32rem, 85%);
+  min-width: 0;
+}
+.chat-owner .attachment-gallery:first-child {
+  margin-top: 0;
+}
+/* The Alpine owner bubble uses pine, but its media cards have the raised surface. */
+.chat-owner .attachment-gallery {
+  color: var(--text);
+  --text-muted: var(--text-secondary);
 }

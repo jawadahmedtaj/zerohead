@@ -1,34 +1,43 @@
 import { useQueryClient } from "@tanstack/react-query";
 import { Paperclip, X } from "lucide-react";
-import { useEffect, useRef, useState, type DragEvent } from "react";
+import { useLayoutEffect, useRef, useState, type ClipboardEvent, type DragEvent } from "react";
 import { applyTaskAttachmentCreated } from "../../api/events";
 import { useApi } from "../../api/provider";
-import { hasMediaLibrary } from "../../api/serverInfo";
-import { abortAttachmentUpload, classifyUploadFile, MEDIA_ACCEPT, stageTaskAttachment, uploadTaskAttachment } from "../../lib/attachmentUpload";
+import { hasAudioAttachments, hasMediaLibrary, hasStandaloneChatUploads } from "../../api/serverInfo";
+import {
+  abortAttachmentUpload, MEDIA_ACCEPT, VISUAL_MEDIA_ACCEPT, stageStandaloneChatAttachment,
+  stageTaskAttachment, uploadTaskAttachment,
+} from "../../lib/attachmentUpload";
+import { clipboardMedia, validateMediaBatch } from "../../lib/clipboardMedia";
 import { formatErrorMessage } from "../../lib/errors";
 import { formatAttachmentBytes } from "../../lib/useAttachmentMedia";
 import "../../styles/media.css";
-
-/** Matches the server's concurrent staged-upload cap (`MAX_CONCURRENT_UPLOADS = 16`). */
-export const MAX_STAGED_FILES_PER_BATCH = 16;
 
 interface Progress {
   file: File;
   percent: number;
 }
 
-/** Uploads task files immediately or stages files for an atomic task/comment submission. */
-export function useMediaUploads(companyId?: string | null, taskId?: string) {
+type UploadScope = { companyId?: string | null; taskId?: string } | { chatId: string | undefined };
+
+/** Queue locally until submission, except for files added directly to an existing task. */
+export function useMediaUploads(scope: UploadScope) {
+  const chat = "chatId" in scope;
+  const companyId = chat ? undefined : scope.companyId;
+  const taskId = chat ? undefined : scope.taskId;
+  const chatId = chat ? scope.chatId : undefined;
   const { client, connection, getSwitchGen } = useApi();
   const generation = getSwitchGen();
   const cache = useQueryClient();
-  const enabled = Boolean(companyId) && hasMediaLibrary(connection.server);
+  const audio = hasAudioAttachments(connection.server);
+  const enabled = chat ? hasStandaloneChatUploads(connection.server)
+    : Boolean(companyId) && hasMediaLibrary(connection.server);
   const [files, setFiles] = useState<File[]>([]);
   const [progress, setProgress] = useState<Progress | null>(null);
   const [errors, setErrors] = useState<string[]>([]);
   const active = useRef<AbortController | null>(null);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     setFiles([]);
     setProgress(null);
     setErrors([]);
@@ -36,7 +45,7 @@ export function useMediaUploads(companyId?: string | null, taskId?: string) {
       active.current?.abort();
       active.current = null;
     };
-  }, [companyId, taskId, client]);
+  }, [companyId, taskId, chatId, client, generation]);
 
   async function upload(id: string, batch: File[]): Promise<boolean> {
     if (!batch.length) return true;
@@ -71,9 +80,9 @@ export function useMediaUploads(companyId?: string | null, taskId?: string) {
     return failures.length === 0;
   }
 
-  async function submitStaged<T>(submit: (ids?: string[]) => Promise<T>): Promise<T> {
+  async function submitStaged<T>(submit: (ids?: string[]) => Promise<T>, targetChatId = chatId): Promise<T> {
     if (!files.length) return submit();
-    if (!enabled || !companyId || active.current || generation !== getSwitchGen()) {
+    if (!enabled || active.current || generation !== getSwitchGen()) {
       throw new Error("Could not start the queued uploads.");
     }
     const controller = new AbortController();
@@ -82,12 +91,19 @@ export function useMediaUploads(companyId?: string | null, taskId?: string) {
     try {
       for (const file of files) {
         setProgress({ file, percent: 0 });
-        ids.push(await stageTaskAttachment({
-          client, companyId, file, signal: controller.signal,
-          onProgress: (sent, total) => {
+        const options = {
+          client, file, signal: controller.signal,
+          onProgress: (sent: number, total: number) => {
             if (!controller.signal.aborted) setProgress({ file, percent: Math.floor(100 * sent / total) });
           },
-        }));
+        };
+        if (chat && targetChatId) {
+          ids.push(await stageStandaloneChatAttachment({ ...options, chatId: targetChatId }));
+        } else if (companyId) {
+          ids.push(await stageTaskAttachment({ ...options, companyId }));
+        } else {
+          throw new Error("Choose a chat before attaching files.");
+        }
       }
       if (controller.signal.aborted || generation !== getSwitchGen()) throw new Error("Upload cancelled.");
       setProgress(null);
@@ -109,34 +125,26 @@ export function useMediaUploads(companyId?: string | null, taskId?: string) {
     }
   }
 
-  function add(selection: FileList, immediate = false) {
-    const valid: File[] = [];
-    const rejected: string[] = [];
-    for (const file of Array.from(selection)) {
-      const result = classifyUploadFile(file);
-      if (result.ok) valid.push(file);
-      else rejected.push(file.name + " — " + result.error);
-    }
-    if (immediate && taskId) {
-      setErrors(rejected);
-      void upload(taskId, valid);
-      return;
-    }
-    const available = Math.max(0, MAX_STAGED_FILES_PER_BATCH - files.length);
-    const accepted = valid.slice(0, available);
-    const overflow = valid.length - accepted.length;
-    if (overflow > 0) {
-      rejected.push(
-        `At most ${MAX_STAGED_FILES_PER_BATCH} files can be attached to one submission (${overflow} skipped).`,
-      );
-    }
+  function add(selection: FileList | File[], immediate = false) {
+    if (!enabled || active.current) return;
+    const { accepted, rejected } = validateMediaBatch(selection, files.length, audio);
     setErrors(rejected);
-    if (accepted.length) setFiles((prev) => [...prev, ...accepted]);
+    if (immediate && taskId) void upload(taskId, accepted);
+    else if (accepted.length) setFiles((prev) => [...prev, ...accepted]);
   }
 
-  function dropTarget(disabled: boolean, immediate = false) {
+  function mediaTarget(disabled: boolean, immediate = false) {
     if (!enabled) return {};
     return {
+      onPaste(event: ClipboardEvent) {
+        if (event.defaultPrevented) return;
+        const files = clipboardMedia(event.clipboardData);
+        if (!files.length) return;
+        event.stopPropagation();
+        if (disabled || active.current) return;
+        event.preventDefault();
+        add(files, immediate);
+      },
       onDragOver(event: DragEvent) {
         if (event.dataTransfer.types.includes("Files")) event.preventDefault();
       },
@@ -150,7 +158,7 @@ export function useMediaUploads(companyId?: string | null, taskId?: string) {
   }
 
   return {
-    enabled, files, errors, progress, add, submitStaged, dropTarget,
+    enabled, audio, files, errors, progress, add, submitStaged, mediaTarget,
     cancel: () => active.current?.abort(),
     remove: (index: number) => setFiles((prev) => prev.filter((_, i) => i !== index)),
   };
@@ -168,9 +176,9 @@ export function MediaUploads({
   const { enabled, files, errors, progress } = queue;
   if (!enabled) return null;
   return (
-    <div className="media-uploads" {...queue.dropTarget(disabled, immediate)}>
+    <div className="media-uploads" {...queue.mediaTarget(disabled, immediate)}>
       <input
-        hidden type="file" multiple accept={MEDIA_ACCEPT} ref={picker}
+        hidden type="file" multiple accept={queue.audio ? MEDIA_ACCEPT : VISUAL_MEDIA_ACCEPT} ref={picker}
         aria-label={label} disabled={disabled || !!progress}
         onChange={(event) => {
           if (event.target.files) queue.add(event.target.files, immediate);
@@ -183,9 +191,12 @@ export function MediaUploads({
           <button type="button" className="btn btn-plain" onClick={queue.cancel}>Cancel upload</button>
         </div>
       ) : (
-        <button type="button" className="btn" disabled={disabled} onClick={() => picker.current?.click()}>
-          <Paperclip className="icon" aria-hidden="true" />{label}
-        </button>
+        <>
+          <button type="button" className="btn" disabled={disabled} onClick={() => picker.current?.click()}>
+            <Paperclip className="icon" aria-hidden="true" />{label}
+          </button>
+          {!files.length && <span>Paste or drop {queue.audio ? "images, video or audio" : "images or video"}</span>}
+        </>
       )}
       {files.map((file, index) => (
         <div className="media-chip" key={index}>

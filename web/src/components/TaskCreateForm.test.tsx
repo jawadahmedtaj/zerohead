@@ -1078,3 +1078,28 @@ it("hides agent options and drops inherited settings for an owner todo", async (
   expect(params).not.toHaveProperty("assignee_agent_id");
   expect(params).not.toHaveProperty("project_id");
 });
+
+it("stages media from both task fields and keeps ordinary paste native", async () => {
+  const onSubmit = vi.fn().mockResolvedValue(EXISTING_TASKS[0]);
+  await renderInShell({
+    entry: "/create", serverApiLevel: 68,
+    routes: [{ path: "create", element: <TaskCreateForm companyId={COMPANY.id}
+      agents={[]} projects={[]} tasks={[]} defaultTitle="Review" onSubmit={onSubmit} /> }],
+    handlers: {
+      "attachments.upload_start": ({ file_name }) => ({ upload_id: file_name, chunk_size: 512 }),
+      "attachments.upload_chunk": () => ({ received_bytes: 1 }),
+    },
+  });
+  const title = await screen.findByLabelText("Title");
+  const user = userEvent.setup();
+  await user.click(title);
+  await user.paste(" files");
+  expect(title).toHaveValue("Review files");
+  expect(fireEvent.paste(title, { clipboardData: { files: [new File(["a"], "meeting.wav")] } })).toBe(false);
+  fireEvent.paste(screen.getByLabelText("Description"), { clipboardData: { files: [new File(["b"], "demo.mov")] } });
+  expect(screen.getByLabelText("Attach media").getAttribute("accept")).toContain("audio/wav");
+  await user.click(screen.getByRole("button", { name: "Create task" }));
+  await waitFor(() => expect(onSubmit).toHaveBeenCalledWith(expect.objectContaining({
+    title: "Review files", staged_upload_ids: ["meeting.wav", "demo.mov"],
+  })));
+});

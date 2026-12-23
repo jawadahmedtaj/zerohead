@@ -671,3 +671,13 @@ export const TRACKERS_API_LEVEL = 67;
 export function hasTrackers(server: ServerInfo | null): boolean {
   return (server?.apiLevel ?? 0) >= TRACKERS_API_LEVEL;
 }
+
+export const AUDIO_ATTACHMENTS_API_LEVEL = 68;
+
+export function hasAudioAttachments(server: ServerInfo | null): boolean {
+  return (server?.apiLevel ?? 0) >= AUDIO_ATTACHMENTS_API_LEVEL;
+}
+
+export function hasStandaloneChatUploads(server: ServerInfo | null): boolean {
+  return hasAudioAttachments(server);
+}
