@@ -585,12 +585,12 @@
 .round-fold b {
   font-weight: 650;
 }
-.said code {
+:is(p.said, .said-summary) code {
   font: 13px var(--font-code);
   color: var(--text-secondary);
   overflow-wrap: anywhere;
 }
-.said a,
+:is(p.said, .said-summary) a,
 .did a {
   text-decoration: underline;
   text-underline-offset: 2px;
@@ -598,6 +598,16 @@
 .said-full {
   display: block;
   white-space: pre-wrap;
+}
+.said-md pre {
+  overflow-wrap: normal;
+}
+.said-md + .link-btn,
+.said-full + .link-btn {
+  display: inline-flex;
+  align-items: center;
+  margin-left: 0;
+  margin-top: 6px;
 }
 .did {
   margin-top: 3px;
@@ -938,6 +948,10 @@ details[open] > summary > .fold-icon {
     display: inline-flex;
     align-items: center;
     min-height: 44px;
+  }
+  .said-md + .link-btn,
+  .said-full + .link-btn {
+    margin-top: 2px;
   }
   .pass {
     grid-template-columns: 42px minmax(0, 1fr);

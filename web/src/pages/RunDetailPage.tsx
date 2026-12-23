@@ -13,10 +13,13 @@ import {
   useRun,
   useRunLog,
   useTask,
+  useTaskAttachments,
 } from "../api/hooks";
 import { useApi } from "../api/provider";
 import { hasIndependentAgents } from "../api/serverInfo";
 import { AgentFace } from "../components/AgentFace";
+import { AttachmentGallery } from "../components/attachments/AttachmentGallery";
+import { SafeMarkdown } from "../components/memory/SafeMarkdown";
 import { RunFeedbackBar } from "../components/skills/RunFeedbackBar";
 import { ConfirmSheet } from "../components/ConfirmSheet";
 import { BrowserViewerDrawer } from "../components/browser/BrowserViewerDrawer";
@@ -89,11 +92,19 @@ export function RunDetailPage() {
   useMarkInboxReadForTarget(activeCompanyId, runId ? { run_id: runId } : {});
   const agentQuery = useAgent(activeCompanyId, run?.agent_id ?? null);
   const taskQuery = useTask(activeCompanyId, run?.task_id ?? null);
+  const attachmentsQuery = useTaskAttachments(activeCompanyId, run?.task_id ?? null);
   const approvals = useApprovals(activeCompanyId, "pending").data;
   const projects = useProjects(activeCompanyId).data;
   const connectors = useConnectors(activeCompanyId).data;
   const agent = agentQuery.data;
   const task = taskQuery.data;
+  const runAttachments = useMemo(
+    () =>
+      run && run.task_id
+        ? (attachmentsQuery.data ?? []).filter((a) => !a.comment_id && a.run_id === run.id)
+        : [],
+    [attachmentsQuery.data, run],
+  );
   // An agent that works on its own reads and writes its own memory (plan/14).
   const ownAgentId = hasIndependentAgents(connection.server) && agent?.independent ? agent.id : null;
   const memoryBase = ownAgentId ? agentMemoryBase(ownAgentId) : "/memory";
@@ -288,7 +299,7 @@ export function RunDetailPage() {
           />
 
           {lead ? (
-            <section className="lead" aria-label="Now">
+            <section className={lead.kind === "answer" ? "answer" : "lead"} aria-label="Now">
               {lead.kind === "live" ? (
                 <p className="lead-now">
                   <span className="dot" data-tone="alive" aria-hidden="true" />
@@ -324,9 +335,22 @@ export function RunDetailPage() {
                     ) : null}
                   </p>
                 </>
+              ) : lead.kind === "answer" ? (
+                <>
+                  <SafeMarkdown content={lead.text} className="answer-md" />
+                  {runAttachments.length > 0 ? (
+                    <AttachmentGallery attachments={runAttachments} scope={{ companyId }} />
+                  ) : null}
+                </>
               ) : (
                 <p className="lead-now">{lead.text}</p>
               )}
+            </section>
+          ) : null}
+
+          {lead?.kind !== "answer" && runAttachments.length > 0 ? (
+            <section className="answer" aria-label="Run attachments">
+              <AttachmentGallery attachments={runAttachments} scope={{ companyId }} />
             </section>
           ) : null}
 
