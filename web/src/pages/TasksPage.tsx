@@ -81,6 +81,7 @@ export function TasksPage() {
   const [createdTask, setCreatedTask] = useState<Task | null>(null);
   const [draft, setDraft] = useState("");
   const [grouping, setGrouping] = useState<TaskGrouping>(readTaskGrouping);
+  const [moreFiltersOpen, setMoreFiltersOpen] = useState(false);
   const [titleFilter, setTitleFilter] = useState("");
   const [priorityFilter, setPriorityFilter] = useState<TaskPriority | "">("");
   const [hierarchyFilter, setHierarchyFilter] = useState<TaskHierarchyFilter>("all");
@@ -90,6 +91,7 @@ export function TasksPage() {
   };
 
   useEffect(() => {
+    setMoreFiltersOpen(false);
     setTitleFilter("");
     setPriorityFilter("");
     setHierarchyFilter("all");
@@ -158,9 +160,15 @@ export function TasksPage() {
   const loading = allTasks === undefined && !tasksQuery.isError && !offline;
 
   const hasFilters = hasExtra || hasLocal;
-  const sentence = allTasks ? tasksSentence(counts) : null;
+  useEffect(() => {
+    if (hasFilters) setMoreFiltersOpen(true);
+  }, [hasFilters]);
+
+  const filteredEmpty = Boolean(allTasks && allTasks.length > 0 && narrowed.length === 0 && hasFilters);
+  const sentence = allTasks && !filteredEmpty ? tasksSentence(counts) : null;
   let sub: string | undefined = sentence?.sub;
   if (canPersonal && allTasks?.length === 0) sub = "Add a personal todo or give a task to an agent.";
+  if (filteredEmpty) sub = undefined;
   if (loading) sub = "Loading your tasks.";
   if (offline) sub = "Not connected to zerohead yet, so there is nothing to show.";
 
@@ -288,7 +296,11 @@ export function TasksPage() {
             </div>
           ) : null}
 
-          <details className="more-filters" open={hasFilters || undefined}>
+          <details
+            className="more-filters"
+            open={moreFiltersOpen || undefined}
+            onToggle={(e) => setMoreFiltersOpen(e.currentTarget.open)}
+          >
             <summary>
               <ChevronRight className="fold-icon" aria-hidden="true" />
               More filters{hasFilters ? " (on)" : ""}
@@ -297,8 +309,9 @@ export function TasksPage() {
               <label>
                 <span>Title or #number</span>
                 <input
+                  className="inbox-filter-input"
                   aria-label="Filter by title or number"
-                  type="text"
+                  type="search"
                   value={titleFilter}
                   onChange={(e) => setTitleFilter(e.target.value)}
                   placeholder="Title or #42"
