@@ -346,12 +346,77 @@ describe("Tasks", () => {
     const user = userEvent.setup();
     await tasks();
     await waitFor(() => expect(rows()).toHaveLength(4));
-    await user.click(screen.getByText("More filters"));
+    await user.click(screen.getByText(/More filters/));
     await user.selectOptions(screen.getByLabelText("Filter by assignee"), "__unassigned__");
     await waitFor(() => expect(rows()).toHaveLength(1));
     expect(rowOf(/Write the December changelog/)).toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "Clear filters" }));
     await waitFor(() => expect(rows()).toHaveLength(4));
+  });
+
+  it("filters by title or #number, priority and hierarchy, and updates counts before rendering", async () => {
+    const user = userEvent.setup();
+    const parent = task(26, "Launch prep", { priority: "high" });
+    const child = task(27, "Launch checklist", { parent_task_id: parent.id, priority: "low" });
+    const other = task(28, "Unrelated task", { priority: "medium" });
+    await tasks({
+      ...FULL,
+      "tasks.list": () => ({ tasks: [parent, child, other] }),
+      "approvals.list": () => ({ approvals: [] }),
+      "runs.list": () => ({ runs: [] }),
+    });
+    await waitFor(() => expect(rows()).toHaveLength(3));
+    await user.click(screen.getByText(/More filters/));
+    await user.type(screen.getByLabelText("Filter by title or number"), " launch ");
+    await waitFor(() => expect(rows()).toHaveLength(2));
+    expect(screen.getByRole("link", { name: /^Open/ })).toHaveTextContent("2");
+    await user.clear(screen.getByLabelText("Filter by title or number"));
+    await user.type(screen.getByLabelText("Filter by title or number"), "#27");
+    await waitFor(() => expect(rows()).toHaveLength(1));
+    expect(rowOf(/Launch checklist/)).toBeInTheDocument();
+    await user.selectOptions(screen.getByLabelText("Filter by priority"), "low");
+    await waitFor(() => expect(rows()).toHaveLength(1));
+    await user.selectOptions(screen.getByLabelText("Filter by hierarchy"), "top");
+    expect(await screen.findByRole("status")).toHaveTextContent("No task matches these filters.");
+    await user.selectOptions(screen.getByLabelText("Filter by hierarchy"), "subtasks");
+    await waitFor(() => expect(rows()).toHaveLength(1));
+    expect(rowOf(/Launch checklist/)).toBeInTheDocument();
+  });
+
+  it("clears URL and local filter inputs without dropping view or deep-link filters", async () => {
+    const user = userEvent.setup();
+    const { router } = await tasks(FULL, "/tasks?view=board&show=all&status=todo");
+    await screen.findByRole("region", { name: "Task board" });
+    await user.click(screen.getByText(/More filters/));
+    await user.type(screen.getByLabelText("Filter by title or number"), "pricing");
+    await user.selectOptions(screen.getByLabelText("Filter by priority"), "high");
+    await user.selectOptions(screen.getByLabelText("Filter by hierarchy"), "subtasks");
+    await user.click(screen.getByRole("button", { name: "Clear filters" }));
+    expect(screen.getByLabelText("Filter by title or number")).toHaveValue("");
+    expect(screen.getByLabelText("Filter by priority")).toHaveValue("");
+    expect(screen.getByLabelText("Filter by hierarchy")).toHaveValue("all");
+    const query = new URLSearchParams(router.state.location.search);
+    expect(query.get("view")).toBe("board");
+    expect(query.get("show")).toBe("all");
+    expect(query.get("status")).toBeNull();
+    expect(query.get("agent")).toBeNull();
+    expect(query.get("project")).toBeNull();
+  });
+
+  it("keeps local filters out of the URL and resets them when remounted", async () => {
+    const user = userEvent.setup();
+    const first = await tasks(FULL, "/tasks?show=all");
+    await waitFor(() => expect(rows()).toHaveLength(5));
+    await user.click(screen.getByText("More filters"));
+    await user.type(screen.getByLabelText("Filter by title or number"), "pricing");
+    await waitFor(() => expect(rows()).toHaveLength(2));
+    expect(first.router.state.location.search).toBe("?show=all");
+    first.router.dispose();
+    document.body.innerHTML = "";
+
+    await tasks(FULL, "/tasks?show=all");
+    await waitFor(() => expect(rows()).toHaveLength(5));
+    expect(screen.getByLabelText("Filter by title or number")).toHaveValue("");
   });
 
   it("says an agent's hold on its task, in amber words", async () => {
