@@ -15,6 +15,7 @@ import {
   Plus,
   RefreshCw,
   Users,
+  Waypoints,
   WifiOff,
   X,
 } from "lucide-react";
@@ -292,6 +293,7 @@ export function AppShell({ companies }: { companies: Company[] }) {
     isHome ||
     isStandaloneChat ||
     location.pathname === "/media" ||
+    location.pathname === "/graph" ||
     location.pathname === "/views" ||
     location.pathname.startsWith("/views/") ||
     location.pathname === "/inbox" ||
@@ -431,6 +433,11 @@ export function AppShell({ companies }: { companies: Company[] }) {
                         <NavCount count={count} words={countWords(label, count)} />
                       ) : null}
                     </NavLink>
+                    {to === "/agents" ? (
+                      <NavLink className="nav-item" to="/graph">
+                        <Waypoints className="icon" aria-hidden="true" />Graph
+                      </NavLink>
+                    ) : null}
                   </Fragment>
                 ))}
                 <NavLink className="nav-item" to="/projects">

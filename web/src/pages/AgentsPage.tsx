@@ -99,6 +99,15 @@ export function AgentsPage() {
     }
   }, [location.state, searchParams, navigate]);
 
+  // Graph opens a team here, in its sheet.
+  const openTeam = (location.state as { openTeam?: string } | null)?.openTeam;
+  useEffect(() => {
+    if (!openTeam || !teamsQuery.data) return;
+    const team = teamsQuery.data.find((t) => t.id === openTeam);
+    if (team) setTeamSheet(team);
+    void navigate("/agents", { replace: true, state: null });
+  }, [openTeam, teamsQuery.data, navigate]);
+
   const agents = state.agents;
   // The first answer of the agents' state is what the title waits for.
   const loaded = state.result !== null;

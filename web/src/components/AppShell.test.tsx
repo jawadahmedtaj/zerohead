@@ -212,6 +212,7 @@ describe("the app shell", () => {
     const menu = await screen.findByRole("menu");
     // Runs has its own shortcut in the sidebar and the directory.
     expect(within(menu).getAllByRole("menuitem").map((i) => i.textContent)).toEqual([
+      "Graph",
       "Projects",
       "Spending",
       "Connectors",
@@ -219,8 +220,8 @@ describe("the app shell", () => {
       "Approvals",
       "Settings",
     ]);
-    await waitFor(() => expect(within(menu).getByRole("menuitem", { name: "Projects" })).toHaveFocus());
-    await user.keyboard("{ArrowDown}{ArrowDown}{ArrowDown}{ArrowDown}");
+    await waitFor(() => expect(within(menu).getByRole("menuitem", { name: "Graph" })).toHaveFocus());
+    await user.keyboard("{ArrowDown}{ArrowDown}{ArrowDown}{ArrowDown}{ArrowDown}");
     expect(within(menu).getByRole("menuitem", { name: "Approvals" })).toHaveFocus();
     await user.keyboard("{Enter}");
     await waitFor(() => expect(router.state.location.pathname).toBe("/approvals"));

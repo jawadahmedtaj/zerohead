@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **Graph** draws the active company as a read-only map of teams, agents, projects and tasks with their real links. Search it, filter it by status or line, pan and zoom by mouse, touch or keyboard, and open anything on its own page.
+
 ## [0.26.1] - 2026-12-23
 
 ### Fixed

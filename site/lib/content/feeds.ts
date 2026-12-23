@@ -88,6 +88,7 @@ zerohead is a single Rust server with an embedded web app and terminal UI (\`zer
 ## Using zerohead
 
 - [Companies and agents](${site}/docs/using-zerohead/companies-and-agents): Companies, org trees, projects, and per-agent settings.
+- [Company graph](${site}/docs/using-zerohead/company-graph): A read-only map of teams, agents, projects and tasks with their real links.
 - [Interactive cards and saved views](${site}/docs/using-zerohead/agentic-gui) covers decisions, reviewed changes and live views.
 - [Command bar and Operator](${site}/docs/using-zerohead/operator) explains local search, optional inspection and costs.
 - [Tasks and runs](${site}/docs/using-zerohead/tasks-and-runs): How tasks wake agents, finite run limits, instant dock dispatch, and why nothing retries automatically.
