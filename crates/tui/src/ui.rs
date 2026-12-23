@@ -553,6 +553,10 @@ fn render_main(
         crate::connectors_ui::render(frame, inner, app, now_ms, palette);
         return;
     }
+    if app.screen == Screen::Views {
+        crate::lenses::render(frame, inner, app, palette);
+        return;
+    }
     if app.screen == Screen::Activity {
         crate::activity::render(frame, inner, app, now_ms, palette);
         return;
@@ -1538,6 +1542,7 @@ fn render_keybar(
             || app.browse.comment_armed
             || app.worktrees.is_open()
             || app.attachments_overlay.open
+            || app.ui_blocks_overlay.open
         {
             bar
         } else {
@@ -1578,6 +1583,8 @@ fn render_keybar(
         } else {
             format!("{bar}  q Quit")
         }
+    } else if app.screen == Screen::Views {
+        "j/k Move  Enter Open  r Refresh  d Delete  Esc Back".into()
     } else if app.screen == Screen::Activity {
         format!("{}  q Quit", crate::activity::keybar(app))
     } else if app.screen == Screen::Inbox {
@@ -4199,6 +4206,7 @@ mod tests {
             updated_at: 1,
         });
         app.company_data.costs = Some(vec![CostSummaryRow {
+            source: None,
             agent_id: Some(AgentId::from("a1")),
             day: None,
             cost_e7: 42_500_000,
@@ -5089,6 +5097,7 @@ mod tests {
         });
         let cost = |agent: Option<&str>, day: Option<&str>, c: i64, e: i64, tin: i64, tout: i64| {
             CostSummaryRow {
+                source: None,
                 agent_id: agent.map(AgentId::from),
                 day: day.map(str::to_owned),
                 cost_e7: c,
@@ -6855,6 +6864,7 @@ mod tests {
         // Spending: costs by agent, and incidents of both.
         app.screen = Screen::Spending;
         let cost = |agent: &str| CostSummaryRow {
+            source: None,
             agent_id: Some(AgentId::from(agent)),
             day: None,
             cost_e7: 10_000_000,

@@ -31,6 +31,8 @@ describe("what each method of the protocol does", () => {
 });
 
 it.each([
+  "lenses.list",
+  "lenses.evaluate",
   "personal_skills.list",
   "personal_skills.get",
   "personal_skills.scan",
@@ -49,6 +51,9 @@ it.each([
 });
 
 it.each([
+  "lenses.create",
+  "lenses.update",
+  "lenses.delete",
   "personal_skills.save",
   "personal_skills.delete",
   "personal_skills.undo",

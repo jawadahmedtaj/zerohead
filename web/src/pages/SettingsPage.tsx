@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, type ComponentType } from "react";
+import { lazy, Suspense, useEffect, useRef, type ComponentType } from "react";
 import { Link, Navigate, useLocation, useParams } from "react-router";
 import {
   Bell,
@@ -19,6 +19,7 @@ import {
   hasInstanceSettings,
   hasManagedBrowser,
   hasOpenRouter,
+  hasOperator,
   hasQuickCapture,
   hasOwnInstructions,
   hasSkills,
@@ -57,6 +58,7 @@ import {
 } from "../lib/settings";
 import { VoiceCard } from "./settings/VoiceCard";
 import { BrowserCard } from "./settings/BrowserCard";
+import { OperatorCard } from "./settings/OperatorCard";
 import { TrackersCard } from "./settings/TrackersCard";
 import { AgentToolsSummaryCard } from "./settings/AgentToolsSummaryCard";
 import {
@@ -96,23 +98,52 @@ export function SettingsPage({ section: propSection }: SettingsPageProps = {}) {
   const parsedParam = params.section ? parseSettingsSection(params.section) : null;
   const activeSection: SettingsSection = propSection ?? parsedParam ?? "general";
 
+  const contentRef = useRef<HTMLDivElement>(null);
+
   // Scroll anchored cards into view on deep links (e.g. /settings/tools#composio).
   // Skip while redirecting a legacy `/settings#<hash>` URL so scroll runs after mount.
+  // Re-align briefly as sibling async cards resize, stopping immediately on user interaction.
   useEffect(() => {
     if (legacyTarget || !location.hash) return;
     const id = location.hash.slice(1);
     if (!id) return;
+    let active = true;
     const scrollTarget = () => {
+      if (!active) return;
       document.getElementById(id)?.scrollIntoView?.({ block: "start" });
+    };
+    const stop = () => {
+      active = false;
     };
     scrollTarget();
     const frame =
       typeof window !== "undefined" && typeof window.requestAnimationFrame === "function"
         ? window.requestAnimationFrame(scrollTarget)
         : null;
+    const observer =
+      typeof ResizeObserver !== "undefined" && contentRef.current
+        ? new ResizeObserver(scrollTarget)
+        : null;
+    if (observer && contentRef.current) observer.observe(contentRef.current);
+    const timer = typeof window !== "undefined" ? window.setTimeout(stop, 1500) : null;
+    if (typeof window !== "undefined") {
+      window.addEventListener("wheel", stop, { passive: true, once: true });
+      window.addEventListener("pointerdown", stop, { passive: true, once: true });
+      window.addEventListener("touchstart", stop, { passive: true, once: true });
+      window.addEventListener("keydown", stop, { once: true });
+    }
     return () => {
+      active = false;
       if (frame !== null && typeof window.cancelAnimationFrame === "function") {
         window.cancelAnimationFrame(frame);
+      }
+      if (timer !== null) window.clearTimeout(timer);
+      observer?.disconnect();
+      if (typeof window !== "undefined") {
+        window.removeEventListener("wheel", stop);
+        window.removeEventListener("pointerdown", stop);
+        window.removeEventListener("touchstart", stop);
+        window.removeEventListener("keydown", stop);
       }
     };
   }, [activeSection, location.hash, legacyTarget]);
@@ -135,13 +166,23 @@ export function SettingsPage({ section: propSection }: SettingsPageProps = {}) {
     ? SETTINGS_SECTIONS
     : SETTINGS_SECTIONS.filter((item) => item.id !== "company");
 
+  const server = connection.server;
   const meta = settingsSectionMeta(activeSection);
+  const toolsSubtitle = [
+    ...(hasHarnesses(server) ? ["Agent tools"] : []),
+    ...(hasOperator(server) ? ["operator"] : []),
+    ...(hasOpenRouter(server) ? ["OpenRouter"] : []),
+    ...(hasManagedBrowser(server) ? ["browser"] : []),
+    ...(hasTrackers(server) ? ["project trackers"] : []),
+    ...(hasComposio(server) ? ["Composio"] : []),
+    ...(hasQuickCapture(server) ? ["voice"] : []),
+  ];
   const subtitle =
     activeSection === "company" && activeCompany
       ? `Policies, defaults and bundles for ${activeCompany.name}.`
-      : meta.description;
-
-  const server = connection.server;
+      : activeSection === "tools" && toolsSubtitle.length > 0
+        ? `${toolsSubtitle.slice(0, -1).join(", ")}${toolsSubtitle.length > 1 ? " and " : ""}${toolsSubtitle[toolsSubtitle.length - 1]}.`
+        : meta.description;
   const hasAutonomyCards =
     hasOwnInstructions(server) ||
     hasHireWithoutApproval(server) ||
@@ -153,6 +194,7 @@ export function SettingsPage({ section: propSection }: SettingsPageProps = {}) {
     hasWorktrees(server) || hasFallbackModels(server) || hasTemplates(server);
   const hasToolsCards =
     hasHarnesses(server) ||
+    hasOperator(server) ||
     hasManagedBrowser(server) ||
     hasTrackers(server) ||
     hasOpenRouter(server) ||
@@ -191,7 +233,7 @@ export function SettingsPage({ section: propSection }: SettingsPageProps = {}) {
             })}
           </nav>
 
-          <div className="settings-content">
+          <div ref={contentRef} className="settings-content">
             {activeSection === "general" ? (
               <div className="settings-cards">
                 <ThemeCard />
@@ -267,9 +309,10 @@ export function SettingsPage({ section: propSection }: SettingsPageProps = {}) {
               hasToolsCards ? (
                 <div className="settings-cards">
                   <AgentToolsSummaryCard />
+                  <OperatorCard />
+                  <OpenRouterCard />
                   <BrowserCard />
                   <TrackersCard />
-                  <OpenRouterCard />
                   <ComposioCard />
                   <VoiceCard />
                 </div>

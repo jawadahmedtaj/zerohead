@@ -20,8 +20,9 @@ use crate::memory_ui::{
     text_style, wrap_plain,
 };
 use crate::settings::{
-    AddKind, CHAT_VOICE_NOTES_API_LEVEL, FieldKind, Form, Load, MANAGED_BROWSER_API_LEVEL,
-    ON_THE_COMPUTER, Overlay, Section, Settings, SettingsView, TRACKERS_API_LEVEL, overview_rows,
+    CHAT_VOICE_NOTES_API_LEVEL, FieldKind, Form, Load, MANAGED_BROWSER_API_LEVEL, ON_THE_COMPUTER,
+    OPERATOR_API_LEVEL, Overlay, Section, Settings, SettingsView, TRACKERS_API_LEVEL,
+    overview_rows,
 };
 use crate::state::{AppState, ConnectionStatus, ago_words};
 use crate::theme::Palette;
@@ -104,8 +105,16 @@ pub fn render(frame: &mut Frame, area: Rect, app: &AppState, now_ms: i64, palett
         Section::ChatBridge => chat_bridge(&mut lines, s, &view, width, palette),
         Section::Browser => managed_browser(&mut lines, s, &view, width, palette),
         Section::Trackers => project_trackers(&mut lines, s, &view, width, now_ms, palette),
+        Section::Operator => operator(&mut lines, s, &view, width, palette),
     };
-    paint_scrolled(frame, area, lines, selected_row, palette);
+    if matches!(s.section, Section::Operator) {
+        let max_scroll = lines.len().saturating_sub(usize::from(area.height));
+        s.operator_max_scroll.set(max_scroll);
+        let scroll = u16::try_from(s.index.min(max_scroll)).unwrap_or(u16::MAX);
+        paint(frame, area, lines, scroll, palette);
+    } else {
+        paint_scrolled(frame, area, lines, selected_row, palette);
+    }
     match s.overlay.as_ref() {
         Some(Overlay::Confirm(confirm)) => crate::confirm::render(frame, confirm, palette),
         Some(Overlay::Form(form)) => render_form(frame, form, palette),
@@ -198,8 +207,11 @@ pub fn keybar(app: &AppState) -> String {
             "a Approval  l Localhost  d Allowlist  b Blocklist  s Stop  x Reset profile  r Reload  Esc Back"
                 .into()
         }
-        Section::Trackers if app.computers.is_remote() => "j/k Move  t Test  r Reload  Esc Back".into(),
+        Section::Trackers if app.computers.is_remote() => {
+            "j/k Move  t Test  r Reload  Esc Back".into()
+        }
         Section::Trackers => "j/k Move  s Sync now  t Test  r Reload  Esc Back".into(),
+        Section::Operator => "j/k Scroll  PgUp/PgDn Page  r Reload  Esc Back".into(),
     }
 }
 
@@ -363,6 +375,21 @@ fn overview(
                     0 => "none connected".into(),
                     1 => "1 connected".into(),
                     n => format!("{n} connected"),
+                })
+                .unwrap_or_default(),
+            Section::Operator => s
+                .operator
+                .data
+                .as_ref()
+                .map(|op| {
+                    if op.config.enabled {
+                        format!(
+                            "enabled · {}/{} this hour",
+                            op.turns_last_hour, op.config.max_turns_per_hour
+                        )
+                    } else {
+                        "off".into()
+                    }
                 })
                 .unwrap_or_default(),
             Section::Overview => String::new(),
@@ -1607,9 +1634,131 @@ fn project_trackers(
     selected
 }
 
+fn operator_adapter_label(adapter: zerohead_core::AdapterKind) -> &'static str {
+    match adapter {
+        zerohead_core::AdapterKind::ClaudeCode => "Claude Code",
+        zerohead_core::AdapterKind::Codex => "Codex",
+        zerohead_core::AdapterKind::Opencode => "OpenCode",
+        zerohead_core::AdapterKind::Pi => "Pi",
+        zerohead_core::AdapterKind::Cursor => "Cursor",
+        zerohead_core::AdapterKind::Antigravity => "Antigravity",
+        zerohead_core::AdapterKind::Http => "HTTP",
+        zerohead_core::AdapterKind::Process => "Process",
+    }
+}
+
+fn operator(
+    lines: &mut Vec<Line<'static>>,
+    s: &Settings,
+    view: &SettingsView<'_>,
+    width: usize,
+    palette: &Palette,
+) -> usize {
+    if view.api_level < OPERATOR_API_LEVEL {
+        lines.push(muted_line(
+            "Update zerohead on this computer to view operator settings.",
+            palette,
+        ));
+        return lines.len().saturating_sub(1);
+    }
+    if load_note(lines, &s.operator, "operator settings", palette) {
+        return lines.len().saturating_sub(1);
+    }
+    let Some(info) = s.operator.data.as_ref() else {
+        return 0;
+    };
+    let status = if info.config.enabled {
+        "Enabled"
+    } else {
+        "Off"
+    };
+    lines.push(Line::from(vec![
+        Span::styled("Status: ", muted_style(palette)),
+        Span::styled(status, text_style(palette).add_modifier(Modifier::BOLD)),
+    ]));
+    let adapter = info
+        .config
+        .adapter
+        .map(operator_adapter_label)
+        .unwrap_or("Not set");
+    lines.push(text_line(
+        fit(&format!("Adapter: {adapter}"), width),
+        palette,
+    ));
+    let model = info
+        .config
+        .model
+        .as_deref()
+        .map(clean)
+        .unwrap_or_else(|| "Not set".into());
+    lines.push(text_line(fit(&format!("Model: {model}"), width), palette));
+    let effort = info
+        .config
+        .effort
+        .map(|e| e.as_str().to_owned())
+        .unwrap_or_else(|| "default".into());
+    lines.push(text_line(fit(&format!("Effort: {effort}"), width), palette));
+    lines.push(text_line(
+        fit(
+            &format!(
+                "Hourly limit: {} of {} turns used in the last hour",
+                info.turns_last_hour, info.config.max_turns_per_hour
+            ),
+            width,
+        ),
+        palette,
+    ));
+
+    let eligible: Vec<_> = info.adapters.iter().filter(|a| a.eligible).collect();
+    if !eligible.is_empty() {
+        lines.push(Line::raw(""));
+        lines.push(bold("Eligible adapters", palette));
+        for a in eligible {
+            for part in wrap_plain(
+                &format!(
+                    "{}: {}",
+                    operator_adapter_label(a.adapter),
+                    clean(&a.reason)
+                ),
+                width.max(1),
+            ) {
+                lines.push(text_line(part, palette));
+            }
+        }
+    }
+    let excluded: Vec<_> = info.adapters.iter().filter(|a| !a.eligible).collect();
+    if !excluded.is_empty() {
+        lines.push(Line::raw(""));
+        lines.push(bold("Excluded for read-only safety", palette));
+        for a in excluded {
+            for part in wrap_plain(
+                &format!(
+                    "{}: {}",
+                    operator_adapter_label(a.adapter),
+                    clean(&a.reason)
+                ),
+                width.max(1),
+            ) {
+                lines.push(muted_line(part, palette));
+            }
+        }
+    }
+
+    lines.push(Line::raw(""));
+    let note = if view.remote {
+        "Configure the operator locally on the computer in Settings → Tools & integrations → Operator."
+    } else {
+        "Configure the operator in the web app under Settings → Tools & integrations → Operator."
+    };
+    for part in wrap_plain(note, width.max(1)) {
+        lines.push(muted_line(part, palette));
+    }
+    0
+}
+
 // ---- A form ------------------------------------------------------------------------
 
-pub fn render_form(frame: &mut Frame, form: &Form<AddKind>, palette: &Palette) {
+pub fn render_form<K>(frame: &mut Frame, form: &Form<K>, palette: &Palette) {
     let area = frame.area();
     let width = area.width.saturating_sub(4).clamp(30, 70);
     let intro_rows = wrap_plain(&clean(&form.intro), usize::from(width.saturating_sub(4))).len();
@@ -1627,11 +1776,12 @@ pub fn render_form(frame: &mut Frame, form: &Form<AddKind>, palette: &Palette) {
         lines.push(muted_line(part, palette));
     }
     lines.push(Line::raw(""));
+    let mut focused_line = 0usize;
     for (i, field) in form.fields.iter().enumerate() {
         let focused = form.focus == i;
-        let label = match field.hint {
+        let label = match field.hint.as_deref() {
             Some(hint) => format!("{} ({hint})", field.label),
-            None => field.label.to_owned(),
+            None => field.label.as_ref().to_owned(),
         };
         // Wrapped here, so the rows of the form are counted as they are drawn.
         for part in wrap_plain(&label, w.max(1)) {
@@ -1649,22 +1799,33 @@ pub fn render_form(frame: &mut Frame, form: &Form<AddKind>, palette: &Palette) {
                 };
                 input_value(&shown, "", focused, palette)
             }
-            FieldKind::Pick { options, index } => {
-                picker_value(options.get(*index).copied().unwrap_or(""), focused, palette)
-            }
+            FieldKind::Pick { options, index } => picker_value(
+                options
+                    .get(*index)
+                    .map(std::borrow::Cow::as_ref)
+                    .unwrap_or(""),
+                focused,
+                palette,
+            ),
         });
+        if focused {
+            focused_line = lines.len().saturating_sub(1);
+        }
     }
     lines.push(Line::raw(""));
     let label = if form.submitting {
-        form.busy_label
+        form.busy_label.as_ref()
     } else {
-        form.submit_label
+        form.submit_label.as_ref()
     };
     lines.push(Line::from(vec![
         button(label, form.on_send(), palette),
         Span::raw("  "),
         button("Cancel", form.on_close(), palette),
     ]));
+    if form.on_send() || form.on_close() {
+        focused_line = lines.len().saturating_sub(1);
+    }
     if let Some(error) = form.error.as_deref() {
         lines.push(Line::raw(""));
         for part in wrap_plain(&clean(error), w.max(1)) {
@@ -1672,13 +1833,174 @@ pub fn render_form(frame: &mut Frame, form: &Form<AddKind>, palette: &Palette) {
         }
     }
     let _ = (muted_style, secondary_style);
-    // What the service answered is the last thing in the form. On a terminal too short for all
-    // of it the top rows give way, so the answer is never the part that is cut off.
-    let over = lines.len().saturating_sub(usize::from(inner.height));
+    // Keep the focused field/buttons in view, and when an error appears ensure it is never clipped.
     let scroll = if form.error.is_some() {
-        u16::try_from(over).unwrap_or(u16::MAX)
+        u16::try_from(lines.len().saturating_sub(usize::from(inner.height))).unwrap_or(u16::MAX)
     } else {
-        0
+        crate::memory_ui::into_view(focused_line, inner.height, 1)
     };
     paint_on(frame, inner, lines, scroll, palette.raised_bg);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+    use ratatui::Terminal;
+    use ratatui::backend::TestBackend;
+    use zerohead_core::{
+        AdapterKind, EffortLevel, OperatorAdapterInfo, OperatorConfig, OperatorConfigView,
+    };
+
+    fn press(code: KeyCode) -> KeyEvent {
+        KeyEvent::new(code, KeyModifiers::NONE)
+    }
+
+    fn buffer_text(terminal: &Terminal<TestBackend>) -> String {
+        let buf = terminal.backend().buffer();
+        let mut out = String::new();
+        for y in 0..buf.area.height {
+            for x in 0..buf.area.width {
+                out.push_str(buf[(x, y)].symbol());
+            }
+            out.push('\n');
+        }
+        out
+    }
+
+    fn all_adapters_operator_view() -> OperatorConfigView {
+        OperatorConfigView {
+            config: OperatorConfig {
+                enabled: true,
+                adapter: Some(AdapterKind::Pi),
+                model: Some("openrouter/vendor/model".into()),
+                effort: Some(EffortLevel::Medium),
+                max_turns_per_hour: 30,
+            },
+            adapters: vec![
+                OperatorAdapterInfo {
+                    adapter: AdapterKind::Pi,
+                    eligible: true,
+                    reason: "Requires connected Pi 1.7.0, an OpenRouter key and openrouter/vendor/model.".into(),
+                },
+                OperatorAdapterInfo {
+                    adapter: AdapterKind::ClaudeCode,
+                    eligible: false,
+                    reason: "Strict MCP configuration still permits plugins and hooks.".into(),
+                },
+                OperatorAdapterInfo {
+                    adapter: AdapterKind::Codex,
+                    eligible: false,
+                    reason: "Cannot restrict built-in tools to the isolated read-only MCP inspector.".into(),
+                },
+                OperatorAdapterInfo {
+                    adapter: AdapterKind::Opencode,
+                    eligible: false,
+                    reason: "Cannot disable all built-in tools and workspace extensions.".into(),
+                },
+                OperatorAdapterInfo {
+                    adapter: AdapterKind::Cursor,
+                    eligible: false,
+                    reason: "CLI does not support an isolated MCP-only read-only tool policy.".into(),
+                },
+                OperatorAdapterInfo {
+                    adapter: AdapterKind::Antigravity,
+                    eligible: false,
+                    reason: "CLI does not support disabling built-in workspace tools.".into(),
+                },
+                OperatorAdapterInfo {
+                    adapter: AdapterKind::Process,
+                    eligible: false,
+                    reason: "Arbitrary local commands are excluded from the read-only operator.".into(),
+                },
+                OperatorAdapterInfo {
+                    adapter: AdapterKind::Http,
+                    eligible: false,
+                    reason: "External HTTP webhooks cannot run the isolated read-only inspector.".into(),
+                },
+            ],
+            turns_last_hour: 5,
+        }
+    }
+
+    #[test]
+    fn operator_settings_scrolls_all_exclusions_and_instructions_at_80x24_and_narrower() {
+        let palette = Palette::for_state(crate::theme::ColorMode::Plain, None);
+        // 80x20 is the inner settings content area of an 80x24 terminal (header + keybar chrome);
+        // 60x16 exercises a narrower terminal with heavier line wrapping.
+        for (width, height) in [(80u16, 20u16), (60u16, 16u16)] {
+            let mut app = AppState {
+                connection: ConnectionStatus::Connected,
+                api_level: OPERATOR_API_LEVEL,
+                ..Default::default()
+            };
+            app.settings.section = Section::Operator;
+            app.settings
+                .apply(crate::settings::SettingsResult::Operator(Ok(Box::new(
+                    all_adapters_operator_view(),
+                ))));
+
+            let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
+            terminal
+                .draw(|f| render(f, f.area(), &app, 0, &palette))
+                .unwrap();
+            let top = buffer_text(&terminal);
+            assert!(
+                top.contains("Operator"),
+                "header missing at {width}x{height}"
+            );
+            assert!(
+                app.settings.operator_max_scroll.get() > 0,
+                "expected scrollable content at {width}x{height}"
+            );
+
+            // Scroll step-by-step and via PageDown/End to reach the final exclusion and instructions.
+            let view = view_from(
+                app.api_level,
+                &app.computers,
+                app.device_id.as_ref(),
+                app.own_connect_device_id.as_deref(),
+                0,
+            );
+            assert!(
+                app.settings
+                    .on_key(press(KeyCode::Char('j')), &view)
+                    .is_some()
+            );
+            assert_eq!(app.settings.index, 1);
+            assert!(
+                app.settings
+                    .on_key(press(KeyCode::PageDown), &view)
+                    .is_some()
+            );
+            assert!(app.settings.on_key(press(KeyCode::End), &view).is_some());
+
+            terminal
+                .draw(|f| render(f, f.area(), &app, 0, &palette))
+                .unwrap();
+            let bottom = buffer_text(&terminal);
+            let normalized: String = bottom.split_whitespace().collect::<Vec<_>>().join(" ");
+            assert!(
+                normalized.contains("HTTP:"),
+                "final exclusion missing after scroll at {width}x{height}:\n{bottom}"
+            );
+            assert!(
+                normalized.contains(
+                    "Configure the operator in the web app under Settings → Tools & integrations → Operator."
+                ),
+                "bottom configuration instructions missing after scroll at {width}x{height}:\n{bottom}"
+            );
+
+            // Up/Home scrolls smoothly back to the top.
+            let max = app.settings.operator_max_scroll.get();
+            assert!(
+                app.settings
+                    .on_key(press(KeyCode::Char('k')), &view)
+                    .is_some()
+            );
+            assert_eq!(app.settings.index, max.saturating_sub(1));
+            assert!(app.settings.on_key(press(KeyCode::Home), &view).is_some());
+            assert_eq!(app.settings.index, 0);
+        }
+    }
 }

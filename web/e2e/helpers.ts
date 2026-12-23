@@ -258,19 +258,18 @@ export async function assertScreenLayout(
       }
 
       if (isPhone) {
-        const isWrappedRadio =
-          tag === "input" && inputType === "radio" && htmlEl.closest("label") !== null;
+        const isLabelledChoiceInput =
+          tag === "input" &&
+          (inputType === "checkbox" || inputType === "radio") &&
+          htmlEl.closest("label") !== null;
         const isTarget =
           tag === "button" ||
           tag === "select" ||
           tag === "textarea" ||
-          (tag === "input" &&
-            inputType !== "hidden" &&
-            inputType !== "checkbox" &&
-            !isWrappedRadio) ||
+          (tag === "input" && inputType !== "hidden" && !isLabelledChoiceInput) ||
           (tag === "a" && htmlEl.closest("nav") !== null) ||
           htmlEl.getAttribute("role") === "menuitem";
-        // Checkboxes and wrapped radios use their wrapping label as the tap target.
+        // A checkbox or radio inside a label uses its label as its tap target, checked below.
         const isChoiceLabel =
           tag === "label" && htmlEl.querySelector('input[type="checkbox"], input[type="radio"]');
         if (

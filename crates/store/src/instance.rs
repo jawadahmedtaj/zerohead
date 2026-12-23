@@ -37,12 +37,14 @@ pub(crate) const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/instance/0022_personal_skills_and_slash.sql"),
     include_str!("../migrations/instance/0023_voice_whisper_model.sql"),
     include_str!("../migrations/instance/0024_browser_config.sql"),
+    include_str!("../migrations/instance/0025_standalone_chat_ui_blocks.sql"),
+    include_str!("../migrations/instance/0026_operator_settings.sql"),
 ];
 
 /// All of zerohead's data under one data directory.
 pub struct Store {
     root: PathBuf,
-    instance: Mutex<Connection>,
+    instance: Arc<Mutex<Connection>>,
     /// Opened by [`Store::open_read_only`]: it makes no folder or company database either.
     read_only: bool,
     companies: Mutex<HashMap<CompanyId, Arc<CompanyDb>>>,
@@ -56,7 +58,7 @@ impl Store {
         let instance = db::open(&root.join("instance.sqlite"), MIGRATIONS)?;
         Ok(Self {
             root,
-            instance: Mutex::new(instance),
+            instance: Arc::new(Mutex::new(instance)),
             read_only: false,
             companies: Mutex::new(HashMap::new()),
         })
@@ -77,7 +79,7 @@ impl Store {
         };
         Ok(Self {
             root,
-            instance: Mutex::new(instance),
+            instance: Arc::new(Mutex::new(instance)),
             read_only: true,
             companies: Mutex::new(HashMap::new()),
         })
@@ -156,7 +158,7 @@ impl Store {
             return Err(StoreError::from(err).into());
         }
         let company_db = match CompanyDb::open(&final_dir) {
-            Ok(db) => Arc::new(db),
+            Ok(db) => Arc::new(db.with_ledger(self.instance.clone(), company.id.clone())),
             Err(err) => {
                 let _ = std::fs::remove_dir_all(&final_dir);
                 return Err(err.into());
@@ -208,7 +210,9 @@ impl Store {
             return Ok(company_db.clone());
         }
         self.get_company(id)?;
-        let company_db = Arc::new(CompanyDb::open(&self.company_dir(id))?);
+        let company_db = Arc::new(
+            CompanyDb::open(&self.company_dir(id))?.with_ledger(self.instance.clone(), id.clone()),
+        );
         Ok(self.cache().entry(id.clone()).or_insert(company_db).clone())
     }
 
@@ -224,7 +228,9 @@ impl Store {
             return Err(StoreError::NotFound(format!("company {id} database")));
         }
         let conn = db::open_read_only(&path, crate::company::MIGRATIONS)?;
-        Ok(Arc::new(CompanyDb::from_conn(conn)))
+        Ok(Arc::new(
+            CompanyDb::from_conn(conn).with_ledger(self.instance.clone(), id.clone()),
+        ))
     }
 
     fn cache(&self) -> MutexGuard<'_, HashMap<CompanyId, Arc<CompanyDb>>> {

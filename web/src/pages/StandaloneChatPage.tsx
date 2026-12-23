@@ -21,7 +21,7 @@ import {
   Trash2,
   Unlink,
 } from "lucide-react";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router";
 import { queryKeys, subscribeStandaloneChatDelta } from "../api/events";
 import {
@@ -32,9 +32,11 @@ import {
   useHarnesses,
   useHarnessModels,
   useOpenRouterModels,
+  useRefreshHarnessModels,
   useSendStandaloneChatMessage,
   useStandaloneChat,
   useStandaloneChatAttachments,
+  useStandaloneChatUiBlocks,
   useStandaloneChats,
   useUpdateStandaloneChat,
 } from "../api/hooks";
@@ -44,6 +46,7 @@ import type {
   AdapterKind,
   CompanyId,
   EffortLevel,
+  ModelOption,
   StandaloneChatGetResult,
   StandaloneChatMessage,
   StandaloneChatSummary,
@@ -51,10 +54,25 @@ import type {
 import { ConfirmSheet } from "../components/ConfirmSheet";
 import { SafeMarkdown } from "../components/memory/SafeMarkdown";
 import { AttachmentGallery } from "../components/attachments/AttachmentGallery";
+import { UiBlockStream } from "../components/ui-blocks";
+import {
+  UnifiedModelSelector,
+  type AdapterCatalogEntry,
+  type ModelSelectionPayload,
+  type SheetDensity,
+} from "../components/model/UnifiedModelSelector";
 import { Button, InlineAlert } from "../components/ui";
 import { agoWords } from "../lib/agentsState";
 import { formatErrorMessage } from "../lib/errors";
 import { ADAPTER_LABELS } from "../lib/format";
+import {
+  catalogCaption,
+  defaultEffortLabel,
+  effectiveModelOption,
+  fallbackHarnessCatalog,
+  validEffortLevels,
+} from "../lib/models";
+import { parseStoredModelId, serializeOpenRouterModelId } from "../lib/openrouter";
 import { formatMoneyE7 } from "../lib/money";
 import { useNow } from "../lib/useNow";
 
@@ -120,6 +138,11 @@ export function StandaloneChatPage() {
   const [showArchived, setShowArchived] = useState(false);
   const [search, setSearch] = useState("");
   const [draft, setDraft] = useState("");
+  const draftRevRef = useRef(0);
+  const updateDraft = useCallback((next: string) => {
+    draftRevRef.current += 1;
+    setDraft(next);
+  }, []);
   const [editingTitle, setEditingTitle] = useState(false);
   const [titleInput, setTitleInput] = useState("");
   const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false);
@@ -133,6 +156,32 @@ export function StandaloneChatPage() {
   const [newModel, setNewModel] = useState<string>("");
   const [newEffort, setNewEffort] = useState<EffortLevel | "">("");
   const [newCompanyId, setNewCompanyId] = useState<CompanyId | null>(null);
+  const [modelSelectorOpen, setModelSelectorOpen] = useState(false);
+  const [selectorDensity, setSelectorDensity] = useState<SheetDensity>("full");
+  const [customModelOpen, setCustomModelOpen] = useState(false);
+  const [customModelHarness, setCustomModelHarness] = useState<AdapterKind | null>(null);
+  const [customModelDraft, setCustomModelDraft] = useState("");
+
+  // Per-chat optimistic + serialized latest-wins save queues so switching chats while a save is
+  // in flight never blocks the new chat or lets stale completions/failures clobber newer choices.
+  type ChatSettingsSnapshot = {
+    adapter: AdapterKind;
+    model: string | null;
+    effort: EffortLevel | null;
+  };
+  type ChatSaveQueue = {
+    inFlight: boolean;
+    pending: ChatSettingsSnapshot | null;
+    desired: ChatSettingsSnapshot;
+    lastCommitted: ChatSettingsSnapshot;
+    seq: number;
+    drainPromise: Promise<string | null> | null;
+    lastError: string | null;
+  };
+  const [optimisticByChat, setOptimisticByChat] = useState<Record<string, ChatSettingsSnapshot>>({});
+  const saveQueuesRef = useRef<Map<string, ChatSaveQueue>>(new Map());
+  const activeChatIdRef = useRef<string | null>(chatId ?? null);
+  activeChatIdRef.current = chatId ?? null;
 
   const sendingRef = useRef(false);
   const chatGenRef = useRef(0);
@@ -148,6 +197,14 @@ export function StandaloneChatPage() {
     () => chatAttachmentsQuery.data ?? [],
     [chatAttachmentsQuery.data],
   );
+  const chatUiBlocksQuery = useStandaloneChatUiBlocks(
+    supported ? (chatId ?? null) : null,
+    supported && Boolean(chatId),
+  );
+  const chatUiBlocks = useMemo(
+    () => chatUiBlocksQuery.data ?? [],
+    [chatUiBlocksQuery.data],
+  );
   const companiesQuery = useCompanies();
   const harnessesQuery = useHarnesses();
 
@@ -156,6 +213,7 @@ export function StandaloneChatPage() {
   const cancelChat = useCancelStandaloneChat();
   const updateChat = useUpdateStandaloneChat();
   const deleteChat = useDeleteStandaloneChat();
+  const refreshHarnessModels = useRefreshHarnessModels();
 
   const connectedHarnesses = useMemo(() => {
     const list = harnessesQuery.data ?? [];
@@ -164,34 +222,48 @@ export function StandaloneChatPage() {
     );
   }, [harnessesQuery.data]);
 
+  const activeChat = chatId ? (activeChatQuery.data?.chat ?? null) : null;
+  const activeOptimistic = activeChat ? (optimisticByChat[activeChat.id] ?? null) : null;
+
   const effectiveAdapter: AdapterKind | null =
-    activeChatQuery.data?.chat.adapter ??
+    activeOptimistic?.adapter ??
+    activeChat?.adapter ??
     newAdapter ??
     connectedHarnesses[0]?.harness ??
     null;
 
   const harnessModelsQuery = useHarnessModels(
-    effectiveAdapter ?? undefined,
-    Boolean(effectiveAdapter),
+    undefined,
+    connectedHarnesses.length > 0 || Boolean(effectiveAdapter),
   );
-  const openRouterEnabled = effectiveAdapter === "pi" || effectiveAdapter === "opencode";
-  const openRouterModelsQuery = useOpenRouterModels(openRouterEnabled);
+  const openRouterNeeded =
+    effectiveAdapter === "pi" ||
+    effectiveAdapter === "opencode" ||
+    connectedHarnesses.some((h) => h.harness === "pi" || h.harness === "opencode");
+  const openRouterModelsQuery = useOpenRouterModels(openRouterNeeded);
+  const openRouterModels = useMemo<ModelOption[]>(
+    () => openRouterModelsQuery.data?.models ?? [],
+    [openRouterModelsQuery.data],
+  );
 
-  const modelOptions = useMemo(() => {
-    const catalogs = harnessModelsQuery.data ?? [];
-    const catalog = catalogs.find((c) => c.harness === effectiveAdapter);
-    const items = [...(catalog?.models ?? [])];
-    if (openRouterEnabled) {
-      for (const m of openRouterModelsQuery.data?.models ?? []) {
-        if (!items.some((x) => x.id === m.id)) {
-          items.push(m);
-        }
-      }
+  const nativeModelsForHarness = useMemo(() => {
+    const map = new Map<AdapterKind, ModelOption[]>();
+    const discoveredList = harnessModelsQuery.data ?? [];
+
+    const allHarnesses = new Set<AdapterKind>(connectedHarnesses.map((h) => h.harness));
+    if (effectiveAdapter) allHarnesses.add(effectiveAdapter);
+
+    for (const h of allHarnesses) {
+      const discovered = discoveredList.find((c) => c.harness === h);
+      const base =
+        discovered?.models && discovered.models.length > 0
+          ? discovered.models
+          : fallbackHarnessCatalog(h).models;
+      map.set(h, [...base]);
     }
-    return items;
-  }, [effectiveAdapter, openRouterEnabled, harnessModelsQuery.data, openRouterModelsQuery.data]);
+    return map;
+  }, [connectedHarnesses, effectiveAdapter, harnessModelsQuery.data]);
 
-  const activeChat = chatId ? (activeChatQuery.data?.chat ?? null) : null;
   const messages = chatId ? (activeChatQuery.data?.messages ?? []) : [];
   const hasMore = chatId ? Boolean(activeChatQuery.data?.has_more) : false;
   const dispatch = hasSlashDispatch(connection.server);
@@ -202,22 +274,78 @@ export function StandaloneChatPage() {
   const isChatLoading = Boolean(chatId) && activeChatQuery.isLoading && !activeChat;
   const isChatNotFound = Boolean(chatId) && activeChatQuery.isError && !activeChat;
 
-  const currentModelId = activeChat ? activeChat.model : (newModel || null);
-  const currentEffort = activeChat ? activeChat.effort : (newEffort || null);
+  const currentModelId = activeChat
+    ? (activeOptimistic ? activeOptimistic.model : activeChat.model)
+    : newModel || null;
+  const currentEffort = activeChat
+    ? (activeOptimistic ? activeOptimistic.effort : activeChat.effort)
+    : newEffort || null;
 
-  const availableEfforts = useMemo<EffortLevel[]>(() => {
-    const selected = modelOptions.find((m) => m.id === currentModelId);
-    if (selected?.effort_levels && selected.effort_levels.length > 0) {
-      return selected.effort_levels;
-    }
-    return ["low", "medium", "high"];
-  }, [modelOptions, currentModelId]);
+  const parsedCurrentModel = useMemo(
+    () =>
+      effectiveAdapter
+        ? parseStoredModelId({ adapter: effectiveAdapter, stored: currentModelId })
+        : { slug: "", openrouter: false },
+    [effectiveAdapter, currentModelId],
+  );
+  const currentIsOpenRouter = parsedCurrentModel.openrouter;
+  const currentDisplayModelId = parsedCurrentModel.slug;
+
+  const nativeModelOptions = useMemo(
+    () => (effectiveAdapter ? (nativeModelsForHarness.get(effectiveAdapter) ?? []) : []),
+    [effectiveAdapter, nativeModelsForHarness],
+  );
+  const activeModelPool = currentIsOpenRouter ? openRouterModels : nativeModelOptions;
+
+  const effectiveModelOpt = useMemo(
+    () => effectiveModelOption(currentDisplayModelId, activeModelPool),
+    [activeModelPool, currentDisplayModelId],
+  );
 
   const activeAdapterDisconnected = Boolean(
     activeChat &&
       !harnessesQuery.isLoading &&
       !connectedHarnesses.some((h) => h.harness === activeChat.adapter),
   );
+
+  const adapterCatalogs = useMemo<AdapterCatalogEntry[]>(() => {
+    const discoveredList = harnessModelsQuery.data ?? [];
+    const list: AdapterCatalogEntry[] = [];
+    if (activeAdapterDisconnected && activeChat) {
+      const h = activeChat.adapter;
+      const discovered = discoveredList.find((c) => c.harness === h) ?? fallbackHarnessCatalog(h);
+      list.push({
+        harness: h,
+        label: `${ADAPTER_LABELS[h] ?? h} (disconnected)`,
+        models: nativeModelsForHarness.get(h) ?? [],
+        ...(h === "pi" || h === "opencode" ? { openrouterModels: openRouterModels } : {}),
+        caption: catalogCaption(discovered),
+        disconnected: true,
+      });
+    }
+    for (const info of connectedHarnesses) {
+      const h = info.harness;
+      const discovered = discoveredList.find((c) => c.harness === h) ?? fallbackHarnessCatalog(h);
+      list.push({
+        harness: h,
+        label: ADAPTER_LABELS[h] ?? h,
+        models: nativeModelsForHarness.get(h) ?? [],
+        ...(h === "pi" || h === "opencode" ? { openrouterModels: openRouterModels } : {}),
+        caption: catalogCaption(discovered),
+        onRefresh: () => refreshHarnessModels.mutate(h),
+        refreshing: refreshHarnessModels.isPending && refreshHarnessModels.variables === h,
+      });
+    }
+    return list;
+  }, [
+    activeAdapterDisconnected,
+    activeChat,
+    connectedHarnesses,
+    harnessModelsQuery.data,
+    nativeModelsForHarness,
+    openRouterModels,
+    refreshHarnessModels,
+  ]);
 
   const chatHarnessDisconnected = useMemo(() => {
     if (harnessesQuery.isLoading) return false;
@@ -235,14 +363,27 @@ export function StandaloneChatPage() {
   // Reset per-chat local UI state and bump async generation when switching chats.
   useEffect(() => {
     chatGenRef.current += 1;
-    setDraft("");
+    updateDraft("");
     setContextNotice(null);
     setActionError(null);
     setEditingTitle(false);
     setConfirmDeleteOpen(false);
     setLoadingOlder(false);
+    setModelSelectorOpen(false);
+    setSelectorDensity("full");
+    setCustomModelOpen(false);
+    setCustomModelHarness(null);
+    setCustomModelDraft("");
     nearBottomRef.current = true;
   }, [chatId]);
+
+  // Close open model/effort sheet & custom ID input immediately when a chat run starts.
+  useEffect(() => {
+    if (isRunning) {
+      setModelSelectorOpen(false);
+      setCustomModelOpen(false);
+    }
+  }, [isRunning]);
 
   // Track live tool/thinking activity labels from streaming delta events.
   useEffect(() => {
@@ -340,24 +481,42 @@ export function StandaloneChatPage() {
     const query = dispatch && isChatQuery(text);
     if (chatHarnessDisconnected && !query) return;
     const gen = chatGenRef.current;
+    const submittedDraftRev = draftRevRef.current;
+    let clearedDraftRev: number | null = null;
+    const clearSubmittedDraftIfUnchanged = () => {
+      if (!retry && chatGenRef.current === gen && draftRevRef.current === submittedDraftRev) {
+        updateDraft("");
+        clearedDraftRev = draftRevRef.current;
+      }
+    };
     setActionError(null);
     nearBottomRef.current = true;
     sendingRef.current = true;
     try {
+      // Await any in-flight model/effort update on this chat before sending or running slash
+      // commands so messages never run under an earlier selection. Preserve draft on failure.
+      if (activeChat) {
+        const saveErr = await waitForChatSettingsSave(activeChat.id);
+        if (chatGenRef.current !== gen) return;
+        if (saveErr) {
+          setActionError(saveErr);
+          return;
+        }
+      }
       if (!activeChat && query && /^\/(skills|help)$/.test(text)) {
-        setDraft("");
+        clearSubmittedDraftIfUnchanged();
         void navigate("/skills");
         return;
       }
       // Compaction needs the ordered user and assistant pair returned by send.
       const compact = /^\/(compact|compress)(?:\s|$)/.test(text);
       if ((activeChat || query) && !compact && await slash.resolve(text)) {
-        if (chatGenRef.current === gen) setDraft("");
+        clearSubmittedDraftIfUnchanged();
         return;
       }
       if (chatGenRef.current !== gen) return;
       if (activeChat) {
-        if (!retry) setDraft("");
+        clearSubmittedDraftIfUnchanged();
         await sendMessage.mutateAsync({ chat_id: activeChat.id, content: text });
       } else {
         const adapter = effectiveAdapter;
@@ -365,7 +524,7 @@ export function StandaloneChatPage() {
           setActionError("Connect an agent tool in Settings → Agent tools first.");
           return;
         }
-        if (!retry) setDraft("");
+        clearSubmittedDraftIfUnchanged();
         const res = await createChat.mutateAsync({
           adapter,
           model: newModel.trim() || undefined,
@@ -381,7 +540,9 @@ export function StandaloneChatPage() {
     } catch (err) {
       if (chatGenRef.current === gen) {
         setActionError(formatErrorMessage(err, "Could not send message."));
-        if (!retry) setDraft(text);
+        if (!retry && clearedDraftRev !== null && draftRevRef.current === clearedDraftRev) {
+          updateDraft(text);
+        }
       }
     } finally {
       sendingRef.current = false;
@@ -467,7 +628,7 @@ export function StandaloneChatPage() {
         );
       } else if (res.chat.company_name) {
         setContextNotice(
-          `Connected to ${res.chat.company_name} (read-only context). Next message starts a fresh session.`,
+          `Connected to ${res.chat.company_name} with read-only access to company memory. Next message starts a fresh session.`,
         );
       }
     } catch (err) {
@@ -475,70 +636,211 @@ export function StandaloneChatPage() {
     }
   }
 
-  async function handleChangeAdapter(nextAdapter: AdapterKind) {
+  async function waitForChatSettingsSave(targetChatId: string): Promise<string | null> {
+    const queue = saveQueuesRef.current.get(targetChatId);
+    if (!queue || !queue.drainPromise) return null;
+    return await queue.drainPromise;
+  }
+
+  function enqueueChatSettingsSave(
+    targetChatId: string,
+    baseline: ChatSettingsSnapshot,
+    next: ChatSettingsSnapshot,
+  ) {
+    let queue = saveQueuesRef.current.get(targetChatId);
+    if (!queue) {
+      queue = {
+        inFlight: false,
+        pending: null,
+        desired: next,
+        lastCommitted: baseline,
+        seq: 0,
+        drainPromise: null,
+        lastError: null,
+      };
+      saveQueuesRef.current.set(targetChatId, queue);
+    }
+    queue.seq += 1;
+    queue.desired = next;
+    queue.pending = next;
+    queue.lastError = null;
+    setOptimisticByChat((prev) => ({ ...prev, [targetChatId]: next }));
+    if (queue.inFlight) return;
+
+    queue.inFlight = true;
+    queue.drainPromise = (async (): Promise<string | null> => {
+      try {
+        while (queue.pending) {
+          const item = queue.pending;
+          const runSeq = queue.seq;
+          queue.pending = null;
+
+          const adapterChanged = item.adapter !== queue.lastCommitted.adapter;
+          const modelChanged = item.model !== queue.lastCommitted.model;
+          const effortChanged = item.effort !== queue.lastCommitted.effort;
+          if (!adapterChanged && !modelChanged && !effortChanged) {
+            queue.lastError = null;
+            if (queue.seq === runSeq && activeChatIdRef.current === targetChatId) {
+              setActionError(null);
+            }
+            continue;
+          }
+
+          try {
+            const res = await updateChat.mutateAsync({
+              chat_id: targetChatId,
+              ...(adapterChanged ? { adapter: item.adapter } : {}),
+              ...(adapterChanged || modelChanged ? { model: item.model } : {}),
+              ...(adapterChanged || effortChanged ? { effort: item.effort } : {}),
+            });
+            queue.lastCommitted = {
+              adapter: res.chat.adapter,
+              model: res.chat.model,
+              effort: res.chat.effort,
+            };
+            queue.lastError = null;
+            if (queue.seq === runSeq && activeChatIdRef.current === targetChatId) {
+              setActionError(null);
+            }
+          } catch (err) {
+            const msg = formatErrorMessage(err, "Could not update model settings.");
+            // Publish failure only for the latest sequence so superseded errors never linger
+            // after a newer selection is queued or recovers.
+            if (queue.seq === runSeq) {
+              queue.lastError = msg;
+              if (activeChatIdRef.current === targetChatId) {
+                setActionError(msg);
+              }
+              queue.pending = null;
+              break;
+            }
+          }
+        }
+        return queue.lastError;
+      } finally {
+        queue.inFlight = false;
+        queue.drainPromise = null;
+        if (!queue.pending) {
+          saveQueuesRef.current.delete(targetChatId);
+          setOptimisticByChat((prev) => {
+            if (!(targetChatId in prev)) return prev;
+            const copy = { ...prev };
+            delete copy[targetChatId];
+            return copy;
+          });
+        }
+      }
+    })();
+  }
+
+  function handleSelectModelAndEffort(
+    selection: ModelSelectionPayload,
+    options?: { rawCustom?: boolean },
+  ) {
+    if (isRunning) return;
+    if (selection.other) {
+      setCustomModelHarness(selection.harness);
+      setCustomModelDraft(currentModelId ?? "");
+      setCustomModelOpen(true);
+      return;
+    }
+    setCustomModelOpen(false);
     setActionError(null);
+    const nextAdapter = selection.harness;
+    const rawInput = selection.modelId.trim();
+
+    let nextModel: string | null;
+    let lookupSlug: string;
+    let nextIsOpenRouter: boolean;
+    if (options?.rawCustom) {
+      nextModel = rawInput || null;
+      const parsed = parseStoredModelId({ adapter: nextAdapter, stored: nextModel });
+      lookupSlug = parsed.slug;
+      nextIsOpenRouter = parsed.openrouter;
+    } else {
+      nextIsOpenRouter = Boolean(
+        selection.openrouter && (nextAdapter === "pi" || nextAdapter === "opencode"),
+      );
+      lookupSlug = rawInput;
+      nextModel =
+        serializeOpenRouterModelId({
+          adapter: nextAdapter,
+          slug: rawInput,
+          openrouter: nextIsOpenRouter,
+          hasExplicitProvider: false,
+        }) || null;
+    }
+    const nextPool = nextIsOpenRouter
+      ? openRouterModels
+      : (nativeModelsForHarness.get(nextAdapter) ?? fallbackHarnessCatalog(nextAdapter).models);
+    const nextSupportedEfforts = validEffortLevels(lookupSlug, nextPool);
+
+    const existingQueue = activeChat ? saveQueuesRef.current.get(activeChat.id) : undefined;
+    const baseAdapter = activeChat
+      ? (existingQueue ? existingQueue.desired.adapter : activeChat.adapter)
+      : effectiveAdapter;
+    const baseEffort = activeChat
+      ? (existingQueue ? existingQueue.desired.effort : activeChat.effort)
+      : currentEffort;
+
+    let nextEffort: EffortLevel | null;
+    if (selection.effort !== undefined) {
+      nextEffort = selection.effort;
+    } else if (nextAdapter !== baseAdapter) {
+      nextEffort = null;
+    } else if (baseEffort && !nextSupportedEfforts.includes(baseEffort)) {
+      nextEffort = null;
+    } else {
+      nextEffort = baseEffort;
+    }
+
     if (!activeChat) {
       setNewAdapter(nextAdapter);
-      setNewModel("");
-      setNewEffort("");
+      setNewModel(nextModel ?? "");
+      setNewEffort(nextEffort ?? "");
       return;
     }
-    if (nextAdapter === activeChat.adapter) return;
-    try {
-      await updateChat.mutateAsync({
-        chat_id: activeChat.id,
+
+    enqueueChatSettingsSave(
+      activeChat.id,
+      {
+        adapter: activeChat.adapter,
+        model: activeChat.model,
+        effort: activeChat.effort,
+      },
+      {
         adapter: nextAdapter,
-        model: null,
-        effort: null,
-      });
-    } catch (err) {
-      setActionError(formatErrorMessage(err, "Could not change tool."));
-    }
+        model: nextModel,
+        effort: nextEffort,
+      },
+    );
   }
 
-  async function handleChangeModel(nextModel: string) {
+  function handleChangeEffort(nextEffort: EffortLevel | null) {
+    if (isRunning) return;
     setActionError(null);
-    const value = nextModel.trim() || null;
-    const nextOption = value ? modelOptions.find((m) => m.id === value) : undefined;
-    const nextSupportedEfforts =
-      nextOption?.effort_levels && nextOption.effort_levels.length > 0
-        ? nextOption.effort_levels
-        : ["low", "medium", "high"];
-    const clearEffort = Boolean(currentEffort && !nextSupportedEfforts.includes(currentEffort));
-
     if (!activeChat) {
-      setNewModel(value ?? "");
-      if (clearEffort) setNewEffort("");
+      setNewEffort(nextEffort ?? "");
       return;
     }
-    if (value === activeChat.model) return;
-    try {
-      await updateChat.mutateAsync({
-        chat_id: activeChat.id,
-        model: value,
-        ...(clearEffort ? { effort: null } : {}),
-      });
-    } catch (err) {
-      setActionError(formatErrorMessage(err, "Could not change model."));
-    }
-  }
-
-  async function handleChangeEffort(nextEffort: string) {
-    setActionError(null);
-    const value = (nextEffort || null) as EffortLevel | null;
-    if (!activeChat) {
-      setNewEffort(value ?? "");
-      return;
-    }
-    if (value === activeChat.effort) return;
-    try {
-      await updateChat.mutateAsync({
-        chat_id: activeChat.id,
-        effort: value,
-      });
-    } catch (err) {
-      setActionError(formatErrorMessage(err, "Could not change effort."));
-    }
+    const existingQueue = saveQueuesRef.current.get(activeChat.id);
+    const base: ChatSettingsSnapshot = existingQueue?.desired ?? {
+      adapter: activeChat.adapter,
+      model: activeChat.model,
+      effort: activeChat.effort,
+    };
+    enqueueChatSettingsSave(
+      activeChat.id,
+      {
+        adapter: activeChat.adapter,
+        model: activeChat.model,
+        effort: activeChat.effort,
+      },
+      {
+        ...base,
+        effort: nextEffort,
+      },
+    );
   }
 
   async function handleToggleArchive() {
@@ -586,8 +888,6 @@ export function StandaloneChatPage() {
 
   const showModelControls =
     !isChatLoading && !isChatNotFound && Boolean(effectiveAdapter) && (connectedHarnesses.length > 0 || Boolean(activeChat));
-  const modelInCatalog = !currentModelId || modelOptions.some((m) => m.id === currentModelId);
-  const effortInCatalog = !currentEffort || availableEfforts.includes(currentEffort);
 
   return (
     <div className="flex h-full min-h-0 bg-[var(--page)] text-[var(--text)]">
@@ -744,68 +1044,80 @@ export function StandaloneChatPage() {
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
-            {/* Harness / Model / Effort selectors */}
+            {/* Unified Split-Cap Trigger (Editorial Model Sheet + Compact Effort Tuning Mode) */}
             {showModelControls && effectiveAdapter ? (
-              <div className="flex flex-wrap items-center gap-1.5">
-                <select
-                  aria-label="Agent tool"
-                  disabled={isRunning}
-                  value={effectiveAdapter}
-                  onChange={(e) => void handleChangeAdapter(e.target.value as AdapterKind)}
-                  className="min-h-11 md:min-h-8 rounded-[var(--rounded-control)] border border-[var(--line)] bg-[var(--raised)] px-2 py-1 text-base sm:text-sm text-[var(--text)] disabled:opacity-50"
-                >
-                  {activeAdapterDisconnected && activeChat ? (
-                    <option value={activeChat.adapter} disabled>
-                      {(ADAPTER_LABELS[activeChat.adapter] ?? activeChat.adapter)} (disconnected)
-                    </option>
-                  ) : null}
-                  {connectedHarnesses.map((h) => (
-                    <option key={h.harness} value={h.harness}>
-                      {ADAPTER_LABELS[h.harness] ?? h.harness}
-                    </option>
-                  ))}
-                </select>
+              <UnifiedModelSelector
+                variant="split"
+                align="end"
+                label="Model"
+                harness={effectiveAdapter}
+                adapters={adapterCatalogs}
+                value={currentDisplayModelId || null}
+                valueOpenRouter={currentIsOpenRouter}
+                isOther={customModelOpen}
+                effort={currentEffort}
+                effortDefaultLabel={defaultEffortLabel(effectiveModelOpt)}
+                showEffortPane
+                enableFavoriteShortcuts
+                allowDefault
+                allowOther
+                disconnected={activeAdapterDisconnected}
+                disabled={isRunning}
+                open={modelSelectorOpen}
+                onOpenChange={(next) => {
+                  if (isRunning && next) return;
+                  setModelSelectorOpen(next);
+                }}
+                density={selectorDensity}
+                onDensityChange={setSelectorDensity}
+                onEffortChange={(next) => handleChangeEffort(next)}
+                onSelect={(selection) => handleSelectModelAndEffort(selection)}
+              />
+            ) : null}
 
-                <select
-                  aria-label="Model"
+            {customModelOpen && effectiveAdapter ? (
+              <form
+                className="flex items-center gap-1.5"
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  const targetHarness = customModelHarness ?? effectiveAdapter;
+                  handleSelectModelAndEffort(
+                    {
+                      harness: targetHarness,
+                      modelId: customModelDraft.trim(),
+                    },
+                    { rawCustom: true },
+                  );
+                }}
+              >
+                <input
+                  type="text"
+                  aria-label="Other model"
+                  placeholder="Type custom model ID…"
+                  autoFocus
+                  value={customModelDraft}
+                  onChange={(e) => setCustomModelDraft(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Escape") {
+                      e.preventDefault();
+                      setCustomModelOpen(false);
+                    }
+                  }}
                   disabled={isRunning}
-                  value={currentModelId ?? ""}
-                  onChange={(e) => void handleChangeModel(e.target.value)}
-                  className="min-h-11 md:min-h-8 max-w-[180px] rounded-[var(--rounded-control)] border border-[var(--line)] bg-[var(--raised)] px-2 py-1 text-base sm:text-sm text-[var(--text)] disabled:opacity-50"
+                  className="min-h-11 md:min-h-8 w-44 rounded-[var(--rounded-control)] border border-[var(--field-line)] bg-[var(--raised)] px-2.5 py-1 font-mono text-xs text-[var(--text)] placeholder:text-[var(--text-muted)] focus:outline-none"
+                />
+                <Button type="submit" size="sm" variant="primary" disabled={isRunning}>
+                  Apply
+                </Button>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="ghost"
+                  onClick={() => setCustomModelOpen(false)}
                 >
-                  <option value="">Default model</option>
-                  {!modelInCatalog && currentModelId ? (
-                    <option value={currentModelId} disabled>
-                      {currentModelId} (saved)
-                    </option>
-                  ) : null}
-                  {modelOptions.map((m) => (
-                    <option key={m.id} value={m.id}>
-                      {m.label || m.id}
-                    </option>
-                  ))}
-                </select>
-
-                <select
-                  aria-label="Effort"
-                  disabled={isRunning}
-                  value={currentEffort ?? ""}
-                  onChange={(e) => void handleChangeEffort(e.target.value)}
-                  className="min-h-11 md:min-h-8 rounded-[var(--rounded-control)] border border-[var(--line)] bg-[var(--raised)] px-2 py-1 text-base sm:text-sm text-[var(--text)] disabled:opacity-50"
-                >
-                  <option value="">Default effort</option>
-                  {!effortInCatalog && currentEffort ? (
-                    <option value={currentEffort} disabled>
-                      {currentEffort} (saved)
-                    </option>
-                  ) : null}
-                  {availableEfforts.map((lvl) => (
-                    <option key={lvl} value={lvl}>
-                      {lvl}
-                    </option>
-                  ))}
-                </select>
-              </div>
+                  Cancel
+                </Button>
+              </form>
             ) : null}
 
             {/* Independent / Company context pill */}
@@ -818,7 +1130,9 @@ export function StandaloneChatPage() {
                     title={
                       isRunning
                         ? "Stop the reply before changing company context."
-                        : "Choose whether this chat is independent or connected to a company"
+                        : selectedCompanyName
+                          ? `Read-only access to ${selectedCompanyName} memory. Change or disconnect company.`
+                          : "Connect a company for read-only access to its memory"
                     }
                     data-testid="company-context-pill"
                     className="inline-flex min-h-11 md:min-h-8 items-center gap-1.5 rounded-[var(--rounded-control)] border border-[var(--line)] bg-[var(--raised)] px-2.5 py-1 text-xs text-[var(--text-secondary)] hover:bg-[var(--hover)] hover:text-[var(--text)] disabled:opacity-50 cursor-pointer"
@@ -827,6 +1141,9 @@ export function StandaloneChatPage() {
                       <>
                         <Building2 className="h-3.5 w-3.5 text-[var(--water)]" aria-hidden="true" />
                         <span className="max-w-[140px] truncate">{selectedCompanyName}</span>
+                        <span className="whitespace-nowrap text-[var(--text-muted)]">
+                          <span className="sr-only md:not-sr-only">Memory · </span>Read-only
+                        </span>
                       </>
                     ) : (
                       <>
@@ -982,11 +1299,12 @@ export function StandaloneChatPage() {
                       aria-hidden="true"
                     />
                     <h2 className="text-base font-medium text-[var(--text)]">
-                      Start an independent chat
+                      {selectedCompanyName ? `Chat with ${selectedCompanyName} memory` : "Start an independent chat"}
                     </h2>
                     <p className="mx-auto max-w-md text-sm text-[var(--text-muted)]">
-                      Talk directly with your connected AI tool without creating a company or mixing
-                      in company memory. Attach a company above any time for read-only context.
+                      {selectedCompanyName
+                        ? "Ask about company decisions, notes, people, teams, or skills. This chat can read company memory and cannot change it."
+                        : "Talk directly with your connected AI tool. Attach a company above for read-only access to its memory."}
                     </p>
                   </div>
                 ) : null}
@@ -1019,10 +1337,16 @@ export function StandaloneChatPage() {
                   const msgAttachments = activeChat
                     ? chatAttachments.filter((a) => a.message_id === msg.id)
                     : [];
+                  const msgUiBlocks = activeChat
+                    ? chatUiBlocks.filter((b) => b.turn_id === msg.id)
+                    : [];
 
                   return (
                     <div key={msg.id} className="space-y-1.5">
-                      {(msg.content || (msg.status !== "running" && msgAttachments.length === 0)) && (
+                      {(msg.content ||
+                        (msg.status !== "running" &&
+                          msgAttachments.length === 0 &&
+                          msgUiBlocks.length === 0)) && (
                         <div className="text-sm leading-relaxed text-[var(--text)]">
                           {msg.content ? (
                             <SafeMarkdown content={msg.content} />
@@ -1031,6 +1355,13 @@ export function StandaloneChatPage() {
                           )}
                         </div>
                       )}
+                      {activeChat && msgUiBlocks.length > 0 ? (
+                        <UiBlockStream
+                          blocks={msgUiBlocks}
+                          scope={{ kind: "standalone_chat", chatId: activeChat.id }}
+                          now={now}
+                        />
+                      ) : null}
                       {activeChat && msgAttachments.length > 0 ? (
                         <AttachmentGallery
                           attachments={msgAttachments}
@@ -1103,7 +1434,7 @@ export function StandaloneChatPage() {
                 voiceCompanyId={activeChat?.company_id ?? null}
                 model={currentModelId}
                 value={draft}
-                onValueChange={setDraft}
+                onValueChange={updateDraft}
                 onRun={text => void handleSend(text)}
                 onKeyDown={handleComposerKeyDown}
                 disabled={(chatHarnessDisconnected && !dispatch) || activeChat?.archived_at != null}

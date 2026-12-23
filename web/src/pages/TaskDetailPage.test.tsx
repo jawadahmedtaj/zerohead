@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter, Route, Routes } from "react-router";
 import { afterEach, describe, expect, it } from "vitest";
@@ -7,7 +7,7 @@ import { ApiProvider } from "../api/provider";
 import type { Agent, Project, Task, TaskComment } from "../api/types";
 import { ZeroheadClient } from "../api/ws";
 import { FakeWebSocket, SAMPLE_DEVICE, type SentFrame } from "../test/fakeSocket";
-import { renderInShell } from "../test/harness";
+import { NEVER_ANSWERED, renderInShell } from "../test/harness";
 import { TaskDetailPage } from "./TaskDetailPage";
 
 const ADA: Agent = {
@@ -582,6 +582,401 @@ describe("TaskDetailPage", () => {
     await waitFor(() => {
       expect(screen.queryByRole("button", { name: "Mark as done" })).not.toBeInTheDocument();
     });
+  });
+
+  it("defers Cursor-to-Cursor reassignment until delayed harness.models settles, preserving gpt-5.3-codex High, and resets incompatible overrides once known", async () => {
+    const user = userEvent.setup();
+    const cursorA: Agent = {
+      ...ADA,
+      id: "agent-cursor-a",
+      name: "Cura",
+      adapter: "cursor",
+      adapter_config: { model: "gpt-5.3-codex" },
+    };
+    const cursorB: Agent = {
+      ...ADA,
+      id: "agent-cursor-b",
+      name: "Curb",
+      adapter: "cursor",
+      adapter_config: { model: "gpt-5.3-codex" },
+    };
+    const claudeHaiku: Agent = {
+      ...ADA,
+      id: "agent-claude-haiku",
+      name: "Clau",
+      adapter: "claude_code",
+      adapter_config: { model: "haiku" },
+    };
+    let currentTask: Task = {
+      ...TASK_1,
+      id: "task-cursor-cold",
+      assignee_agent_id: cursorA.id,
+      model_override: "gpt-5.3-codex",
+      effort_override: "high",
+    };
+    const updates: Array<Record<string, unknown> | undefined> = [];
+    let replyHarnessModels: (() => void) | null = null;
+
+    const { sockets } = renderTaskDetail("task-cursor-cold", (frame, ws) => {
+      switch (frame.method) {
+        case "auth.login":
+          ws.replyOk(frame.id, {
+            device: SAMPLE_DEVICE,
+            server: { version: "0.25.0", api_level: 50, min_app_level: 1 },
+          });
+          break;
+        case "events.subscribe":
+          ws.replyOk(frame.id, {});
+          break;
+        case "tasks.get":
+          ws.replyOk(frame.id, { task: currentTask });
+          break;
+        case "tasks.list":
+          ws.replyOk(frame.id, { tasks: [currentTask] });
+          break;
+        case "agents.list":
+          ws.replyOk(frame.id, { agents: [cursorA, cursorB, claudeHaiku] });
+          break;
+        case "projects.list":
+          ws.replyOk(frame.id, { projects: [PROJECT] });
+          break;
+        case "tasks.comments":
+          ws.replyOk(frame.id, { comments: [] });
+          break;
+        case "runs.list":
+          ws.replyOk(frame.id, { runs: [] });
+          break;
+        case "harness.models":
+          replyHarnessModels = () => {
+            ws.replyOk(frame.id, {
+              catalogs: [
+                {
+                  harness: "claude_code",
+                  source: "discovered",
+                  models: [
+                    {
+                      id: "haiku",
+                      label: "Claude Haiku",
+                      effort_levels: [],
+                      default_effort: null,
+                      effort_model_ids: {},
+                      is_default: true,
+                      secondary: false,
+                      source: "discovered",
+                    },
+                  ],
+                },
+                {
+                  harness: "cursor",
+                  source: "discovered",
+                  models: [
+                    {
+                      id: "gpt-5.3-codex",
+                      label: "GPT-5.3 Codex",
+                      effort_levels: ["low", "medium", "high"],
+                      default_effort: "medium",
+                      effort_model_ids: { high: "gpt-5.3-codex-high" },
+                      is_default: true,
+                      secondary: false,
+                      source: "discovered",
+                    },
+                  ],
+                },
+              ],
+            });
+          };
+          break;
+        case "tasks.update": {
+          updates.push(frame.params);
+          currentTask = {
+            ...currentTask,
+            ...(frame.params?.assignee_agent_id !== undefined
+              ? { assignee_agent_id: frame.params.assignee_agent_id as string | null }
+              : {}),
+            ...(frame.params?.model_override !== undefined
+              ? { model_override: (frame.params.model_override as string | null) ?? undefined }
+              : {}),
+            ...(frame.params?.effort_override !== undefined
+              ? { effort_override: (frame.params.effort_override as string | null) ?? undefined }
+              : {}),
+          };
+          ws.replyOk(frame.id, { task: currentTask });
+          break;
+        }
+      }
+    });
+
+    await act(async () => {
+      sockets[0]!.triggerOpen();
+    });
+
+    const assigneeSelect = await screen.findByLabelText("Assignee");
+    // Cold load: harness.models is still pending -> Assignee select is disabled and handler guarded.
+    expect(assigneeSelect).toBeDisabled();
+    expect(screen.getByText("Loading model catalogs…")).toBeInTheDocument();
+    fireEvent.change(assigneeSelect, { target: { value: cursorB.id } });
+    expect(updates).toHaveLength(0);
+
+    // Resolve delayed harness.models -> Assignee unlocks and Cursor-to-Cursor preserves High!
+    expect(replyHarnessModels).not.toBeNull();
+    await act(async () => {
+      replyHarnessModels!();
+    });
+    await waitFor(() => expect(assigneeSelect).toBeEnabled());
+
+    await user.selectOptions(assigneeSelect, cursorB.id);
+    await waitFor(() => expect(updates).toHaveLength(1));
+    expect(updates[0]).toEqual({
+      company_id: "comp-1",
+      task_id: "task-cursor-cold",
+      assignee_agent_id: cursorB.id,
+    });
+    expect(updates[0]).not.toHaveProperty("effort_override");
+    expect(updates[0]).not.toHaveProperty("model_override");
+
+    // Reassigning to an incompatible adapter/model (Claude Haiku, no effort support) once catalogs
+    // are loaded resets both model_override and effort_override to null.
+    await user.selectOptions(assigneeSelect, claudeHaiku.id);
+    await waitFor(() => expect(updates).toHaveLength(2));
+    expect(updates[1]).toEqual({
+      company_id: "comp-1",
+      task_id: "task-cursor-cold",
+      assignee_agent_id: claudeHaiku.id,
+      model_override: null,
+      effort_override: null,
+    });
+  });
+
+  it("handles delayed openrouter.models, error settlement, missing adapter catalog without borrowing first adapter, and never blocks disabled queries", async () => {
+    const user = userEvent.setup();
+    const sharedSlug = "anthropic/claude-sonnet-4-5";
+    const piExplicitOr: Agent = {
+      ...ADA,
+      id: "agent-pi-or",
+      name: "Pio",
+      adapter: "pi",
+      adapter_config: { provider: "openrouter", model: "openai/gpt-5" },
+    };
+    const piProviderless: Agent = {
+      ...ADA,
+      id: "agent-pi-plain",
+      name: "Pia",
+      adapter: "pi",
+      adapter_config: { model: "claude-sonnet-4-5" },
+    };
+    let piTask: Task = {
+      ...TASK_1,
+      id: "task-pi-cold",
+      assignee_agent_id: piExplicitOr.id,
+      model_override: sharedSlug,
+      effort_override: "high",
+    };
+    const piUpdates: Array<Record<string, unknown> | undefined> = [];
+    let replyOrModels: (() => void) | null = null;
+
+    // 1. OpenRouter delayed after harness.models resolves: must wait for openrouter.models too.
+    const { sockets: sockets1 } = renderTaskDetail("task-pi-cold", (frame, ws) => {
+      switch (frame.method) {
+        case "auth.login":
+          ws.replyOk(frame.id, {
+            device: SAMPLE_DEVICE,
+            server: { version: "0.25.0", api_level: 50, min_app_level: 1 },
+          });
+          break;
+        case "events.subscribe":
+          ws.replyOk(frame.id, {});
+          break;
+        case "tasks.get":
+          ws.replyOk(frame.id, { task: piTask });
+          break;
+        case "tasks.list":
+          ws.replyOk(frame.id, { tasks: [piTask] });
+          break;
+        case "agents.list":
+          ws.replyOk(frame.id, { agents: [piExplicitOr, piProviderless] });
+          break;
+        case "projects.list":
+          ws.replyOk(frame.id, { projects: [PROJECT] });
+          break;
+        case "tasks.comments":
+          ws.replyOk(frame.id, { comments: [] });
+          break;
+        case "runs.list":
+          ws.replyOk(frame.id, { runs: [] });
+          break;
+        case "harness.models":
+          ws.replyOk(frame.id, {
+            catalogs: [
+              {
+                harness: "pi",
+                source: "discovered",
+                models: [
+                  {
+                    id: sharedSlug,
+                    label: "Native Sonnet",
+                    effort_levels: ["low"],
+                    default_effort: "low",
+                    effort_model_ids: {},
+                    is_default: true,
+                    secondary: false,
+                    source: "discovered",
+                  },
+                ],
+              },
+            ],
+          });
+          break;
+        case "openrouter.models":
+          replyOrModels = () => {
+            ws.replyOk(frame.id, {
+              source: "discovered",
+              models: [
+                {
+                  id: sharedSlug,
+                  label: "OpenRouter Sonnet",
+                  effort_levels: ["low", "medium", "high"],
+                  default_effort: "medium",
+                  effort_model_ids: {},
+                  is_default: false,
+                  secondary: false,
+                  source: "discovered",
+                },
+              ],
+            });
+          };
+          break;
+        case "tasks.update":
+          piUpdates.push(frame.params);
+          piTask = {
+            ...piTask,
+            ...(frame.params?.assignee_agent_id !== undefined
+              ? { assignee_agent_id: frame.params.assignee_agent_id as string | null }
+              : {}),
+            ...(frame.params?.model_override !== undefined
+              ? { model_override: (frame.params.model_override as string | null) ?? undefined }
+              : {}),
+            ...(frame.params?.effort_override !== undefined
+              ? { effort_override: (frame.params.effort_override as string | null) ?? undefined }
+              : {}),
+          };
+          ws.replyOk(frame.id, { task: piTask });
+          break;
+      }
+    });
+
+    await act(async () => {
+      sockets1[0]!.triggerOpen();
+    });
+
+    const piAssigneeSelect = await screen.findByLabelText("Assignee");
+    await waitFor(() => expect(replyOrModels).not.toBeNull());
+    expect(piAssigneeSelect).toBeDisabled();
+    fireEvent.change(piAssigneeSelect, { target: { value: piProviderless.id } });
+    expect(piUpdates).toHaveLength(0);
+
+    await act(async () => {
+      replyOrModels!();
+    });
+    await waitFor(() => expect(piAssigneeSelect).toBeEnabled());
+
+    await user.selectOptions(piAssigneeSelect, piProviderless.id);
+    await waitFor(() => expect(piUpdates).toHaveLength(1));
+    expect(piUpdates[0]).toEqual({
+      company_id: "comp-1",
+      task_id: "task-pi-cold",
+      assignee_agent_id: piProviderless.id,
+      model_override: `openrouter/${sharedSlug}`,
+    });
+    expect(piUpdates[0]).not.toHaveProperty("effort_override");
+
+    // 2. Missing destination catalog (only claude_code returned) must NOT borrow claude_code's
+    //    catalog for a Cursor assignee, and an RPC error must unlock Assignee cleanly.
+    cleanup();
+    const cursorA: Agent = {
+      ...ADA,
+      id: "agent-cursor-a",
+      name: "Cura",
+      adapter: "cursor",
+      adapter_config: { model: "composer-2" },
+    };
+    const cursorTask: Task = {
+      ...TASK_1,
+      id: "task-missing-cat",
+      assignee_agent_id: cursorA.id,
+      model_override: "composer-2",
+    };
+    await renderInShell({
+      entry: "/tasks/task-missing-cat",
+      serverApiLevel: 50,
+      routes: [{ path: "tasks/:taskId", element: <TaskDetailPage /> }],
+      handlers: {
+        "tasks.get": () => ({ task: cursorTask }),
+        "tasks.list": () => ({ tasks: [cursorTask] }),
+        "agents.list": () => ({ agents: [cursorA, ADA] }),
+        "harness.models": () => ({
+          catalogs: [
+            {
+              harness: "claude_code",
+              source: "discovered",
+              models: [
+                {
+                  id: "claude-only-unique",
+                  label: "Claude Only Unique",
+                  effort_levels: ["low", "high"],
+                  default_effort: "low",
+                  effort_model_ids: {},
+                  is_default: true,
+                  secondary: false,
+                  source: "discovered",
+                },
+              ],
+            },
+          ],
+        }),
+      },
+    });
+    const modelTrigger = await screen.findByLabelText("Model override");
+    await user.click(modelTrigger);
+    expect(screen.queryByRole("option", { name: /Claude Only Unique/ })).toBeNull();
+
+    // 3. Error settlement unlocks Assignee; disabled query (serverApiLevel < 49) never blocks.
+    cleanup();
+    let failHarnessReply: (() => void) | null = null;
+    const { sockets: errSockets } = await renderInShell({
+      entry: "/tasks/task-err-cat",
+      serverApiLevel: 50,
+      routes: [{ path: "tasks/:taskId", element: <TaskDetailPage /> }],
+      handlers: {
+        "tasks.get": () => ({ task: { ...cursorTask, id: "task-err-cat" } }),
+        "tasks.list": () => ({ tasks: [{ ...cursorTask, id: "task-err-cat" }] }),
+        "agents.list": () => ({ agents: [cursorA, ADA] }),
+        "harness.models": () => NEVER_ANSWERED,
+      },
+    });
+    const errSelect = await screen.findByLabelText("Assignee");
+    expect(errSelect).toBeDisabled();
+    const errFrame = errSockets[0]!.sent.find((f) => f.method === "harness.models");
+    expect(errFrame).toBeDefined();
+    failHarnessReply = () => errSockets[0]!.replyError(errFrame!.id, "internal", "catalog probe failed");
+    await act(async () => {
+      failHarnessReply!();
+    });
+    await waitFor(() => expect(errSelect).toBeEnabled());
+
+    // Disabled query (API level 48 -> canOverrideModel is false) never blocks reassignment.
+    cleanup();
+    await renderInShell({
+      entry: "/tasks/task-disabled-cat",
+      serverApiLevel: 48,
+      routes: [{ path: "tasks/:taskId", element: <TaskDetailPage /> }],
+      handlers: {
+        "tasks.get": () => ({ task: { ...cursorTask, id: "task-disabled-cat" } }),
+        "tasks.list": () => ({ tasks: [{ ...cursorTask, id: "task-disabled-cat" }] }),
+        "agents.list": () => ({ agents: [cursorA, ADA] }),
+        "harness.models": () => NEVER_ANSWERED,
+      },
+    });
+    expect(await screen.findByLabelText("Assignee")).toBeEnabled();
   });
 });
 

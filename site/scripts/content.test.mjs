@@ -21,8 +21,8 @@ for (const [ready, everywhere, file, word, scripts] of [
     await writeFile(join(fixture, 'installer.yml'), `ready: ${ready}\nmacos_windows: ${everywhere}\n`)
     for (const repo of ['', 'https://example.com/org/repo']) {
       const manifest = loadManifest(fixture, { NUXT_PUBLIC_REPO_URL: repo })
-      assert.equal(manifest.paths.length, 53)
-      assert.equal(manifest.docs.length, 41)
+      assert.equal(manifest.paths.length, 55)
+      assert.equal(manifest.docs.length, 43)
       assert.equal(manifest.pages.get('/docs/get-started/install').file, 'docs/1.get-started/' + file)
       assert.equal(manifest.installer.words, word)
       assert.deepEqual(manifest.installer.scripts, scripts)
@@ -103,6 +103,11 @@ test('preserves repeated and numeric heading IDs and keeps the search hierarchy'
 test('emits seven ordered sections and uses a custom canonical site in every feed', () => {
   const site = 'https://example.test'
   const manifest = loadManifest(undefined, { NUXT_PUBLIC_SITE_URL: site + '///', NUXT_PUBLIC_REPO_URL: '' })
+  for (const slug of ['agentic-gui', 'operator']) {
+    const path = '/docs/using-zerohead/' + slug
+    assert.ok(manifest.pages.has(path))
+    for (const feed of [conciseFeed, fullFeed, sitemap]) assert.ok(feed(manifest).includes(site + path))
+  }
   const complete = fullFeed(manifest)
   assert.deepEqual([...complete.matchAll(/^## (\d)\. (?:Product Summary|Installation Overview|Documentation|Use Cases|Architectural Comparisons|Changelog|Privacy Policy)/gm)].map(match => match[1]), '1234567'.split(''))
   assert.ok(complete.indexOf('### Company memory') < complete.indexOf('### OpenRouter'))
@@ -111,6 +116,6 @@ test('emits seven ordered sections and uses a custom canonical site in every fee
   assert.doesNotMatch(complete, /^Source: https:\/\/zerohead\.app/m)
   assert.match(complete, /Source: https:\/\/example\.test\/docs\//)
   assert.match(conciseFeed(manifest), /\(https:\/\/example\.test\/docs\//)
-  assert.equal([...sitemap(manifest).matchAll(/<loc>https:\/\/example\.test/g)].length, 53)
+  assert.equal([...sitemap(manifest).matchAll(/<loc>https:\/\/example\.test/g)].length, 55)
   assert.match(robots(manifest), /Sitemap: https:\/\/example\.test\/sitemap\.xml/)
 })

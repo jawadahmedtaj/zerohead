@@ -24,6 +24,7 @@ export const SETTINGS_PATHS = {
 
 export const VOICE_SETTINGS_PATH = `${SETTINGS_PATHS.tools}#voice`;
 export const BROWSER_SETTINGS_PATH = `${SETTINGS_PATHS.tools}#browser`;
+export const OPERATOR_SETTINGS_PATH = `${SETTINGS_PATHS.tools}#operator`;
 export const TRACKERS_SETTINGS_PATH = `${SETTINGS_PATHS.tools}#trackers`;
 export const COMPOSIO_SETTINGS_PATH = `${SETTINGS_PATHS.tools}#composio`;
 export const CONNECTORS_SETTINGS_PATH = `${SETTINGS_PATHS.company}#connectors`;
@@ -88,6 +89,7 @@ export const SETTINGS_HASH_SECTIONS: Readonly<Record<string, SettingsSection>> =
   "fallback-models": "company",
   "company-bundle": "company",
   "agent-tools": "tools",
+  operator: "tools",
   browser: "tools",
   trackers: "tools",
   openrouter: "tools",

@@ -165,6 +165,59 @@ const DEFAULT_RESULTS: Record<string, unknown> = {
   "browser.sessions": { sessions: [] },
   "trackers.list": { integrations: [] },
   "trackers.links_list": { links: {} },
+  "routines.list": { routines: [] },
+  "operator.config_get": {
+    config: {
+      enabled: false,
+      adapter: null,
+      model: null,
+      effort: null,
+      max_turns_per_hour: 30,
+    },
+    adapters: [
+      {
+        adapter: "claude_code",
+        eligible: false,
+        reason: "Strict MCP configuration still permits plugins and hooks.",
+      },
+      {
+        adapter: "codex",
+        eligible: false,
+        reason: "Read-only sandbox permits built-in file and shell tools.",
+      },
+      {
+        adapter: "opencode",
+        eligible: false,
+        reason: "The run command inherits user configuration and plugins.",
+      },
+      {
+        adapter: "cursor",
+        eligible: false,
+        reason: "Ask mode and shared MCP settings cannot isolate the tool list.",
+      },
+      {
+        adapter: "pi",
+        eligible: true,
+        reason: "Requires connected Pi 1.7.0, an OpenRouter key and openrouter/vendor/model.",
+      },
+      {
+        adapter: "antigravity",
+        eligible: false,
+        reason: "Sandbox mode cannot exclude all built-in tools.",
+      },
+      {
+        adapter: "http",
+        eligible: false,
+        reason: "An outside endpoint controls its own tools.",
+      },
+      {
+        adapter: "process",
+        eligible: false,
+        reason: "An arbitrary program cannot enforce the inspector tool list.",
+      },
+    ],
+    turns_last_hour: 0,
+  },
 };
 
 /** A computer that updates itself (API level 8): the answer of `update.status` unless a test changes it. */

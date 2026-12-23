@@ -9,6 +9,7 @@ import { hasTemplates } from "../api/serverInfo";
 import type { Company, CompanyId } from "../api/types";
 import { formatErrorMessage } from "../lib/errors";
 import { listRouteForDetailPath } from "../lib/routes";
+import { useSwitchCompany } from "../lib/useSwitchCompany";
 import { NewCompanyFlow } from "./NewCompanyFlow";
 import { Sheet } from "./Sheet";
 import { useUnsavedGuard } from "./UnsavedGuard";
@@ -24,6 +25,7 @@ export function companyInitials(name: string): string {
 export function CompanySwitcher({ companies }: { companies: Company[] }) {
   const { activeCompanyId, setActiveCompanyId, connection } = useApi();
   const { confirmLeave } = useUnsavedGuard();
+  const switchCompany = useSwitchCompany();
   const updateCompany = useUpdateCompany();
   const location = useLocation();
   const navigate = useNavigate();
@@ -40,14 +42,7 @@ export function CompanySwitcher({ companies }: { companies: Company[] }) {
 
   function selectCompany(companyId: CompanyId) {
     if (companyId === activeCompanyId) return;
-    setMenuOpen(false);
-    confirmLeave(() => {
-      setActiveCompanyId(companyId);
-      const listRoute = listRouteForDetailPath(location.pathname);
-      if (listRoute) {
-        void navigate(listRoute);
-      }
-    });
+    switchCompany(companyId, { onBeforeConfirm: () => setMenuOpen(false) });
   }
 
   function handleCreatedCompany(companyId: CompanyId) {

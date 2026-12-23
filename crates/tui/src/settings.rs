@@ -12,6 +12,7 @@
 //! that needs it. The code that `connect.pair_start` returns lives in [`Shown`], which prints as
 //! nothing and is dropped when the owner leaves its screen.
 
+use std::borrow::Cow;
 use std::collections::HashSet;
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
@@ -34,8 +35,8 @@ use zerohead_core::{
     BrowserStopParams, BrowserStopResult, ChatBridgeStatus, ChatPairCode, ChatPairStartResult,
     ChatPlatform, ChatPlatformParams, ChatSetOptionsParams, ChatTestResult, ChatVoiceTarget,
     CompaniesExportParams, CompaniesExportResult, CompanyId, ComposioStatus, Device, DeviceId,
-    OpenRouterStatus, RemoteComputer, RemoteId, TrackerIntegrationId, TrackerSyncReport,
-    TrackersListResult,
+    OpenRouterStatus, OperatorConfigView, RemoteComputer, RemoteId, TrackerIntegrationId,
+    TrackerSyncReport, TrackersListResult,
 };
 
 use crate::client::RpcClient;
@@ -68,6 +69,10 @@ pub const CHAT_VOICE_NOTES_API_LEVEL: u32 = zerohead_core::CHAT_VOICE_NOTES_API_
 pub const MANAGED_BROWSER_API_LEVEL: u32 = zerohead_core::MANAGED_BROWSER_API_LEVEL;
 /// From this level the computer supports direct project trackers (`trackers.*` RPCs; `plan/50`).
 pub const TRACKERS_API_LEVEL: u32 = crate::trackers::TRACKERS_API_LEVEL;
+/// From this level the computer exposes the control-plane Operator (`operator.config_get`,
+/// `operator.config_set`, `operator.ask`, `operator.cancel`, `operator.apply_plan`,
+/// `operator.promote`; `plan/46` Phase 2).
+pub const OPERATOR_API_LEVEL: u32 = zerohead_core::OPERATOR_API_LEVEL;
 
 /// What the server says for a remote session that asks to pair (`plan/08` §4.4).
 pub const ON_THE_COMPUTER: &str = "Do this on the computer itself.";
@@ -99,22 +104,38 @@ pub enum FieldKind {
         reveal: bool,
     },
     Pick {
-        options: Vec<&'static str>,
+        options: Vec<Cow<'static, str>>,
         index: usize,
     },
 }
 
 #[derive(Debug, Clone)]
 pub struct FormField {
-    pub label: &'static str,
-    pub hint: Option<&'static str>,
+    pub label: Cow<'static, str>,
+    pub hint: Option<Cow<'static, str>>,
     pub kind: FieldKind,
 }
 
 impl FormField {
     pub fn text(label: &'static str, hint: Option<&'static str>, value: &str, max: usize) -> Self {
         Self {
-            label,
+            label: Cow::Borrowed(label),
+            hint: hint.map(Cow::Borrowed),
+            kind: FieldKind::Text {
+                value: value.to_owned(),
+                max,
+            },
+        }
+    }
+
+    pub fn text_owned(
+        label: impl Into<Cow<'static, str>>,
+        hint: Option<Cow<'static, str>>,
+        value: &str,
+        max: usize,
+    ) -> Self {
+        Self {
+            label: label.into(),
             hint,
             kind: FieldKind::Text {
                 value: value.to_owned(),
@@ -123,10 +144,23 @@ impl FormField {
         }
     }
 
+    pub fn pick(
+        label: impl Into<Cow<'static, str>>,
+        hint: Option<Cow<'static, str>>,
+        options: Vec<Cow<'static, str>>,
+        index: usize,
+    ) -> Self {
+        Self {
+            label: label.into(),
+            hint,
+            kind: FieldKind::Pick { options, index },
+        }
+    }
+
     pub fn secret(label: &'static str, hint: Option<&'static str>, reveal: bool) -> Self {
         Self {
-            label,
-            hint,
+            label: Cow::Borrowed(label),
+            hint: hint.map(Cow::Borrowed),
             kind: FieldKind::Secret {
                 buf: Masked::default(),
                 reveal,
@@ -162,8 +196,8 @@ pub struct Form<K> {
     pub intro: String,
     pub fields: Vec<FormField>,
     pub focus: usize,
-    pub submit_label: &'static str,
-    pub busy_label: &'static str,
+    pub submit_label: Cow<'static, str>,
+    pub busy_label: Cow<'static, str>,
     pub submitting: bool,
     /// The send was pressed. Enter and Space do nothing until another key.
     pub held: bool,
@@ -184,8 +218,8 @@ impl<K> Form<K> {
         title: impl Into<String>,
         intro: impl Into<String>,
         fields: Vec<FormField>,
-        submit_label: &'static str,
-        busy_label: &'static str,
+        submit_label: impl Into<Cow<'static, str>>,
+        busy_label: impl Into<Cow<'static, str>>,
     ) -> Self {
         Self {
             kind,
@@ -193,8 +227,8 @@ impl<K> Form<K> {
             intro: intro.into(),
             fields,
             focus: 0,
-            submit_label,
-            busy_label,
+            submit_label: submit_label.into(),
+            busy_label: busy_label.into(),
             submitting: false,
             held: false,
             error: None,
@@ -429,6 +463,8 @@ pub enum SettingsCall {
         company_id: CompanyId,
         integration_id: TrackerIntegrationId,
     },
+    /// `operator.config_get` (API level 65).
+    LoadOperator,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -513,6 +549,7 @@ pub enum SettingsResult {
         result: Result<TrackerSyncReport, String>,
     },
     TrackerTested(Result<String, String>),
+    Operator(Result<Box<OperatorConfigView>, String>),
 }
 
 #[derive(Debug, Clone)]
@@ -804,6 +841,13 @@ pub async fn execute(client: &RpcClient, call: SettingsCall) -> SettingsResult {
                 })
                 .map_err(words),
         ),
+        SettingsCall::LoadOperator => SettingsResult::Operator(
+            client
+                .call::<_, OperatorConfigView>("operator.config_get", &Empty {})
+                .await
+                .map(Box::new)
+                .map_err(words),
+        ),
         SettingsCall::InstallTool { harness, command } => tool(
             harness,
             ToolAction::Install,
@@ -932,6 +976,7 @@ pub enum Section {
     ChatBridge,
     Browser,
     Trackers,
+    Operator,
 }
 
 impl Section {
@@ -950,6 +995,7 @@ impl Section {
             Section::ChatBridge => "Chat bridge",
             Section::Browser => "Managed browser",
             Section::Trackers => "Project trackers",
+            Section::Operator => "Operator",
         }
     }
 
@@ -958,6 +1004,7 @@ impl Section {
             Section::Overview | Section::Updates => SettingsGroup::General,
             Section::Export => SettingsGroup::Company,
             Section::Tools
+            | Section::Operator
             | Section::Browser
             | Section::Trackers
             | Section::OpenRouter
@@ -1152,6 +1199,10 @@ pub struct Settings {
     pub trackers: Load<Vec<crate::trackers::TrackerSummary>>,
     pub trackers_busy: bool,
     pub tracker_notice: Option<String>,
+    /// `operator.config_get` of the computer on show (API level 65).
+    pub operator: Load<OperatorConfigView>,
+    /// Maximum vertical scroll offset computed by the last `Section::Operator` render.
+    pub operator_max_scroll: std::cell::Cell<usize>,
 }
 
 impl Default for Settings {
@@ -1192,6 +1243,8 @@ impl Default for Settings {
             trackers: Load::default(),
             trackers_busy: false,
             tracker_notice: None,
+            operator: Load::default(),
+            operator_max_scroll: std::cell::Cell::new(usize::MAX),
         }
     }
 }
@@ -1211,6 +1264,9 @@ pub fn overview_rows(view: &SettingsView<'_>) -> Vec<(Section, char)> {
     // Tools & integrations
     if view.api_level >= HARNESS_API_LEVEL {
         rows.push((Section::Tools, 't'));
+    }
+    if view.api_level >= OPERATOR_API_LEVEL {
+        rows.push((Section::Operator, 'y'));
     }
     if view.api_level >= MANAGED_BROWSER_API_LEVEL {
         rows.push((Section::Browser, 'w'));
@@ -1366,6 +1422,7 @@ impl Settings {
             view.api_level >= CHAT_BRIDGE_API_LEVEL,
             view.api_level >= MANAGED_BROWSER_API_LEVEL,
             view.api_level >= TRACKERS_API_LEVEL,
+            view.api_level >= OPERATOR_API_LEVEL,
         )
     }
 
@@ -1375,6 +1432,7 @@ impl Settings {
         self.connect.asked = false;
         self.open_calls_for(
             self.section,
+            false,
             false,
             false,
             false,
@@ -1400,6 +1458,7 @@ impl Settings {
         chat_ok: bool,
         browser_ok: bool,
         trackers_ok: bool,
+        operator_ok: bool,
     ) -> Vec<SettingsCall> {
         let mut calls = Vec::new();
         let wants_devices = matches!(section, Section::Overview | Section::Device);
@@ -1480,6 +1539,12 @@ impl Settings {
             self.trackers.begin();
             calls.push(SettingsCall::LoadTrackers(company_id.clone()));
         }
+        let wants_operator =
+            matches!(section, Section::Overview | Section::Operator) && operator_ok;
+        if wants_operator && !self.operator.asked {
+            self.operator.begin();
+            calls.push(SettingsCall::LoadOperator);
+        }
         calls
     }
 
@@ -1496,6 +1561,7 @@ impl Settings {
         self.browser_status.asked = false;
         self.browser_policy.asked = false;
         self.trackers.asked = false;
+        self.operator.asked = false;
         self.export_preview.clear();
         self.open_calls(self.section, view)
     }
@@ -2043,6 +2109,10 @@ impl Settings {
                     }
                 }
             }
+            SettingsResult::Operator(result) => {
+                self.operator
+                    .done(result.map(|boxed| *boxed), "operator settings");
+            }
         }
         applied
     }
@@ -2185,6 +2255,38 @@ impl Settings {
             (Section::ChatBridge, _) => self.chat_key(key, view),
             (Section::Browser, _) => self.browser_key(key, view),
             (Section::Trackers, _) => self.trackers_key(key, view),
+            (Section::Operator, _) => self.operator_key(key),
+        }
+    }
+
+    fn operator_key(&mut self, key: KeyEvent) -> Option<SettingsEffect> {
+        let max = self.operator_max_scroll.get();
+        match key.code {
+            KeyCode::Char('j') | KeyCode::Down => {
+                self.index = self.index.min(max).saturating_add(1).min(max);
+                Some(SettingsEffect::Handled)
+            }
+            KeyCode::Char('k') | KeyCode::Up => {
+                self.index = self.index.min(max).saturating_sub(1);
+                Some(SettingsEffect::Handled)
+            }
+            KeyCode::PageDown => {
+                self.index = self.index.min(max).saturating_add(10).min(max);
+                Some(SettingsEffect::Handled)
+            }
+            KeyCode::PageUp => {
+                self.index = self.index.min(max).saturating_sub(10);
+                Some(SettingsEffect::Handled)
+            }
+            KeyCode::Home | KeyCode::Char('g') => {
+                self.index = 0;
+                Some(SettingsEffect::Handled)
+            }
+            KeyCode::End | KeyCode::Char('G') => {
+                self.index = max;
+                Some(SettingsEffect::Handled)
+            }
+            _ => None,
         }
     }
 
@@ -3532,30 +3634,26 @@ pub fn export_form(default_path: &str) -> Form<AddKind> {
 /// that passes it on ([`MARKETING_API_LEVEL`]); the fields before it keep their places.
 pub fn account_form(news: bool) -> Form<AddKind> {
     let mut fields = vec![
-        FormField {
-            label: "Account",
-            hint: Some("Left or Right to change"),
-            kind: FieldKind::Pick {
-                options: vec!["Sign in", "Create account"],
-                index: 0,
-            },
-        },
+        FormField::pick(
+            "Account",
+            Some(Cow::Borrowed("Left or Right to change")),
+            vec![Cow::Borrowed("Sign in"), Cow::Borrowed("Create account")],
+            0,
+        ),
         FormField::text("Email", None, "", 254),
         FormField::text("Name", Some("only for a new account"), "", 80),
         FormField::secret("Password", None, false),
     ];
     if news {
-        fields.push(FormField {
-            label: "Email me news about zerohead",
+        fields.push(FormField::pick(
+            "Email me news about zerohead",
             // The words under the app's box, short enough for two rows of an 80-column terminal.
-            hint: Some(
+            Some(Cow::Borrowed(
                 "for a new account · Resend sends the email · you confirm by email first · unsubscribe at any time",
-            ),
-            kind: FieldKind::Pick {
-                options: vec!["No", "Yes"],
-                index: 0,
-            },
-        });
+            )),
+            vec![Cow::Borrowed("No"), Cow::Borrowed("Yes")],
+            0,
+        ));
     }
     Form::new(
         AddKind::Account,
@@ -4049,7 +4147,7 @@ mod tests {
         let last = form.fields.last().unwrap();
         assert_eq!(last.label, "Email me news about zerohead");
         // The words the app's box has under it: who sends the email, and how to stop it.
-        let hint = last.hint.unwrap_or_default();
+        let hint = last.hint.as_deref().unwrap_or_default();
         for words in [
             "for a new account",
             "Resend sends the email",
@@ -4064,7 +4162,7 @@ mod tests {
         // Never chosen for anyone: No comes first.
         assert!(matches!(
             &last.kind,
-            FieldKind::Pick { options, index: 0 } if options == &["No", "Yes"]
+            FieldKind::Pick { options, index: 0 } if options.iter().map(Cow::as_ref).eq(["No", "Yes"])
         ));
     }
 
@@ -5508,5 +5606,66 @@ mod tests {
                 .iter()
                 .any(|c| matches!(c, SettingsCall::LoadTrackers(id) if id.as_str() == "comp-1"))
         );
+    }
+
+    #[test]
+    fn operator_section_is_gated_on_api_level_65_and_loads_config_view() {
+        let old = view_at(OPERATOR_API_LEVEL - 1, false);
+        assert!(
+            !overview_rows(&old)
+                .iter()
+                .any(|(s, _)| *s == Section::Operator)
+        );
+        let mut s = Settings::default();
+        assert!(
+            !s.open_calls(Section::Overview, &old)
+                .iter()
+                .any(|c| matches!(c, SettingsCall::LoadOperator))
+        );
+
+        let cur = view_at(OPERATOR_API_LEVEL, false);
+        assert!(
+            overview_rows(&cur)
+                .iter()
+                .any(|(sec, ch)| *sec == Section::Operator && *ch == 'y')
+        );
+        let calls = s.go(Section::Operator, &cur);
+        assert!(
+            calls
+                .iter()
+                .any(|c| matches!(c, SettingsCall::LoadOperator))
+        );
+        s.apply(SettingsResult::Operator(Ok(Box::new(
+            OperatorConfigView {
+                config: zerohead_core::OperatorConfig {
+                    enabled: true,
+                    adapter: Some(AdapterKind::Pi),
+                    model: Some("openrouter/anthropic/claude-sonnet-4-5".into()),
+                    effort: Some(zerohead_core::EffortLevel::Medium),
+                    max_turns_per_hour: 30,
+                },
+                adapters: vec![
+                    zerohead_core::OperatorAdapterInfo {
+                        adapter: AdapterKind::Pi,
+                        eligible: true,
+                        reason: "Requires connected Pi 1.7.0, an OpenRouter key and openrouter/vendor/model.".into(),
+                    },
+                    zerohead_core::OperatorAdapterInfo {
+                        adapter: AdapterKind::ClaudeCode,
+                        eligible: false,
+                        reason: "Strict MCP configuration still permits plugins and hooks.".into(),
+                    },
+                ],
+                turns_last_hour: 4,
+            },
+        ))));
+        let loaded = s.operator.data.as_ref().expect("operator config loaded");
+        assert!(loaded.config.enabled);
+        assert_eq!(loaded.turns_last_hour, 4);
+        assert_eq!(
+            s.on_key(press(KeyCode::Esc), &cur),
+            Some(SettingsEffect::Handled)
+        );
+        assert_eq!(s.section, Section::Overview);
     }
 }

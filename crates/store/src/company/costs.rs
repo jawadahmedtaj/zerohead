@@ -139,7 +139,7 @@ impl CompanyDb {
         let agents = agents.map(|ids| {
             serde_json::Value::from(ids.iter().map(AgentId::as_str).collect::<Vec<_>>()).to_string()
         });
-        let (spend_e7, unsettled_runs) = self.conn().query_row(
+        let (mut spend_e7, mut unsettled_runs): (i64, i64) = self.conn().query_row(
             "SELECT
                  (SELECT COALESCE(SUM(cost_e7), 0) FROM costs
                    WHERE created_at >= ?1 AND created_at < ?2
@@ -152,6 +152,13 @@ impl CompanyDb {
             params![from, to, agents],
             |row| Ok((row.get(0)?, row.get(1)?)),
         )?;
+        if agents.is_none()
+            && let Some(ledger) = &self.ledger
+        {
+            let operator = ledger.position(from, to)?;
+            spend_e7 = spend_e7.saturating_add(operator.spend_e7);
+            unsettled_runs = unsettled_runs.saturating_add(operator.unsettled_runs);
+        }
         Ok(BudgetPosition {
             spend_e7,
             unsettled_runs,
@@ -324,23 +331,30 @@ impl CompanyDb {
                 true,
             ),
         };
-        let conn = self.conn();
-        let mut statement = conn.prepare(sql)?;
-        let rows = statement.query_map(params![from, to], |row| {
-            Ok(CostSummaryRow {
-                agent_id: if by_day {
-                    None
-                } else {
-                    get_opt_id(row, "agent_id")?
-                },
-                day: if by_day { row.get("day")? } else { None },
-                cost_e7: row.get(2)?,
-                estimated_cost_e7: row.get(3)?,
-                unpriced_input_tokens: row.get(4)?,
-                unpriced_output_tokens: row.get(5)?,
-            })
-        })?;
-        Ok(rows.collect::<rusqlite::Result<_>>()?)
+        let mut result = {
+            let conn = self.conn();
+            let mut statement = conn.prepare(sql)?;
+            let rows = statement.query_map(params![from, to], |row| {
+                Ok(CostSummaryRow {
+                    source: None,
+                    agent_id: if by_day {
+                        None
+                    } else {
+                        get_opt_id(row, "agent_id")?
+                    },
+                    day: if by_day { row.get("day")? } else { None },
+                    cost_e7: row.get(2)?,
+                    estimated_cost_e7: row.get(3)?,
+                    unpriced_input_tokens: row.get(4)?,
+                    unpriced_output_tokens: row.get(5)?,
+                })
+            })?;
+            rows.collect::<rusqlite::Result<Vec<_>>>()?
+        };
+        if let Some(ledger) = &self.ledger {
+            result.extend(ledger.summary(from, to, group)?);
+        }
+        Ok(result)
     }
 }
 

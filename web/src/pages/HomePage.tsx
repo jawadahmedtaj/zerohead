@@ -9,6 +9,7 @@ import {
   useCreateTask,
   useDismissUpdateNotes,
   useKnownAgents,
+  useLenses,
   useProjects,
   useRunLog,
   useTasks,
@@ -16,7 +17,7 @@ import {
   useTaskTeams,
 } from "../api/hooks";
 import { useApi } from "../api/provider";
-import { hasAgentProjects, hasSlashDispatch, hasPersonalTodos } from "../api/serverInfo";
+import { hasAgentProjects, hasOperator, hasSlashDispatch, hasPersonalTodos } from "../api/serverInfo";
 import {
   isApiError,
   type AdapterKind,
@@ -31,6 +32,7 @@ import {
 } from "../api/types";
 import { AgentFace } from "../components/AgentFace";
 import { ApproveSheet, taskLabel } from "../components/ApproveSheet";
+import { useCommandBar } from "../components/CommandBarContext";
 import { ReleaseNotesView } from "../components/ReleaseNotesView";
 import { Sheet } from "../components/Sheet";
 import { BudgetForm } from "../components/spending/BudgetForm";
@@ -96,9 +98,11 @@ function remainingBudget(e7: number): string {
  */
 export function HomePage() {
   const { activeCompanyId: companyId, connection, hosted, isRemote } = useApi();
+  const commandBar = useCommandBar();
   const state = useAgentsState(companyId);
   const { result } = state;
   const tasksQuery = useTasks(companyId);
+  const views = useLenses(companyId).data;
   const assistantThreads = useAssistantThreads(companyId, { include_archived: true });
   const taskTeams = useTaskTeams(companyId);
   const projectsQuery = useProjects(companyId);
@@ -645,6 +649,12 @@ export function HomePage() {
               )}
             </section>
           ) : null}
+          {views?.length ? (
+            <section className="pinned-views" aria-label="Pinned views">
+              <h2 className="label">Views</h2>
+              {views.map((view) => <Link key={view.id} to={`/views/${view.id}`}>{view.title}</Link>)}
+            </section>
+          ) : null}
         </div>
       </div>
 
@@ -666,6 +676,15 @@ export function HomePage() {
         onCreateTask={(params) => createTask.mutateAsync(params)}
         onOpenDetails={({ title, assigneeId, projectId }) =>
           setDialog({ type: "task", title, assigneeId, projectId })
+        }
+        onAskOperator={
+          hasOperator(connection.server) && commandBar
+            ? (text) =>
+                commandBar.openCommandBar({
+                  mode: "operator",
+                  ...(text ? { initialPrompt: text } : {}),
+                })
+            : undefined
         }
       />
 

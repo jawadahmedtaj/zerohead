@@ -218,7 +218,11 @@ impl Engine {
         // makes a wakeup, which the pass below plans under every rule.
         self.run_routines(now, false);
         self.detect_spend_anomalies(now);
-        let active = lock(&self.inner.active).len();
+        let active = lock(&self.inner.active).len()
+            + self
+                .inner
+                .operators
+                .load(std::sync::atomic::Ordering::Acquire);
         let mut free = self.max_runs().saturating_sub(active);
         let mut planned = Vec::new();
         let companies = match self.inner.store.list_companies() {

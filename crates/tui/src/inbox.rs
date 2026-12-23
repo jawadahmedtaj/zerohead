@@ -58,6 +58,7 @@ pub struct InboxState {
     pub needs_count: u32,
     pub loaded: bool,
     pub loading: bool,
+    pub pending_refresh: bool,
     pub busy: bool,
     pub error: Option<String>,
     pub notice: Option<String>,
@@ -66,6 +67,7 @@ pub struct InboxState {
     pub latch: Option<KeyCode>,
     pub expanded_id: Option<InboxItemId>,
     pub detail_scroll: u16,
+    pub ui_blocks: Vec<zerohead_core::UiBlockRecord>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -246,16 +248,28 @@ impl InboxState {
 
     pub fn request_list(&mut self, company_id: &CompanyId) -> Vec<InboxCall> {
         self.loading = true;
+        self.pending_refresh = false;
         self.error = None;
         vec![InboxCall::List {
             company_id: company_id.clone(),
         }]
     }
 
+    /// Requests a fresh Inbox list immediately if none is in flight, or coalesces a single
+    /// follow-up refresh to run once the current in-flight list returns.
+    pub fn request_or_queue_list(&mut self, company_id: &CompanyId) -> Vec<InboxCall> {
+        if self.loading {
+            self.pending_refresh = true;
+            return Vec::new();
+        }
+        self.request_list(company_id)
+    }
+
     pub fn apply(&mut self, result: InboxResult, company_id: Option<&CompanyId>) -> Vec<InboxCall> {
         match result {
             InboxResult::Listed(res) => {
                 self.loading = false;
+                let need_follow_up = std::mem::take(&mut self.pending_refresh);
                 match res {
                     Ok(list) => {
                         self.items = list.items;
@@ -277,6 +291,9 @@ impl InboxState {
                         });
                     }
                 }
+                if need_follow_up && let Some(cid) = company_id {
+                    return self.request_list(cid);
+                }
                 Vec::new()
             }
             InboxResult::MarkedRead(res) => {
@@ -285,7 +302,9 @@ impl InboxState {
                     Ok(_) => {
                         self.notice = Some("Marked read.".into());
                         self.error = None;
-                        company_id.map(|c| self.request_list(c)).unwrap_or_default()
+                        company_id
+                            .map(|c| self.request_or_queue_list(c))
+                            .unwrap_or_default()
                     }
                     Err(msg) => {
                         self.error = Some(msg);
@@ -303,7 +322,9 @@ impl InboxState {
                             format!("Marked {} read.", done.marked)
                         });
                         self.error = None;
-                        company_id.map(|c| self.request_list(c)).unwrap_or_default()
+                        company_id
+                            .map(|c| self.request_or_queue_list(c))
+                            .unwrap_or_default()
                     }
                     Err(msg) => {
                         self.error = Some(msg);
@@ -318,7 +339,9 @@ impl InboxState {
                         self.answering = None;
                         self.notice = Some("Answer sent.".into());
                         self.error = None;
-                        company_id.map(|c| self.request_list(c)).unwrap_or_default()
+                        company_id
+                            .map(|c| self.request_or_queue_list(c))
+                            .unwrap_or_default()
                     }
                     Err(msg) => {
                         self.error = Some(msg);
@@ -702,6 +725,9 @@ fn resolve_inbox_body(app: &AppState, item: &InboxItem) -> ResolvedInboxBody {
 }
 
 pub fn keybar(app: &AppState) -> String {
+    if app.ui_blocks_overlay.open {
+        return crate::ui_blocks::overlay_keybar(&app.ui_blocks_overlay).into();
+    }
     if let Some(mode) = &app.inbox.answering {
         return match mode {
             AnswerMode::Question { .. } => "Enter Send  Esc Cancel  Type your answer".into(),
@@ -746,6 +772,13 @@ pub fn keybar(app: &AppState) -> String {
     parts.push("r Read");
     parts.push("R All");
     parts.push("a Answer");
+    if app
+        .active_ui_block_targets()
+        .iter()
+        .any(crate::ui_blocks::UiBlockTarget::is_interactive)
+    {
+        parts.push("u Cards");
+    }
     if app.api_level >= SKILLS_API_LEVEL {
         parts.push("+/- Rate");
     }
@@ -946,6 +979,22 @@ pub fn render(frame: &mut Frame, area: Rect, app: &AppState, now_ms: i64, palett
             }
             right.push(Line::raw(""));
         }
+        let item_blocks: Vec<&zerohead_core::UiBlockRecord> = app
+            .inbox
+            .ui_blocks
+            .iter()
+            .filter(|b| b.inbox_item_id.as_ref() == Some(&item.id))
+            .collect();
+        if !item_blocks.is_empty() {
+            for block in item_blocks {
+                right.extend(crate::ui_blocks::render_block_lines(
+                    block,
+                    Some(&app.company_data),
+                    palette,
+                ));
+                right.push(Line::raw(""));
+            }
+        }
     }
 
     if let Some(mode) = &app.inbox.answering {
@@ -1047,6 +1096,15 @@ pub fn render(frame: &mut Frame, area: Rect, app: &AppState, now_ms: i64, palett
             Rect::new(area.x, remaining_y, area.width, 1),
             right,
             0,
+            palette,
+        );
+    }
+    if app.ui_blocks_overlay.open {
+        crate::ui_blocks::draw_overlay(
+            frame,
+            area,
+            &app.ui_blocks_overlay,
+            Some(&app.company_data),
             palette,
         );
     }

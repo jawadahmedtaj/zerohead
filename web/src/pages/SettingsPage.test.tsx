@@ -191,6 +191,7 @@ describe("settings path helpers", () => {
 
   it("maps card hashes to their owning section", () => {
     expect(sectionForSettingsHash("#openrouter")).toBe("tools");
+    expect(sectionForSettingsHash("#operator")).toBe("tools");
     expect(sectionForSettingsHash("composio")).toBe("tools");
     expect(sectionForSettingsHash("#trackers")).toBe("tools");
     expect(sectionForSettingsHash("#other-computers")).toBe("devices");

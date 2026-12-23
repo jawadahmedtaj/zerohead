@@ -3,6 +3,7 @@ import type { InfiniteData } from "@tanstack/react-query";
 import { describe, expect, it, vi } from "vitest";
 import {
   applyEventToQueryCache,
+  applyStandaloneChatUiBlockEvent,
   MAX_RETAINED_RUN_LOG_ENTRIES,
   mergeRunLogEntries,
   queryKeys,
@@ -17,8 +18,10 @@ import type {
   Project,
   Run,
   RunLogEntry,
+  StandaloneChatUiBlockRecord,
   Task,
   TaskComment,
+  UiBlockRecord,
 } from "./types";
 
 const SAMPLE_RUN: Run = {
@@ -679,4 +682,82 @@ it.each([
   cache.setQueryData(key, []);
   applyEventToQueryCache(cache, { company_id: "co", seq: 1, ...frame });
   expect(cache.getQueryState(key)?.isInvalidated).toBe(true);
+});
+
+describe("UI block live events", () => {
+  const BLOCK: UiBlockRecord = {
+    id: "blk-1",
+    company_id: "c1",
+    run_id: "run-1",
+    task_id: "task-1",
+    comment_id: null,
+    assistant_thread_id: null,
+    assistant_message_id: null,
+    agent_id: "a1",
+    inbox_item_id: "inb-1",
+    state_hash: null,
+    kind: "decision_card",
+    status: "active",
+    payload: {
+      kind: "decision_card",
+      title: "Pick one",
+      summary: null,
+      fields: [],
+      submit_label: null,
+    },
+    resolution: null,
+    created_at: 100,
+    resolved_at: null,
+  };
+
+  it("applies ui_block.created and ui_block.updated across filtered lists and invalidates inbox", () => {
+    const qc = new QueryClient();
+    qc.setQueryData<UiBlockRecord[]>(queryKeys.uiBlocks("c1", { task_id: "task-1" }), []);
+    qc.setQueryData<UiBlockRecord[]>(queryKeys.uiBlocks("c1", { status: "active" }), []);
+    qc.setQueryData(queryKeys.inbox("c1"), { items: [], unread_count: 0 });
+
+    applyEventToQueryCache(qc, {
+      company_id: "c1",
+      seq: 1,
+      event: "ui_block.created",
+      data: { block: BLOCK },
+    });
+    expect(qc.getQueryData(queryKeys.uiBlocks("c1", { task_id: "task-1" }))).toEqual([BLOCK]);
+    expect(qc.getQueryData(queryKeys.uiBlocks("c1", { status: "active" }))).toEqual([BLOCK]);
+
+    const resolved: UiBlockRecord = { ...BLOCK, status: "resolved", resolved_at: 200 };
+    applyEventToQueryCache(qc, {
+      company_id: "c1",
+      seq: 2,
+      event: "ui_block.updated",
+      data: { block: resolved },
+    });
+    expect(qc.getQueryData(queryKeys.uiBlocks("c1", { task_id: "task-1" }))).toEqual([resolved]);
+    expect(qc.getQueryData(queryKeys.uiBlocks("c1", { status: "active" }))).toEqual([]);
+    expect(qc.getQueryState(queryKeys.inbox("c1"))?.isInvalidated).toBe(true);
+  });
+
+  it("upserts standalone chat UI blocks into loaded chat lists", () => {
+    const qc = new QueryClient();
+    qc.setQueryData<StandaloneChatUiBlockRecord[]>(queryKeys.standaloneChatUiBlocks("chat-1"), []);
+    const block: StandaloneChatUiBlockRecord = {
+      id: "sc-1",
+      chat_id: "chat-1",
+      turn_id: "turn-1",
+      kind: "metric_table",
+      status: "active",
+      payload: {
+        kind: "metric_table",
+        title: "Stats",
+        columns: ["K", "V"],
+        rows: [["a", "1"]],
+        footnote: null,
+      },
+      resolution: null,
+      created_at: 100,
+      resolved_at: null,
+    };
+    applyStandaloneChatUiBlockEvent(qc, "chat-1", block);
+    expect(qc.getQueryData(queryKeys.standaloneChatUiBlocks("chat-1"))).toEqual([block]);
+  });
 });

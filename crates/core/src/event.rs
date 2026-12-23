@@ -184,6 +184,10 @@ pub enum Event {
         task_id: TaskId,
         worktree: crate::worktrees::TaskWorktree,
     },
+    #[serde(rename = "ui_block.created")]
+    UiBlockCreated { block: Box<crate::UiBlockRecord> },
+    #[serde(rename = "ui_block.updated")]
+    UiBlockUpdated { block: Box<crate::UiBlockRecord> },
     /// An agent attached an image, video, or link to a task or assistant turn (`plan/44`, API level 44).
     #[serde(rename = "attachment.created")]
     AttachmentCreated {

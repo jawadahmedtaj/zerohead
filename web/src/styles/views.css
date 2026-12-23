@@ -1,0 +1,81 @@
+.views-page .col {
+  max-width: 760px;
+  overflow-wrap: anywhere;
+}
+.views-page .col, .view-form, .view-form fieldset {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 16px;
+  min-width: 0;
+}
+.views-page .col > .btn, .view-form > .btn { align-self: flex-start; }
+.views-page :is(.btn, a, input, select), .pinned-views a {
+  min-height: 44px;
+  min-width: 44px;
+}
+.views-page a, .pinned-views a {
+  display: inline-flex;
+  align-items: center;
+  font-weight: 600;
+}
+.views-page a:hover, .pinned-views a:hover { text-decoration: underline; }
+.views-page .view-row {
+  flex-direction: column;
+  align-items: start;
+  justify-content: center;
+  gap: 4px;
+  padding-block: 12px;
+  border-bottom: 1px solid var(--line);
+}
+.view-row span, .view-form p {
+  color: var(--text-secondary);
+  font-size: 14px;
+  font-weight: 400;
+}
+.view-form fieldset {
+  padding: 16px;
+  border: 1px solid var(--line);
+  background: var(--raised);
+  border-radius: var(--rounded-card);
+}
+.view-form legend { padding-inline: 6px; }
+.view-form label {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 14px;
+  font-weight: 600;
+}
+.view-form :is(select, input:not([type="checkbox"])) {
+  padding: 8px 12px;
+  width: 100%;
+  background: var(--page);
+  color: var(--text);
+  font: inherit;
+  font-weight: 400;
+  font-size: 16px;
+  border: 1px solid var(--line);
+  border-radius: var(--rounded-control);
+}
+.view-actions, .view-choices, .pinned-views {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 16px;
+}
+.view-actions p { flex-basis: 100%; }
+.view-choices label {
+  flex-direction: row;
+  align-items: center;
+  min-height: 44px;
+  min-width: 44px;
+  cursor: pointer;
+}
+.view-choices input[type="checkbox"] {
+  min-height: 18px;
+  min-width: 18px;
+  accent-color: var(--text);
+}
+.pinned-views { margin-top: 20px; border-top: 1px solid var(--line); }
+.pinned-views a { font-size: 14px; overflow-wrap: anywhere; }

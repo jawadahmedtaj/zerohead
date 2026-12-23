@@ -11,6 +11,7 @@ mod connectors;
 mod costs;
 mod faults;
 mod inbox;
+mod lenses;
 mod routines;
 mod runs;
 mod skills;
@@ -19,6 +20,7 @@ mod teams;
 mod trackers;
 pub use trackers::*;
 mod triggers;
+mod ui_blocks;
 mod worktrees;
 
 use std::path::Path;
@@ -97,10 +99,13 @@ pub(crate) const MIGRATIONS: &[&str] = &[
     include_str!("../../migrations/company/0036_skill_invocations.sql"),
     include_str!("../../migrations/company/0037_browser_policy.sql"),
     include_str!("../../migrations/company/0038_personal_todos.sql"),
-    include_str!("../../migrations/company/0039_project_trackers.sql"),
+    include_str!("../../migrations/company/0039_ui_blocks.sql"),
+    include_str!("../../migrations/company/0040_saved_lenses.sql"),
+    include_str!("../../migrations/company/0041_project_trackers.sql"),
 ];
 
 pub struct CompanyDb {
+    ledger: Option<crate::operator::Ledger>,
     conn: Mutex<Connection>,
 }
 
@@ -280,14 +285,33 @@ impl CompanyDb {
         Ok(Self::from_conn(conn))
     }
 
+    pub(crate) fn with_ledger(
+        mut self,
+        conn: std::sync::Arc<Mutex<Connection>>,
+        id: zerohead_core::CompanyId,
+    ) -> Self {
+        self.ledger = Some(crate::operator::Ledger(conn, id));
+        self
+    }
     pub(crate) fn from_conn(conn: Connection) -> Self {
         Self {
             conn: Mutex::new(conn),
+            ledger: None,
         }
     }
 
     fn conn(&self) -> MutexGuard<'_, Connection> {
         self.conn.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Counts only. No approval bodies or owner messages enter the inspector.
+    pub fn inspector_counts(&self) -> Result<(u32, u32)> {
+        Ok(self.conn().query_row(
+            "SELECT (SELECT count(*) FROM approvals WHERE status='pending'),
+                    (SELECT count(*) FROM inbox_items WHERE done_at IS NULL AND read_at IS NULL)",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?)
     }
 
     // Projects

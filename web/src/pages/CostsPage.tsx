@@ -231,13 +231,13 @@ export function CostsPage() {
             caption="By agent"
             firstColumn="Agent"
             rows={(byAgent.data ?? []).map((row) => ({
-              key: row.agent_id ?? "none",
+              key: `${row.agent_id ?? "none"}:${row.source ?? ""}`,
               row,
             }))}
             label={(row) =>
               row.agent_id
                 ? (agentsById.get(row.agent_id)?.name ?? `Agent ${row.agent_id.slice(0, 8)}`)
-                : "No agent"
+                : row.source === "operator" ? "Operator" : "No agent"
             }
           />
           <CostTable
@@ -246,8 +246,8 @@ export function CostsPage() {
             nowrapFirst
             rows={[...(byDay.data ?? [])]
               .sort((a, b) => (b.day ?? "").localeCompare(a.day ?? ""))
-              .map((row) => ({ key: row.day ?? "none", row }))}
-            label={(row) => row.day ?? "Unknown day"}
+              .map((row) => ({ key: (row.day ?? "none") + (row.source ?? ""), row }))}
+            label={(row) => (row.day ?? "Unknown day") + (row.source === "operator" ? " · Operator" : "")}
           />
         </>
       )}

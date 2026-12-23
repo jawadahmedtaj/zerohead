@@ -19,6 +19,7 @@ pub mod follow;
 pub mod follow_ui;
 pub mod inbox;
 pub mod keys;
+mod lenses;
 pub mod memory;
 pub mod memory_ui;
 pub mod models;
@@ -43,6 +44,7 @@ pub mod theme;
 pub mod trackers;
 pub mod triggers;
 pub mod ui;
+pub mod ui_blocks;
 pub mod updates;
 pub mod what_happened;
 pub mod worktrees;
@@ -428,11 +430,17 @@ async fn event_loop(
                             app.memory = crate::memory::Memory::default();
                             app.spending = crate::spending::Spending::default();
                             app.connectors = crate::connectors::Connectors::default();
+                            app.views = Default::default();
+                            if app.screen==crate::state::Screen::Views && s.api_level>=zerohead_core::LENSES_API_LEVEL && let Some(company)=app.active_company_id.as_ref(){
+                                spawn_browse_call(&s.client,&s.control,app.views.open(company),&s.action_tx,&s.note_tx,s.generation);
+                            }
                             app.activity = crate::activity::ActivityState::default();
                             app.inbox = crate::inbox::InboxState::default();
                             app.assistants = crate::assistants::AssistantsState::default();
                             app.skills.reset_company();
                             app.invalidate_slash();
+                            app.ui_blocks_overlay.close();
+                            app.attachments_overlay.close();
                             app.scroll = 0;
                             app.selected_need = 0;
                             app.show_all_needs = false;
@@ -736,6 +744,7 @@ fn on_socket_closed(
         app.show_computer_problem(problem);
         return;
     }
+    app.views = Default::default();
     if *reconnecting || matches!(app.connection, ConnectionStatus::Disconnected(_)) {
         return;
     }
@@ -902,6 +911,14 @@ pub(crate) fn spawn_browse_call(
             tokio::spawn(async move {
                 let result = crate::connectors::execute(&c, call).await;
                 let _ = tx.send(ActionResult::Connectors { company_id, result });
+            });
+        }
+        Call::Views(req) => {
+            let c = client.clone();
+            let tx = action_tx.clone();
+            tokio::spawn(async move {
+                let result = crate::lenses::execute(&c, &req).await;
+                let _ = tx.send(ActionResult::Views(req, result));
             });
         }
         Call::Activity { company_id, call } => {
@@ -1136,6 +1153,14 @@ pub(crate) fn spawn_browse_call(
                     task_id,
                     result,
                 });
+            });
+        }
+        Call::UiBlocks(call) => {
+            let c = client.clone();
+            let tx = action_tx.clone();
+            tokio::spawn(async move {
+                let res = crate::ui_blocks::execute(&c, call).await;
+                let _ = tx.send(ActionResult::UiBlocks(res));
             });
         }
         Call::Cancel(params) => {
