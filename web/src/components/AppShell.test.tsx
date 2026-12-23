@@ -248,6 +248,11 @@ describe("the app shell", () => {
     expect(document.getElementById("content")?.tagName).toBe("MAIN");
   });
 
+  it("ignores malformed hash escapes without crashing", async () => {
+    await renderInShell({ entry: "/tasks#%", routes: ROUTES, handlers: {} });
+    expect(await screen.findByText("Tasks page")).toBeVisible();
+  });
+
   it("counts the setup steps left and lists them with a link each", async () => {
     const user = userEvent.setup();
     await renderInShell({ entry: "/tasks", routes: ROUTES, handlers: {} });

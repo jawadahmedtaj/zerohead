@@ -144,6 +144,7 @@ export function AppShell({ companies }: { companies: Company[] }) {
   const commandBarValue = useMemo(() => ({ openCommandBar }), [openCommandBar]);
   const location = useLocation();
   const navigate = useNavigate();
+  const workspacePaneRef = useRef<HTMLElement | null>(null);
 
   const queryClient = useQueryClient();
   const state = useAgentsState(activeCompanyId);
@@ -262,6 +263,8 @@ export function AppShell({ companies }: { companies: Company[] }) {
   const isHome = location.pathname === "/";
   const isStandaloneChat =
     location.pathname === "/chat" || location.pathname.startsWith("/chat/");
+  const isSettingsGridRoute =
+    /^\/settings(?:\/(?:general|company|tools|notifications|devices))?\/?$/.test(location.pathname);
   const inboxOn = hasInbox(connection.server);
   const standaloneChatOn = hasStandaloneChat(connection.server);
   const hasCompanies = companies.length > 0;
@@ -362,6 +365,28 @@ export function AppShell({ companies }: { companies: Company[] }) {
       : inboxOn
         ? navItems.filter((item) => item.to !== "/memory")
         : navItems;
+
+  useEffect(() => {
+    const pane = workspacePaneRef.current;
+    if (!pane) return;
+    pane.scrollTop = 0;
+  }, [location.pathname]);
+
+  useEffect(() => {
+    const pane = workspacePaneRef.current;
+    if (!pane) return;
+    const raw = location.hash;
+    if (!raw || raw.length <= 1) return;
+    let hashId = raw.slice(1);
+    try {
+      hashId = decodeURIComponent(hashId);
+    } catch {
+      return;
+    }
+    const target = pane.querySelector<HTMLElement>(`#${CSS.escape(hashId)}`);
+    if (!target) return;
+    target.scrollIntoView({ block: "start" });
+  }, [location.hash]);
 
   return (
     <UnsavedGuardProvider>
@@ -643,7 +668,19 @@ export function AppShell({ companies }: { companies: Company[] }) {
             onConsumeOpenRequest={consumeCommandBarRequest}
           />
 
-          <main id="content" tabIndex={-1} className="main-area">
+          <main
+            id="content"
+            ref={workspacePaneRef}
+            tabIndex={-1}
+            className={
+              isStandaloneChat
+                ? "main-area main-area-chat"
+                : isSettingsGridRoute
+                  ? "main-area main-area-settings"
+                  : "main-area main-area-pane"
+            }
+            data-testid="workspace-pane"
+          >
             {drawn ? (
               <Outlet key={isStandaloneChat ? "standalone-chat" : (activeCompanyId ?? "none")} />
             ) : (

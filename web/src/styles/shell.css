@@ -8,13 +8,14 @@
   --ease: cubic-bezier(0.16, 1, 0.3, 1);
   display: grid;
   grid-template-columns: var(--sidebar-width) minmax(0, 1fr);
-  min-height: 100dvh;
+  height: 100dvh;
   background: var(--page);
   color: var(--text);
   font-size: 14.5px;
   line-height: 1.5;
   font-variant-numeric: tabular-nums;
   transition: background-color 0.5s var(--ease);
+  overflow: hidden;
 }
 
 /* Chat scrolls inside its two panes. The phone layout adds a row for the strip. */
@@ -339,6 +340,7 @@
 .agents {
   min-height: 0;
   overflow-y: auto;
+  overscroll-behavior: contain;
   padding: 4px;
   margin: 0 -4px;
   /* In a short window only this list scrolls; its bar is thin and quiet, with no arrows. */
@@ -568,13 +570,28 @@
   display: flex;
   flex-direction: column;
   min-width: 0;
+  min-height: 0;
+  overflow: hidden;
 }
 .main-area {
   flex: 1;
   display: flex;
   flex-direction: column;
   min-width: 0;
+  min-height: 0;
+  overflow: hidden;
   outline: none;
+}
+.main-area-pane {
+  container-type: size;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+.main-area-settings {
+  overflow: clip;
+}
+.main-area-chat {
+  overflow: hidden;
 }
 .page-wrap {
   width: 100%;
@@ -1354,7 +1371,7 @@
     padding: 20px 16px 14px;
   }
   .home-dock {
-    bottom: calc(54px + env(safe-area-inset-bottom));
+    bottom: 0;
     padding: 0 16px 16px;
   }
   .btn,
@@ -1444,6 +1461,12 @@
   .tab[data-current="true"] {
     color: var(--text);
     font-weight: 600;
+  }
+}
+
+@media (max-width: 959.98px) {
+  .main-area-settings {
+    overflow-y: auto;
   }
 }
 

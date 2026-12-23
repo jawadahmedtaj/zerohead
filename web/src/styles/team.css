@@ -570,6 +570,7 @@ textarea.line-long {
   /* As tall as the window leaves room for, so the whole list shows where it can. */
   max-height: var(--radix-dropdown-menu-content-available-height);
   overflow-y: auto;
+  overscroll-behavior: contain;
 }
 .tick-item {
   align-items: baseline;
@@ -988,6 +989,7 @@ textarea.routine-long {
   gap: 2px;
   max-height: 240px;
   overflow-y: auto;
+  overscroll-behavior: contain;
 }
 .model-option {
   width: 100%;

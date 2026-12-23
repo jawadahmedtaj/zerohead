@@ -3,11 +3,18 @@
  * calm reading column for the active section's cards. Tokens only (DESIGN.md).
  */
 .settings-page {
+  display: flex;
+  flex-direction: column;
   flex: 1;
   min-width: 0;
+  min-height: 0;
 }
 
 .settings-shell {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
   max-width: 1020px;
   margin: 0 auto;
   padding: 26px 44px 48px;
@@ -19,10 +26,13 @@
 
 .settings-grid {
   display: grid;
+  flex: 1;
   grid-template-columns: 208px minmax(0, var(--column-width));
+  grid-template-rows: minmax(0, 1fr);
   gap: 32px;
   align-items: start;
   margin-top: 24px;
+  min-height: 0;
 }
 
 .settings-nav {
@@ -104,9 +114,53 @@
 
 .settings-content {
   min-width: 0;
+  min-height: 0;
+  align-self: stretch;
   display: flex;
   flex-direction: column;
   gap: 20px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding-right: 2px;
+}
+
+@media (min-width: 960px) {
+  .settings-page {
+    height: 100%;
+    min-height: 0;
+    overflow: hidden;
+  }
+
+  .settings-shell {
+    height: 100%;
+    min-height: 0;
+    overflow: hidden;
+  }
+
+  .settings-grid {
+    height: 100%;
+    min-height: 0;
+    grid-template-rows: minmax(0, 1fr);
+    align-items: stretch;
+    overflow: hidden;
+  }
+
+  .settings-nav {
+    position: static;
+    align-self: start;
+    min-height: 0;
+    max-height: 100%;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+  }
+
+  .settings-content {
+    align-self: stretch;
+    min-height: 0;
+    max-height: 100%;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+  }
 }
 
 .settings-group {
@@ -161,6 +215,13 @@
 }
 
 @media (max-width: 959.98px) {
+  .settings-page,
+  .settings-shell,
+  .settings-grid {
+    height: auto;
+    overflow: visible;
+  }
+
   .settings-shell {
     padding: 22px 24px 40px;
   }
@@ -169,6 +230,7 @@
     grid-template-columns: minmax(0, 1fr);
     gap: 18px;
     margin-top: 18px;
+    flex: none;
   }
 
   .settings-nav {
@@ -176,6 +238,7 @@
     display: flex;
     gap: 6px;
     overflow-x: auto;
+    overscroll-behavior-x: contain;
     padding: 4px 4px 10px;
     margin: -4px -4px 0;
     border-bottom: 1px solid var(--line);
@@ -194,6 +257,12 @@
 
   .settings-nav-sub {
     display: none;
+  }
+
+  .settings-content {
+    max-height: none;
+    overflow: visible;
+    padding-right: 0;
   }
 }
 

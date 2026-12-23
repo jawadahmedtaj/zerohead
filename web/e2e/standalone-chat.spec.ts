@@ -35,6 +35,7 @@ test("Chat shows read-only memory until the owner disconnects", async ({ page })
 });
 
 const scrollTop = (pane: Locator) => pane.evaluate((el) => el.scrollTop);
+const maxScroll = (pane: Locator) => pane.evaluate((el) => Math.max(0, el.scrollHeight - el.clientHeight));
 
 async function expectStationaryShell(page: Page) {
   const wrappers = page.locator(".shell, .side, .main, .main-area, main > div, main aside, main section");
@@ -79,9 +80,18 @@ async function checkChatPanes(page: Page, isPhone: boolean) {
   await expect(list).toBeInViewport({ ratio: 1 });
   expect(await scrollTop(list)).toBe(0);
   const messageTop = await scrollTop(messages);
+  const listBottom = await maxScroll(list);
   await list.hover();
   await page.mouse.wheel(0, 300);
   await expect.poll(() => scrollTop(list)).toBeGreaterThan(0);
+  expect(await scrollTop(messages)).toBe(messageTop);
+  await list.hover();
+  await page.mouse.wheel(0, 12_000);
+  await expect.poll(() => scrollTop(list)).toBe(listBottom);
+  expect(await scrollTop(messages)).toBe(messageTop);
+  await list.hover();
+  await page.mouse.wheel(0, -12_000);
+  await expect.poll(() => scrollTop(list)).toBe(0);
   expect(await scrollTop(messages)).toBe(messageTop);
   await expectStationaryShell(page);
 
@@ -90,6 +100,10 @@ async function checkChatPanes(page: Page, isPhone: boolean) {
   expect(await list.evaluate((el) => el.scrollHeight === el.clientHeight)).toBe(true);
   await list.hover();
   await page.mouse.wheel(0, 300);
+  expect(await scrollTop(list)).toBe(0);
+  expect(await scrollTop(messages)).toBe(messageTop);
+  await list.hover();
+  await page.mouse.wheel(0, -300);
   expect(await scrollTop(list)).toBe(0);
   expect(await scrollTop(messages)).toBe(messageTop);
   if (!isPhone) expect(await positions()).toEqual(before);
@@ -136,9 +150,18 @@ test("Chat scrolls messages and chat cards independently", async ({ page }) => {
     await page.setViewportSize({ width: 390, height: 500 });
     await page.goto(`${server.baseUrl}/settings/general`);
     await page.getByRole("heading", { name: "Appearance" }).hover();
+    const pane = page.getByTestId("workspace-pane");
+    const side = page.locator(".side");
+    const sideBefore = await side.boundingBox();
+    const paneBefore = await pane.boundingBox();
     expect(await page.evaluate(() => window.scrollY)).toBe(0);
+    await pane.hover();
     await page.mouse.wheel(0, 300);
-    await expect.poll(() => page.evaluate(() => window.scrollY)).toBeGreaterThan(0);
+    await expect.poll(() => pane.evaluate((el) => el.scrollTop)).toBeGreaterThan(0);
+    expect(await page.evaluate(() => window.scrollY)).toBe(0);
+    expect(await page.evaluate(() => document.documentElement.scrollTop)).toBe(0);
+    expect(await side.boundingBox()).toEqual(sideBefore);
+    expect(await pane.boundingBox()).toEqual(paneBefore);
   } finally {
     await server.stop();
     server.cleanup();

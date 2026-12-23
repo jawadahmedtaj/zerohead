@@ -523,8 +523,31 @@ test("Tasks and one task dock their box at the bottom and start where Home does"
     }
     await page.goto(`${server.baseUrl}/tasks/${long.id}`);
     await expect(answer(page)).toContainText("Comment number 59");
-    expect(await page.evaluate(() => document.documentElement.scrollHeight)).toBeGreaterThan(900);
+    const workspacePane = page.getByTestId("workspace-pane");
+    await expect(workspacePane).toBeVisible();
+    await workspacePane.evaluate((el) => {
+      el.scrollTop = 0;
+    });
+    const longBefore = await workspacePane.evaluate((el) => el.scrollTop);
+    const dockBefore = await page.locator("main .write").first().evaluate((el) => {
+      const r = el.getBoundingClientRect();
+      return { top: r.top, bottom: r.bottom };
+    });
+    await workspacePane.hover();
+    await page.mouse.wheel(0, 700);
+    await expect
+      .poll(() => workspacePane.evaluate((el) => el.scrollTop), {
+        message: "Long task history should scroll inside the workspace pane",
+      })
+      .toBeGreaterThan(longBefore);
     expect(await page.evaluate(() => window.scrollY)).toBe(0);
+    expect(await page.evaluate(() => document.documentElement.scrollTop)).toBe(0);
+    const dockAfter = await page.locator("main .write").first().evaluate((el) => {
+      const r = el.getBoundingClientRect();
+      return { top: r.top, bottom: r.bottom };
+    });
+    expect(dockAfter.top).toBeCloseTo(dockBefore.top, 0);
+    expect(dockAfter.bottom).toBeCloseTo(dockBefore.bottom, 0);
     await dockedAtTheBottom("a long task");
 
     // A phone: the box sits above the bottom bar.

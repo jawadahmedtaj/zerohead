@@ -1234,8 +1234,10 @@ details[open] > summary > .fold-icon {
     grid-row: 1 / span 2;
     position: sticky;
     top: 20px;
-    max-height: calc(100vh - 40px);
+    max-height: calc(100cqh - 40px);
+    z-index: 3;
     overflow-y: auto;
+    overscroll-behavior: contain;
     min-width: 0;
   }
   .task-side .task-links {
@@ -1266,6 +1268,9 @@ details[open] > summary > .fold-icon {
   .task-page .home-dock .col {
     max-width: calc(var(--column-width) + var(--task-rail) + var(--task-gap));
     padding-right: calc(var(--task-rail) + var(--task-gap));
+  }
+  .task-page .home-dock {
+    z-index: 2;
   }
 }
 @media (max-width: 599.98px) {
@@ -1765,6 +1770,7 @@ a.rel-row:focus-visible {
   margin-top: 12px;
   padding: 2px 2px 12px;
   overflow: auto;
+  overscroll-behavior: contain;
   max-height: max(22rem, calc(100dvh - 23rem));
   scroll-snap-type: x proximity;
 }

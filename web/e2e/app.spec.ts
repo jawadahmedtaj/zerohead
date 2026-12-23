@@ -301,8 +301,8 @@ for (const vp of VIEWPORTS) {
       await expect(page.getByLabel("New task")).toBeVisible();
       await openNewTaskForm(page);
       const taskDialog = page.getByRole("dialog");
-      await taskDialog.getByLabel("Title").fill("Ship the walking skeleton");
-      await taskDialog.getByLabel("Description").fill("Verify the full core loop end to end.");
+      await taskDialog.getByRole("textbox", { name: "Title" }).fill("Ship the walking skeleton");
+      await taskDialog.getByRole("textbox", { name: "Description" }).fill("Verify the full core loop end to end.");
       await taskDialog.getByLabel("Assignee", { exact: true }).selectOption({ label: "Ada — Staff Engineer" });
       // Everything else has a default and waits under More options.
       await expect(taskDialog.getByLabel("Priority")).toBeHidden();
@@ -359,12 +359,19 @@ for (const vp of VIEWPORTS) {
 
       // On phone, verify sticky header and sticky bottom nav stay pinned during scroll
       if (vp.isPhone) {
-        await page.evaluate(() => window.scrollTo(0, 400));
+        const pane = page.getByTestId("workspace-pane");
+        await pane.evaluate((el) => {
+          el.scrollTop = 0;
+        });
+        const before = await pane.evaluate((el) => el.scrollTop);
+        await pane.hover();
+        await page.mouse.wheel(0, 450);
+        await expect.poll(() => pane.evaluate((el) => el.scrollTop)).toBeGreaterThan(before);
         const navBottom = await page
           .locator('nav[aria-label="Primary navigation"]')
           .evaluate((el) => Math.round(el.getBoundingClientRect().bottom));
         expect(navBottom, "mobile sticky bottom nav stays pinned to viewport bottom").toBe(vp.height);
-        await page.evaluate(() => window.scrollTo(0, 0));
+        expect(await page.evaluate(() => window.scrollY)).toBe(0);
       }
 
       await assertScreenLayout(page, `${vp.name}-task-detail-light`, vp);
@@ -809,7 +816,7 @@ for (const vp of VIEWPORTS) {
       await openSection(page, vp.isPhone, "Tasks");
       await openNewTaskForm(page);
       const taskDialog1 = page.getByRole("dialog");
-      await taskDialog1.getByLabel("Title").fill("Document runtime notes");
+      await taskDialog1.getByRole("textbox", { name: "Title" }).fill("Document runtime notes");
       await taskDialog1
         .getByLabel("Assignee", { exact: true })
         .selectOption({ label: "Ada — Staff Engineer" });
@@ -907,7 +914,7 @@ for (const vp of VIEWPORTS) {
       await openSection(page, vp.isPhone, "Tasks");
       await openNewTaskForm(page);
       const taskDialog2 = page.getByRole("dialog");
-      await taskDialog2.getByLabel("Title").fill("Propose knowledge update");
+      await taskDialog2.getByRole("textbox", { name: "Title" }).fill("Propose knowledge update");
       await taskDialog2
         .getByLabel("Assignee", { exact: true })
         .selectOption({ label: "Junior — Apprentice" });
