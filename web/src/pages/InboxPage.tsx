@@ -203,6 +203,10 @@ export function InboxPage() {
       })
     : inbox.data.items;
   const { needsYou, toRead, earlier } = partitionInbox(filteredItems);
+  const visibleItemIds = new Set(filteredItems.map((item) => item.id));
+  const visibleNeedsCount = allSections.needsYou.filter((item) => visibleItemIds.has(item.id)).length;
+  const visibleToReadCount = allSections.toRead.filter((item) => visibleItemIds.has(item.id)).length;
+  const visibleEarlierCount = allSections.earlier.filter((item) => visibleItemIds.has(item.id)).length;
   const totalItems = inbox.data.items.length;
   const shownItems = filteredItems.length;
   const noMatches = filtering && shownItems === 0;
@@ -269,7 +273,7 @@ export function InboxPage() {
     }
   }
 
-  function renderItem(item: InboxItem, mode: "needs" | "to_read" | "earlier") {
+  function renderItem(item: InboxItem, mode: "needs" | "to_read" | "earlier", visible = true) {
     const isNeeds = mode === "needs";
     const isIndependentProposal = Boolean(item.agent_id && independentAgentIds.has(item.agent_id));
     const isUnread = item.read_at == null && item.done_at == null;
@@ -334,6 +338,7 @@ export function InboxPage() {
     return (
       <li
         key={item.id}
+        hidden={!visible}
         className="inbox-item"
         data-needs={isNeeds ? "true" : undefined}
         data-unread={isUnread ? "true" : undefined}
@@ -617,24 +622,36 @@ export function InboxPage() {
 
           {error ? <InlineAlert className="mt-4">{error}</InlineAlert> : null}
 
-          {needsYou.length > 0 ? (
-            <section className="inbox-section" aria-labelledby="inbox-needs-heading">
+          {allSections.needsYou.length > 0 ? (
+            <section
+              className="inbox-section"
+              aria-labelledby="inbox-needs-heading"
+              hidden={visibleNeedsCount === 0}
+            >
               <h2 className="label" id="inbox-needs-heading">
                 Needs you
               </h2>
               <ul className="inbox-list" data-kind="needs" data-testid="inbox-needs-list">
-                {needsYou.map((item) => renderItem(item, "needs"))}
+                {allSections.needsYou.map((item) =>
+                  renderItem(item, "needs", visibleItemIds.has(item.id)),
+                )}
               </ul>
             </section>
           ) : null}
 
-          {toRead.length > 0 ? (
-            <section className="inbox-section" aria-labelledby="inbox-toread-heading">
+          {allSections.toRead.length > 0 ? (
+            <section
+              className="inbox-section"
+              aria-labelledby="inbox-toread-heading"
+              hidden={visibleToReadCount === 0}
+            >
               <h2 className="label" id="inbox-toread-heading">
                 To read
               </h2>
               <ul className="inbox-list" data-kind="rows" data-testid="inbox-toread-list">
-                {toRead.map((item) => renderItem(item, "to_read"))}
+                {allSections.toRead.map((item) =>
+                  renderItem(item, "to_read", visibleItemIds.has(item.id)),
+                )}
               </ul>
             </section>
           ) : null}
@@ -651,22 +668,19 @@ export function InboxPage() {
             </p>
           ) : null}
 
-          {earlier.length > 0 && filtering ? (
-            <section className="inbox-section" aria-labelledby="inbox-earlier-heading" data-testid="inbox-earlier-active">
-              <h2 className="label" id="inbox-earlier-heading">
-                Earlier
-              </h2>
-              <ul className="inbox-list" data-kind="rows">
-                {earlier.map((item) => renderItem(item, "earlier"))}
-              </ul>
-            </section>
-          ) : null}
-
-          {earlier.length > 0 && !filtering ? (
-            <details className="inbox-earlier" data-testid="inbox-earlier">
+          {allSections.earlier.length > 0 ? (
+            <details
+              className="inbox-earlier"
+              data-filtering={filtering ? "true" : undefined}
+              data-testid={filtering ? "inbox-earlier-active" : "inbox-earlier"}
+              open={filtering ? true : undefined}
+              hidden={visibleEarlierCount === 0}
+            >
               <summary>Earlier ({earlier.length})</summary>
               <ul className="inbox-list" data-kind="rows">
-                {earlier.map((item) => renderItem(item, "earlier"))}
+                {allSections.earlier.map((item) =>
+                  renderItem(item, "earlier", visibleItemIds.has(item.id)),
+                )}
               </ul>
             </details>
           ) : null}

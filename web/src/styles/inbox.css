@@ -254,6 +254,10 @@
   display: none;
 }
 
+.inbox-earlier[data-filtering="true"] > summary {
+  display: none;
+}
+
 @media (max-width: 640px) {
   .inbox-filters {
     align-items: stretch;

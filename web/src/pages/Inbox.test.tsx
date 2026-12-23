@@ -2,7 +2,7 @@ import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { InboxItem, Routine } from "../api/types";
-import { INBOX_API_LEVEL, SKILLS_API_LEVEL } from "../api/serverInfo";
+import { INBOX_API_LEVEL, SKILLS_API_LEVEL, UI_BLOCKS_API_LEVEL } from "../api/serverInfo";
 import { ADA, COMPANY, renderInShell } from "../test/harness";
 import { InboxPage } from "./InboxPage";
 import { RoutineDetailPage } from "./RoutineDetailPage";
@@ -179,7 +179,7 @@ describe("Inbox screen and routine Tell me", () => {
 
     await user.type(search, "  release ");
     expect(await screen.findByText("Showing 2 of 3 items.")).toBeInTheDocument();
-    expect(screen.queryByTestId("inbox-needs-list")).toBeNull();
+    expect(screen.getByTestId("inbox-needs-list")).not.toBeVisible();
     const earlierActive = screen.getByTestId("inbox-earlier-active");
     expect(within(earlierActive).getByText("Release cleanup")).toBeInTheDocument();
     expect(screen.queryByTestId("inbox-earlier")).toBeNull();
@@ -188,7 +188,7 @@ describe("Inbox screen and routine Tell me", () => {
     expect(await screen.findByText("Showing 1 of 3 items.")).toBeInTheDocument();
     const toRead = screen.getByTestId("inbox-toread-list");
     expect(within(toRead).getByText("Release notes ready")).toBeInTheDocument();
-    expect(screen.queryByText("Release cleanup")).toBeNull();
+    expect(screen.getByText("Release cleanup")).not.toBeVisible();
 
     await user.click(screen.getByRole("button", { name: "Reset filters" }));
     expect(await screen.findByText("1 needs you, 1 to read.")).toBeInTheDocument();
@@ -259,7 +259,7 @@ describe("Inbox screen and routine Tell me", () => {
     expect(await screen.findByText("Showing 1 of 2 items.")).toBeInTheDocument();
     expect(screen.queryByText("You are all caught up.")).toBeNull();
     expect(screen.queryByTestId("inbox-empty")).toBeNull();
-    expect(screen.queryByTestId("inbox-needs-list")).toBeNull();
+    expect(screen.getByTestId("inbox-needs-list")).not.toBeVisible();
     const earlier = screen.getByTestId("inbox-earlier-active");
     expect(within(earlier).getByText("Release cleanup")).toBeInTheDocument();
   });
@@ -600,7 +600,156 @@ describe("Inbox screen and routine Tell me", () => {
     const toRead = screen.getByTestId("inbox-toread-list");
     await user.click(within(toRead).getByRole("button", { name: "Mark read" }));
     await waitFor(() => expect(marked).toEqual(["m-visible"]));
-    expect(screen.queryByText("Budget task")).toBeNull();
+    expect(screen.getByText("Budget task")).not.toBeVisible();
+  });
+
+  it("preserves DecisionCard and RunFeedbackBar drafts across filtering while hiding nonmatches", async () => {
+    const user = userEvent.setup();
+    await renderInShell({
+      entry: "/inbox",
+      routes: [{ path: "inbox", element: <InboxPage /> }],
+      serverApiLevel: UI_BLOCKS_API_LEVEL,
+      handlers: {
+        "agents.list": () => ({ agents: [ADA] }),
+        "skills.run_context": () => ({
+          used_skills: [
+            {
+              id: "use-1",
+              skill_path: "skills/release-checklist.md",
+              run_id: "run-1",
+              task_id: "task-1",
+              agent_id: ADA.id,
+              created_at: Date.now() - 10_000,
+            },
+          ],
+          recent_feedback: [],
+        }),
+        "inbox.list": () => ({
+          items: [
+            inboxItem({
+              id: "dec-1",
+              kind: "decision",
+              title: "Release target",
+              body: "Pick rollout settings.",
+              options: [],
+            }),
+            inboxItem({
+              id: "run-1",
+              kind: "review",
+              title: "Release run",
+              body: "Run complete.",
+              run_id: "run-1",
+              task_id: "task-1",
+            }),
+            inboxItem({
+              id: "other-1",
+              kind: "note",
+              title: "Budget update",
+              body: "Finance review pending.",
+            }),
+          ],
+          unread_count: 3,
+          needs_count: 1,
+        }),
+        "ui_blocks.list": () => [
+          {
+            id: "blk-dec-1",
+            company_id: COMPANY.id,
+            run_id: "run-1",
+            task_id: "task-1",
+            comment_id: null,
+            assistant_thread_id: null,
+            assistant_message_id: null,
+            agent_id: ADA.id,
+            inbox_item_id: "dec-1",
+            state_hash: null,
+            kind: "decision_card",
+            status: "active",
+            payload: {
+              kind: "decision_card",
+              title: "Choose deployment target",
+              summary: "Pick region and rollout flags.",
+              fields: [
+                {
+                  input: "single_choice",
+                  key: "region",
+                  label: "Region",
+                  options: [
+                    { value: "us", label: "US East", hint: "Lowest latency" },
+                    { value: "eu", label: "EU Central", hint: null },
+                  ],
+                  default_value: null,
+                  required: true,
+                },
+                {
+                  input: "multi_choice",
+                  key: "checks",
+                  label: "Pre-flight checks",
+                  options: [
+                    { value: "smoke", label: "Smoke tests", hint: null },
+                    { value: "migrations", label: "DB migrations", hint: "Verify dry run" },
+                  ],
+                  required: true,
+                },
+                {
+                  input: "text",
+                  key: "note",
+                  label: "Release note",
+                  placeholder: "Short note",
+                  multiline: false,
+                  max_len: 80,
+                  required: true,
+                },
+              ],
+              submit_label: "Confirm rollout",
+            },
+            resolution: null,
+            created_at: Date.now() - 60_000,
+            resolved_at: null,
+          },
+        ],
+      },
+    });
+
+    const needs = await screen.findByTestId("inbox-needs-list");
+    await user.click(within(needs).getByRole("radio", { name: /US East/i }));
+    await user.click(within(needs).getByRole("checkbox", { name: "Smoke tests" }));
+    await user.type(within(needs).getByRole("textbox", { name: /Release note/i }), "ship with canary");
+
+    const toRead = screen.getByTestId("inbox-toread-list");
+    await user.click(within(toRead).getByRole("button", { name: "Details" }));
+    const feedback = await within(toRead).findByTestId("run-feedback-bar");
+    await user.click(within(feedback).getByRole("button", { name: "Save as skill" }));
+    await user.clear(within(feedback).getByLabelText("Name"));
+    await user.type(within(feedback).getByLabelText("Name"), "Release runbook");
+    await user.click(within(feedback).getByRole("button", { name: /Fix skill/i }));
+    await user.type(within(feedback).getByLabelText("Correction note"), "Use smaller canary first");
+
+    const search = screen.getByRole("searchbox", { name: "Search inbox items" });
+    const kind = screen.getByRole("combobox", { name: "Filter inbox by kind" });
+    await user.type(search, "budget");
+    expect(await screen.findByText(/Showing \d+ of 3 items\./)).toBeInTheDocument();
+    expect(screen.getByTestId("inbox-needs-list")).not.toBeVisible();
+    expect(screen.getByTestId("inbox-toread-list")).toBeVisible();
+    expect(screen.queryByLabelText("Release note")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Mark all read" })).toBeNull();
+
+    await user.selectOptions(kind, "review");
+    expect(await screen.findByText(/Showing \d+ of 3 items\./)).toBeInTheDocument();
+    expect(screen.getByTestId("inbox-needs-list")).not.toBeVisible();
+
+    await user.click(screen.getByRole("button", { name: "Reset filters" }));
+    expect(await screen.findByText("1 needs you, 2 to read.")).toBeInTheDocument();
+    expect(within(screen.getByTestId("inbox-needs-list")).getByRole("radio", { name: /US East/i })).toBeChecked();
+    expect(within(screen.getByTestId("inbox-needs-list")).getByRole("checkbox", { name: "Smoke tests" })).toBeChecked();
+    expect(within(screen.getByTestId("inbox-needs-list")).getByRole("textbox", { name: /Release note/i })).toHaveValue(
+      "ship with canary",
+    );
+
+    const feedbackAfter = within(screen.getByTestId("inbox-toread-list")).getByTestId("run-feedback-bar");
+    expect(within(feedbackAfter).getByLabelText("Correction note")).toHaveValue(
+      "Use smaller canary first",
+    );
   });
 
   it("strips internal UUIDs and collapses long verbose items behind Details", async () => {
