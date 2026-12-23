@@ -173,7 +173,10 @@ use crate::ids::{AttachmentId, DeviceId, RemoteId, StandaloneChatId, StandaloneC
 /// 66: company-scoped saved views and owner-reviewed save_lens proposals.
 /// 67: direct company project trackers.
 /// 68: audio attachments and owner uploads in standalone chat.
-pub const API_LEVEL: u32 = 68;
+/// 69: the hourly run limit (`runs_per_hour`) in the install-wide settings.
+pub const API_LEVEL: u32 = 69;
+/// First level whose install-wide settings hold `runs_per_hour`.
+pub const RUNS_PER_HOUR_API_LEVEL: u32 = 69;
 pub const AUDIO_ATTACHMENTS_API_LEVEL: u32 = 68;
 pub const TRACKERS_API_LEVEL: u32 = 67;
 pub const LENSES_API_LEVEL: u32 = 66;

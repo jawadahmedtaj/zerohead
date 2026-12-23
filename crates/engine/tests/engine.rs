@@ -3187,3 +3187,43 @@ async fn raising_max_runs_wakes_scheduler_immediately() {
 
     h.engine.shutdown().await;
 }
+
+#[tokio::test]
+async fn raising_runs_per_hour_lifts_the_hold_and_wakes_the_scheduler_immediately() {
+    let h = harness_with(Mode::Succeed, |c| {
+        c.runs_per_hour = 1;
+        // Long interval so the second run can only start quickly via the notify wake.
+        c.tick = Duration::from_secs(60);
+    });
+    let agent = h.agent("Ada");
+    h.engine.run_now(&h.company.id, &agent.id, None).unwrap();
+    h.run_once().await;
+    h.engine.run_now(&h.company.id, &agent.id, None).unwrap();
+    h.run_once().await;
+    assert_eq!(h.runs().len(), 1);
+    let held = || h.db.get_agent(&agent.id).unwrap().limited_until;
+    assert!(held().is_some());
+
+    h.engine.start();
+    let raised_at = Instant::now();
+    h.engine.set_runs_per_hour(2);
+    assert_eq!(h.engine.runs_per_hour(), 2);
+    while h.runs().len() < 2 {
+        assert!(
+            raised_at.elapsed() < Duration::from_secs(5),
+            "the held run waited for the 60s tick instead of waking immediately"
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert!(h.pending().is_empty());
+    h.engine.idle().await;
+
+    // Lowering holds the next start again.
+    h.engine.set_runs_per_hour(1);
+    h.engine.run_now(&h.company.id, &agent.id, None).unwrap();
+    h.engine.tick().await.unwrap();
+    assert_eq!(h.runs().len(), 2);
+    assert!(held().is_some());
+
+    h.engine.shutdown().await;
+}

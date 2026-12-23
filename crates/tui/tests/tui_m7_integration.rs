@@ -51,6 +51,7 @@ async fn start_test_server() -> (tempfile::TempDir, Server) {
             ..EngineConfig::default()
         },
         max_runs_override: None,
+        runs_per_hour_override: None,
         push: Some(Arc::new(NoPush)),
         connect_url: None,
         update: Default::default(),

@@ -7,6 +7,7 @@ import { appRoutes } from "../App";
 import { ApiProvider } from "../api/provider";
 import {
   INSTANCE_SETTINGS_API_LEVEL,
+  RUNS_PER_HOUR_API_LEVEL,
   STANDALONE_CHAT_API_LEVEL,
   SUBAGENT_CONTROL_API_LEVEL,
 } from "../api/serverInfo";
@@ -88,6 +89,11 @@ const FULL_HANDLERS: RpcHandlers = {
       min_max_runs: 1,
       max_max_runs: 64,
       max_runs_source: "default",
+      runs_per_hour: 12,
+      default_runs_per_hour: 12,
+      min_runs_per_hour: 1,
+      max_runs_per_hour: 240,
+      runs_per_hour_source: "default",
     },
   }),
   "chat.status": () => ({ channels: [] }),
@@ -353,5 +359,20 @@ describe("SettingsPage sections (plan/45)", () => {
     expect(router.state.location.hash).toBe("#concurrency");
     expect(await screen.findByTestId("concurrency-card")).toBeInTheDocument();
     expect(await screen.findByLabelText("Maximum concurrent runs")).toHaveValue(2);
+    expect(screen.queryByTestId("runs-per-hour-card")).toBeNull();
+  });
+
+  it("shows RunsPerHourCard in General at RUNS_PER_HOUR_API_LEVEL and supports #runs-per-hour", async () => {
+    const { router } = await renderInShell({
+      entry: "/settings#runs-per-hour",
+      routes: ROUTES,
+      serverApiLevel: RUNS_PER_HOUR_API_LEVEL,
+      handlers: FULL_HANDLERS,
+    });
+    await waitFor(() => expect(router.state.location.pathname).toBe(SETTINGS_PATHS.general));
+    expect(await screen.findByTestId("concurrency-card")).toBeInTheDocument();
+    expect(
+      await screen.findByLabelText("Maximum runs each agent starts in an hour"),
+    ).toHaveValue(12);
   });
 });

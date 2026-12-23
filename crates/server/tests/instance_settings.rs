@@ -9,10 +9,14 @@ use std::time::Duration;
 
 use common::{HoldingAdapter, TestServer, next_run, post};
 use serde_json::json;
-use zerohead_core::{DEFAULT_MAX_RUNS, ErrorCode, MAX_MAX_RUNS, MIN_MAX_RUNS};
+use zerohead_core::{
+    DEFAULT_MAX_RUNS, DEFAULT_RUNS_PER_HOUR, ErrorCode, MAX_MAX_RUNS, MAX_RUNS_PER_HOUR,
+    MIN_MAX_RUNS, MIN_RUNS_PER_HOUR,
+};
 use zerohead_engine::EngineConfig;
 use zerohead_server::{
-    Config, MAX_RUNS_SETTING, MaxRunsOverride, PushMessage, PushTransport, Server,
+    Config, MAX_RUNS_SETTING, MaxRunsOverride, PushMessage, PushTransport, RUNS_PER_HOUR_SETTING,
+    RunsPerHourOverride, Server,
 };
 use zerohead_store::Store;
 
@@ -36,6 +40,7 @@ fn config_for(home: &Path, override_value: Option<MaxRunsOverride>) -> Config {
             ..EngineConfig::default()
         },
         max_runs_override: override_value,
+        runs_per_hour_override: None,
         push: Some(Arc::new(NoPush)),
         connect_url: None,
         update: Default::default(),
@@ -74,6 +79,11 @@ async fn instance_settings_defaults_updates_broadcasts_and_persists_across_resta
             "min_max_runs": MIN_MAX_RUNS,
             "max_max_runs": MAX_MAX_RUNS,
             "max_runs_source": "default",
+            "runs_per_hour": DEFAULT_RUNS_PER_HOUR,
+            "default_runs_per_hour": DEFAULT_RUNS_PER_HOUR,
+            "min_runs_per_hour": MIN_RUNS_PER_HOUR,
+            "max_runs_per_hour": MAX_RUNS_PER_HOUR,
+            "runs_per_hour_source": "default",
         })
     );
     assert_eq!(test.server.engine().max_runs(), DEFAULT_MAX_RUNS as usize);
@@ -87,6 +97,11 @@ async fn instance_settings_defaults_updates_broadcasts_and_persists_across_resta
         "min_max_runs": MIN_MAX_RUNS,
         "max_max_runs": MAX_MAX_RUNS,
         "max_runs_source": "setting",
+        "runs_per_hour": DEFAULT_RUNS_PER_HOUR,
+            "default_runs_per_hour": DEFAULT_RUNS_PER_HOUR,
+            "min_runs_per_hour": MIN_RUNS_PER_HOUR,
+            "max_runs_per_hour": MAX_RUNS_PER_HOUR,
+            "runs_per_hour_source": "default",
     });
     assert_eq!(updated["settings"], expected);
     assert_eq!(test.server.engine().max_runs(), 5);
@@ -372,4 +387,123 @@ async fn instance_settings_requires_active_auth_and_is_not_exposed_on_mcp() {
     assert_eq!(method_err["error"]["code"], -32601);
 
     server.stop().await;
+}
+
+#[tokio::test]
+async fn runs_per_hour_updates_live_validates_and_persists() {
+    const { assert!(zerohead_core::API_LEVEL >= zerohead_core::RUNS_PER_HOUR_API_LEVEL) };
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().join("data");
+    let server = Server::start(config_for(&home, None)).await.unwrap();
+    let test = TestServer { server, dir };
+    let mut client = test.client().await;
+    let mut other = test.client().await;
+
+    for bad in [
+        json!({ "runs_per_hour": 0 }),
+        json!({ "runs_per_hour": MAX_RUNS_PER_HOUR + 1 }),
+        json!({ "runs_per_hour": "30" }),
+        // One bad limit saves neither.
+        json!({ "max_runs": 9, "runs_per_hour": 0 }),
+    ] {
+        let err = client
+            .call("instance.update_settings", bad.clone())
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, ErrorCode::Invalid, "params: {bad}");
+    }
+    assert_eq!(test.server.engine().max_runs(), DEFAULT_MAX_RUNS as usize);
+
+    let updated = client
+        .ok("instance.update_settings", json!({ "runs_per_hour": 30 }))
+        .await;
+    assert_eq!(updated["settings"]["runs_per_hour"], 30);
+    assert_eq!(updated["settings"]["runs_per_hour_source"], "setting");
+    assert_eq!(updated["settings"]["max_runs"], DEFAULT_MAX_RUNS);
+    assert_eq!(updated["settings"]["max_runs_source"], "default");
+    assert_eq!(test.server.engine().runs_per_hour(), 30);
+    let event = other.event_named("instance.settings_changed").await;
+    assert_eq!(event["data"]["settings"], updated["settings"]);
+
+    drop(client);
+    drop(other);
+    let TestServer { server, dir } = test;
+    server.shutdown().await;
+    let server = Server::start(config_for(&home, None)).await.unwrap();
+    let test = TestServer { server, dir };
+    let mut client = test.client().await;
+    let read = client.ok("instance.settings", json!({})).await;
+    assert_eq!(read["settings"], updated["settings"]);
+    assert_eq!(test.server.engine().runs_per_hour(), 30);
+    test.stop().await;
+}
+
+#[tokio::test]
+async fn runs_per_hour_override_wins_and_leaves_max_runs_changeable() {
+    for (over, source, named) in [
+        (RunsPerHourOverride::Flag(0), "flag", "--runs-per-hour"),
+        (
+            RunsPerHourOverride::Env(50),
+            "env",
+            "ZEROHEAD_RUNS_PER_HOUR",
+        ),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().join("data");
+        Store::open(&home)
+            .unwrap()
+            .set_setting(RUNS_PER_HOUR_SETTING, "20")
+            .unwrap();
+        let mut config = config_for(&home, None);
+        config.runs_per_hour_override = Some(over);
+        let server = Server::start(config).await.unwrap();
+        let test = TestServer { server, dir };
+        let mut client = test.client().await;
+        let read = client.ok("instance.settings", json!({})).await;
+        assert_eq!(read["settings"]["runs_per_hour_source"], source);
+
+        let err = client
+            .call(
+                "instance.update_settings",
+                json!({ "max_runs": 3, "runs_per_hour": 30 }),
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, ErrorCode::Conflict);
+        assert!(err.message.contains(named), "{err:?}");
+        assert_eq!(test.server.engine().max_runs(), DEFAULT_MAX_RUNS as usize);
+        assert_eq!(
+            test.server
+                .store()
+                .get_setting(RUNS_PER_HOUR_SETTING)
+                .unwrap()
+                .as_deref(),
+            Some("20")
+        );
+
+        client
+            .ok("instance.update_settings", json!({ "max_runs": 3 }))
+            .await;
+        test.stop().await;
+    }
+}
+
+#[tokio::test]
+async fn an_invalid_saved_runs_per_hour_falls_back_to_the_default() {
+    for raw in ["0", "241", "abc"] {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().join("data");
+        Store::open(&home)
+            .unwrap()
+            .set_setting(RUNS_PER_HOUR_SETTING, raw)
+            .unwrap();
+        let server = Server::start(config_for(&home, None)).await.unwrap();
+        assert_eq!(
+            server.engine().runs_per_hour(),
+            DEFAULT_RUNS_PER_HOUR,
+            "raw={raw:?}"
+        );
+        server.shutdown().await;
+        drop(dir);
+    }
 }

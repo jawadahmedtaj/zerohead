@@ -20,6 +20,11 @@ const DEFAULT_SETTINGS: InstanceSettings = {
   min_max_runs: 1,
   max_max_runs: 64,
   max_runs_source: "default",
+  runs_per_hour: 12,
+  default_runs_per_hour: 12,
+  min_runs_per_hour: 1,
+  max_runs_per_hour: 240,
+  runs_per_hour_source: "default",
 };
 
 async function card(handlers: RpcHandlers = {}, serverApiLevel = INSTANCE_SETTINGS_API_LEVEL) {
