@@ -19,6 +19,7 @@ async fn serve(router: Router) -> String {
 fn auth(kind: TrackerAuthKind) -> TrackerAuth {
     TrackerAuth {
         kind,
+        webhook_secret: None,
         token: Secret::new("stand-in-credential"),
     }
 }
@@ -68,11 +69,12 @@ async fn linear(headers: HeaderMap, Json(req): Json<Value>) -> Json<Value> {
 
 async fn clickup(headers: HeaderMap, method: Method, uri: Uri, body: Bytes) -> Json<Value> {
     if headers[AUTHORIZATION] == "Bearer stand-in-credential" {
-        assert_eq!(uri.path(), "/team")
+        assert!(matches!(uri.path(), "/team" | "/user"))
     } else {
         assert_eq!(headers[AUTHORIZATION], "stand-in-credential")
     }
     Json(match (method, uri.path()) {
+        (Method::GET, "/user") => json!({"user":{"username":"Test"}}),
         (Method::GET, "/team") => json!({"teams":[{"id":1,"name":"Example"}]}),
         (Method::GET, "/team/1/space") => json!({"spaces":[{"id":"2"}]}),
         (Method::GET, "/space/2/folder") => json!({"folders":[{"id":"3"}]}),

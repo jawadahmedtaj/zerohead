@@ -2331,3 +2331,38 @@ async fn operator_configuration_is_local_only() {
     remote.channel.close();
     server.stop().await;
 }
+
+#[tokio::test]
+async fn tracker_setup_and_manual_sync_require_the_local_computer_before_parsing() {
+    let (service, _server, mut client) = linked_server().await;
+    let company = client
+        .ok("companies.create", json!({"name":"Studio"}))
+        .await["company"]["id"]
+        .clone();
+    let phone = service.add_device("phone");
+    let mut remote = open_remote(&service, &phone).await;
+    for method in [
+        "trackers.create",
+        "trackers.update",
+        "trackers.delete",
+        "trackers.sync_now",
+        "trackers.test",
+    ] {
+        for id in [None, Some("saved")] {
+            let mut params = json!({"company_id":company,"credential":{"invalid":"sensitive"},"webhook_secret":"sensitive"});
+            if let Some(id) = id {
+                params["integration_id"] = json!(id)
+            }
+            let error = remote.call(method, params).await.unwrap_err();
+            assert_eq!(error.code, zerohead_core::ErrorCode::Conflict);
+            assert_eq!(error.message, "Do this on the computer itself.");
+        }
+    }
+    assert_eq!(
+        remote
+            .call("trackers.list", json!({"company_id":company}))
+            .await
+            .unwrap()["integrations"],
+        json!([])
+    );
+}

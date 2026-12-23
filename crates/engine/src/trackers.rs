@@ -21,14 +21,16 @@ type IntegrationKey = (CompanyId, TrackerIntegrationId);
 #[derive(Default)]
 pub(super) struct TrackerRuntime {
     flights: Mutex<HashMap<IntegrationKey, Weak<AsyncMutex<()>>>>,
+    reports: Mutex<HashMap<IntegrationKey, TrackerSyncReport>>,
+    hints: Mutex<HashMap<IntegrationKey, (i64, std::time::Instant)>>,
     ticker: Mutex<Option<tokio::task::JoinHandle<()>>>,
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-trackers"))]
     test_base: Mutex<Option<String>>,
 }
 
 impl TrackerRuntime {
     fn provider(&self, kind: TrackerKind) -> Box<dyn TrackerProvider> {
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-trackers"))]
         if let Some(base) = lock(&self.test_base).as_ref() {
             return match kind {
                 TrackerKind::Linear => Box::new(zerohead_trackers::Linear::for_test(base)),
@@ -49,6 +51,14 @@ impl TrackerRuntime {
         locks.insert(key, Arc::downgrade(&m));
         m
     }
+}
+
+fn poll_due(i: &TrackerIntegration) -> bool {
+    // Stable per-integration jitter, also after a restart.
+    let jitter = u16::from_be_bytes(Sha256::digest(i.id.as_str())[..2].try_into().unwrap()) % 3000;
+    i.last_synced_at.is_none_or(|at| {
+        now_ms().saturating_sub(at) >= i64::from(i.poll_interval_s) * 1000 + i64::from(jitter)
+    })
 }
 
 fn unavailable() -> EngineError {
@@ -73,6 +83,7 @@ impl Engine {
         *lock(&self.inner.trackers.ticker) = Some(tokio::spawn(async move {
             let mut interval = tokio::time::interval(Duration::from_secs(2));
             interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            let mut jobs = tokio::task::JoinSet::new();
             loop {
                 tokio::select! {
                     ()=engine.inner.stop.cancelled()=>break,
@@ -83,9 +94,10 @@ impl Engine {
                 }
                 tokio::select! {
                     ()=engine.inner.stop.cancelled()=>break,
-                    _=engine.poll_trackers()=>{}
+                    _=engine.schedule_trackers(&mut jobs)=>{}
                 }
             }
+            jobs.shutdown().await;
         }));
     }
 
@@ -96,20 +108,33 @@ impl Engine {
         }
     }
 
+    #[cfg(test)]
     async fn poll_trackers(&self) {
+        let mut jobs = tokio::task::JoinSet::new();
+        self.schedule_trackers(&mut jobs).await;
+        while jobs.join_next().await.is_some() {}
+    }
+
+    async fn schedule_trackers(&self, jobs: &mut tokio::task::JoinSet<()>) {
+        while jobs.try_join_next().is_some() {}
         let store = self.inner.store.clone();
-        let Ok(Ok(work)) = tokio::task::spawn_blocking(move || -> Result<Vec<_>> {
+        let runtime = self.inner.clone();
+        let Ok(Ok(mut work)) = tokio::task::spawn_blocking(move || -> Result<Vec<_>> {
             let mut work = Vec::new();
             for company in store.list_companies()? {
                 let Ok(db) = store.company(&company.id) else {
                     continue;
                 };
-                for i in db.list_trackers()? {
-                    let due = i.pull_enabled
-                        && i.last_synced_at
-                            .is_none_or(|at| now_ms() - at >= i64::from(i.poll_interval_s) * 1000);
-                    if due || !db.tracker_edits(&i.id)?.is_empty() {
-                        work.push((company.id.clone(), i.id, due))
+                let Ok(rows) = db.tracker_schedule() else {
+                    continue;
+                };
+                for (i, has_edits) in rows {
+                    let hinted = lock(&runtime.trackers.hints)
+                        .get(&(company.id.clone(), i.id.clone()))
+                        .is_some_and(|(revision, _)| *revision == i.updated_at);
+                    let due = i.pull_enabled && (hinted || poll_due(&i));
+                    if due || has_edits {
+                        work.push((company.id.clone(), i.id, due));
                     }
                 }
             }
@@ -119,16 +144,76 @@ impl Engine {
         else {
             return;
         };
-        let mut jobs = tokio::task::JoinSet::new();
+        // One slow endpoint cannot hold the next tick. Drop busy polls rather than stacking
+        // waiters behind a manual sync, setup change or approved write.
+        // Rotate the first candidate when the concurrency cap could otherwise starve a tail.
+        if work.len() > 32 {
+            let start = (now_ms() as usize / 2000) % work.len();
+            work.rotate_left(start);
+        }
         for (company, id, due) in work {
+            if jobs.len() >= 32 {
+                break;
+            }
+            let Ok(guard) = self.inner.trackers.flight(&company, &id).try_lock_owned() else {
+                continue;
+            };
             let engine = self.clone();
             jobs.spawn(async move {
-                if let Err(_error) = engine.sync_inner(&company, &id, due).await {
-                    tracing::warn!(%company, integration=%id, "tracker sync failed");
+                let _guard = guard;
+                if engine.run_tracker(&company, &id, due, true).await.is_err() {
+                    tracing::warn!(%company,integration=%id,"tracker sync failed");
                 }
             });
         }
-        while jobs.join_next().await.is_some() {}
+    }
+
+    #[cfg(feature = "test-trackers")]
+    pub fn point_trackers_at(&self, addr: std::net::SocketAddr) {
+        assert!(addr.ip().is_loopback());
+        *lock(&self.inner.trackers.test_base) = Some(format!("http://{addr}"));
+    }
+
+    pub fn tracker_provider(&self, kind: TrackerKind) -> Box<dyn TrackerProvider> {
+        self.inner.trackers.provider(kind)
+    }
+
+    pub async fn lock_tracker(
+        &self,
+        company: &CompanyId,
+        id: &TrackerIntegrationId,
+    ) -> tokio::sync::OwnedMutexGuard<()> {
+        self.inner.trackers.flight(company, id).lock_owned().await
+    }
+
+    pub fn tracker_report(
+        &self,
+        company: &CompanyId,
+        id: &TrackerIntegrationId,
+    ) -> Option<TrackerSyncReport> {
+        lock(&self.inner.trackers.reports)
+            .get(&(company.clone(), id.clone()))
+            .cloned()
+    }
+
+    pub fn forget_tracker(&self, company: &CompanyId, id: &TrackerIntegrationId) {
+        let key = (company.clone(), id.clone());
+        lock(&self.inner.trackers.reports).remove(&key);
+        lock(&self.inner.trackers.hints).remove(&key);
+    }
+
+    /// Coalesce verified deliveries until the next tick. A revision change cancels the hint.
+    fn hint_tracker(&self, company: &CompanyId, i: &TrackerIntegration) {
+        let mut hints = lock(&self.inner.trackers.hints);
+        hints.retain(|_, (_, at)| at.elapsed() < Duration::from_secs(60));
+        let key = (company.clone(), i.id.clone());
+        if hints.len() < 1024
+            && hints
+                .get(&key)
+                .is_none_or(|(_, at)| at.elapsed() >= Duration::from_secs(5))
+        {
+            hints.insert(key, (i.updated_at, std::time::Instant::now()));
+        }
     }
 
     fn tracker_session<'a>(
@@ -152,30 +237,124 @@ impl Engine {
 
     /// Manual refresh. The poller and signed delivery path use this same critical section.
     pub async fn sync_tracker(&self, company: &CompanyId, id: &TrackerIntegrationId) -> Result<()> {
-        self.sync_inner(company, id, true).await
+        let _guard = self.lock_tracker(company, id).await;
+        let report = self.run_tracker(company, id, true, false).await?;
+        match report.error {
+            Some(e) => Err(EngineError::Conflict(e)),
+            None => Ok(()),
+        }
     }
 
-    async fn sync_inner(
+    pub async fn sync_tracker_report(
+        &self,
+        company: &CompanyId,
+        id: &TrackerIntegrationId,
+    ) -> Result<TrackerSyncReport> {
+        let _guard = self
+            .inner
+            .trackers
+            .flight(company, id)
+            .try_lock_owned()
+            .map_err(|_| EngineError::Conflict("Tracker is busy".into()))?;
+        self.run_tracker(company, id, true, false).await
+    }
+
+    async fn run_tracker(
         &self,
         company: &CompanyId,
         id: &TrackerIntegrationId,
         pull: bool,
-    ) -> Result<()> {
-        let _guard = self.inner.trackers.flight(company, id).lock_owned().await;
+        scheduled: bool,
+    ) -> Result<TrackerSyncReport> {
         if self.start_blocked() {
             return Err(stale());
         }
         let session = self.tracker_session(company, id)?;
-        let mut result = Ok(());
-        for edit in session.db.tracker_edits(id)? {
-            if let Err(error) = session.dispatch(&edit).await {
-                result = Err(error);
+        let i = &session.stored.integration;
+        if !i.enabled() {
+            return Err(EngineError::Conflict("Tracker disabled".into()));
+        }
+        let mut report = TrackerSyncReport::default();
+        let edits = session.db.tracker_edits(id)?;
+        // The approval cap can defer every queued edit. Leave the last real report intact.
+        if scheduled && !pull && edits.is_empty() {
+            return Ok(report);
+        }
+        for edit in edits {
+            if self.inner.stop.is_cancelled() {
+                return Err(stale());
+            }
+            if session.dispatch(&edit, &mut report).await.is_err() {
+                report.error = Some("Tracker write failed".into());
             }
         }
-        if pull && session.stored.integration.pull_enabled {
-            session.pull().await?;
+        if pull && i.pull_enabled {
+            let hinted = {
+                let mut hints = lock(&self.inner.trackers.hints);
+                hints
+                    .get_mut(&(company.clone(), id.clone()))
+                    .is_some_and(|(revision, _)| std::mem::take(revision) == i.updated_at)
+            };
+            if (!scheduled || hinted || poll_due(i)) && session.pull(&mut report).await.is_err() {
+                report.error = Some("Tracker pull failed".into());
+            }
         }
-        result
+        report.synced_at = now_ms();
+        lock(&self.inner.trackers.reports).insert((company.clone(), id.clone()), report.clone());
+        self.publish(
+            company,
+            Event::TrackerSynced {
+                integration_id: id.clone(),
+                report: report.clone(),
+            },
+        );
+        self.publish(
+            company,
+            Event::TrackerUpdated {
+                integration_id: id.clone(),
+            },
+        );
+        Ok(report)
+    }
+
+    /// Return false for an unknown or disabled endpoint. No provider I/O occurs here.
+    /// The revision on the hint prevents rotation racing an accepted delivery.
+    pub fn accept_tracker_delivery(
+        &self,
+        company: &CompanyId,
+        token: &str,
+        headers: &http::HeaderMap,
+        body: &[u8],
+    ) -> Result<bool> {
+        if body.len() > 256 * 1024 {
+            return Err(stale());
+        }
+        let db = self.inner.store.company(company)?;
+        let Some(i) = db.tracker_by_webhook(token)? else {
+            return Ok(false);
+        };
+        if !i.pull_enabled || !i.has_webhook_secret {
+            return Ok(false);
+        }
+        let session = self.tracker_session(company, &i.id)?;
+        if session.stored.integration.updated_at != i.updated_at {
+            return Ok(false);
+        }
+        let sealed = session
+            .stored
+            .sealed_webhook_secret
+            .as_deref()
+            .ok_or_else(unavailable)?;
+        let secret = Purpose::WebhookSecret
+            .open(&session.key()?, company, &i.id, sealed)
+            .map_err(|_| unavailable())?;
+        session
+            .provider
+            .verify_webhook(&secret, headers, body)
+            .map_err(|_| EngineError::Invalid("Invalid webhook signature".into()))?
+            .ok_or_else(stale)?;
+        self.hint_tracker(company, &i);
+        Ok(true)
     }
 
     /// A signed delivery triggers a pull only. No fields from the request are applied.
@@ -186,40 +365,13 @@ impl Engine {
         headers: &http::HeaderMap,
         body: &[u8],
     ) -> Result<()> {
-        if body.len() > 1024 * 1024 {
+        if !self.accept_tracker_delivery(company, token, headers, body)? {
             return Err(stale());
         }
         let db = self.inner.store.company(company)?;
         let i = db.tracker_by_webhook(token)?.ok_or_else(stale)?;
-        let _guard = self
-            .inner
-            .trackers
-            .flight(company, &i.id)
-            .lock_owned()
-            .await;
-        let session = self.tracker_session(company, &i.id)?;
-        if self.start_blocked()
-            || !session.stored.integration.pull_enabled
-            || db.tracker_by_webhook(token)?.is_none()
-        {
-            return Err(stale());
-        }
-        let sealed = session
-            .stored
-            .sealed_webhook_secret
-            .as_deref()
-            .ok_or_else(unavailable)?;
-        let secret = Purpose::WebhookSecret
-            .open(&session.key()?, company, &i.id, sealed)
-            .map_err(|_| unavailable())?;
-        if session
-            .provider
-            .verify_webhook(&secret, headers, body)
-            .map_err(|_| stale())?
-            .is_some()
-        {
-            session.pull().await?;
-        }
+        let _guard = self.lock_tracker(company, &i.id).await;
+        self.run_tracker(company, &i.id, true, true).await?;
         Ok(())
     }
 
@@ -281,15 +433,25 @@ impl Session<'_> {
                 &self.stored.sealed_credentials,
             )
             .map_err(|_| unavailable())?;
+        let webhook_secret = if let Some(sealed) = self.stored.sealed_webhook_secret.as_deref() {
+            Some(
+                Purpose::WebhookSecret
+                    .open(&self.key()?, self.company, &i.id, sealed)
+                    .map_err(|_| unavailable())?,
+            )
+        } else {
+            None
+        };
         Ok(TrackerAuth {
+            webhook_secret,
             kind: i.auth_kind,
             token,
         })
     }
 
-    async fn pull(&self) -> Result<()> {
+    async fn pull(&self, report: &mut TrackerSyncReport) -> Result<()> {
         let id = &self.stored.integration.id;
-        let result = self.pull_batch().await;
+        let result = self.pull_batch(report).await;
         self.db.record_tracker_pull(
             id,
             self.stored.integration.updated_at,
@@ -298,7 +460,7 @@ impl Session<'_> {
         result.map(|_| ())
     }
 
-    async fn pull_batch(&self) -> Result<String> {
+    async fn pull_batch(&self, report: &mut TrackerSyncReport) -> Result<String> {
         if self.mappings.is_empty() {
             return Ok(self.stored.cursor.clone().unwrap_or_else(|| "0".into()));
         }
@@ -321,13 +483,16 @@ impl Session<'_> {
             .await
             .map_err(|e| EngineError::Conflict(e.to_string()))?;
         for ticket in batch.tickets {
+            if self.engine.inner.stop.is_cancelled() {
+                return Err(stale());
+            }
             if let Some(mapping) = self
                 .mappings
                 .iter()
                 .find(|m| m.external_container_id == ticket.container_id)
             {
                 let _gate = self.engine.run_gate()?;
-                self.import(mapping, ticket)?;
+                self.import(mapping, ticket, report)?;
             }
         }
         Ok(batch.cursor)
@@ -370,7 +535,12 @@ impl Session<'_> {
         })
     }
 
-    fn import(&self, m: &TrackerMapping, t: TrackerTicket) -> Result<()> {
+    fn import(
+        &self,
+        m: &TrackerMapping,
+        t: TrackerTicket,
+        report: &mut TrackerSyncReport,
+    ) -> Result<()> {
         let i = &self.stored.integration;
         let now = now_ms();
         let existing = self.db.tracker_link_by_external(&i.id, &t.id)?;
@@ -495,12 +665,13 @@ impl Session<'_> {
             invoked_skill_path: None,
             invocation: None,
         };
-        let comments = t
+        let comments: Vec<_> = t
             .comments
             .into_iter()
             .filter(|c| !c.body.trim().is_empty())
             .map(|c| (c.id, comment_hash(&c.body), quoted(&c.body, 4096)))
             .collect();
+        let incoming = comments.len();
         let result = self.db.import_tracker_ticket(TrackerImport {
             revision: i.updated_at,
             task,
@@ -509,6 +680,10 @@ impl Session<'_> {
             update,
             comments,
         })?;
+        report.pulled_created += u32::from(create);
+        report.pulled_updated += u32::from(update);
+        report.skipped_echoes +=
+            u32::from(!create && !update) + (incoming - result.comments.len()) as u32;
         if create {
             self.engine
                 .publish(self.company, Event::TaskCreated { task: result.task });
@@ -613,7 +788,7 @@ impl Session<'_> {
         )))
     }
 
-    async fn dispatch(&self, edit: &TrackerEdit) -> Result<()> {
+    async fn dispatch(&self, edit: &TrackerEdit, report: &mut TrackerSyncReport) -> Result<()> {
         let l = self.db.tracker_link(&edit.link_id)?;
         let t = self.db.get_task(&l.task_id)?;
         let version = edit.from_status.map(|_| edit.status_version);
@@ -632,13 +807,22 @@ impl Session<'_> {
         if edit.requires_approval || self.stored.integration.sync_mode != TrackerSyncMode::AutoSync
         {
             if let Some(approval) = self.db.queue_tracker_approval(edit, &request, &hash)? {
+                report.queued_approvals += 1;
+                self.engine.publish(
+                    self.company,
+                    Event::ApprovalUpdated {
+                        approval_id: approval.id.clone(),
+                    },
+                );
                 self.engine
                     .announce_requested(self.company, &self.db, &approval);
             }
             return Ok(());
         }
         self.send(&l, &request, &hash, Some(edit), None, version)
-            .await
+            .await?;
+        report.pushed_count += 1;
+        Ok(())
     }
 
     async fn send(
@@ -690,6 +874,7 @@ impl Session<'_> {
             &l.id,
             request,
             hash,
+            approval,
             result
                 .as_ref()
                 .map(|r| r.external_comment_id.as_deref())

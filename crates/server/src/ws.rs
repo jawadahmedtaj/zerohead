@@ -1392,6 +1392,35 @@ async fn handle(
             };
             rpc::result(zerohead_core::BrowserSessionResult { session: summary })
         }
+        "approvals.decide"
+        | "trackers.list"
+        | "trackers.get"
+        | "trackers.create"
+        | "trackers.update"
+        | "trackers.delete"
+        | "trackers.test"
+        | "trackers.discover"
+        | "trackers.sync_now"
+        | "trackers.links_list" => {
+            let checked = state.clone();
+            blocking(move || {
+                if !checked.store.device_exists(&device)? {
+                    return Err(RpcError::unauthenticated("this device was revoked").into());
+                }
+                Ok(())
+            })
+            .await?;
+            if method == "approvals.decide" {
+                let p: zerohead_core::ApprovalsDecideParams = params(raw)?;
+                let company = p.company_id.clone();
+                let checked = state.clone();
+                let result =
+                    blocking(move || crate::governance::approvals_decide(&checked, p)).await?;
+                crate::trackers::after_decision(&state, &company, &result.approval).await?;
+                return rpc::result(result);
+            }
+            crate::trackers::dispatch(&state, &method, raw, session.remote).await
+        }
         "browser.status"
         | "browser.config_get"
         | "browser.config_set"

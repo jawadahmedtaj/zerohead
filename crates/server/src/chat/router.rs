@@ -252,7 +252,12 @@ pub(crate) fn format_inbox_outbound(
                 .as_ref()
                 .is_some_and(|a| a.kind.eq_ignore_ascii_case(DELETE_AGENT_KIND));
 
-            if is_delete_agent {
+            if approval
+                .as_ref()
+                .is_some_and(|a| a.kind == zerohead_core::TRACKER_WRITE_KIND)
+            {
+                text.push_str("\n\nReview this tracker write in zerohead.");
+            } else if is_delete_agent {
                 // High-risk guard: NEVER offer one-tap Approve for delete_agent!
                 if bridge.config.confirm_delete_by_reply
                     && let Some(target_name) =
@@ -603,6 +608,18 @@ pub(crate) fn handle_inbound_callback(
             } else {
                 ApprovalDecision::Rejected
             };
+            if state
+                .engine
+                .get_approval(&stored.company_id, &approval_id)
+                .is_ok_and(|a| a.kind == zerohead_core::TRACKER_WRITE_KIND)
+            {
+                return Ok(Some(CallbackOutcome {
+                    toast: "Review the tracker write in zerohead.".into(),
+                    edit_text: None,
+                    follow_up: None,
+                    follow_up_link_task: None,
+                }));
+            }
             // Defense-in-depth: never allow one-tap callback to approve delete_agent.
             if decision == ApprovalDecision::Approved
                 && let Ok(ap) = state.engine.get_approval(&stored.company_id, &approval_id)
@@ -1228,6 +1245,12 @@ pub(crate) fn handle_reply_to_delivery(
             return Ok(plain_reply(
                 "Voice replies cannot confirm approvals. Type the confirmation or tap the button instead."
                     .into(),
+                Some(reply_msg_id.to_owned()),
+            ));
+        }
+        if ap.kind == zerohead_core::TRACKER_WRITE_KIND {
+            return Ok(plain_reply(
+                "Review the tracker write in zerohead.".into(),
                 Some(reply_msg_id.to_owned()),
             ));
         }

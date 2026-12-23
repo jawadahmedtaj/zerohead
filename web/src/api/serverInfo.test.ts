@@ -12,6 +12,7 @@ import {
   hasSlashDispatch,
   hasUiBlocks,
   hasVoiceSetup,
+  hasTrackers,
 } from "./serverInfo";
 
 it.each([
@@ -27,6 +28,7 @@ it.each([
   ["managed browser", 62, hasManagedBrowser],
   ["personal todos", 63, hasPersonalTodos],
   ["UI blocks", 64, hasUiBlocks],
+  ["project trackers", 67, hasTrackers],
 ] as const)("enables %s starting at API level %i", (_, level, supported) => {
   const server = { version: null, apiLevel: level, minAppLevel: 1 };
   expect(supported(null)).toBe(false);

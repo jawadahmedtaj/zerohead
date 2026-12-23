@@ -1,7 +1,29 @@
 # Direct project trackers
 
-Part 1 keeps API level 66. It supplies company storage, native Rust providers and the
-engine. Part 2 owns RPCs, HTTP routing, clients and the API level change.
+The server and owner CLI expose direct trackers at API level 67. Company migration
+0041 supplies the schema. The web client uses `hasTrackers` for capability detection.
+
+## Owner operations
+
+Use `zerohead tracker list|status|test|sync` with a running loopback server. These
+commands share the terminal device credential. Pass `--company <id>` when more than
+one company exists. Test requires `--id <integration-id>`. Without it, sync visits
+each enabled integration. All four commands support `--json`.
+
+`trackers.create` checks workspace identity before saving. `trackers.update` replaces
+all mappings when given `mappings`. Changing credentials, mappings, status maps or
+push directions revokes outstanding writes. The three sync directions determine
+`enabled`. Disabling clears all directions and the webhook switch. Explicitly select
+each direction to resume. Enabling alone cannot restore outbound permission.
+The masked path in list and get is for display only. Save the one-time `webhook_path`
+from creation, signing secret rotation or `rotate_webhook_token: true`. Configure
+the provider to POST to that path through a trusted forwarder with access logging
+disabled. The receiver accepts at most 256 KiB and checks at most 32 deliveries
+per second per install. Hints coalesce for five seconds per integration.
+
+`trackers.links_list` accepts up to 1,000 task IDs and returns at most 5,000 links
+grouped by task. A sync drains at most 100 edits. Review writes in zerohead through
+`approvals.decide`. Chat bridge notifications direct the owner there.
 
 ## Credentials and transport
 
@@ -88,7 +110,7 @@ and eligible automatic writes can proceed. Recheck the cap in the approval trans
 
 A pending `tracker_write` approval stores the exact typed `TrackerWriteRequest` in
 `details`. Deduplicate per link. Owner edits may have no agent or run, so SQLite
-allows null origins only for tracker requests. The level 66 approval view uses
+allows null origins only for tracker requests. The level 67 approval view uses
 empty IDs for absent references. Decisions create no run or agent memory page.
 After `approvals.decide` commits approval, call `execute_approved_tracker_write`
 with the approval ID. It revalidates the stored change and claims it once before

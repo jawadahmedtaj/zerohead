@@ -20,8 +20,10 @@ test-composio = ["zerohead-connectors/test-support"]
 test-openrouter = ["zerohead-connectors/test-support"]
 # Only for tests: overrides chat platform API base URLs to loopback stand-ins.
 test-chat = []
+test-trackers = ["zerohead-engine/test-trackers"]
 
 [dependencies]
+zerohead-trackers.workspace = true
 zerohead-browser.workspace = true
 zerohead-connectors.workspace = true
 zerohead-core.workspace = true
@@ -59,7 +61,7 @@ zip = { version = "9", default-features = false, features = ["deflate-flate2"] }
 libc = "0.2"
 
 [dev-dependencies]
-zerohead-server = { path = ".", features = ["test-composio", "test-openrouter", "test-chat"] }
+zerohead-server = { path = ".", features = ["test-composio", "test-openrouter", "test-chat", "test-trackers"] }
 zerohead-connectors = { workspace = true, features = ["test-support"] }
 zerohead-link = { workspace = true, features = ["test-support"] }
 tracing-subscriber.workspace = true

@@ -665,3 +665,9 @@ export function hasLenses(server: ServerInfo | null): boolean {
 export function hasOperator(server: ServerInfo | null): boolean {
   return (server?.apiLevel ?? 0) >= OPERATOR_API_LEVEL;
 }
+
+export const TRACKERS_API_LEVEL = 67;
+
+export function hasTrackers(server: ServerInfo | null): boolean {
+  return (server?.apiLevel ?? 0) >= TRACKERS_API_LEVEL;
+}

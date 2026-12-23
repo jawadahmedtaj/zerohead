@@ -141,7 +141,7 @@ impl RpcError {
 }
 
 /// Every method name, in the order of the design's table.
-pub const METHODS: [&str; 221] = [
+pub const METHODS: [&str; 230] = [
     "auth.login",
     "events.subscribe",
     "events.unsubscribe",
@@ -150,6 +150,15 @@ pub const METHODS: [&str; 221] = [
     "companies.list",
     "companies.create",
     "companies.get",
+    "trackers.list",
+    "trackers.get",
+    "trackers.create",
+    "trackers.update",
+    "trackers.delete",
+    "trackers.test",
+    "trackers.discover",
+    "trackers.sync_now",
+    "trackers.links_list",
     "companies.update",
     "companies.settings",
     "companies.update_settings",
@@ -1511,6 +1520,25 @@ pub struct MethodDef<P, R> {
 #[derive(TS)]
 #[ts(export)]
 pub struct Methods {
+    #[ts(rename = "trackers.list")]
+    pub trackers_list: MethodDef<CompaniesGetParams, crate::TrackersListResult>,
+    #[ts(rename = "trackers.get")]
+    pub trackers_get: MethodDef<crate::TrackerParams, crate::TrackerView>,
+    #[ts(rename = "trackers.create")]
+    pub trackers_create: MethodDef<crate::TrackersCreateParams, crate::TrackerView>,
+    #[ts(rename = "trackers.update")]
+    pub trackers_update: MethodDef<crate::TrackersUpdateParams, crate::TrackerView>,
+    #[ts(rename = "trackers.delete")]
+    pub trackers_delete: MethodDef<crate::TrackerParams, Empty>,
+    #[ts(rename = "trackers.test")]
+    pub trackers_test: MethodDef<crate::TrackersTestParams, crate::TrackerWorkspaceInfo>,
+    #[ts(rename = "trackers.discover")]
+    pub trackers_discover: MethodDef<crate::TrackerParams, Vec<crate::TrackerContainer>>,
+    #[ts(rename = "trackers.sync_now")]
+    pub trackers_sync_now: MethodDef<crate::TrackerParams, crate::TrackerSyncReport>,
+    #[ts(rename = "trackers.links_list")]
+    pub trackers_links_list: MethodDef<crate::TrackerLinksParams, crate::TrackerLinksResult>,
+
     #[ts(rename = "auth.login")]
     pub auth_login: MethodDef<AuthLoginParams, AuthLoginResult>,
     #[ts(rename = "events.subscribe")]

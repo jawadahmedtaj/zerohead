@@ -27,6 +27,7 @@ mod skills;
 mod slash;
 mod standalone_chat;
 mod templates;
+mod trackers;
 mod triggers;
 mod ui_blocks;
 pub mod update;
@@ -132,6 +133,7 @@ pub(crate) struct AppState {
     pub allowed_hosts: Arc<std::collections::HashSet<String>>,
     pub port: u16,
     pub unauthenticated_sockets: Arc<AtomicUsize>,
+    pub tracker_deliveries: Arc<Mutex<Vec<std::time::Instant>>>,
     pub pairing_failures: Arc<Mutex<PairingFailures>>,
     pub push: Arc<dyn PushTransport>,
     /// Outside servers (connectors) and the key that seals their credentials.
@@ -483,6 +485,7 @@ impl Server {
             ),
             port: address.port(),
             unauthenticated_sockets: Arc::new(AtomicUsize::new(0)),
+            tracker_deliveries: Default::default(),
             pairing_failures: Arc::new(Mutex::new(PairingFailures::new())),
             connect: Arc::new(connect::Connect::new(
                 config.home.clone(),
@@ -917,6 +920,10 @@ fn local_address(address: SocketAddr) -> SocketAddr {
 
 fn router(state: AppState, web_dir: Option<&std::path::Path>) -> Router {
     let api = Router::new()
+        .route(
+            "/api/webhooks/trackers/{webhook_token}",
+            post(http::tracker_webhook).layer(axum::extract::DefaultBodyLimit::max(256 * 1024)),
+        )
         .route("/api/health", get(http::health))
         .route("/api/pair", post(http::pair))
         .route("/api/attachments/session", post(attachments::post_session))

@@ -222,6 +222,29 @@ fn content_type(extension: Option<&str>) -> &'static str {
     }
 }
 
+/// Signed tracker deliveries are hints only. Keep the token, headers and body out of logs.
+pub(crate) async fn tracker_webhook(
+    State(state): State<AppState>,
+    axum::extract::Path(token): axum::extract::Path<String>,
+    headers: axum::http::HeaderMap,
+    body: axum::body::Bytes,
+) -> StatusCode {
+    if token.len() != 64 || !token.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return StatusCode::NOT_FOUND;
+    }
+    {
+        let mut recent = state.tracker_deliveries.lock().await;
+        recent.retain(|at| at.elapsed() < std::time::Duration::from_secs(1));
+        if recent.len() >= 32 {
+            return StatusCode::TOO_MANY_REQUESTS;
+        }
+        recent.push(std::time::Instant::now());
+    }
+    tokio::task::spawn_blocking(move || crate::trackers::delivery(&state, &token, &headers, &body))
+        .await
+        .unwrap_or(StatusCode::SERVICE_UNAVAILABLE)
+}
+
 #[cfg(test)]
 mod tests {
     use http_body::Body as HttpBody;
