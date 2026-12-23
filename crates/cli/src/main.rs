@@ -27,7 +27,7 @@ use clap::parser::ValueSource;
 use clap::{CommandFactory, FromArgMatches, Parser, Subcommand};
 use etcetera::base_strategy::{BaseStrategy, choose_native_strategy};
 use zerohead_engine::EngineConfig;
-use zerohead_server::{Config, MaxRunsOverride, PAIRING_CODE_LIFETIME, Server};
+use zerohead_server::{Config, PAIRING_CODE_LIFETIME, Server, StartupOverride};
 use zerohead_store::Store;
 
 #[derive(Parser)]
@@ -65,9 +65,10 @@ enum Command {
         /// Overrides the saved setting in `instance.sqlite` for this process.
         #[arg(long, env = "ZEROHEAD_MAX_RUNS")]
         max_runs: Option<usize>,
-        /// Maximum run starts per agent in a rolling hour.
-        #[arg(long, env = "ZEROHEAD_RUNS_PER_HOUR", default_value_t = 12)]
-        runs_per_hour: u32,
+        /// Maximum run starts per agent in a rolling hour (defaults to the saved setting, or 12).
+        /// Overrides the saved setting in `instance.sqlite` for this process. 0 starts no runs.
+        #[arg(long, env = "ZEROHEAD_RUNS_PER_HOUR")]
+        runs_per_hour: Option<u32>,
         /// Maximum duration of one agent run, in seconds.
         #[arg(long, env = "ZEROHEAD_RUN_TIMEOUT_S", default_value_t = 1800)]
         run_timeout_s: u64,
@@ -399,10 +400,13 @@ fn main() -> Result<()> {
                 zerohead_runner::platform::service::write_output_to(&service.log_file(&home))
                     .context("could not open the service's log")?;
             }
-            let max_runs_source = matches
-                .subcommand_matches("serve")
-                .and_then(|sub| sub.value_source("max_runs"));
-            let max_runs_override = resolve_max_runs_override(max_runs, max_runs_source);
+            let source = |id: &str| {
+                matches
+                    .subcommand_matches("serve")
+                    .and_then(|sub| sub.value_source(id))
+            };
+            let max_runs_override = startup_override(max_runs, source("max_runs"));
+            let runs_per_hour_override = startup_override(runs_per_hour, source("runs_per_hour"));
             let config = Config {
                 home,
                 bind: cli.bind,
@@ -413,11 +417,11 @@ fn main() -> Result<()> {
                 allowed_hosts,
                 engine: EngineConfig {
                     tick: Duration::from_millis(tick_ms.max(1)),
-                    runs_per_hour,
                     run_timeout: Duration::from_secs(run_timeout_s.max(1)),
                     ..EngineConfig::default()
                 },
                 max_runs_override,
+                runs_per_hour_override,
                 push: None,
                 connect_url,
                 update: update::server_options(cfg!(feature = "updater"), service),
@@ -746,14 +750,14 @@ fn update_line(store: Option<&Store>) -> Result<String> {
     ))
 }
 
-/// Turns an explicit `--max-runs` flag or `ZEROHEAD_MAX_RUNS` variable into a process override.
-fn resolve_max_runs_override(
-    value: Option<usize>,
+/// Turns an explicit run limit, given as a flag or its variable, into a process override.
+fn startup_override<T>(
+    value: Option<T>,
     source: Option<ValueSource>,
-) -> Option<MaxRunsOverride> {
+) -> Option<StartupOverride<T>> {
     value.map(|value| match source {
-        Some(ValueSource::EnvVariable) => MaxRunsOverride::Env(value),
-        _ => MaxRunsOverride::Flag(value),
+        Some(ValueSource::EnvVariable) => StartupOverride::Env(value),
+        _ => StartupOverride::Flag(value),
     })
 }
 
@@ -905,32 +909,45 @@ mod tests {
     }
 
     #[test]
-    fn resolve_max_runs_override_distinguishes_flag_env_and_omitted() {
-        assert_eq!(resolve_max_runs_override(None, None), None);
+    fn startup_override_distinguishes_flag_env_and_omitted() {
+        assert_eq!(startup_override::<u32>(None, None), None);
         assert_eq!(
-            resolve_max_runs_override(Some(5), Some(ValueSource::CommandLine)),
-            Some(MaxRunsOverride::Flag(5))
+            startup_override(Some(5), Some(ValueSource::CommandLine)),
+            Some(StartupOverride::Flag(5))
         );
         assert_eq!(
-            resolve_max_runs_override(Some(6), Some(ValueSource::EnvVariable)),
-            Some(MaxRunsOverride::Env(6))
+            startup_override(Some(6), Some(ValueSource::EnvVariable)),
+            Some(StartupOverride::Env(6))
         );
 
         let matches = Cli::command()
-            .try_get_matches_from(["zerohead", "serve", "--max-runs", "7"])
+            .try_get_matches_from([
+                "zerohead",
+                "serve",
+                "--max-runs",
+                "7",
+                "--runs-per-hour",
+                "0",
+            ])
             .unwrap();
         let source = matches
             .subcommand_matches("serve")
             .and_then(|sub| sub.value_source("max_runs"));
         assert_eq!(source, Some(ValueSource::CommandLine));
         let cli = Cli::from_arg_matches(&matches).unwrap();
-        let Command::Serve { max_runs, .. } = cli.command else {
+        let Command::Serve {
+            max_runs,
+            runs_per_hour,
+            ..
+        } = cli.command
+        else {
             panic!("not serve");
         };
         assert_eq!(
-            resolve_max_runs_override(max_runs, source),
-            Some(MaxRunsOverride::Flag(7))
+            startup_override(max_runs, source),
+            Some(StartupOverride::Flag(7))
         );
+        assert_eq!(runs_per_hour, Some(0));
     }
 
     #[test]

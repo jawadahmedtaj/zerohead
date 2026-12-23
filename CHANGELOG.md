@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **Runs per agent per hour (API level 69)** can be changed live in **Settings → General** on the computer itself (`1`–`240`, default `12`, saved in `instance.sqlite`). Raising it lets waiting agents start right away. `--runs-per-hour` and `ZEROHEAD_RUNS_PER_HOUR` override the saved value.
+
 ## [0.26.1] - 2026-12-23
 
 ### Fixed

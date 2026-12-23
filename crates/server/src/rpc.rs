@@ -392,11 +392,9 @@ pub(crate) fn dispatch(
                 return Err(RpcError::conflict("Do this on the computer itself.").into());
             }
             call(raw, |p: zerohead_core::InstanceSettingsUpdateParams| {
-                let settings = state.instance_settings.update_max_runs(
-                    &state.store,
-                    &state.engine,
-                    p.max_runs,
-                )?;
+                let settings = state
+                    .instance_settings
+                    .update(&state.store, &state.engine, &p)?;
                 Ok(zerohead_core::InstanceSettingsResult { settings })
             })
         }
@@ -2316,6 +2314,7 @@ mod tests {
             allowed_hosts: Vec::new(),
             engine: zerohead_engine::EngineConfig::default(),
             max_runs_override: None,
+            runs_per_hour_override: None,
             push: None,
             connect_url: None,
             harness: crate::harness::HarnessOptions::default(),
@@ -2352,6 +2351,7 @@ mod tests {
             allowed_hosts: Vec::new(),
             engine: zerohead_engine::EngineConfig::default(),
             max_runs_override: None,
+            runs_per_hour_override: None,
             push: None,
             connect_url: None,
             harness: crate::harness::HarnessOptions {
@@ -2582,6 +2582,7 @@ mod tests {
             allowed_hosts: Vec::new(),
             engine: zerohead_engine::EngineConfig::default(),
             max_runs_override: None,
+            runs_per_hour_override: None,
             push: None,
             connect_url: None,
             harness: crate::harness::HarnessOptions::default(),
@@ -2622,6 +2623,7 @@ mod tests {
             allowed_hosts: Vec::new(),
             engine: zerohead_engine::EngineConfig::default(),
             max_runs_override: None,
+            runs_per_hour_override: None,
             push: None,
             connect_url: None,
             harness: crate::harness::HarnessOptions::default(),

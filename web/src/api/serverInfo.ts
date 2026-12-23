@@ -681,3 +681,10 @@ export function hasAudioAttachments(server: ServerInfo | null): boolean {
 export function hasStandaloneChatUploads(server: ServerInfo | null): boolean {
   return hasAudioAttachments(server);
 }
+
+/** First level whose install-wide settings hold the hourly run limit (`runs_per_hour`). */
+export const RUNS_PER_HOUR_API_LEVEL = 69;
+
+export function hasRunsPerHour(server: ServerInfo | null): boolean {
+  return (server?.apiLevel ?? 0) >= RUNS_PER_HOUR_API_LEVEL;
+}

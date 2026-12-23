@@ -63,7 +63,7 @@ Dependency direction: `core` ← `store` ← `engine` ← `server` ← `cli`. `r
 | Allowed Host and Origin names | `ZEROHEAD_ALLOWED_HOSTS` | empty (loopback names only) |
 | Scheduler tick | `ZEROHEAD_TICK_MS` | `2000` |
 | Concurrent runs | `ZEROHEAD_MAX_RUNS` | `2` |
-| Runs per agent per hour | `ZEROHEAD_RUNS_PER_HOUR` | `12`. `0` starts no runs. |
+| Runs per agent per hour | `ZEROHEAD_RUNS_PER_HOUR` | `12`. `0` starts no runs. Without the flag or variable, the value saved in Settings → General (`1`–`240`, `instance.update_settings`, API level 69) is used |
 | Run timeout | `ZEROHEAD_RUN_TIMEOUT_S` | `1800` |
 | Connect service offered by Pair a device | `ZEROHEAD_CONNECT_URL` | `https://connect.zerohead.app` (`https`, or `http` to a loopback address) |
 | Built web app | `ZEROHEAD_WEB_DIR` | The app inside the program in a release build (feature `embedded-web`); otherwise `web/dist` under the working directory. A folder given here always wins |
@@ -479,7 +479,7 @@ Pending wakeups for the same agent and task collapse into one; "no task" counts 
 
 - A finished run never wakes its own agent. An agent's own comments and status changes create no wakeup for itself.
 - A failed run is not retried automatically. It leaves a `system` comment on the task. So does a timed-out run. A cancelled run leaves none. A run that cannot start (unsupported adapter, missing command or folder) is a failed run.
-- Each agent may start at most 12 runs per rolling hour by default (`ZEROHEAD_RUNS_PER_HOUR`). `0` starts no runs and is allowed. At the limit the agent remains active, its wakeups stay pending, and no further run starts until the window opens. The end of the window is the oldest counted run plus one hour. When the window contains no run, including a limit of zero, a future `limited_until` is kept; otherwise it is set to one hour ahead. When that stamp passes, one new hour is recorded. The transition writes `limited_until` and one `agent.rate_limited` activity entry in one transaction, plus one `agent.updated` event. The same stamp on a later tick writes nothing. Clearing the limit is the update and the event, with no activity row. The limit survives restart.
+- Each agent may start at most 12 runs per rolling hour by default (`ZEROHEAD_RUNS_PER_HOUR`, or saved live as `runs_per_hour`). `0` starts no runs and is allowed. At the limit the agent remains active, its wakeups stay pending, and no further run starts until the window opens. The end of the window is the oldest counted run plus one hour. When the window contains no run, including a limit of zero, a future `limited_until` is kept; otherwise it is set to one hour ahead. When that stamp passes, one new hour is recorded. The transition writes `limited_until` and one `agent.rate_limited` activity entry in one transaction, plus one `agent.updated` event. The same stamp on a later tick writes nothing. Clearing the limit is the update and the event, with no activity row. The limit survives restart.
 - A run is killed after 30 minutes by default (`timed_out`). The hourly run limit and timeout are configurable with `ZEROHEAD_RUNS_PER_HOUR` and `ZEROHEAD_RUN_TIMEOUT_S`.
 - Comments on `done` or `cancelled` tasks do not wake the assignee. Reopening a task is an owner status change.
 - Pending wakeups whose agent or task no longer exists, or whose task is `done` or `cancelled`, are marked done without a run.
