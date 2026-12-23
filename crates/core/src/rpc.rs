@@ -17,11 +17,14 @@ use crate::harness::{
 };
 use crate::ids::*;
 use crate::instance::*;
+use crate::lenses::*;
 use crate::model::*;
 use crate::openrouter::*;
+use crate::operator::*;
 use crate::run_event::RunLogEntry;
 use crate::slash::*;
 use crate::standalone_chat::*;
+use crate::ui_blocks::*;
 use crate::update::{UpdateDismissNotesParams, UpdateSetModeParams, UpdateStatus};
 use crate::worktrees::*;
 
@@ -138,7 +141,7 @@ impl RpcError {
 }
 
 /// Every method name, in the order of the design's table.
-pub const METHODS: [&str; 210] = [
+pub const METHODS: [&str; 221] = [
     "auth.login",
     "events.subscribe",
     "events.unsubscribe",
@@ -318,6 +321,17 @@ pub const METHODS: [&str; 210] = [
     "chat.unpair",
     "chat.set_options",
     "chat.test",
+    "lenses.list",
+    "lenses.create",
+    "lenses.update",
+    "lenses.delete",
+    "lenses.evaluate",
+    "operator.config_get",
+    "operator.config_set",
+    "operator.ask",
+    "operator.apply_plan",
+    "operator.cancel",
+    "operator.promote",
     "standalone_chat.list",
     "standalone_chat.get",
     "standalone_chat.create",
@@ -1930,6 +1944,40 @@ pub struct Methods {
     pub chat_set_options: MethodDef<ChatSetOptionsParams, ChatBridgeStatus>,
     #[ts(rename = "chat.test")]
     pub chat_test: MethodDef<ChatPlatformParams, ChatTestResult>,
+    #[ts(rename = "lenses.list")]
+    pub lenses_list: MethodDef<LensesListParams, Vec<SavedLens>>,
+    #[ts(rename = "lenses.create")]
+    pub lenses_create: MethodDef<LensesCreateParams, SavedLens>,
+    #[ts(rename = "lenses.update")]
+    pub lenses_update: MethodDef<LensesUpdateParams, SavedLens>,
+    #[ts(rename = "lenses.delete")]
+    pub lenses_delete: MethodDef<LensParams, Empty>,
+    #[ts(rename = "lenses.evaluate")]
+    pub lenses_evaluate: MethodDef<LensParams, Vec<UiBlockPayload>>,
+    #[ts(rename = "ui_blocks.list")]
+    pub ui_blocks_list: MethodDef<UiBlocksListParams, Vec<UiBlockRecord>>,
+    #[ts(rename = "ui_blocks.resolve")]
+    pub ui_blocks_resolve: MethodDef<UiBlocksResolveParams, UiBlocksResolveResult>,
+    #[ts(rename = "ui_blocks.toggle_check")]
+    pub ui_blocks_toggle_check: MethodDef<UiBlocksToggleCheckParams, UiBlockRecord>,
+    #[ts(rename = "standalone_chat.ui_blocks")]
+    pub standalone_chat_ui_blocks:
+        MethodDef<StandaloneChatUiBlocksParams, Vec<StandaloneChatUiBlockRecord>>,
+    #[ts(rename = "standalone_chat.resolve_ui_block")]
+    pub standalone_chat_resolve_ui_block:
+        MethodDef<StandaloneChatResolveUiBlockParams, StandaloneChatUiBlockRecord>,
+    #[ts(rename = "operator.config_get")]
+    pub operator_config_get: MethodDef<Empty, OperatorConfigView>,
+    #[ts(rename = "operator.config_set")]
+    pub operator_config_set: MethodDef<OperatorConfig, OperatorConfigView>,
+    #[ts(rename = "operator.ask")]
+    pub operator_ask: MethodDef<OperatorAskParams, OperatorAskResult>,
+    #[ts(rename = "operator.apply_plan")]
+    pub operator_apply_plan: MethodDef<OperatorApplyPlanParams, UiBlocksResolveResult>,
+    #[ts(rename = "operator.cancel")]
+    pub operator_cancel: MethodDef<OperatorCancelParams, Empty>,
+    #[ts(rename = "operator.promote")]
+    pub operator_promote: MethodDef<OperatorPromoteParams, StandaloneChatSummary>,
     #[ts(rename = "standalone_chat.list")]
     pub standalone_chat_list: MethodDef<StandaloneChatListParams, StandaloneChatListResult>,
     #[ts(rename = "standalone_chat.get")]

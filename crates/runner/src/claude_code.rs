@@ -179,8 +179,9 @@ fn arguments(
             path.to_string_lossy().into_owned(),
         ]);
     }
-    // The owner's own settings, plugins, hooks and MCP servers load as in their own sessions;
-    // zerohead's tools are added beside them.
+    if spec.is_standalone_chat() {
+        args.push("--strict-mcp-config".into());
+    }
     Ok(args)
 }
 

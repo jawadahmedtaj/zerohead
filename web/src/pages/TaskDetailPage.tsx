@@ -25,17 +25,20 @@ import {
   useTaskComments,
   useTaskCosts,
   useTasks,
+  useUiBlocks,
   useUpdateTask,
   useTaskTeams,
   useHarnessModels,
+  useOpenRouterModels,
 } from "../api/hooks";
 import { useApi } from "../api/provider";
-import type { Agent, Approval, Run, TaskId } from "../api/types";
+import type { AdapterKind, Agent, Approval, ModelOption, Run, TaskId } from "../api/types";
 import { ApproveSheet } from "../components/ApproveSheet";
 import { ConfirmSheet } from "../components/ConfirmSheet";
 import { SafeMarkdown } from "../components/memory/SafeMarkdown";
 import { MediaUploads, useMediaUploads } from "../components/attachments/MediaUploads";
 import { AttachmentGallery } from "../components/attachments/AttachmentGallery";
+import { UiBlockStream } from "../components/ui-blocks";
 import { RunFeedbackBar } from "../components/skills/RunFeedbackBar";
 import { Parts, Story } from "../components/run/Story";
 import { TaskComments } from "../components/TaskComments";
@@ -137,6 +140,15 @@ export function TaskDetailPage() {
   const taskAttachments = useMemo(
     () => attachmentsQuery.data ?? [],
     [attachmentsQuery.data],
+  );
+  const uiBlocksQuery = useUiBlocks(
+    activeCompanyId,
+    taskId ? { task_id: taskId } : undefined,
+    Boolean(taskId && taskQuery.data?.kind !== "personal"),
+  );
+  const taskUiBlocks = useMemo(
+    () => uiBlocksQuery.data ?? [],
+    [uiBlocksQuery.data],
   );
   const runsQuery = useRuns(activeCompanyId, taskId ? { task_id: taskId } : undefined);
   // The card and the state come from the pending approvals (every one of them); the newest 200
@@ -245,13 +257,29 @@ export function TaskDetailPage() {
     agent_id: assigneeAgent?.id, task_id: taskId });
   const canOverrideModel =
     hasTaskModelOverride(connection.server) && task != null && task.kind !== "chat" && task.kind !== "personal";
-  const overrideCatalog = useHarnessModels(
-    assigneeAgent?.adapter,
-    canOverrideModel && assigneeAgent !== null,
+  // Fetch all connected harness catalogs so both same-adapter and cross-adapter reassignments
+  // validate model & effort overrides against each destination adapter's live discovered catalog.
+  const overrideCatalog = useHarnessModels(undefined, canOverrideModel);
+  const overrideOpenRouter = useOpenRouterModels(
+    canOverrideModel &&
+      (assigneeAgent?.adapter === "pi" ||
+        assigneeAgent?.adapter === "opencode" ||
+        agents.some((a) => a.adapter === "pi" || a.adapter === "opencode")),
   );
-  const overrideModels =
-    overrideCatalog.data?.find((c) => assigneeAgent && c.harness === assigneeAgent.adapter)?.models ??
-    overrideCatalog.data?.[0]?.models;
+  const overrideCatalogsByAdapter = useMemo<Partial<Record<AdapterKind, readonly ModelOption[]>>>(() => {
+    const map: Partial<Record<AdapterKind, readonly ModelOption[]>> = {};
+    for (const c of overrideCatalog.data ?? []) {
+      if (c.models.length > 0) map[c.harness] = c.models;
+    }
+    return map;
+  }, [overrideCatalog.data]);
+  const overrideModels = assigneeAgent
+    ? overrideCatalogsByAdapter[assigneeAgent.adapter]
+    : undefined;
+  const overrideOpenRouterModels =
+    overrideOpenRouter.data?.models && overrideOpenRouter.data.models.length > 0
+      ? overrideOpenRouter.data.models
+      : undefined;
   const { teamTasks } = agentsState;
   const teamsById = useMemo(
     () => new Map((taskTeams ?? agentsState.teams).map((t) => [t.id, t])),
@@ -978,6 +1006,12 @@ export function TaskDetailPage() {
             (showRequest ||
               (output && outputText) ||
               shown.notes.length > 0 ||
+              taskUiBlocks.some(
+                (b) =>
+                  !b.comment_id &&
+                  (shown.runs.some((r) => r.input.run.id === b.run_id) ||
+                    (onNewest && !allRounds.some((rd) => rd.runs.some((r) => r.input.run.id === b.run_id)))),
+              ) ||
               taskAttachments.some(
                 (a) =>
                   !a.comment_id &&
@@ -1002,6 +1036,21 @@ export function TaskDetailPage() {
                     </p>
                     <SafeMarkdown content={outputText} className="answer-md" />
                   </>
+                ) : null}
+                {activeCompanyId ? (
+                  <UiBlockStream
+                    blocks={taskUiBlocks.filter(
+                      (b) =>
+                        !b.comment_id &&
+                        (shown.runs.some((r) => r.input.run.id === b.run_id) ||
+                          (onNewest &&
+                            !allRounds.some((rd) =>
+                              rd.runs.some((r) => r.input.run.id === b.run_id),
+                            ))),
+                    )}
+                    scope={{ kind: "company", companyId: activeCompanyId }}
+                    now={now}
+                  />
                 ) : null}
                 {activeCompanyId ? (
                   <AttachmentGallery
@@ -1205,6 +1254,10 @@ export function TaskDetailPage() {
                 onPatch={patch}
                 onRunAssignee={handleRunAssignee}
                 modelCatalog={overrideModels}
+                modelCatalogs={overrideCatalogsByAdapter}
+                openRouterCatalog={overrideOpenRouterModels}
+                harnessCatalogsLoading={overrideCatalog.isLoading}
+                openRouterCatalogLoading={overrideOpenRouter.isLoading}
                 canOverrideModel={canOverrideModel}
               />
 
@@ -1228,6 +1281,7 @@ export function TaskDetailPage() {
                   agentsById={agentsById}
                   companyId={activeCompanyId}
                   attachments={taskAttachments}
+                  uiBlocks={taskUiBlocks}
                   loading={commentsQuery.isLoading}
                   listOnly
                 />

@@ -15,6 +15,7 @@ import {
   applyStandaloneChatAttachmentDeleted,
   applyStandaloneChatDeleted,
   applyStandaloneChatDelta,
+  applyStandaloneChatUiBlockEvent,
   applyStandaloneChatUpdated,
   invalidateCompanyQueries,
   queryKeys,
@@ -433,6 +434,11 @@ export function ApiProvider({
       if (frame.event === "openrouter.changed") {
         queryClient.setQueryData(queryKeys.openRouterStatus(), frame.data.status);
         void queryClient.invalidateQueries({ queryKey: ["openrouter-waiting"] });
+        void queryClient.invalidateQueries({ queryKey: queryKeys.operatorConfig() });
+      }
+      if (frame.event === "operator.completed" || frame.event === "operator.failed") {
+        void queryClient.invalidateQueries({ queryKey: queryKeys.operatorConfig() });
+        void queryClient.invalidateQueries({ queryKey: queryKeys.costsAll(frame.data.company_id) });
       }
       if (frame.event === "voice.changed") {
         queryClient.setQueryData(queryKeys.voiceStatus(), frame.data.status);
@@ -486,6 +492,16 @@ export function ApiProvider({
           queryClient,
           frame.data.chat_id,
           frame.data.attachment_id,
+        );
+      }
+      if (
+        frame.event === "standalone_chat.ui_block_created" ||
+        frame.event === "standalone_chat.ui_block_updated"
+      ) {
+        applyStandaloneChatUiBlockEvent(
+          queryClient,
+          frame.data.chat_id,
+          frame.data.block,
         );
       }
     });

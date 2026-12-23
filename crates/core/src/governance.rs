@@ -224,6 +224,10 @@ pub struct CostSummaryRow {
     pub estimated_cost_e7: i64,
     pub unpriced_input_tokens: i64,
     pub unpriced_output_tokens: i64,
+    // Install-owned operator usage has no employee.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub source: Option<String>,
 }
 
 /// What one task has cost so far, over all its runs (`costs.by_task`). A task with no usage

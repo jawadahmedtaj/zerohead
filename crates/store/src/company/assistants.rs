@@ -365,10 +365,23 @@ impl CompanyDb {
         body: &str,
         invocation: Option<&SlashInvocation>,
     ) -> Result<(Task, TaskComment)> {
+        self.send_chat_message_with_invocation_and_ui_block(thread_id, body, invocation, None)
+    }
+
+    pub fn send_chat_message_with_invocation_and_ui_block(
+        &self,
+        thread_id: &TaskId,
+        body: &str,
+        invocation: Option<&SlashInvocation>,
+        block: Option<&zerohead_core::UiBlockRecord>,
+    ) -> Result<(Task, TaskComment)> {
         let invocation_json = serialize_invocation(invocation)?;
         let now = now_ms();
         let mut conn = self.conn();
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        if let Some(block) = block {
+            super::ui_blocks::finish(&tx, block)?;
+        }
         let thread = get_task(&tx, thread_id)?;
         if thread.kind != TaskKind::Chat {
             return Err(StoreError::Invalid(

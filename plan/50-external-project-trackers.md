@@ -1,6 +1,6 @@
 # Direct project trackers
 
-Part 1 keeps API level 63. It supplies company storage, native Rust providers and the
+Part 1 keeps API level 66. It supplies company storage, native Rust providers and the
 engine. Part 2 owns RPCs, HTTP routing, clients and the API level change.
 
 ## Credentials and transport
@@ -28,7 +28,7 @@ invalidates queued and unspent writes.
 ## Company data and sync
 
 The company migration array is sequential by SQLite `user_version`. Append
-`0039_project_trackers.sql` after 0038. There is no instance migration.
+`0041_project_trackers.sql` after 0040. There is no instance migration.
 
 - `tracker_integrations` owns workspace identity, sealed values, policy, direction
   flags, polling interval (30–3600 seconds, default 120), cursor and sync result.
@@ -88,7 +88,7 @@ and eligible automatic writes can proceed. Recheck the cap in the approval trans
 
 A pending `tracker_write` approval stores the exact typed `TrackerWriteRequest` in
 `details`. Deduplicate per link. Owner edits may have no agent or run, so SQLite
-allows null origins only for tracker requests. The level 63 approval view uses
+allows null origins only for tracker requests. The level 66 approval view uses
 empty IDs for absent references. Decisions create no run or agent memory page.
 After `approvals.decide` commits approval, call `execute_approved_tracker_write`
 with the approval ID. It revalidates the stored change and claims it once before

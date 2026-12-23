@@ -884,7 +884,7 @@ cat "{result}"
     };
     assert_eq!(final_content, "Here is your chart.");
 
-    // Standalone Chat must NEVER grant MCP access.
+    // Independent chat must never grant MCP access.
     let dump = std::fs::read_to_string(&dump_path).unwrap();
     assert!(dump.contains("ZEROHEAD_MCP_URL=UNSET"), "{dump}");
     assert!(dump.contains("ZEROHEAD_MCP_TOKEN=UNSET"), "{dump}");

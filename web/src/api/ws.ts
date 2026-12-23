@@ -101,12 +101,21 @@ interface PendingCall {
   weight: number;
 }
 
+export interface RpcCallOptions {
+  /** Abort while still unsent in the backpressure/auth queue (never withdraws already-sent RPCs). */
+  signal?: AbortSignal;
+  /** Reject immediately if the active connection drops before this queued call is sent (never replay on reconnect). */
+  connectionScoped?: boolean;
+}
+
 interface QueuedCall {
   method: string;
   params: unknown;
   resolve: (result: unknown) => void;
   reject: (error: Error) => void;
   timer: ReturnType<typeof setTimeout>;
+  connectionScoped?: boolean;
+  cleanupAbort?: () => void;
 }
 
 const WS_OPEN = 1;
@@ -471,14 +480,20 @@ export class ZeroheadClient {
     }
   }
 
-  rpc<M extends NoParamMethod>(method: M): Promise<MethodResult<M>>;
+  rpc<M extends NoParamMethod>(
+    method: M,
+    params?: undefined,
+    options?: RpcCallOptions,
+  ): Promise<MethodResult<M>>;
   rpc<M extends Exclude<MethodName, NoParamMethod>>(
     method: M,
     params: MethodParams<M>,
+    options?: RpcCallOptions,
   ): Promise<MethodResult<M>>;
   rpc<M extends MethodName>(
     method: M,
     params?: MethodParams<M>,
+    options?: RpcCallOptions,
   ): Promise<MethodResult<M>> {
     if (this.snapshot.state === "unpaired" || this.snapshot.state === "revoked") {
       return Promise.reject(
@@ -499,6 +514,25 @@ export class ZeroheadClient {
         }),
       );
     }
+    if (options?.signal?.aborted) {
+      return Promise.reject(
+        new ApiError({
+          code: "internal",
+          message: "Request cancelled before it was sent.",
+        }),
+      );
+    }
+    if (
+      options?.connectionScoped &&
+      (this.snapshot.state !== "connected" || this.socket?.readyState !== WS_OPEN)
+    ) {
+      return Promise.reject(
+        new ApiError({
+          code: "internal",
+          message: "Connection lost before request was sent. Your request was not sent.",
+        }),
+      );
+    }
 
     if (
       this.snapshot.state === "connected" &&
@@ -509,17 +543,24 @@ export class ZeroheadClient {
       return this.sendFrame(method, params) as Promise<MethodResult<M>>;
     }
 
-    return this.queueCall(method, params) as Promise<MethodResult<M>>;
+    return this.queueCall(method, params, false, options) as Promise<MethodResult<M>>;
   }
 
   /** Holds a request until the connection is up and there is room under the cap. Nothing is sent yet. */
-  private queueCall(method: string, params: unknown, front = false): Promise<unknown> {
+  private queueCall(
+    method: string,
+    params: unknown,
+    front = false,
+    options?: RpcCallOptions,
+  ): Promise<unknown> {
     return new Promise((resolve, reject) => {
+      let call!: QueuedCall;
       const timer = setTimeout(() => {
-        const index = this.waitingForAuth.findIndex((entry) => entry.timer === timer);
+        const index = this.waitingForAuth.indexOf(call);
         if (index !== -1) {
           this.waitingForAuth.splice(index, 1);
         }
+        call.cleanupAbort?.();
         reject(
           new ApiError({
             code: "internal",
@@ -528,7 +569,35 @@ export class ZeroheadClient {
         );
       }, this.requestTimeoutMs);
 
-      const call = { method, params, resolve, reject, timer };
+      const signal = options?.signal;
+      let cleanupAbort: (() => void) | undefined;
+      if (signal) {
+        const onAbort = () => {
+          const index = this.waitingForAuth.indexOf(call);
+          if (index === -1) return;
+          this.waitingForAuth.splice(index, 1);
+          clearTimeout(timer);
+          cleanupAbort?.();
+          reject(
+            new ApiError({
+              code: "internal",
+              message: "Request cancelled before it was sent.",
+            }),
+          );
+        };
+        signal.addEventListener("abort", onAbort, { once: true });
+        cleanupAbort = () => signal.removeEventListener("abort", onAbort);
+      }
+
+      call = {
+        method,
+        params,
+        resolve,
+        reject,
+        timer,
+        connectionScoped: options?.connectionScoped,
+        cleanupAbort,
+      };
       if (front) this.waitingForAuth.unshift(call);
       else this.waitingForAuth.push(call);
     });
@@ -569,6 +638,7 @@ export class ZeroheadClient {
     ) {
       const item = this.waitingForAuth.shift()!;
       clearTimeout(item.timer);
+      item.cleanupAbort?.();
       this.sendFrame(item.method, item.params, ws).then(item.resolve, item.reject);
     }
   }
@@ -959,6 +1029,20 @@ export class ZeroheadClient {
       this.pending.delete(id);
       pending.reject(buildSocketLossError(pending.method, reason));
     }
+    // Connection-scoped queued calls (e.g. operator.*) must never replay on a fresh socket.
+    for (let i = this.waitingForAuth.length - 1; i >= 0; i -= 1) {
+      const item = this.waitingForAuth[i]!;
+      if (!item.connectionScoped) continue;
+      this.waitingForAuth.splice(i, 1);
+      clearTimeout(item.timer);
+      item.cleanupAbort?.();
+      item.reject(
+        new ApiError({
+          code: "internal",
+          message: "Connection lost before request was sent. Your request was not sent.",
+        }),
+      );
+    }
   }
 
   private closeSocketOnly(): void {
@@ -986,6 +1070,7 @@ export class ZeroheadClient {
     const queued = this.waitingForAuth.splice(0, this.waitingForAuth.length);
     for (const item of queued) {
       clearTimeout(item.timer);
+      item.cleanupAbort?.();
       item.reject(error);
     }
   }

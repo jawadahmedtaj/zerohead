@@ -1,8 +1,14 @@
-import { screen, waitFor, within } from "@testing-library/react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { createMemoryRouter, RouterProvider } from "react-router";
 import { afterEach, describe, expect, it } from "vitest";
+import { ApiProvider } from "../api/provider";
 import type { Approval, Run, RunLogEntry } from "../api/types";
-import { ADA, RpcFailure, type RpcHandlers, renderInShell } from "../test/harness";
+import { ZeroheadClient } from "../api/ws";
+import { AppShell } from "../components/AppShell";
+import { FakeWebSocket } from "../test/fakeSocket";
+import { ADA, COMPANY, RpcFailure, type RpcHandlers, renderInShell } from "../test/harness";
 import { RunDetailPage } from "./RunDetailPage";
 
 const MIN = 60_000;
@@ -174,6 +180,7 @@ describe("one run", () => {
     const tech = main().querySelector("details.tech")!;
     expect(tech).not.toHaveAttribute("open");
     expect(tech.querySelector("summary")).toHaveTextContent("Technical details");
+    expect(tech.querySelector("summary .fold-icon")).not.toBeNull();
     expect(tech).toHaveTextContent("Run" + "run-1234");
     expect(tech).toHaveTextContent("Session" + "sess-9");
     expect(tech).toHaveTextContent("Process" + "pid 849");
@@ -324,6 +331,31 @@ describe("one run", () => {
         },
       },
     });
-    expect(await within(main()).findByRole("link", { name: "Back to tasks" })).toHaveAttribute("href", "/tasks");
+    const back = await within(main()).findByRole("link", { name: "Back to tasks" });
+    expect(back).toHaveAttribute("href", "/tasks");
+    expect(back).toHaveClass("back-link");
+    expect(back.closest(".page-state-stack")).not.toBeNull();
+  });
+
+  it("shows the Back link and offline state when disconnected", async () => {
+    window.localStorage.setItem("zerohead.device_token", "tok-1");
+    window.localStorage.setItem("zerohead.active_company_id", COMPANY.id);
+    const client = new ZeroheadClient({ createSocket: () => new FakeWebSocket() });
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const router = createMemoryRouter(
+      [{ element: <AppShell companies={[COMPANY]} />, children: ROUTES }],
+      { initialEntries: ["/runs/run-offline"] },
+    );
+    render(
+      <QueryClientProvider client={queryClient}>
+        <ApiProvider client={client}>
+          <RouterProvider router={router} />
+        </ApiProvider>
+      </QueryClientProvider>,
+    );
+    const back = await within(main()).findByRole("link", { name: "Back to tasks" });
+    expect(back).toHaveAttribute("href", "/tasks");
+    expect(back).toHaveClass("back-link");
+    expect(await within(main()).findByText("Offline — cannot load this run")).toBeInTheDocument();
   });
 });

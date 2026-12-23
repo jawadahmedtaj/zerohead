@@ -10,13 +10,17 @@ import {
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
   applyStandaloneChatDeleted,
+  applyStandaloneChatUiBlockEvent,
   applyStandaloneChatUpdated,
+  applyUiBlockEvent,
   mergeStandaloneChatMessage,
   mergeRunLogEntries,
   queryKeys,
+  type UiBlocksFilter,
 } from "./events";
 import { fetchHealth } from "./http";
 import { useApi } from "./provider";
+import type { RpcCallOptions } from "./ws";
 import {
   hasArchive,
   hasAssistants,
@@ -32,6 +36,8 @@ import {
   hasManagedBrowser,
   hasModelCatalog,
   hasOpenRouter,
+  hasOperator,
+  hasLenses,
   hasQuickCapture,
   hasOwnInstructions,
   hasRoutines,
@@ -45,6 +51,7 @@ import {
   hasSeenMark,
   hasTaskCosts,
   hasTriggers,
+  hasUiBlocks,
   hasUpdates,
   hasWorktrees,
 } from "./serverInfo";
@@ -102,11 +109,21 @@ import type {
   StandaloneChatDeleteResult,
   StandaloneChatGetResult,
   StandaloneChatId,
+  StandaloneChatResolveUiBlockParams,
   StandaloneChatSendParams,
   StandaloneChatSendResult,
   StandaloneChatSummary,
+  StandaloneChatUiBlockRecord,
   StandaloneChatUpdateParams,
   StandaloneChatUpdateResult,
+  UiBlockRecord,
+  UiBlocksResolveParams,
+  UiBlocksResolveResult,
+  UiBlocksToggleCheckParams,
+  OperatorApplyPlanParams,
+  OperatorConfig,
+  OperatorConfigView,
+  OperatorPromoteParams,
   FallbackClearCooldownParams,
   OpenRouterSetKeyParams,
   OpenRouterSetKeyResult,
@@ -260,6 +277,7 @@ import type {
   TaskId,
   TaskStatus,
   TasksCommentParams,
+  LensesCreateParams,
   TasksCreateParams,
   TasksUpdateParams,
   UpdateMode,
@@ -2412,6 +2430,42 @@ export function useDeleteTrigger() {
   });
 }
 
+// Company saved views (plan/46)
+
+export function useChangeLens(company: string, id?: string) {
+  const { client, connection } = useApi();
+  const cache = useQueryClient();
+  return useMutation({
+    mutationFn: async (params: LensesCreateParams | null) => {
+      if (connection.state !== "connected" || !hasLenses(connection.server)) {
+        throw new Error("Reconnect to change saved views.");
+      }
+      if (!params && id) {
+        await client.rpc("lenses.delete", { company_id: company, lens_id: id });
+        return null;
+      }
+      if (!params || params.company_id !== company) throw new Error("Select a view.");
+      return id ? client.rpc("lenses.update", { ...params, lens_id: id }) : client.rpc("lenses.create", params);
+    },
+    onSuccess: async () => {
+      void cache.invalidateQueries({ queryKey: queryKeys.activityAll(company) });
+      await cache.invalidateQueries({ queryKey: ["lenses", company] });
+    },
+  });
+}
+
+export function useLenses(companyId: CompanyId | null) {
+  const { client, connection } = useApi();
+  const enabled = connection.state === "connected" && hasLenses(connection.server) && !!companyId;
+  return useQuery({
+    queryKey: ["lenses", enabled ? companyId : null],
+    queryFn: () => client.rpc("lenses.list", { company_id: companyId! }),
+    enabled,
+    staleTime: 0,
+    retry: false,
+  });
+}
+
 // Routines (`plan/20`)
 
 /** The company's routines, kept current by `routine.updated` and `routine.deleted`. */
@@ -3766,6 +3820,201 @@ export function useBrowserInput() {
         throw new Error("Update zerohead to control the browser.");
       }
       return client.rpc("browser.input", params);
+    },
+  });
+}
+
+export function useUiBlocks(
+  companyId: CompanyId | null,
+  filter?: UiBlocksFilter,
+  enabled = true,
+) {
+  const { client, connection } = useApi();
+  const connected = useIsConnected();
+  return useQuery<UiBlockRecord[]>({
+    queryKey: queryKeys.uiBlocks(companyId ?? "", filter),
+    queryFn: async () =>
+      client.rpc("ui_blocks.list", {
+        company_id: companyId!,
+        ...(filter?.task_id ? { task_id: filter.task_id } : {}),
+        ...(filter?.assistant_thread_id
+          ? { assistant_thread_id: filter.assistant_thread_id }
+          : {}),
+        ...(filter?.status ? { status: filter.status } : {}),
+      }),
+    enabled: connected && enabled && hasUiBlocks(connection.server) && Boolean(companyId),
+  });
+}
+
+export function useResolveUiBlock() {
+  const { client, connection } = useApi();
+  const cache = useQueryClient();
+  return useMutation<UiBlocksResolveResult, Error, UiBlocksResolveParams>({
+    mutationFn: async (params) => {
+      if (!hasUiBlocks(connection.server)) {
+        throw new Error("Update zerohead to resolve interactive cards.");
+      }
+      return client.rpc("ui_blocks.resolve", params);
+    },
+    onSuccess: (result, params) => {
+      if (result.drifted) return;
+      applyUiBlockEvent(cache, params.company_id, result.block);
+      if (result.block.task_id) {
+        void cache.invalidateQueries({
+          queryKey: queryKeys.taskComments(params.company_id, result.block.task_id),
+        });
+        void cache.invalidateQueries({
+          queryKey: queryKeys.task(params.company_id, result.block.task_id),
+        });
+      }
+      if (result.block.assistant_thread_id) {
+        void cache.invalidateQueries({
+          queryKey: queryKeys.taskComments(params.company_id, result.block.assistant_thread_id),
+        });
+        void cache.invalidateQueries({
+          queryKey: queryKeys.assistantThreadsAll(params.company_id),
+        });
+      }
+      if (params.action === "apply") {
+        void cache.invalidateQueries({ queryKey: ["lenses", params.company_id] });
+        void cache.invalidateQueries({ queryKey: queryKeys.agents(params.company_id) });
+        void cache.invalidateQueries({ queryKey: queryKeys.teams(params.company_id) });
+        void cache.invalidateQueries({ queryKey: queryKeys.tasksAll(params.company_id) });
+        void cache.invalidateQueries({ queryKey: queryKeys.routines(params.company_id) });
+        void cache.invalidateQueries({ queryKey: queryKeys.budgets(params.company_id) });
+        void cache.invalidateQueries({ queryKey: queryKeys.connectors(params.company_id) });
+        void cache.invalidateQueries({ queryKey: queryKeys.approvalsAll(params.company_id) });
+        void cache.invalidateQueries({ queryKey: queryKeys.companySettings(params.company_id) });
+        void cache.invalidateQueries({ queryKey: queryKeys.activityAll(params.company_id) });
+      }
+    },
+  });
+}
+
+export function useToggleUiBlockCheck() {
+  const { client, connection } = useApi();
+  const cache = useQueryClient();
+  return useMutation<UiBlockRecord, Error, UiBlocksToggleCheckParams>({
+    mutationFn: async (params) => {
+      if (!hasUiBlocks(connection.server)) {
+        throw new Error("Update zerohead to update checklists.");
+      }
+      return client.rpc("ui_blocks.toggle_check", params);
+    },
+    onSuccess: (block, params) => {
+      applyUiBlockEvent(cache, params.company_id, block);
+    },
+  });
+}
+
+export function useStandaloneChatUiBlocks(
+  chatId: StandaloneChatId | null,
+  enabled = true,
+) {
+  const { client, connection } = useApi();
+  const connected = useIsConnected();
+  return useQuery<StandaloneChatUiBlockRecord[]>({
+    queryKey: queryKeys.standaloneChatUiBlocks(chatId ?? ""),
+    queryFn: async () => client.rpc("standalone_chat.ui_blocks", { chat_id: chatId! }),
+    enabled: connected && enabled && hasUiBlocks(connection.server) && Boolean(chatId),
+  });
+}
+
+export function useResolveStandaloneChatUiBlock() {
+  const { client, connection } = useApi();
+  const cache = useQueryClient();
+  return useMutation<StandaloneChatUiBlockRecord, Error, StandaloneChatResolveUiBlockParams>({
+    mutationFn: async (params) => {
+      if (!hasUiBlocks(connection.server)) {
+        throw new Error("Update zerohead to update interactive cards.");
+      }
+      return client.rpc("standalone_chat.resolve_ui_block", params);
+    },
+    onSuccess: (block, params) => {
+      applyStandaloneChatUiBlockEvent(cache, params.chat_id, block);
+      if (params.action === "submit") {
+        void cache.invalidateQueries({ queryKey: queryKeys.standaloneChat(params.chat_id) });
+      }
+    },
+  });
+}
+
+export function useOperatorConfig(enabled = true) {
+  const { client, connection } = useApi();
+  const connected = useIsConnected();
+  return useQuery<OperatorConfigView>({
+    queryKey: queryKeys.operatorConfig(),
+    queryFn: async () => client.rpc("operator.config_get"),
+    enabled: connected && enabled && hasOperator(connection.server),
+  });
+}
+
+export function useSetOperatorConfig() {
+  const { client, connection, hosted, isRemote } = useApi();
+  const cache = useQueryClient();
+  return useMutation<OperatorConfigView, Error, OperatorConfig>({
+    mutationFn: async (config) => {
+      if (!hasOperator(connection.server)) {
+        throw new Error("Update zerohead to configure the operator.");
+      }
+      if (hosted || isRemote) {
+        throw new Error("Configure the operator on this computer.");
+      }
+      return client.rpc("operator.config_set", config);
+    },
+    onSuccess: (view) => {
+      cache.setQueryData(queryKeys.operatorConfig(), view);
+    },
+  });
+}
+
+export type OperatorApplyPlanVariables = OperatorApplyPlanParams & {
+  rpcOptions?: RpcCallOptions;
+};
+
+export function useOperatorApplyPlan() {
+  const { client, connection } = useApi();
+  const cache = useQueryClient();
+  return useMutation<UiBlocksResolveResult, Error, OperatorApplyPlanVariables>({
+    mutationFn: async ({ rpcOptions, ...params }) => {
+      if (!hasOperator(connection.server)) {
+        throw new Error("Update zerohead to apply operator plans.");
+      }
+      return client.rpc("operator.apply_plan", params, rpcOptions);
+    },
+    onSuccess: (result, params) => {
+      if (result.drifted) return;
+      void cache.invalidateQueries({ queryKey: ["lenses", params.company_id] });
+      void cache.invalidateQueries({ queryKey: queryKeys.agents(params.company_id) });
+      void cache.invalidateQueries({ queryKey: queryKeys.teams(params.company_id) });
+      void cache.invalidateQueries({ queryKey: queryKeys.tasksAll(params.company_id) });
+      void cache.invalidateQueries({ queryKey: queryKeys.routines(params.company_id) });
+      void cache.invalidateQueries({ queryKey: queryKeys.budgets(params.company_id) });
+      void cache.invalidateQueries({ queryKey: queryKeys.connectors(params.company_id) });
+      void cache.invalidateQueries({ queryKey: queryKeys.approvalsAll(params.company_id) });
+      void cache.invalidateQueries({ queryKey: queryKeys.companySettings(params.company_id) });
+      void cache.invalidateQueries({ queryKey: queryKeys.activityAll(params.company_id) });
+    },
+  });
+}
+
+export type OperatorPromoteVariables = OperatorPromoteParams & {
+  rpcOptions?: RpcCallOptions;
+};
+
+export function useOperatorPromote() {
+  const { client, connection } = useApi();
+  const cache = useQueryClient();
+  return useMutation<StandaloneChatSummary, Error, OperatorPromoteVariables>({
+    mutationFn: async ({ rpcOptions, ...params }) => {
+      if (!hasOperator(connection.server)) {
+        throw new Error("Update zerohead to promote operator discussions.");
+      }
+      return client.rpc("operator.promote", params, rpcOptions);
+    },
+    onSuccess: (chat) => {
+      applyStandaloneChatUpdated(cache, chat);
+      void cache.invalidateQueries({ queryKey: queryKeys.standaloneChatsAll() });
     },
   });
 }

@@ -193,6 +193,8 @@ pub struct Browse {
     pub comments_failed: HashSet<String>,
     pub attachments: HashMap<String, Vec<zerohead_core::Attachment>>,
     pub attachments_asked: HashSet<String>,
+    pub ui_blocks: HashMap<String, Vec<zerohead_core::UiBlockRecord>>,
+    pub ui_blocks_asked: HashSet<String>,
     pub logs_asked: HashSet<String>,
     pub seen_settled: HashSet<String>,
     pub seen_inflight: HashSet<String>,
@@ -241,6 +243,7 @@ pub enum Call {
         company_id: CompanyId,
         call: crate::connectors::ConnCall,
     },
+    Views(crate::lenses::Request),
     Activity {
         company_id: CompanyId,
         call: crate::activity::ActivityCall,
@@ -269,6 +272,7 @@ pub enum Call {
     MarkSeen(RunsMarkSeenParams),
     LoadComments(TasksCommentsParams),
     LoadAttachments(zerohead_core::AttachmentsListParams),
+    UiBlocks(crate::ui_blocks::UiBlockCall),
     LoadRunLog {
         company_id: CompanyId,
         run_id: RunId,
@@ -395,6 +399,8 @@ pub fn reload_open(browse: &mut Browse, view: &View<'_>) -> Vec<Call> {
     }
     browse.comments_asked.clear();
     browse.comments_failed.clear();
+    browse.attachments_asked.clear();
+    browse.ui_blocks_asked.clear();
     browse.logs_asked.clear();
     let Some(task_id) = browse
         .open_id
@@ -670,6 +676,8 @@ impl Browse {
         self.overlay = None;
         self.comments_asked.clear();
         self.comments_failed.clear();
+        self.attachments_asked.clear();
+        self.ui_blocks_asked.clear();
         self.logs_asked.clear();
         self.seen_failed.clear();
     }
@@ -812,12 +820,14 @@ fn open_selected(browse: &mut Browse, view: &View<'_>) -> Effect {
     };
     let task_id = task.id.clone();
     browse.open_id = Some(task_id.to_string());
+    browse.ui_blocks_asked.remove(task_id.as_str());
     Effect::Calls(loads_for_open(browse, view, &task_id))
 }
 
 /// Open one task by its id (Home's "Pick an agent in Design" opens its task).
 pub fn open_task(browse: &mut Browse, view: &View<'_>, task_id: &TaskId) -> Vec<Call> {
     browse.open_id = Some(task_id.to_string());
+    browse.ui_blocks_asked.remove(task_id.as_str());
     loads_for_open(browse, view, task_id)
 }
 
@@ -854,7 +864,7 @@ fn loads_for_open(browse: &mut Browse, view: &View<'_>, task_id: &TaskId) -> Vec
         }));
     }
     if view.api_level >= crate::attachments::ATTACHMENTS_API_LEVEL
-        && browse.attachments_asked.insert(id)
+        && browse.attachments_asked.insert(id.clone())
     {
         calls.push(Call::LoadAttachments(
             zerohead_core::AttachmentsListParams {
@@ -863,6 +873,18 @@ fn loads_for_open(browse: &mut Browse, view: &View<'_>, task_id: &TaskId) -> Vec
                 run_id: None,
             },
         ));
+    }
+    if view.api_level >= crate::ui_blocks::UI_BLOCKS_API_LEVEL && browse.ui_blocks_asked.insert(id)
+    {
+        calls.push(Call::UiBlocks(crate::ui_blocks::UiBlockCall::ListCompany {
+            params: zerohead_core::UiBlocksListParams {
+                company_id: view.company_id.clone(),
+                task_id: Some(task_id.clone()),
+                assistant_thread_id: None,
+                status: None,
+            },
+            scope: crate::ui_blocks::UiBlockListScope::Task(task_id.clone()),
+        }));
     }
     let mut runs: Vec<&Run> = view
         .runs

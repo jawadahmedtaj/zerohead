@@ -681,6 +681,28 @@ impl Store {
         Ok(row)
     }
 
+    pub fn find_chat_delivery_by_kind(
+        &self,
+        platform: ChatPlatform,
+        company_id: &CompanyId,
+        kind: &str,
+    ) -> Result<Option<StoredChatDelivery>> {
+        let row = self
+            .conn()
+            .query_row(
+                "SELECT id, platform, company_id, inbox_item_id, task_id, approval_id,
+                        kind, external_chat_id, external_message_id, text_snapshot,
+                        resolved_at, created_at
+                 FROM chat_deliveries
+                 WHERE platform = ?1 AND company_id = ?2 AND kind = ?3
+                 ORDER BY created_at DESC LIMIT 1",
+                params![platform.as_str(), company_id.as_str(), kind],
+                delivery_from_row,
+            )
+            .optional()?;
+        Ok(row)
+    }
+
     pub fn list_open_chat_deliveries_for_company(
         &self,
         platform: ChatPlatform,
@@ -801,6 +823,7 @@ impl Store {
                  action_kind = ?5
                  OR (?5 IN ('approve', 'reject') AND action_kind IN ('approve', 'reject'))
                  OR (?5 IN ('voice_confirm', 'voice_save_note', 'voice_cancel') AND action_kind IN ('voice_confirm', 'voice_save_note', 'voice_cancel'))
+                 OR (?5 IN ('ui_block_decision', 'ui_block_dismiss') AND action_kind IN ('ui_block_decision', 'ui_block_dismiss'))
                )",
             params![
                 platform.as_str(),
@@ -1096,6 +1119,86 @@ mod tests {
         assert_eq!(
             store
                 .consume_chat_callback(ChatPlatform::Telegram, &pick_b, now)
+                .unwrap(),
+            ConsumeCallbackOutcome::AlreadyConsumed
+        );
+
+        // ui_block_decision and ui_block_dismiss for the same block form one atomic sibling group.
+        let opt_1 = generate_callback_token();
+        let opt_2 = generate_callback_token();
+        let dismiss = generate_callback_token();
+        let other_block_opt = generate_callback_token();
+        for (tok, kind, target) in [
+            (&opt_1, "ui_block_decision", "blk-1"),
+            (&opt_2, "ui_block_decision", "blk-1"),
+            (&dismiss, "ui_block_dismiss", "blk-1"),
+            (&other_block_opt, "ui_block_decision", "blk-2"),
+        ] {
+            store
+                .create_chat_callback(NewChatCallback {
+                    token: tok.clone(),
+                    platform: ChatPlatform::Telegram,
+                    company_id: CompanyId::from("c1"),
+                    action_kind: kind.into(),
+                    target_id: target.into(),
+                    payload_json: "{}".into(),
+                    expires_at: now + 60_000,
+                })
+                .unwrap();
+        }
+        assert!(matches!(
+            store
+                .consume_chat_callback(ChatPlatform::Telegram, &opt_1, now)
+                .unwrap(),
+            ConsumeCallbackOutcome::Consumed(_)
+        ));
+        assert_eq!(
+            store
+                .consume_chat_callback(ChatPlatform::Telegram, &opt_2, now)
+                .unwrap(),
+            ConsumeCallbackOutcome::AlreadyConsumed
+        );
+        assert_eq!(
+            store
+                .consume_chat_callback(ChatPlatform::Telegram, &dismiss, now)
+                .unwrap(),
+            ConsumeCallbackOutcome::AlreadyConsumed
+        );
+        assert!(matches!(
+            store
+                .consume_chat_callback(ChatPlatform::Telegram, &other_block_opt, now)
+                .unwrap(),
+            ConsumeCallbackOutcome::Consumed(_)
+        ));
+
+        // Consuming dismiss also atomically invalidates sibling ui_block_decision tokens.
+        let opt_3 = generate_callback_token();
+        let dismiss_3 = generate_callback_token();
+        for (tok, kind) in [
+            (&opt_3, "ui_block_decision"),
+            (&dismiss_3, "ui_block_dismiss"),
+        ] {
+            store
+                .create_chat_callback(NewChatCallback {
+                    token: tok.clone(),
+                    platform: ChatPlatform::Telegram,
+                    company_id: CompanyId::from("c1"),
+                    action_kind: kind.into(),
+                    target_id: "blk-3".into(),
+                    payload_json: "{}".into(),
+                    expires_at: now + 60_000,
+                })
+                .unwrap();
+        }
+        assert!(matches!(
+            store
+                .consume_chat_callback(ChatPlatform::Telegram, &dismiss_3, now)
+                .unwrap(),
+            ConsumeCallbackOutcome::Consumed(_)
+        ));
+        assert_eq!(
+            store
+                .consume_chat_callback(ChatPlatform::Telegram, &opt_3, now)
                 .unwrap(),
             ConsumeCallbackOutcome::AlreadyConsumed
         );

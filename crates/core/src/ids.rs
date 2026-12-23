@@ -71,6 +71,8 @@ id!(
     StandaloneChatId,
     StandaloneChatMessageId,
     AttachmentId,
+    LensId,
+    UiBlockId,
     TrackerIntegrationId,
     TrackerMappingId,
     TrackerTaskLinkId,

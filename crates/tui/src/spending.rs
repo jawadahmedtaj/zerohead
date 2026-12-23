@@ -1227,6 +1227,7 @@ mod tests {
 
     fn row(cost: i64, estimated: i64, tin: i64, tout: i64) -> CostSummaryRow {
         CostSummaryRow {
+            source: None,
             agent_id: None,
             day: None,
             cost_e7: cost,

@@ -20,8 +20,11 @@ pub mod harness;
 pub mod ids;
 pub mod inbox;
 pub mod instance;
+pub mod lenses;
 pub mod model;
 pub mod openrouter;
+pub use lenses::*;
+pub mod operator;
 pub mod routines;
 pub mod rpc;
 pub mod run_event;
@@ -32,6 +35,8 @@ pub mod teams;
 pub mod templates;
 pub mod trackers;
 pub mod triggers;
+pub use operator::*;
+pub mod ui_blocks;
 pub mod update;
 pub mod worktrees;
 
@@ -70,6 +75,7 @@ pub use teams::*;
 pub use templates::*;
 pub use trackers::*;
 pub use triggers::*;
+pub use ui_blocks::*;
 pub use update::*;
 pub use worktrees::*;
 

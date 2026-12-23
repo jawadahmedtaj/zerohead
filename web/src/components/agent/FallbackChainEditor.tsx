@@ -1,6 +1,6 @@
 import { useMemo, useState } from "react";
 import { Link } from "react-router";
-import { ArrowDown, ArrowUp, Plus, Trash2 } from "lucide-react";
+import { AlertCircle, ArrowDown, ArrowUp, Plus, Trash2 } from "lucide-react";
 import { useHarnessModels, useOpenRouterModels } from "../../api/hooks";
 import { useApi } from "../../api/provider";
 import { hasAntigravity } from "../../api/serverInfo";
@@ -12,8 +12,8 @@ import type {
   HarnessInfo,
 } from "../../api/types";
 import { Button, InlineAlert } from "../ui";
+import { EffortSliderPopover } from "../model/EffortSliderPopover";
 import { ModelPicker, type ModelPickerValue } from "./ModelPicker";
-import { OTHER_CHOICE } from "../../lib/agentSettings";
 import {
   HARNESS_ADAPTERS,
   MAX_FALLBACK_CHAIN,
@@ -22,7 +22,15 @@ import {
   isSubscriptionAdapter,
 } from "../../lib/fallback";
 import { ADAPTER_LABELS } from "../../lib/format";
-import { resolveModelOption } from "../../lib/models";
+import {
+  defaultEffortLabel,
+  effectiveModelOption,
+  fallbackHarnessCatalog,
+  fallbackOpenRouterCatalog,
+  modelLabel,
+  validEffortLevels,
+} from "../../lib/models";
+import { serializeOpenRouterModelId, slugProblem } from "../../lib/openrouter";
 import { formatErrorMessage } from "../../lib/errors";
 
 export interface FallbackChainEditorProps {
@@ -87,19 +95,24 @@ export function FallbackChainEditor({
   const openRouterModelsQuery = useOpenRouterModels();
 
   const activeModels = useMemo(() => {
-    if (useOpenRouter) return openRouterModelsQuery.data?.models ?? [];
+    if (useOpenRouter) {
+      return openRouterModelsQuery.data?.models ?? fallbackOpenRouterCatalog().models;
+    }
     const catalog = harnessModelsQuery.data?.find((c) => c.harness === newAdapter);
-    return catalog?.models ?? [];
+    return catalog?.models ?? fallbackHarnessCatalog(newAdapter).models;
   }, [useOpenRouter, openRouterModelsQuery.data, harnessModelsQuery.data, newAdapter]);
 
   const chosenModelId =
-    modelDraft.value === OTHER_CHOICE ? (modelDraft.other ?? "").trim() : modelDraft.value.trim();
+    modelDraft.other !== null ? modelDraft.other.trim() : modelDraft.value.trim();
 
   const resolvedModel = useMemo(
-    () => resolveModelOption(chosenModelId, activeModels),
+    () => effectiveModelOption(chosenModelId, activeModels),
     [activeModels, chosenModelId],
   );
-  const supportedEfforts = resolvedModel?.option?.effort_levels ?? [];
+  const supportedEfforts = useMemo(
+    () => validEffortLevels(chosenModelId, activeModels),
+    [chosenModelId, activeModels],
+  );
 
   const hasHardStopBudget = useMemo(() => {
     if (!budgets) return false;
@@ -113,6 +126,8 @@ export function FallbackChainEditor({
   }, [budgets, agentId, teamId]);
 
   const canUseOpenRouterForAdapter = newAdapter === "pi" || newAdapter === "opencode";
+  const openRouterSlugError =
+    useOpenRouter && chosenModelId !== "" ? slugProblem(chosenModelId) : null;
 
   function buildCandidate(): FallbackTarget {
     let model = chosenModelId || undefined;
@@ -120,9 +135,20 @@ export function FallbackChainEditor({
     if (useOpenRouter && canUseOpenRouterForAdapter) {
       if (newAdapter === "pi") {
         provider = "openrouter";
-        model = model?.replace(/^openrouter\//, "");
-      } else if (newAdapter === "opencode" && model && !model.startsWith("openrouter/")) {
-        model = `openrouter/${model}`;
+        model = model
+          ? serializeOpenRouterModelId({
+              adapter: "pi",
+              slug: model,
+              openrouter: true,
+              hasExplicitProvider: true,
+            })
+          : undefined;
+      } else if (newAdapter === "opencode" && model) {
+        model = serializeOpenRouterModelId({
+          adapter: "opencode",
+          slug: model,
+          openrouter: true,
+        });
       }
     }
     return {
@@ -135,6 +161,13 @@ export function FallbackChainEditor({
 
   function handleAddClick() {
     setError(null);
+    if (useOpenRouter) {
+      const problem = slugProblem(chosenModelId);
+      if (problem) {
+        setError(problem);
+        return;
+      }
+    }
     const candidate = buildCandidate();
     const needsPaidWarning =
       isPaidFallbackTarget(candidate) &&
@@ -327,17 +360,49 @@ export function FallbackChainEditor({
                 <ModelPicker
                   id="fallback-model-picker"
                   label="Model"
+                  harness={newAdapter}
+                  openrouter={useOpenRouter}
                   models={activeModels}
                   draft={modelDraft}
+                  effort={newEffort || null}
+                  showEffortPane
+                  ariaInvalid={Boolean(openRouterSlugError)}
+                  ariaDescribedBy={openRouterSlugError ? "fallback-model-error" : undefined}
+                  onModelAndEffortChange={(next, effortVal) => {
+                    setModelDraft(next);
+                    setNewEffort(effortVal ?? "");
+                    setPendingPaidTarget(null);
+                    setError(null);
+                  }}
+                  onEffortChange={(next) => {
+                    setNewEffort(next ?? "");
+                    setPendingPaidTarget(null);
+                  }}
                   onChange={(next) => {
                     setModelDraft(next);
                     setPendingPaidTarget(null);
+                    setError(null);
+                    const nextId = next.other !== null ? next.other.trim() : next.value.trim();
+                    const nextLevels = validEffortLevels(nextId, activeModels);
+                    if (newEffort && !nextLevels.includes(newEffort as typeof nextLevels[number])) {
+                      setNewEffort("");
+                    }
                   }}
                   allowDefault={!useOpenRouter}
                   placeholder={
                     useOpenRouter ? "anthropic/claude-sonnet-4-5" : "Default for this tool"
                   }
                 />
+                {openRouterSlugError ? (
+                  <p
+                    id="fallback-model-error"
+                    role="alert"
+                    className="flex items-center gap-1.5 text-xs text-[var(--text-secondary)]"
+                  >
+                    <AlertCircle className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]" aria-hidden="true" />
+                    <span>{openRouterSlugError}</span>
+                  </p>
+                ) : null}
               </div>
 
               {supportedEfforts.length > 0 ? (
@@ -348,19 +413,21 @@ export function FallbackChainEditor({
                   >
                     Effort
                   </label>
-                  <select
+                  <EffortSliderPopover
                     id="fallback-effort-select"
-                    value={newEffort}
-                    onChange={(e) => setNewEffort(e.target.value)}
-                    className="w-full rounded-md border border-[var(--border-strong)] bg-[var(--surface)] px-2.5 py-1.5 text-sm text-[var(--text)]"
-                  >
-                    <option value="">Default</option>
-                    {supportedEfforts.map((level) => (
-                      <option key={level} value={level}>
-                        {level}
-                      </option>
-                    ))}
-                  </select>
+                    variant="field"
+                    align="start"
+                    value={newEffort || null}
+                    levels={supportedEfforts}
+                    defaultEffort={resolvedModel?.default_effort ?? null}
+                    defaultLabel={defaultEffortLabel(resolvedModel)}
+                    modelName={modelLabel(chosenModelId, activeModels)}
+                    onChange={(next) => {
+                      setNewEffort(next ?? "");
+                      setPendingPaidTarget(null);
+                    }}
+                    disabled={saving}
+                  />
                 </div>
               ) : null}
 
@@ -409,7 +476,7 @@ export function FallbackChainEditor({
                   <Button
                     size="sm"
                     variant="secondary"
-                    disabled={useOpenRouter && !chosenModelId}
+                    disabled={useOpenRouter && (!chosenModelId || Boolean(openRouterSlugError))}
                     onClick={handleAddClick}
                   >
                     Add to list

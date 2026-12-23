@@ -670,7 +670,7 @@ fn create_private_file(path: &Path) -> Result<File, String> {
         .map_err(|e| format!("could not create attachment file: {e}"))
 }
 
-fn hex_lower(bytes: &[u8]) -> String {
+pub(crate) fn hex_lower(bytes: &[u8]) -> String {
     let mut out = String::with_capacity(bytes.len() * 2);
     for b in bytes {
         use std::fmt::Write as _;

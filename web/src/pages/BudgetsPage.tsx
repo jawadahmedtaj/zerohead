@@ -200,7 +200,11 @@ export function BudgetsPage() {
     budgets.filter((b) => b.scope === "team").map((b) => [b.team_id ?? "", b]),
   );
   const teamsById = new Map(teams.map((t) => [t.id, t]));
-  const spentByAgent = new Map(rows.map((r) => [r.agent_id ?? "", r]));
+  const spentByAgent = new Map(
+    rows.filter((r) => Boolean(r.agent_id)).map((r) => [r.agent_id!, r]),
+  );
+  const operatorRows = rows.filter((r) => !r.agent_id && r.source === "operator");
+  const operatorTotals = operatorRows.length > 0 ? totalCosts(operatorRows) : null;
   const totals = totalCosts(rows);
   const agentsById = new Map((knownQuery.data ?? agents).map((a) => [a.id, a]));
   const incidents = useMemo(
@@ -339,6 +343,49 @@ export function BudgetsPage() {
           </p>
         )}
       </Card>
+
+      {operatorTotals ? (
+        <section aria-labelledby="operator-spend-heading" className="space-y-2.5">
+          <h2 id="operator-spend-heading" className="text-sm font-semibold text-[var(--text)]">
+            Operator
+          </h2>
+          <div
+            data-testid="operator-spend-card"
+            className="space-y-1.5 rounded-xl border border-[var(--border)] bg-[var(--surface)] p-3.5"
+          >
+            <p className="text-sm text-[var(--text)] tabular-nums">
+              {operatorTotals.pricedE7 === 0 &&
+              !operatorTotals.hasEstimated &&
+              operatorTotals.hasUnpriced ? (
+                <span className="text-xs text-[var(--text-muted)]">no priced usage</span>
+              ) : (
+                <>
+                  {operatorTotals.pricedE7 === 0 && operatorTotals.hasUnpriced
+                    ? "no priced usage"
+                    : formatMoneyE7(operatorTotals.pricedE7)}{" "}
+                  <span className="text-xs text-[var(--text-muted)]">
+                    {operatorTotals.pricedE7 === 0 && operatorTotals.hasUnpriced ? "" : "priced"}
+                  </span>
+                </>
+              )}
+            </p>
+            {operatorTotals.hasEstimated ? (
+              <p className="text-xs text-[var(--text-secondary)] tabular-nums">
+                + {formatMoneyE7(operatorTotals.estimatedE7)} estimated
+              </p>
+            ) : null}
+            {operatorTotals.hasUnpriced ? (
+              <p className="text-xs text-[var(--text-muted)] tabular-nums">
+                no price reported: {formatTokenCount(operatorTotals.unpricedInput)} in /{" "}
+                {formatTokenCount(operatorTotals.unpricedOutput)} out tokens
+              </p>
+            ) : null}
+            <p className="text-xs text-[var(--text-muted)]">
+              Company inspection and planning turns. Counted against the company budget.
+            </p>
+          </div>
+        </section>
+      ) : null}
 
       <section aria-labelledby="agents-spend-heading" className="space-y-2.5">
         <h2 id="agents-spend-heading" className="text-sm font-semibold text-[var(--text)]">

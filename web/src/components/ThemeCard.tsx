@@ -2,7 +2,13 @@ import { useEffect, useState } from "react";
 import { flushSync } from "react-dom";
 import { Contrast, Moon, Mountain, Sun } from "lucide-react";
 import { revealAppearance } from "@zerohead/design/appearance";
-import { setDesign, setTheme, type DesignChoice, type ThemeChoice } from "../lib/theme";
+import {
+  setDesign,
+  setTheme,
+  subscribeTheme,
+  type DesignChoice,
+  type ThemeChoice,
+} from "../lib/theme";
 import { Button, Card } from "./ui";
 
 const LIGHT = "(prefers-color-scheme: light)";
@@ -23,6 +29,21 @@ export function ThemeCard() {
     media?.addEventListener?.("change", update);
     return () => media?.removeEventListener?.("change", update);
   }, []);
+
+  // Stay in sync when theme or design changes outside this card (e.g. WorkspaceBar's Switch theme).
+  useEffect(
+    () =>
+      subscribeTheme(() => {
+        const nextDesign: DesignChoice =
+          document.documentElement.dataset.design === "alpine" ? "alpine" : "classic";
+        const mode = document.documentElement.dataset.theme;
+        const nextChoice: ThemeChoice =
+          mode === "light" || mode === "dark" ? mode : "system";
+        changeDesign(nextDesign);
+        setChoice(nextChoice);
+      }),
+    [],
+  );
 
   const light = choice === "system" ? lightSystem : choice === "light";
   const nextDesign = design === "classic" ? "alpine" : "classic";

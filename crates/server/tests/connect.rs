@@ -2313,3 +2313,21 @@ async fn a_remote_session_reads_and_changes_routines_like_any_company_data() {
     assert_eq!(listed["routines"][0]["paused"], true);
     server.stop().await;
 }
+
+#[tokio::test]
+async fn operator_configuration_is_local_only() {
+    let (service, server, _client) = linked_server().await;
+    let phone = service.add_device("Phone");
+    let mut remote = open_remote(&service, &phone).await;
+    assert_eq!(
+        remote.ok("operator.config_get", json!({})).await["config"]["enabled"],
+        false
+    );
+    let error = remote
+        .call("operator.config_set", json!({"enabled":false}))
+        .await
+        .unwrap_err();
+    assert!(error.message.contains("this computer"));
+    remote.channel.close();
+    server.stop().await;
+}

@@ -14,10 +14,12 @@ mod governance;
 pub mod harness;
 mod http;
 mod instance_settings;
+mod lenses;
 mod live;
 mod mcp;
 pub mod mcp_bridge;
 mod openrouter;
+mod operator;
 mod personal_skills;
 mod push;
 mod rpc;
@@ -26,6 +28,7 @@ mod slash;
 mod standalone_chat;
 mod templates;
 mod triggers;
+mod ui_blocks;
 pub mod update;
 pub mod voice;
 mod voice_install;
@@ -204,6 +207,7 @@ impl PairingFailures {
 
 /// A running server.
 pub struct Server {
+    _server_lock: Arc<std::fs::File>,
     address: SocketAddr,
     state: AppState,
     serving: JoinHandle<()>,
@@ -303,6 +307,24 @@ impl Server {
         let listener = TcpListener::bind(requested).await.map_err(bind_error)?;
         let address = listener.local_addr().map_err(bind_error)?;
 
+        // Binding a different port must not let a second server recover live
+        // work. Ordinary Store opens (including CLI readers) need no lock.
+        let server_lock = Arc::new(
+            std::fs::File::options()
+                .create(true)
+                .read(true)
+                .write(true)
+                .truncate(false)
+                .open(config.home.join("server.lock"))
+                .map_err(StoreError::Io)?,
+        );
+        server_lock.try_lock().map_err(|error| match error {
+            std::fs::TryLockError::WouldBlock => {
+                StoreError::Conflict("A server is already using this data directory.".into())
+            }
+            std::fs::TryLockError::Error(e) => StoreError::Io(e),
+        })?;
+
         let app_state_slot: Arc<std::sync::OnceLock<AppState>> =
             Arc::new(std::sync::OnceLock::new());
         let mcp_bridges: Arc<tokio::sync::Mutex<HashMap<IpAddr, mcp_bridge::McpBridge>>> =
@@ -395,7 +417,9 @@ impl Server {
             max_runs_source,
             config.max_runs_override,
         ));
+        let chat_mcp_url = engine_config.mcp_url.clone();
         let engine = Engine::new(store.clone(), engine_config);
+        store.recover_orphaned_operators()?;
         engine.recover()?;
         store.recover_orphaned_standalone_chats()?;
         let events = engine.subscribe();
@@ -424,6 +448,7 @@ impl Server {
         let chat = Arc::new(chat::ChatRuntime::new());
 
         let standalone_chat = Arc::new(standalone_chat::StandaloneChatRuntime::new(
+            chat_mcp_url,
             run_timeout,
             install_events.clone(),
         ));
@@ -527,13 +552,16 @@ impl Server {
         let connect = tokio::spawn(connect::supervise(state.clone()));
         let app = router(state.clone(), config.web_dir.as_deref());
         let stop = state.shutdown.clone();
+        let serving_lock = server_lock.clone();
         let serving = tokio::spawn(async move {
+            let _lock = serving_lock;
             let serve = axum::serve(listener, app).with_graceful_shutdown(stop.cancelled_owned());
             if let Err(error) = serve.await {
                 tracing::error!(%error, "the server stopped");
             }
         });
         Ok(Self {
+            _server_lock: server_lock,
             address,
             state,
             serving,

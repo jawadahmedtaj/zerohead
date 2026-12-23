@@ -1,6 +1,6 @@
 import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type {
   Agent,
   Budget,
@@ -582,6 +582,39 @@ describe("Costs screen", () => {
     window.localStorage.clear();
   });
 
+  it("keeps operator and unattributed spend distinct in both breakdowns", async () => {
+    const errors = vi.spyOn(console, "error");
+    await renderInShell({
+      entry: "/budgets/costs",
+      routes: ROUTES,
+      handlers: handlers({
+        "costs.summary": (params) => ({
+          rows: [
+            row({
+              agent_id: null,
+              day: params.group_by === "day" ? "2026-11-27" : null,
+              cost_e7: 2_000_000,
+            }),
+            row({
+              source: "operator",
+              agent_id: null,
+              day: params.group_by === "day" ? "2026-11-27" : null,
+              cost_e7: 5_000_000,
+            }),
+          ],
+        }),
+      }),
+    });
+    expect(await screen.findByTestId("costs-total")).toHaveTextContent("$0.70");
+    expect(screen.getByText("No agent").closest("tr")).toHaveTextContent("$0.20");
+    expect(screen.getByText("Operator").closest("tr")).toHaveTextContent("$0.50");
+    expect((await screen.findByText("2026-11-27 · Operator")).closest("tr")).toHaveTextContent("$0.50");
+    expect(screen.getByText("2026-11-27").closest("tr")).toHaveTextContent("$0.20");
+    const warnings = errors.mock.calls.flat().join(" ");
+    errors.mockRestore();
+    expect(warnings).not.toMatch(/same key/i);
+  });
+
   it("splits priced cost, estimates, and unpriced tokens into separate columns, by agent and by day, and never shows unpriced as $0.00", async () => {
     const { calls } = await renderInShell({
       entry: "/budgets/costs",
@@ -1038,5 +1071,36 @@ describe("Team budgets (plan/22 milestone 2)", () => {
       }),
     });
     expect(await screen.findByText(/Design's budget · 2026-11/)).toBeInTheDocument();
+  });
+
+  it("explicitly labels source operator for agentless costs on Spending", async () => {
+    await renderInShell({
+      entry: "/budgets",
+      routes: ROUTES,
+      handlers: handlers({
+        "budgets.list": () => ({ budgets: [budget()] }),
+        "costs.summary": () => ({
+          rows: [
+            row({ agent_id: "agent-1", cost_e7: 20_000_000 }),
+            row({
+              source: "operator",
+              agent_id: null,
+              cost_e7: 7_500_000,
+              estimated_cost_e7: 1_000_000,
+              unpriced_input_tokens: 400,
+              unpriced_output_tokens: 120,
+            }),
+          ],
+        }),
+      }),
+    });
+
+    expect(await screen.findByTestId("company-spent")).toHaveTextContent("$2.75");
+    expect(screen.getByRole("heading", { name: "Operator" })).toBeInTheDocument();
+    const operatorCard = await screen.findByTestId("operator-spend-card");
+    expect(operatorCard).toHaveTextContent("$0.75 priced");
+    expect(operatorCard).toHaveTextContent("+ $0.10 estimated");
+    expect(operatorCard).toHaveTextContent("400 in / 120 out tokens");
+    expect(within(operatorCard).queryByText("Operator")).toBeNull();
   });
 });

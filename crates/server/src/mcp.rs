@@ -5,7 +5,7 @@
 //! which is a few lines here.
 //!
 //! A request carries the bearer token minted for one run. It only works while that run is
-//! active, and everything a tool does is done as that run's agent.
+//! active. A standalone chat grant has a separate read-only dispatch path and no agent identity.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -20,13 +20,14 @@ use serde::{Deserialize, Deserializer};
 use serde_json::{Value, json};
 use zerohead_core::{
     Actor, Agent, AgentFlagKind, AgentId, AgentStatus, AgentTrust, AttachmentId, AttachmentKind,
-    Budget, BudgetId, BudgetScope, BudgetsSetParams, CommentId, ComposioAccountStatus, Connector,
-    ConnectorGrantScope, ConnectorId, ConnectorKind, Event, FallbackMode, FallbackTarget,
-    MAX_ATTACHMENTS_PER_RUN, MAX_MEDIA_BYTES_PER_RUN, ProjectId, Routine, RoutineId, RoutineNotify,
-    RoutineSchedule, RoutinesCreateParams, RoutinesUpdateParams, RpcError, RunEvent, RunId,
-    RunLogEntry, RunStatus, Task, TaskId, TaskKind, TaskPriority, TaskStatus, TeamId, TeamPlace,
-    Trigger, TriggerId, TriggerResume, TriggerRule, TriggersCreateParams, TriggersDeleteParams,
-    TriggersTypesParams, TriggersUpdateParams, WorkspaceMode, enum_str, now_ms, parse_enum,
+    Budget, BudgetId, BudgetScope, BudgetsSetParams, CommentId, CompanyId, ComposioAccountStatus,
+    Connector, ConnectorGrantScope, ConnectorId, ConnectorKind, Event, FallbackMode,
+    FallbackTarget, MAX_ATTACHMENTS_PER_RUN, MAX_MEDIA_BYTES_PER_RUN, ProjectId, Routine,
+    RoutineId, RoutineNotify, RoutineSchedule, RoutinesCreateParams, RoutinesUpdateParams,
+    RpcError, RunEvent, RunId, RunLogEntry, RunStatus, Task, TaskId, TaskKind, TaskPriority,
+    TaskStatus, TeamId, TeamPlace, Trigger, TriggerId, TriggerResume, TriggerRule,
+    TriggersCreateParams, TriggersDeleteParams, TriggersTypesParams, TriggersUpdateParams,
+    WorkspaceMode, enum_str, now_ms, parse_enum,
 };
 use zerohead_engine::memory::{
     MemoryScope, TeamMemory, agent_memory_dir, author_for_agent, to_core_change, to_core_page,
@@ -34,6 +35,7 @@ use zerohead_engine::memory::{
 };
 use zerohead_engine::{EngineError, RunContext, tree};
 use zerohead_memory::MemoryRepo;
+use zerohead_runner::CHAT_MEMORY_TOOLS;
 use zerohead_store::{
     AgentNoticeParams, CompanyDb, NewCompanyAttachment, NewTask, ReportUpOutcome, TaskFilter,
     TaskPatch,
@@ -49,6 +51,11 @@ const INVALID_REQUEST: i64 = -32600;
 const METHOD_NOT_FOUND: i64 = -32601;
 const INVALID_PARAMS: i64 = -32602;
 
+enum McpAuth {
+    Agent(RunContext),
+    ChatMemory(CompanyId),
+}
+
 pub(crate) async fn handle(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -58,7 +65,16 @@ pub(crate) async fn handle(
         .get(AUTHORIZATION)
         .and_then(|value| value.to_str().ok())
         .and_then(|value| value.strip_prefix("Bearer "))
-        .and_then(|token| state.engine.run_for_token(token));
+        .and_then(|token| {
+            if token.starts_with("chat_") {
+                state
+                    .standalone_chat
+                    .memory_company(token)
+                    .map(McpAuth::ChatMemory)
+            } else {
+                state.engine.run_for_token(token).map(McpAuth::Agent)
+            }
+        });
     let Some(context) = context else {
         let message = "this endpoint needs the bearer token of a run that is still active";
         let mut response = crate::http::error(RpcError::unauthenticated(message));
@@ -90,8 +106,17 @@ pub(crate) async fn handle(
     let params = message["params"].clone();
 
     match method.as_str() {
-        "initialize" => success(id, initialize(&params)).into_response(),
-        "ping" => success(id, json!({})).into_response(),
+        "initialize" => return success(id, initialize(&params)).into_response(),
+        "ping" => return success(id, json!({})).into_response(),
+        _ => {}
+    }
+    let context = match context {
+        McpAuth::ChatMemory(company) => {
+            return chat_memory_request(state, company, id, &method, params).await;
+        }
+        McpAuth::Agent(context) => context,
+    };
+    match method.as_str() {
         "tools/list" => {
             let store = state.store.clone();
             let company_id = context.company_id.clone();
@@ -187,6 +212,153 @@ pub(crate) async fn handle(
     }
 }
 
+fn chat_memory_schema(tool: &Tool) -> Value {
+    let mut properties: Value = serde_json::from_str(tool.properties).unwrap_or_default();
+    if let Some(folder) = properties.get_mut("folder") {
+        folder["enum"] = json!(
+            zerohead_memory::TOP_FOLDERS
+                .into_iter()
+                .filter(|&f| f != "handoffs")
+                .collect::<Vec<_>>()
+        );
+    }
+    let description = if tool.name == "memory_search" {
+        "Search the connected company's memory by keyword."
+    } else {
+        tool.description
+    };
+    json!({
+        "name": tool.name, "description": description,
+        "annotations": {"readOnlyHint": true},
+        "inputSchema": {
+            "type": "object", "properties": properties,
+            "required": tool.required, "additionalProperties": false,
+        },
+    })
+}
+
+async fn chat_memory_request(
+    state: AppState,
+    company: CompanyId,
+    id: Value,
+    method: &str,
+    params: Value,
+) -> Response {
+    match method {
+        "tools/list" => {
+            let tools: Vec<_> = TOOLS
+                .iter()
+                .filter(|tool| CHAT_MEMORY_TOOLS.contains(&tool.name))
+                .map(chat_memory_schema)
+                .collect();
+            success(id, json!({"tools":tools})).into_response()
+        }
+        "tools/call" => {
+            let Some(name) = params["name"]
+                .as_str()
+                .filter(|name| CHAT_MEMORY_TOOLS.contains(name))
+            else {
+                return failure(id, INVALID_PARAMS, "unknown read-only memory tool")
+                    .into_response();
+            };
+            let name = name.to_owned();
+            let outcome = tokio::task::spawn_blocking(move || {
+                let repo = state
+                    .engine
+                    .memory(&company)
+                    .map_err(|_| "Company memory is unavailable.")?;
+                chat_memory_call(&repo, &name, params["arguments"].clone())
+            })
+            .await
+            .unwrap_or_else(|_| Err("Company memory is unavailable.".into()));
+            success(id, tool_result(outcome)).into_response()
+        }
+        _ => failure(id, METHOD_NOT_FOUND, "unknown method").into_response(),
+    }
+}
+
+/// The only authority passed to a chat tool is the repository bound to its grant.
+/// Reading a skill here must not record agent usage or open linked folders.
+fn chat_memory_call(repo: &MemoryRepo, name: &str, args: Value) -> ToolOutcome {
+    if args.get("company_id").is_some()
+        || args.get("agent_id").is_some()
+        || args.get("scope").is_some()
+    {
+        return Err("The chat determines the memory scope.".into());
+    }
+    let visible = |path: &str| !path.starts_with("handoffs/");
+    match name {
+        "memory_list" => list_pages(repo, parse(args)?, &visible),
+        "memory_search" => search_pages(repo, parse(args)?, &visible),
+        "memory_read" => {
+            let args: MemoryRead = parse(args)?;
+            if !visible(&args.path) {
+                return Err("This folder is unavailable in chat.".into());
+            }
+            let page = repo.read(&args.path).map_err(|error| {
+                crate::rpc::map_memory_error(error, Some(repo.repo_path())).message
+            })?;
+            Ok(json!({"page": to_core_page(page)}).to_string())
+        }
+        "people_resolve" => resolve_people(repo, parse(args)?),
+        _ => Err("unknown read-only memory tool".into()),
+    }
+}
+
+fn search_pages(
+    repo: &MemoryRepo,
+    args: MemorySearch,
+    visible: &dyn Fn(&str) -> bool,
+) -> ToolOutcome {
+    let limit = args.limit.unwrap_or(20).clamp(1, 100) as usize;
+    let options = zerohead_memory::SearchOptions {
+        folder: args.folder,
+        recency_weighted: args.recency_weighted.unwrap_or(false),
+        person_slug: args.person_slug,
+        ..Default::default()
+    };
+    let hits: Vec<_> = repo
+        .search_with_options_filtered(&args.query, limit, &options, visible)
+        .map_err(|error| crate::rpc::map_memory_error(error, Some(repo.repo_path())).message)?
+        .into_iter()
+        .map(to_core_search_hit)
+        .collect();
+    Ok(json!({"hits": hits}).to_string())
+}
+
+fn list_pages(repo: &MemoryRepo, args: MemoryList, visible: &dyn Fn(&str) -> bool) -> ToolOutcome {
+    let pages: Vec<_> = repo
+        .list(args.folder.as_deref())
+        .map_err(|error| crate::rpc::map_memory_error(error, Some(repo.repo_path())).message)?
+        .into_iter()
+        .filter(|page| visible(&page.path))
+        .map(to_core_page_info)
+        .collect();
+    Ok(json!({"pages": pages}).to_string())
+}
+
+fn resolve_people(repo: &MemoryRepo, args: PeopleResolve) -> ToolOutcome {
+    if args.query.chars().count() > crate::capture::MAX_QUERY_CHARS {
+        return Err(format!(
+            "`query` exceeds {} characters",
+            crate::capture::MAX_QUERY_CHARS
+        ));
+    }
+    let limit = args
+        .limit
+        .map(|l| l.clamp(1, 50) as usize)
+        .unwrap_or(zerohead_memory::DEFAULT_MAX_CANDIDATES);
+    let people = repo
+        .list_people_meta()
+        .map_err(|error| crate::rpc::map_memory_error(error, Some(repo.repo_path())).message)?;
+    let res = crate::capture::to_core_resolution(zerohead_memory::resolve_person(
+        &people,
+        &args.query,
+        limit,
+    ));
+    Ok(json!(res).to_string())
+}
+
 fn success(id: Value, result: Value) -> Json<Value> {
     Json(json!({"jsonrpc": "2.0", "id": id, "result": result}))
 }
@@ -216,7 +388,7 @@ struct Tool {
     required: &'static [&'static str],
 }
 
-const TOOLS: [Tool; 49] = [
+const TOOLS: [Tool; 50] = [
     Tool {
         name: "task_get",
         description: "Read a task with its comments and blockers. Only tasks assigned to you \
@@ -509,6 +681,32 @@ const TOOLS: [Tool; 49] = [
         required: &["kind", "title"],
     },
     Tool {
+        name: "present_ui",
+        description: "Present a structured card on this task or assistant turn. At most four per run. Use plain text only. Only a task decision_card can wait_for_owner. Action proposals require owner confirmation.",
+        properties: r#"{
+            "block":{"type":"object","required":["kind"],"properties":{
+                "kind":{"type":"string","enum":["decision_card","action_proposal","entity_snapshot","metric_table","checklist_card"]},
+                "title":{"type":"string","maxLength":140},
+                "summary":{"type":"string","maxLength":600},
+                "fields":{"type":"array","maxItems":6,"items":{"type":"object"},
+                    "description":"Each field has key, label, input (text, toggle, single_choice or multi_choice), optional required, and up to 8 options {value,label,hint?} for choices."},
+                "submit_label":{"type":"string","maxLength":80},
+                "rationale":{"type":"string","maxLength":600},
+                "operations":{"type":"array","maxItems":10,"items":{"type":"object"},
+                    "description":"Use op plus these fields. create_team(name,parent_team_id?,manager_agent_id?), create_agent(name,role,adapter,instructions,model?,effort?,team_id?,paused?) uses normal hire approval, update_agent(agent_id,patch), create_task(title,description?,assignee_agent_id?,assignee_team_id?,project_id?,priority?), update_task(task_id,status?,assignee_agent_id?,assignee_team_id?), create_routine(name,schedule,prompt,assignee_agent_id,notify?) in UTC, toggle_routine(routine_id,paused), set_budget(scope,target_id?,monthly_limit_cents), toggle_connector_tool(connector_id,tool_name,disabled), update_company_policy(field,enabled) only for agents_edit_own_instructions or granular_connector_access."},
+                "refs":{"type":"array","maxItems":8,"items":{"type":"object"},
+                    "description":"Use {kind,id} for a task, agent, team, routine, connector or budget."},
+                "columns":{"type":"array","maxItems":5,"items":{"type":"string"}},
+                "rows":{"type":"array","maxItems":20,"items":{"type":"array","items":{"type":"string"}}},
+                "footnote":{"type":"string","maxLength":600},
+                "items":{"type":"array","maxItems":12,"items":{"type":"object"},"description":"Use {label,checked,note?}."},
+                "interactive":{"type":"boolean"}
+            }},
+            "wait_for_owner":{"type":"boolean"}
+        }"#,
+        required: &["block"],
+    },
+    Tool {
         name: "attach_media",
         description: "Attach an image (PNG, JPEG, WebP, GIF <= 10 MiB), video (MP4, WebM, MOV <= 50 MiB), \
                       or http(s) link directly to a task or assistant chat turn so the owner sees it inline. \
@@ -717,7 +915,7 @@ const FULL_SUBAGENT_TOOLS: [Tool; 11] = [
 ];
 
 /// The names of every zerohead tool, the gated ones after the fixed ones.
-const TOOL_NAMES: [&str; 60] = [
+const TOOL_NAMES: [&str; 61] = [
     "task_get",
     "task_list_mine",
     "task_list_below",
@@ -752,6 +950,7 @@ const TOOL_NAMES: [&str; 60] = [
     "delete_agent",
     "flag_for_owner",
     "report_up",
+    "present_ui",
     "attach_media",
     "routine_list",
     "routine_create",
@@ -971,7 +1170,7 @@ fn call_tool(state: &AppState, context: &RunContext, name: &str, arguments: Valu
         .as_str()
         .map(str::to_owned)
         .or_else(|| {
-            if name == "attach_media" {
+            if matches!(name, "attach_media" | "present_ui") {
                 context.task_id.as_ref().map(|id| id.as_str().to_owned())
             } else {
                 None
@@ -1024,6 +1223,7 @@ fn call_tool(state: &AppState, context: &RunContext, name: &str, arguments: Valu
         "delete_agent" => parse(arguments).and_then(|args| caller.delete_agent(args)),
         "flag_for_owner" => parse(arguments).and_then(|args| caller.flag_for_owner(args)),
         "report_up" => parse(arguments).and_then(|args| caller.report_up(args)),
+        "present_ui" => parse(arguments).and_then(|args| caller.present_ui(args)),
         "attach_media" => parse(arguments).and_then(|args| caller.attach_media(args)),
         "routine_list" => parse(arguments).and_then(|args| caller.routine_list(args)),
         "routine_create" => parse(arguments).and_then(|args| caller.routine_create(args)),
@@ -1638,7 +1838,7 @@ fn has_disallowed_control_chars(text: &str) -> bool {
 
 /// Invisible characters that reorder or hide text (bidirectional overrides and isolates, zero
 /// width characters), which `char::is_control` does not cover.
-fn is_format_char(ch: char) -> bool {
+pub(crate) fn is_format_char(ch: char) -> bool {
     matches!(ch, '\u{200B}'..='\u{200F}' | '\u{2028}' | '\u{2029}' | '\u{202A}'..='\u{202E}' | '\u{2060}'..='\u{2069}' | '\u{FEFF}')
 }
 
@@ -1652,6 +1852,23 @@ struct Caller<'a> {
 impl Caller<'_> {
     fn actor(&self) -> Actor {
         Actor::Agent(self.context.agent_id.clone())
+    }
+
+    fn present_ui(&self, args: crate::ui_blocks::Present) -> ToolOutcome {
+        let task = self.task_in_scope(
+            self.context
+                .task_id
+                .as_ref()
+                .ok_or("present_ui needs a task or assistant turn")?,
+        )?;
+        let waiting = args.wait_for_owner;
+        let id = crate::ui_blocks::present(self.state, self.db, self.context, &task, args)
+            .map_err(|e| e.0.message)?;
+        Ok(if waiting {
+            format!("Presented card {id}. Task blocked until the owner replies.")
+        } else {
+            format!("Presented card {id}.")
+        })
     }
 
     fn attach_media(&self, args: AttachMediaArgs) -> ToolOutcome {
@@ -3698,6 +3915,7 @@ impl Caller<'_> {
             None => None,
         };
         let patch = TaskPatch {
+            exclude_personal: true,
             kind: None,
             title: args.title.map(|t| t.trim().to_owned()),
             description: args.description,
@@ -3918,37 +4136,15 @@ impl Caller<'_> {
     }
 
     fn memory_search(&self, args: MemorySearch) -> ToolOutcome {
-        let limit = args.limit.unwrap_or(20).clamp(1, 100) as usize;
         let (repo, _, agent) = self.memory()?;
-        let team_memory = self.team_memory(&agent)?;
-        let options = zerohead_memory::SearchOptions {
-            folder: args.folder,
-            recency_weighted: args.recency_weighted.unwrap_or(false),
-            person_slug: args.person_slug,
-            ..Default::default()
-        };
-        let hits: Vec<_> = repo
-            .search_with_options_filtered(&args.query, limit, &options, &|path| {
-                team_memory.reaches(path)
-            })
-            .map_err(|error| crate::rpc::map_memory_error(error, Some(repo.repo_path())).message)?
-            .into_iter()
-            .map(to_core_search_hit)
-            .collect();
-        Ok(json!({"hits": hits}).to_string())
+        let teams = self.team_memory(&agent)?;
+        search_pages(&repo, args, &|path| teams.reaches(path))
     }
 
     fn memory_list(&self, args: MemoryList) -> ToolOutcome {
         let (repo, _, agent) = self.memory()?;
-        let team_memory = self.team_memory(&agent)?;
-        let pages: Vec<_> = repo
-            .list(args.folder.as_deref())
-            .map_err(|error| crate::rpc::map_memory_error(error, Some(repo.repo_path())).message)?
-            .into_iter()
-            .filter(|page| team_memory.reaches(&page.path))
-            .map(to_core_page_info)
-            .collect();
-        Ok(json!({"pages": pages}).to_string())
+        let teams = self.team_memory(&agent)?;
+        list_pages(&repo, args, &|path| teams.reaches(path))
     }
 
     fn action_check_policy(&self, args: ActionCheckPolicy) -> ToolOutcome {
@@ -4004,26 +4200,8 @@ impl Caller<'_> {
     }
 
     fn people_resolve(&self, args: PeopleResolve) -> ToolOutcome {
-        if args.query.chars().count() > crate::capture::MAX_QUERY_CHARS {
-            return Err(format!(
-                "`query` exceeds {} characters",
-                crate::capture::MAX_QUERY_CHARS
-            ));
-        }
-        let limit = args
-            .limit
-            .map(|l| l.clamp(1, 50) as usize)
-            .unwrap_or(zerohead_memory::DEFAULT_MAX_CANDIDATES);
         let (repo, _, _) = self.memory()?;
-        let people = repo
-            .list_people_meta()
-            .map_err(|error| crate::rpc::map_memory_error(error, Some(repo.repo_path())).message)?;
-        let res = crate::capture::to_core_resolution(zerohead_memory::resolve_person(
-            &people,
-            &args.query,
-            limit,
-        ));
-        Ok(json!(res).to_string())
+        resolve_people(&repo, args)
     }
 
     fn memory_read(&self, args: MemoryRead) -> ToolOutcome {
@@ -4884,14 +5062,15 @@ mod tests {
             .iter()
             .map(|tool| tool["name"].as_str().unwrap())
             .collect();
-        assert_eq!(names.len(), 49);
+        assert_eq!(names.len(), TOOLS.len());
+        assert!(names.contains(&"present_ui"));
         assert!(
             !names.iter().any(|n| n.starts_with("browser_")),
             "browser_* tools must be hidden when browser_enabled is false"
         );
         let gated = tool_list(true, false);
-        assert_eq!(gated.len(), 60);
-        for tool in &gated[49..] {
+        assert_eq!(gated.len(), names.len() + FULL_SUBAGENT_TOOLS.len());
+        for tool in &gated[names.len()..] {
             assert!(
                 FULL_SUBAGENT_TOOLS
                     .iter()
@@ -4900,8 +5079,8 @@ mod tests {
             );
         }
         let with_browser = tool_list(true, true);
-        assert_eq!(with_browser.len(), 73);
-        for tool in &with_browser[60..] {
+        assert_eq!(with_browser.len(), gated.len() + BROWSER_TOOLS.len());
+        for tool in &with_browser[gated.len()..] {
             let name = tool["name"].as_str().unwrap();
             assert!(crate::browser::is_browser_tool(name), "{tool}");
             assert!(!zerohead_connectors::is_connector_tool(name), "{tool}");
