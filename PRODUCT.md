@@ -66,3 +66,5 @@ Success means the owner hands real work to agents and trusts the result. They de
 ## Accessibility & Inclusion
 
 WCAG 2.2 AA: text contrast at least 4.5:1 against what it actually sits on, full keyboard use with visible focus, state never carried by colour alone (always a word too), touch targets of at least 44 px on a phone, and every animation off under `prefers-reduced-motion`.
+
+One exception, asked for by the owner (2026-12-24): the thread rows under a bot in Chats are 22 px on a computer and 28 px on a phone. WCAG 2.2 AA allows less than 24 px when the same action has a bigger target on the page: the bot's panel lists the same threads in rows of 28 px, and of 44 px on a phone.

@@ -1,0 +1,16 @@
+/* Only the frame of the test page: the list, the place of the chat, and the panel. */
+.page {
+  display: flex;
+  height: 100dvh;
+}
+.page-chat {
+  flex: 1;
+  min-width: 0;
+  padding: 20px;
+}
+@media (max-width: 599.98px) {
+  .page-chat,
+  .page[data-panel] > .bot-rail {
+    display: none;
+  }
+}

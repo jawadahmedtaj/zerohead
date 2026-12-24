@@ -15,6 +15,7 @@
   --color-text-muted: var(--text-muted);
   --color-water: var(--water);
   --color-light: var(--light);
+  --color-done: var(--done);
   --color-action: var(--action);
   --color-action-text: var(--action-text);
   --color-action-hover: var(--action-hover);
