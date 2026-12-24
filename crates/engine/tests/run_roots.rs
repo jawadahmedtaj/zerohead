@@ -458,7 +458,7 @@ fn ordinary_work_remains_unbounded_and_counts_every_admission() {
 }
 
 #[test]
-fn competing_proposals_for_a_new_routine_apply_once_and_keep_both_decisions() {
+fn the_same_new_routine_waits_once_and_applies_once() {
     use zerohead_core::{ApprovalStatus, RoutineSchedule, RoutinesCreateParams};
     use zerohead_store::AutomationEdit;
     let dir = tempfile::tempdir().unwrap();
@@ -496,8 +496,8 @@ fn competing_proposals_for_a_new_routine_apply_once_and_keep_both_decisions() {
             .unwrap();
         a.id
     };
-    let (first, second) = (propose(), propose());
-    assert_ne!(first, second);
+    let first = propose();
+    assert_eq!(propose(), first, "another run asks for the same change");
     assert!(db.list_routines(None).unwrap().is_empty());
     assert_eq!(
         engine
@@ -506,17 +506,76 @@ fn competing_proposals_for_a_new_routine_apply_once_and_keep_both_decisions() {
             .status,
         ApprovalStatus::Approved
     );
-    assert_eq!(
-        engine
-            .decide_approval(&c, &second, ApprovalDecision::Approved, None)
-            .unwrap()
-            .status,
-        ApprovalStatus::Rejected
-    );
     assert_eq!(db.list_routines(None).unwrap().len(), 1);
     let run = claim(&db, &ada);
-    assert_eq!(db.claimed_approval_notes(&run.id).unwrap().len(), 2);
+    assert_eq!(db.claimed_approval_notes(&run.id).unwrap().len(), 1);
     assert!(db.pending_wakeups().unwrap().is_empty());
+}
+
+/// Only what the owner was shown decides: an unrelated edit of the agent changes nothing, a
+/// change of the schedule itself does. The owner's own pause is not the agent's to undo.
+#[test]
+fn the_owners_pause_needs_the_owner_and_unrelated_edits_keep_a_request_good() {
+    use zerohead_core::{AgentStatus, ApprovalStatus, RoutineSchedule, RoutinesCreateParams};
+    use zerohead_store::AutomationEdit;
+    let dir = tempfile::tempdir().unwrap();
+    let c = Store::open(dir.path())
+        .unwrap()
+        .create_company("Work")
+        .unwrap()
+        .id;
+    let (engine, db) = open(dir.path(), &c);
+    let ada = agent(&db, "Ada", None);
+    db.request_owner_run(&ada.id, None).unwrap();
+    let run = claim(&db, &ada);
+    let asked = engine
+        .request_automation(
+            &c,
+            &ada.id,
+            &run.id,
+            AutomationEdit::Routine(RoutinesCreateParams {
+                company_id: c.clone(),
+                title: "Check mail".into(),
+                agent_id: ada.id.clone(),
+                instructions: "Read mail".into(),
+                schedule: RoutineSchedule::Daily { at: "09:00".into() },
+                time_zone: "UTC".into(),
+                paused: None,
+                notify: None,
+            }),
+        )
+        .unwrap();
+    let mut edited = db.get_agent(&ada.id).unwrap();
+    edited.instructions = "Be brief.".into();
+    edited.status = AgentStatus::Paused;
+    db.save_agent(&edited).unwrap();
+    edited.status = AgentStatus::Active;
+    db.save_agent(&edited).unwrap();
+    assert_eq!(
+        engine
+            .decide_approval(&c, &asked.id, ApprovalDecision::Approved, None)
+            .unwrap()
+            .status,
+        ApprovalStatus::Approved
+    );
+    let id = db.list_routines(None).unwrap()[0].id.clone();
+    let bot = Actor::Agent(ada.id.clone());
+    engine.pause_routine_by(&bot, &c, &id, now_ms()).unwrap();
+    engine.resume_routine_by(&bot, &c, &id, now_ms()).unwrap();
+    engine
+        .pause_routine_by(&Actor::User, &c, &id, now_ms())
+        .unwrap();
+    engine.pause_routine_by(&bot, &c, &id, now_ms()).unwrap();
+    assert!(engine.resume_routine_by(&bot, &c, &id, now_ms()).is_err());
+    let resume = engine
+        .request_automation(&c, &ada.id, &run.id, AutomationEdit::Resume(id.clone()))
+        .unwrap();
+    engine
+        .decide_approval(&c, &resume.id, ApprovalDecision::Approved, None)
+        .unwrap();
+    assert!(!db.list_routines(None).unwrap()[0].paused);
+    engine.pause_routine_by(&bot, &c, &id, now_ms()).unwrap();
+    engine.resume_routine_by(&bot, &c, &id, now_ms()).unwrap();
 }
 
 #[test]

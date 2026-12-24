@@ -15,7 +15,6 @@ END;
 -- Firing a routine or receiving an event does not invalidate pending edits.
 ALTER TABLE routines ADD COLUMN authority_revision INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE triggers ADD COLUMN authority_revision INTEGER NOT NULL DEFAULT 0;
-ALTER TABLE agents ADD COLUMN authority_revision INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE routines ADD COLUMN authorized INTEGER NOT NULL DEFAULT 1;
 ALTER TABLE triggers ADD COLUMN authorized INTEGER NOT NULL DEFAULT 1;
 UPDATE routines SET authorized=0 WHERE paused;
@@ -27,16 +26,6 @@ END;
 CREATE TRIGGER trigger_revision AFTER UPDATE OF connector_id,slug,config,rule,agent_id,template,per_hour,per_day,resume,paused ON triggers
 BEGIN
     UPDATE triggers SET authority_revision=authority_revision+1 WHERE id=NEW.id;
-END;
-CREATE TRIGGER agent_revision AFTER UPDATE ON agents WHEN
-    OLD.name IS NOT NEW.name OR OLD.title IS NOT NEW.title OR OLD.status IS NOT NEW.status OR
-    OLD.archived_at IS NOT NEW.archived_at OR OLD.deleted_at IS NOT NEW.deleted_at OR
-    OLD.reports_to IS NOT NEW.reports_to OR OLD.team_id IS NOT NEW.team_id OR
-    OLD.adapter IS NOT NEW.adapter OR OLD.adapter_config IS NOT NEW.adapter_config OR
-    OLD.instructions IS NOT NEW.instructions OR OLD.trust IS NOT NEW.trust OR
-    OLD.heartbeat_interval_s IS NOT NEW.heartbeat_interval_s
-BEGIN
-    UPDATE agents SET authority_revision=authority_revision+1 WHERE id=NEW.id;
 END;
 -- Before 71 agents could choose this word for ordinary approval requests.
 UPDATE approvals SET kind='approval' WHERE lower(trim(kind))='automation_change';

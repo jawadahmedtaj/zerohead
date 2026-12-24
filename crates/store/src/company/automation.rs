@@ -107,6 +107,40 @@ pub(super) fn check_trigger(tx: &Transaction<'_>, caller: &AgentId, t: &Trigger)
     Ok(())
 }
 
+/// "hour", "2 hours", "90 minutes", for after "every".
+fn interval_words(seconds: i64) -> String {
+    let (count, unit) = match seconds {
+        s if s % 86400 == 0 => (s / 86400, "day"),
+        s if s % 3600 == 0 => (s / 3600, "hour"),
+        s if s % 60 == 0 => (s / 60, "minute"),
+        s => (s, "second"),
+    };
+    if count == 1 {
+        unit.to_owned()
+    } else {
+        format!("{count} {unit}s")
+    }
+}
+
+/// Whether an agent may switch the schedule back on by itself. Being on is always the owner's
+/// permission; the owner's own pause takes it back; an agent's pause leaves it as it was.
+pub(super) fn set_authorized(
+    tx: &rusqlite::Connection,
+    table: &'static str,
+    id: &str,
+    actor: &Actor,
+    asked: Option<bool>,
+    paused: bool,
+) -> Result<()> {
+    if !paused || (asked == Some(true) && !matches!(actor, Actor::Agent(_))) {
+        tx.execute(
+            &format!("UPDATE {table} SET authorized=?1 WHERE id=?2"),
+            params![!paused, id],
+        )?;
+    }
+    Ok(())
+}
+
 fn routine_words(r: &NewRoutine, name: &str) -> String {
     let when = match &r.schedule {
         RoutineSchedule::Daily { at } => format!("Every day at {at}"),
@@ -169,7 +203,7 @@ fn trigger_words(t: &NewTrigger, app: &str, name: Option<String>, paused: bool) 
 
 #[derive(Serialize, Deserialize, PartialEq)]
 struct Binding {
-    agents: Vec<(AgentId, i64)>,
+    agents: Vec<AgentId>,
     account: Option<String>,
 }
 #[derive(Serialize, Deserialize)]
@@ -202,12 +236,7 @@ fn review(
     let mut agents = Vec::new();
     let mut target = |id: &AgentId| -> Result<Agent> {
         let agent = check_target(tx, caller, id)?;
-        let version = tx.query_row(
-            "SELECT authority_revision FROM agents WHERE id=?",
-            [id.as_str()],
-            |r| r.get(0),
-        )?;
-        agents.push((id.clone(), version));
+        agents.push(id.clone());
         Ok(agent)
     };
     target(caller)?;
@@ -222,18 +251,18 @@ fn review(
             }
             let a = target(id)?;
             revision = tx.query_row(
-                "SELECT authority_revision FROM agents WHERE id=?",
+                "SELECT heartbeat_set_at FROM agents WHERE id=?",
                 [id.as_str()],
                 |r| r.get(0),
             )?;
             if let Some(s) = a.heartbeat_interval_s {
-                before = format!("Every {s} seconds");
+                before = format!("Every {}", interval_words(s));
             }
             (
                 "heartbeat",
                 id.to_string(),
                 format!("Change check-ins for {}", a.name),
-                format!("{} checks in every {seconds} seconds.", a.name),
+                format!("{} checks in every {}.", a.name, interval_words(*seconds)),
                 Change::Heartbeat(id.clone(), *seconds),
             )
         }
@@ -453,7 +482,7 @@ pub(super) fn request_in(
     caller: &AgentId,
     run: &RunId,
     edit: AutomationEdit,
-) -> Result<Approval> {
+) -> Result<(Approval, bool)> {
     let now = now_ms();
     let root: String = tx
         .query_row(
@@ -465,7 +494,7 @@ pub(super) fn request_in(
         .optional()?
         .ok_or_else(stale)?;
     let v = review(tx, caller, &edit, now)?;
-    for (agent, _) in &v.binding.agents {
+    for agent in &v.binding.agents {
         let config = get_working_agent_in(tx, agent)?.adapter_config;
         for field in ["env", "headers"] {
             if config[field].as_object().is_some_and(|values| {
@@ -493,13 +522,13 @@ pub(super) fn request_in(
     if let Some(existing) = tx
         .query_row(
             "SELECT a.* FROM approvals a JOIN automation_requests q ON a.id=q.approval_id
-         WHERE q.run_id=? AND q.payload=? AND q.expected_revision=? AND a.status='pending'",
-            params![run.as_str(), payload, v.revision],
+         WHERE q.actor_id=? AND q.payload=? AND q.expected_revision=? AND a.details=? AND a.status='pending'",
+            params![caller.as_str(), payload, v.revision, v.details],
             super::approvals::approval_from_row,
         )
         .optional()?
     {
-        return Ok(existing);
+        return Ok((existing, false));
     }
     let request = ApprovalRequest {
         kind: AUTOMATION_CHANGE_KIND.into(),
@@ -526,7 +555,7 @@ pub(super) fn request_in(
             now
         ],
     )?;
-    Ok(a)
+    Ok((a, true))
 }
 
 fn recheck(tx: &Transaction<'_>, a: &Approval) -> Result<Review> {
@@ -564,12 +593,13 @@ impl CompanyDb {
     pub fn authorized_schedule(&self, id: &str, trigger: bool) -> Result<bool> {
         authorized(&self.conn(), id, trigger)
     }
+    /// With `false`, the same change by this agent already waits and nothing was added.
     pub fn request_automation(
         &self,
         caller: &AgentId,
         run: &RunId,
         edit: AutomationEdit,
-    ) -> Result<Approval> {
+    ) -> Result<(Approval, bool)> {
         let mut conn = self.conn();
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let a = request_in(&tx, caller, run, edit)?;
@@ -696,17 +726,7 @@ pub(super) fn settle(
                     paused: Some(r.paused),
                     notify: Some(r.notify),
                 };
-                let result = CompanyDb::update_routine_in(
-                    tx,
-                    &actor,
-                    &id,
-                    patch,
-                    "routine.updated",
-                    now,
-                    due,
-                )?;
-                tx.execute("UPDATE routines SET authorized=1 WHERE id=?", [id.as_str()])?;
-                result
+                CompanyDb::update_routine_in(tx, &actor, &id, patch, "routine.updated", now, due)?
             } else {
                 CompanyDb::create_routine_in(tx, &actor, r, now, due)?
             };
@@ -726,9 +746,7 @@ pub(super) fn settle(
                     paused: Some(paused),
                     release: false,
                 };
-                let result = CompanyDb::update_trigger_in(tx, &actor, &id, patch, now)?;
-                tx.execute("UPDATE triggers SET authorized=1 WHERE id=?", [id.as_str()])?;
-                result
+                CompanyDb::update_trigger_in(tx, &actor, &id, patch, now)?
             } else {
                 let Some(Provisioned::Created { name, instance }) = provision else {
                     return Err(needs_owner());

@@ -130,8 +130,10 @@ impl Engine {
             }
             Resume(_) | Heartbeat(..) => {}
         }
-        let a = db.request_automation(caller, run, edit)?;
-        self.announce_requested(company, &db, &a);
+        let (a, added) = db.request_automation(caller, run, edit)?;
+        if added {
+            self.announce_requested(company, &db, &a);
+        }
         Ok(a)
     }
 

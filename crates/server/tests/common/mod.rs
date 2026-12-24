@@ -233,7 +233,7 @@ impl Client {
             a["details"]
                 .as_str()
                 .unwrap()
-                .contains(&seconds.to_string())
+                .contains(&format!("every {} minutes", seconds / 60))
         );
         self.approve_automation(company, &json!({"approval_id":a["id"]}))
             .await;

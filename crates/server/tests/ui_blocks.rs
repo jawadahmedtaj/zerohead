@@ -397,27 +397,21 @@ async fn proposals_check_company_drift_and_claim_before_concurrent_apply() {
     }
     assert!(steps[5]["approval_id"].is_string(), "{steps}");
     assert!(steps[2]["approval_id"].is_string(), "{steps}");
-    // The later role edit in the same proposal makes this request stale.
+    // The role edit in the same proposal leaves what this request shows as it was.
     let result = client
         .ok(
             "approvals.decide",
             json!({"company_id":c,"approval_id":steps[2]["approval_id"],"decision":"approved"}),
         )
         .await;
-    assert_eq!(result["approval"]["status"], "rejected");
-    assert!(
-        result["approval"]["reason"]
-            .as_str()
-            .unwrap()
-            .contains("changed")
-    );
+    assert_eq!(result["approval"]["status"], "approved");
     assert_eq!(steps[6]["status"], "skipped");
     assert_eq!(steps[7]["status"], "failed");
     for (method, field, n) in [
         ("teams.list", "teams", 1),
         ("agents.list", "agents", 1),
         ("tasks.list", "tasks", 2),
-        ("routines.list", "routines", 0),
+        ("routines.list", "routines", 1),
     ] {
         let list = client.ok(method, company.clone()).await;
         assert_eq!(list[field].as_array().unwrap().len(), n, "{list}");

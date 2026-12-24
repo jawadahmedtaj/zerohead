@@ -158,6 +158,10 @@ impl CompanyDb {
                 now,
             ],
         )?;
+        tx.execute(
+            "UPDATE routines SET authorized=?1 WHERE id=?2",
+            params![!new.paused, id.as_str()],
+        )?;
         insert_activity(
             tx,
             actor,
@@ -338,9 +342,14 @@ impl CompanyDb {
         if !paused {
             super::inbox::close_routine_paused_inbox(tx, id, now)?;
         }
-        if !paused || !matches!(actor, Actor::Agent(_)) {
-            tx.execute("UPDATE routines SET authorized=1 WHERE id=?", [id.as_str()])?;
-        }
+        super::automation::set_authorized(
+            tx,
+            "routines",
+            id.as_str(),
+            actor,
+            patch.paused,
+            paused,
+        )?;
         insert_activity(
             tx,
             actor,

@@ -264,9 +264,14 @@ impl CompanyDb {
                 now,
             ],
         )?;
-        if !paused || !matches!(actor, Actor::Agent(_)) {
-            tx.execute("UPDATE triggers SET authorized=1 WHERE id=?", [id.as_str()])?;
-        }
+        super::automation::set_authorized(
+            tx,
+            "triggers",
+            id.as_str(),
+            actor,
+            patch.paused,
+            paused,
+        )?;
         insert_activity(
             tx,
             actor,
