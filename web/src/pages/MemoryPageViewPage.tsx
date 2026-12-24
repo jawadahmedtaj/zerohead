@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { FormEvent } from "react";
 import { useQueryClient } from "@tanstack/react-query";
-import { Link, useNavigate, useParams } from "react-router";
+import { Link, Navigate, useNavigate, useParams } from "react-router";
 import { AlertTriangle, Eye, Pencil, RefreshCw, Save } from "lucide-react";
 import { queryKeys } from "../api/events";
 import {
@@ -13,6 +13,7 @@ import {
   useWriteMemoryPage,
 } from "../api/hooks";
 import { useApi } from "../api/provider";
+import { hasBotFiles } from "../api/serverInfo";
 import { isApiError, type MemoryChange, type MemoryPage } from "../api/types";
 import { AgentFace } from "../components/AgentFace";
 import { useUnsavedGuard } from "../components/UnsavedGuard";
@@ -30,6 +31,7 @@ import {
   Textarea,
 } from "../components/ui";
 import { VoiceDictateButton } from "../components/voice/VoiceDictateButton";
+import { isBotFile } from "../lib/botFiles";
 import { formatErrorMessage } from "../lib/errors";
 import { agoWords } from "../lib/agentsState";
 import { formatTimestamp } from "../lib/format";
@@ -411,6 +413,11 @@ export function MemoryPageViewPage() {
       <Link to={scope.base}>Memory</Link> / {leaf}
     </p>
   );
+
+  // Its `soul.md` and `memory.md` are lines on its own page, with no history and no delete here.
+  if (agentId && pagePath && isBotFile(pagePath) && hasBotFiles(connection.server)) {
+    return <Navigate to={`/agents/${encodeURIComponent(agentId)}`} replace />;
+  }
 
   if (!pagePath) {
     return shell(

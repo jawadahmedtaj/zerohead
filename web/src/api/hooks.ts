@@ -694,6 +694,10 @@ export function useUpdateAgent() {
         void queryClient.invalidateQueries({
           queryKey: queryKeys.memoryPagesAll(params.company_id, agent.id),
         });
+        // And what it may read of company memory starts again from off.
+        void queryClient.invalidateQueries({
+          queryKey: queryKeys.botFiles(params.company_id, agent.id),
+        });
       }
     },
   });
@@ -1193,13 +1197,15 @@ export function useMemoryPage(
 export function useMemorySearch(
   companyId: CompanyId | null,
   query: string,
-  options?: { limit?: number; agentId?: AgentId | null },
+  /** `both`: every memory that agent can read, each hit saying which (API level 72). */
+  options?: { limit?: number; agentId?: AgentId | null; both?: boolean },
 ) {
   const { client } = useApi();
   const connected = useIsConnected();
   const trimmed = query.trim();
   const limit = options?.limit ?? 50;
   const agentId = options?.agentId ?? null;
+  const both = agentId !== null && options?.both === true;
   return useQuery<MemorySearchHit[]>({
     queryKey:
       companyId && trimmed
@@ -1210,6 +1216,7 @@ export function useMemorySearch(
         await client.rpc("memory.search", {
           company_id: companyId!,
           ...scopeParams(agentId),
+          ...(both ? { both } : {}),
           query: trimmed,
           limit,
         })
@@ -1336,8 +1343,8 @@ function combineProposals(results: UseQueryResult<MemoryProposal[]>[]): AgentsPr
 }
 
 /**
- * The proposals waiting in the own memory of each of these agents (agents that work on their
- * own), one call per agent, for Home's count (`plan/14` §4).
+ * The proposals waiting in the own memory of each of these agents, one call per agent, for Home's
+ * count (`plan/14` §4).
  */
 export function useAgentsMemoryProposals(
   companyId: CompanyId | null,

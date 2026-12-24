@@ -3,6 +3,7 @@ import { Link } from "react-router";
 import { ChevronRight, FileText, Search, X } from "lucide-react";
 import { useMemorySearch } from "../api/hooks";
 import { useApi } from "../api/provider";
+import { hasBotFiles } from "../api/serverInfo";
 import { SearchSnippet } from "../components/memory/SearchSnippet";
 import {
   EmptyState,
@@ -14,7 +15,7 @@ import {
 } from "../components/ui";
 import { formatErrorMessage } from "../lib/errors";
 import { memoryPageHref } from "../lib/memory";
-import { memoryName, useMemoryScope } from "../lib/memoryScope";
+import { hitPlace, memoryName, useMemoryScope } from "../lib/memoryScope";
 import { useMemoryPathWords } from "../lib/useMemoryPathWords";
 
 const DEBOUNCE_MS = 250;
@@ -38,7 +39,9 @@ export function MemorySearchPage() {
   }, [input]);
 
   const scope = useMemoryScope();
-  const searchQuery = useMemorySearch(activeCompanyId, debouncedQuery, { agentId: scope.agentId });
+  // An agent's search covers every memory it can read, and each result says which.
+  const both = scope.agentId !== null && hasBotFiles(connection.server);
+  const searchQuery = useMemorySearch(activeCompanyId, debouncedQuery, { agentId: scope.agentId, both });
   const hits = searchQuery.data ?? [];
   const hasQuery = debouncedQuery.length > 0;
   const isOffline = hasQuery && searchQuery.data === undefined && !searchQuery.isError && connection.state !== "connected";
@@ -47,7 +50,11 @@ export function MemorySearchPage() {
     <div className="space-y-4">
       <PageHeader
         title="Search memory"
-        subtitle={`Full-text search across every page in ${memoryName(scope)}.`}
+        subtitle={
+          both
+            ? `Full-text search across every page ${scope.agentName ?? "this agent"} can read.`
+            : `Full-text search across every page in ${memoryName(scope)}.`
+        }
       />
 
       <div className="relative">
@@ -113,9 +120,9 @@ export function MemorySearchPage() {
           </p>
           <ul className="divide-y divide-[var(--border)] overflow-hidden rounded-xl border border-[var(--border)] bg-[var(--surface)]">
             {hits.map((hit) => (
-              <li key={hit.path}>
+              <li key={`${hit.scope ?? ""}:${hit.path}`}>
                 <Link
-                  to={memoryPageHref(hit.path, scope.base)}
+                  to={memoryPageHref(hit.path, hitPlace(scope, hit).base)}
                   className="flex items-start justify-between gap-3 px-4 py-3.5 transition-colors hover:bg-[var(--surface-hover)]"
                 >
                   <div className="min-w-0 flex-1 space-y-1">
@@ -131,6 +138,9 @@ export function MemorySearchPage() {
                     <p className="truncate pl-6 font-mono text-xs text-[var(--text-muted)]">
                       {pathWords(hit.path)}
                     </p>
+                    {hitPlace(scope, hit).label ? (
+                      <p className="pl-6 text-xs text-[var(--text-secondary)]">{hitPlace(scope, hit).label}</p>
+                    ) : null}
                     {hit.snippet.length > 0 ? (
                       <div className="pl-6 pt-0.5">
                         <SearchSnippet parts={hit.snippet} />

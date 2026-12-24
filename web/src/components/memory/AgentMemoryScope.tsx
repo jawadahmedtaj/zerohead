@@ -20,9 +20,10 @@ export function AgentMemoryScope() {
   const name = agent ? agentDisplayName(agent) : null;
   const deleted = agent?.deleted_at != null;
   const archived = agent?.archived_at != null && !deleted;
+  const independent = Boolean(agent?.independent);
   const scope = useMemo(
-    () => (agentId ? agentMemoryScope(agentId, name, archived) : null),
-    [agentId, name, archived],
+    () => (agentId ? agentMemoryScope(agentId, name, archived, independent) : null),
+    [agentId, name, archived, independent],
   );
   // Nothing is asked of its memory before the agent's own answer says whether it is deleted.
   if (!scope || agentQuery.isLoading) return null;

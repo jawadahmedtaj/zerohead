@@ -2,10 +2,11 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { Link } from "react-router";
 import { useKnownAgents, useMemoryPages, useMemoryProposals, useMemorySearch, useTeams } from "../api/hooks";
 import { useApi } from "../api/provider";
-import { hasSkills, hasTeamMemory } from "../api/serverInfo";
+import { hasBotFiles, hasSkills, hasTeamMemory } from "../api/serverInfo";
 import type { Agent, AgentId, CompanyId, MemoryAuthor, MemoryPageInfo, Team } from "../api/types";
 import { ErrorState, OfflineState } from "../components/ui";
 import { agoWords, asSentence, proposalTitle } from "../lib/agentsState";
+import { PRIVATE_FILES_WARNING } from "../lib/botFiles";
 import { formatErrorMessage } from "../lib/errors";
 import {
   MEMORY_FOLDERS,
@@ -17,7 +18,7 @@ import {
 } from "../lib/memory";
 import { teamPath } from "../lib/teams";
 import { useNow } from "../lib/useNow";
-import { memoryName, memoryReaders, readOnlyNote, useMemoryScope } from "../lib/memoryScope";
+import { hitPlace, memoryName, memoryReaders, readOnlyNote, useMemoryScope } from "../lib/memoryScope";
 import { SearchSnippet } from "../components/memory/SearchSnippet";
 import { useMemoryPathWords } from "../lib/useMemoryPathWords";
 
@@ -169,7 +170,8 @@ function MemoryPagesList({ companyId }: { companyId: CompanyId }) {
     const timer = window.setTimeout(() => setQuery(trimmed), DEBOUNCE_MS);
     return () => window.clearTimeout(timer);
   }, [input]);
-  const search = useMemorySearch(companyId, query, { agentId: scope.agentId });
+  const agentFiles = scope.agentId !== null && hasBotFiles(connection.server);
+  const search = useMemorySearch(companyId, query, { agentId: scope.agentId, both: agentFiles });
 
   const pages = useMemo(() => pagesByRecency(pagesQuery.data ?? []), [pagesQuery.data]);
   const proposals = useMemo(
@@ -273,6 +275,23 @@ function MemoryPagesList({ companyId }: { companyId: CompanyId }) {
             </p>
           ) : null}
 
+          {agentFiles && scope.agentId ? (
+            <div className="own-memory-about">
+              <p>
+                {scope.independent ? (
+                  `This is kept apart from company memory. `
+                ) : (
+                  <>
+                    What others should know goes in <Link to="/memory">company memory</Link>.{" "}
+                  </>
+                )}
+                {scope.agentName ?? "The agent"}'s instructions and notes are on{" "}
+                <Link to={`/agents/${encodeURIComponent(scope.agentId)}`}>its page</Link>.
+              </p>
+              <p>{PRIVATE_FILES_WARNING}</p>
+            </div>
+          ) : null}
+
           {shownSlips.length > 0 && !scope.readOnly ? (
             <ul className="slips" aria-label="Memory pages waiting for your review">
               {shownSlips.map((proposal) => {
@@ -365,17 +384,21 @@ function MemoryPagesList({ companyId }: { companyId: CompanyId }) {
               </p>
             ) : (
               <ul className="task-list" aria-label={`Pages matching ${query}`}>
-                {hits.map((hit) => (
-                  <li key={hit.path}>
-                    <Link to={memoryPageHref(hit.path, scope.base)} className="task-row">
-                      <span className="task-main">
-                        <span className="task-title">{hit.title}</span>
-                        <span className="path">{pathLabel(hit.path)}</span>
-                        {hit.snippet.length > 0 ? <SearchSnippet parts={hit.snippet} /> : null}
-                      </span>
-                    </Link>
-                  </li>
-                ))}
+                {hits.map((hit) => {
+                  const place = hitPlace(scope, hit);
+                  return (
+                    <li key={`${hit.scope ?? ""}:${hit.path}`}>
+                      <Link to={memoryPageHref(hit.path, place.base)} className="task-row">
+                        <span className="task-main">
+                          <span className="task-title">{hit.title}</span>
+                          <span className="path">{pathLabel(hit.path)}</span>
+                          {hit.snippet.length > 0 ? <SearchSnippet parts={hit.snippet} /> : null}
+                        </span>
+                        {place.label ? <span className="task-state">{place.label}</span> : null}
+                      </Link>
+                    </li>
+                  );
+                })}
               </ul>
             )
           ) : loading || pages.length === 0 ? null : (

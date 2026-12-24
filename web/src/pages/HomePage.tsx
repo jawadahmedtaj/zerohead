@@ -51,6 +51,7 @@ import {
   visibleNeeds,
   type NeedItem,
 } from "../lib/agentsState";
+import { questionWords, untilDecided } from "../lib/botFiles";
 import { formatErrorMessage } from "../lib/errors";
 import { budgetStatus, totalCosts, utcMonthStart } from "../lib/governance";
 import { AGENT_TOOLS_PATH, waitingWords } from "../lib/harness";
@@ -396,6 +397,24 @@ export function HomePage() {
             <button type="button" className={main} onClick={() => setDialog({ type: "budget", scope: "agent", agent })}>
               Raise budget
             </button>
+          </Slip>
+        );
+      }
+      case "agent_files": {
+        const { agent, questions } = item;
+        return (
+          <Slip
+            say={
+              <>
+                <b>{agent.name}</b>
+                {questionWords(questions)}
+              </>
+            }
+            meta={untilDecided(agent.name, questions)}
+          >
+            <Link to={`/agents/${agent.id}`} className={main}>
+              Look at it
+            </Link>
           </Slip>
         );
       }

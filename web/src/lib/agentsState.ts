@@ -14,6 +14,7 @@ import type {
   Task,
   Team,
 } from "../api/types";
+import { fileLineWords, type FileQuestion } from "./botFiles";
 import { unconnectedTools } from "./harness";
 import { needsInstallKey } from "./openrouter";
 import { NOTIFICATIONS_SETTINGS_PATH } from "./settings";
@@ -54,6 +55,8 @@ export type NeedItem =
   /** A team budget is used up: its people are held (plan/22). */
   | { kind: "held_team"; key: string; team: Team; budget: Budget }
   | { kind: "held_agent"; key: string; agent: Agent }
+  /** Files of an agent that were changed outside, or that it wants to change (plan/51 §6). */
+  | { kind: "agent_files"; key: string; agent: Agent; questions: readonly FileQuestion[] }
   | { kind: "proposal"; key: string; proposal: MemoryProposal }
   | { kind: "failed_run"; key: string; run: Run };
 
@@ -84,6 +87,8 @@ export interface AgentsStateInput {
   teamTasks?: readonly { task: Task; team: Team }[] | undefined;
   /** The company's teams (level 20), to name a team held by its budget. */
   teams?: readonly Team[] | undefined;
+  /** What waits about the agents' files, by agent ID, as far as this browser has heard (level 72). */
+  fileQuestions?: ReadonlyMap<string, readonly FileQuestion[]> | undefined;
 }
 
 export interface AgentsStateResult {
@@ -203,6 +208,10 @@ export function computeAgentsState(input: AgentsStateInput): AgentsStateResult {
   }
   for (const agent of agents) {
     if (heldByOwnBudget(agent)) needs.push({ kind: "held_agent", key: `held:${agent.id}`, agent });
+  }
+  for (const agent of agents) {
+    const questions = input.fileQuestions?.get(agent.id) ?? [];
+    if (questions.length > 0) needs.push({ kind: "agent_files", key: `files:${agent.id}`, agent, questions });
   }
   const proposals = [...input.proposals].sort((a, b) => a.created_at - b.created_at);
   for (const proposal of proposals) {
@@ -377,6 +386,8 @@ export function agentLine(
     now: number;
     /** The agent's tool, when it is not connected. */
     waitingFor?: HarnessInfo | null;
+    /** What waits about its own files. */
+    fileQuestions?: readonly FileQuestion[];
   },
 ): AgentLine {
   const you = (text: string): AgentLine => ({ text, needsYou: true, ring: "you" });
@@ -387,6 +398,7 @@ export function agentLine(
   if (heldByTeamBudget(agent)) return you("Held, team budget used up");
   if (heldByOwnBudget(agent)) return you("Held, budget used up");
   if (context.pendingApprovals > 0) return you("Waiting on you");
+  if (context.fileQuestions?.length) return you(fileLineWords(context.fileQuestions));
   if (context.runningRun) {
     return { text: context.taskTitle ?? "Working", needsYou: false, ring: "working" };
   }

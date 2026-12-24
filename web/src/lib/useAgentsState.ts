@@ -15,10 +15,12 @@ import {
   useTasks,
   useTeams,
 } from "../api/hooks";
+import { useHeardBotFiles } from "../api/botFiles";
 import { useApi } from "../api/provider";
-import { hasComposio, hasIndependentAgents, hasSeenMark, hasTeamBudgets, hasTeamTasks } from "../api/serverInfo";
+import { hasBotFiles, hasComposio, hasIndependentAgents, hasSeenMark, hasTeamBudgets, hasTeamTasks } from "../api/serverInfo";
 import type { AgentId, CompanyId, MemoryProposal } from "../api/types";
 import { computeAgentsState, tabTitle, type AgentsStateResult } from "./agentsState";
+import { fileQuestions } from "./botFiles";
 import { unconnectedTools } from "./harness";
 import { needsInstallKey } from "./openrouter";
 import { agentMemoryBase } from "./memoryScope";
@@ -46,14 +48,15 @@ export function useAgentsState(companyId: CompanyId | null) {
   const unseenFailed = useRuns(seenMark ? companyId : null, UNSEEN_FAILED_RUNS);
   const runs = useRuns(companyId, RECENT_RUNS);
   // Agents that work on their own keep their proposals in their own memory (plan/14): asked of
-  // each of them, only on a computer that has them, and counted with the company's.
-  const ownIds = useMemo(
-    () =>
-      hasIndependentAgents(connection.server)
-        ? (agents.data ?? []).filter((a) => a.independent).map((a) => a.id)
-        : [],
-    [agents.data, connection.server],
-  );
+  // each of them, only on a computer that has them, and counted with the company's. From level 72
+  // an agent in the team has its own memory too, and only a low-trust one proposes there.
+  const ownIds = useMemo(() => {
+    if (!hasIndependentAgents(connection.server)) return [];
+    const everyone = hasBotFiles(connection.server);
+    return (agents.data ?? [])
+      .filter((a) => a.independent || (everyone && a.trust === "low"))
+      .map((a) => a.id);
+  }, [agents.data, connection.server]);
   const own = useAgentsMemoryProposals(companyId, ownIds);
   const { allProposals, proposalAgent } = useMemo(() => {
     const agentOf = new Map<string, AgentId>();
@@ -66,6 +69,13 @@ export function useAgentsState(companyId: CompanyId | null) {
     });
     return { allProposals: list, proposalAgent: agentOf };
   }, [proposals.data, ownIds, own.byAgent]);
+  // The agents' own files, only of those already heard of (`useHeardBotFiles`).
+  const agentIds = useMemo(() => (agents.data ?? []).map((a) => a.id), [agents.data]);
+  const files = useHeardBotFiles(companyId, agentIds);
+  const questions = useMemo(
+    () => new Map(files.map((view) => [view.agent_id, fileQuestions(view)] as const)),
+    [files],
+  );
   // Asked only of a computer that has agent tools; `data` stays undefined on an older one, and
   // a failed or slow answer never holds the rest of the state back.
   const harnesses = useHarnesses();
@@ -122,6 +132,7 @@ export function useAgentsState(companyId: CompanyId | null) {
       triggers: triggers.data,
       teamTasks,
       teams: teams.data,
+      fileQuestions: questions,
     });
   }, [
     companyId,
@@ -141,6 +152,7 @@ export function useAgentsState(companyId: CompanyId | null) {
     triggers.data,
     teamTasks,
     teams.data,
+    questions,
   ]);
 
   return {

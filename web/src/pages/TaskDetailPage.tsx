@@ -15,7 +15,6 @@ import {
   useCreateTask,
   useMarkFailedRunsSeen,
   useMarkInboxReadForTarget,
-  useMemoryPages,
   useProjects,
   useRunAgentNow,
   useRunLogs,
@@ -75,8 +74,8 @@ import { taskLinks } from "../lib/taskLinks";
 import { buildTaskRelations } from "../lib/taskRelations";
 import { isOpenTask, taskCostWords, taskState, taskSubtree } from "../lib/tasks";
 import { useNow } from "../lib/useNow";
-import { hasAgentProjects, hasIndependentAgents, hasSeenMark, hasTaskCascadeDone, hasTaskModelOverride } from "../api/serverInfo";
-import { agentMemoryBase } from "../lib/memoryScope";
+import { hasAgentProjects, hasSeenMark, hasTaskCascadeDone, hasTaskModelOverride } from "../api/serverInfo";
+import { useRunMemory } from "../lib/useRunMemory";
 import {
   needsFromYou,
   roundAgents,
@@ -158,12 +157,10 @@ export function TaskDetailPage() {
   // of all approvals only add the history rows.
   const approvalsPending = useApprovals(activeCompanyId, "pending");
   const approvalsAll = useApprovals(activeCompanyId, "all");
-  // A task of an agent that works on its own reads and hands off in that agent's memory (plan/14).
-  const ownAgentId = hasIndependentAgents(connection.server)
-    ? (agentsQuery.data?.find((a) => a.independent && a.id === taskQuery.data?.assignee_agent_id)?.id ?? null)
-    : null;
-  const memoryBase = ownAgentId ? agentMemoryBase(ownAgentId) : "/memory";
-  const pagesQuery = useMemoryPages(activeCompanyId, undefined, ownAgentId);
+  const { pages: pageList, base: memoryBase } = useRunMemory(
+    activeCompanyId,
+    agentsQuery.data?.find((a) => a.id === taskQuery.data?.assignee_agent_id),
+  );
   const connectorsQuery = useConnectors(activeCompanyId);
   const costsQuery = useTaskCosts(activeCompanyId);
   const trackerLinksQuery = useTrackerLinks(
@@ -303,7 +300,6 @@ export function TaskDetailPage() {
     for (const a of approvalsPending.data ?? []) if (a.task_id === taskId) byId.set(a.id, a);
     return [...byId.values()].sort((a, b) => a.created_at - b.created_at);
   }, [approvalsAll.data, approvalsPending.data, taskId]);
-  const pageList = pagesQuery.data;
   const project = task?.project_id ? (projects.find((p) => p.id === task.project_id) ?? null) : null;
 
   // What happened is described again only when what it reads changes (a streamed event changes a

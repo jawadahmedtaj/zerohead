@@ -3,6 +3,7 @@ import { Link, useNavigate } from "react-router";
 import {
   useAnswerInbox,
   useApproval,
+  useAgentsMemoryProposals,
   useApprovals,
   useApproveMemoryProposal,
   useAssistantThreads,
@@ -15,7 +16,7 @@ import {
   useUiBlocks,
 } from "../api/hooks";
 import { useApi } from "../api/provider";
-import { hasInbox, hasManagedBrowser, hasRunLimits, hasSkills, hasTrackers } from "../api/serverInfo";
+import { hasBotFiles, hasInbox, hasManagedBrowser, hasRunLimits, hasSkills, hasTrackers } from "../api/serverInfo";
 import type {
   Agent,
   AgentId,
@@ -139,6 +140,26 @@ export function InboxPage() {
     () => new Set((known.data ?? []).filter((a) => a.independent).map((a) => a.id)),
     [known.data],
   );
+
+  // A skill that an agent in the team proposes may wait in company memory or in its own (level 72),
+  // and the item does not say which: the few agents it is about are asked.
+  const proposers = useMemo(
+    () =>
+      hasBotFiles(connection.server)
+        ? [
+            ...new Set(
+              (inbox.data?.items ?? []).flatMap((i) =>
+                i.kind === "skill_proposal" && i.done_at == null && i.agent_id && !independentAgentIds.has(i.agent_id)
+                  ? [i.agent_id]
+                  : [],
+              ),
+            ),
+          ]
+        : [],
+    [connection.server, inbox.data, independentAgentIds],
+  );
+  const ownProposals = useAgentsMemoryProposals(activeCompanyId, proposers);
+  const inOwnMemory = new Set(ownProposals.byAgent.flatMap((list) => list ?? []).map((p) => p.id));
 
   useEffect(() => {
     if (filtersCompany.current === activeCompanyId) return;
@@ -302,12 +323,15 @@ export function InboxPage() {
 
   function renderItem(item: InboxItem, mode: "needs" | "to_read" | "earlier", visible = true) {
     const isNeeds = mode === "needs";
-    const isIndependentProposal = Boolean(item.agent_id && independentAgentIds.has(item.agent_id));
+    const isOwnProposal = Boolean(
+      item.agent_id &&
+        (independentAgentIds.has(item.agent_id) || (item.proposal_id && inOwnMemory.has(item.proposal_id))),
+    );
     const isUnread = item.read_at == null && item.done_at == null;
     const target = inboxTargetLink(
       item,
       chatAgentByThread,
-      independentAgentIds,
+      isOwnProposal,
       activeBrowserSession,
     );
     const matchedApproval =
@@ -521,7 +545,7 @@ export function InboxPage() {
                   await approveProposal.mutateAsync({
                     company_id: activeCompanyId,
                     proposal_id: item.proposal_id,
-                    ...(isIndependentProposal && item.agent_id ? { agent_id: item.agent_id } : {}),
+                    ...(isOwnProposal && item.agent_id ? { agent_id: item.agent_id } : {}),
                   });
                 } catch (err) {
                   setError(formatErrorMessage(err, "Could not approve skill proposal."));
@@ -541,7 +565,7 @@ export function InboxPage() {
                   await rejectProposal.mutateAsync({
                     company_id: activeCompanyId,
                     proposal_id: item.proposal_id,
-                    ...(isIndependentProposal && item.agent_id ? { agent_id: item.agent_id } : {}),
+                    ...(isOwnProposal && item.agent_id ? { agent_id: item.agent_id } : {}),
                   });
                 } catch (err) {
                   setError(formatErrorMessage(err, "Could not reject skill proposal."));

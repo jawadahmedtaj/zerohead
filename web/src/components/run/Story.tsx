@@ -2,7 +2,7 @@ import { useState } from "react";
 import { Link } from "react-router";
 import { AlertTriangle, ChevronRight } from "lucide-react";
 import { clockTime } from "../../lib/agentsState";
-import { memoryPageHref } from "../../lib/memory";
+import { memoryPageHref, type PageBase } from "../../lib/memory";
 import type { Did, Part, Passage } from "../../lib/whatHappened";
 import { SafeMarkdown } from "../memory/SafeMarkdown";
 
@@ -11,7 +11,7 @@ import { SafeMarkdown } from "../memory/SafeMarkdown";
  * says a page by its title alone: the line that opens a fold is itself what is pressed, so
  * nothing inside it may be a link (the step inside the fold has the link).
  */
-export function Parts({ parts, base, plain = false }: { parts: readonly Part[]; base: string; plain?: boolean }) {
+export function Parts({ parts, base, plain = false }: { parts: readonly Part[]; base: PageBase; plain?: boolean }) {
   return (
     <>
       {parts.map((part, i) => {
@@ -42,7 +42,7 @@ function secondTime(ms: number): string {
 }
 
 /** What the agent did under what it said: a fold that opens in place, or one call said whole. */
-function DidLine({ did, base }: { did: Did; base: string }) {
+function DidLine({ did, base }: { did: Did; base: PageBase }) {
   if (did.steps.length === 0) {
     return (
       <p className="did" data-tone={did.tone}>
@@ -73,7 +73,7 @@ function DidLine({ did, base }: { did: Did; base: string }) {
   );
 }
 
-function Said({ passage, base }: { passage: Passage; base: string }) {
+function Said({ passage, base }: { passage: Passage; base: PageBase }) {
   const [whole, setWhole] = useState(false);
   if (passage.full && passage.tone === "said") {
     return (
@@ -119,7 +119,7 @@ function Said({ passage, base }: { passage: Passage; base: string }) {
  * it what the agent did until it spoke again. Folds are `details` elements and start closed.
  * Nothing here acts: a fold only opens.
  */
-export function Story({ passages, now, base }: { passages: readonly Passage[]; now: number; base: string }) {
+export function Story({ passages, now, base }: { passages: readonly Passage[]; now: number; base: PageBase }) {
   const today = new Date(now).toDateString();
   // A time on another day carries its date, and the column makes room for it.
   const wide = passages.some((p) => new Date(p.at).toDateString() !== today);

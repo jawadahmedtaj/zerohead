@@ -61,7 +61,8 @@ export function partitionInbox(items: readonly InboxItem[]): InboxSections {
 export function inboxTargetLink(
   item: InboxItem,
   chatThreads?: ReadonlyMap<string, string>,
-  independentAgentIds?: ReadonlySet<string>,
+  /** Its proposal waits in the agent's own memory, not in the company's. */
+  inOwnMemory?: boolean,
   browserSession?: BrowserSessionSummary | null,
 ): { to: string; label: string } | null {
   if (
@@ -87,7 +88,7 @@ export function inboxTargetLink(
   }
   if (item.approval_id) return { to: `/approvals/${item.approval_id}`, label: "Open approval" };
   if (item.proposal_id) {
-    if (item.agent_id && independentAgentIds?.has(item.agent_id)) {
+    if (item.agent_id && inOwnMemory) {
       return {
         to: `/agents/${encodeURIComponent(item.agent_id)}/memory/proposals`,
         label: "Review in Proposals",

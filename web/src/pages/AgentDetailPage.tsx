@@ -34,6 +34,7 @@ import {
   useUpdateAgent,
   useUsageWindows,
 } from "../api/hooks";
+import { useBotFiles, useSaveBotNotes, useSetBotAccess } from "../api/botFiles";
 import { useApi } from "../api/provider";
 import {
   hasAgentProjects,
@@ -41,6 +42,7 @@ import {
   hasAntigravity,
   hasArchive,
   hasBlockTools,
+  hasBotFiles,
   hasConnectorToolControls,
   hasFallbackModels,
   hasIndependentAgents,
@@ -55,6 +57,8 @@ import {
 } from "../api/serverInfo";
 import { AgentFace } from "../components/AgentFace";
 import { AgentLines } from "../components/agent/AgentLines";
+import { FileQuestions } from "../components/agent/BotFiles";
+import { BotFileSheet } from "../components/agent/BotFileSheet";
 import { FallbackChainEditor } from "../components/agent/FallbackChainEditor";
 import { ConfirmSheet } from "../components/ConfirmSheet";
 import { AgentConnectorsCard } from "../components/connectors/AgentConnectorsCard";
@@ -65,6 +69,7 @@ import { NewRoutineSheet } from "../components/routines/NewRoutineSheet";
 import { nextWords, scheduleWords } from "../lib/routines";
 import { ToolNotice, useToolWaiting } from "../components/ToolNotice";
 import { ErrorState, InlineAlert, OfflineState } from "../components/ui";
+import { fileQuestions, PRIVATE_FILES_WARNING, type FileQuestion } from "../lib/botFiles";
 import { formatErrorMessage } from "../lib/errors";
 import { clockTime } from "../lib/agentsState";
 import { ADAPTER_LABELS, formatCostE7 } from "../lib/format";
@@ -156,6 +161,13 @@ export function AgentDetailPage() {
     agentId ?? null,
   );
 
+  // Its `soul.md`, its notes and what it may read (`plan/51` §6); gone with a deleted agent.
+  const botFiles = hasBotFiles(connection.server);
+  const filesQuery = useBotFiles(activeCompanyId, agentId ?? null, ownMemoryLevel);
+  const saveNotes = useSaveBotNotes();
+  const setAccess = useSetBotAccess();
+  const [deciding, setDeciding] = useState<FileQuestion | null>(null);
+
   const updateAgent = useUpdateAgent();
   const reloadAgent = useReloadAgent();
   const runAgentNow = useRunAgentNow();
@@ -202,6 +214,7 @@ export function AgentDetailPage() {
     setDraft("");
     setTaskTitle(null);
     setCreatedTask(null);
+    setDeciding(null);
   }, [agentId]);
 
   const agents = agentsQuery.data ?? [];
@@ -333,6 +346,8 @@ export function AgentDetailPage() {
   // Made with "Wait before its first run" (`plan/16` §4): Resume is what starts its introduction.
   const waitsForResume = introductionWaits(agent, tasksQuery.data ?? [], runs);
   const memoryWords = agent.independent ? "its own memory" : "company memory";
+  const files = botFiles && !deleted ? filesQuery.data : undefined;
+  const questions = fileQuestions(files);
   const openTasks = (tasksQuery.data ?? []).filter(
     (t) => t.status !== "done" && t.status !== "cancelled",
   ).length;
@@ -512,6 +527,16 @@ export function AgentDetailPage() {
             </ul>
           ) : null}
 
+          <FileQuestions
+            name={agent.name}
+            questions={questions}
+            main={retired || firstNeedsYou === undefined}
+            onLook={(question) => {
+              setNotice(null);
+              setDeciding(question);
+            }}
+          />
+
           {/* Its work comes first: the owner opens an agent to see what it has and what it did. */}
           <section aria-labelledby="agent-tasks-title">
             <h2 className="label" id="agent-tasks-title">
@@ -670,6 +695,33 @@ export function AgentDetailPage() {
               }
               onReload={() => reloadAgent.mutateAsync({ company_id: activeCompanyId, agent_id: agent.id })}
               writtenBy={writtenByAgent}
+              files={
+                botFiles && !deleted
+                  ? {
+                      view: files,
+                      failed: filesQuery.isError,
+                      onRetry: () => void filesQuery.refetch(),
+                      onSaveNotes: (content, shown) =>
+                        saveNotes.mutateAsync({
+                          company_id: activeCompanyId,
+                          agent_id: agent.id,
+                          content,
+                          shown,
+                        }),
+                      onAccess: (company_read, expected_revision) =>
+                        setAccess.mutateAsync({
+                          company_id: activeCompanyId,
+                          agent_id: agent.id,
+                          company_read,
+                          expected_revision,
+                        }),
+                      onLook: (question) => {
+                        setNotice(null);
+                        setDeciding(question);
+                      },
+                    }
+                  : undefined
+              }
               teams={teamsQuery.enabled ? teamsQuery.data : undefined}
               projects={canAttachProjects ? projects : undefined}
               canModelCatalog={hasModelCatalog(connection.server)}
@@ -710,7 +762,9 @@ export function AgentDetailPage() {
               noInstructions={
                 introducing
                   ? `${agent.name} is reading ${memoryWords} and writing its instructions.`
-                  : `No instructions yet. ${agent.name} works from the task and from ${memoryWords} alone.`
+                  : botFiles
+                    ? `No instructions yet. ${agent.name} works from the task and from what is in memory.`
+                    : `No instructions yet. ${agent.name} works from the task and from ${memoryWords} alone.`
               }
               budget={
                 budget ? (
@@ -844,6 +898,8 @@ export function AgentDetailPage() {
               <OwnMemory
                 agentName={agent.name}
                 independent={Boolean(agent.independent)}
+                everyAgentHasOne={botFiles}
+                readsCompany={files?.company_read}
                 archived={archived}
                 base={agentMemoryBase(agent.id)}
                 pages={ownPagesQuery.data ?? null}
@@ -902,6 +958,21 @@ export function AgentDetailPage() {
           }}
         />
       )}
+
+      {deciding && files ? (
+        <BotFileSheet
+          key={`${agent.id}:${deciding.path}:${deciding.kind}`}
+          companyId={activeCompanyId}
+          agentName={agent.name}
+          view={files}
+          question={deciding}
+          onClose={() => setDeciding(null)}
+          onDecided={(message) => {
+            setDeciding(null);
+            setNotice(message);
+          }}
+        />
+      ) : null}
 
       <ConfirmSheet
         open={asking === "archive"}
@@ -975,13 +1046,15 @@ export function AgentDetailPage() {
 }
 
 /**
- * The Memory section of an agent with a memory of its own (`plan/14`): how many pages, who reads
- * them, and the way into the same screens as company memory. What waits for review is the only
- * part in amber.
+ * The Memory section of an agent with a memory of its own (`plan/14`; every agent from API level
+ * 72, `plan/51` §6): how many pages, who reads them, and the way into the same screens as company
+ * memory. What waits for review is the only part in amber.
  */
 function OwnMemory({
   agentName,
   independent,
+  everyAgentHasOne,
+  readsCompany,
   archived,
   base,
   pages,
@@ -990,6 +1063,10 @@ function OwnMemory({
 }: {
   agentName: string;
   independent: boolean;
+  /** API level 72: an agent in the team has its own memory too. */
+  everyAgentHasOne: boolean;
+  /** On its own, and the owner lets it read company memory. Undefined while not known. */
+  readsCompany: boolean | undefined;
   /** Archived (`plan/12`): kept for the owner to read, and nothing writes to it. */
   archived: boolean;
   base: string;
@@ -1000,15 +1077,23 @@ function OwnMemory({
   if (loading) return <p className="home-note">Loading its memory.</p>;
   const count = pages?.length ?? 0;
   const pageWords = count === 0 ? "no pages yet" : `${count} ${count === 1 ? "page" : "pages"}`;
+  const words = () => {
+    if (archived) {
+      return `${agentName} is archived. Its memory is kept, with ${pageWords}, for you to read; nothing writes to it until you restore ${agentName}.`;
+    }
+    if (!everyAgentHasOne) {
+      return independent
+        ? `${agentName} has a memory of its own, with ${pageWords}. Through zerohead's memory tools, only ${agentName} reads it, and it does not read company memory.`
+        : `${agentName} uses company memory again. Its own memory is kept, with ${pageWords}; nothing was copied.`;
+    }
+    const own = `${agentName} has a memory of its own, with ${pageWords}. Only ${agentName} reads it.`;
+    if (!independent) return `${own} It uses company memory as well.`;
+    if (readsCompany === undefined) return own;
+    return readsCompany ? `${own} You let it read company memory as well.` : `${own} It does not read company memory.`;
+  };
   return (
     <div className="prose-box">
-      <p>
-        {archived
-          ? `${agentName} is archived. Its memory is kept, with ${pageWords}, for you to read; nothing writes to it until you restore ${agentName}.`
-          : independent
-          ? `${agentName} has a memory of its own, with ${pageWords}. Through zerohead's memory tools, only ${agentName} reads it, and it does not read company memory.`
-          : `${agentName} uses company memory again. Its own memory is kept, with ${pageWords}; nothing was copied.`}
-      </p>
+      <p>{words()}</p>
       <p className="own-memory-links">
         <Link to={base} className="inline-link">
           Open its memory
@@ -1019,6 +1104,7 @@ function OwnMemory({
           </Link>
         ) : null}
       </p>
+      {everyAgentHasOne ? <p className="private-note">{PRIVATE_FILES_WARNING}</p> : null}
     </div>
   );
 }

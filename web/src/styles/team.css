@@ -200,6 +200,81 @@ button.tree-row {
 .own-memory-waiting:hover {
   text-decoration: underline;
 }
+/* What keeping things apart does not protect (plan/51 §6). */
+.own-memory-about {
+  max-width: 68ch;
+  margin-top: 14px;
+  display: grid;
+  gap: 6px;
+  font-size: 13px;
+  line-height: 1.45;
+  color: var(--text-muted);
+}
+.own-memory-about a {
+  color: var(--text-secondary);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+.private-note {
+  margin-top: 10px;
+  font-size: 13px;
+  line-height: 1.45;
+  color: var(--text-muted);
+}
+/* Under a text: which file it is and how that file is. */
+.file-state {
+  margin-top: 8px;
+  display: grid;
+  gap: 4px;
+  font-size: 13px;
+  line-height: 1.45;
+  color: var(--text-muted);
+}
+.file-state .path {
+  color: var(--text-secondary);
+}
+.file-ask,
+.file-ask .line-link {
+  color: var(--light);
+}
+.file-ask .line-link:hover {
+  color: var(--text);
+}
+/* Two texts compared, in a dialog: long lines wrap, and a word goes with every colour. */
+.plain-diff {
+  max-height: 46dvh;
+  margin-top: 14px;
+  padding: 6px 0;
+  overflow: hidden auto;
+  overscroll-behavior: contain;
+  border-block: 1px solid var(--line);
+  font-size: 13.5px;
+  line-height: 1.5;
+}
+.plain-diff:focus-visible {
+  outline: 2px solid var(--text);
+  outline-offset: 2px;
+}
+.plain-diff p {
+  display: grid;
+  grid-template-columns: 18px minmax(0, 1fr);
+  margin: 0;
+  padding: 2px 6px 2px 4px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  color: var(--text-muted);
+}
+.plain-diff p[data-diff-kind="add"] {
+  background: var(--current);
+  color: var(--text);
+}
+.plain-diff p[data-diff-kind="remove"] > span:last-child {
+  text-decoration: line-through;
+}
+.plain-diff .plain-diff-gap {
+  display: block;
+  padding-left: 22px;
+}
 .prose-by {
   margin-top: 8px;
   font-size: 13px;

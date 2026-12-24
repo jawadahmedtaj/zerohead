@@ -230,6 +230,8 @@ export const queryKeys = {
   standaloneChatAttachments: (chatId: StandaloneChatId) =>
     ["standalone-chat-attachments", chatId] as const,
   botFiles: (companyId: CompanyId, agentId: AgentId) => ["bot-files", companyId, agentId] as const,
+  /** The agents whose files were opened here or named in an event (`hearBotFiles`). */
+  botFilesHeard: (companyId: CompanyId) => ["bot-files-heard", companyId] as const,
   uiBlocksAll: (companyId: CompanyId) => ["ui-blocks", companyId] as const,
   uiBlocks: (companyId: CompanyId, filter?: UiBlocksFilter) =>
     ["ui-blocks", companyId, filter ?? {}] as const,
@@ -358,6 +360,13 @@ function replaceInLoadedRunLists(
         : prev.filter((existing) => existing.id !== run.id),
     );
   }
+}
+
+/** Remembers that this agent's files are worth asking about, so no screen asks for every agent. */
+export function hearBotFiles(queryClient: QueryClient, companyId: CompanyId, agentId: AgentId): void {
+  queryClient.setQueryData<AgentId[]>(queryKeys.botFilesHeard(companyId), (prev = []) =>
+    prev.includes(agentId) ? prev : [...prev, agentId],
+  );
 }
 
 export function applyEventToQueryCache(
@@ -810,6 +819,7 @@ export function applyEventToQueryCache(
     }
 
     case "bot_files.changed": {
+      hearBotFiles(queryClient, companyId, frame.data.agent_id);
       void queryClient.invalidateQueries({
         queryKey: queryKeys.botFiles(companyId, frame.data.agent_id),
       });
