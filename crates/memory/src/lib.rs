@@ -7,7 +7,7 @@ use std::{
     fs,
     io::Write,
     path::{Component, Path, PathBuf},
-    process::{Command, Output},
+    process::{Command, Output, Stdio},
     sync::{
         Mutex,
         atomic::{AtomicU64, Ordering},
@@ -16,6 +16,7 @@ use std::{
 };
 use thiserror::Error;
 
+pub mod bot_files;
 pub mod frontmatter;
 pub mod notes;
 mod owner_chat;
@@ -25,6 +26,10 @@ pub mod recall;
 pub mod skills;
 pub mod trigram;
 
+pub use bot_files::{
+    BotFile, BotFileCheck, BotFileDiff, BotFileView, BotFileWrite, Found, Standing, ThreadIdentity,
+    Unusable, content_hash,
+};
 pub use frontmatter::{slugify, split_frontmatter, validate_handle_key};
 pub use notes::{
     NoteFrontmatter, NoteMeta, ParsedNote, derive_note_title, format_utc_date, format_utc_iso,
@@ -60,6 +65,9 @@ const MAX_SNIPPET_CHARS: usize = 4_000;
 /// Matches the names `atomic_write_page` gives its temporary files.
 const PAGE_TEMP_EXCLUDE: &str = ".*.zerohead-*.tmp\n";
 const INDEX_VERSION: &str = "6";
+/// Bot memories have their own version, so opening one always builds the index again under the
+/// rules for bot files, whatever an older zerohead put in it.
+const BOT_INDEX_VERSION: &str = "7";
 /// The top folders of a memory. `teams/<team id>/` holds each team's pages (`plan/22` §6).
 pub const TOP_FOLDERS: [&str; 7] = [
     "decisions",
@@ -70,6 +78,8 @@ pub const TOP_FOLDERS: [&str; 7] = [
     "notes",
     "people",
 ];
+/// The message of a commit that records what was changed outside zerohead.
+const OUTSIDE_EDIT: &str = "Edited outside zerohead";
 /// Base revision value meaning "this page must not exist yet".
 pub const REVISION_ABSENT: &str = "absent";
 
@@ -203,6 +213,8 @@ pub struct MemoryRepo {
     git_program: PathBuf,
     gate: Mutex<()>,
     folders: &'static [&'static str],
+    /// Whether this is a bot's own memory, with the files of [`bot_files`].
+    bot: bool,
 }
 
 impl MemoryRepo {
@@ -216,12 +228,33 @@ impl MemoryRepo {
         company_dir: &Path,
         git_program: impl Into<PathBuf>,
     ) -> Result<Self, MemoryError> {
-        Self::open_named(company_dir, "memory", &TOP_FOLDERS, git_program.into())
+        Self::open_named(
+            company_dir,
+            "memory",
+            &TOP_FOLDERS,
+            git_program.into(),
+            false,
+        )
+    }
+
+    /// Opens or initializes one bot's own memory (`<company>/agents/<id>`), which also has
+    /// `soul.md`, `memory.md` and `threads/`. They are reached only through the functions in
+    /// [`bot_files`]; every other function works on the pages alone and leaves them out.
+    pub fn open_bot(agent_dir: &Path) -> Result<Self, MemoryError> {
+        Self::open_bot_with_git(agent_dir, "git")
+    }
+
+    /// [`Self::open_bot`] with an explicit `git` executable path.
+    pub fn open_bot_with_git(
+        agent_dir: &Path,
+        git_program: impl Into<PathBuf>,
+    ) -> Result<Self, MemoryError> {
+        Self::open_named(agent_dir, "memory", &TOP_FOLDERS, git_program.into(), true)
     }
 
     /// Install-owned git repository with its rebuildable index outside the working tree.
     pub fn open_personal_skills(data_dir: &Path) -> Result<Self, MemoryError> {
-        Self::open_named(data_dir, "skills", &["skills"], "git".into())
+        Self::open_named(data_dir, "skills", &["skills"], "git".into(), false)
     }
 
     fn open_named(
@@ -229,6 +262,7 @@ impl MemoryRepo {
         name: &str,
         folders: &'static [&'static str],
         git_program: PathBuf,
+        bot: bool,
     ) -> Result<Self, MemoryError> {
         fs::create_dir_all(parent)?;
         let repo = parent.join(name);
@@ -256,6 +290,9 @@ impl MemoryRepo {
             fs::create_dir_all(repo.join(".git"))?;
         }
         init_git_isolation_files(&repo)?;
+        if bot {
+            fs::write(repo.join(".git/info/attributes"), bot_files::GIT_ATTRIBUTES)?;
+        }
         if !repo.join(".git/HEAD").exists() {
             git_run(&repo, &git_program, &["init", "-b", "main"], None)?;
             git_run(
@@ -285,6 +322,7 @@ impl MemoryRepo {
             git_program,
             gate: Mutex::new(()),
             folders,
+            bot,
         };
         result.init_index()?;
         result.sync_external()?;
@@ -747,18 +785,28 @@ impl MemoryRepo {
             args.push(p);
         }
         let out = git_output(&self.repo, &self.git_program, &args, None)?;
+        if self.bot {
+            return Ok(parse_log(&out.stdout, usize::MAX)
+                .into_iter()
+                .filter_map(bot_files::pages_only)
+                .take(limit)
+                .collect());
+        }
         Ok(parse_log(&out.stdout, limit))
     }
 
     pub fn change_diff(&self, change_id: &str) -> Result<String, MemoryError> {
         let _guard = self.lock()?;
         ensure_commit(&self.repo, &self.git_program, change_id)?;
-        let out = git_output(
-            &self.repo,
-            &self.git_program,
-            &["show", "--format=", "--no-ext-diff", change_id],
-            None,
-        )?;
+        let mut args = vec!["show", "--format=", "--no-ext-diff", change_id];
+        if self.bot {
+            args.push("--");
+            args.extend(self.folders);
+        }
+        let out = git_output(&self.repo, &self.git_program, &args, None)?;
+        if self.bot && out.stdout.is_empty() {
+            return Err(MemoryError::ChangeNotFound(change_id.into()));
+        }
         Ok(String::from_utf8_lossy(&out.stdout).into_owned())
     }
 
@@ -785,6 +833,14 @@ impl MemoryRepo {
         {
             return Err(MemoryError::CannotUndo);
         }
+        if self.bot {
+            let paths = original.paths.len();
+            let pages = bot_files::pages_only(original.clone())
+                .ok_or_else(|| MemoryError::ChangeNotFound(change_id.into()))?;
+            if pages.paths.len() < paths {
+                return self.undo_pages_locked(&pages, author);
+            }
+        }
         let revert = git_output(
             &self.repo,
             &self.git_program,
@@ -801,7 +857,13 @@ impl MemoryRepo {
             };
         }
         let msg = format!("Undo: {}", original.message);
-        match self.commit_all(author, &msg) {
+        let committed = if self.bot {
+            // Not `add -A`: an edit of a bot file made meanwhile is not part of this undo.
+            self.commit_staged(author, &msg, &bot_files::paths_of(&original))
+        } else {
+            self.commit_all(author, &msg)
+        };
+        match committed {
             Ok(change) => Ok(change),
             Err(e) => {
                 let _ = git_run(&self.repo, &self.git_program, &["revert", "--abort"], None);
@@ -1091,6 +1153,9 @@ impl MemoryRepo {
                 }
             }
         }
+        if self.bot {
+            all.retain(|proposal| validate_path(&proposal.path).is_ok());
+        }
         all.sort_by(|a, b| a.created_at.cmp(&b.created_at).then(a.id.cmp(&b.id)));
         Ok(all)
     }
@@ -1192,7 +1257,12 @@ impl MemoryRepo {
     }
     pub fn sync_external(&self) -> Result<Option<Change>, MemoryError> {
         let _guard = self.lock()?;
-        self.sync_external_locked()
+        let change = self.sync_external_locked()?;
+        Ok(if self.bot {
+            change.and_then(bot_files::pages_only)
+        } else {
+            change
+        })
     }
     fn sync_external_locked(&self) -> Result<Option<Change>, MemoryError> {
         let mut status = vec!["status", "--porcelain", "--untracked-files=all"];
@@ -1203,11 +1273,7 @@ impl MemoryRepo {
         if out.stdout.is_empty() {
             return Ok(None);
         }
-        let author = Author {
-            name: "user".into(),
-            id: "user".into(),
-        };
-        let change = self.commit_all(&author, "Edited outside zerohead")?;
+        let change = self.commit_all(&outside_author(), OUTSIDE_EDIT)?;
         Ok(Some(change))
     }
     pub fn reindex(&self) -> Result<(), MemoryError> {
@@ -1219,6 +1285,13 @@ impl MemoryRepo {
         self.gate
             .lock()
             .map_err(|_| MemoryError::Git("memory repository lock poisoned".into()))
+    }
+    fn index_version(&self) -> &'static str {
+        if self.bot {
+            BOT_INDEX_VERSION
+        } else {
+            INDEX_VERSION
+        }
     }
     fn init_index(&self) -> Result<(), MemoryError> {
         let c = Connection::open(&self.index)?;
@@ -1276,7 +1349,7 @@ impl MemoryRepo {
         drop(conn);
         let head = git_text(&self.repo, &self.git_program, &["rev-parse", "HEAD"])?;
         if saved_head.as_deref() != Some(head.trim())
-            || saved_version.as_deref() != Some(INDEX_VERSION)
+            || saved_version.as_deref() != Some(self.index_version())
         {
             self.reindex_locked()?;
         }
@@ -1331,7 +1404,7 @@ impl MemoryRepo {
         )?;
         transaction.execute(
             "INSERT OR REPLACE INTO metadata(key,value) VALUES('index_version',?1)",
-            [INDEX_VERSION],
+            [self.index_version()],
         )?;
         transaction.commit()?;
         Ok(())
@@ -1393,7 +1466,7 @@ impl MemoryRepo {
                 |r| r.get(0),
             )
             .optional()?;
-        if saved_version.as_deref() != Some(INDEX_VERSION)
+        if saved_version.as_deref() != Some(self.index_version())
             || previous_head.is_none()
             || saved_head.as_deref() != previous_head
         {
@@ -1563,6 +1636,14 @@ impl MemoryRepo {
         paths: &[String],
     ) -> Result<Change, MemoryError> {
         self.stage_paths(paths)?;
+        self.commit_staged(author, message, paths)
+    }
+    fn commit_staged(
+        &self,
+        author: &Author,
+        message: &str,
+        paths: &[String],
+    ) -> Result<Change, MemoryError> {
         match self.stage_and_commit_selected(author, message, paths)? {
             CommitOutcome::NoChange(change) => Ok(change),
             CommitOutcome::Committed { previous_head } => {
@@ -1781,6 +1862,15 @@ impl MemoryRepo {
     }
 }
 
+/// Who an edit made outside zerohead is recorded as. It can be anyone with access to the
+/// folder, also a bot with a shell, so this name is never the owner's approval.
+fn outside_author() -> Author {
+    Author {
+        name: "user".into(),
+        id: "user".into(),
+    }
+}
+
 fn wrap_git_error(context: &str, error: MemoryError) -> MemoryError {
     match error {
         MemoryError::Git(detail) => MemoryError::Git(format!("{context}: {detail}")),
@@ -1816,6 +1906,36 @@ fn git_output(
             MemoryError::Io(e)
         }
     })?;
+    if !out.status.success() {
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        return Err(MemoryError::Git(redact_repo_path(repo, stderr.trim())));
+    }
+    Ok(out)
+}
+/// Runs git with `input` on its standard input.
+fn git_with_input(
+    repo: &Path,
+    git_program: &Path,
+    args: &[&str],
+    input: &[u8],
+) -> Result<Output, MemoryError> {
+    let mut child = git_command(repo, git_program, args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| {
+            if e.kind() == std::io::ErrorKind::NotFound {
+                MemoryError::GitUnavailable
+            } else {
+                MemoryError::Io(e)
+            }
+        })?;
+    // A git that stops early says why in its output, so a broken pipe is not the error to report.
+    if let Some(mut stdin) = child.stdin.take() {
+        let _ = stdin.write_all(input);
+    }
+    let out = child.wait_with_output()?;
     if !out.status.success() {
         let stderr = String::from_utf8_lossy(&out.stderr);
         return Err(MemoryError::Git(redact_repo_path(repo, stderr.trim())));
@@ -2053,6 +2173,15 @@ fn ensure_page_parent_no_symlink(repo: &Path, path: &str, full: &Path) -> Result
     Ok(())
 }
 fn atomic_write_page(repo: &Path, path: &str, bytes: &[u8]) -> Result<(), MemoryError> {
+    atomic_write_page_if(repo, path, bytes, || Ok(()))
+}
+/// Writes the page, asking `still_ok` as the last thing before the new file takes its place.
+fn atomic_write_page_if(
+    repo: &Path,
+    path: &str,
+    bytes: &[u8],
+    still_ok: impl FnOnce() -> Result<(), MemoryError>,
+) -> Result<(), MemoryError> {
     let full = repo.join(path);
     let parent = full
         .parent()
@@ -2109,6 +2238,7 @@ fn atomic_write_page(repo: &Path, path: &str, bytes: &[u8]) -> Result<(), Memory
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
             Err(error) => return Err(error.into()),
         }
+        still_ok()?;
         fs::rename(&temporary_path, &full)?;
         Ok(())
     })();
