@@ -826,7 +826,16 @@ async fn a_bot_on_its_own_reads_company_memory_only_while_the_owner_lets_it() {
     let found = s.tool(&token, "memory_search", search).await.unwrap();
     assert_eq!(found["hits"], json!([]));
 
-    // Joining the team keeps the folder, and leaving it does not leave company memory open.
+    // Joining the team keeps the folder and ends the owner's permission, so leaving the team later
+    // does not open company memory again.
+    let files = s.files(&bo).await;
+    s.call(
+        "bot_files.set_access",
+        &bo,
+        access(true, &files["revision"]),
+    )
+    .await
+    .unwrap();
     s.call("agents.update", &bo, json!({"independent": false}))
         .await
         .unwrap();

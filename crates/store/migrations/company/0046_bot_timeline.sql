@@ -236,6 +236,15 @@ BEGIN
     WHERE c.task_id = coalesce(NEW.assistant_thread_id, NEW.task_id);
 END;
 
+-- The owner lets a bot that works on its own read company memory. That ends when it joins the
+-- team, or the access would be open again, unasked, when it leaves.
+CREATE TRIGGER bot_company_read_ends AFTER UPDATE OF independent ON agents
+WHEN OLD.independent = 1 AND NEW.independent = 0
+BEGIN
+    UPDATE bot_files SET company_read = 0, revision = revision + 1
+    WHERE agent_id = NEW.id AND company_read = 1;
+END;
+
 -- fill
 -- Everything below is also what `CompanyDb::reconcile_bot_chats` runs, so it adds only what is
 -- missing and can run any number of times. It makes no wake-up and starts no run. Of the older
