@@ -203,7 +203,7 @@ button.tree-row {
 /* What keeping things apart does not protect (plan/51 §6). */
 .own-memory-about {
   max-width: 68ch;
-  margin-top: 14px;
+  margin-top: 28px;
   display: grid;
   gap: 6px;
   font-size: 13px;
@@ -246,7 +246,6 @@ button.tree-row {
   margin-top: 14px;
   padding: 6px 0;
   overflow: hidden auto;
-  overscroll-behavior: contain;
   border-block: 1px solid var(--line);
   font-size: 13.5px;
   line-height: 1.5;

@@ -238,7 +238,7 @@ export function memorySentence(pages: number, proposals: number, owner?: string 
     underlined: "",
     after: "",
     sub: owner
-      ? `Only ${owner} reads them, before it works.`
+      ? `Only ${owner} reads ${pages === 1 ? "it" : "them"}, before it works.`
       : "Your agents read them before they work.",
   };
 }

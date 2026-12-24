@@ -1687,7 +1687,7 @@ export function AgentLines({
               hint={(draft) =>
                 (ownInstructionsChoice(draft) ?? ownInstructions.company)
                   ? `On: ${agent.name} may rewrite its instructions in any run. Each change says it wrote them.`
-                  : `Off: ${agent.name} writes its instructions only during its introduction, and never over yours.`
+                  : `Off: ${agent.name} writes its instructions only during its introduction, and never over yours.${files ? " It can suggest a change, and you decide." : ""}`
               }
               save={(value) => onUpdate({ can_edit_own_instructions: ownInstructionsChoice(value) })}
             />

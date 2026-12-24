@@ -275,23 +275,6 @@ function MemoryPagesList({ companyId }: { companyId: CompanyId }) {
             </p>
           ) : null}
 
-          {agentFiles && scope.agentId ? (
-            <div className="own-memory-about">
-              <p>
-                {scope.independent ? (
-                  `This is kept apart from company memory. `
-                ) : (
-                  <>
-                    What others should know goes in <Link to="/memory">company memory</Link>.{" "}
-                  </>
-                )}
-                {scope.agentName ?? "The agent"}'s instructions and notes are on{" "}
-                <Link to={`/agents/${encodeURIComponent(scope.agentId)}`}>its page</Link>.
-              </p>
-              <p>{PRIVATE_FILES_WARNING}</p>
-            </div>
-          ) : null}
-
           {shownSlips.length > 0 && !scope.readOnly ? (
             <ul className="slips" aria-label="Memory pages waiting for your review">
               {shownSlips.map((proposal) => {
@@ -483,6 +466,23 @@ function MemoryPagesList({ companyId }: { companyId: CompanyId }) {
               ) : null}
             </>
           )}
+
+          {agentFiles && scope.agentId ? (
+            <div className="own-memory-about">
+              <p>
+                {scope.independent ? (
+                  `This is kept apart from company memory. `
+                ) : (
+                  <>
+                    What others should know goes in <Link to="/memory">company memory</Link>.{" "}
+                  </>
+                )}
+                {scope.agentName ?? "The agent"}'s instructions and notes are on{" "}
+                <Link to={`/agents/${encodeURIComponent(scope.agentId)}`}>its page</Link>.
+              </p>
+              <p>{PRIVATE_FILES_WARNING}</p>
+            </div>
+          ) : null}
         </div>
       </div>
     </div>
