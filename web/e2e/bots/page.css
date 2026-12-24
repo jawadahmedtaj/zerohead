@@ -8,9 +8,21 @@
   min-width: 0;
   padding: 20px;
 }
+/* The frame V3 gives the parts of a chat. */
+.page-chat.bot-chat {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  padding: 0;
+}
+.page-results {
+  overflow-y: auto;
+}
 @media (max-width: 599.98px) {
-  .page-chat,
-  .page[data-panel] > .bot-rail {
+  .page:not([data-chat]) > .page-chat,
+  .page[data-chat] > .bot-rail,
+  .page[data-panel] > :is(.bot-rail, .page-chat),
+  .bot-chat[data-reading] > .chat-top {
     display: none;
   }
 }

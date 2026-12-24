@@ -1,0 +1,914 @@
+/*
+ * Chats: one conversation of a bot (plan 51 §3 to §5, `plan/51-mockups/bots.html`). Tokens only, and
+ * no inline style, for the hosted app's policy. The scrolling pane, the message box and the fold are
+ * those of components/conversation. A rule that changes one of them names two classes, because the
+ * order of the stylesheets is not fixed. A phone is below 600 px.
+ */
+
+/* ---------- The top row ---------- */
+
+.chat-top {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex: none;
+  min-height: 60px;
+  padding: 8px 12px 8px 20px;
+  border-bottom: 1px solid var(--line);
+  font-size: 14.5px;
+}
+.chat-top .face {
+  --ring-gap: var(--page);
+  width: 34px;
+  height: 34px;
+  font-size: 13px;
+  font-weight: 650;
+}
+.chat-top .face[data-ring] {
+  color: var(--text-secondary);
+}
+.chat-back {
+  display: none;
+}
+.chat-who {
+  flex: 1;
+  min-width: 0;
+}
+.chat-who h1 {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 650;
+  line-height: 1.3;
+}
+.chat-who p {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--text-muted);
+}
+.chat-top-end {
+  display: flex;
+  flex: 0 1 auto;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+}
+.chat-model {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  min-height: 36px;
+  padding: 0 8px 0 10px;
+  border-radius: var(--rounded-control);
+  font-size: 13px;
+  color: var(--text-secondary);
+  cursor: pointer;
+}
+.chat-model .icon {
+  flex: none;
+  width: 14px;
+  height: 14px;
+}
+.chat-model:hover,
+.chat-top [aria-pressed="true"] {
+  background: var(--hover);
+}
+.chat-menu-text {
+  min-width: 0;
+  padding: 5px 0;
+  overflow-wrap: anywhere;
+}
+.chat-menu-text small {
+  display: block;
+  font-size: 12.5px;
+  line-height: 1.35;
+  color: var(--text-muted);
+}
+
+/* ---------- The messages ---------- */
+
+.bot-transcript {
+  position: relative;
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+  font-size: 14.5px;
+  line-height: 1.5;
+  color: var(--text);
+  font-variant-numeric: tabular-nums;
+}
+.bot-transcript > .chat-transcript {
+  /* Words for a screen reader are positioned: without this they make the page itself scroll. */
+  position: relative;
+  padding: 18px 20px 14px;
+  overflow-x: hidden;
+  overscroll-behavior: contain;
+  /* `useKeptPlace` keeps the line being read, in every browser. */
+  overflow-anchor: none;
+  scrollbar-width: thin;
+  scrollbar-color: var(--field-line) transparent;
+}
+.bot-transcript > .chat-transcript:focus-visible {
+  outline-offset: -3px;
+}
+.bot-transcript .chat-transcript-column {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  max-width: 700px;
+}
+.chat-entry {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 6px;
+  min-width: 0;
+  scroll-margin: 44px 0;
+}
+.chat-entry:empty {
+  display: none;
+}
+.chat-entry:focus {
+  outline: 0;
+}
+.chat-wait {
+  display: grid;
+  justify-items: center;
+  gap: 12px;
+  padding: 24px 0;
+  text-align: center;
+  color: var(--text-muted);
+}
+.chat-day,
+.chat-note {
+  align-self: center;
+  margin: 0;
+  text-align: center;
+  color: var(--text-muted);
+  overflow-wrap: anywhere;
+}
+.chat-day {
+  margin: 8px 0 2px;
+  font-size: 12.5px;
+}
+.chat-note {
+  max-width: 100%;
+  font-size: 13px;
+}
+.chat-note > .btn {
+  margin-left: 4px;
+}
+.chat-new,
+.chat-rule {
+  display: flex;
+  align-items: center;
+  align-self: stretch;
+  gap: 10px;
+  margin: 0;
+  font-size: 12.5px;
+  text-align: center;
+  color: var(--text-secondary);
+}
+.chat-rule > span {
+  flex: 0 1 auto;
+}
+:is(.chat-new, .chat-rule)::before,
+:is(.chat-new, .chat-rule)::after {
+  content: "";
+  flex: 1 0 20px;
+  height: 1px;
+  background: var(--line);
+}
+.chat-small {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.45;
+  color: var(--text-muted);
+  overflow-wrap: anywhere;
+}
+.chat-as-typed {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+/* A message. */
+.chat-entry .chat-box.chat-message[data-from] {
+  max-width: min(88%, 560px);
+  min-width: 0;
+  padding: 9px 13px;
+  border-radius: var(--rounded-card);
+  background: var(--raised);
+  overflow-wrap: anywhere;
+}
+.chat-mine {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 4px;
+  align-self: stretch;
+}
+.chat-entry .chat-box.chat-message[data-from="owner"] {
+  background: color-mix(in srgb, var(--text) 15%, var(--page));
+}
+[data-design="alpine"] .chat-entry .chat-box.chat-message[data-from="owner"] {
+  background: var(--pine);
+}
+.chat-entry[data-marked] :is(.chat-box, .chat-line, .chat-card, .chat-fleet) {
+  outline: 2px solid var(--text);
+  outline-offset: 2px;
+}
+.chat-time {
+  display: block;
+  margin-top: 2px;
+  font-size: 11.5px;
+  line-height: 1.5;
+  color: var(--text-muted);
+}
+.chat-time .icon {
+  display: inline-block;
+  width: 11px;
+  height: 11px;
+  margin: -2px 4px 0 0;
+  vertical-align: middle;
+  fill: currentColor;
+}
+.chat-message[data-from="owner"] .chat-time {
+  text-align: right;
+  color: var(--text-secondary);
+}
+[data-design="alpine"] .chat-message[data-from="owner"] .chat-time {
+  color: var(--pine-muted);
+}
+.chat-quoted {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  min-height: 24px;
+  margin-bottom: 5px;
+  padding-bottom: 5px;
+  border-bottom: 1px solid color-mix(in srgb, currentColor 25%, transparent);
+  font-size: 13px;
+  text-align: left;
+  cursor: pointer;
+}
+.chat-quoted .icon {
+  flex: none;
+  width: 13px;
+  height: 13px;
+}
+.chat-quoted:hover .bots-cut {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+[data-design="alpine"] .chat-message[data-from="owner"] :focus-visible {
+  outline-color: var(--pine-text);
+}
+
+/* Markdown of an agent in the size of the chat. */
+.chat-prose {
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+.chat-prose :is(p, ul, ol, blockquote, table) {
+  font-size: inherit;
+  line-height: inherit;
+}
+.chat-prose :is(p, ul, ol) {
+  margin-block: 8px;
+}
+/* A wide table scrolls in its own box and keeps its words whole. */
+.chat-prose table {
+  overflow-wrap: normal;
+}
+.chat-prose :is(h1, h2) {
+  font-size: 16px;
+}
+.chat-prose :is(h3, h4) {
+  font-size: inherit;
+}
+.chat-prose > * > :first-child,
+.chat-prose > :first-child {
+  margin-top: 0;
+}
+.chat-prose > * > :last-child,
+.chat-prose > :last-child {
+  margin-bottom: 0;
+}
+
+/* What the bot did, and the menu beside it. */
+.chat-under {
+  display: flex;
+  align-items: flex-start;
+  gap: 4px;
+  max-width: 100%;
+  margin-top: -4px;
+}
+.chat-under .chat-work {
+  min-width: 0;
+  margin: 0 0 0 2px;
+}
+.chat-under .chat-work summary {
+  gap: 4px;
+  min-height: 28px;
+}
+.chat-under .chat-work summary::-webkit-details-marker {
+  display: none;
+}
+.chat-under .chat-work[open] summary svg {
+  transform: rotate(90deg);
+}
+.chat-under .chat-work-body {
+  gap: 2px;
+  margin: 0;
+  padding: 0 0 4px 18px;
+  border: 0;
+  color: var(--text-muted);
+  overflow-wrap: anywhere;
+}
+.chat-under .chat-work-steps {
+  gap: 2px;
+  padding: 0;
+  list-style: none;
+}
+.chat-log {
+  text-align: left;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+  cursor: pointer;
+}
+.bot-square.chat-more {
+  width: 28px;
+  min-height: 28px;
+}
+.chat-more .icon {
+  width: 15px;
+  height: 15px;
+}
+/* The owner's own messages have no line under them, so their menu shows when it is wanted. */
+@media (hover: hover) {
+  .chat-mine > .chat-more:not([data-state="open"], :focus-visible) {
+    opacity: 0;
+  }
+  .chat-mine:hover > .chat-more:not([data-state="open"]) {
+    opacity: 1;
+  }
+}
+.chat-ended {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0 6px;
+  max-width: 100%;
+  margin: 0;
+  font-size: 13px;
+  color: var(--text-muted);
+  overflow-wrap: anywhere;
+}
+.chat-summary {
+  align-self: stretch;
+  font-size: 13.5px;
+}
+.chat-summary summary {
+  width: fit-content;
+  min-height: 28px;
+  margin: 0 auto;
+  font-size: 13px;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+  list-style: none;
+  color: var(--text-muted);
+  cursor: pointer;
+}
+.chat-summary summary::-webkit-details-marker {
+  display: none;
+}
+.chat-summary > :not(summary) {
+  padding: 4px 13px;
+}
+
+/* Boxes with a line: work, a hand-off, a result, something brought over. */
+.chat-line,
+.chat-fleet,
+.chat-start {
+  width: min(100%, 560px);
+  border: 1px solid var(--line);
+  border-radius: var(--rounded-card);
+}
+.chat-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px 14px;
+  padding: 10px 13px;
+}
+.chat-line-text {
+  flex: 1 1 230px;
+  min-width: 0;
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+.chat-line-text b,
+.chat-card-title b {
+  font-weight: 650;
+}
+/* "Bo finished: three prices are out of date." The answer goes on in the same line. */
+.chat-lead + .chat-prose,
+.chat-lead + .chat-prose > p:first-child {
+  display: inline;
+}
+.chat-acts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-left: -9px;
+}
+.bot-transcript .btn,
+.bot-composer .btn,
+.chat-results .btn {
+  height: auto;
+  min-height: 34px;
+  font-size: 14.5px;
+  font-weight: 400;
+}
+.bot-transcript .btn-main {
+  font-weight: 600;
+}
+.bot-transcript :is(.chat-note, .chat-ended) .btn {
+  min-height: 28px;
+  font-size: 13px;
+}
+.chat-fleet {
+  margin: 0;
+  padding: 3px 0;
+  list-style: none;
+}
+.chat-fleet li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0 10px;
+  min-height: 44px;
+  padding: 4px 6px 4px 13px;
+}
+.chat-fleet li + li {
+  border-top: 1px solid var(--line);
+}
+.chat-fleet .panel-dot,
+.chat-fleet .chat-acts {
+  margin: 0;
+}
+.chat-fleet-text {
+  flex: 1 1 170px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.chat-fleet small {
+  display: block;
+  font-size: 13px;
+  line-height: 1.45;
+  color: var(--text-muted);
+}
+:is(.chat-small, .chat-start p, .chat-card-title) > .panel-dot {
+  display: inline-block;
+  vertical-align: 1px;
+}
+
+/* What a thread starts from. */
+.chat-start {
+  padding: 12px 14px;
+  font-size: 13.5px;
+}
+.chat-start p {
+  margin: 0;
+}
+.chat-start > .chat-acts {
+  margin: 6px 0 -4px -9px;
+}
+.chat-start[data-fold] {
+  padding: 0;
+}
+.chat-start-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-height: 42px;
+  padding: 8px 13px;
+  border-radius: var(--rounded-card);
+  text-align: left;
+  color: var(--text-secondary);
+  cursor: pointer;
+}
+.chat-start-row:hover {
+  background: var(--hover);
+}
+.chat-start-row .icon {
+  flex: none;
+  width: 14px;
+  height: 14px;
+}
+.chat-start-row[aria-expanded="true"] .icon {
+  transform: rotate(90deg);
+}
+.chat-start-row small {
+  display: block;
+  font-size: 13px;
+  color: var(--text-muted);
+}
+.chat-start-row + div {
+  padding: 0 14px 8px 35px;
+}
+.chat-start-row + div > .chat-acts {
+  margin-top: 6px;
+}
+.chat-points {
+  display: grid;
+  gap: 4px;
+  margin: 0;
+  padding: 0;
+  list-style: disc;
+  overflow-wrap: anywhere;
+}
+
+/* What waits for the owner. */
+.chat-card {
+  width: min(100%, 560px);
+  padding: 13px 14px 13px 16px;
+  border-radius: var(--rounded-card);
+  background: var(--raised);
+}
+.chat-card-title {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+.chat-card > .chat-small {
+  margin-top: 3px;
+}
+.chat-card-acts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 11px;
+}
+.chat-card-acts .btn {
+  max-width: 100%;
+  padding-block: 6px;
+  line-height: 1.35;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.chat-card-acts + .chat-small {
+  margin-top: 8px;
+}
+.chat-diff {
+  max-height: 240px;
+  margin-top: 9px;
+  padding: 8px 11px;
+  overflow: auto;
+  border-radius: var(--rounded-control);
+  background: var(--page);
+  font: 400 13px/1.5 var(--font-code);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.chat-diff p {
+  margin: 0;
+}
+.chat-file {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  max-width: 100%;
+  min-height: 42px;
+  padding: 8px 13px;
+  border: 1px solid var(--line);
+  border-radius: var(--rounded-card);
+  text-align: left;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+.chat-file:hover {
+  background: var(--hover);
+}
+.chat-file .icon {
+  flex: none;
+}
+.bot-transcript :is(.attachment-gallery, .ui-block-stream) {
+  width: min(100%, 560px);
+  margin-top: 0;
+}
+.chat-message[data-from="owner"] .attachment-gallery {
+  --text-muted: var(--text-secondary);
+  margin-top: 8px;
+  color: var(--text);
+}
+.bot-transcript > .chat-jump {
+  position: absolute;
+  bottom: 8px;
+  left: 50%;
+  gap: 8px;
+  max-width: calc(100% - 24px);
+  border-color: var(--field-line);
+  background: var(--raised);
+  transform: translateX(-50%);
+}
+.bot-transcript > .chat-jump:hover {
+  background: color-mix(in srgb, var(--text) 8%, var(--raised));
+}
+.chat-jump .icon {
+  flex: none;
+  width: 14px;
+  height: 14px;
+}
+
+/* ---------- The message box ---------- */
+
+.bot-composer.chat-composer {
+  padding: 4px 20px 16px;
+  border-top: 0;
+  font-size: 14.5px;
+}
+.bot-composer :is(.chat-composer-above, .chat-composer-row) {
+  max-width: 700px;
+}
+.bot-composer .chat-composer-row {
+  padding: 6px;
+  border: 1px solid var(--field-line);
+  border-radius: var(--rounded-input);
+  background: var(--raised);
+}
+.bot-composer .chat-composer-row:has(textarea:focus-visible) {
+  outline: 2px solid var(--text);
+}
+.bot-composer textarea {
+  flex: 1;
+  min-width: 0;
+  max-height: 140px;
+  padding: 7px 0;
+  border: 0;
+  background: none;
+  resize: none;
+  field-sizing: content;
+  font-size: 14.5px;
+  line-height: 1.45;
+}
+.bot-composer textarea:focus-visible {
+  outline: 0;
+}
+.bot-composer textarea::placeholder {
+  color: var(--text-muted);
+  opacity: 1;
+}
+/* The microphone stays beside Send while the text grows. */
+.bot-composer .slash-field {
+  align-items: flex-end;
+}
+.bot-composer .voice-dictate-btn {
+  width: 36px;
+  height: 36px;
+}
+.bot-composer .chat-send {
+  flex: none;
+  width: 36px;
+  min-height: 36px;
+  padding: 0;
+}
+.bot-composer .chat-send:disabled,
+.bot-composer .bot-square:disabled {
+  cursor: default;
+}
+.chat-status {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0 8px;
+  min-height: 34px;
+  margin-bottom: 4px;
+  font-size: 13px;
+  line-height: 1.45;
+  color: var(--text-secondary);
+}
+.chat-status > .panel-dot {
+  margin-right: 0;
+}
+.chat-status > span:not(.panel-dot) {
+  flex: 1 1 11em;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.chat-status > .btn {
+  flex: none;
+  margin-left: auto;
+  font-size: 13px;
+}
+.chat-problem {
+  margin: 0 0 6px;
+  font-size: 13px;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+.chat-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  max-height: 30dvh;
+  margin: 0 0 6px;
+  padding: 0;
+  overflow-y: auto;
+  list-style: none;
+}
+.chat-chip {
+  display: flex;
+  align-items: center;
+  max-width: 100%;
+  padding-left: 10px;
+  border: 1px solid var(--line);
+  border-radius: var(--rounded-control);
+  font-size: 13px;
+}
+.chat-chip .bot-square {
+  width: 34px;
+  min-height: 34px;
+}
+.chat-chip .icon {
+  width: 14px;
+  height: 14px;
+}
+
+/* ---------- Messages found, and results ---------- */
+
+.chat-hits > ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.chat-hit-thread {
+  flex: 0 1 auto;
+}
+.chat-hits .bot-head b {
+  flex: none;
+  max-width: 60%;
+}
+/* Bold and underlined: a colour of its own would say that something needs the owner. */
+.chat-hits mark {
+  background: none;
+  color: var(--text);
+  font-weight: 700;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+.chat-load {
+  display: grid;
+  justify-items: start;
+  padding: 4px 0;
+  font-size: 13px;
+  color: var(--text-muted);
+}
+.chat-results {
+  width: 100%;
+  max-width: 640px;
+  margin: 0 auto;
+  font-size: 14.5px;
+  line-height: 1.5;
+}
+.chat-results h1 {
+  margin: 0 0 6px;
+  font: 500 30px/1.15 var(--font-title);
+  letter-spacing: -0.02em;
+  text-wrap: balance;
+  overflow-wrap: anywhere;
+}
+.chat-results h2 {
+  margin: 26px 0 6px;
+  font-size: 14.5px;
+  font-weight: 650;
+}
+.chat-results ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.chat-results li {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  border-top: 1px solid var(--line);
+}
+.chat-results li:last-child {
+  border-bottom: 1px solid var(--line);
+}
+.chat-result {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+  min-height: 52px;
+  padding: 8px 6px;
+  border-radius: var(--rounded-control);
+  text-align: left;
+  cursor: pointer;
+}
+.chat-result:hover {
+  background: var(--hover);
+}
+.chat-result > span {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.chat-result .icon {
+  flex: none;
+  color: var(--text-muted);
+}
+.chat-result small {
+  display: block;
+  font-size: 13px;
+  color: var(--text-muted);
+}
+.chat-results li > .btn {
+  flex: none;
+}
+
+/* ---------- A phone ---------- */
+
+@media (max-width: 599.98px) {
+  .chat-top {
+    gap: 8px;
+    padding: 8px 8px 8px 6px;
+  }
+  .chat-back {
+    display: grid;
+  }
+  .chat-model {
+    display: none;
+  }
+  .chat-top-end {
+    flex: none;
+    gap: 0;
+  }
+  .bot-transcript > .chat-transcript {
+    padding-inline: 16px;
+  }
+  .bot-composer.chat-composer {
+    padding: 4px 12px 12px;
+  }
+  /* Smaller, and iOS zooms in on it. */
+  .bot-composer textarea {
+    min-height: 44px;
+    padding: 10px 0;
+    font-size: 16px;
+  }
+  .bot-transcript .btn,
+  .bot-transcript :is(.chat-note, .chat-ended) .btn,
+  .bot-composer .btn,
+  .chat-results .btn,
+  .chat-start-row,
+  .chat-file,
+  .chat-quoted,
+  .chat-log,
+  .chat-summary summary,
+  .chat-under .chat-work summary {
+    min-height: 44px;
+  }
+  .chat-summary summary {
+    display: flex;
+    align-items: center;
+  }
+  .bot-transcript .btn {
+    min-width: 44px;
+  }
+  .bot-square.chat-more,
+  .chat-chip .bot-square,
+  .bot-composer .chat-send,
+  .bot-composer .voice-dictate-btn {
+    width: 44px;
+    height: 44px;
+  }
+  .chat-under {
+    align-items: flex-start;
+    margin-block: -8px;
+  }
+  /* Room for the menu of 44 px beside it. */
+  .chat-mine {
+    gap: 0;
+  }
+  .chat-mine > .chat-box.chat-message {
+    max-width: calc(100% - 44px);
+  }
+  .chat-fleet .chat-acts {
+    margin-left: 9px;
+  }
+  .chat-results li {
+    flex-wrap: wrap;
+    padding-bottom: 4px;
+  }
+  .chat-results .chat-result {
+    flex-basis: 100%;
+  }
+  .chat-results li > .btn {
+    margin-left: 20px;
+  }
+}
