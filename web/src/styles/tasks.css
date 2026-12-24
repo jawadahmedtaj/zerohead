@@ -1902,7 +1902,6 @@ a.rel-row:focus-visible {
 
 /* Owner todos share the board's existing status columns and task rows. */
 .personal-owner,
-.personal-choice,
 .todo-delegate {
   display: inline-flex;
   align-items: center;
@@ -1921,13 +1920,6 @@ a.rel-row:focus-visible {
   border: 1px solid var(--line);
   border-radius: var(--rounded-control);
   color: var(--text-muted);
-}
-.personal-choice {
-  min-height: 44px;
-  cursor: pointer;
-}
-.personal-choice input {
-  accent-color: var(--action);
 }
 .todo-delegate {
   display: flex;

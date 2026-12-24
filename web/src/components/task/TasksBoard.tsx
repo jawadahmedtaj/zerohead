@@ -12,7 +12,7 @@ import { NO_PROJECT, isOpenTask, taskSubtree, type ExtraFilters, type TaskFilter
 import { TodoToggle, PersonalOwner } from "./TodoToggle";
 import { TrackerLinkBadges } from "./TrackerLinkBadge";
 import { AgentFace } from "../AgentFace";
-import { Sheet } from "../Sheet";
+import { Sheet, SheetStub } from "../Sheet";
 import { taskPresentation, type TaskRowFacts } from "../TaskRow";
 import { Button, InlineAlert } from "../ui";
 
@@ -132,20 +132,27 @@ export function useTaskMoves(companyId: CompanyId | null, facts: TaskRowFacts, s
           description={`Task #${confirming.number} has ${count} open ${count === 1 ? "subtask" : "subtasks"}.`}
           onOpenChange={() => setConfirmId(null)}
         >
-          <div className="grid gap-2">
-            <p className="mb-2 text-sm font-semibold wrap-anywhere">{confirming.title}</p>
+          <p className="tk-say font-semibold">{confirming.title}</p>
+          {count > 0 && !cascade ? (
+            <p className="tk-note">Update zerohead to complete subtasks together.</p>
+          ) : null}
+          <SheetStub
+            stacked
+            out={
+              <Button variant="ghost" autoFocus onClick={() => setConfirmId(null)}>
+                Cancel
+              </Button>
+            }
+          >
             <Button onClick={() => move(confirming, "done", { restoreFocus: true, includeSubtasks: false })}>
               Complete this task only
             </Button>
-            {count === 0 ? null : cascade ? (
+            {count > 0 && cascade ? (
               <Button onClick={() => move(confirming, "done", { restoreFocus: true, includeSubtasks: true })}>
                 Complete this task and open subtasks
               </Button>
-            ) : (
-              <p className="text-sm text-[var(--text-muted)]">Update zerohead to complete subtasks together.</p>
-            )}
-            <Button variant="ghost" onClick={() => setConfirmId(null)}>Cancel</Button>
-          </div>
+            ) : null}
+          </SheetStub>
         </Sheet>
       ) : null}
     </>

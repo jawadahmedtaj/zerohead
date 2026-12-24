@@ -58,8 +58,9 @@ import { ConfirmSheet } from "../components/ConfirmSheet";
 import { SafeMarkdown } from "../components/memory/SafeMarkdown";
 import { AttachmentGallery } from "../components/attachments/AttachmentGallery";
 import { UiBlockStream } from "../components/ui-blocks";
-import { Sheet } from "../components/Sheet";
-import { Button, InlineAlert, Input, Select, Textarea } from "../components/ui";
+import { Sheet, SheetStub } from "../components/Sheet";
+import { PickRow } from "../components/ticket";
+import { Button, Field, InlineAlert, Input, Textarea } from "../components/ui";
 import { agoWords } from "../lib/agentsState";
 import { formatErrorMessage } from "../lib/errors";
 import { formatMoneyE7 } from "../lib/money";
@@ -1077,6 +1078,7 @@ export function AssistantsPage() {
         title="Stop this reply?"
         body={`${selectedAgent?.name ?? "The assistant"} will stop working on this turn.`}
         action="Stop reply"
+        calm
         onClose={() => setConfirmStopRun(null)}
         onConfirm={async () => {
           if (!activeCompanyId || !confirmStopRun) return;
@@ -1093,6 +1095,7 @@ export function AssistantsPage() {
         title="Archive this chat?"
         body={`${selectedAgent?.name ?? "The assistant"} is currently replying. Archiving keeps the history read-only until you reopen it.`}
         action="Archive chat"
+        calm
         onClose={() => setConfirmArchive(false)}
         onConfirm={async () => {
           await toggleArchiveThread(true);
@@ -1107,11 +1110,11 @@ export function AssistantsPage() {
         }}
         title="Turn into task"
       >
-        <form onSubmit={(e) => void submitPromote(e)} className="flex flex-col gap-3">
-          {promoteError ? <InlineAlert tone="error">{promoteError}</InlineAlert> : null}
-          <div className="flex flex-col gap-1 text-sm">
-            <div className="voice-field-head">
-              <label htmlFor="assistant-promote-title">Title</label>
+        <form id="assistant-promote" onSubmit={(e) => void submitPromote(e)}>
+          <Field
+            label="Title"
+            htmlFor="assistant-promote-title"
+            action={
               <VoiceDictateButton
                 variant="field"
                 inputRef={promoteTitleRef}
@@ -1121,7 +1124,8 @@ export function AssistantsPage() {
                 label="Dictate title"
                 onOpenSettings={() => setPromoteSource(null)}
               />
-            </div>
+            }
+          >
             <Input
               ref={promoteTitleRef}
               id="assistant-promote-title"
@@ -1129,10 +1133,11 @@ export function AssistantsPage() {
               onChange={(e) => setPromoteTitle(e.target.value)}
               required
             />
-          </div>
-          <div className="flex flex-col gap-1 text-sm">
-            <div className="voice-field-head">
-              <label htmlFor="assistant-promote-description">Description</label>
+          </Field>
+          <Field
+            label="Description"
+            htmlFor="assistant-promote-description"
+            action={
               <VoiceDictateButton
                 variant="field"
                 inputRef={promoteDescRef}
@@ -1142,77 +1147,77 @@ export function AssistantsPage() {
                 label="Dictate description"
                 onOpenSettings={() => setPromoteSource(null)}
               />
-            </div>
+            }
+          >
             <Textarea
               ref={promoteDescRef}
               id="assistant-promote-description"
-              rows={4}
+              rows={3}
               value={promoteDescription}
               onChange={(e) => setPromoteDescription(e.target.value)}
             />
-          </div>
-          <label className="flex flex-col gap-1 text-sm">
-            <span>Assignee</span>
-            <Select
-              value={promoteAssignee}
-              onChange={(e) => setPromoteAssignee(e.target.value)}
-            >
-              <option value="">Unassigned</option>
-              {(teamsQuery.data ?? []).map((team) => (
-                <option key={`team:${team.id}`} value={`team:${team.id}`}>
-                  Team: {team.name}
-                </option>
-              ))}
-              {teamAgents.map((agent) => (
-                <option key={`agent:${agent.id}`} value={`agent:${agent.id}`}>
-                  {agent.name} ({agent.title})
-                </option>
-              ))}
-              {activeAssistants.map((agent) => (
-                <option key={`agent:${agent.id}`} value={`agent:${agent.id}`}>
-                  {agent.name} (Assistant)
-                </option>
-              ))}
-            </Select>
-          </label>
-          <label className="flex flex-col gap-1 text-sm">
-            <span>Project</span>
-            <Select
-              value={promoteProject}
-              onChange={(e) => setPromoteProject(e.target.value)}
-            >
-              <option value="">No project</option>
-              {(projectsQuery.data ?? []).map((project) => (
-                <option key={project.id} value={project.id}>
-                  {project.name}
-                </option>
-              ))}
-            </Select>
-          </label>
-          <label className="flex flex-col gap-1 text-sm">
-            <span>Priority</span>
-            <Select
-              value={promotePriority}
-              onChange={(e) => setPromotePriority(e.target.value as TaskPriority)}
-            >
-              <option value="low">Low</option>
-              <option value="medium">Medium</option>
-              <option value="high">High</option>
-              <option value="urgent">Urgent</option>
-            </Select>
-          </label>
-          <div className="flex justify-end gap-2 pt-2">
+          </Field>
+          <PickRow
+            label="Assignee"
+            value={promoteAssignee}
+            onChange={(e) => setPromoteAssignee(e.target.value)}
+          >
+            <option value="">Unassigned</option>
+            {(teamsQuery.data ?? []).map((team) => (
+              <option key={`team:${team.id}`} value={`team:${team.id}`}>
+                Team: {team.name}
+              </option>
+            ))}
+            {teamAgents.map((agent) => (
+              <option key={`agent:${agent.id}`} value={`agent:${agent.id}`}>
+                {agent.name} ({agent.title})
+              </option>
+            ))}
+            {activeAssistants.map((agent) => (
+              <option key={`agent:${agent.id}`} value={`agent:${agent.id}`}>
+                {agent.name} (Assistant)
+              </option>
+            ))}
+          </PickRow>
+          <PickRow
+            label="Project"
+            value={promoteProject}
+            onChange={(e) => setPromoteProject(e.target.value)}
+          >
+            <option value="">No project</option>
+            {(projectsQuery.data ?? []).map((project) => (
+              <option key={project.id} value={project.id}>
+                {project.name}
+              </option>
+            ))}
+          </PickRow>
+          <PickRow
+            label="Priority"
+            value={promotePriority}
+            onChange={(e) => setPromotePriority(e.target.value as TaskPriority)}
+          >
+            <option value="low">Low</option>
+            <option value="medium">Medium</option>
+            <option value="high">High</option>
+            <option value="urgent">Urgent</option>
+          </PickRow>
+          <SheetStub
+            error={promoteError}
+            out={
+              <Button variant="ghost" onClick={() => setPromoteSource(null)}>
+                Cancel
+              </Button>
+            }
+          >
             <Button
-              type="button"
-              variant="secondary"
-              onClick={() => setPromoteSource(null)}
+              type="submit"
+              form="assistant-promote"
+              variant="primary"
+              disabled={promoteToTask.isPending}
             >
-              Cancel
-            </Button>
-            <Button type="submit" disabled={promoteToTask.isPending}>
               Create task
             </Button>
-          </div>
+          </SheetStub>
         </form>
       </Sheet>
     </div>

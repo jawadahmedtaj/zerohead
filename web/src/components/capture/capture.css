@@ -1,3 +1,6 @@
+.capture-sheet {
+  margin-top: 12px;
+}
 .capture-sheet,
 .capture-fields,
 .capture-new {
@@ -12,12 +15,6 @@
 .capture-sheet a {
   text-decoration: underline;
   text-underline-offset: 3px;
-}
-.capture-sheet textarea {
-  field-sizing: content;
-  min-height: 8rem;
-  max-height: 35dvh;
-  resize: vertical;
 }
 .capture-row,
 .capture-people {
@@ -78,10 +75,4 @@
 .capture-question .capture-row {
   margin-top: 8px;
   justify-content: start;
-}
-.capture-footer {
-  border-top: 1px solid var(--line);
-  padding-top: 12px;
-  color: var(--text-secondary);
-  font-size: 13px;
 }

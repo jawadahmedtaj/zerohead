@@ -1,4 +1,4 @@
-import { useRef, useState } from "react";
+import { useId, useRef, useState } from "react";
 import type { DragEvent, FormEvent } from "react";
 import { ArrowRight, Check, FileArchive, Layers, Sparkles, Upload } from "lucide-react";
 import {
@@ -24,7 +24,10 @@ import {
   bytesToBase64,
 } from "../lib/bundleArchive";
 import { formatErrorMessage } from "../lib/errors";
-import { Button, Field, InlineAlert, Input, LoadingState, Select } from "./ui";
+import { SheetStub } from "./Sheet";
+import { useInSheet } from "./sheetSlot";
+import { Check as CheckLine, PickSelect } from "./ticket";
+import { Button, Field, Input, LoadingState, Select } from "./ui";
 
 type TabMode = "blank" | "template" | "import";
 
@@ -54,6 +57,10 @@ export function NewCompanyFlow({
   submitLabel = "Create company",
 }: NewCompanyFlowProps) {
   const { connection } = useApi();
+  const formId = useId();
+  // The first company is made on a page of its own, where the fields keep their boxes.
+  const inSheet = useInSheet();
+  const HarnessSelect = inSheet ? PickSelect : Select;
   const templatesEnabled = hasTemplates(connection.server);
   const templatesQuery = useTemplates();
   const createCompany = useCreateCompany();
@@ -222,7 +229,7 @@ export function NewCompanyFlow({
 
   if (!templatesEnabled) {
     return (
-      <form onSubmit={handleSubmitBlank} className="space-y-4">
+      <form id={formId} onSubmit={handleSubmitBlank} className={inSheet ? undefined : "space-y-4"}>
         <Field label="Company name" htmlFor="new-company-name" error={error}>
           <Input
             id="new-company-name"
@@ -233,14 +240,18 @@ export function NewCompanyFlow({
             disabled={createCompany.isPending}
           />
         </Field>
-        <div className="flex justify-end gap-2">
-          {onCancel ? (
-            <Button variant="ghost" onClick={onCancel}>
-              Cancel
-            </Button>
-          ) : null}
+        <SheetStub
+          out={
+            onCancel ? (
+              <Button variant="ghost" onClick={onCancel}>
+                Cancel
+              </Button>
+            ) : null
+          }
+        >
           <Button
             type="submit"
+            form={formId}
             variant="primary"
             className={onCancel ? "" : "w-full"}
             disabled={createCompany.isPending}
@@ -248,7 +259,7 @@ export function NewCompanyFlow({
             <span>{createCompany.isPending ? "Creating…" : submitLabel}</span>
             <ArrowRight className="h-4 w-4" aria-hidden="true" />
           </Button>
-        </div>
+        </SheetStub>
       </form>
     );
   }
@@ -256,7 +267,7 @@ export function NewCompanyFlow({
   const busy = createCompany.isPending || importCompany.isPending;
 
   return (
-    <div className="space-y-4" data-testid="new-company-flow">
+    <div className={inSheet ? "mt-4" : "space-y-4"} data-testid="new-company-flow">
       <div
         role="tablist"
         aria-label="Company starting point"
@@ -277,7 +288,7 @@ export function NewCompanyFlow({
               role="tab"
               aria-selected={active}
               onClick={() => switchTab(id)}
-              className={`inline-flex min-h-9 items-center justify-center gap-1.5 rounded-md px-2.5 text-xs font-medium transition-colors cursor-pointer ${
+              className={`inline-flex min-h-11 items-center justify-center gap-1.5 rounded-md px-1.5 text-xs whitespace-nowrap sm:min-h-9 sm:px-2.5 font-medium transition-colors cursor-pointer ${
                 active
                   ? "bg-[var(--surface)] text-[var(--text)] border border-[var(--border-strong)]"
                   : "text-[var(--text-secondary)] hover:text-[var(--text)] border border-transparent"
@@ -291,7 +302,7 @@ export function NewCompanyFlow({
       </div>
 
       {tab === "blank" ? (
-        <form onSubmit={handleSubmitBlank} className="space-y-4">
+        <form id={formId} onSubmit={handleSubmitBlank} className={inSheet ? undefined : "space-y-4"}>
           <Field label="Company name" htmlFor="new-company-name" error={error}>
             <Input
               id="new-company-name"
@@ -302,14 +313,18 @@ export function NewCompanyFlow({
               disabled={busy}
             />
           </Field>
-          <div className="flex justify-end gap-2">
-            {onCancel ? (
-              <Button variant="ghost" onClick={onCancel}>
-                Cancel
-              </Button>
-            ) : null}
+          <SheetStub
+            out={
+              onCancel ? (
+                <Button variant="ghost" onClick={onCancel}>
+                  Cancel
+                </Button>
+              ) : null
+            }
+          >
             <Button
               type="submit"
+              form={formId}
               variant="primary"
               className={onCancel ? "" : "w-full"}
               disabled={busy}
@@ -317,10 +332,10 @@ export function NewCompanyFlow({
               <span>{createCompany.isPending ? "Creating…" : submitLabel}</span>
               <ArrowRight className="h-4 w-4" aria-hidden="true" />
             </Button>
-          </div>
+          </SheetStub>
         </form>
       ) : (
-        <form onSubmit={handleSubmitImport} className="space-y-4">
+        <form id={formId} onSubmit={handleSubmitImport} className={inSheet ? "mt-4 space-y-3" : "space-y-4"}>
           {tab === "template" ? (
             <div className="space-y-2">
               <p className="text-xs font-medium text-[var(--text-secondary)]">
@@ -423,11 +438,13 @@ export function NewCompanyFlow({
 
           {importPreview.isPending ? <LoadingState label="Inspecting bundle…" /> : null}
 
-          {error ? <InlineAlert className="text-xs">{error}</InlineAlert> : null}
-
           {previewResult ? (
             <div
-              className="space-y-3 rounded-xl border border-[var(--border)] bg-[var(--surface-subtle)] p-3.5"
+              className={
+                inSheet
+                  ? "space-y-3"
+                  : "space-y-3 rounded-xl border border-[var(--border)] bg-[var(--surface-subtle)] p-3.5"
+              }
               data-testid="bundle-preview-panel"
             >
               <Field label="Company name" htmlFor="import-company-name">
@@ -499,10 +516,10 @@ export function NewCompanyFlow({
                               {!agent.connected ? " · not connected yet" : ""}
                             </p>
                           </div>
-                          <Select
+                          <HarnessSelect
                             aria-label={`Harness for ${agent.agent_name}`}
                             value={agent.target_adapter}
-                            className="w-auto min-h-9 py-1 text-xs"
+                            className={inSheet ? undefined : "w-auto min-h-9 py-1 text-xs"}
                             onChange={(e) =>
                               setAgentAdapter(agent.agent_slug, e.target.value as AdapterKind)
                             }
@@ -512,7 +529,7 @@ export function NewCompanyFlow({
                                 {adapterDisplayName(opt)}
                               </option>
                             ))}
-                          </Select>
+                          </HarnessSelect>
                         </li>
                       );
                     })}
@@ -528,29 +545,42 @@ export function NewCompanyFlow({
                 </ul>
               ) : null}
 
-              <label className="line-switch" htmlFor="import-introduce-switch">
-                <input
-                  id="import-introduce-switch"
-                  type="checkbox"
+              {inSheet ? (
+                <CheckLine
+                  label="Queue an introduction run when each agent is resumed"
                   checked={introduceOnResume}
                   onChange={(e) => setIntroduceOnResume(e.target.checked)}
                 />
-                <span className="line-track" aria-hidden="true" />
-                <span className="text-xs text-[var(--text)]">
-                  Queue an introduction run when each agent is resumed
-                </span>
-              </label>
+              ) : (
+                <label className="line-switch" htmlFor="import-introduce-switch">
+                  <input
+                    id="import-introduce-switch"
+                    type="checkbox"
+                    checked={introduceOnResume}
+                    onChange={(e) => setIntroduceOnResume(e.target.checked)}
+                  />
+                  <span className="line-track" aria-hidden="true" />
+                  <span className="text-xs text-[var(--text)]">
+                    Queue an introduction run when each agent is resumed
+                  </span>
+                </label>
+              )}
             </div>
           ) : null}
 
-          <div className="flex justify-end gap-2">
-            {onCancel ? (
-              <Button variant="ghost" onClick={onCancel}>
-                Cancel
-              </Button>
-            ) : null}
+          <SheetStub
+            error={error}
+            out={
+              onCancel ? (
+                <Button variant="ghost" onClick={onCancel}>
+                  Cancel
+                </Button>
+              ) : null
+            }
+          >
             <Button
               type="submit"
+              form={formId}
               variant="primary"
               className={onCancel ? "" : "w-full"}
               disabled={busy || !source || importPreview.isPending}
@@ -564,7 +594,7 @@ export function NewCompanyFlow({
               </span>
               <ArrowRight className="h-4 w-4" aria-hidden="true" />
             </Button>
-          </div>
+          </SheetStub>
         </form>
       )}
     </div>

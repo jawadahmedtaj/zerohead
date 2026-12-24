@@ -5,14 +5,15 @@ import { ApiError } from "../api/types";
 import type { Agent, AgentId, Approval, CompanyId, Task } from "../api/types";
 import { agoWords } from "../lib/agentsState";
 import { ApprovalDecision } from "./ApprovalDecision";
-import { ExternalActionCard } from "./connectors/ExternalActionCard";
-import { DeleteCard } from "./DeleteCard";
-import { HireCard } from "./HireCard";
-import { TrackerWriteCard } from "./TrackerWriteCard";
+import { EXTERNAL_HEADING, ExternalActionCard } from "./connectors/ExternalActionCard";
+import { DeleteCard, deleteHeading } from "./DeleteCard";
+import { HireCard, hireHeading } from "./HireCard";
+import { TrackerWriteCard, trackerWriteHeading } from "./TrackerWriteCard";
 import { SafeMarkdown } from "./memory/SafeMarkdown";
 import { TRACKER_WRITE_KIND, trackerWriteFromApproval } from "../lib/trackers";
-import { Sheet } from "./Sheet";
-import { Button, InlineAlert } from "./ui";
+import { Sheet, SheetStub } from "./Sheet";
+import { Facts, type Fact } from "./ticket";
+import { Button } from "./ui";
 
 /** "Task 14, Fix the login redirect", for the line that says which task a request is about. */
 export function taskLabel(task: Task | undefined): string | null {
@@ -77,91 +78,110 @@ export function ApproveSheet({
 
   const canDecide = !stale && !liveChecking && !liveNotFound && !liveLoadError && !liveSettled;
 
+  const problem = canDecide
+    ? null
+    : (stale ??
+      (liveNotFound
+        ? "This approval no longer exists."
+        : liveLoadError
+          ? "Could not verify the current approval status. Try again or open the approval before deciding."
+          : settledNotice));
+  const asked: Fact = { label: "Asked by", value: `${agentName}, ${agoWords(activeApproval.created_at, now)}` };
+  const about = taskLabel(task);
+  const lead = about ? [asked, { label: "Task", value: about }] : [asked];
+
+  // The agent wrote the title, so what kind of request it is stays said under it, by the app.
+  const kindLine = trackerWrite
+    ? trackerWriteHeading(trackerWrite, activeApproval.status)
+    : isTrackerWrite
+      ? "This will update an outside tracker"
+      : activeApproval.external
+        ? EXTERNAL_HEADING
+        : activeApproval.hire
+          ? hireHeading(agentName)
+          : activeApproval.delete
+            ? deleteHeading(agentName)
+            : `${agentName} asks for your approval`;
+
   return (
     <Sheet
       open
       onOpenChange={(open) => {
         if (!open) onClose();
       }}
-      title="Approve this request?"
-      description={`${agentName} asked ${agoWords(activeApproval.created_at, now)}.`}
+      title={activeApproval.title.trim() || "Approve this request?"}
+      description={
+        <>
+          <span className="sr-only">Approve this request? </span>
+          {kindLine}
+        </>
+      }
+      tone={activeApproval.delete ? "calm" : "normal"}
     >
-      <div className="space-y-4">
-        {stale ? <InlineAlert className="text-sm">{stale}</InlineAlert> : null}
-        {!stale && liveNotFound ? (
-          <InlineAlert className="text-sm">This approval no longer exists.</InlineAlert>
-        ) : null}
-        {!stale && liveLoadError ? (
-          <InlineAlert className="text-sm">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <span>
-                Could not verify the current approval status. Try again or open the approval before
-                deciding.
-              </span>
-              <Button
-                type="button"
-                variant="secondary"
-                size="sm"
-                onClick={() => void liveQuery.refetch()}
-              >
-                Try again
-              </Button>
-            </div>
-          </InlineAlert>
-        ) : null}
-        {!stale && settledNotice ? (
-          <InlineAlert className="text-sm">{settledNotice}</InlineAlert>
-        ) : null}
-        <div className="space-y-2">
-          <p className="text-sm font-semibold break-words text-[var(--text)]">
-            {activeApproval.title}
-          </p>
-          {taskLabel(task) ? (
-            <p className="text-xs text-[var(--text-muted)]">{taskLabel(task)}</p>
+      {trackerWrite ? (
+        <TrackerWriteCard
+          request={trackerWrite}
+          status={activeApproval.status}
+          agentsById={agentsById}
+          lead={[asked]}
+        />
+      ) : activeApproval.external ? (
+        <ExternalActionCard approval={activeApproval} lead={lead} />
+      ) : activeApproval.hire ? (
+        <HireCard hire={activeApproval.hire} askedBy={agentName} lead={lead} />
+      ) : activeApproval.delete ? (
+        <DeleteCard
+          request={activeApproval.delete}
+          askedBy={agentName}
+          why={activeApproval.details}
+          lead={lead}
+        />
+      ) : (
+        <>
+          <Facts facts={lead} />
+          <div className="mt-3">
+            {activeApproval.details.trim() ? (
+              <SafeMarkdown content={activeApproval.details} />
+            ) : (
+              <p className="text-[var(--text-muted)]">The agent gave no details.</p>
+            )}
+          </div>
+        </>
+      )}
+      <Link
+        to={`/approvals/${activeApproval.id}`}
+        onClick={onClose}
+        className="tk-link mt-2 inline-flex min-h-11 items-center sm:min-h-0"
+      >
+        Open the approval
+      </Link>
+      {liveChecking ? (
+        <p className="tk-say text-[var(--text-muted)]">Checking current approval status…</p>
+      ) : null}
+      {canDecide ? (
+        <ApprovalDecision
+          companyId={companyId}
+          approval={activeApproval}
+          agentName={agentName}
+          initialChoice="approved"
+          onDecided={onDecided}
+          onStale={setStale}
+          onClose={onClose}
+        />
+      ) : (
+        <SheetStub
+          error={problem}
+          out={
+            <Button variant="ghost" autoFocus onClick={onClose}>
+              Close
+            </Button>
+          }
+        >
+          {!stale && liveLoadError ? (
+            <Button onClick={() => void liveQuery.refetch()}>Try again</Button>
           ) : null}
-          {trackerWrite ? (
-            <TrackerWriteCard
-              request={trackerWrite}
-              status={activeApproval.status}
-              agentsById={agentsById}
-            />
-          ) : activeApproval.external ? (
-            <ExternalActionCard approval={activeApproval} />
-          ) : activeApproval.hire ? (
-            <HireCard hire={activeApproval.hire} askedBy={agentName} />
-          ) : activeApproval.delete ? (
-            <DeleteCard
-              request={activeApproval.delete}
-              askedBy={agentName}
-              why={activeApproval.details}
-            />
-          ) : activeApproval.details.trim() ? (
-            <SafeMarkdown content={activeApproval.details} />
-          ) : (
-            <p className="text-sm text-[var(--text-muted)]">The agent gave no details.</p>
-          )}
-          <Link
-            to={`/approvals/${activeApproval.id}`}
-            onClick={onClose}
-            className="inline-flex min-h-11 items-center text-sm underline underline-offset-2 sm:min-h-0"
-          >
-            Open the approval
-          </Link>
-        </div>
-        {liveChecking ? (
-          <p className="text-sm text-[var(--text-muted)]">Checking current approval status…</p>
-        ) : null}
-        {canDecide ? (
-          <ApprovalDecision
-            companyId={companyId}
-            approval={activeApproval}
-            agentName={agentName}
-            initialChoice="approved"
-            onDecided={onDecided}
-            onStale={setStale}
-          />
-        ) : null}
-      </div>
+        </SheetStub>
+      )}
     </Sheet>
   );
 }

@@ -272,7 +272,7 @@ describe("Company templates and portable export/import", () => {
 
     expect(await screen.findByTestId("export-secret-warnings")).toBeTruthy();
     expect(screen.getByText(/memory\/notes\.md:12/)).toBeTruthy();
-    expect(screen.getByText(/Stripped 3 secret keys · 2 connectors · 1 archived agents · 42 runtime rows/)).toBeTruthy();
+    expect(screen.getByText(/^3 secret keys · 2 connectors · 1 archived agents · 42 runtime rows$/)).toBeTruthy();
 
     await user.click(screen.getByLabelText(/Block export if anything looks like a secret/i));
     await waitFor(() => {

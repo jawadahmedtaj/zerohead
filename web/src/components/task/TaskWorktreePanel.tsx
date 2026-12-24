@@ -408,6 +408,7 @@ export function TaskWorktreePanel({
         title="Discard worktree?"
         body={`Discard ${confirmParts.join(" and ")} on ${worktree.branch}? This cannot be undone.`}
         action="Discard worktree"
+        calm
         onConfirm={handleForceDiscard}
         onClose={() => setConfirmDiscard(null)}
       />

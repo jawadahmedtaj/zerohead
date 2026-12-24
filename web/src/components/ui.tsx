@@ -6,6 +6,7 @@ import type {
   SelectHTMLAttributes,
 } from "react";
 import { AlertCircle, Loader2, RefreshCw, WifiOff } from "lucide-react";
+import { useInSheet } from "./sheetSlot";
 
 type ButtonVariant = "primary" | "secondary" | "ghost" | "danger";
 type ButtonSize = "sm" | "md";
@@ -26,6 +27,14 @@ const variantClasses: Record<ButtonVariant, string> = {
     "bg-[var(--danger-soft)] text-[var(--danger)] hover:opacity-90 border border-[var(--danger)]/35",
 };
 
+/** The same buttons in a dialog (`Sheet.tsx`), where a destructive one is an outline like any other. */
+const sheetClasses: Record<ButtonVariant, string> = {
+  primary: "btn btn-main",
+  secondary: "btn",
+  ghost: "btn btn-plain",
+  danger: "btn",
+};
+
 const sizeClasses: Record<ButtonSize, string> = {
   sm: "min-h-11 sm:min-h-9 px-3 py-1.5 text-sm gap-1.5",
   md: "min-h-11 px-3.5 py-2 text-sm gap-2",
@@ -38,6 +47,10 @@ export function Button({
   type = "button",
   ...props
 }: ButtonProps) {
+  const inSheet = useInSheet();
+  if (inSheet) {
+    return <button type={type} className={`${sheetClasses[variant]} ${className}`.trimEnd()} {...props} />;
+  }
   return (
     <button
       type={type}
@@ -47,6 +60,8 @@ export function Button({
   );
 }
 
+/** In a dialog a field has no box: its text stands on a line (`styles/ticket.css`). */
+const sheetControl = "tk-line";
 const controlBase =
   "w-full rounded-lg border border-[var(--border-strong)] bg-[var(--surface)] px-3 py-2 text-base text-[var(--text)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent)] disabled:opacity-60";
 
@@ -54,9 +69,11 @@ export function Input({
   className = "",
   ...props
 }: ComponentPropsWithRef<"input">) {
-  return <input className={`${controlBase} min-h-11 ${className}`} {...props} />;
+  const base = useInSheet() ? sheetControl : `${controlBase} min-h-11`;
+  return <input className={`${base} ${className}`.trimEnd()} {...props} />;
 }
 
+/** Outside a dialog. In one, a choice is a `PickRow` (`ticket.tsx`). */
 export function Select({
   className = "",
   ...props
@@ -68,7 +85,8 @@ export function Textarea({
   className = "",
   ...props
 }: ComponentPropsWithRef<"textarea">) {
-  return <textarea className={`${controlBase} ${className}`} {...props} />;
+  const base = useInSheet() ? sheetControl : controlBase;
+  return <textarea className={`${base} ${className}`.trimEnd()} {...props} />;
 }
 
 /**
@@ -93,6 +111,11 @@ export function Ticked({ text }: { text: string }) {
   );
 }
 
+/** A dialog's buttons stay in view while its fields scroll, so what is wrong comes into view. */
+export function intoView(el: HTMLElement | null) {
+  el?.scrollIntoView?.({ block: "nearest" });
+}
+
 export function Field({
   label,
   htmlFor,
@@ -110,6 +133,37 @@ export function Field({
   className?: string;
   children: ReactNode;
 }) {
+  const inSheet = useInSheet();
+  if (inSheet) {
+    const name = (
+      <label htmlFor={htmlFor} className="tk-label">
+        {label}
+      </label>
+    );
+    return (
+      <div className={`tk-field ${className}`.trimEnd()}>
+        {action ? (
+          <div className="tk-field-head">
+            {name}
+            {action}
+          </div>
+        ) : (
+          name
+        )}
+        {children}
+        {hint && !error ? (
+          <p className="tk-hint">
+            <Ticked text={hint} />
+          </p>
+        ) : null}
+        {error ? (
+          <p role="alert" className="tk-problem" ref={intoView}>
+            {error}
+          </p>
+        ) : null}
+      </div>
+    );
+  }
   return (
     <div className={`space-y-1.5 ${className}`.trimEnd()}>
       {action ? (

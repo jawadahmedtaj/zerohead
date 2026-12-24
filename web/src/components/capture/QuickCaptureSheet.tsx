@@ -11,8 +11,9 @@ import { memoryPageHref } from "../../lib/memory";
 import { VOICE_SETTINGS_PATH } from "../../lib/settings";
 import { useVoiceRecorder } from "../../lib/useVoiceRecorder";
 import { isVoiceReady } from "../../lib/useVoiceStatus";
-import { Sheet } from "../Sheet";
-import { Button, Field, Input, Select, Textarea } from "../ui";
+import { Sheet, SheetStub } from "../Sheet";
+import { PickRow } from "../ticket";
+import { Button, Input, Textarea } from "../ui";
 import { PeopleDisambiguation, useCapturePeople } from "./PeopleDisambiguation";
 import "./capture.css";
 
@@ -83,10 +84,10 @@ export function QuickCaptureSheet({ companyId, agents, close }: Props) {
             </Link>
           )}
           {saved.handoff_error && <p role="alert">Handoff failed. {saved.handoff_error}</p>}
-          <Button onClick={() => close()}>Done</Button>
+          <SheetStub><Button onClick={() => close()}>Done</Button></SheetStub>
         </div>
       ) : (
-        <form className="capture-sheet" onSubmit={(e) => { e.preventDefault(); save(); }}
+        <form id="quick-capture" className="capture-sheet" onSubmit={(e) => { e.preventDefault(); save(); }}
           onKeyDown={(e) => {
             if ((e.ctrlKey || e.metaKey) && e.key === "Enter" && !e.nativeEvent.isComposing) {
               e.preventDefault();
@@ -149,26 +150,29 @@ export function QuickCaptureSheet({ companyId, agents, close }: Props) {
               value={title} onChange={(e) => setTitle(e.target.value)} />
             <PeopleDisambiguation people={people} onNavigate={navigate} />
             {people.limitError && <p role="alert">{people.limitError}</p>}
-            <Field label="Hand off to" htmlFor="capture-handoff">
-              <Select id="capture-handoff" value={canPersonal && handoff === PERSONAL ? PERSONAL : agent?.id ?? ""} onChange={(e) => setHandoff(e.target.value)}>
-                <option value="">None — save note only</option>
-                {canPersonal && <option value={PERSONAL}>Personal todo (for me)</option>}
-                {active.map((a) => (
-                  <option key={a.id} value={a.id}>{a.name}{a.independent ? " (assistant)" : ""}</option>
-                ))}
-              </Select>
-              {handoff === PERSONAL && <p className="text-sm text-[var(--text-muted)]">
-                Only you see the todo. The note stays in company memory.
-              </p>}
-            </Field>
+            <PickRow label="Hand off to" id="capture-handoff"
+              hint={handoff === PERSONAL ? "Only you see the todo. The note stays in company memory." : undefined}
+              value={canPersonal && handoff === PERSONAL ? PERSONAL : agent?.id ?? ""}
+              onChange={(e) => setHandoff(e.target.value)}>
+              <option value="">None — save note only</option>
+              {canPersonal && <option value={PERSONAL}>Personal todo (for me)</option>}
+              {active.map((a) => (
+                <option key={a.id} value={a.id}>{a.name}{a.independent ? " (assistant)" : ""}</option>
+              ))}
+            </PickRow>
           </fieldset>
-          {create.error && <p role="alert">{formatErrorMessage(create.error, "Could not save this note.")}</p>}
-          <div className="capture-row capture-footer">
-            <span>{people.params.disambiguation_pending ? "You can confirm names later." : "Saves to Memory / Notes"}</span>
-            <Button type="submit" variant="primary" disabled={!canSave} aria-keyshortcuts="Control+Enter Meta+Enter">
+          <p className="tk-hint">
+            {people.params.disambiguation_pending ? "You can confirm names later." : "Saves to Memory / Notes"}
+          </p>
+          <SheetStub
+            error={create.error ? formatErrorMessage(create.error, "Could not save this note.") : null}
+            out={<Button variant="ghost" disabled={create.isPending} onClick={() => close()}>Close</Button>}
+          >
+            <Button type="submit" form="quick-capture" variant="primary" disabled={!canSave}
+              aria-keyshortcuts="Control+Enter Meta+Enter">
               {create.isPending ? "Saving…" : "Save"}
             </Button>
-          </div>
+          </SheetStub>
         </form>
       )}
     </Sheet>

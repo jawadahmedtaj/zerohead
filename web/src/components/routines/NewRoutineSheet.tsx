@@ -1,4 +1,4 @@
-import { useRef, useState, type FormEvent } from "react";
+import { useId, useRef, useState, type FormEvent } from "react";
 import { useApi } from "../../api/provider";
 import { hasInbox } from "../../api/serverInfo";
 import type { Agent, AgentId, CompanyId, Routine, RoutineNotify, RoutinesCreateParams } from "../../api/types";
@@ -11,9 +11,9 @@ import {
   scheduleOf,
   scheduleProblem,
 } from "../../lib/routines";
-import { Sheet } from "../Sheet";
-import { Pick } from "../agent/AgentLines";
-import { InlineAlert } from "../ui";
+import { Sheet, SheetStub } from "../Sheet";
+import { PickRow } from "../ticket";
+import { Button, Field, Input, Textarea } from "../ui";
 import { VoiceDictateButton } from "../voice/VoiceDictateButton";
 import { ScheduleField } from "./ScheduleField";
 
@@ -84,6 +84,7 @@ function NewRoutineForm({
   const [busy, setBusy] = useState(false);
   const sending = useRef(false);
   const zones = knownZones();
+  const formId = useId();
 
   async function submit(e: FormEvent) {
     e.preventDefault();
@@ -120,10 +121,12 @@ function NewRoutineForm({
   }
 
   return (
-    <form className="routine-form" onSubmit={(e) => void submit(e)}>
-      <div className="routine-field">
-        <div className="voice-field-head">
-          <label className="routine-label" htmlFor="routine-new-title">Title</label>
+    <form id={formId} onSubmit={(e) => void submit(e)}>
+      <Field
+        label="Title"
+        htmlFor="routine-new-title"
+        hint="Each task is called this, with its date."
+        action={
           <VoiceDictateButton
             variant="field"
             inputRef={titleRef}
@@ -134,11 +137,11 @@ function NewRoutineForm({
             label="Dictate title"
             onOpenSettings={onCancel}
           />
-        </div>
-        <input
+        }
+      >
+        <Input
           ref={titleRef}
           id="routine-new-title"
-          className="line-input"
           autoComplete="off"
           placeholder="Morning inbox check"
           value={title}
@@ -146,11 +149,12 @@ function NewRoutineForm({
           disabled={busy}
           autoFocus
         />
-        <span className="routine-hint">Each task is called this, with its date.</span>
-      </div>
-      <div className="routine-field">
-        <div className="voice-field-head">
-          <label className="routine-label" htmlFor="routine-new-instructions">What to do</label>
+      </Field>
+      <Field
+        label="What to do"
+        htmlFor="routine-new-instructions"
+        hint="The description of each task it makes."
+        action={
           <VoiceDictateButton
             variant="field"
             inputRef={instructionsRef}
@@ -161,43 +165,40 @@ function NewRoutineForm({
             label="Dictate instructions"
             onOpenSettings={onCancel}
           />
-        </div>
-        <textarea
+        }
+      >
+        <Textarea
           ref={instructionsRef}
           id="routine-new-instructions"
-          className="line-input line-long routine-long"
-          rows={5}
+          rows={3}
           placeholder="Read new support email, answer what you can, and list the rest for me."
           value={instructions}
           onChange={(e) => setInstructions(e.target.value)}
           disabled={busy}
         />
-        <span className="routine-hint">The description of each task it makes.</span>
-      </div>
-      <label className="routine-field">
-        <span className="routine-label">Agent</span>
-        {agents.length === 0 ? (
-          <span className="routine-hint">Make an agent first: a routine gives its tasks to one.</span>
-        ) : (
-          <Pick value={agent} onChange={(e) => setAgent(e.target.value)} disabled={busy}>
-            {agents.map((a) => (
-              <option key={a.id} value={a.id}>
-                {a.name}
-              </option>
-            ))}
-          </Pick>
-        )}
-      </label>
-      <div className="routine-field">
-        <label className="routine-label" htmlFor="routine-new-when">
-          When
-        </label>
-        <ScheduleField id="routine-new-when" draft={schedule} set={setSchedule} busy={busy} />
-      </div>
-      <label className="routine-field">
-        <span className="routine-label">Time zone</span>
-        <input
-          className="line-input"
+      </Field>
+      {agents.length === 0 ? (
+        <div className="tk-field">
+          <span className="tk-label">Agent</span>
+          <p className="tk-hint">Make an agent first: a routine gives its tasks to one.</p>
+        </div>
+      ) : (
+        <PickRow label="Agent" value={agent} onChange={(e) => setAgent(e.target.value)} disabled={busy}>
+          {agents.map((a) => (
+            <option key={a.id} value={a.id}>
+              {a.name}
+            </option>
+          ))}
+        </PickRow>
+      )}
+      <ScheduleField id="routine-new-when" label="When" draft={schedule} set={setSchedule} busy={busy} />
+      <Field
+        label="Time zone"
+        htmlFor="routine-new-zone"
+        hint="Its times are in this zone, summer time included."
+      >
+        <Input
+          id="routine-new-zone"
           list="routine-zones"
           autoComplete="off"
           value={zone}
@@ -209,40 +210,38 @@ function NewRoutineForm({
             <option key={z} value={z} />
           ))}
         </datalist>
-        <span className="routine-hint">Its times are in this zone, summer time included.</span>
-      </label>
+      </Field>
       {inboxOn ? (
-        <label className="routine-field">
-          <span className="routine-label">Tell me</span>
-          <Pick
-            value={notify}
-            onChange={(e) => setNotify(e.target.value as RoutineNotify)}
-            disabled={busy}
-          >
-            {ROUTINE_NOTIFY_OPTIONS.map((opt) => (
-              <option key={opt.value} value={opt.value}>
-                {opt.label}
-              </option>
-            ))}
-          </Pick>
-          <span className="routine-hint">
-            {ROUTINE_NOTIFY_OPTIONS.find((opt) => opt.value === notify)?.hint}
-          </span>
-        </label>
+        <PickRow
+          label="Tell me"
+          hint={ROUTINE_NOTIFY_OPTIONS.find((opt) => opt.value === notify)?.hint}
+          value={notify}
+          onChange={(e) => setNotify(e.target.value as RoutineNotify)}
+          disabled={busy}
+        >
+          {ROUTINE_NOTIFY_OPTIONS.map((opt) => (
+            <option key={opt.value} value={opt.value}>
+              {opt.label}
+            </option>
+          ))}
+        </PickRow>
       ) : null}
-      {error ? <InlineAlert tone="error">{error}</InlineAlert> : null}
-      <p className="routine-hint">
+      <p className="tk-note">
         It makes one task when it is due, never a second while the last one is open, and never more
         than one an hour.
       </p>
-      <div className="routine-acts">
-        <button type="button" className="btn btn-plain" onClick={onCancel} disabled={busy}>
-          Cancel
-        </button>
-        <button type="submit" className="btn btn-main" disabled={busy || agents.length === 0}>
+      <SheetStub
+        error={error}
+        out={
+          <Button variant="ghost" onClick={onCancel} disabled={busy}>
+            Cancel
+          </Button>
+        }
+      >
+        <Button type="submit" form={formId} variant="primary" disabled={busy || agents.length === 0}>
           Create
-        </button>
-      </div>
+        </Button>
+      </SheetStub>
     </form>
   );
 }

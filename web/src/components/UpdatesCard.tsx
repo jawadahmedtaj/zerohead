@@ -14,7 +14,7 @@ import {
 } from "../lib/updates";
 import { useNow } from "../lib/useNow";
 import { ReleaseNotesView } from "./ReleaseNotesView";
-import { Sheet } from "./Sheet";
+import { Sheet, SheetStub } from "./Sheet";
 import { Button, Card } from "./ui";
 
 const MODES: UpdateMode[] = ["off", "notify", "auto"];
@@ -207,40 +207,31 @@ export function UpdatesCard() {
               }}
               title={`Update zerohead to ${current.available}?`}
             >
-              <div className="space-y-4">
-                <p className="text-sm text-[var(--text-secondary)]">
-                  zerohead downloads {current.available}, holds new runs until the runs going end
-                  (none is cut short), and restarts.
-                </p>
-                <div
-                  data-testid="updates-confirm-notes"
-                  className="max-h-60 overflow-y-auto rounded-lg border border-[var(--border)] bg-[var(--surface-subtle)] p-3"
-                >
-                  <ReleaseNotesView entries={availableNotes} />
-                </div>
-                <div className="flex flex-wrap items-center gap-2">
-                  <Button
-                    variant="primary"
-                    size="sm"
-                    disabled={busy}
-                    onClick={() => {
-                      setConfirmOpen(false);
-                      void once(() => apply.mutateAsync());
-                    }}
-                  >
-                    Update now
-                  </Button>
-                  <Button
-                    variant="ghost"
-                    size="sm"
-                    autoFocus
-                    disabled={busy}
-                    onClick={() => setConfirmOpen(false)}
-                  >
+              <p className="tk-say">
+                zerohead downloads {current.available}, holds new runs until the runs going end
+                (none is cut short), and restarts.
+              </p>
+              <div data-testid="updates-confirm-notes" className="tk-part">
+                <ReleaseNotesView entries={availableNotes} />
+              </div>
+              <SheetStub
+                out={
+                  <Button variant="ghost" autoFocus disabled={busy} onClick={() => setConfirmOpen(false)}>
                     Go back
                   </Button>
-                </div>
-              </div>
+                }
+              >
+                <Button
+                  variant="primary"
+                  disabled={busy}
+                  onClick={() => {
+                    setConfirmOpen(false);
+                    void once(() => apply.mutateAsync());
+                  }}
+                >
+                  Update now
+                </Button>
+              </SheetStub>
             </Sheet>
           ) : null}
         </>

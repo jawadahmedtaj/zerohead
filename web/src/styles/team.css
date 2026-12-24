@@ -70,9 +70,6 @@ button.tree-row {
   font-weight: 700;
   color: var(--text-secondary);
 }
-.team-delete {
-  margin-left: auto;
-}
 .tree-row[data-depth="1"] {
   padding-left: 30px;
 }
@@ -935,34 +932,8 @@ textarea.line-long {
 .sched-hours {
   width: 5em;
 }
-.routine-form {
-  display: grid;
-  gap: 16px;
-}
-.routine-field {
-  display: grid;
-  gap: 6px;
-}
-.routine-label {
-  font-size: 14px;
-  color: var(--text);
-}
-.routine-hint {
-  margin: 0;
-  font-size: 13px;
-  color: var(--text-muted);
-}
-textarea.routine-long {
-  min-height: 120px;
-}
-.routine-acts {
-  display: flex;
-  justify-content: flex-end;
-  gap: 8px;
-}
 @media (max-width: 639px) {
-  .sched-day,
-  .routine-acts .btn {
+  .sched-day {
     min-height: 44px;
   }
 }

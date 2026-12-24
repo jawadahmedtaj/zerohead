@@ -1,9 +1,11 @@
-import { useState, type FormEvent } from "react";
+import { useId, useState, type FormEvent } from "react";
 import { useDeleteBudget, useSetBudget } from "../../api/hooks";
 import type { AgentId, Budget, CompanyId, TeamId } from "../../api/types";
 import { formatErrorMessage } from "../../lib/errors";
 import { formatMoneyE7, formatPlainDollars, parseDollarsToE7 } from "../../lib/money";
-import { Button, Field, InlineAlert, Input } from "../ui";
+import { SheetStub } from "../Sheet";
+import { Check } from "../ticket";
+import { Button, Field, Input, intoView } from "../ui";
 
 interface FieldErrors {
   limit?: string;
@@ -46,6 +48,8 @@ export function BudgetForm({
   const [formError, setFormError] = useState<string | null>(null);
   const [confirmRemove, setConfirmRemove] = useState(false);
 
+  const formId = useId();
+  const removeNoteId = useId();
   const busy = setBudget.isPending || deleteBudget.isPending;
 
   async function onSubmit(event: FormEvent) {
@@ -101,13 +105,11 @@ export function BudgetForm({
   }
 
   return (
-    <form onSubmit={(e) => void onSubmit(e)} noValidate className="space-y-4">
-      <p className="text-sm text-[var(--text-secondary)]">
+    <form id={formId} onSubmit={(e) => void onSubmit(e)} noValidate>
+      <p className="tk-lead">
         A monthly limit on what {subject} may spend. Months start and end at 00:00 UTC.
         {budget ? ` Now: ${formatMoneyE7(budget.limit_e7)} a month.` : ""}
       </p>
-
-      {formError ? <InlineAlert>{formError}</InlineAlert> : null}
 
       <Field
         label="Monthly limit (dollars)"
@@ -150,23 +152,17 @@ export function BudgetForm({
         />
       </Field>
 
-      <div className="space-y-1.5">
-        <label className="flex min-h-11 items-start gap-2.5 text-sm font-medium text-[var(--text)]">
-          <input
-            type="checkbox"
-            className="mt-0.5 h-5 w-5 shrink-0"
-            checked={hardStop}
-            onChange={(e) => setHardStop(e.target.checked)}
-            disabled={busy}
-          />
-          <span>Stop runs when the limit is reached</span>
-        </label>
-        <p className="text-xs text-[var(--text-muted)]">
-          {hardStop
+      <Check
+        label="Stop runs when the limit is reached"
+        hint={
+          hardStop
             ? "Agents under this budget are held and start no new run until the month rolls over or you raise the limit. A run already going finishes."
-            : "Off: reaching the limit only warns. Nothing is held."}
-        </p>
-      </div>
+            : "Off: reaching the limit only warns. Nothing is held."
+        }
+        checked={hardStop}
+        onChange={(e) => setHardStop(e.target.checked)}
+        disabled={busy}
+      />
 
       <Field
         label="Held back per run (dollars)"
@@ -188,39 +184,59 @@ export function BudgetForm({
         />
       </Field>
 
-      {/* Stays in view while the form scrolls inside the sheet on a short screen. */}
-      <div className="sticky -bottom-4 z-10 -mx-4 flex flex-wrap items-center justify-between gap-2 border-t border-[var(--border)] bg-[var(--surface)] px-4 py-3 sm:-bottom-5 sm:-mx-5 sm:px-5">
-        {budget ? (
-          confirmRemove ? (
-            <div className="flex flex-wrap items-center gap-2">
+      {confirmRemove ? (
+        <>
+          <p id={removeNoteId} ref={intoView} className="tk-say">
+            This removes the monthly limit on what {subject} may spend. Agents it holds can run
+            again. Any other budget still applies.
+          </p>
+          <SheetStub
+            key="remove"
+            error={formError}
+            out={
               <Button
                 variant="ghost"
+                autoFocus
+                aria-describedby={removeNoteId}
                 disabled={busy}
                 onClick={() => setConfirmRemove(false)}
               >
                 Keep budget
               </Button>
-              <Button variant="danger" disabled={busy} onClick={() => void onRemove()}>
-                {deleteBudget.isPending ? "Removing…" : "Confirm remove"}
-              </Button>
-            </div>
-          ) : (
-            <Button variant="ghost" disabled={busy} onClick={() => setConfirmRemove(true)}>
-              Remove budget
+            }
+          >
+            <Button
+              variant="danger"
+              aria-describedby={removeNoteId}
+              disabled={busy}
+              onClick={() => void onRemove()}
+            >
+              {deleteBudget.isPending ? "Removing…" : "Confirm remove"}
             </Button>
-          )
-        ) : (
-          <span />
-        )}
-        <div className="flex items-center gap-2">
-          <Button variant="ghost" disabled={busy} onClick={onDone}>
-            Cancel
-          </Button>
-          <Button type="submit" variant="primary" disabled={busy}>
+          </SheetStub>
+        </>
+      ) : (
+        <SheetStub
+          key="save"
+          error={formError}
+          out={
+            <Button variant="ghost" disabled={busy} onClick={onDone}>
+              Cancel
+            </Button>
+          }
+          more={
+            budget ? (
+              <Button variant="ghost" disabled={busy} onClick={() => setConfirmRemove(true)}>
+                Remove budget
+              </Button>
+            ) : null
+          }
+        >
+          <Button type="submit" form={formId} variant="primary" disabled={busy}>
             {setBudget.isPending ? "Saving…" : budget ? "Save budget" : "Set budget"}
           </Button>
-        </div>
-      </div>
+        </SheetStub>
+      )}
     </form>
   );
 }

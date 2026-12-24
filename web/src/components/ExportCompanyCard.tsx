@@ -6,8 +6,9 @@ import { hasTemplates } from "../api/serverInfo";
 import type { CompaniesExportResult } from "../api/types";
 import { base64ToBytes } from "../lib/bundleArchive";
 import { formatErrorMessage } from "../lib/errors";
-import { Sheet } from "./Sheet";
-import { Button, Card, InlineAlert, LoadingState } from "./ui";
+import { Sheet, SheetStub } from "./Sheet";
+import { Check, Facts } from "./ticket";
+import { Button, Card, LoadingState } from "./ui";
 
 export function ExportCompanyCard() {
   const { activeCompanyId, connection } = useApi();
@@ -124,110 +125,98 @@ export function ExportCompanyCard() {
         title="Export company bundle"
         description="Secrets, API keys, connectors, project paths, and run history stay out."
       >
-        <div className="space-y-4">
-          {error ? <InlineAlert className="text-xs">{error}</InlineAlert> : null}
-
-          {exportCompany.isPending && !preview ? (
-            <LoadingState label="Scanning bundle…" />
-          ) : preview ? (
-            <div className="space-y-3 rounded-xl border border-[var(--border)] bg-[var(--surface-subtle)] p-3.5 text-xs">
-              <div className="space-y-1">
-                <p className="font-semibold text-[var(--text)]">
-                  {preview.preview.company_name} ({preview.filename})
-                </p>
-                <p className="text-[var(--text-secondary)] tabular-nums">
-                  Includes {preview.preview.agents.length} agents ·{" "}
-                  {preview.preview.teams.length} teams · {preview.preview.routines.length} routines
-                  · {preview.preview.budgets.length} budgets · {preview.preview.memory_page_count}{" "}
-                  memory pages
-                </p>
-                <p className="text-[var(--text-muted)] tabular-nums">
-                  Stripped {preview.stripped_counts.secrets_stripped} secret keys ·{" "}
-                  {preview.stripped_counts.connectors_stripped} connectors ·{" "}
-                  {preview.stripped_counts.archived_agents_stripped} archived agents ·{" "}
-                  {preview.stripped_counts.runtime_rows_stripped} runtime rows
-                </p>
-              </div>
-
-              {preview.warnings.length > 0 ? (
-                <div
-                  className="space-y-1.5 rounded-lg border border-[var(--border-strong)] bg-[var(--surface)] p-2.5"
-                  data-testid="export-secret-warnings"
-                >
-                  <p className="flex items-center gap-1.5 font-medium text-[var(--text)]">
-                    <ShieldAlert className="h-3.5 w-3.5 text-[var(--danger)]" aria-hidden="true" />
-                    {preview.warnings.length} potential secret pattern(s) detected
-                  </p>
-                  <ul className="space-y-0.5 text-[var(--text-muted)]">
-                    {preview.warnings.slice(0, 6).map((w, idx) => (
-                      <li key={idx}>
-                        {w.path}:{w.line} ({w.kind})
-                      </li>
-                    ))}
-                  </ul>
-                </div>
-              ) : null}
-            </div>
-          ) : null}
-
-          <div className="flex flex-col gap-2">
-            <label className="line-switch" htmlFor="export-task-templates-switch">
-              <input
-                id="export-task-templates-switch"
-                type="checkbox"
-                checked={includeTaskTemplates}
-                onChange={(e) => setIncludeTaskTemplates(e.target.checked)}
-              />
-              <span className="line-track" aria-hidden="true" />
-              <span className="text-xs text-[var(--text)]">Include starter task templates</span>
-            </label>
-
-            <label className="line-switch" htmlFor="export-handoffs-switch">
-              <input
-                id="export-handoffs-switch"
-                type="checkbox"
-                checked={includeHandoffs}
-                onChange={(e) => setIncludeHandoffs(e.target.checked)}
-              />
-              <span className="line-track" aria-hidden="true" />
-              <span className="text-xs text-[var(--text)]">Include handoff memory pages</span>
-            </label>
-
-            <label className="line-switch" htmlFor="export-strict-switch">
-              <input
-                id="export-strict-switch"
-                type="checkbox"
-                checked={strict}
-                onChange={(e) => setStrict(e.target.checked)}
-              />
-              <span className="line-track" aria-hidden="true" />
-              <span className="text-xs text-[var(--text)]">
-                Block export if anything looks like a secret
-              </span>
-            </label>
-          </div>
-
-          {strictBlocked ? (
-            <p className="text-xs text-[var(--danger)]" data-testid="export-strict-blocked-note">
-              Strict mode blocks download until the secret warnings above are resolved or strict
-              mode is turned off.
+        {exportCompany.isPending && !preview ? (
+          <LoadingState label="Scanning bundle…" />
+        ) : preview ? (
+          <>
+            <p className="tk-say font-semibold">
+              {preview.preview.company_name} ({preview.filename})
             </p>
-          ) : null}
+            <Facts
+              facts={[
+                {
+                  label: "Includes",
+                  long: true,
+                  value: (
+                    <span className="tabular-nums">
+                      {preview.preview.agents.length} agents · {preview.preview.teams.length} teams ·{" "}
+                      {preview.preview.routines.length} routines · {preview.preview.budgets.length}{" "}
+                      budgets · {preview.preview.memory_page_count} memory pages
+                    </span>
+                  ),
+                },
+                {
+                  label: "Stripped",
+                  long: true,
+                  value: (
+                    <span className="tabular-nums">
+                      {preview.stripped_counts.secrets_stripped} secret keys ·{" "}
+                      {preview.stripped_counts.connectors_stripped} connectors ·{" "}
+                      {preview.stripped_counts.archived_agents_stripped} archived agents ·{" "}
+                      {preview.stripped_counts.runtime_rows_stripped} runtime rows
+                    </span>
+                  ),
+                },
+              ]}
+            />
+            {preview.warnings.length > 0 ? (
+              <div className="tk-part" data-testid="export-secret-warnings">
+                <p className="flex items-center gap-1.5 font-medium">
+                  <ShieldAlert className="h-4 w-4 shrink-0" aria-hidden="true" />
+                  {preview.warnings.length} potential secret pattern(s) detected
+                </p>
+                <ul className="mt-1 text-[13px] text-[var(--text-muted)]">
+                  {preview.warnings.slice(0, 6).map((w, idx) => (
+                    <li key={idx}>
+                      {w.path}:{w.line} ({w.kind})
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            ) : null}
+          </>
+        ) : null}
 
-          <div className="flex justify-end gap-2">
+        <Check
+          label="Include starter task templates"
+          checked={includeTaskTemplates}
+          onChange={(e) => setIncludeTaskTemplates(e.target.checked)}
+        />
+        <Check
+          label="Include handoff memory pages"
+          checked={includeHandoffs}
+          onChange={(e) => setIncludeHandoffs(e.target.checked)}
+        />
+        <Check
+          label="Block export if anything looks like a secret"
+          checked={strict}
+          onChange={(e) => setStrict(e.target.checked)}
+        />
+
+        {strictBlocked ? (
+          <p className="tk-note" data-testid="export-strict-blocked-note">
+            Strict mode blocks download until the secret warnings above are resolved or strict mode
+            is turned off.
+          </p>
+        ) : null}
+
+        <SheetStub
+          error={error}
+          out={
             <Button variant="ghost" onClick={() => setOpen(false)}>
               Cancel
             </Button>
-            <Button
-              variant="primary"
-              disabled={exportCompany.isPending || strictBlocked}
-              onClick={() => void handleDownload()}
-            >
-              <Download className="h-3.5 w-3.5" aria-hidden="true" />
-              {exportCompany.isPending ? "Preparing…" : "Download .zerohead.tar.gz"}
-            </Button>
-          </div>
-        </div>
+          }
+        >
+          <Button
+            variant="primary"
+            disabled={exportCompany.isPending || strictBlocked}
+            onClick={() => void handleDownload()}
+          >
+            <Download className="h-3.5 w-3.5" aria-hidden="true" />
+            {exportCompany.isPending ? "Preparing…" : "Download .zerohead.tar.gz"}
+          </Button>
+        </SheetStub>
       </Sheet>
     </Card>
   );

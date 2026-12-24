@@ -407,7 +407,7 @@ for (const size of SIZES) {
       expect(at("Show the raw log")).toBeLessThan(at("Details"));
       // Approve opens the confirmation; nothing is decided by the card.
       await card.getByRole("button", { name: "Approve" }).click();
-      const dialog = page.getByRole("dialog", { name: "Approve this request?" });
+      const dialog = page.getByRole("dialog", { name: "Run the database migration" });
       await expect(dialog.getByRole("button", { name: "Confirm approval" })).toBeVisible();
       await page.keyboard.press("Escape");
       await expect(dialog).toBeHidden();

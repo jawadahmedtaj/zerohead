@@ -604,7 +604,7 @@ describe("One task", () => {
     expect(fold()).not.toHaveTextContent("Finished");
     // Approve opens the app's confirmation; nothing is decided by the card.
     await user.click(within(card).getByRole("button", { name: "Approve" }));
-    const dialog = await screen.findByRole("dialog", { name: "Approve this request?" });
+    const dialog = await screen.findByRole("dialog", { name: "Run the database migration" });
     expect(within(dialog).getByRole("button", { name: "Confirm approval" })).toBeInTheDocument();
   });
 

@@ -1,11 +1,12 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { Link } from "react-router";
 import type { Agent, Team, TeamPlace } from "../api/types";
 import { formatErrorMessage } from "../lib/errors";
 import { agentAboveTeam, teamPath, teamPlaces, teamRowWords } from "../lib/teams";
 import { ConfirmSheet } from "./ConfirmSheet";
-import { Sheet } from "./Sheet";
-import { Field, InlineAlert, Input, Select } from "./ui";
+import { Sheet, SheetStub } from "./Sheet";
+import { PickRow } from "./ticket";
+import { Button, Field, Input } from "./ui";
 
 /** A place in the "Sits under" menu: `top`, `agent:<id>` or `team:<id>`. */
 function placeValue(place: { parent_agent_id?: string | null; parent_team_id?: string | null }): string {
@@ -57,6 +58,7 @@ export function TeamSheet({
   const [busy, setBusy] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const sending = useRef(false);
+  const formId = useId();
 
   useEffect(() => {
     if (!open) return;
@@ -120,7 +122,7 @@ export function TeamSheet({
         }
       >
         <form
-          className="space-y-4"
+          id={formId}
           onSubmit={(event) => {
             event.preventDefault();
             void submit();
@@ -135,60 +137,60 @@ export function TeamSheet({
               onChange={(event) => setName(event.target.value)}
             />
           </Field>
-          <Field
+          <PickRow
             label="Sits under"
-            htmlFor="team-place"
+            id="team-place"
             hint="Everyone in it reports to the nearest agent above it."
+            value={place}
+            onChange={(event) => setPlace(event.target.value)}
           >
-            <Select id="team-place" value={place} onChange={(event) => setPlace(event.target.value)}>
-              <option value="top">You, at the top</option>
-              {places.agents.length > 0 ? (
-                <optgroup label="Under an agent">
-                  {places.agents.map((a) => (
-                    <option key={a.id} value={`agent:${a.id}`}>
-                      {a.name}
-                    </option>
-                  ))}
-                </optgroup>
-              ) : null}
-              {places.teams.length > 0 ? (
-                <optgroup label="Inside a team">
-                  {places.teams.map((t) => (
-                    <option key={t.id} value={`team:${t.id}`}>
-                      {teamPath(t, [...teams])}
-                    </option>
-                  ))}
-                </optgroup>
-              ) : null}
-            </Select>
-          </Field>
+            <option value="top">You, at the top</option>
+            {places.agents.length > 0 ? (
+              <optgroup label="Under an agent">
+                {places.agents.map((a) => (
+                  <option key={a.id} value={`agent:${a.id}`}>
+                    {a.name}
+                  </option>
+                ))}
+              </optgroup>
+            ) : null}
+            {places.teams.length > 0 ? (
+              <optgroup label="Inside a team">
+                {places.teams.map((t) => (
+                  <option key={t.id} value={`team:${t.id}`}>
+                    {teamPath(t, [...teams])}
+                  </option>
+                ))}
+              </optgroup>
+            ) : null}
+          </PickRow>
           {team && budget ? (
-            <p className="text-sm text-[var(--text-secondary)]">
+            <p className="tk-say text-[var(--text-secondary)]">
               <span>{budget}</span>{" "}
-              <Link to="/budgets" className="font-medium text-[var(--accent-text)] underline underline-offset-2">
+              <Link to="/budgets" className="tk-link text-[var(--text)]">
                 {budget.startsWith("No budget") ? "Set one in Spending" : "Change it in Spending"}
               </Link>
             </p>
           ) : null}
-          {error ? <InlineAlert className="text-sm">{error}</InlineAlert> : null}
-          <div className="slip-acts">
-            <button type="submit" className="btn btn-main" disabled={busy}>
+          <SheetStub
+            error={error}
+            out={
+              <Button variant="ghost" disabled={busy} onClick={onClose}>
+                Cancel
+              </Button>
+            }
+            more={
+              team ? (
+                <Button variant="ghost" disabled={busy} onClick={() => setDeleting(true)}>
+                  Delete team
+                </Button>
+              ) : null
+            }
+          >
+            <Button type="submit" form={formId} variant="primary" disabled={busy}>
               {team ? "Save" : "Create team"}
-            </button>
-            <button type="button" className="btn btn-plain" disabled={busy} onClick={onClose}>
-              Cancel
-            </button>
-            {team ? (
-              <button
-                type="button"
-                className="btn btn-plain team-delete"
-                disabled={busy}
-                onClick={() => setDeleting(true)}
-              >
-                Delete team
-              </button>
-            ) : null}
-          </div>
+            </Button>
+          </SheetStub>
         </form>
       </Sheet>
       {team ? (
@@ -197,6 +199,7 @@ export function TeamSheet({
           title={`Delete ${team.name}?`}
           body={deleteWords(team.name, members.length, inner.length, whoAbove)}
           action="Delete team"
+          calm
           onConfirm={async () => {
             await onDelete(team);
             setDeleting(false);

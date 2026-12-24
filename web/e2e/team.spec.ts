@@ -139,7 +139,7 @@ for (const size of SIZES) {
       await shoot(page, size, "agent-held");
       await page.locator("#agent-new-task").fill("Check invoice layout");
       await page.locator("#agent-new-task").press("Enter");
-      await expect(page.locator(".home-dock").getByRole("status")).toContainText("given to Bo.");
+      await expect(page.locator(".home-dock .dock-note")).toContainText("given to Bo.");
 
       // ---- Memory, with a change from a low-trust agent waiting ----
       await expect

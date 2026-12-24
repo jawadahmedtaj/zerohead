@@ -9,6 +9,8 @@ export interface ModelPickerValue {
 }
 
 export interface ModelPickerProps {
+  /** The field for a model of the owner's own: a boxed one unless the caller's fields have no box. */
+  otherClassName?: string;
   id: string;
   label: string;
   models: readonly ModelOption[];
@@ -67,6 +69,7 @@ export function ModelPicker({
   onModelAndEffortChange,
   ariaInvalid,
   ariaDescribedBy,
+  otherClassName = "line-input line-mono",
 }: ModelPickerProps) {
   const visibleModels = useMemo(
     () => (filterOption ? models.filter((m) => filterOption(m.id)) : [...models]),
@@ -86,7 +89,7 @@ export function ModelPicker({
         </label>
         <input
           id={`${id}-other`}
-          className="line-input line-mono"
+          className={otherClassName}
           type="text"
           placeholder={placeholder}
           autoComplete="off"

@@ -258,6 +258,9 @@
   --pine-current: #29574c;
   --pine-water: #8cd7be;
   --pine-light: #ffce91;
+  /* The sky of a dialog's picture in Alpine, and the one behind what stops or goes. */
+  --pine-sky: #e9efe0;
+  --pine-sky-calm: #8fa79d;
   --sun: #e85a30;
   --font-title: "Newsreader", Georgia, serif;
   --font-body: "Figtree", system-ui, sans-serif;
@@ -288,6 +291,69 @@
  * plain text. Every "-soft" fill is the see-through current fill.
  */
 :root {
+  --bg: var(--page);
+  --surface: var(--raised);
+  --surface-sidebar: var(--side);
+  --surface-subtle: var(--hover);
+  --surface-hover: var(--hover);
+  --border: var(--line);
+  --border-strong: var(--field-line);
+
+  --accent: var(--text);
+  --accent-text: var(--text);
+  --accent-soft: var(--current);
+  --accent-solid: var(--action);
+  --accent-solid-hover: var(--action-hover);
+  --accent-solid-text: var(--action-text);
+  --accent-hover: var(--action-hover);
+
+  --warning: var(--light);
+  --warning-soft: var(--current);
+  --danger: var(--text);
+  --danger-soft: var(--current);
+  --success: var(--text-secondary);
+  --success-soft: var(--current);
+}
+
+/*
+ * A dialog's paper (DESIGN.md, "Dialogs"). Classic uses the theme's own raised surface. Alpine uses
+ * pine in both themes, so inside it every role is a pine one. The names above are said again,
+ * because a name set on the root keeps the root's colour.
+ */
+[data-paper="ticket"] {
+  --ticket-sky: color-mix(in srgb, var(--text) 20%, var(--raised));
+  --ticket-sky-calm: var(--ticket-sky);
+}
+@media (prefers-color-scheme: light) {
+  :root:not([data-theme="dark"]) [data-paper="ticket"] {
+    --ticket-sky: color-mix(in srgb, var(--text) 9%, var(--raised));
+  }
+}
+:root[data-theme="light"] [data-paper="ticket"] {
+  --ticket-sky: color-mix(in srgb, var(--text) 9%, var(--raised));
+}
+:root[data-design="alpine"] [data-paper="ticket"] {
+  color-scheme: dark;
+
+  --ticket-sky: var(--pine-sky);
+  --ticket-sky-calm: var(--pine-sky-calm);
+
+  --page: var(--pine);
+  --side: var(--pine);
+  --raised: var(--pine);
+  --hover: var(--pine-current);
+  --current: var(--pine-current);
+  --line: var(--pine-current);
+  --text: var(--pine-text);
+  --text-secondary: var(--pine-text);
+  --text-muted: var(--pine-muted);
+  --water: var(--pine-water);
+  --light: var(--pine-light);
+  --action: var(--pine-text);
+  --action-text: var(--pine);
+  --action-hover: var(--pine-muted);
+  --field-line: var(--pine-muted);
+
   --bg: var(--page);
   --surface: var(--raised);
   --surface-sidebar: var(--side);

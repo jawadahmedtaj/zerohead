@@ -9,7 +9,7 @@ import { formatErrorMessage } from "../lib/errors";
 import { formatRelativeTime } from "../lib/format";
 import { listRouteForDetailPath } from "../lib/routes";
 import { AddComputerSheet } from "./AddComputerSheet";
-import { Sheet } from "./Sheet";
+import { Sheet, SheetStub } from "./Sheet";
 import { Button, Card, ErrorState, Field, InlineAlert, Input, LoadingState } from "./ui";
 
 /**
@@ -260,9 +260,9 @@ export function OtherComputersCard() {
         title="Rename computer"
       >
         <form
+          id="rename-remote"
           onSubmit={(event) => void handleRename(event)}
           onKeyDown={preventRepeatActivate}
-          className="space-y-4"
         >
           <Field label="Name" htmlFor="rename-remote-name" error={renameError}>
             <Input
@@ -274,18 +274,23 @@ export function OtherComputersCard() {
               autoFocus
             />
           </Field>
-          <div className="flex justify-end gap-2">
-            <Button
-              variant="ghost"
-              onClick={() => setRenaming(null)}
-              disabled={renameBusy}
-            >
-              Cancel
-            </Button>
-            <Button type="submit" variant="primary" disabled={renameBusy}>
+          <SheetStub
+            out={
+              <Button
+                variant="ghost"
+                onClick={() => {
+                  setRenaming(null);
+                  setRenameError(null);
+                }}
+              >
+                Cancel
+              </Button>
+            }
+          >
+            <Button type="submit" form="rename-remote" variant="primary" disabled={renameBusy}>
               {renameBusy ? "Saving…" : "Save name"}
             </Button>
-          </div>
+          </SheetStub>
         </form>
       </Sheet>
     </>

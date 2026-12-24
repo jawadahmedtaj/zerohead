@@ -130,8 +130,8 @@ async function createTaskForAda(page: Page, vp: Viewport, title: string) {
   await openSection(page, vp.isPhone, "Tasks");
   await openNewTaskForm(page);
   const dialog = page.getByRole("dialog");
-  await dialog.getByLabel("Title").fill(title);
-  await dialog.getByLabel("Description").fill("Use Gmail through Composio.");
+  await dialog.getByLabel("Title", { exact: true }).fill(title);
+  await dialog.getByLabel("Description", { exact: true }).fill("Use Gmail through Composio.");
   await dialog.getByLabel("Assignee", { exact: true }).selectOption({ label: "Ada — Ops Lead" });
   await dialog.getByText("More options").click();
   await dialog.getByLabel("Project", { exact: true }).selectOption({ label: "Ops" });

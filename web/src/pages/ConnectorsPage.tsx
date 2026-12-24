@@ -21,7 +21,7 @@ import {
 } from "../api/serverInfo";
 import type { CompanyId, Connector } from "../api/types";
 import { AddConnectorForm } from "../components/connectors/AddConnectorForm";
-import { Sheet } from "../components/Sheet";
+import { Sheet, SheetStub } from "../components/Sheet";
 import {
   Button,
   EmptyState,
@@ -426,10 +426,22 @@ export function ConnectorsPage() {
               });
             }}
           />
-        ) : presetsQuery.isError ? (
-          <ErrorState message={formatErrorMessage(presetsQuery.error, "Could not load presets.")} />
         ) : (
-          <LoadingState label="Loading presets…" />
+          <>
+            {presetsQuery.isError ? null : <LoadingState label="Loading presets…" />}
+            <SheetStub
+              error={
+                presetsQuery.isError
+                  ? formatErrorMessage(presetsQuery.error, "Could not load presets.")
+                  : null
+              }
+              out={
+                <Button variant="ghost" onClick={() => setAdding(false)}>
+                  Cancel
+                </Button>
+              }
+            />
+          </>
         )}
       </Sheet>
     </div>

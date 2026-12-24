@@ -367,7 +367,10 @@ describe("Home", () => {
       },
     });
     await user.click(await screen.findByRole("button", { name: "Approve" }));
-    const dialog = await screen.findByRole("dialog", { name: "Approve this request?" });
+    const dialog = await screen.findByRole("dialog", { name: "Run step ap-1" });
+    // The agent's words are the title; the app says under it what kind of request it is.
+    expect(dialog).toHaveAccessibleDescription("Approve this request? Ada asks for your approval");
+    expect(within(dialog).getByText("Ada asks for your approval")).not.toHaveClass("sr-only");
     expect(within(dialog).getByText("It changes the database.")).toBeInTheDocument();
     expect(calls.some((c) => c.method === "approvals.decide")).toBe(false);
     await user.type(within(dialog).getByLabelText("Reason (optional)"), "Backups are fine");
@@ -397,7 +400,7 @@ describe("Home", () => {
       },
     });
     await user.click(await screen.findByRole("button", { name: "Approve" }));
-    const dialog = await screen.findByRole("dialog", { name: "Approve this request?" });
+    const dialog = await screen.findByRole("dialog", { name: "Run step ap-1" });
     await user.click(within(dialog).getByRole("button", { name: "Back" }));
     await user.click(within(dialog).getByRole("button", { name: "Reject" }));
     await user.click(within(dialog).getByRole("button", { name: "Confirm rejection" }));

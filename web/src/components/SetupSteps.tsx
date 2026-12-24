@@ -7,7 +7,8 @@ import { readStorage, writeStorage } from "../api/storage";
 import type { CompanyId } from "../api/types";
 import { setupSteps, type SetupStep } from "../lib/agentsState";
 import { browserPushEnv, readPushState, type PushBrowser } from "../lib/push";
-import { Sheet } from "./Sheet";
+import { Sheet, SheetStub } from "./Sheet";
+import { Button } from "./ui";
 
 /** The owner said "not now" to notifications, in this browser. */
 export const NOTIFICATIONS_DISMISSED_KEY = "zerohead.setup.notifications_dismissed";
@@ -81,28 +82,29 @@ export function SetupSheet({
       open={open}
       onOpenChange={onOpenChange}
       title="Setup"
+      tone="big"
       description={
         steps.length === 3
           ? "Three first steps. Each is done once it exists."
           : "Four first steps. Each is done once it exists."
       }
     >
-      <ul className="divide-y divide-[var(--border)]">
+      <ul className="tk-list">
         {steps.map((step) => (
-          <li key={step.key} className="flex min-h-12 flex-wrap items-center gap-3 py-2 text-sm">
+          <li key={step.key}>
             {step.done ? (
               <CheckCircle2 className="h-4 w-4 shrink-0 text-[var(--text-secondary)]" aria-hidden="true" />
             ) : (
               <Circle className="h-4 w-4 shrink-0 text-[var(--text-muted)]" aria-hidden="true" />
             )}
-            <span className={`min-w-0 flex-1 ${step.done ? "text-[var(--text-muted)]" : "text-[var(--text)]"}`}>
+            <span className={`min-w-0 flex-1 ${step.done ? "" : "basis-40"} ${step.done ? "text-[var(--text-muted)]" : "text-[var(--text)]"}`}>
               {step.label}
               <span className="sr-only">{step.done ? ", done" : ", not done yet"}</span>
             </span>
             {step.done ? (
               <span className="text-xs text-[var(--text-muted)]">Done</span>
             ) : (
-              <span className="flex items-center gap-1">
+              <span className="ml-auto flex items-center gap-1">
                 {step.key === "notifications" ? (
                   <button
                     type="button"
@@ -125,6 +127,13 @@ export function SetupSheet({
           </li>
         ))}
       </ul>
+      <SheetStub
+        out={
+          <Button variant="ghost" autoFocus onClick={() => onOpenChange(false)}>
+            Close
+          </Button>
+        }
+      />
     </Sheet>
   );
 }

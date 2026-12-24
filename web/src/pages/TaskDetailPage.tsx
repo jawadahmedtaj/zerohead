@@ -1338,6 +1338,7 @@ export function TaskDetailPage() {
         title={`Stop ${stopping ? nameOf(stopping.agent_id) : "the agent"}'s run?`}
         body="It ends now. What it changed so far stays."
         action="Stop the run"
+        calm
         onConfirm={async () => {
           if (!stopping) return;
           await cancelRun.mutateAsync({ company_id: companyId, run_id: stopping.id });

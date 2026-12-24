@@ -53,7 +53,7 @@ import { visibleMoreItems } from "./MoreMenu";
 import { OperatorPanel } from "./operator/OperatorPanel";
 import { useOperatorSession } from "./operator/useOperatorSession";
 import { QuickCaptureSheet } from "./capture/QuickCaptureSheet";
-import { Sheet } from "./Sheet";
+import { CommandSheet } from "./CommandSheet";
 import { TaskCreateSheet } from "./TaskCreateForm";
 
 const RECALL_DEBOUNCE_MS = 180;
@@ -1163,7 +1163,7 @@ export function WorkspaceBar({
         <QuickCaptureSheet key={companyId} companyId={companyId} agents={agents} close={close} />
       )}
       {dialog === "search" ? (
-        <Sheet
+        <CommandSheet
           open
           size={drawerMode === "operator" ? "lg" : "md"}
           title={drawerMode === "operator" ? "Ask or plan" : "Search workspace"}
@@ -1224,7 +1224,7 @@ export function WorkspaceBar({
               {renderLocalResults()}
             </div>
           )}
-        </Sheet>
+        </CommandSheet>
       ) : null}
       {dialog === "task" && companyId ? (
         <WorkspaceTask companyId={companyId} agents={agents} tasks={tasks} close={close} />

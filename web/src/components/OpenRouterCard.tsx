@@ -209,6 +209,7 @@ export function OpenRouterCard() {
         title="Remove the OpenRouter key?"
         body="Agents using OpenRouter will wait until you add a key again."
         action="Remove key"
+        calm
         onClose={() => setConfirmRemove(false)}
         onConfirm={async () => {
           await removeKey.mutateAsync();
