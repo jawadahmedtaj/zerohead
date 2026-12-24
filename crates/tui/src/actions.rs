@@ -468,6 +468,31 @@ pub(crate) fn source_note_line(external: &zerohead_core::ExternalAction) -> Opti
 /// The once-only sentence from the app's external-action card.
 pub(crate) const EXTERNAL_ONCE_ONLY: &str = "Approving lets this one call run, once, with exactly these arguments. A call with any other arguments needs a new approval.";
 
+/// Words a bot wants to send out of a thread. The whole text is in `arguments_summary`.
+pub(crate) fn is_thread_words(external: &zerohead_core::ExternalAction) -> bool {
+    external.connector_id.as_str() == "__thread__"
+}
+
+/// What an approved outside call does, in the app's words.
+pub(crate) fn external_line(external: &zerohead_core::ExternalAction) -> String {
+    let (tool, to) = (&external.tool, &external.connector_name);
+    if !is_thread_words(external) {
+        format!("Calls {tool} on {to}.")
+    } else if tool == "report_up" {
+        format!("Sends a report from a thread to {to}.")
+    } else {
+        format!("Writes a comment from a thread on {to}.")
+    }
+}
+
+pub(crate) fn external_once_only(external: &zerohead_core::ExternalAction) -> &'static str {
+    if is_thread_words(external) {
+        "Only this text is sent, once. What else is said in the thread stays in it."
+    } else {
+        EXTERNAL_ONCE_ONLY
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct ApproveDialog {
     pub company_id: CompanyId,

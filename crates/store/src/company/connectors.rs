@@ -1235,11 +1235,14 @@ mod tests {
         assert!(!created && again.id == pending.id);
         // Pending, it authorises nothing, and nothing can claim it.
         let find = |digest: &str| {
-            db.usable_external_approval(&agent, connector.id.as_str(), "echo", digest, None)
+            db.usable_external_approval(&agent, &run, connector.id.as_str(), "echo", digest, None)
                 .unwrap()
         };
         assert!(find(&ext.arguments_digest).is_none());
-        assert!(!db.claim_external_approval(&pending.id, &agent).unwrap());
+        assert!(
+            !db.claim_external_approval(&pending.id, &agent, &run)
+                .unwrap()
+        );
 
         decide(&db, &pending.id, ApprovalDecision::Approved);
         assert!(
@@ -1252,6 +1255,7 @@ mod tests {
         assert!(
             db.usable_external_approval(
                 &agent,
+                &run,
                 connector.id.as_str(),
                 "echo",
                 &ext.arguments_digest,
@@ -1263,6 +1267,7 @@ mod tests {
         assert!(
             db.usable_external_approval(
                 &AgentId::from("someone else"),
+                &run,
                 connector.id.as_str(),
                 "echo",
                 &ext.arguments_digest,
@@ -1273,12 +1278,12 @@ mod tests {
         );
         // Another agent cannot spend it, and trying leaves it usable.
         assert!(
-            !db.claim_external_approval(&found, &AgentId::from("someone else"))
+            !db.claim_external_approval(&found, &AgentId::from("someone else"), &run)
                 .unwrap()
         );
         assert!(find(&ext.arguments_digest).is_some());
-        assert!(db.claim_external_approval(&found, &agent).unwrap());
-        assert!(!db.claim_external_approval(&found, &agent).unwrap());
+        assert!(db.claim_external_approval(&found, &agent, &run).unwrap());
+        assert!(!db.claim_external_approval(&found, &agent, &run).unwrap());
         assert!(find(&ext.arguments_digest).is_none(), "spent");
         let spent = db.get_approval(&found).unwrap();
         assert!(spent.external.unwrap().used_at.is_some());
@@ -1299,7 +1304,10 @@ mod tests {
             db.get_approval(&rejected.id).unwrap().status,
             ApprovalStatus::Rejected
         );
-        assert!(!db.claim_external_approval(&rejected.id, &agent).unwrap());
+        assert!(
+            !db.claim_external_approval(&rejected.id, &agent, &run)
+                .unwrap()
+        );
 
         let expired = ask(&db, &agent, &run, &external(&connector, &agent, "e")).0;
         decide(&db, &expired.id, ApprovalDecision::Approved);
@@ -1312,11 +1320,21 @@ mod tests {
                 ],
             )
             .unwrap();
-        assert!(!db.claim_external_approval(&expired.id, &agent).unwrap());
         assert!(
-            db.usable_external_approval(&agent, connector.id.as_str(), "echo", "digest-e", None)
+            !db.claim_external_approval(&expired.id, &agent, &run)
                 .unwrap()
-                .is_none()
+        );
+        assert!(
+            db.usable_external_approval(
+                &agent,
+                &run,
+                connector.id.as_str(),
+                "echo",
+                "digest-e",
+                None
+            )
+            .unwrap()
+            .is_none()
         );
 
         let retired = ask(&db, &agent, &run, &external(&connector, &agent, "x")).0;
@@ -1330,13 +1348,19 @@ mod tests {
             },
         )
         .unwrap();
-        assert!(!db.claim_external_approval(&retired.id, &agent).unwrap());
+        assert!(
+            !db.claim_external_approval(&retired.id, &agent, &run)
+                .unwrap()
+        );
 
         // A pending one is retired too, and a fresh request is a new approval.
         let pending = ask(&db, &agent, &run, &external(&connector, &agent, "p")).0;
         db.delete_connector(&connector.id).unwrap();
         decide(&db, &pending.id, ApprovalDecision::Approved);
-        assert!(!db.claim_external_approval(&pending.id, &agent).unwrap());
+        assert!(
+            !db.claim_external_approval(&pending.id, &agent, &run)
+                .unwrap()
+        );
     }
 
     #[test]
@@ -1359,8 +1383,8 @@ mod tests {
                     .map(|_| {
                         let db = db.clone();
                         let id = approval.id.clone();
-                        let agent = agent.clone();
-                        scope.spawn(move || db.claim_external_approval(&id, &agent).unwrap())
+                        let (agent, run) = (agent.clone(), run.clone());
+                        scope.spawn(move || db.claim_external_approval(&id, &agent, &run).unwrap())
                     })
                     .collect();
                 handles
@@ -1476,7 +1500,10 @@ mod tests {
             )
             .unwrap();
         assert_eq!(updated.composio.as_ref().unwrap().version, "20260201_00");
-        assert!(!db.claim_external_approval(&approval.id, &agent).unwrap());
+        assert!(
+            !db.claim_external_approval(&approval.id, &agent, &run)
+                .unwrap()
+        );
 
         // Monthly usage increments atomically.
         assert_eq!(db.get_composio_usage("2026-12").unwrap(), 0);

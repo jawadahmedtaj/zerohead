@@ -195,6 +195,15 @@ pub(crate) enum AgentAction {
     },
     /// List the skills you and the teams you lead or contain have (`skill_list`).
     Skills,
+    /// Search the older messages of the conversation you are in (`chat_search`).
+    ChatSearch {
+        query: String,
+        /// The seq of the last message you were given, for the ones before it.
+        #[arg(long)]
+        before: Option<i64>,
+        #[arg(long)]
+        limit: Option<u32>,
+    },
     /// Interact with the company's governed managed browser (`browser_*`).
     Browser {
         #[command(subcommand)]
@@ -1395,6 +1404,20 @@ fn outcome(action: AgentAction) -> Result<String, String> {
             RunAction::Cancel { run_id } => ("run_cancel".into(), json!({"run_id": run_id})),
         },
         AgentAction::Skills => ("skill_list".into(), json!({})),
+        AgentAction::ChatSearch {
+            query,
+            before,
+            limit,
+        } => {
+            let mut arguments = json!({"query": query});
+            if let Some(before) = before {
+                arguments["before"] = json!(before);
+            }
+            if let Some(limit) = limit {
+                arguments["limit"] = json!(limit);
+            }
+            ("chat_search".into(), arguments)
+        }
         AgentAction::Browser { action } => browser_action_to_tool(action),
         AgentAction::McpStdio => unreachable!("handled in run()"),
     };

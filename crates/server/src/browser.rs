@@ -2018,7 +2018,14 @@ async fn run_approval(
             .company(&check_ctx.company_id)
             .map_err(|e| e.to_string())?;
         let approval = match db.get_approval(&check_id) {
-            Ok(a) if a.agent_id == check_ctx.agent_id => a,
+            Ok(a)
+                if a.agent_id == check_ctx.agent_id
+                    && db
+                        .approval_is_of_run(&check_id, &check_ctx.run_id)
+                        .map_err(|e| e.to_string())? =>
+            {
+                a
+            }
             _ => return Err("There is no approval of yours with that id.".to_owned()),
         };
         if approval.task_id != check_ctx.task_id {
@@ -2099,12 +2106,11 @@ async fn claim_page_approval(
     approval_id: ApprovalId,
     tool: &str,
 ) -> Result<(), String> {
-    let company_id = context.company_id.clone();
     let engine = state.engine.clone();
-    let agent_id = context.agent_id.clone();
     let claim_id = approval_id.clone();
+    let claim_context = context.clone();
     let claimed = tokio::task::spawn_blocking(move || {
-        engine.claim_external_approval(&company_id, &claim_id, &agent_id)
+        engine.claim_external_approval(&claim_context, &claim_id)
     })
     .await
     .map_err(|e| format!("internal error: {e}"))?
@@ -2294,16 +2300,14 @@ async fn enforce_governance(
             let digest = digest();
             // If an unused approved approval already matches this exact call, claim & execute it.
             let check_state = state.clone();
-            let cid = context.company_id.clone();
-            let aid = context.agent_id.clone();
+            let check_context = context.clone();
             let tool_owned = tool_name.to_owned();
             let digest_for_check = digest.clone();
             let existing = tokio::task::spawn_blocking(move || {
                 check_state
                     .engine
                     .usable_external_approval(
-                        &cid,
-                        &aid,
+                        &check_context,
                         BROWSER_APPROVAL_CONNECTOR_ID,
                         &tool_owned,
                         &digest_for_check,

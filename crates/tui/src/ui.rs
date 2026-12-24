@@ -13,7 +13,7 @@ use zerohead_core::{AgentId, Run, RunStatus, Task};
 
 use crate::actions::{
     AcknowledgeDialog, ApproveDialog, ApproveFocus, BudgetDialog, BudgetFocus, ConfirmFocus,
-    Dialog, EXTERNAL_ONCE_ONLY, TaskCreateDialog, TaskCreateFocus, task_kind_label,
+    Dialog, TaskCreateDialog, TaskCreateFocus, external_line, external_once_only, task_kind_label,
     task_priority_label, task_status_label,
 };
 use crate::state::{
@@ -988,7 +988,7 @@ fn push_need_card(
             let where_text = if let Some(req) = &tracker_req {
                 format!("{} ", crate::trackers::tracker_write_summary(req))
             } else if let Some(ext) = &approval.external {
-                format!("Calls {} on {}. ", ext.tool, ext.connector_name)
+                format!("{} ", external_line(ext))
             } else if let Some(hire) = &approval.hire {
                 format!(
                     "Wants to hire {}, {}, on {}. ",
@@ -1735,7 +1735,7 @@ fn render_approve_dialog(
     } else if let Some(ext) = dialog.approval.external.as_ref() {
         push_text(
             &mut body,
-            &format!("Calls {} on {}.", ext.tool, ext.connector_name),
+            &external_line(ext),
             padded.width,
             Style::default().fg(palette.text_secondary),
         );
@@ -1749,7 +1749,11 @@ fn render_approve_dialog(
         }
         push_text(
             &mut body,
-            "Arguments, as the agent gave them (secrets removed, long values cut)",
+            if crate::actions::is_thread_words(ext) {
+                "The whole text"
+            } else {
+                "Arguments, as the agent gave them (secrets removed, long values cut)"
+            },
             padded.width,
             Style::default().fg(palette.text_muted),
         );
@@ -1824,9 +1828,9 @@ fn render_approve_dialog(
         )
     };
     let mut pinned: Vec<Line<'static>> = Vec::new();
-    if dialog.approval.external.is_some() {
+    if let Some(external) = &dialog.approval.external {
         pinned.push(Line::from(Span::styled(
-            EXTERNAL_ONCE_ONLY,
+            external_once_only(external),
             Style::default().fg(palette.text_muted),
         )));
     }
@@ -1983,8 +1987,9 @@ fn render_approve_dialog(
     }
 
     let mut pinned_rows = 0u16;
-    if dialog.approval.external.is_some() {
-        pinned_rows = pinned_rows.saturating_add(text_rows(EXTERNAL_ONCE_ONLY, padded.width));
+    if let Some(external) = &dialog.approval.external {
+        pinned_rows =
+            pinned_rows.saturating_add(text_rows(external_once_only(external), padded.width));
     }
     if dialog.counted_decision_line().is_some() {
         pinned_rows = pinned_rows.saturating_add(1);

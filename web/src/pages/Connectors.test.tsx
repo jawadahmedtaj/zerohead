@@ -12,6 +12,8 @@ import type {
 } from "../api/types";
 import { ExternalActionCard } from "../components/connectors/ExternalActionCard";
 import { AgentConnectorsCard } from "../components/connectors/AgentConnectorsCard";
+import { approvalAsk } from "../lib/approvals";
+import { externalLine } from "../lib/connectors";
 import { ADA, renderInShell, RpcFailure } from "../test/harness";
 import { ApprovalDetailPage } from "./ApprovalDetailPage";
 import { ApprovalsPage } from "./ApprovalsPage";
@@ -624,6 +626,30 @@ describe("ExternalActionCard", () => {
     card(path);
     expect(screen.queryByText("Source note")).toBeNull();
     expect(screen.queryByRole("link")).toBeNull();
+  });
+
+  it("shows a text that leaves a thread whole, and in plain words", () => {
+    const approval = externalApproval();
+    const text = "review: The party\n\nBalloons are booked.";
+    approval.external = {
+      ...approval.external!,
+      connector_id: "__thread__",
+      connector_name: "Tim",
+      tool: "report_up",
+      exposed_name: "report_up",
+      arguments_summary: text,
+    };
+    render(<MemoryRouter><ExternalActionCard approval={approval} /></MemoryRouter>);
+    const card = screen.getByTestId("external-action");
+    expect(card).toHaveTextContent("This text will leave its thread");
+    expect(card).toHaveTextContent("Goes to Tim");
+    expect(screen.getByTestId("external-arguments").textContent).toBe(text);
+    expect(card).not.toHaveTextContent(/tool|connector|report_up/i);
+    expect(externalLine(approval.external)).toBe("Sends a report from a thread to Tim.");
+    expect(approvalAsk(approval)).toMatchObject({
+      reason: "It sends a report from a thread to Tim.",
+      command: text,
+    });
   });
 });
 

@@ -20,6 +20,29 @@ pub(crate) struct Present {
     pub wait_for_owner: bool,
 }
 
+impl Present {
+    /// The tasks a card names. What is said in another conversation is not shown on a card either.
+    pub fn block_tasks(&self) -> Vec<TaskId> {
+        match &self.block {
+            UiBlockPayload::EntitySnapshot { refs, .. } => refs
+                .iter()
+                .filter_map(|named| match named {
+                    EntityRef::Task { id } => Some(id.clone()),
+                    _ => None,
+                })
+                .collect(),
+            UiBlockPayload::ActionProposal { operations, .. } => operations
+                .iter()
+                .filter_map(|operation| match operation {
+                    ProposedAction::UpdateTask { task_id, .. } => Some(task_id.clone()),
+                    _ => None,
+                })
+                .collect(),
+            _ => Vec::new(),
+        }
+    }
+}
+
 pub(crate) fn present(
     state: &AppState,
     db: &CompanyDb,

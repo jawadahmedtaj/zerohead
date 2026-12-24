@@ -1164,9 +1164,8 @@ async fn run_call(
         Some((approval_id, external)) => {
             let request = gateway_request(&external);
             let claim_state = state.clone();
-            let company_id = context.company_id.clone();
             let claim_id = approval_id.clone();
-            let claim_agent = context.agent_id.clone();
+            let claim_context = context.clone();
             let report = gateway
                 .call_approved(
                     &access,
@@ -1175,11 +1174,9 @@ async fn run_call(
                         // One atomic statement. A store that cannot be written is "not
                         // claimed", and then nothing is sent.
                         tokio::task::spawn_blocking(move || {
-                            claim_state.engine.claim_external_approval(
-                                &company_id,
-                                &claim_id,
-                                &claim_agent,
-                            )
+                            claim_state
+                                .engine
+                                .claim_external_approval(&claim_context, &claim_id)
                         })
                         .await
                         .map(|claimed| claimed.unwrap_or(false))
@@ -1329,7 +1326,7 @@ async fn run_call(
 
 /// Why `approval_run` refuses, in the agent's words. An approval that is not the caller's is
 /// the same answer as one that does not exist.
-const NOT_YOURS: &str = "There is no approval of yours with that id.";
+pub(crate) const NOT_YOURS: &str = "There is no approval of yours with that id.";
 const NOT_EXTERNAL: &str = "That approval is not for a call to an outside tool, so approval_run \
     cannot run it.";
 const STILL_WAITING: &str =
@@ -1525,8 +1522,7 @@ fn prepare(state: &AppState, context: &RunContext, source: &Source) -> Result<Pr
             state
                 .engine
                 .usable_external_approval(
-                    &context.company_id,
-                    &context.agent_id,
+                    context,
                     &config.id,
                     tool,
                     &zc::arguments_digest(arguments),
@@ -1557,7 +1553,11 @@ fn check_approval(
         Err(zerohead_store::StoreError::NotFound(_)) => return Ok(Err(NOT_YOURS)),
         Err(error) => return Err(error.to_string()),
     };
-    if approval.agent_id != context.agent_id {
+    if approval.agent_id != context.agent_id
+        || !db
+            .approval_is_of_run(id, &context.run_id)
+            .map_err(|error| error.to_string())?
+    {
         return Ok(Err(NOT_YOURS));
     }
     let Some(external) = &approval.external else {

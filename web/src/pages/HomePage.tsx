@@ -53,6 +53,7 @@ import {
   type NeedItem,
 } from "../lib/agentsState";
 import { questionWords, untilDecided } from "../lib/botFiles";
+import { externalLine } from "../lib/connectors";
 import { formatErrorMessage } from "../lib/errors";
 import { budgetStatus, totalCosts, utcMonthStart } from "../lib/governance";
 import { AGENT_TOOLS_PATH, waitingWords } from "../lib/harness";
@@ -268,7 +269,7 @@ export function HomePage() {
           : trackerWrite
           ? `${trackerWriteSummary(trackerWrite)} `
           : approval.external
-          ? `Calls ${approval.external.tool} on ${approval.external.connector_name}. `
+          ? `${externalLine(approval.external)} `
           : approval.hire
             ? `${hireSummary(approval.hire)} `
             : approval.delete

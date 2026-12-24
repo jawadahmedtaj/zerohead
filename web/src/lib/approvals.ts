@@ -1,4 +1,5 @@
 import { isApiError } from "../api/types";
+import { externalLine } from "./connectors";
 import { parseTrackerWriteRequest, TRACKER_WRITE_KIND, trackerWriteSummary } from "./trackers";
 
 /** Default path where the server writes a decision into company memory. */
@@ -129,11 +130,13 @@ function firstSentence(text: string, max = 240): string {
 export function approvalAsk(approval: {
   kind?: string | undefined;
   details: string;
-  external?: { connector_name: string; tool: string; arguments_summary: string } | undefined;
+  external?:
+    | { connector_id?: string; connector_name: string; tool: string; arguments_summary: string }
+    | undefined;
 }): ApprovalAsk {
   if (approval.external) {
     return {
-      reason: `It calls ${approval.external.tool} on ${approval.external.connector_name}.`,
+      reason: externalLine(approval.external).replace(/^\w/, (first) => `It ${first.toLowerCase()}`),
       command: approval.external.arguments_summary.trim() || null,
       moreBlocks: 0,
     };

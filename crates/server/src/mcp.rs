@@ -19,15 +19,15 @@ use axum::response::{IntoResponse, Response};
 use serde::{Deserialize, Deserializer};
 use serde_json::{Value, json};
 use zerohead_core::{
-    Actor, Agent, AgentFlagKind, AgentId, AgentStatus, AgentTrust, AttachmentId, AttachmentKind,
-    Budget, BudgetId, BudgetScope, BudgetsSetParams, CommentId, CompanyId, ComposioAccountStatus,
-    Connector, ConnectorGrantScope, ConnectorId, ConnectorKind, Event, FallbackMode,
-    FallbackTarget, MAX_ATTACHMENTS_PER_RUN, MAX_MEDIA_BYTES_PER_RUN, MemoryPlace, ProjectId,
-    Routine, RoutineId, RoutineNotify, RoutineSchedule, RoutinesCreateParams, RoutinesUpdateParams,
-    RpcError, RunEvent, RunId, RunLogEntry, RunStatus, Task, TaskId, TaskKind, TaskPriority,
-    TaskStatus, TeamId, TeamPlace, Trigger, TriggerId, TriggerResume, TriggerRule,
-    TriggersCreateParams, TriggersDeleteParams, TriggersTypesParams, TriggersUpdateParams,
-    WorkspaceMode, enum_str, now_ms, parse_enum,
+    Actor, Agent, AgentFlagKind, AgentId, AgentStatus, AgentTrust, ApprovalId, AttachmentId,
+    AttachmentKind, Budget, BudgetId, BudgetScope, BudgetsSetParams, CommentId, CompanyId,
+    ComposioAccountStatus, Connector, ConnectorGrantScope, ConnectorId, ConnectorKind, Event,
+    FallbackMode, FallbackTarget, MAX_ATTACHMENTS_PER_RUN, MAX_MEDIA_BYTES_PER_RUN, MemoryPlace,
+    ProjectId, Routine, RoutineId, RoutineNotify, RoutineSchedule, RoutinesCreateParams,
+    RoutinesUpdateParams, RpcError, RunEvent, RunId, RunLogEntry, RunStatus, Task, TaskId,
+    TaskKind, TaskPriority, TaskStatus, TeamId, TeamPlace, Trigger, TriggerId, TriggerResume,
+    TriggerRule, TriggersCreateParams, TriggersDeleteParams, TriggersTypesParams,
+    TriggersUpdateParams, WorkspaceMode, enum_str, now_ms, parse_enum,
 };
 use zerohead_engine::memory::{
     MemoryScope, TeamMemory, agent_memory_dir, author_for_agent, to_core_change, to_core_page,
@@ -42,6 +42,9 @@ use zerohead_store::{
 };
 
 use crate::AppState;
+
+mod conversation;
+use conversation::{CHAT_SEARCH, Offer, THREAD_WORDS};
 
 /// The protocol revisions this endpoint speaks, newest first.
 const PROTOCOL_VERSIONS: [&str; 3] = ["2025-06-18", "2025-03-26", "2024-11-05"];
@@ -116,13 +119,13 @@ pub(crate) async fn handle(
         }
         McpAuth::Agent(context) => context,
     };
+    let offer = Offer::of(&state, &context).await;
+    match (method.as_str(), offer.nothing) {
+        ("tools/list", Some(_)) => return success(id, json!({"tools":[]})).into_response(),
+        ("tools/call", Some(why)) => return failure(id, INVALID_PARAMS, why).into_response(),
+        _ => {}
+    }
     match method.as_str() {
-        "tools/list" if context.cause.final_answer => {
-            success(id, json!({"tools":[]})).into_response()
-        }
-        "tools/call" if context.cause.final_answer => {
-            failure(id, INVALID_PARAMS, "A final answer cannot use tools.").into_response()
-        }
         "tools/list" => {
             let store = state.store.clone();
             let company_id = context.company_id.clone();
@@ -141,6 +144,9 @@ pub(crate) async fn handle(
             .unwrap_or((false, false));
             // zerohead's own tools first, then what the agent was granted on connectors.
             let mut tools = tool_list(gated, browser_enabled);
+            if offer.chat_search {
+                tools.push(described(&CHAT_SEARCH, gated));
+            }
             tools.extend(crate::connectors::agent_tools(&state, &context).await);
             success(id, json!({"tools": tools})).into_response()
         }
@@ -167,8 +173,8 @@ pub(crate) async fn handle(
                     let outcome = Err("bad arguments: approval_id is required".to_owned());
                     return success(id, tool_result(outcome)).into_response();
                 };
-                let approval_id = zerohead_core::ApprovalId::from(approval_id);
-                let is_browser_approval = {
+                let approval_id = ApprovalId::from(approval_id);
+                let target = {
                     let engine = state.engine.clone();
                     let company_id = context.company_id.clone();
                     let aid = approval_id.clone();
@@ -177,19 +183,21 @@ pub(crate) async fn handle(
                             .external_request(&company_id, &aid)
                             .ok()
                             .flatten()
-                            .is_some_and(|req| {
-                                req.connector_id == crate::browser::BROWSER_APPROVAL_CONNECTOR_ID
-                            })
+                            .map(|request| request.connector_id)
                     })
                     .await
-                    .unwrap_or(false)
+                    .unwrap_or_default()
                 };
-                let outcome = if is_browser_approval {
-                    crate::browser::agent_run_approval(state, context, approval_id).await
-                } else {
-                    crate::connectors::agent_run_approval(state, context, approval_id).await
-                };
-                return success(id, tool_result(outcome)).into_response();
+                // Words that leave a thread reach no server. They go on like any other tool.
+                if target.as_deref() != Some(THREAD_WORDS) {
+                    let browser = crate::browser::BROWSER_APPROVAL_CONNECTOR_ID;
+                    let outcome = if target.as_deref() == Some(browser) {
+                        crate::browser::agent_run_approval(state, context, approval_id).await
+                    } else {
+                        crate::connectors::agent_run_approval(state, context, approval_id).await
+                    };
+                    return success(id, tool_result(outcome)).into_response();
+                }
             }
             if matches!(
                 name.as_str(),
@@ -199,7 +207,7 @@ pub(crate) async fn handle(
                 let result = call_async_trigger_tool(state, context, name, arguments).await;
                 return success(id, result).into_response();
             }
-            if !TOOL_NAMES.contains(&name.as_str()) {
+            if !TOOL_NAMES.contains(&name.as_str()) || !offer.has(&name) {
                 let message = format!("unknown tool `{name}`");
                 return failure(id, INVALID_PARAMS, &message).into_response();
             }
@@ -947,7 +955,7 @@ const FULL_SUBAGENT_TOOLS: [Tool; 11] = [
 ];
 
 /// The names of every zerohead tool, the gated ones after the fixed ones.
-const TOOL_NAMES: [&str; 61] = [
+const TOOL_NAMES: [&str; 62] = [
     "task_get",
     "task_list_mine",
     "task_list_below",
@@ -1009,6 +1017,7 @@ const TOOL_NAMES: [&str; 61] = [
     "run_get",
     "run_cancel",
     "skill_list",
+    "chat_search",
 ];
 
 /// Governed native managed browser tools (`plan/49`, API level 62). Exposed only when
@@ -1113,56 +1122,59 @@ fn tool_list(gated: bool, browser_enabled: bool) -> Vec<Value> {
         .iter()
         .chain(tools)
         .chain(browser_tools)
-        .map(|tool| {
-            let mut properties: Value = serde_json::from_str(tool.properties).unwrap_or_default();
-            if gated && let Some(map) = properties.as_object_mut() {
-                if tool.name == "agent_update" {
-                    map.insert(
-                        "reports_to".into(),
-                        json!({"type": "string", "description": "New manager (you or a live agent strictly below you; must stay acyclic)."}),
-                    );
-                    map.insert(
-                        "team_id".into(),
-                        json!({"type": ["string", "null"], "description": "Team below you to join, or null to leave its team."}),
-                    );
-                    map.insert(
-                        "fallback_mode".into(),
-                        json!({"type": ["string", "null"], "enum": ["inherit", "custom", "off", null]}),
-                    );
-                    map.insert(
-                        "fallback_chain".into(),
-                        json!({"type": "array", "items": {"type": "object"}}),
-                    );
-                    map.insert(
-                        "workspace_mode".into(),
-                        json!({"type": ["string", "null"], "enum": ["in_place", "worktree", null]}),
-                    );
-                } else if tool.name == "hire_agent" {
-                    map.insert(
-                        "fallback_mode".into(),
-                        json!({"type": "string", "enum": ["inherit", "custom", "off"]}),
-                    );
-                    map.insert(
-                        "fallback_chain".into(),
-                        json!({"type": "array", "items": {"type": "object"}}),
-                    );
-                    map.insert(
-                        "workspace_mode".into(),
-                        json!({"type": "string", "enum": ["in_place", "worktree"]}),
-                    );
-                    map.insert(
-                        "paused".into(),
-                        json!({"type": "boolean", "description": "Start paused even when hiring without approval."}),
-                    );
-                }
-            }
-            json!({
-                "name": tool.name,
-                "description": tool.description,
-                "inputSchema": {"type": "object", "properties": properties, "required": tool.required},
-            })
-        })
+        .map(|tool| described(tool, gated))
         .collect()
+}
+
+/// A tool as `tools/list` gives it.
+fn described(tool: &Tool, gated: bool) -> Value {
+    let mut properties: Value = serde_json::from_str(tool.properties).unwrap_or_default();
+    if gated && let Some(map) = properties.as_object_mut() {
+        if tool.name == "agent_update" {
+            map.insert(
+                "reports_to".into(),
+                json!({"type": "string", "description": "New manager (you or a live agent strictly below you; must stay acyclic)."}),
+            );
+            map.insert(
+                "team_id".into(),
+                json!({"type": ["string", "null"], "description": "Team below you to join, or null to leave its team."}),
+            );
+            map.insert(
+                "fallback_mode".into(),
+                json!({"type": ["string", "null"], "enum": ["inherit", "custom", "off", null]}),
+            );
+            map.insert(
+                "fallback_chain".into(),
+                json!({"type": "array", "items": {"type": "object"}}),
+            );
+            map.insert(
+                "workspace_mode".into(),
+                json!({"type": ["string", "null"], "enum": ["in_place", "worktree", null]}),
+            );
+        } else if tool.name == "hire_agent" {
+            map.insert(
+                "fallback_mode".into(),
+                json!({"type": "string", "enum": ["inherit", "custom", "off"]}),
+            );
+            map.insert(
+                "fallback_chain".into(),
+                json!({"type": "array", "items": {"type": "object"}}),
+            );
+            map.insert(
+                "workspace_mode".into(),
+                json!({"type": "string", "enum": ["in_place", "worktree"]}),
+            );
+            map.insert(
+                "paused".into(),
+                json!({"type": "boolean", "description": "Start paused even when hiring without approval."}),
+            );
+        }
+    }
+    json!({
+        "name": tool.name,
+        "description": tool.description,
+        "inputSchema": {"type": "object", "properties": properties, "required": tool.required},
+    })
 }
 
 /// A tool's answer: text for the agent, or why the call was refused.
@@ -1284,6 +1296,9 @@ fn call_tool(state: &AppState, context: &RunContext, name: &str, arguments: Valu
         "run_get" => parse(arguments).and_then(|args| caller.run_get(args)),
         "run_cancel" => parse(arguments).and_then(|args| caller.run_cancel(args)),
         "skill_list" => parse(arguments).and_then(|args| caller.skill_list(args)),
+        "chat_search" => parse(arguments).and_then(|args| caller.chat_search(args)),
+        "approval_run" => parse(arguments)
+            .and_then(|args: ApprovalRun| caller.run_thread_words(&args.approval_id)),
         _ => Err(format!("unknown tool `{name}`")),
     };
 
@@ -1521,6 +1536,11 @@ struct ApprovalRequestArgs {
     details: String,
     kind: Option<String>,
     task_id: Option<TaskId>,
+}
+
+#[derive(Deserialize)]
+struct ApprovalRun {
+    approval_id: ApprovalId,
 }
 
 fn patch<'de, T, D>(deserializer: D) -> Result<Option<Option<T>>, D::Error>
@@ -1892,12 +1912,18 @@ impl Caller<'_> {
     }
 
     fn present_ui(&self, args: crate::ui_blocks::Present) -> ToolOutcome {
-        let task = self.task_in_scope(
-            self.context
-                .task_id
-                .as_ref()
-                .ok_or("present_ui needs a task or assistant turn")?,
-        )?;
+        let task_id = self
+            .default_task()?
+            .ok_or("present_ui needs a task or assistant turn")?;
+        let task = self.task_in_scope(&task_id)?;
+        for named in args.block_tasks() {
+            match self.db.get_task(&named) {
+                Ok(named) => self.check_sight(&named)?,
+                // The card itself is refused for one that is not there.
+                Err(zerohead_store::StoreError::NotFound(_)) => {}
+                Err(error) => return Err(error.to_string()),
+            }
+        }
         let waiting = args.wait_for_owner;
         let id = crate::ui_blocks::present(self.state, self.db, self.context, &task, args)
             .map_err(|e| e.0.message)?;
@@ -1909,11 +1935,20 @@ impl Caller<'_> {
     }
 
     fn attach_media(&self, args: AttachMediaArgs) -> ToolOutcome {
-        let task_id = args
-            .task_id
-            .or_else(|| self.context.task_id.clone())
-            .ok_or_else(|| "task_id is required when no task woke this run".to_owned())?;
-        self.task_in_scope(&task_id)?;
+        let task_id = match args.task_id {
+            Some(task_id) => {
+                self.task_in_scope(&task_id)?;
+                self.check_stays(&task_id)?;
+                task_id
+            }
+            None => {
+                let task_id = self
+                    .default_task()?
+                    .ok_or_else(|| "task_id is required when no task woke this run".to_owned())?;
+                self.task_in_scope(&task_id)?;
+                task_id
+            }
+        };
 
         if let Some(ref comment_id) = args.comment_id {
             let belongs = self
@@ -2749,6 +2784,11 @@ impl Caller<'_> {
 
     fn run_get(&self, args: RunGetArgs) -> ToolOutcome {
         let run = self.run_in_scope(&args.run_id)?;
+        if !self.hidden_runs(std::slice::from_ref(&run.id))?.is_empty() {
+            let mut out = conversation::run_state(&run);
+            out["log"] = json!([]);
+            return Ok(out.to_string());
+        }
         const MAX_LOG_ENTRIES: usize = 200;
         const MAX_RESPONSE_BYTES: usize = 64 * 1024;
         let limit = args
@@ -2822,6 +2862,11 @@ impl Caller<'_> {
             .get_run(&args.run_id)
             .map_err(|error| error.to_string())?;
         self.agent_below(&run.agent_id)?;
+        if !self.hidden_runs(std::slice::from_ref(&run.id))?.is_empty() {
+            return Err(
+                "That run belongs to another conversation, so only the owner can stop it.".into(),
+            );
+        }
         self.state
             .engine
             .cancel_run_by(
@@ -3182,7 +3227,7 @@ impl Caller<'_> {
                 now_ms(),
             )
             .map_err(|error| error.to_string())?;
-        Ok(json!({"routine": routine, "task": summary(&task)}).to_string())
+        Ok(json!({"routine": routine, "task": self.shown([&task])?.remove(0)}).to_string())
     }
 
     fn connector_list(&self, _args: EmptyArgs) -> ToolOutcome {
@@ -3303,9 +3348,16 @@ impl Caller<'_> {
         Ok(teams.into_iter().map(|t| t.id).collect())
     }
 
-    /// A task the caller may read and change: one assigned to it, to an agent below it,
-    /// or to a team below it.
+    /// A task the caller may read and change: one in its reach that is not of another
+    /// conversation.
     fn task_in_scope(&self, task_id: &TaskId) -> Result<Task, String> {
+        let task = self.task_in_reach(task_id)?;
+        self.check_sight(&task)?;
+        Ok(task)
+    }
+
+    /// A task assigned to the caller, to an agent below it, or to a team below it.
+    fn task_in_reach(&self, task_id: &TaskId) -> Result<Task, String> {
         let task = self
             .db
             .get_task(task_id)
@@ -3361,6 +3413,7 @@ impl Caller<'_> {
                 task.number
             ));
         }
+        self.check_sight(&task)?;
         if args.agent_id == self.context.agent_id {
             return Err("pick someone in the team, not yourself".into());
         }
@@ -3403,11 +3456,20 @@ impl Caller<'_> {
     }
 
     fn task_get(&self, args: TaskGet) -> ToolOutcome {
-        let mut task = self.task_in_scope(&args.task_id)?;
-        let comments = self
-            .db
-            .list_comments(&task.id)
-            .map_err(|error| error.to_string())?;
+        let mut task = self.task_in_reach(&args.task_id)?;
+        if let Some(state) = self.state_of(&task)? {
+            return Ok(json!({"task": state}).to_string());
+        }
+        // A chat can go back to before the bot was told to start fresh.
+        let own_chat = task.kind == TaskKind::Chat
+            && self.db.bot_chats_on().map_err(|error| error.to_string())?;
+        let comments = if own_chat {
+            Vec::new()
+        } else {
+            self.db
+                .list_comments(&task.id)
+                .map_err(|error| error.to_string())?
+        };
         let mut blockers = self
             .db
             .blockers_of(&task.id)
@@ -3415,12 +3477,13 @@ impl Caller<'_> {
         self.db
             .redact_personal_links(std::iter::once(&mut task).chain(&mut blockers))
             .map_err(|error| error.to_string())?;
-        let blockers: Vec<Value> = blockers
-            .iter()
-            .filter(|b| b.kind != TaskKind::Personal)
-            .map(summary)
-            .collect();
-        Ok(json!({"task": task, "blocked_by": blockers, "comments": comments}).to_string())
+        let blockers = self.shown(blockers.iter().filter(|b| b.kind != TaskKind::Personal))?;
+        let mut out = json!({"task": task, "blocked_by": blockers, "comments": comments});
+        if own_chat {
+            out["note"] =
+                json!("This is the conversation you are in. Find older messages with chat_search.");
+        }
+        Ok(out.to_string())
     }
 
     fn task_list_mine(&self, args: TaskListMine) -> ToolOutcome {
@@ -3440,13 +3503,9 @@ impl Caller<'_> {
         self.db
             .redact_personal_links(&mut tasks)
             .map_err(|error| error.to_string())?;
-        let tasks: Vec<Value> = tasks
-            .iter()
-            .filter(|task| {
-                task.kind != TaskKind::Personal && (status.is_some() || !task.status.is_closed())
-            })
-            .map(summary)
-            .collect();
+        let tasks = self.shown(tasks.iter().filter(|task| {
+            task.kind != TaskKind::Personal && (status.is_some() || !task.status.is_closed())
+        }))?;
         Ok(Value::from(tasks).to_string())
     }
 
@@ -3499,7 +3558,7 @@ impl Caller<'_> {
         self.db
             .redact_personal_links(&mut tasks)
             .map_err(|error| error.to_string())?;
-        let filtered: Vec<Value> = tasks
+        let filtered = tasks
             .iter()
             .filter(|task| {
                 task.kind != TaskKind::Personal && (status.is_some() || !task.status.is_closed())
@@ -3523,9 +3582,20 @@ impl Caller<'_> {
                     .as_ref()
                     .is_none_or(|pid| task.parent_task_id.as_ref() == Some(pid))
             })
-            .take(limit)
-            .map(summary)
-            .collect();
+            .collect::<Vec<_>>();
+        // A project or a parent is more than the state of a task, so a filter by one leaves out
+        // the tasks of other conversations.
+        let left_out = if args.project_id.is_some() || args.parent_task_id.is_some() {
+            self.hidden(filtered.iter().map(|task| task.id.clone()))?
+        } else {
+            HashSet::new()
+        };
+        let filtered = self.shown(
+            filtered
+                .into_iter()
+                .filter(|task| !left_out.contains(&task.id))
+                .take(limit),
+        )?;
         Ok(json!({"tasks": filtered}).to_string())
     }
 
@@ -3661,9 +3731,14 @@ impl Caller<'_> {
             .filter(|a| scope.contains(&a.id))
             .map(|a| (a.id, a.adapter_config))
             .collect();
+        let ids: Vec<RunId> = runs.iter().map(|run| run.id.clone()).collect();
+        let hidden = self.hidden_runs(&ids)?;
         let out: Vec<Value> = runs
             .into_iter()
             .map(|run| {
+                if hidden.contains(&run.id) {
+                    return conversation::run_state(&run);
+                }
                 let redacted_error = run.error.as_deref().map(|raw| {
                     let per_agent = configs
                         .get(&run.agent_id)
@@ -3697,14 +3772,21 @@ impl Caller<'_> {
     }
 
     fn task_comment(&self, args: TaskComment) -> ToolOutcome {
-        self.task_in_scope(&args.task_id)?;
-        let engine = &self.state.engine;
-        engine
+        let task = self.task_in_scope(&args.task_id)?;
+        if self.leaves_thread(&task.id)? {
+            return self.comment_from_thread(&task, args.body);
+        }
+        self.add_comment(&task.id, &args.body)
+    }
+
+    fn add_comment(&self, task: &TaskId, body: &str) -> ToolOutcome {
+        self.state
+            .engine
             .add_comment_for_tool(
                 &self.context.company_id,
                 &self.actor(),
-                &args.task_id,
-                &args.body,
+                task,
+                body,
                 &self.context.run_id,
             )
             .map_err(|error| error.to_string())?;
@@ -3736,17 +3818,7 @@ impl Caller<'_> {
                 .db
                 .blockers_of(&task.id)
                 .map_err(|error| error.to_string())?;
-            let open: Vec<String> = blockers
-                .iter()
-                .filter(|blocker| !blocker.status.is_closed())
-                .map(|blocker| {
-                    if blocker.kind == TaskKind::Personal {
-                        "owner task".to_owned()
-                    } else {
-                        format!("#{} {}", blocker.number, blocker.title)
-                    }
-                })
-                .collect();
+            let open = self.open_blockers(&blockers)?;
             if !open.is_empty() {
                 return Err(format!(
                     "task #{} cannot be done while it has open blockers: {}",
@@ -3883,6 +3955,13 @@ impl Caller<'_> {
                 "This is a chat thread. Reply in your message instead of updating it.".into(),
             );
         }
+        if (args.title.is_some() || args.description.is_some()) && self.leaves_thread(&task.id)? {
+            return Err(
+                "That task is outside this thread, so its title and description stay as they are. \
+                 Write a comment with task_comment: the owner sees the text first."
+                    .into(),
+            );
+        }
         if matches!(
             (&args.assignee_agent_id, &args.assignee_team_id),
             (Some(Some(_)), Some(Some(_)))
@@ -3957,17 +4036,7 @@ impl Caller<'_> {
                     .blockers_of(&task.id)
                     .map_err(|error| error.to_string())?,
             };
-            let open: Vec<String> = effective_blockers
-                .iter()
-                .filter(|blocker| !blocker.status.is_closed())
-                .map(|blocker| {
-                    if blocker.kind == TaskKind::Personal {
-                        "owner task".to_owned()
-                    } else {
-                        format!("#{} {}", blocker.number, blocker.title)
-                    }
-                })
-                .collect();
+            let open = self.open_blockers(&effective_blockers)?;
             if !open.is_empty() {
                 return Err(format!(
                     "task #{} cannot be done while it has open blockers: {}",
@@ -4123,9 +4192,10 @@ impl Caller<'_> {
         match task_id {
             Some(tid) => {
                 self.task_in_scope(&tid)?;
+                self.check_stays(&tid)?;
                 Ok(Some(tid))
             }
-            None => Ok(self.context.task_id.clone()),
+            None => self.default_task(),
         }
     }
 
@@ -4171,7 +4241,17 @@ impl Caller<'_> {
     }
 
     fn report_up(&self, args: FlagOrReportArgs) -> ToolOutcome {
-        let task_id = self.resolve_notice_task(args.task_id)?;
+        // A report of the main chat may be about any task the agent can see, as before.
+        let task_id = match args.task_id {
+            Some(task_id) => {
+                self.task_in_scope(&task_id)?;
+                if self.leaves_thread(&task_id)? {
+                    self.check_stays(&task_id)?;
+                }
+                Some(task_id)
+            }
+            None => self.default_task()?,
+        };
         let params = AgentNoticeParams {
             agent_id: self.context.agent_id.clone(),
             run_id: Some(self.context.run_id.clone()),
@@ -4182,6 +4262,14 @@ impl Caller<'_> {
             options: args.options,
             wait: args.wait,
         };
+        if let Some(asked) = self.report_from_thread(&params)? {
+            return asked;
+        }
+        self.send_report(params)
+    }
+
+    fn send_report(&self, params: AgentNoticeParams) -> ToolOutcome {
+        let wait = params.wait;
         let outcome = self
             .db
             .report_up(params, now_ms())
@@ -4204,7 +4292,7 @@ impl Caller<'_> {
                 } else {
                     "Added to the owner's Inbox."
                 };
-                if args.wait {
+                if wait {
                     Ok(format!(
                         "{action} Your task is blocked until the owner answers."
                     ))
@@ -4242,7 +4330,7 @@ impl Caller<'_> {
                 } else {
                     format!("Reported to {manager_name} as task #{number}.")
                 };
-                if args.wait {
+                if wait {
                     Ok(format!(
                         "{verb} Your task is blocked until {manager_name} answers."
                     ))
@@ -4372,6 +4460,16 @@ impl Caller<'_> {
             let page = crate::bot_files::approved_page(self.db, &agent.id, file)
                 .map_err(|error| error.to_string())?;
             return Ok(json!({"page": page, "scope": MemoryPlace::Mine}).to_string());
+        }
+        if let Some(thread) = &self.context.thread
+            && args.path == THREAD_NOTES
+        {
+            let notes = self
+                .state
+                .engine
+                .thread_notes(&self.context.company_id, &agent.id, thread)
+                .map_err(|_| MEMORY_UNAVAILABLE)?;
+            return Ok(json!({"path": THREAD_NOTES, "content": notes}).to_string());
         }
         let team_memory = self.team_memory(&agent)?;
         if args.path.starts_with("external/") {
@@ -4553,7 +4651,43 @@ impl Caller<'_> {
         .to_string())
     }
 
+    /// `memory_write` of `thread.md`: adds to the notes only this thread reads. The run says which
+    /// thread it is, never the bot.
+    fn write_thread_notes(
+        &self,
+        thread: &zerohead_engine::bot_files::RunThread,
+        args: &MemoryWrite,
+    ) -> ToolOutcome {
+        if args.scope == Some(MemoryPlace::Company) {
+            return Err(
+                "The notes of a thread are never in company memory. Leave out scope.".into(),
+            );
+        }
+        if has_disallowed_control_chars(&args.content) {
+            return Err(
+                "content must not contain control characters other than newline and tab".into(),
+            );
+        }
+        let agent = self.working_agent()?;
+        self.state
+            .engine
+            .append_thread_notes(&self.context.company_id, &agent, thread, &args.content)
+            .map_err(|error| match error {
+                EngineError::Memory(error) => crate::rpc::map_memory_error(error, None).message,
+                other => {
+                    tracing::error!(%other, "the notes of a thread could not be written");
+                    MEMORY_UNAVAILABLE.into()
+                }
+            })?;
+        Ok(json!({"status": "added", "path": THREAD_NOTES}).to_string())
+    }
+
     fn memory_write(&self, args: MemoryWrite) -> ToolOutcome {
+        if let Some(thread) = &self.context.thread
+            && args.path == THREAD_NOTES
+        {
+            return self.write_thread_notes(thread, &args);
+        }
         if let Some(file) = BotFile::from_path(&args.path) {
             return self.write_bot_file(file, &args);
         }
@@ -4626,7 +4760,9 @@ impl Caller<'_> {
         } else {
             false
         };
-        let needs_proposal = agent.trust == AgentTrust::Low || company_skill_gated;
+        // From a thread every other page is a suggestion the owner uses or ignores.
+        let needs_proposal =
+            agent.trust == AgentTrust::Low || company_skill_gated || self.context.thread.is_some();
 
         if !needs_proposal {
             let commit_msg = if is_skill {
@@ -4774,6 +4910,8 @@ impl Caller<'_> {
     }
 }
 
+/// The path a thread writes its own notes by.
+const THREAD_NOTES: &str = "thread.md";
 const MEMORY_UNAVAILABLE: &str = "memory is unavailable right now";
 const COMPANY_CLOSED: &str = "You work on your own, and the owner has not let you read company \
     memory.";

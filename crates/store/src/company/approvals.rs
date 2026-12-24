@@ -87,6 +87,50 @@ fn archive_and_delete_in(
     Ok((archived, gone))
 }
 
+/// Whether the approval in the row `row` was asked in the conversation of the run `run` (an SQL
+/// parameter) and that conversation goes on: the same chat, the same generation, and an epoch that
+/// was not ended since. Work without a conversation is one place of its own. A run that cannot be
+/// read is in none. Until chats are switched on an approval counts for its agent everywhere.
+/// An approval from before conversations were kept has the one of its task.
+pub(super) fn same_conversation(row: &str, run: &str) -> String {
+    format!(
+        "((SELECT bot_chats_on FROM company_settings WHERE id = 1) = 0 OR EXISTS (
+             SELECT 1 FROM runs mine
+             LEFT JOIN runs asked ON asked.id = {row}.run_id
+             LEFT JOIN tasks about ON about.id = {row}.task_id
+             LEFT JOIN bot_chats chat ON chat.task_id = mine.origin_chat_id
+             WHERE mine.id = {run}
+               AND coalesce({row}.origin_chat_id, about.origin_chat_id) IS mine.origin_chat_id
+               AND iif({row}.origin_chat_id IS NULL, about.origin_chat_generation,
+                       {row}.origin_chat_generation) IS mine.origin_chat_generation
+               AND (mine.origin_chat_id IS NULL OR (chat.deleted_at IS NULL
+                   AND chat.epoch = coalesce(mine.origin_chat_epoch, chat.epoch)
+                   AND chat.epoch = coalesce(asked.origin_chat_epoch, chat.epoch)))))"
+    )
+}
+
+/// The digest an outside call's approval is stored and found under. One agent can have only one
+/// request waiting for a digest, so in a conversation the digest names it too: two threads that ask
+/// for the same call then get two approvals. The agent's own digest stays in `external`.
+fn stored_digest(conn: &rusqlite::Connection, run_id: &RunId, digest: &str) -> Result<String> {
+    if !super::run_lanes::chats_on(conn)? {
+        return Ok(digest.to_owned());
+    }
+    let chat: Option<(Option<String>, Option<i64>)> = conn
+        .query_row(
+            "SELECT origin_chat_id, origin_chat_generation FROM runs WHERE id = ?1",
+            [run_id.as_str()],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()?;
+    Ok(match chat {
+        Some((Some(chat), generation)) => {
+            format!("{digest}@{chat}:{}", generation.unwrap_or_default())
+        }
+        _ => digest.to_owned(),
+    })
+}
+
 /// Why `asker` may no longer have `target` deleted, in words, or `None` when it may: the agent
 /// still exists, and the asker is live and still above it.
 fn delete_refusal(
@@ -467,17 +511,25 @@ impl CompanyDb {
         super::bot_chats::refuse_ended(tx, &request.run_id)?;
         let now = now_ms();
         let id = ApprovalId::new();
+        let digest = external
+            .map(|external| stored_digest(tx, &request.run_id, &external.arguments_digest))
+            .transpose()?;
         if let Some(external) = external {
             let existing = tx
                 .query_row(
-                    "SELECT * FROM approvals
-                     WHERE agent_id = ?1 AND external_connector_id = ?2 AND external_tool = ?3
-                       AND external_digest = ?4 AND external IS NOT NULL
-                       AND status = 'pending' AND used_at IS NULL",
+                    &format!(
+                        "SELECT * FROM approvals
+                         WHERE agent_id = ?1 AND external_connector_id = ?2 AND external_tool = ?3
+                           AND external_digest IN (?4, ?6) AND external IS NOT NULL
+                           AND status = 'pending' AND used_at IS NULL AND {}",
+                        same_conversation("approvals", "?5")
+                    ),
                     params![
                         request.agent_id.as_str(),
                         external.connector_id,
                         external.tool,
+                        digest,
+                        request.run_id.as_str(),
                         external.arguments_digest,
                     ],
                     approval_from_row,
@@ -522,10 +574,13 @@ impl CompanyDb {
                 )));
             };
             let waiting: i64 = tx.query_row(
-                "SELECT COUNT(*) FROM approvals
-                 WHERE kind = ?1 AND status = 'pending'
-                   AND json_extract(delete_agent, '$.agent_id') = ?2",
-                params![DELETE_AGENT_KIND, target.as_str()],
+                &format!(
+                    "SELECT COUNT(*) FROM approvals
+                     WHERE kind = ?1 AND status = 'pending'
+                       AND json_extract(delete_agent, '$.agent_id') = ?2 AND {}",
+                    same_conversation("approvals", "?3")
+                ),
+                params![DELETE_AGENT_KIND, target.as_str(), request.run_id.as_str()],
                 |row| row.get(0),
             )?;
             if waiting > 0 {
@@ -535,9 +590,16 @@ impl CompanyDb {
                 )));
             }
             let mine: i64 = tx.query_row(
-                "SELECT COUNT(*) FROM approvals
-                 WHERE kind = ?1 AND agent_id = ?2 AND status = 'pending'",
-                params![DELETE_AGENT_KIND, request.agent_id.as_str()],
+                &format!(
+                    "SELECT COUNT(*) FROM approvals
+                     WHERE kind = ?1 AND agent_id = ?2 AND status = 'pending' AND {}",
+                    same_conversation("approvals", "?3")
+                ),
+                params![
+                    DELETE_AGENT_KIND,
+                    request.agent_id.as_str(),
+                    request.run_id.as_str()
+                ],
                 |row| row.get(0),
             )?;
             if mine >= max_pending {
@@ -556,8 +618,11 @@ impl CompanyDb {
             );
         }
         let pending: i64 = tx.query_row(
-            "SELECT COUNT(*) FROM approvals WHERE agent_id = ?1 AND status = 'pending'",
-            [request.agent_id.as_str()],
+            &format!(
+                "SELECT COUNT(*) FROM approvals WHERE agent_id = ?1 AND status = 'pending' AND {}",
+                same_conversation("approvals", "?2")
+            ),
+            params![request.agent_id.as_str(), request.run_id.as_str()],
             |row| row.get(0),
         )?;
         if pending >= MAX_PENDING_APPROVALS {
@@ -605,7 +670,7 @@ impl CompanyDb {
                 external_json,
                 external.map(|external| external.connector_id.as_str()),
                 external.map(|external| external.tool.as_str()),
-                external.map(|external| external.arguments_digest.as_str()),
+                digest,
                 hire_json,
                 delete_json,
             ],
@@ -648,25 +713,29 @@ impl CompanyDb {
     }
 
     /// The oldest approved, unused, unexpired approval of this agent for this connector, tool
-    /// and arguments (by digest), with the call it was given for. Nothing else matches: a
-    /// pending, rejected, used or expired approval authorises nothing.
+    /// and arguments (by digest), asked in the conversation of `run`, with the call it was given
+    /// for. Nothing else matches: a pending, rejected, used or expired approval authorises nothing.
     pub fn usable_external_approval(
         &self,
         agent_id: &AgentId,
+        run_id: &RunId,
         connector_id: &str,
         tool: &str,
         digest: &str,
         source_note_path: Option<&str>,
     ) -> Result<Option<(ApprovalId, ExternalRequest)>> {
-        let found = self
-            .conn()
+        let conn = self.conn();
+        let found = conn
             .query_row(
-                "SELECT id, external FROM approvals
-                 WHERE agent_id = ?1 AND external_connector_id = ?2 AND external_tool = ?3
-                   AND external_digest = ?4 AND external IS NOT NULL
-                   AND status = 'approved' AND used_at IS NULL AND decided_at > ?5
-                   AND json_extract(external, '$.source_note_path') IS ?6
-                 ORDER BY decided_at, id LIMIT 1",
+                &format!(
+                    "SELECT id, external FROM approvals
+                     WHERE agent_id = ?1 AND external_connector_id = ?2 AND external_tool = ?3
+                       AND external_digest IN (?4, ?8) AND external IS NOT NULL
+                       AND status = 'approved' AND used_at IS NULL AND decided_at > ?5
+                       AND json_extract(external, '$.source_note_path') IS ?6 AND {}
+                     ORDER BY decided_at, id LIMIT 1",
+                    same_conversation("approvals", "?7")
+                ),
                 params![
                     agent_id.as_str(),
                     connector_id,
@@ -674,6 +743,8 @@ impl CompanyDb {
                     digest,
                     now_ms() - EXTERNAL_APPROVAL_TTL_MS,
                     source_note_path,
+                    run_id.as_str(),
+                    stored_digest(&conn, run_id, digest)?,
                 ],
                 |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
             )
@@ -708,23 +779,45 @@ impl CompanyDb {
     }
 
     /// Spends an approval, in one statement that succeeds for one caller only: it must be
-    /// approved, not yet used, not expired, an outside call's, and the given agent's: the one step that spends an approval also proves whose it is. `true` when this caller
-    /// spent it. Never "read, then write": two calls arriving together would both read
-    /// "unused".
-    pub fn claim_external_approval(&self, id: &ApprovalId, agent_id: &AgentId) -> Result<bool> {
+    /// approved, not yet used, not expired, an outside call's, the given agent's, and asked in the
+    /// conversation of `run`: the one step that spends an approval also proves whose it is. `true`
+    /// when this caller spent it. Never "read, then write": two calls arriving together would both
+    /// read "unused".
+    pub fn claim_external_approval(
+        &self,
+        id: &ApprovalId,
+        agent_id: &AgentId,
+        run_id: &RunId,
+    ) -> Result<bool> {
         let now = now_ms();
         let changed = self.conn().execute(
-            "UPDATE approvals SET used_at = ?2, updated_at = ?2
-             WHERE id = ?1 AND status = 'approved' AND used_at IS NULL
-               AND external IS NOT NULL AND decided_at > ?3 AND agent_id = ?4",
+            &format!(
+                "UPDATE approvals SET used_at = ?2, updated_at = ?2
+                 WHERE id = ?1 AND status = 'approved' AND used_at IS NULL
+                   AND external IS NOT NULL AND decided_at > ?3 AND agent_id = ?4 AND {}",
+                same_conversation("approvals", "?5")
+            ),
             params![
                 id.as_str(),
                 now,
                 now - EXTERNAL_APPROVAL_TTL_MS,
-                agent_id.as_str()
+                agent_id.as_str(),
+                run_id.as_str()
             ],
         )?;
         Ok(changed == 1)
+    }
+
+    /// Whether this run may use or hear of an approval: it was asked in the run's conversation.
+    pub fn approval_is_of_run(&self, id: &ApprovalId, run_id: &RunId) -> Result<bool> {
+        Ok(self.conn().query_row(
+            &format!(
+                "SELECT EXISTS (SELECT 1 FROM approvals WHERE id = ?1 AND {})",
+                same_conversation("approvals", "?2")
+            ),
+            params![id.as_str(), run_id.as_str()],
+            |row| row.get(0),
+        )?)
     }
 
     pub fn get_approval(&self, id: &ApprovalId) -> Result<Approval> {
@@ -980,12 +1073,15 @@ impl CompanyDb {
         })
     }
 
+    /// The decisions a run is told about. One of another conversation stays unshown, so it still
+    /// reaches the run it belongs to.
     pub fn claimed_approval_notes(&self, run: &RunId) -> Result<Vec<Approval>> {
         let conn = self.conn();
-        let mut statement = conn.prepare(
+        let mut statement = conn.prepare(&format!(
             "SELECT a.* FROM approvals a JOIN run_approvals ra ON ra.approval_id=a.id
-             WHERE ra.run_id=? ORDER BY a.id",
-        )?;
+             WHERE ra.run_id=?1 AND {} ORDER BY a.id",
+            same_conversation("a", "?1")
+        ))?;
         Ok(statement
             .query_map([run.as_str()], approval_from_row)?
             .collect::<rusqlite::Result<_>>()?)

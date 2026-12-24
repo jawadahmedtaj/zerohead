@@ -206,6 +206,7 @@ pub(crate) enum Kind {
     Subagent,
     MemoryRead,
     MemorySearch,
+    ChatSearch,
     MemoryList,
     MemoryWrite,
     TaskGet,
@@ -237,6 +238,7 @@ fn zerohead_kind(name: &str) -> Option<Kind> {
         "task_set_status" => Kind::TaskStatus,
         "task_create" => Kind::TaskCreate,
         "memory_search" => Kind::MemorySearch,
+        "chat_search" => Kind::ChatSearch,
         "memory_list" => Kind::MemoryList,
         "memory_read" => Kind::MemoryRead,
         "memory_write" => Kind::MemoryWrite,
@@ -970,6 +972,22 @@ fn say(action: &Action, tense: Tense, context: &SayContext<'_>) -> Vec<Part> {
             } else {
                 vec![
                     text(format!("{} the memory for ", verb("Searched", "Searching"))),
+                    code(shorten(detail, 48)),
+                ]
+            }
+        }
+        Kind::ChatSearch => {
+            if detail.is_empty() {
+                vec![text(format!(
+                    "{} this conversation",
+                    verb("Searched", "Searching")
+                ))]
+            } else {
+                vec![
+                    text(format!(
+                        "{} this conversation for ",
+                        verb("Searched", "Searching")
+                    )),
                     code(shorten(detail, 48)),
                 ]
             }
