@@ -8,6 +8,7 @@ colors:
   pine-current: "#29574c"
   pine-water: "#8cd7be"
   pine-light: "#ffce91"
+  pine-done: "#a9dd74"
   pine-sky: "#e9efe0"
   pine-sky-calm: "#8fa79d"
   sun: "#e85a30"
@@ -33,6 +34,7 @@ colors:
   text-muted: "#a8a295"
   water: "#9fcdc4"
   light: "#e9a43e"
+  done: "#8fce5c"
   action: "#ece7dc"
   action-text: "#191917"
   action-hover: "#fbf7ee"
@@ -58,6 +60,7 @@ colors:
   light-text-muted: "#5f5a50"
   light-water: "#3c7f74"
   light-light: "#824d06"
+  light-done: "#2f6115"
   light-action: "#1d1c19"
   light-action-text: "#f3f1ec"
   light-action-hover: "#33312c"
@@ -83,6 +86,7 @@ colors:
   alpine-text-muted: "#b7cabe"
   alpine-water: "#8cd7be"
   alpine-light: "#f4b869"
+  alpine-done: "#8fce5c"
   alpine-action: "#b4e4c4"
   alpine-action-text: "#102f2b"
   alpine-action-hover: "#d7f4dc"
@@ -108,6 +112,7 @@ colors:
   alpine-light-text-muted: "#475e54"
   alpine-light-water: "#247465"
   alpine-light-light: "#854317"
+  alpine-light-done: "#2f6115"
   alpine-light-action: "#185344"
   alpine-light-action-text: "#fffef9"
   alpine-light-action-hover: "#10362f"
@@ -218,12 +223,13 @@ When a choice changes, a circle of squares expands from the button across the vi
 
 - **Light** uses amber for work that needs the owner, such as a pending approval, a hold or an unseen failure. State the need in words too.
 - **Water** marks running work through dots, rings and the running line. Use a text token for its label.
+- **Done** is the green of a finished thread in Chats: its line, its dot and its word. Nothing else is green.
 - **Pine** uses the same foregrounds and selected fill on the desktop sidebar and the website's platform band in both themes.
 - **Sun** is the vermilion dot in the mark and the landscape. Short site labels use the theme's editorial colour for contrast.
 - **Surfaces** use the state tokens above. Reserve the raised surface for grouped work and forms. Main actions use the action, action-text and action-hover tokens.
 - **Contrast** is checked by `pnpm --dir design check` for each theme, state and surface, including current rows. Text needs at least 4.5 to 1, field outlines and status marks at least 3 to 1.
 
-Keep successes and read failures in plain text. Use an icon and words to distinguish them. Destructive actions use an outline button and confirmation. Respect reduced motion and keep the state readable with all motion stopped.
+Keep successes and read failures in plain text, with one exception: a finished thread is green. Use an icon and words to distinguish them. Destructive actions use an outline button and confirmation. Respect reduced motion and keep the state readable with all motion stopped.
 
 ## Typography
 
@@ -295,6 +301,10 @@ The sidebar's right edge is a 1 px line. It is still when the company is quiet. 
 
 A 26 px circle with the agent's initial. Working: a water ring that slowly pulses outward. Waiting on the owner, or held by a budget: an amber ring. Paused (a full usage window, or waiting for room in the budget) and idle: no ring. Next to the face, in the sidebar, one line says what the agent is doing (the wording is listed in `plan/07` §3). It is cut to one line with an ellipsis; the full line is on the agent's page.
 
+### Thread lines (signature)
+
+In Chats a bot's threads hang under it. One dotted main line runs from the face down to the last thread, and a short dotted branch goes off to each. The main line moves in water while any of the threads works, and is grey and still otherwise. A branch has its thread's colour: water, moving toward the thread, while it works; amber when it needs the owner or failed; green when it is done; grey when it was stopped, waits or was not sent. The word stands beside every thread, and with reduced motion the dots stand still. Rows are 22 px on a computer and 28 px on a phone (`PRODUCT.md`, "Accessibility & Inclusion").
+
 ### What happened (signature)
 
 A task's history is told in passages with times: what was said (by the owner, by an agent), and under each thing an agent said, what it did until it spoke again, folded into one line ("Read 3 files and searched the code.") that opens in place. A step that failed is never folded: it is its own line with the warning icon. The one thing that matters now is not in the list: it is the lead, directly under the title and the line of facts. The lead is the live step with a water dot while a run goes, the request when one waits (amber), the agent's answer when it finished, and why with what to do next when it failed. One run's page tells the same passages for that run alone. "Show the raw log" is one link away: what the agent said and each call, one line each, a call and its result on the same line. The process, the session and the usage lines are not lines of the log; they are under Technical details and in the line of facts.
@@ -312,6 +322,7 @@ A task's history is told in passages with times: what was said (by the owner, by
 ### Don't:
 
 - **Don't** use amber for anything that does not need the owner.
+- **Don't** use green for anything but a finished thread.
 - **Don't** add glass, glow, shadows or textures to controls.
 - **Don't** build dashboards of many panels, or tables of raw data on a main screen.
 - **Don't** use a coloured stripe as the only signal on a card.

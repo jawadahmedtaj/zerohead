@@ -24,6 +24,7 @@ const COLOUR_TOKENS = {
   "pine-current": ["dark", "--pine-current"],
   "pine-water": ["dark", "--pine-water"],
   "pine-light": ["dark", "--pine-light"],
+  "pine-done": ["dark", "--pine-done"],
   "pine-sky": ["dark", "--pine-sky"],
   "pine-sky-calm": ["dark", "--pine-sky-calm"],
   "sun": ["dark", "--sun"],
@@ -49,6 +50,7 @@ const COLOUR_TOKENS = {
   "text-muted": ["dark", "--text-muted"],
   water: ["dark", "--water"],
   light: ["dark", "--light"],
+  done: ["dark", "--done"],
   action: ["dark", "--action"],
   "action-text": ["dark", "--action-text"],
   "action-hover": ["dark", "--action-hover"],
@@ -73,6 +75,7 @@ const COLOUR_TOKENS = {
   "light-text-muted": ["light", "--text-muted"],
   "light-water": ["light", "--water"],
   "light-light": ["light", "--light"],
+  "light-done": ["light", "--done"],
   "light-action": ["light", "--action"],
   "light-action-text": ["light", "--action-text"],
   "light-action-hover": ["light", "--action-hover"],
@@ -253,7 +256,7 @@ test("both themes set the same tokens", () => {
   for (const name of colourNames(theme.light)) assert.ok(dark.has(name), `${name} is set in light only`);
   for (const name of [
     "--hover", "--current", "--line", "--text", "--text-secondary", "--text-muted", "--water",
-    "--light", "--action", "--action-text", "--action-hover", "--field-line", "--overlay",
+    "--light", "--done", "--action", "--action-text", "--action-hover", "--field-line", "--overlay",
     ...STATES.flatMap((s) => [`--${s}-page`, `--${s}-side`, `--${s}-raised`]),
   ]) {
     assert.ok(theme.light[name], `${name} is missing from the light theme`);
@@ -321,7 +324,7 @@ test("the app's old names point at the right tokens, in both themes", () => {
 test("contrast on the persistent navigation and platform band", () => {
   const colour = (name) => parseColour(theme.dark[name]);
   for (const surface of ["--pine", "--pine-current"]) {
-    for (const token of ["--pine-text", "--pine-muted", "--pine-light", "--pine-water"]) {
+    for (const token of ["--pine-text", "--pine-muted", "--pine-light", "--pine-done", "--pine-water"]) {
       const ratio = contrast(colour(token), colour(surface));
       assert.ok(ratio >= (token === "--pine-water" ? 3 : 4.5), `${token} on ${surface}: ${ratio.toFixed(2)}`);
     }
@@ -339,7 +342,7 @@ test("a dialog's paper in Alpine: every role is a pine one and readable, in both
   };
   for (const surface of ["--page", "--side", "--raised", "--hover", "--current"]) {
     for (const [token, min] of [
-      ["--text", 4.5], ["--text-secondary", 4.5], ["--text-muted", 4.5], ["--light", 4.5],
+      ["--text", 4.5], ["--text-secondary", 4.5], ["--text-muted", 4.5], ["--light", 4.5], ["--done", 4.5],
       ["--water", 3], ["--field-line", 3],
     ]) {
       const ratio = contrast(colour(token), colour(surface));
@@ -351,7 +354,9 @@ test("a dialog's paper in Alpine: every role is a pine one and readable, in both
   }
 });
 
-const TEXT_TOKENS = ["--text", "--text-secondary", "--text-muted", "--light"];
+// The dotted lines of threads (DESIGN.md, "Thread lines") use --light, --done, --text-muted and
+// --water, so their 3 to 1 on every surface and on the current row is part of the checks below.
+const TEXT_TOKENS = ["--text", "--text-secondary", "--text-muted", "--light", "--done"];
 
 /** The lowest ratio measured for each colour, per theme (reported by the last test). */
 const lowest = Object.fromEntries(Object.keys(theme).map((name) => [name, {}]));

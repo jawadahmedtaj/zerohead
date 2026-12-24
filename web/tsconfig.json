@@ -17,5 +17,5 @@
     "baseUrl": ".",
     "paths": { "@hpke/core": ["./node_modules/@hpke/core"] }
   },
-  "include": ["src", "vite.config.ts"]
+  "include": ["src", "e2e/bots", "vite.config.ts"]
 }

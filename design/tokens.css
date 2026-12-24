@@ -37,6 +37,7 @@
   --text-muted: #a8a295;
   --water: #9fcdc4;
   --light: #e9a43e;
+  --done: #8fce5c;
   --action: #ece7dc;
   --action-text: #191917;
   --action-hover: #fbf7ee;
@@ -73,6 +74,7 @@
     --text-muted: #5f5a50;
     --water: #3c7f74;
     --light: #824d06;
+    --done: #2f6115;
     --action: #1d1c19;
     --action-text: #f3f1ec;
     --action-hover: #33312c;
@@ -108,6 +110,7 @@
   --text-muted: #5f5a50;
   --water: #3c7f74;
   --light: #824d06;
+  --done: #2f6115;
   --action: #1d1c19;
   --action-text: #f3f1ec;
   --action-hover: #33312c;
@@ -143,6 +146,7 @@
   --text-muted: #b7cabe;
   --water: #8cd7be;
   --light: #f4b869;
+  --done: #8fce5c;
   --action: #b4e4c4;
   --action-text: #102f2b;
   --action-hover: #d7f4dc;
@@ -180,6 +184,7 @@
     --text-muted: #475e54;
     --water: #247465;
     --light: #854317;
+    --done: #2f6115;
     --action: #185344;
     --action-text: #fffef9;
     --action-hover: #10362f;
@@ -216,6 +221,7 @@
   --text-muted: #475e54;
   --water: #247465;
   --light: #854317;
+  --done: #2f6115;
   --action: #185344;
   --action-text: #fffef9;
   --action-hover: #10362f;
@@ -258,6 +264,7 @@
   --pine-current: #29574c;
   --pine-water: #8cd7be;
   --pine-light: #ffce91;
+  --pine-done: #a9dd74;
   /* The sky of a dialog's picture in Alpine, and the one behind what stops or goes. */
   --pine-sky: #e9efe0;
   --pine-sky-calm: #8fa79d;
@@ -349,6 +356,7 @@
   --text-muted: var(--pine-muted);
   --water: var(--pine-water);
   --light: var(--pine-light);
+  --done: var(--pine-done);
   --action: var(--pine-text);
   --action-text: var(--pine);
   --action-hover: var(--pine-muted);
