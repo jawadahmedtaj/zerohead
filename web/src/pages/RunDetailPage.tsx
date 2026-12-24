@@ -8,7 +8,6 @@ import {
   useConnectors,
   useMarkFailedRunsSeen,
   useMarkInboxReadForTarget,
-  useMemoryPages,
   useProjects,
   useRun,
   useRunLog,
@@ -16,7 +15,6 @@ import {
   useTaskAttachments,
 } from "../api/hooks";
 import { useApi } from "../api/provider";
-import { hasIndependentAgents } from "../api/serverInfo";
 import { AgentFace } from "../components/AgentFace";
 import { AttachmentGallery } from "../components/attachments/AttachmentGallery";
 import { SafeMarkdown } from "../components/memory/SafeMarkdown";
@@ -30,7 +28,7 @@ import { clockTime } from "../lib/agentsState";
 import { formatErrorMessage } from "../lib/errors";
 import { formatFallbackRunSentence, formatTaskOverrideRunSentence } from "../lib/fallback";
 import { ADAPTER_LABELS } from "../lib/format";
-import { agentMemoryBase } from "../lib/memoryScope";
+import { useRunMemory } from "../lib/useRunMemory";
 import { formatMoneyE7 } from "../lib/money";
 import { runFacts, tokenWords } from "../lib/runs";
 import { agentDisplayName } from "../lib/team";
@@ -105,10 +103,7 @@ export function RunDetailPage() {
         : [],
     [attachmentsQuery.data, run],
   );
-  // An agent that works on its own reads and writes its own memory (plan/14).
-  const ownAgentId = hasIndependentAgents(connection.server) && agent?.independent ? agent.id : null;
-  const memoryBase = ownAgentId ? agentMemoryBase(ownAgentId) : "/memory";
-  const pages = useMemoryPages(activeCompanyId, undefined, ownAgentId).data;
+  const { pages, base: memoryBase } = useRunMemory(activeCompanyId, agent);
 
   const live = run?.status === "running" || run?.status === "queued";
   const now = useNow(Boolean(live), 15_000);

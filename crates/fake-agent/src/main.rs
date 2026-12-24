@@ -16,6 +16,10 @@
 //!   `--mcp-config`. Codex reads the URL from `-c mcp_servers.zerohead.url=…` and the bearer
 //!   token from the environment variable named by
 //!   `-c mcp_servers.zerohead.bearer_token_env_var=…`.
+//! - `write_memory`: write one memory page, comment on the task and finish it. The page is
+//!   `ZEROHEAD_FAKE_MEMORY_PATH` with `ZEROHEAD_FAKE_MEMORY_TEXT` and the reason
+//!   `ZEROHEAD_FAKE_MEMORY_WHY`. `ZEROHEAD_FAKE_MEMORY_SCOPE` is `company` when it is not set, and
+//!   `none` leaves it out, as an agent that works on its own must.
 //! - `spend`: succeed and report a priced `Usage`. The Claude result line includes
 //!   `total_cost_usd` taken from `ZEROHEAD_FAKE_COST_USD` (default `1.00`) as raw decimal text.
 //!   Codex streams have no price field, so that path reports unpriced usage.
@@ -622,16 +626,21 @@ fn try_write_memory(format: Format, args: &[String], prompt: &str) -> Result<(),
         "I will search memory, record a note, comment on the task and mark it done.",
     );
     mcp.tool(format, "memory_search", json!({"query": "decision"}))?;
-    mcp.tool(
-        format,
-        "memory_write",
-        json!({
-            "path": "knowledge/fake-agent-note.md",
-            "content": "# Fake Agent Note\n\nRecorded during the task run.\n",
-            "message": "Record note from fake agent",
-            "scope": "company",
-        }),
-    )?;
+    let var = |name: &str| std::env::var(name).ok().filter(|value| !value.is_empty());
+    let mut page = json!({
+        "path": var("ZEROHEAD_FAKE_MEMORY_PATH")
+            .unwrap_or_else(|| "knowledge/fake-agent-note.md".into()),
+        "content": var("ZEROHEAD_FAKE_MEMORY_TEXT")
+            .unwrap_or_else(|| "# Fake Agent Note\n\nRecorded during the task run.\n".into()),
+        "message": var("ZEROHEAD_FAKE_MEMORY_WHY")
+            .unwrap_or_else(|| "Record note from fake agent".into()),
+    });
+    match std::env::var("ZEROHEAD_FAKE_MEMORY_SCOPE").as_deref() {
+        Ok("none") => {}
+        Ok(scope) => page["scope"] = json!(scope),
+        Err(_) => page["scope"] = json!("company"),
+    }
+    mcp.tool(format, "memory_write", page)?;
     mcp.tool(
         format,
         "task_comment",

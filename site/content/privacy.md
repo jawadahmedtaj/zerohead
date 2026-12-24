@@ -13,7 +13,7 @@ Questions or requests: [support@zerohead.app](mailto:support@zerohead.app).
 
 Your computer keeps a record of which runs belong to the same request, when you allow more runs, and changes agents propose to routines, triggers and check-ins. It keeps your decisions with those requests.
 
-Everything zerohead keeps is in its data folder on your computer: your companies, tasks, runs, company memory, budgets and the keys you enter. Keys and connector credentials are sealed with a key that never leaves your computer.
+Everything zerohead keeps is in its data folder on your computer: your companies, tasks, runs, company memory, each agent's own files and notes, budgets and the keys you enter. Keys and connector credentials are sealed with a key that never leaves your computer.
 
 Once a day, zerohead checks for a new version. It asks our download server which version is the newest and sends nothing about you: no account, no ID, no usage. You can turn the check off in Settings → Updates, or with `zerohead update --mode off`.
 

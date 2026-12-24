@@ -9,9 +9,10 @@ import {
   useSaveSkill,
 } from "../../api/hooks";
 import { useApi } from "../../api/provider";
-import { hasSkills } from "../../api/serverInfo";
-import type { AgentId, InboxItemId, RunFeedbackRating } from "../../api/types";
+import { hasBotFiles, hasSkills } from "../../api/serverInfo";
+import type { AgentId, InboxItemId, MemoryPlace, RunFeedbackRating, SkillUse } from "../../api/types";
 import { formatErrorMessage } from "../../lib/errors";
+import { agentMemoryBase } from "../../lib/memoryScope";
 import { Button, InlineAlert } from "../ui";
 import { VoiceDictateButton } from "../voice/VoiceDictateButton";
 
@@ -70,7 +71,7 @@ export function RunFeedbackBar({
   const [fixNote, setFixNote] = useState("");
   const bodyRef = useRef<HTMLTextAreaElement>(null);
   const fixNoteRef = useRef<HTMLInputElement>(null);
-  const [selectedSkillPath, setSelectedSkillPath] = useState<string>("");
+  const [selectedUseId, setSelectedUseId] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
@@ -85,7 +86,7 @@ export function RunFeedbackBar({
         : `# ${taskTitle?.trim() || "Skill"}\n\n1. \n`,
     );
     setFixNote("");
-    setSelectedSkillPath("");
+    setSelectedUseId(null);
     setNotice(null);
     setError(null);
   }, [runId, taskTitle, resultExcerpt]);
@@ -95,10 +96,23 @@ export function RunFeedbackBar({
   const feedback = contextQuery.data?.feedback ?? null;
   const usedSkills = contextQuery.data?.used_skills ?? [];
   const activeRating = feedback?.rating ?? null;
-  const effectiveFixPath = selectedSkillPath || usedSkills[0]?.skill_path || "";
+  // A skill is a memory and a path (level 72): the agent and the company can have one of the same
+  // name. An old use that cannot say which one is left for the computer to work out.
+  const scoped = hasBotFiles(connection.server);
+  const placeOf = (use: SkillUse): MemoryPlace | null =>
+    !scoped || use.legacy ? null : use.memory_agent_id ? "mine" : "company";
+  const named = (use: SkillUse) => {
+    const place = placeOf(use);
+    return { skill_path: use.skill_path, ...(place ? { skill_memory: place } : {}) };
+  };
+  const fixUse = usedSkills.find((use) => use.id === selectedUseId) ?? usedSkills[0] ?? null;
+  const effectiveFixPath = fixUse?.skill_path ?? "";
   const isExternalFix = effectiveFixPath.startsWith("external/");
-  const skillLinkBase =
-    isIndependent && agentId ? `/agents/${encodeURIComponent(agentId)}/memory/skills` : "/memory/skills";
+  const skillLinkBase = (use: SkillUse) => {
+    const place = placeOf(use);
+    const owner = place ? use.memory_agent_id : isIndependent ? agentId : null;
+    return `${owner ? agentMemoryBase(owner) : "/memory"}/skills`;
+  };
 
   async function rate(rating: RunFeedbackRating) {
     if (!companyId || submitFeedback.isPending) return;
@@ -110,7 +124,7 @@ export function RunFeedbackBar({
         run_id: runId,
         rating,
         ...(inboxItemId ? { inbox_item_id: inboxItemId } : {}),
-        ...(usedSkills[0]?.skill_path ? { skill_path: usedSkills[0].skill_path } : {}),
+        ...(usedSkills[0] ? named(usedSkills[0]) : {}),
       });
       if (rating === "down" && usedSkills.length > 0) {
         setMode("fix");
@@ -169,7 +183,7 @@ export function RunFeedbackBar({
 
   async function handleAskAgentToFix(e: React.FormEvent) {
     e.preventDefault();
-    if (!companyId || !agentId || !effectiveFixPath || isExternalFix || createTask.isPending) return;
+    if (!companyId || !agentId || !fixUse || isExternalFix || createTask.isPending) return;
     setError(null);
     setNotice(null);
     try {
@@ -179,14 +193,19 @@ export function RunFeedbackBar({
           run_id: runId,
           rating: "down",
           note: fixNote.trim(),
-          skill_path: effectiveFixPath,
+          ...named(fixUse),
           ...(inboxItemId ? { inbox_item_id: inboxItemId } : {}),
         });
       }
+      // An agent in the team has to say which memory it writes to.
+      const place = isIndependent ? null : placeOf(fixUse);
+      const whichMemory = place
+        ? ` in ${place === "mine" ? "your own memory" : "company memory"} (scope \`${place}\`)`
+        : "";
       await createTask.mutateAsync({
         company_id: companyId,
         title: `Update skill ${effectiveFixPath}`,
-        description: `Based on run ${runId}, update \`${effectiveFixPath}\` with this correction:\n\n${fixNote.trim() || "Review what went wrong in the run and fix the skill."}`,
+        description: `Based on run ${runId}, update \`${effectiveFixPath}\`${whichMemory} with this correction:\n\n${fixNote.trim() || "Review what went wrong in the run and fix the skill."}`,
         assignee_agent_id: agentId,
       });
       setFixNote("");
@@ -259,7 +278,9 @@ export function RunFeedbackBar({
           onSubmit={(e) => void handleSaveSkill(e)}
           className="space-y-2 rounded-lg border border-[var(--border)] bg-[var(--surface)] p-3"
         >
-          <p className="text-xs font-medium text-[var(--text)]">Save as reusable company skill</p>
+          <p className="text-xs font-medium text-[var(--text)]">
+            {scoped && isIndependent ? `Save as a skill only ${agentName ?? "this agent"} uses` : "Save as reusable company skill"}
+          </p>
           <div className="grid gap-2 sm:grid-cols-2">
             <label className="space-y-1 text-xs text-[var(--text-secondary)]">
               <span>Name</span>
@@ -349,17 +370,27 @@ export function RunFeedbackBar({
               <div key={u.id} className="flex max-w-full flex-wrap items-center gap-2">
                 <button
                   type="button"
-                  onClick={() => setSelectedSkillPath(u.skill_path)}
+                  aria-pressed={fixUse?.id === u.id}
+                  onClick={() => setSelectedUseId(u.id)}
                   className={`inline-flex min-h-11 max-w-full items-center rounded-md border px-2.5 py-1 text-left font-mono text-xs [overflow-wrap:anywhere] sm:min-h-8 ${
-                    effectiveFixPath === u.skill_path
+                    fixUse?.id === u.id
                       ? "border-[var(--text)] bg-[var(--accent-soft)] text-[var(--text)]"
                       : "border-[var(--border)] text-[var(--text-secondary)]"
                   }`}
                 >
                   {u.skill_path}
+                  {scoped ? (
+                    <span className="ml-2 font-sans">
+                      {placeOf(u) === "mine"
+                        ? `only ${agentName ?? "this agent"}`
+                        : placeOf(u) === "company"
+                          ? "company"
+                          : "memory not known"}
+                    </span>
+                  ) : null}
                 </button>
                 <Link
-                  to={`${skillLinkBase}/${encodeURIComponent(u.skill_path)}`}
+                  to={`${skillLinkBase(u)}/${encodeURIComponent(u.skill_path)}`}
                   className="inline-flex min-h-11 items-center text-xs text-[var(--text-secondary)] underline sm:min-h-8"
                 >
                   {u.skill_path.startsWith("external/") ? "View skill" : "Edit inline"}

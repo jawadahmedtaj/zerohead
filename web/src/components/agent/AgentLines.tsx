@@ -38,6 +38,7 @@ import {
   type SettingField,
   type TicksField,
 } from "../../lib/agentSettings";
+import { fileOf, longWords, NOTES_FILE, SOUL_FILE } from "../../lib/botFiles";
 import { formatErrorMessage } from "../../lib/errors";
 import { ADAPTER_LABELS, formatHeartbeat, getAdapterConfigRecord, getAgentSubtreeIds } from "../../lib/format";
 import { limitNote } from "../../lib/limitNote";
@@ -71,14 +72,13 @@ import {
 import { trustWords } from "../../lib/team";
 import { BROWSER_SETTINGS_PATH } from "../../lib/settings";
 import { reportsThroughWords, teamPath, teamsToJoin } from "../../lib/teams";
-import { useApi } from "../../api/provider";
 import { ConfirmDialog } from "../memory/ConfirmDialog";
 import { ToolNotice } from "../ToolNotice";
 import { Ticked } from "../ui";
 import { useUnsavedGuard } from "../UnsavedGuard";
-import { VoiceDictateButton } from "../voice/VoiceDictateButton";
 import { EffortSliderPopover } from "../model/EffortSliderPopover";
 import { ModelPicker, type ModelPickerValue } from "./ModelPicker";
+import { FileState, LongTextField, notesOf, type AgentFiles } from "./BotFiles";
 import { Pick } from "./Pick";
 import { SecretListEditor } from "./SecretListEditor";
 export { Pick };
@@ -816,6 +816,8 @@ export interface AgentLinesProps {
   /** What the instructions box says while there are none. */
   noInstructions: ReactNode;
   writtenBy: { name: string; date: string } | null;
+  /** The computer is at `BOT_FILES_API_LEVEL`: its `soul.md`, its notes and its company access. */
+  files?: AgentFiles | undefined;
   /** The Budget line's words: set on the budgets screen, so it is not a line to edit. */
   budget: ReactNode;
   /** The computer is at `OWN_INSTRUCTIONS_API_LEVEL`: the company's setting (undefined while
@@ -863,6 +865,7 @@ export function AgentLines({
   onReload,
   noInstructions,
   writtenBy,
+  files,
   budget,
   ownInstructions,
   useAllConnectors,
@@ -880,8 +883,6 @@ export function AgentLines({
   onRefreshOpenRouterModels,
   refreshingOpenRouterModels = false,
 }: AgentLinesProps) {
-  const { activeCompanyId } = useApi();
-  const instructionsRef = useRef<HTMLTextAreaElement>(null);
   const editor = useLineEditor(readOnly);
 
   // What is saved now, for the saves that send the whole settings.
@@ -944,6 +945,9 @@ export function AgentLines({
   if (currentTeam && !joinable.some((j) => j.team.id === currentTeam.id)) {
     joinable.push({ team: currentTeam, path: teamPath(currentTeam, teams ?? []) });
   }
+
+  const soul = fileOf(files?.view, SOUL_FILE);
+  const ownNotes = notesOf(files);
 
   const names = savedNames(agent);
   const effectiveHarnessCatalog = modelCatalog ?? fallbackHarnessCatalog(agent.adapter);
@@ -1311,31 +1315,21 @@ export function AgentLines({
               }
               saved={agent.instructions}
               field={({ draft, set, id, busy }) => (
-                <div className="space-y-1.5">
-                  <div className="flex justify-end">
-                    <VoiceDictateButton
-                      variant="field"
-                      inputRef={instructionsRef}
-                      value={draft}
-                      onChange={set}
-                      companyId={activeCompanyId}
-                      disabled={busy}
-                      label="Dictate instructions"
-                    />
-                  </div>
-                  <textarea
-                    ref={instructionsRef}
-                    id={id}
-                    className="line-input line-long"
-                    rows={8}
-                    placeholder="Focus on clean, tested changes and leave short progress comments."
-                    value={draft}
-                    onChange={(e) => set(e.target.value)}
-                    disabled={busy}
-                  />
-                </div>
+                <LongTextField
+                  id={id}
+                  draft={draft}
+                  set={set}
+                  busy={busy}
+                  dictate="Dictate instructions"
+                  placeholder="Focus on clean, tested changes and leave short progress comments."
+                />
               )}
-              hint={() => "Added to its prompt on every run."}
+              hint={(draft) => (
+                <>
+                  <p>Added to its prompt on every run.</p>
+                  {files && longWords(SOUL_FILE, draft) ? <p>{longWords(SOUL_FILE, draft)}</p> : null}
+                </>
+              )}
               save={(value) => onUpdate({ instructions: value })}
             />
             {writtenBy ? (
@@ -1343,8 +1337,62 @@ export function AgentLines({
                 Written by {writtenBy.name} on {writtenBy.date}
               </p>
             ) : null}
+            {files && soul ? <FileState agent={agent} file={soul} onLook={files.onLook} /> : null}
           </div>
         </section>
+
+        {files ? (
+          <section data-testid="agent-notes">
+            <h2 className="label">Notes</h2>
+            <p className="lines-how">
+              What {agent.name} must always remember, such as how you like things. It reads the first
+              4,000 characters in every run, and the rest when it needs them.
+            </p>
+            <div className="prose-box">
+              {ownNotes ? (
+                <>
+                  <Line<string>
+                    {...line}
+                    id="notes"
+                    label="Notes"
+                    prose
+                    long
+                    shown={
+                      ownNotes.approved ? (
+                        <span className="line-text">{ownNotes.approved}</span>
+                      ) : (
+                        `No notes yet. ${agent.name} writes here what it should not forget, and so can you.`
+                      )
+                    }
+                    saved={ownNotes.approved}
+                    field={({ draft, set, id, busy }) => (
+                      <LongTextField
+                        id={id}
+                        draft={draft}
+                        set={set}
+                        busy={busy}
+                        dictate="Dictate notes"
+                        placeholder="I like short answers. Invoices go out on the first of the month."
+                      />
+                    )}
+                    hint={(draft) => longWords(NOTES_FILE, draft)}
+                    save={(value) => files.onSaveNotes(value, ownNotes.approved)}
+                  />
+                  <FileState agent={agent} file={ownNotes} onLook={files.onLook} />
+                </>
+              ) : files.failed ? (
+                <p>
+                  Its files could not be loaded.{" "}
+                  <button type="button" className="line-link" onClick={files.onRetry}>
+                    Try again
+                  </button>
+                </p>
+              ) : (
+                <p>Loading its notes.</p>
+              )}
+            </div>
+          </section>
+        ) : null}
 
         <section aria-labelledby="agent-settings-title">
           <h2 className="label" id="agent-settings-title">
@@ -1527,10 +1575,40 @@ export function AgentLines({
               )}
               hint={(draft) =>
                 draft
-                  ? "It works for you outside the team, with a memory of its own. Its memory tools do not reach company memory; it is not sandboxed."
-                  : "Off: it is on the team and uses company memory."
+                  ? `It works for you outside the team, with a memory of its own. Its memory tools do not reach company memory${files ? " unless you let it read it" : ""}; it is not sandboxed.`
+                  : `Off: it is on the team and uses company memory${files ? " beside its own" : ""}.`
               }
               save={(value) => onUpdate({ independent: value })}
+            />
+          ) : null}
+          {files?.view && agent.independent ? (
+            <Line<boolean>
+              {...line}
+              id="company-read"
+              label="Reads company memory"
+              group
+              shown={
+                files.view.company_read ? (
+                  <>On {quiet("reads its pages, never writes them, and no team folders")}</>
+                ) : (
+                  quiet("Off")
+                )
+              }
+              saved={files.view.company_read}
+              field={({ draft, set, id, busy }) => (
+                <Switch id={id} label="Reads company memory" checked={draft} onChange={set} disabled={busy} />
+              )}
+              hint={(draft) => (
+                <>
+                  <p>
+                    {draft
+                      ? "On: it can read and search company memory. It never writes there, and the folders of teams stay closed to it."
+                      : "Off: its memory tools stay in its own memory."}
+                  </p>
+                  <p>This holds from its next call, also in a run that is going now.</p>
+                </>
+              )}
+              save={(value) => files.onAccess(value, files.view?.revision ?? 0)}
             />
           ) : null}
           <Line<string>
@@ -1609,7 +1687,7 @@ export function AgentLines({
               hint={(draft) =>
                 (ownInstructionsChoice(draft) ?? ownInstructions.company)
                   ? `On: ${agent.name} may rewrite its instructions in any run. Each change says it wrote them.`
-                  : `Off: ${agent.name} writes its instructions only during its introduction, and never over yours.`
+                  : `Off: ${agent.name} writes its instructions only during its introduction, and never over yours.${files ? " It can suggest a change, and you decide." : ""}`
               }
               save={(value) => onUpdate({ can_edit_own_instructions: ownInstructionsChoice(value) })}
             />

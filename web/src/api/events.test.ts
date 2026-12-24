@@ -397,6 +397,18 @@ describe("applyEventToQueryCache", () => {
     expect(qc.getQueryState(bo)?.isInvalidated).toBe(false);
   });
 
+  it("agent.updated asks again for that agent's files, whose company access may have ended", () => {
+    const qc = new QueryClient();
+    const ada = queryKeys.botFiles("c1", "a1");
+    const bo = queryKeys.botFiles("c1", "b1");
+    qc.setQueryData(ada, {});
+    qc.setQueryData(bo, {});
+    const agent = { id: "a1", independent: false } as Agent;
+    applyEventToQueryCache(qc, { company_id: "c1", seq: 1, event: "agent.updated", data: { agent } });
+    expect(qc.getQueryState(ada)?.isInvalidated).toBe(true);
+    expect(qc.getQueryState(bo)?.isInvalidated).toBe(false);
+  });
+
   it("handles memory.changed and memory.proposal_created for unloaded vs loaded lists", () => {
     const qc = new QueryClient();
     const invalidateSpy = vi.spyOn(qc, "invalidateQueries");

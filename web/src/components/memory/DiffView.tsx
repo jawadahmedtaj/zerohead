@@ -56,6 +56,37 @@ const lineClasses: Record<DiffLineKind, string> = {
   context: "text-[var(--text-secondary)]",
 };
 
+/**
+ * The same difference without the parts only a developer reads: no file headers and no line
+ * numbers, long lines wrap, and what is taken away is struck through as well as marked.
+ */
+export function PlainDiff({ diff, label }: { diff: string; label: string }) {
+  const lines = parseUnifiedDiff(diff).filter(
+    // Git's note about a last line without a line end is not text of the file.
+    (line) => line.kind !== "meta" && !line.text.startsWith("\\ "),
+  );
+  const first = lines.findIndex((line) => line.kind !== "hunk");
+  return (
+    <div role="region" aria-label={label} className="plain-diff" tabIndex={0}>
+      {lines.slice(Math.max(first, 0)).map((line, index) =>
+        line.kind === "hunk" ? (
+          <p key={index} className="plain-diff-gap">
+            …
+          </p>
+        ) : (
+          <p key={index} data-diff-kind={line.kind}>
+            <span aria-hidden="true">{line.kind === "add" ? "+" : line.kind === "remove" ? "−" : ""}</span>
+            {line.kind === "context" ? null : (
+              <span className="sr-only">{line.kind === "add" ? "Added: " : "Removed: "}</span>
+            )}
+            <span>{(line.kind === "context" ? line.text.replace(/^ /, "") : line.text.slice(1)) || " "}</span>
+          </p>
+        ),
+      )}
+    </div>
+  );
+}
+
 export function DiffView({ diff }: { diff: string }) {
   const lines = parseUnifiedDiff(diff);
 

@@ -1,7 +1,19 @@
+import { useApi } from "../../api/provider";
+import { hasBotFiles } from "../../api/serverInfo";
 import type { SlashEntry } from "../../api/types";
 
 export const commandName = (entry: SlashEntry) =>
   entry.requires_qualification ? entry.qualified_name : entry.name;
+
+/** Whose skill it is: an agent and its company can each have one of the same name. */
+const SCOPE_WORDS: Record<NonNullable<SlashEntry["skill_scope"]>, string> = {
+  agent: "only this agent",
+  team: "team",
+  company: "company",
+  personal: "personal",
+  external: "linked",
+  personal_external: "personal, linked",
+};
 
 export function groupName(entry: SlashEntry) {
   if (entry.kind === "skill") return "Skills";
@@ -55,6 +67,7 @@ export interface MenuProps<T> {
 }
 
 export function SlashMenu({ id, options, active, choose }: MenuProps<CommandGroup>) {
+  const scoped = hasBotFiles(useApi().connection.server);
   return (
     <div className="slash-menu" role="listbox" aria-label="Slash commands" id={id}>
       {options.map(({ label, start, entries }) => {
@@ -81,7 +94,7 @@ export function SlashMenu({ id, options, active, choose }: MenuProps<CommandGrou
                   <code>/{commandName(entry)}</code>
                   {entry.argument_hint && <small>{entry.argument_hint}</small>}
                   <span>{entry.description || entry.label}</span>
-                  {entry.skill_scope && <small>{entry.skill_scope.replaceAll("_", " ")}</small>}
+                  {entry.skill_scope && <small>{scoped ? SCOPE_WORDS[entry.skill_scope] : entry.skill_scope.replaceAll("_", " ")}</small>}
                   {!!missing.length && (
                     <small className="slash-attention">
                       {missing

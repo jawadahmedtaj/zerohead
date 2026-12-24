@@ -29,6 +29,11 @@ export function useAgentRows(
     for (const run of result?.running ?? []) {
       if (!runningBy.has(run.agent_id)) runningBy.set(run.agent_id, run);
     }
+    const filesBy = new Map(
+      (result?.needs ?? []).flatMap((need) =>
+        need.kind === "agent_files" ? [[need.agent.id, need.questions] as const] : [],
+      ),
+    );
     return agents.map((agent) => {
       const runningRun = runningBy.get(agent.id) ?? null;
       return {
@@ -39,6 +44,7 @@ export function useAgentRows(
           pendingApprovals: pending.get(agent.id) ?? 0,
           now,
           waitingFor: agent.status === "active" ? waitingFor(agent, harnesses) : null,
+          fileQuestions: filesBy.get(agent.id) ?? [],
         }),
       };
     });

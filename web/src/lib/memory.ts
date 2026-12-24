@@ -60,13 +60,16 @@ export function isHandoffPath(path: string): boolean {
   return path.startsWith("handoffs/");
 }
 
+/** Where pages open: one memory's screens, or a rule for each path when there are two. */
+export type PageBase = string | ((path: string) => string);
+
 /** One page's address, in company memory or under `base` (an agent's own memory). */
-export function memoryPageHref(path: string, base = "/memory"): string {
+export function memoryPageHref(path: string, base: PageBase = "/memory"): string {
   const encoded = path
     .split("/")
     .map((segment) => encodeURIComponent(segment))
     .join("/");
-  return `${base}/page/${encoded}`;
+  return `${typeof base === "function" ? base(path) : base}/page/${encoded}`;
 }
 
 export function decodeMemoryPageSplat(splat: string | undefined): string | null {
@@ -235,7 +238,7 @@ export function memorySentence(pages: number, proposals: number, owner?: string 
     underlined: "",
     after: "",
     sub: owner
-      ? `Only ${owner} reads them, before it works.`
+      ? `Only ${owner} reads ${pages === 1 ? "it" : "them"}, before it works.`
       : "Your agents read them before they work.",
   };
 }
