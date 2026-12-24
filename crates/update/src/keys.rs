@@ -6,8 +6,8 @@
 //!
 //! The list holds the owner's release key, added on 2026-12-07 (key id `a381ac202a077207`). Its
 //! private half is the secret `RELEASE_SIGNING_KEY` of the GitHub environment `release`, read only
-//! by the release workflow's `sign` job (`plan/10` §3). The PEM the owner gave is kept in the test
-//! below, so the bytes here can always be checked against it.
+//! by the release workflow's `sign_<platform>` jobs (`plan/10` §3). The PEM the owner gave is kept
+//! in the test below, so the bytes here can always be checked against it.
 
 /// The built-in keys. There is no other way to add one at run time (`Updater::for_test` exists
 /// only with the `test-support` feature, which a release build never turns on).

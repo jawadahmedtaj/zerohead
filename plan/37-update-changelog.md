@@ -47,7 +47,7 @@ At release time, a new script `scripts/release-notes.sh <version> <out_dir>` rea
    ```
    - **Fallback when `CHANGELOG.md` lacks `<version>`:** `scripts/release-notes.sh` falls back to git commit subjects since the previous `v*` tag (excluding merge commits) so a release never ships with empty notes.
    - **Hard size caps:** Each version's `notes` string is capped at **16 KiB** (and 200 lines); the entire `notes.json` file is capped at **64 KiB**. Anything beyond the cap is truncated cleanly at a line boundary with a trailing `…` line.
-2. `notes-current.md` — the single `<version>` section, used by the `notes` job in `.github/workflows/release.yml` when creating the GitHub Release so GitHub and in-app notes stay identical.
+2. `notes-current.md` — the single `<version>` section, used by the `github_release` job in `.github/workflows/release.yml` when creating the GitHub Release so GitHub and in-app notes stay identical.
 
 ### 2.2 Why a separate `.signed` file (backwards compatibility)
 
@@ -74,7 +74,7 @@ sha256=<the notes.json SHA-256>
 signature=<base64 of the Ed25519 signature of every line above, newlines included>
 ```
 
-- Signed by the exact same `RELEASE_SIGNING_KEY` in the `sign` job (`environment: release`).
+- Signed by the exact same `RELEASE_SIGNING_KEY` in the `sign_<platform>` jobs (`environment: release`).
 - `scripts/release-upload.sh` uploads `releases/<version>/notes.json` and `releases/<version>/notes.json.signed` as **immutable** objects (`max-age=31536000, immutable`) before `latest/<platform>`.
 - `site/worker/download.js` serves `.json` with `content-type: application/json; charset=utf-8` (and `.signed` as `text/plain; charset=utf-8`, already supported).
 

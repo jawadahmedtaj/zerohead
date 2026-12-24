@@ -70,6 +70,9 @@ unsafe_code = "deny"
 # with high codegen parallelism to cut release compile times dramatically.
 opt-level = 1
 codegen-units = 64
+# Not even the default pass across one crate's own units: without it the workspace compiles 30%
+# faster (203 s to 142 s on 4 cores, 2026-12-24) and the program is no larger.
+lto = "off"
 debug = false
 strip = "symbols"
 

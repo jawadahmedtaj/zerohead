@@ -4,12 +4,12 @@
 #   build-macos-aarch64    the same for macOS on Apple Silicon (.tar.gz)
 #   build-windows-x86_64   the same for Windows x64 (.zip)
 #
-# release.yml calls it to make a release: it signs and uploads only when all three built (a
-# platform that fails publishes nothing for any). Run by hand (Actions, "Release build", "Run
-# workflow") it is a dry run: it builds and checks the three programs of the branch you pick and
-# keeps them as artifacts for a week, to try one on a computer (the Windows program on the owner's
-# PC, scripts/test-install.ps1). It has no secret, signs nothing, uploads nothing to the bucket,
-# and tags nothing. Each build checks, in a few seconds, that the program runs, has the updater,
+# release.yml calls it to make a release, once per `part` (the web app, then each platform), so that
+# each platform is signed and uploaded as soon as its own build is done. Run by hand (Actions,
+# "Release build", "Run workflow") it is a dry run: it builds and checks the three programs of the
+# branch you pick and keeps them as artifacts for a week, to try one on a computer (the Windows
+# program on the owner's PC, scripts/test-install.ps1). It has no secret, signs nothing, uploads
+# nothing to the bucket, and tags nothing. Each build checks, in a few seconds, that the program runs, has the updater,
 # and serves the web app inside it (scripts/release-*.sh).
 #
 # The web app is built once (on Linux) and handed to all three platform builds via ZEROHEAD_EMBED_WEB_DIR,
@@ -23,6 +23,10 @@ on:
     inputs:
       version:
         description: The version the builds must have (release.yml's plan); empty to take Cargo.toml's.
+        type: string
+        default: ""
+      part:
+        description: Build only this, "web" or one platform such as linux-x86_64; empty to build everything. A platform takes the web app from the artifact web-dist of the same run.
         type: string
         default: ""
   workflow_dispatch:
@@ -40,6 +44,7 @@ jobs:
   # it separately on Linux, macOS, and Windows.
   web:
     name: Web app
+    if: inputs.part == '' || inputs.part == 'web'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -72,6 +77,8 @@ jobs:
   linux:
     name: Linux x86_64
     needs: web
+    # `web` is skipped when a part is named, which must not skip this too.
+    if: ${{ !cancelled() && !failure() && (inputs.part == '' || inputs.part == 'linux-x86_64') }}
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
@@ -119,6 +126,7 @@ jobs:
   macos:
     name: macOS Apple Silicon
     needs: web
+    if: ${{ !cancelled() && !failure() && (inputs.part == '' || inputs.part == 'macos-aarch64') }}
     # An Apple Silicon runner; free, as the repository is public.
     runs-on: macos-latest
     timeout-minutes: 45
@@ -162,6 +170,7 @@ jobs:
   windows:
     name: Windows x64
     needs: web
+    if: ${{ !cancelled() && !failure() && (inputs.part == '' || inputs.part == 'windows-x86_64') }}
     runs-on: windows-latest
     timeout-minutes: 60
     defaults:

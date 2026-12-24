@@ -228,6 +228,23 @@ run "$bad_notes_sum" 0.1.9
 check "notes.json.signed with a mismatched sha256 uploads nothing" \
   [ "$rc" = 1 -a "$(wrote)" = 0 -a ! -e "$(archive 0.1.9)" ]
 
+# One call for each platform, as release.yml makes them: each is out without the others, and the
+# last one, late, changes nothing of theirs.
+each="$(build 0.1.10)"
+printf '[]\n' >"$each/releases/0.1.10/notes.json"
+printf 'zerohead release notes\nkey=0123456789abcdef\nversion=0.1.10\nfile=notes.json\nsha256=%s\nsignature=notesig\n' \
+  "$(sha256sum "$each/releases/0.1.10/notes.json" | cut -d' ' -f1)" >"$each/releases/0.1.10/notes.json.signed"
+mac_before="$(latest macos-aarch64)"
+rm "$each/latest/macos-aarch64"
+run "$each" 0.1.10 linux-x86_64
+check "a platform is published while another is not built" \
+  [ "$rc" = 0 -a "$(latest linux-x86_64)" = 0.1.10 -a "$(latest macos-aarch64)" = "$mac_before" -a -f "$bucket/releases/0.1.10/notes.json" ]
+run "$each" 0.1.10 windows-x86_64
+check "the next platform keeps the notes and leaves the first alone" \
+  [ "$rc" = 0 -a "$(latest windows-x86_64)" = 0.1.10 -a "$(wrote)" = 4 -a "$(grep -c 'notes.json\|linux' "$tmp/writes")" = 0 ]
+run "$(build 0.1.10 late macos-aarch64)" 0.1.10 macos-aarch64
+check "a platform that was late joins the same version" [ "$rc" = 0 -a "$(latests)" = "0.1.10 0.1.10 0.1.10" -a "$(wrote)" = 4 ]
+
 if [ "$failures" -ne 0 ]; then
   echo "$failures check(s) failed."
   exit 1

@@ -1,13 +1,13 @@
 #!/bin/sh
 # Signs a release folder (made by scripts/release-linux.sh, release-macos.sh and
-# release-windows.sh). Only `.github/workflows/release.yml` runs it, in the `sign` job, which is
-# the one job that holds the signing key (plan/10 §3).
+# release-windows.sh). Only `.github/workflows/release.yml` runs it, in the `sign_…` jobs, one for
+# each platform, the only jobs that hold the signing key (plan/10 §3).
 #
 #   scripts/release-sign.sh <release folder> [<platform>...]
 #
 # The platforms are linux-x86_64, macos-aarch64 and windows-x86_64; with none named, every one
-# the folder's latest/ has (release.yml names all three, so a release lacking one signs nothing). Needs the environment variable RELEASE_SIGNING_KEY (an Ed25519 private key in PEM)
-# and OpenSSL 3. For each platform it reads <folder>/latest/<platform> and writes
+# the folder's latest/ has. Needs the environment variable RELEASE_SIGNING_KEY (an Ed25519 private
+# key in PEM) and OpenSSL 3. For each platform it reads <folder>/latest/<platform> and writes
 #
 #   releases/<version>/zerohead-<version>-<platform>.<tar.gz, or zip on Windows>.signed
 #
@@ -24,7 +24,7 @@
 # What is signed is the statement from its first byte up to and including the newline that ends the
 # sha256= line (UTF-8, \n line ends, no trailing spaces).
 #
-# It fails closed, and for all platforms at once: with no key, an empty key, a key that is not
+# It fails closed, and for all the platforms named at once: with no key, an empty key, a key that is not
 # Ed25519, a platform missing, platforms of different versions, or a folder whose latest/ disagrees
 # with its archive, it says why, exits non-zero and writes no .signed file at all. The key is
 # written to a private temporary file that is removed however the script ends.

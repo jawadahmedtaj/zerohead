@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Uploads a release folder (made by scripts/release-linux.sh, release-macos.sh and
 # release-windows.sh, and signed by release-sign.sh) to the download bucket `zerohead-downloads`.
-# Only `.github/workflows/release.yml` runs it, with the bucket's keys.
+# Only `.github/workflows/release.yml` runs it, with the bucket's keys, once for each platform as soon
+# as that one is built and signed.
 #
 #   scripts/release-upload.sh <release folder> <version> [<platform>...]
 #
@@ -12,17 +13,19 @@
 #                      (.zip instead of .tar.gz for windows-x86_64)
 #   latest/<platform>                                                          written last
 #
-# Its rules:
+# Its rules, where "every platform" is every one named (or all three when none is):
 #   - Every platform is checked before anything is uploaded: a folder missing one, or with no
 #     signed statement for one, or one that names another platform, version or checksum, uploads
-#     nothing at all. A release is all its platforms or none.
+#     nothing at all.
 #   - A published file is never replaced.
 #   - latest/<platform> is never moved back: when any platform's names a later version, nothing is
 #     uploaded.
 #   - For each platform the checksum goes up first, then the signed statement (scripts/release-sign.sh,
 #     plan/10 §3), then the archive; every latest/<platform> is written only after every platform's
-#     files are up, so the install commands never name a file that is not there, and never one
-#     platform's new release while another's is missing.
+#     files are up, so the install commands never name a file that is not there.
+#   - The release notes belong to the version, not a platform: the first call that brings them
+#     uploads them, before its latest/, and later calls keep them. Two calls at the same time write
+#     the same bytes.
 #   - A version whose archive is in the bucket keeps what is published: a release made before
 #     signing existed gets no .signed file now.
 #   - A question the bucket did not answer is an error. It is never read as "not there".
