@@ -419,7 +419,6 @@ impl CompanyDb {
     }
 }
 
-/// The one place that writes an owner's message into a chat, inside the caller's transaction.
 /// The body of [`CompanyDb::create_chat_thread_with_invocation`], in a transaction the caller
 /// commits.
 pub(super) fn new_chat_in(
@@ -512,6 +511,7 @@ pub(super) fn new_chat_in(
     Ok((get_task(tx, &task_id)?, comment))
 }
 
+/// The one place that writes an owner's message into a chat, inside the caller's transaction.
 pub(super) fn owner_message_in(
     tx: &rusqlite::Transaction<'_>,
     thread_id: &TaskId,
