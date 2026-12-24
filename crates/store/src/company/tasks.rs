@@ -20,6 +20,8 @@ use super::{CompanyDb, OwnerUpload, get_actor};
 use crate::db::{bad_value, get_enum, get_id, get_opt_id};
 use crate::{Result, StoreError};
 
+pub(super) mod conversations;
+
 /// The engine's note on a task it marked done after a run. The app and the terminal say it as
 /// it is (`web/src/lib/whatHappened.ts`, `crates/tui/src/what_happened.rs`).
 pub const AUTO_DONE_NOTE: &str = "Marked done: the run finished and nothing was left to do.";
@@ -480,6 +482,16 @@ impl CompanyDb {
                 "A subtask is outside your scope.".into(),
             ));
         }
+        if let Some((_, run)) = tool_run {
+            let ids: Vec<TaskId> = open_descendants.iter().map(|t| t.id.clone()).collect();
+            if !conversations::hidden_tasks_in(&tx, run, &ids)?.is_empty() {
+                return Err(StoreError::Invalid(
+                    "A subtask belongs to another conversation, so it stays open. Close your own \
+                     subtasks one by one."
+                        .into(),
+                ));
+            }
+        }
         if patch.include_subtasks
             && enforce_agent_scope
             && let Some(caller_id) = actor.agent_id()
@@ -493,6 +505,7 @@ impl CompanyDb {
                 &before_root,
                 patch.blocked_by.as_deref(),
                 &open_descendants,
+                tool_run.map(|(_, run)| run),
             )?;
         }
 
@@ -624,6 +637,10 @@ impl CompanyDb {
                 json!({"run_id": run_id, "ok": true, "error": null}),
                 now,
             )?;
+            conversations::hold_tracker_edits(&tx, run_id, id)?;
+            for (_, subtask) in &cascaded_pairs {
+                conversations::hold_tracker_edits(&tx, run_id, &subtask.id)?;
+            }
         }
 
         let run = tool_run.map(|(_, r)| r);
@@ -827,6 +844,7 @@ impl CompanyDb {
             json!({"run_id": run.id, "status": {"from": before.status, "to": task.status}}),
             now,
         )?;
+        conversations::hold_tracker_edits(tx, &run.id, task_id)?;
         let comment = TaskComment {
             id: CommentId::new(),
             task_id: task_id.clone(),
@@ -1001,6 +1019,7 @@ impl CompanyDb {
                 json!({"run_id": run_id, "ok": true, "error": null}),
                 comment.created_at,
             )?;
+            conversations::hold_tracker_edits(&tx, run_id, task_id)?;
         }
         if task.kind != TaskKind::Personal
             && !matches!(task.status, TaskStatus::Done | TaskStatus::Cancelled)
@@ -1865,6 +1884,7 @@ fn check_cascade_external_blockers(
     root: &Task,
     root_blocked_by_override: Option<&[TaskId]>,
     open_descendants: &[Task],
+    run: Option<&RunId>,
 ) -> Result<()> {
     let mut closing_ids: HashSet<TaskId> = HashSet::with_capacity(open_descendants.len() + 1);
     closing_ids.insert(root.id.clone());
@@ -1898,11 +1918,18 @@ fn check_cascade_external_blockers(
 
     if !external_open.is_empty() {
         external_open.sort_by_key(|b| b.number);
+        let ids: Vec<TaskId> = external_open.iter().map(|b| b.id.clone()).collect();
+        let hidden = match run {
+            Some(run) => conversations::hidden_tasks_in(tx, run, &ids)?,
+            None => HashSet::new(),
+        };
         let names: Vec<String> = external_open
             .iter()
             .map(|b| {
                 if b.kind == TaskKind::Personal {
                     "owner task".to_string()
+                } else if hidden.contains(&b.id) {
+                    format!("#{}", b.number)
                 } else {
                     format!("#{} {}", b.number, b.title)
                 }

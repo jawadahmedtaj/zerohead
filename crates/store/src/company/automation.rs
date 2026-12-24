@@ -521,9 +521,19 @@ pub(super) fn request_in(
     }
     if let Some(existing) = tx
         .query_row(
-            "SELECT a.* FROM approvals a JOIN automation_requests q ON a.id=q.approval_id
-         WHERE q.actor_id=? AND q.payload=? AND q.expected_revision=? AND a.details=? AND a.status='pending'",
-            params![caller.as_str(), payload, v.revision, v.details],
+            &format!(
+                "SELECT a.* FROM approvals a JOIN automation_requests q ON a.id=q.approval_id
+                 WHERE q.actor_id=?1 AND q.payload=?2 AND q.expected_revision=?3 AND a.details=?4
+                   AND a.status='pending' AND {}",
+                super::approvals::same_conversation("a", "?5")
+            ),
+            params![
+                caller.as_str(),
+                payload,
+                v.revision,
+                v.details,
+                run.as_str()
+            ],
             super::approvals::approval_from_row,
         )
         .optional()?

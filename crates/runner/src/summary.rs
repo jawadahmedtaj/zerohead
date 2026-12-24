@@ -75,7 +75,7 @@ pub(crate) fn tool_input(name: &str, input: &serde_json::Value) -> String {
         "websearch" | "web_search" => &["query"],
         "task" | "agent" => &["description", "prompt"],
         "memory_read" | "memory_write" => &["path"],
-        "memory_search" => &["query"],
+        "memory_search" | "chat_search" => &["query"],
         "memory_list" => &["folder"],
         "task_set_status" => &["status"],
         "task_create" | "approval_request" => &["title"],
@@ -214,6 +214,11 @@ mod tests {
                 "mcp__zerohead__memory_search",
                 json!({"query": "refund"}),
                 "refund",
+            ),
+            (
+                "mcp__zerohead__chat_search",
+                json!({"query": "invoice", "limit": 5}),
+                "invoice",
             ),
             (
                 "mcp__zerohead__task_set_status",

@@ -2475,7 +2475,7 @@ async fn a_run_that_reaches_its_timeout_during_a_connector_call_ends_the_call_an
 async fn the_claim_itself_proves_whose_approval_it_is() {
     use std::collections::BTreeMap;
     use zerohead_connectors as zc;
-    use zerohead_core::{AgentId, ApprovalId, CompanyId};
+    use zerohead_core::{ApprovalId, CompanyId};
 
     let mut rig = Rig::new().await;
     let connector = rig.connector("stand", None).await;
@@ -2525,17 +2525,13 @@ async fn the_claim_itself_proves_whose_approval_it_is() {
         arguments_digest: stored.arguments_digest.clone(),
         arguments_summary: stored.arguments_summary.clone(),
     };
-    let bobs = AgentId::from(bob.id.as_str().unwrap());
+    let bobs = engine.run_for_token(&bob.token).unwrap();
     let gateway = zc::Gateway::new(quick()).unwrap();
     let report = gateway
         .call_approved(
             &access,
             &request,
-            || async move {
-                engine
-                    .claim_external_approval(&company, &id, &bobs)
-                    .unwrap()
-            },
+            || async move { engine.claim_external_approval(&bobs, &id).unwrap() },
             &tokio_util::sync::CancellationToken::new(),
         )
         .await;

@@ -7,9 +7,10 @@ use zerohead_core::{
 };
 use zerohead_store::{ApprovalRequest, CompanyDb, ExternalRequest, HireDecision};
 
+use crate::bot_files::RunThread;
 use crate::budgets::format_utc;
 use crate::memory::{author_for_user, to_core_change};
-use crate::{Engine, EngineError, Result};
+use crate::{Engine, EngineError, Result, RunContext};
 
 const MAX_TITLE_CHARS: usize = 200;
 const MAX_KIND_CHARS: usize = 50;
@@ -257,12 +258,11 @@ impl Engine {
         }
     }
 
-    /// The approved, unused approval of this agent for exactly this call, if any, with the call
-    /// as it was approved.
+    /// The approved, unused approval of this run's agent for exactly this call, if any, with the
+    /// call as it was approved. Only one that was asked for in the run's conversation.
     pub fn usable_external_approval(
         &self,
-        company_id: &CompanyId,
-        agent_id: &AgentId,
+        run: &RunContext,
         connector_id: &str,
         tool: &str,
         digest: &str,
@@ -271,8 +271,15 @@ impl Engine {
         Ok(self
             .inner
             .store
-            .company(company_id)?
-            .usable_external_approval(agent_id, connector_id, tool, digest, source_note_path)?)
+            .company(&run.company_id)?
+            .usable_external_approval(
+                &run.agent_id,
+                &run.run_id,
+                connector_id,
+                tool,
+                digest,
+                source_note_path,
+            )?)
     }
 
     /// The outside call an approval was raised for, whatever its state.
@@ -284,18 +291,19 @@ impl Engine {
         Ok(self.inner.store.company(company_id)?.external_request(id)?)
     }
 
-    /// Spends an approval in one atomic step, for the agent it belongs to. `true` for exactly one caller.
-    pub fn claim_external_approval(
-        &self,
-        company_id: &CompanyId,
-        id: &ApprovalId,
-        agent_id: &AgentId,
-    ) -> Result<bool> {
+    /// Spends an approval in one atomic step, for the agent and the conversation it belongs to.
+    /// `true` for exactly one caller.
+    pub fn claim_external_approval(&self, run: &RunContext, id: &ApprovalId) -> Result<bool> {
         Ok(self
             .inner
             .store
-            .company(company_id)?
-            .claim_external_approval(id, agent_id)?)
+            .company(&run.company_id)?
+            .claim_external_approval(id, &run.agent_id, &run.run_id)?)
+    }
+
+    /// `YYYY-MM-DD HH:MM:SS UTC`.
+    pub fn time_in_words(ms: i64) -> String {
+        format_utc(ms)
     }
 
     /// The sentence the tool returns to the agent after a request is recorded.
@@ -413,40 +421,46 @@ impl Engine {
     fn write_decision_page(&self, company_id: &CompanyId, db: &CompanyDb, approval: &Approval) {
         // The page goes to the memory the asking agent works in: an agent that works on its own
         // keeps its requests out of company memory (`plan/14`), and what the owner decides in a
-        // chat stays with the bot of that chat (`plan/51` §6). When the agent cannot be read,
-        // which memory it uses cannot be told either, so no page is written anywhere.
-        let (agent_name, scope) = match db.get_agent(&approval.agent_id) {
-            Ok(agent) => {
-                let in_chat = match approval.task_id.as_ref().map(|id| db.get_task(id)) {
-                    None => false,
-                    Some(Ok(task)) => task.kind == zerohead_core::TaskKind::Chat,
-                    Some(Err(error)) => {
-                        tracing::warn!(
-                            company = %company_id,
-                            approval = %approval.id,
-                            %error,
-                            "could not read the task of an approval; no decision page written"
-                        );
-                        return;
-                    }
-                };
-                let scope = if in_chat {
-                    crate::memory::MemoryScope::Agent(agent.id.clone())
-                } else {
-                    crate::memory::MemoryScope::for_agent(&agent)
-                };
-                (agent.name, scope)
-            }
-            Err(error) => {
-                tracing::warn!(
-                    company = %company_id,
-                    approval = %approval.id,
-                    %error,
-                    "could not read the asking agent; no decision page written"
-                );
+        // conversation stays there: in the notes of its thread, or with the bot (`plan/51` §6).
+        // When that cannot be read, which memory it is cannot be told, so nothing is written.
+        let unread = |error: &dyn std::fmt::Display| {
+            tracing::warn!(
+                company = %company_id,
+                approval = %approval.id,
+                %error,
+                "could not tell where an approval was asked for; no decision page written"
+            );
+        };
+        let agent = match db.get_agent(&approval.agent_id) {
+            Ok(agent) => agent,
+            Err(error) => return unread(&error),
+        };
+        let in_chat = match decided_in_chat(db, approval) {
+            Ok(in_chat) => in_chat,
+            Err(error) => return unread(&error),
+        };
+        match RunThread::of_run(db, &approval.run_id) {
+            Ok(None) => {}
+            Ok(Some(thread)) => {
+                let record = decision_page(approval, &agent.name);
+                if let Err(error) = self.append_thread_notes(company_id, &agent, &thread, &record) {
+                    tracing::warn!(
+                        company = %company_id,
+                        approval = %approval.id,
+                        %error,
+                        "could not add an approval decision to the notes of its thread"
+                    );
+                }
                 return;
             }
+            Err(error) => return unread(&error),
+        }
+        let scope = if in_chat {
+            crate::memory::MemoryScope::Agent(agent.id.clone())
+        } else {
+            crate::memory::MemoryScope::for_agent(&agent)
         };
+        let agent_name = agent.name;
         let repo = match self.memory_in(company_id, &scope) {
             Ok(repo) => repo,
             Err(error) => {
@@ -485,6 +499,17 @@ impl Engine {
             }
         }
     }
+}
+
+/// Whether an approval was asked for in a chat or in work that came from one.
+fn decided_in_chat(db: &CompanyDb, approval: &Approval) -> Result<bool> {
+    if db.chat_of_run(&approval.run_id)?.is_some() {
+        return Ok(true);
+    }
+    Ok(match &approval.task_id {
+        Some(task) => db.get_task(task)?.kind == zerohead_core::TaskKind::Chat,
+        None => false,
+    })
 }
 
 /// `decisions/approval-<id>.md`, or the first of `-2`, `-3`, ... that no page uses yet. `None`

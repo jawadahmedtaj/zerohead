@@ -115,6 +115,28 @@ export function parseToolNames(text: string): string[] {
   return Array.from(new Set(text.split(/[\s,]+/).filter(Boolean)));
 }
 
+/**
+ * Words a bot wants to send out of a thread. They use the request of an outside call, with the
+ * whole text as its arguments, so an app that does not know this one still shows every word.
+ */
+export function isThreadWords(external: { connector_id?: string }): boolean {
+  return external.connector_id === "__thread__";
+}
+
+/** What an approved outside call does, in one sentence. */
+export function externalLine(external: {
+  connector_id?: string;
+  connector_name: string;
+  tool: string;
+}): string {
+  if (isThreadWords(external)) {
+    return external.tool === "report_up"
+      ? `Sends a report from a thread to ${external.connector_name}.`
+      : `Writes a comment from a thread on ${external.connector_name}.`;
+  }
+  return `Calls ${external.tool} on ${external.connector_name}.`;
+}
+
 export type ExternalState = "waiting" | "ready" | "used" | "expired" | "rejected";
 
 /** Where an outside call's approval stands: only "ready" lets the repeated call run. */
@@ -134,4 +156,12 @@ export const EXTERNAL_STATE_TEXT: Record<ExternalState, string> = {
   used: "No longer usable: it was used, or the connector changed or was removed.",
   expired: "Expired. It was not used in time, so it authorises nothing.",
   rejected: "Rejected. Nothing was called.",
+};
+
+export const THREAD_STATE_TEXT: Record<ExternalState, string> = {
+  waiting: "Waiting for your decision. Nothing has been sent.",
+  ready: "Approved. The agent is told to send exactly this text, once.",
+  used: "No longer usable: it was sent, or the thread was ended.",
+  expired: "Expired. It was not sent in time, so it can no longer be sent.",
+  rejected: "Rejected. Nothing was sent.",
 };

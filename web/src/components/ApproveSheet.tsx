@@ -7,7 +7,12 @@ import { ApiError } from "../api/types";
 import type { Agent, AgentId, Approval, CompanyId, Task } from "../api/types";
 import { agoWords } from "../lib/agentsState";
 import { ApprovalDecision } from "./ApprovalDecision";
-import { EXTERNAL_HEADING, ExternalActionCard } from "./connectors/ExternalActionCard";
+import { isThreadWords } from "../lib/connectors";
+import {
+  EXTERNAL_HEADING,
+  ExternalActionCard,
+  THREAD_HEADING,
+} from "./connectors/ExternalActionCard";
 import { DeleteCard, deleteHeading } from "./DeleteCard";
 import { HireCard, hireHeading } from "./HireCard";
 import { TrackerWriteCard, trackerWriteHeading } from "./TrackerWriteCard";
@@ -106,7 +111,9 @@ export function ApproveSheet({
     : isTrackerWrite
       ? "This will update an outside tracker"
       : activeApproval.external
-        ? EXTERNAL_HEADING
+        ? isThreadWords(activeApproval.external)
+          ? THREAD_HEADING
+          : EXTERNAL_HEADING
         : activeApproval.hire
           ? hireHeading(agentName)
           : activeApproval.delete

@@ -9,7 +9,7 @@ use ratatui::widgets::{Paragraph, Wrap};
 use zerohead_core::governance::ApprovalStatus;
 use zerohead_core::{Agent, Approval, Run, RunStatus};
 
-use crate::actions::EXTERNAL_ONCE_ONLY;
+use crate::actions::{external_line, external_once_only};
 use crate::agent_runs;
 use crate::follow::{self, CancelConfirm};
 use crate::memory_ui::{confirm_popup, status_of};
@@ -362,15 +362,14 @@ fn render_approval(
             lines.push(text_line(line, palette));
         }
     } else if let Some(external) = &approval.external {
-        lines.push(text_line(
-            format!("Calls {} on {}.", external.tool, external.connector_name),
-            palette,
-        ));
+        lines.push(text_line(external_line(external), palette));
         if let Some(source) = crate::actions::source_note_line(external) {
             lines.push(muted_line(source, palette));
         }
-        lines.push(text_line(external.arguments_summary.clone(), palette));
-        lines.push(text_line(EXTERNAL_ONCE_ONLY, palette));
+        for line in external.arguments_summary.split('\n') {
+            lines.push(text_line(line, palette));
+        }
+        lines.push(text_line(external_once_only(external), palette));
     } else if let Some(hire) = &approval.hire {
         for line in crate::actions::hire_approval_words(hire).split('\n') {
             lines.push(text_line(line, palette));
@@ -893,6 +892,46 @@ mod tests {
             created_at: 1,
             updated_at: 1,
         }
+    }
+
+    #[test]
+    fn a_text_that_leaves_a_thread_is_shown_whole_in_plain_words() {
+        let mut approval = hire_approval();
+        approval.kind = "external_action".into();
+        approval.title = "Report to Tim, from a thread".into();
+        approval.hire = None;
+        approval.external = Some(zerohead_core::ExternalAction {
+            connector_id: "__thread__".into(),
+            connector_name: "Tim".into(),
+            tool: "report_up".into(),
+            exposed_name: "report_up".into(),
+            arguments_summary: "review: The party\n\nBalloons are booked.".into(),
+            arguments_digest: "digest".into(),
+            used_at: None,
+            expires_at: None,
+            source_note_path: None,
+        });
+        let mut app = AppState {
+            screen: Screen::Approvals,
+            ..AppState::default()
+        };
+        app.follow.open_approval = Some(approval.id.to_string());
+        app.company_data.approvals = vec![approval];
+        let palette = Palette::for_state(crate::theme::ColorMode::Plain, None);
+        let mut terminal = Terminal::new(TestBackend::new(100, 40)).unwrap();
+        terminal
+            .draw(|frame| render(frame, frame.area(), &app, 1000, &palette))
+            .unwrap();
+        let shown = terminal.backend().to_string();
+        for words in [
+            "Sends a report from a thread to Tim.",
+            "review: The party",
+            "Balloons are booked.",
+            "Only this text is sent, once.",
+        ] {
+            assert!(shown.contains(words), "{words}\n{shown}");
+        }
+        assert!(!shown.contains("report_up"), "{shown}");
     }
 
     #[test]

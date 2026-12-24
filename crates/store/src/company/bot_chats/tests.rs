@@ -673,9 +673,9 @@ fn ending_a_threads_work_closes_everything_and_wakes_nobody() {
     let closed: Vec<_> = ended.approvals.iter().map(|a| (&a.id, a.status)).collect();
     assert!(closed.contains(&(&permit.id, ApprovalStatus::Rejected)));
     assert!(closed.contains(&(&asked.id, ApprovalStatus::Rejected)));
-    assert!(!db.claim_external_approval(&permit.id, &bo).unwrap());
+    assert!(!db.claim_external_approval(&permit.id, &bo, &run).unwrap());
     assert!(
-        db.usable_external_approval(&bo, "mail", "send", "d", None)
+        db.usable_external_approval(&bo, &run, "mail", "send", "d", None)
             .unwrap()
             .is_none()
     );
