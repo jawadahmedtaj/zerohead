@@ -1,0 +1,471 @@
+import { useCallback } from "react";
+import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import type { QueryClient } from "@tanstack/react-query";
+import { queryKeys, takeStaleBots } from "./events";
+import { useApi } from "./provider";
+import { hasBotChats } from "./serverInfo";
+import type {
+  AgentId,
+  BotChatsBringParams,
+  BotChatsCreateThreadParams,
+  BotChatsListResult,
+  BotChatsOpenResult,
+  BotChatsResultsResult,
+  BotChatsSearchResult,
+  BotChatsSendParams,
+  BotChatsSettingsParams,
+  BotConversation,
+  BotEntriesPage,
+  BotEntry,
+  BotThread,
+  CompanyId,
+  StartChange,
+  TaskId,
+} from "./types";
+
+/**
+ * `bot_chats.*` (`plan/51` §4, API level 73): the list of bots, one conversation in pages, and
+ * what the owner does there. `events.ts` marks what changed. The list then asks for that bot and a
+ * chat for its newest entries, and both keep the rest as it is. A reconnect asks once for what is
+ * shown.
+ */
+
+type Client = ReturnType<typeof useApi>["client"];
+
+const PAGE = 50;
+
+function useSupported(): boolean {
+  const { connection } = useApi();
+  return connection.state === "connected" && hasBotChats(connection.server);
+}
+
+/** The order of the list: the lead, the pinned ones, then the newest. As the computer sorts it. */
+function inOrder(bots: BotChatsListResult["bots"]): BotChatsListResult["bots"] {
+  return [...bots].sort(
+    (a, b) =>
+      Number(b.lead) - Number(a.lead) ||
+      Number(b.pinned) - Number(a.pinned) ||
+      (b.last_at ?? 0) - (a.last_at ?? 0) ||
+      a.name.localeCompare(b.name),
+  );
+}
+
+async function readList(client: Client, queryClient: QueryClient, companyId: CompanyId): Promise<BotChatsListResult> {
+  const key = queryKeys.botChats(companyId);
+  const stale = takeStaleBots(queryClient, companyId);
+  const known = queryClient.getQueryData<BotChatsListResult>(key);
+  if (!known?.ready || stale.length === 0) return client.rpc("bot_chats.list", { company_id: companyId });
+  const part = await client.rpc("bot_chats.list", { company_id: companyId, agent_ids: stale });
+  // An answer that was overtaken says less than what is there.
+  const now = queryClient.getQueryData<BotChatsListResult>(key) ?? known;
+  if (part.revision < now.revision) return now;
+  const others = now.bots.filter((bot) => !stale.includes(bot.agent_id));
+  const lead = part.bots.some((bot) => bot.lead);
+  return {
+    ...part,
+    bots: inOrder([...others.map((bot) => (lead && bot.lead ? { ...bot, lead: false } : bot)), ...part.bots]),
+  };
+}
+
+/** Every bot with its threads, its state and its settings. `ready: false`: chats are not prepared. */
+export function useBotChats(companyId: CompanyId | null, enabled = true) {
+  const { client } = useApi();
+  const queryClient = useQueryClient();
+  const supported = useSupported();
+  return useQuery<BotChatsListResult>({
+    queryKey: queryKeys.botChats(companyId ?? ""),
+    queryFn: () => readList(client, queryClient, companyId!),
+    enabled: enabled && supported && Boolean(companyId),
+  });
+}
+
+const same = (a: BotEntry, b: BotEntry) => JSON.stringify(a) === JSON.stringify(b);
+
+/** The entries of both, in order. One that did not change stays the same object. */
+export function mergeEntries(known: readonly BotEntry[], page: readonly BotEntry[]): BotEntry[] {
+  const bySeq = new Map(known.map((entry) => [entry.seq, entry]));
+  for (const entry of page) {
+    const old = bySeq.get(entry.seq);
+    if (!old || !same(old, entry)) bySeq.set(entry.seq, entry);
+  }
+  return [...bySeq.values()].sort((a, b) => a.seq - b.seq);
+}
+
+/** Puts one page next to what is there. They touch, or `page` replaces it. */
+export function joinPages(known: BotEntriesPage | undefined, page: BotEntriesPage): BotEntriesPage {
+  const first = page.entries[0];
+  const last = page.entries.at(-1);
+  const from = known?.entries[0];
+  const to = known?.entries.at(-1);
+  if (!known || !from || !to || !first || !last || first.seq > to.seq + 1 || last.seq < from.seq - 1) return page;
+  const newer = page.revision >= known.revision ? page : known;
+  return {
+    chat: newer.chat,
+    revision: newer.revision,
+    entries: mergeEntries(known.entries, page.entries),
+    has_before: first.seq <= from.seq ? page.has_before : known.has_before,
+    has_after: last.seq >= to.seq ? page.has_after : known.has_after,
+  };
+}
+
+/** The newest entries, joined with what is there. A chat that is read further back stays there. */
+async function readNewest(client: Client, queryClient: QueryClient, companyId: CompanyId, taskId: TaskId) {
+  const params = { company_id: companyId, task_id: taskId };
+  const key = queryKeys.botChat(companyId, taskId);
+  let page = await client.rpc("bot_chats.entries", { ...params, limit: PAGE });
+  const known = queryClient.getQueryData<BotEntriesPage>(key);
+  const to = known?.entries.at(-1);
+  if (!known || !to) return page;
+  if (known.has_after) {
+    const overlap = page.entries.filter((entry) => entry.seq <= to.seq);
+    return { ...known, chat: page.chat, revision: page.revision, entries: mergeEntries(known.entries, overlap) };
+  }
+  // Many entries at once, as after a long time away: the ones between are asked for too.
+  for (let first = page.entries[0]; first && first.seq > to.seq + 1; first = page.entries[0]) {
+    const before = await client.rpc("bot_chats.entries", { ...params, before_seq: first.seq, limit: 4 * PAGE });
+    if (before.entries.length === 0) break;
+    page = joinPages(page, { ...before, chat: page.chat, revision: page.revision });
+  }
+  return joinPages(queryClient.getQueryData<BotEntriesPage>(key), page);
+}
+
+/**
+ * One conversation: the newest entries, and older or newer ones on request. What the bot writes
+ * now comes with `useRunLog(chat.reply.id)`, and is an entry when the run has ended.
+ */
+export function useBotChat(companyId: CompanyId | null, taskId: TaskId | null, enabled = true) {
+  const { client } = useApi();
+  const queryClient = useQueryClient();
+  const supported = useSupported();
+  const query = useQuery<BotEntriesPage>({
+    queryKey: queryKeys.botChat(companyId ?? "", taskId ?? ""),
+    queryFn: () => readNewest(client, queryClient, companyId!, taskId!),
+    enabled: enabled && supported && Boolean(companyId) && Boolean(taskId),
+    // Entries keep their identity by `seq`, which the default sharing by position would lose.
+    structuralSharing: false,
+  });
+
+  const load = useCallback(
+    async (place: { before_seq: number } | { after_seq: number } | { around_seq: number } | null) => {
+      if (!companyId || !taskId) return;
+      const key = queryKeys.botChat(companyId, taskId);
+      const page = await client.rpc("bot_chats.entries", {
+        company_id: companyId,
+        task_id: taskId,
+        limit: PAGE,
+        ...place,
+      });
+      queryClient.setQueryData<BotEntriesPage>(key, (known) => joinPages(known, page));
+    },
+    [client, companyId, queryClient, taskId],
+  );
+  const loadOlder = useCallback(async () => {
+    const first = queryClient.getQueryData<BotEntriesPage>(queryKeys.botChat(companyId ?? "", taskId ?? ""))?.entries[0];
+    if (first) await load({ before_seq: first.seq });
+  }, [companyId, load, queryClient, taskId]);
+  const loadNewer = useCallback(async () => {
+    const last = queryClient
+      .getQueryData<BotEntriesPage>(queryKeys.botChat(companyId ?? "", taskId ?? ""))
+      ?.entries.at(-1);
+    if (last) await load({ after_seq: last.seq });
+  }, [companyId, load, queryClient, taskId]);
+  /** The entries around one, in place of the others when they do not touch. */
+  const showAround = useCallback((seq: number) => load({ around_seq: seq }), [load]);
+  const showNewest = useCallback(() => load(null), [load]);
+  return { ...query, loadOlder, loadNewer, showAround, showNewest };
+}
+
+/** All the words of an entry whose `more` is set. */
+export function useEntryText() {
+  const { client } = useApi();
+  return useMutation({
+    mutationFn: async (params: { company_id: CompanyId; task_id: TaskId; seq: number }) => {
+      let text = "";
+      let offset: number | undefined;
+      do {
+        const part = await client.rpc("bot_chats.content", { ...params, ...(offset ? { offset } : {}) });
+        text += part.text;
+        offset = part.next_offset;
+      } while (offset !== undefined);
+      return text;
+    },
+  });
+}
+
+export function useArchivedThreads(companyId: CompanyId | null, agentId: AgentId | null, enabled = true) {
+  const { client } = useApi();
+  const supported = useSupported();
+  return useQuery<BotThread[]>({
+    queryKey: queryKeys.botArchived(companyId ?? "", agentId ?? ""),
+    queryFn: async () =>
+      (await client.rpc("bot_chats.archived_threads", { company_id: companyId!, agent_id: agentId! })).threads,
+    enabled: enabled && supported && Boolean(companyId) && Boolean(agentId),
+  });
+}
+
+/** Files, finished work and starred messages of a bot, newest first. */
+export function useBotResults(companyId: CompanyId | null, agentId: AgentId | null, enabled = true) {
+  const { client } = useApi();
+  const supported = useSupported();
+  return useInfiniteQuery<BotChatsResultsResult>({
+    queryKey: queryKeys.botResults(companyId ?? "", agentId ?? ""),
+    initialPageParam: undefined as string | undefined,
+    queryFn: ({ pageParam }) =>
+      client.rpc("bot_chats.results", {
+        company_id: companyId!,
+        agent_id: agentId!,
+        ...(typeof pageParam === "string" ? { cursor: pageParam } : {}),
+      }),
+    getNextPageParam: (last) => last.next,
+    enabled: enabled && supported && Boolean(companyId) && Boolean(agentId),
+  });
+}
+
+/** Messages in every chat and thread, archived ones too. The names of bots are in the list already. */
+export function useBotSearch(companyId: CompanyId | null, query: string, agentId?: AgentId | null) {
+  const { client } = useApi();
+  const supported = useSupported();
+  const words = query.trim();
+  return useInfiniteQuery<BotChatsSearchResult>({
+    queryKey: queryKeys.botSearch(companyId ?? "", words, agentId),
+    initialPageParam: undefined as string | undefined,
+    queryFn: ({ pageParam }) =>
+      client.rpc("bot_chats.search", {
+        company_id: companyId!,
+        query: words,
+        ...(agentId ? { agent_id: agentId } : {}),
+        ...(typeof pageParam === "string" ? { cursor: pageParam } : {}),
+      }),
+    getNextPageParam: (last) => last.next,
+    enabled: supported && Boolean(companyId) && words !== "",
+    // What was said a moment ago can be searched for again.
+    staleTime: 0,
+  });
+}
+
+/** A key for one press. The same key again never sends or makes a second one. */
+export function newChatKey(): string {
+  return crypto.randomUUID();
+}
+
+function keepChat(queryClient: QueryClient, companyId: CompanyId, chat: BotConversation) {
+  queryClient.setQueryData<BotEntriesPage>(queryKeys.botChat(companyId, chat.task_id), (page) =>
+    page ? { ...page, chat } : page,
+  );
+}
+
+/** Reloads what one conversation shows, when an answer was lost or something was refused. */
+function reload(queryClient: QueryClient, companyId: CompanyId, taskId: TaskId) {
+  void queryClient.invalidateQueries({ queryKey: queryKeys.botChat(companyId, taskId) });
+}
+
+/** The bot's main chat, made when there is none. It starts nothing. */
+export function useOpenBotChat() {
+  const { client } = useApi();
+  return useMutation({
+    mutationFn: (params: { company_id: CompanyId; agent_id: AgentId }): Promise<BotChatsOpenResult> =>
+      client.rpc("bot_chats.open", params),
+  });
+}
+
+/**
+ * Sends one message or `/` command. Make `key` once for each press and use it again when the
+ * answer was lost: then the message is not written twice.
+ */
+export function useSendToBot() {
+  const { client } = useApi();
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (params: BotChatsSendParams) => client.rpc("bot_chats.send", params),
+    onSuccess: ({ entry, chat }, { company_id }) => {
+      queryClient.setQueryData<BotEntriesPage>(queryKeys.botChat(company_id, chat.task_id), (page) => {
+        const last = page?.entries.at(-1);
+        // Only next to what is there: a gap would hide what came between.
+        if (!page || page.has_after || (last && entry.seq > last.seq + 1)) return page && { ...page, chat };
+        return { ...page, chat, entries: mergeEntries(page.entries, [entry]) };
+      });
+      reload(queryClient, company_id, chat.task_id);
+    },
+    onError: (_error, params) => reload(queryClient, params.company_id, params.task_id),
+  });
+}
+
+/** Marks everything up to `through_seq` as read. It never goes back. */
+export function useReadBotChat() {
+  const { client } = useApi();
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (params: { company_id: CompanyId; task_id: TaskId; through_seq: number }) =>
+      client.rpc("bot_chats.read", params),
+    onSuccess: ({ last_read_seq, unread }, { company_id, task_id }) => {
+      const read = { last_read_seq, unread };
+      queryClient.setQueryData<BotEntriesPage>(queryKeys.botChat(company_id, task_id), (page) =>
+        page && page.chat.last_read_seq < last_read_seq ? { ...page, chat: { ...page.chat, ...read } } : page,
+      );
+      queryClient.setQueryData<BotChatsListResult>(queryKeys.botChats(company_id), (list) =>
+        list && {
+          ...list,
+          bots: list.bots.map((bot) =>
+            bot.task_id === task_id
+              ? { ...bot, ...read }
+              : bot.threads.some((thread) => thread.task_id === task_id)
+                ? { ...bot, threads: bot.threads.map((t) => (t.task_id === task_id ? { ...t, ...read } : t)) }
+                : bot,
+          ),
+        },
+      );
+    },
+  });
+}
+
+export function useStarEntry() {
+  const { client } = useApi();
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (params: { company_id: CompanyId; task_id: TaskId; seq: number; starred: boolean }) =>
+      client.rpc("bot_chats.star", params),
+    onSuccess: ({ starred }, { company_id, task_id, seq }) => {
+      queryClient.setQueryData<BotEntriesPage>(queryKeys.botChat(company_id, task_id), (page) =>
+        page && {
+          ...page,
+          entries: page.entries.map((entry) => (entry.seq === seq ? { ...entry, starred } : entry)),
+        },
+      );
+      void queryClient.invalidateQueries({ queryKey: queryKeys.botResultsAll(company_id) });
+    },
+  });
+}
+
+/** Pinned, muted, lead, how threads return, and the limit of messages an hour. */
+export function useBotSettings() {
+  const { client } = useApi();
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (params: BotChatsSettingsParams) => client.rpc("bot_chats.settings", params),
+    onSuccess: ({ bot }, { company_id }) => {
+      queryClient.setQueryData<BotChatsListResult>(queryKeys.botChats(company_id), (list) =>
+        list && {
+          ...list,
+          bots: inOrder(
+            list.bots.map((known) =>
+              known.agent_id === bot.agent_id ? bot : bot.lead && known.lead ? { ...known, lead: false } : known,
+            ),
+          ),
+        },
+      );
+    },
+  });
+}
+
+/** What every method about one conversation shares: its answer holds the conversation. */
+function useChatCall<P extends { company_id: CompanyId }, R>(
+  call: (client: Client, params: P) => Promise<R>,
+  chatOf: (result: R) => BotConversation | null,
+) {
+  const { client } = useApi();
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (params: P) => call(client, params),
+    onSuccess: (result, params) => {
+      const chat = chatOf(result);
+      if (!chat) return;
+      keepChat(queryClient, params.company_id, chat);
+      reload(queryClient, params.company_id, chat.task_id);
+    },
+  });
+}
+
+type Chat = { company_id: CompanyId; task_id: TaskId };
+
+/** Stops the reply and everything this conversation started. */
+export function useStopBotChat() {
+  return useChatCall((client, params: Chat) => client.rpc("bot_chats.stop", params), (r) => r.chat);
+}
+
+/** Takes back a message no run has yet. The answer has its words for the message box. */
+export function useTakeBack() {
+  return useChatCall(
+    (client, params: Chat & { seq: number }) => client.rpc("bot_chats.take_back", params),
+    (r) => r.chat,
+  );
+}
+
+/** The bot forgets the chat. The messages stay above a line. */
+export function useStartFresh() {
+  return useChatCall(
+    (client, params: Chat & { generation: number; key: string }) => client.rpc("bot_chats.start_fresh", params),
+    (r) => r.chat,
+  );
+}
+
+/** A new, empty thread. Its starting point is fixed now, and nothing runs before the first message. */
+export function useCreateThread() {
+  return useChatCall(
+    (client, params: BotChatsCreateThreadParams) => client.rpc("bot_chats.create_thread", params),
+    (r) => r.chat,
+  );
+}
+
+/** Changes what a thread starts from, turns it off, or goes back to it. */
+export function useSetThreadStart() {
+  return useChatCall(
+    (client, params: Chat & { start: StartChange }) => client.rpc("bot_chats.set_start", params),
+    (r) => r.chat,
+  );
+}
+
+/** Asks again for a summary that failed or was stopped. */
+export function useAskSummary() {
+  return useChatCall(
+    (client, params: Chat & { summary_id: number }) => client.rpc("bot_chats.ask_summary", params),
+    (r) => r.chat,
+  );
+}
+
+export function useRenameThread() {
+  return useChatCall(
+    (client, params: Chat & { title: string }) => client.rpc("bot_chats.rename", params),
+    (r) => r.chat,
+  );
+}
+
+/**
+ * Archives a thread. With `archived: false` in the answer something is still open and nothing
+ * changed: ask the owner, then send `confirm`.
+ */
+export function useArchiveThread() {
+  return useChatCall(
+    (client, params: Chat & { confirm?: boolean }) => client.rpc("bot_chats.archive", params),
+    (r) => r.chat,
+  );
+}
+
+export function useRestoreThread() {
+  return useChatCall((client, params: Chat) => client.rpc("bot_chats.restore", params), (r) => r.chat);
+}
+
+/** Deletes what was said in an archived thread. Tasks, files and costs stay. */
+export function useDeleteThread() {
+  const { client } = useApi();
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (params: Chat) => client.rpc("bot_chats.delete", params),
+    onSuccess: (_result, { company_id, task_id }) => {
+      queryClient.removeQueries({ queryKey: queryKeys.botChat(company_id, task_id) });
+      void queryClient.invalidateQueries({ queryKey: queryKeys.botArchivedAll(company_id) });
+    },
+  });
+}
+
+/** Writes a text of a thread into the main chat. Nothing runs. */
+export function useBringOver() {
+  const { client } = useApi();
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (params: BotChatsBringParams) => client.rpc("bot_chats.bring", params),
+    onSuccess: ({ entry }, { company_id, task_id }) => {
+      reload(queryClient, company_id, task_id);
+      reload(queryClient, company_id, entry.task_id);
+    },
+  });
+}

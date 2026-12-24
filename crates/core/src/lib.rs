@@ -6,6 +6,7 @@
 
 pub mod assistants;
 pub mod attachments;
+pub mod bot_chats;
 pub mod bot_files;
 pub mod browser;
 pub mod capture;
@@ -44,6 +45,7 @@ pub mod worktrees;
 
 pub use assistants::*;
 pub use attachments::*;
+pub use bot_chats::*;
 pub use bot_files::*;
 pub use browser::*;
 pub use capture::*;

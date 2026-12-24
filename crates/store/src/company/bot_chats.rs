@@ -7,13 +7,13 @@
 //! are the only ones that write, and they work as before.
 
 use rusqlite::{Connection, OptionalExtension, Row, Transaction, TransactionBehavior, params};
-use serde::{Deserialize, Serialize};
 use serde_json::json;
 use sha2::{Digest, Sha256};
 use zerohead_core::{
     Actor, AgentId, Approval, CommentId, InboxItem, RunId, SlashInvocation, Task, TaskComment,
     TaskId, TaskKind, TaskPriority, TaskStatus, UiBlockId, enum_str, now_ms,
 };
+pub use zerohead_core::{BotEntryKind, ContextSource, ThreadsReturn, TitleSource};
 
 use super::CompanyDb;
 use super::approvals::{approval_from_row, retire_in};
@@ -40,38 +40,6 @@ const MAX_TITLE_CHARS: usize = 60;
 /// How much of a message a search result shows before the match, and in all.
 const SNIPPET_BEFORE: usize = 40;
 const SNIPPET_CHARS: usize = 160;
-
-/// What an entry is. The words of most kinds are in the row it points to.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum BotEntryKind {
-    /// The owner's message.
-    Owner,
-    /// The bot's own words: a run that succeeded (its text can be empty) or its comment.
-    Reply,
-    /// Words sent into this chat by an agent: from the bot's main chat, or by another agent.
-    Message,
-    /// A text the owner brought over from a thread.
-    Brought,
-    /// Something the owner decides.
-    Request,
-    /// A card a run showed.
-    Card,
-    /// Work started from here, a hand-off, and what came back.
-    Work,
-    Handoff,
-    Result,
-    /// Older messages were summarised up to here.
-    Summary,
-    /// The bot was told to start fresh here.
-    Reset,
-    /// What zerohead says about this chat.
-    Notice,
-    /// A line about another conversation's state. It is never given to the model.
-    Note,
-    /// A run that failed, timed out or was stopped.
-    Failure,
-}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum BotEntryRef {
@@ -137,29 +105,6 @@ pub(super) struct NewEntry<'a> {
     pub low_trust: bool,
 }
 
-/// Where the text a conversation starts from comes from.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ContextSource {
-    None,
-    /// A summary of the source chat, up to the fixed entry. No text means it was not made yet.
-    Summary,
-    /// The bot's own brief.
-    Brief,
-    /// The owner wrote it or changed it.
-    Owner,
-}
-
-/// Who gave a thread its name. The bot is told only names it gave itself.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum TitleSource {
-    /// Made from the first message, or still a placeholder.
-    Auto,
-    Owner,
-    Bot,
-}
-
 /// The fixed place a thread's starting summary ends at.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BotChatPlace {
@@ -195,13 +140,6 @@ pub struct BotChat {
     pub started_by_run_id: Option<RunId>,
     pub brief: Option<String>,
     pub created_at: i64,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ThreadsReturn {
-    Ask,
-    Always,
 }
 
 /// The owner's settings of a bot.

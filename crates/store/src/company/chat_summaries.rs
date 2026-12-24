@@ -8,8 +8,8 @@
 //! one. A summary makes no other one, wakes nobody and is nobody's answer.
 
 use rusqlite::{Connection, OptionalExtension, Row, Transaction, params};
-use serde::{Deserialize, Serialize};
 use zerohead_core::{Purpose, Run, RunId, RunStatus, TaskId, WakeReason, WakeupId, enum_str};
+pub use zerohead_core::{RunRefusal, SummaryKind, SummaryProblem, SummaryState};
 
 use super::CompanyDb;
 use super::bot_chats::{
@@ -29,56 +29,6 @@ const RANGE_CHARS: usize = WINDOW_CHARS;
 /// The longest summary of older messages, and of the start of a thread.
 pub const SUMMARY_MAX_CHARS: usize = 4_000;
 pub const START_MAX_CHARS: usize = 2_000;
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum SummaryKind {
-    /// Messages that left the window.
-    Older,
-    /// The main chat, for a thread that starts from it.
-    Start,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum SummaryState {
-    Waiting,
-    Running,
-    Done,
-    Failed,
-    /// The owner stopped it, or the conversation it was for.
-    Stopped,
-    /// The bot was told to start fresh meanwhile. The text is there to read and is never used.
-    Late,
-}
-
-/// Why there is no summary.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum SummaryProblem {
-    /// The bot's tool, or its version, cannot promise a run without tools.
-    ToolUnsupported,
-    /// The bot had no run left this hour, and the owner's message did not wait for the next one.
-    HourLimit,
-    /// The messages do not fit what the tool takes.
-    TooLong,
-    /// The tool wrote nothing.
-    Empty,
-    /// It reached ten minutes.
-    TimedOut,
-    Stopped,
-    Failed,
-}
-
-/// Why a run ended without starting an agent. The message it was for stays where it is.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum RunRefusal {
-    /// What must be in the prompt is more than the tool takes.
-    PromptTooLong,
-    /// A summary, and the tool cannot promise a run without tools.
-    ToolUnsupported,
-}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ChatSummary {

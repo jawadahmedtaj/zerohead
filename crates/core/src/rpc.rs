@@ -142,7 +142,7 @@ impl RpcError {
 }
 
 /// Every method name, in the order of the design's table.
-pub const METHODS: [&str; 235] = [
+pub const METHODS: [&str; 257] = [
     "auth.login",
     "events.subscribe",
     "events.unsubscribe",
@@ -311,6 +311,28 @@ pub const METHODS: [&str; 235] = [
     "bot_files.get",
     "bot_files.resolve",
     "bot_files.set_access",
+    "bot_chats.list",
+    "bot_chats.open",
+    "bot_chats.archived_threads",
+    "bot_chats.entries",
+    "bot_chats.content",
+    "bot_chats.search",
+    "bot_chats.results",
+    "bot_chats.send",
+    "bot_chats.take_back",
+    "bot_chats.read",
+    "bot_chats.star",
+    "bot_chats.settings",
+    "bot_chats.stop",
+    "bot_chats.start_fresh",
+    "bot_chats.create_thread",
+    "bot_chats.set_start",
+    "bot_chats.ask_summary",
+    "bot_chats.rename",
+    "bot_chats.archive",
+    "bot_chats.restore",
+    "bot_chats.delete",
+    "bot_chats.bring",
     "skills.scan",
     "skills.import",
     "skills.sources.list",
@@ -1930,6 +1952,53 @@ pub struct Methods {
     pub bot_files_resolve: MethodDef<crate::BotFilesResolveParams, crate::BotFilesView>,
     #[ts(rename = "bot_files.set_access")]
     pub bot_files_set_access: MethodDef<crate::BotFilesSetAccessParams, crate::BotFilesView>,
+    #[ts(rename = "bot_chats.list")]
+    pub bot_chats_list: MethodDef<crate::BotChatsListParams, crate::BotChatsListResult>,
+    #[ts(rename = "bot_chats.open")]
+    pub bot_chats_open: MethodDef<crate::BotChatsOpenParams, crate::BotChatsOpenResult>,
+    #[ts(rename = "bot_chats.archived_threads")]
+    pub bot_chats_archived_threads:
+        MethodDef<crate::BotChatsArchivedParams, crate::BotChatsArchivedResult>,
+    #[ts(rename = "bot_chats.entries")]
+    pub bot_chats_entries: MethodDef<crate::BotChatsEntriesParams, crate::BotEntriesPage>,
+    #[ts(rename = "bot_chats.content")]
+    pub bot_chats_content: MethodDef<crate::BotChatsContentParams, crate::BotChatsContentResult>,
+    #[ts(rename = "bot_chats.search")]
+    pub bot_chats_search: MethodDef<crate::BotChatsSearchParams, crate::BotChatsSearchResult>,
+    #[ts(rename = "bot_chats.results")]
+    pub bot_chats_results: MethodDef<crate::BotChatsResultsParams, crate::BotChatsResultsResult>,
+    #[ts(rename = "bot_chats.send")]
+    pub bot_chats_send: MethodDef<crate::BotChatsSendParams, crate::BotChatsSendResult>,
+    #[ts(rename = "bot_chats.take_back")]
+    pub bot_chats_take_back:
+        MethodDef<crate::BotChatsTakeBackParams, crate::BotChatsTakeBackResult>,
+    #[ts(rename = "bot_chats.read")]
+    pub bot_chats_read: MethodDef<crate::BotChatsReadParams, crate::BotChatsReadResult>,
+    #[ts(rename = "bot_chats.star")]
+    pub bot_chats_star: MethodDef<crate::BotChatsStarParams, crate::BotChatsStarResult>,
+    #[ts(rename = "bot_chats.settings")]
+    pub bot_chats_settings: MethodDef<crate::BotChatsSettingsParams, crate::BotResult>,
+    #[ts(rename = "bot_chats.stop")]
+    pub bot_chats_stop: MethodDef<crate::BotChatParams, crate::BotChatsStopResult>,
+    #[ts(rename = "bot_chats.start_fresh")]
+    pub bot_chats_start_fresh:
+        MethodDef<crate::BotChatsStartFreshParams, crate::BotChatsStartFreshResult>,
+    #[ts(rename = "bot_chats.create_thread")]
+    pub bot_chats_create_thread: MethodDef<crate::BotChatsCreateThreadParams, crate::BotChatResult>,
+    #[ts(rename = "bot_chats.set_start")]
+    pub bot_chats_set_start: MethodDef<crate::BotChatsSetStartParams, crate::BotChatResult>,
+    #[ts(rename = "bot_chats.ask_summary")]
+    pub bot_chats_ask_summary: MethodDef<crate::BotChatsAskSummaryParams, crate::BotChatResult>,
+    #[ts(rename = "bot_chats.rename")]
+    pub bot_chats_rename: MethodDef<crate::BotChatsRenameParams, crate::BotChatResult>,
+    #[ts(rename = "bot_chats.archive")]
+    pub bot_chats_archive: MethodDef<crate::BotChatsArchiveParams, crate::BotChatsArchiveResult>,
+    #[ts(rename = "bot_chats.restore")]
+    pub bot_chats_restore: MethodDef<crate::BotChatParams, crate::BotChatResult>,
+    #[ts(rename = "bot_chats.delete")]
+    pub bot_chats_delete: MethodDef<crate::BotChatParams, Empty>,
+    #[ts(rename = "bot_chats.bring")]
+    pub bot_chats_bring: MethodDef<crate::BotChatsBringParams, crate::BotChatsBringResult>,
     #[ts(rename = "skills.run_context")]
     pub skills_run_context:
         MethodDef<crate::skills::SkillsRunContextParams, crate::skills::SkillsRunContextResult>,
