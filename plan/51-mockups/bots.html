@@ -1,0 +1,714 @@
+<!doctype html>
+<html lang="en" data-theme="dark" data-agents-state="needs">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>zerohead: Chats and Workspace (plan 51 mockup)</title>
+<!-- A drawing, not the app. Nothing here runs an agent or leaves this page. Colours, fonts and
+     corners come from the design package: open this file from the repository so the links resolve. -->
+<link rel="stylesheet" href="../../design/fonts.css">
+<link rel="stylesheet" href="../../design/tokens.css">
+<style>
+/* New: the green of a finished thread, and a yellower line for "needs you" in light mode. To be
+   added to design/tokens.css and DESIGN.md. Text stays at 4.5:1 or more, lines at 3:1 or more. */
+:root{--done:#8fce5c}
+:root[data-theme=light]{--done:#39701b;--need-line:#a86400}
+[data-design=alpine] .screen[data-device=computer] .rail{--done:#a9dd74;--need-line:var(--light)}
+*,*::before,*::after{box-sizing:border-box}
+html,body{margin:0}
+body{padding:14px;background:var(--side);color:var(--text);font:400 14.5px/1.5 var(--font-body);accent-color:var(--action);caret-color:var(--text)}
+::selection{background:color-mix(in srgb,var(--light) 34%,transparent)}
+button,input,textarea,select{font:inherit;color:inherit}
+button{appearance:none;border:0;background:none;padding:0;text-align:inherit;cursor:pointer}
+h1,h2,h3,p,ul,dl,dd,pre{margin:0;padding:0}
+ul{list-style:none}
+h1:focus,h2:focus{outline:0}
+:focus-visible{outline:2px solid var(--text);outline-offset:2px;border-radius:6px}
+svg.i{width:17px;height:17px;flex:none;fill:none;stroke:currentColor;stroke-width:1.75;stroke-linecap:round;stroke-linejoin:round}
+.sr{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
+
+/* mockup controls, not part of the app */
+.ctl{display:flex;flex-wrap:wrap;align-items:center;gap:8px 12px;margin-bottom:12px;font-size:13px;color:var(--text-muted)}
+.ctl .seg button{padding:5px 11px}
+.ctl .again{margin-left:auto;text-decoration:underline;text-underline-offset:.22em;padding:5px 0}
+.seg{display:inline-grid;grid-auto-flow:column;grid-auto-columns:1fr;border:1px solid var(--line);border-radius:var(--rounded-card);overflow:hidden}
+.seg button{text-align:center;color:var(--text-muted)}
+.seg button+button{border-left:1px solid var(--line)}
+.seg button[aria-pressed=true]{background:var(--current);color:var(--text);font-weight:600}
+.seg :focus-visible{outline-offset:-2px}
+
+/* frame */
+.screen{position:relative;display:grid;grid-template-columns:272px minmax(0,1fr);height:min(800px,calc(100dvh - 72px));min-height:560px;border:1px solid var(--line);border-radius:var(--rounded-input);overflow:hidden;background:var(--page)}
+.screen[data-panel=true]{grid-template-columns:272px minmax(0,1fr) 264px}
+.screen>*{min-width:0;min-height:0}
+
+/* left rail */
+.rail{position:relative;display:flex;flex-direction:column;background:var(--side);color:var(--text)}
+[data-design=alpine] .screen[data-device=computer] .rail,[data-design=alpine] .screen[data-device=phone] .rail-top{color:var(--text);--side:var(--pine);--raised:var(--pine-current);--text:var(--pine-text);--text-secondary:var(--pine-text);--text-muted:var(--pine-muted);--hover:var(--pine-current);--current:var(--pine-current);--line:var(--pine-current);--field-line:var(--pine-muted);--light:var(--pine-light);--water:var(--pine-water)}
+.runline{position:absolute;inset:0 0 0 auto;width:1px;background:var(--line);overflow:hidden}
+.runline[data-needs=true]{background:var(--light)}
+.runline::after{content:"";position:absolute;left:0;width:2px;height:84px;top:-84px;background:var(--water)}
+.rail-top{padding:12px 12px 8px;display:grid;gap:10px}
+.rail-top .seg button{padding:6px 0}
+.find{display:grid;grid-template-columns:minmax(0,1fr) 36px 36px;gap:4px}
+.find label{display:flex;align-items:center;gap:8px;height:36px;padding:0 10px;border:1px solid var(--field-line);border-radius:var(--rounded-control)}
+.find input{border:0;background:none;outline:0;width:100%;min-width:0}
+.find label:focus-within{outline:2px solid var(--text);outline-offset:1px}
+input::placeholder,textarea::placeholder{color:var(--text-muted);opacity:1}
+.sq{width:36px;height:36px;display:grid;place-items:center;border-radius:var(--rounded-control);color:var(--text-secondary)}
+.sq:hover,.item:hover,.bot:hover,.link-row:hover{background:var(--hover)}
+.item{display:flex;align-items:center;gap:10px;width:100%;min-height:36px;padding:0 10px;border-radius:var(--rounded-control)}
+.item[aria-current]{background:var(--current);font-weight:600}
+.item .n{margin-left:auto}
+.amber{color:var(--light);font-weight:650}
+.scroll{overflow-y:auto;scrollbar-width:thin;scrollbar-color:var(--field-line) transparent}
+.bots{flex:1;padding:0 8px 8px}
+.bot{display:grid;grid-template-columns:34px minmax(0,1fr) auto;gap:11px;align-items:center;width:100%;min-height:62px;padding:8px;border-radius:var(--rounded-control)}
+.bot[aria-current]{background:var(--current)}
+.bot b{font-weight:650}
+.bot .sub,.cut{display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.bot .sub{font-size:13px;color:var(--text-muted)}
+.bot .when{font-size:12px;color:var(--text-muted);text-align:right;align-self:start;padding-top:3px}
+.bot .unread{display:block;color:var(--text);font-weight:700;font-size:12.5px}
+.bot .lead{color:var(--text-muted);font-size:12.5px;font-weight:400}
+.face{width:34px;height:34px;border-radius:50%;display:grid;place-items:center;background:var(--raised);color:var(--text-secondary);font-weight:650;font-size:13px;flex:none;position:relative}
+.face[data-s=work]{box-shadow:0 0 0 2px var(--page),0 0 0 3.5px var(--water)}
+.face[data-s=needs]{box-shadow:0 0 0 2px var(--page),0 0 0 3.5px var(--light)}
+.rail .face[data-s=work]{box-shadow:0 0 0 2px var(--side),0 0 0 3.5px var(--water)}
+.rail .face[data-s=needs]{box-shadow:0 0 0 2px var(--side),0 0 0 3.5px var(--light)}
+
+/* middle */
+.mid{display:flex;flex-direction:column}
+.head{display:flex;align-items:center;gap:12px;min-height:60px;padding:8px 12px 8px 20px;border-bottom:1px solid var(--line)}
+.head h1{font:650 15px/1.3 var(--font-body)}
+.head .st{font-size:13px;color:var(--text-muted)}
+.head>div:not(.end){min-width:0}
+.head>div>.st{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.head .end,.head .face{flex:none}
+.head .end{margin-left:auto;display:flex;gap:4px}
+.msgs{flex:1;padding:18px 20px 10px}
+.col{max-width:700px;margin:0 auto;display:flex;flex-direction:column;gap:10px;align-items:flex-start}
+.day{align-self:center;font-size:12.5px;color:var(--text-muted);margin:8px 0 2px}
+.new{align-self:stretch;display:flex;align-items:center;gap:10px;font-size:12.5px;color:var(--text-secondary)}
+.new::before,.new::after{content:"";height:1px;flex:1;background:var(--line)}
+.m{max-width:min(88%,560px);padding:9px 13px;border-radius:var(--rounded-card);background:var(--raised);overflow-wrap:anywhere}
+.m.me{align-self:flex-end;background:color-mix(in srgb,var(--text) 15%,var(--page))}
+[data-design=alpine] .m.me{background:var(--pine);color:var(--pine-text)}
+.m[data-hit=true]{outline:2px solid var(--text);outline-offset:2px}
+.t{display:block;font-size:11.5px;margin-top:2px;color:var(--text-muted)}
+.me .t{text-align:right;color:var(--text-secondary)}
+[data-design=alpine] .me .t{color:var(--pine-muted)}
+details.did{font-size:13px;color:var(--text-muted);margin:-3px 0 2px 2px;max-width:100%}
+details.did summary{cursor:pointer;list-style:none;display:flex;align-items:center;gap:4px;min-height:24px}
+details.did summary::-webkit-details-marker{display:none}
+details.did svg{width:14px;height:14px}
+details.did[open] summary svg{transform:rotate(90deg)}
+details.did li{padding:2px 0 2px 18px}
+.work{display:flex;align-items:center;flex-wrap:wrap;gap:2px 14px;width:min(100%,560px);padding:10px 13px;border:1px solid var(--line);border-radius:var(--rounded-card)}
+.work p{flex:1 1 230px}
+.work .s{display:block;font-size:13px;color:var(--text-muted)}
+.dot{display:inline-block;width:8px;height:8px;border-radius:50%;margin-right:6px;background:var(--text-muted)}
+.dot.work-d{background:var(--water)}.dot.needs-d{background:var(--light)}
+.acts{display:flex;gap:4px;margin-left:-9px}
+.btn{display:inline-flex;align-items:center;justify-content:center;min-height:34px;padding:0 14px;border-radius:var(--rounded-control);border:1px solid var(--line);white-space:nowrap}
+.btn:hover{background:var(--hover)}
+.btn.main{background:var(--action);border-color:var(--action);color:var(--action-text);font-weight:600}
+.btn.main:hover{background:var(--action-hover)}
+.btn.plain{border-color:transparent;padding:0 9px;color:var(--text-secondary)}
+.card{width:min(100%,560px);padding:13px 14px 13px 16px;border-radius:var(--rounded-card);background:var(--raised)}
+.card p+p{margin-top:3px}
+.card .s{font-size:13px;color:var(--text-muted)}
+.card .h{display:block}
+.card .row{display:flex;flex-wrap:wrap;gap:8px;margin-top:11px}
+.diff{margin-top:9px;padding:8px 11px;border-radius:var(--rounded-control);background:var(--page);font:400 13px/1.5 var(--font-mono)}
+.filecard{display:flex;align-items:center;gap:10px;padding:10px 13px;border:1px solid var(--line);border-radius:var(--rounded-card)}
+.filecard:hover{background:var(--hover)}
+.note{font-size:13px;color:var(--text-muted);align-self:center;text-align:center}
+.live{font-size:13px;color:var(--text-secondary);padding:2px}
+.dock{padding:8px 20px 16px}
+.box{display:flex;align-items:flex-end;gap:8px;max-width:700px;margin:0 auto;padding:6px 6px 6px 14px;border:1px solid var(--field-line);border-radius:var(--rounded-input);background:var(--raised)}
+.box:focus-within{outline:2px solid var(--text);outline-offset:0}
+.box textarea{flex:1;min-width:0;border:0;background:none;outline:0;resize:none;padding:7px 0;max-height:140px;field-sizing:content;line-height:1.45}
+.box .btn{padding:0;width:36px;height:36px}
+
+.strip{display:flex;align-items:center;gap:8px;max-width:700px;margin:0 auto 4px;min-height:34px;font-size:13px;color:var(--text-secondary)}
+.strip .btn{margin-left:auto}
+.chips{display:flex;flex-wrap:wrap;gap:6px;max-width:700px;margin:0 auto 6px}
+.chip{display:inline-flex;align-items:center;gap:8px;max-width:100%;padding:5px 6px 5px 10px;border:1px solid var(--line);border-radius:var(--rounded-control);font-size:13px}
+.chip span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.chip button{display:grid;place-items:center;width:26px;height:26px}
+.chip svg{width:14px;height:14px}
+.box .tool{width:36px;height:36px;display:grid;place-items:center;border-radius:var(--rounded-control);color:var(--text-secondary);flex:none}
+.box .tool:hover{background:var(--hover)}
+.box .tool[aria-pressed=true]{background:var(--current);color:var(--text)}
+.box.box{padding-left:6px}
+.meta{display:flex;align-items:center;gap:4px;max-width:100%;margin-top:-4px}
+.meta .sq{width:28px;height:28px}
+.meta details.did{margin:0 0 0 2px}
+.meta svg{width:15px;height:15px}
+.pic{display:block;width:min(100%,300px);aspect-ratio:3/2;object-fit:cover;border-radius:var(--rounded-card)}
+.jump{position:absolute;left:50%;transform:translateX(-50%);bottom:100%;margin-bottom:8px;background:var(--raised)}
+.dock{position:relative}
+.pick{display:inline-flex;align-items:center;gap:6px;min-height:36px;padding:0 8px 0 10px;border-radius:var(--rounded-control);font-size:13px;color:var(--text-secondary);white-space:nowrap}
+.pick:hover{background:var(--hover)}
+.pick svg{width:14px;height:14px}
+.quoted{display:block;font-size:13px;opacity:.85;border-bottom:1px solid color-mix(in srgb,currentColor 25%,transparent);padding-bottom:4px;margin-bottom:4px}
+#menu{position:fixed;inset:auto;margin:0;padding:5px;min-width:210px;max-width:300px;border:1px solid var(--line);border-radius:var(--rounded-card);background:var(--raised);color:var(--text)}
+#menu button{display:block;width:100%;min-height:36px;padding:6px 10px;border-radius:var(--rounded-control)}
+#menu button:hover{background:var(--hover)}
+#menu small{display:block;color:var(--text-muted);font-size:12.5px}
+.start{grid-column:1/-1;display:grid;place-items:center;padding:24px 18px}
+.start form{width:min(420px,100%)}
+.bots li{position:relative}
+/* one main line from the bot's face down to its last thread, and a short branch to each */
+.wire{--p:5.5px;position:absolute;left:0;top:0;width:40px;height:22px;overflow:visible;pointer-events:none;fill:none;stroke-width:2.3;stroke-linecap:round;stroke-dasharray:.1px calc(var(--p) - .1px);z-index:1}
+.wire [data-w=needs]{stroke:var(--need-line,var(--light))}.wire [data-w=run]{stroke:var(--water)}.wire [data-w=done]{stroke:var(--done)}.wire [data-w=off]{stroke:var(--field-line)}
+.thr{display:flex;align-items:center;gap:8px;width:calc(100% - 44px);margin-left:44px;height:22px;padding:0 8px 0 5px;border-radius:var(--rounded-control);font-size:13.5px;color:var(--text-secondary)}
+.thr:hover{background:var(--hover)}
+.thr[aria-current]{background:var(--current);color:var(--text)}
+.thr svg{width:14px;height:14px;color:var(--text-muted)}
+.thr .cut{flex:1;min-width:0}
+.thr small{font-size:12px;color:var(--text-muted);white-space:nowrap}
+.thr small.done{color:var(--done)}
+.thr small.amber{color:var(--light)}
+.thr small.unread{font-weight:700}
+.ctx{width:min(100%,560px);border:1px solid var(--line);border-radius:var(--rounded-card);font-size:13.5px}
+.ctx>button:first-child{display:flex;align-items:center;gap:8px;width:100%;min-height:42px;padding:8px 13px;color:var(--text-secondary)}
+.ctx>button:first-child svg{width:14px;height:14px;flex:none}
+.ctx>button[aria-expanded=true] svg{transform:rotate(90deg)}
+.ctx ul{list-style:disc;padding:0 14px 0 34px;display:grid;gap:4px}
+.ctx .row{padding:8px 8px 8px 26px}
+.strip .why{min-width:0}
+.thr .chev{width:14px;height:14px;transition:none}
+.thr[aria-expanded=true] .chev{transform:rotate(90deg)}
+.fleet{width:min(100%,560px);border:1px solid var(--line);border-radius:var(--rounded-card);padding:3px 0}
+.fleet li{display:flex;align-items:center;flex-wrap:wrap;gap:0 10px;padding:4px 6px 4px 13px;min-height:44px}
+.fleet li+li{border-top:1px solid var(--line)}
+.fleet .g{flex:1 1 170px;min-width:0}
+.fleet small{display:block;font-size:13px;color:var(--text-muted)}
+.fleet .acts{margin-left:0}
+.screen[data-device=phone] .fleet .acts{margin-left:9px}
+.bots li:has(>.bot):has(+li>.thr) .bot{min-height:54px;padding-bottom:4px}
+.bots li:has(>.thr):has(+li>.bot){margin-bottom:4px}
+.panel .p.one{min-height:28px;padding-top:2px;padding-bottom:2px}
+.panel .p.one small{display:inline;white-space:nowrap}
+.screen[data-device=phone] .panel .p.one{min-height:36px}
+/* pages in the middle: a hand-off, a file, needs you */
+.page{flex:1;padding:22px 20px 40px}
+.page>div{max-width:640px;margin:0 auto}
+.page h2,.title{font:500 30px/1.15 var(--font-title);letter-spacing:-.02em;text-wrap:balance}
+.page h3{font-size:14.5px;font-weight:650;margin:26px 0 6px}
+.facts{color:var(--text-muted);font-size:13px;margin-top:6px}
+.quote{padding:12px 14px;border-radius:var(--rounded-card);background:var(--raised)}
+.steps li{display:grid;grid-template-columns:46px minmax(0,1fr);gap:10px;padding:7px 0;border-top:1px solid var(--line)}
+.steps time{color:var(--text-muted);font-size:13px}
+.doc{white-space:pre-wrap;font:400 13.5px/1.65 var(--font-mono);margin-top:18px;overflow-wrap:anywhere}
+.page textarea.edit{width:100%;min-height:300px;margin-top:18px;padding:14px;border:1px solid var(--field-line);border-radius:var(--rounded-input);background:var(--raised);font:400 13.5px/1.65 var(--font-mono);resize:vertical}
+.row{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+.rows>li{border-top:1px solid var(--line)}
+.rows>li:last-child{border-bottom:1px solid var(--line)}
+.link-row{display:flex;align-items:center;gap:12px;width:100%;min-height:52px;padding:8px 6px}
+.link-row .g{flex:1;min-width:0}
+.link-row small,.sm{font-size:13px;color:var(--text-muted)}
+
+/* right panel */
+.panel{border-left:1px solid var(--line);background:var(--page);padding:8px 14px 24px}
+.panel h2{font:650 13px/1.4 var(--font-body);color:var(--text-muted);margin:16px 0 2px}
+.panel .p{display:flex;align-items:center;gap:9px;width:calc(100% + 16px);margin:0 -8px;padding:6px 8px;min-height:34px;border-radius:var(--rounded-control)}
+button.p:hover{background:var(--hover)}
+.panel .p .g{flex:1;min-width:0}
+.panel .p small{display:block;color:var(--text-muted);font-size:12.5px}
+.panel .top{display:flex;align-items:center;justify-content:space-between;min-height:44px}
+@media (max-width:1040px){
+  .screen[data-panel=true]{grid-template-columns:272px minmax(0,1fr)}
+  .screen .panel{position:absolute;inset:0 0 0 auto;width:272px;z-index:2}
+}
+
+/* phone */
+.screen[data-device=phone]{grid-template-columns:minmax(0,1fr);width:390px;max-width:100%;margin:0 auto}
+.screen[data-device=phone] .runline{inset:auto 0 0 0;width:auto;height:1px}
+.screen[data-device=phone] .runline::after{display:none}
+.screen[data-device=phone] .panel{position:static;width:auto;border:0;padding:8px 18px 24px}
+.screen[data-device=phone] .rail{background:var(--page)}
+.screen[data-device=phone] .rail-top{background:var(--side);position:relative;padding:12px 16px}
+.screen[data-device=phone] .head{padding:8px 8px 8px 6px;gap:8px}
+.screen[data-device=phone] .msgs,.screen[data-device=phone] .page{padding-left:16px;padding-right:16px}
+.screen[data-device=phone] .dock{padding:8px 12px 12px}
+.screen[data-device=phone] :is(.btn,.sq,.item,.panel .p,.find label){min-height:44px}
+.screen[data-device=phone] :is(.sq,.box .btn){width:44px;height:44px}
+.screen[data-device=phone] .find{grid-template-columns:minmax(0,1fr) 44px 44px}
+.screen[data-device=phone] details.did summary{min-height:44px;margin:-8px 0}
+.screen[data-device=phone] .thr,.screen[data-device=phone] .wire{height:28px}
+.screen[data-device=phone] .wire{--p:5.6px}
+.screen[data-device=phone] .ctx>button:first-child{min-height:44px}
+.screen[data-device=phone] .seg button{min-height:44px}
+
+[data-device=phone] :is(dialog .btn,#menu button){min-height:44px}
+.screen[data-device=phone] .box .tool{width:40px;height:44px}
+.screen[data-device=phone] .meta .sq,.screen[data-device=phone] .chip button{width:44px;height:44px}
+.screen[data-device=phone] .head .pick{display:none}
+@media (max-width:700px){
+  body{height:100dvh;display:flex;flex-direction:column;padding:8px}
+  .ctl{gap:6px;margin-bottom:8px;font-size:12px}
+  .ctl .again{padding:2px 0}
+  .ctl .seg button{padding:5px 6px}
+  .screen.screen{flex:1;height:auto;min-height:0;width:100%}
+}
+/* dialogs */
+dialog{width:min(430px,calc(100% - 28px));max-height:calc(100% - 28px);padding:0;border:0;background:none;color:var(--text);overflow:visible}
+dialog::backdrop{background:var(--overlay)}
+/* The ticket: the ridge on top, the facts, a dotted tear line, and the decision on the stub.
+   Classic: the theme's own paper and its warm grey ridge. Alpine: pine paper and the ridge in colour. */
+.tk{--paper:var(--raised);--sky:color-mix(in srgb,var(--text) 20%,var(--raised));--menu:var(--paper);display:grid;grid-template-rows:minmax(0,1fr) auto;max-height:inherit;color:var(--text);font-size:14.5px}
+[data-theme=light] .tk{--sky:color-mix(in srgb,var(--text) 9%,var(--raised))}
+[data-design=alpine] .tk{--paper:var(--pine);--sky:#e9efe0;
+  --text:var(--pine-text);--text-secondary:var(--pine-text);--text-muted:var(--pine-muted);--field-line:var(--pine-muted);--line:var(--pine-current);--hover:var(--pine-current);--current:var(--pine-current);
+  --action:var(--pine-text);--action-hover:#fff;--action-text:var(--pine);--water:var(--pine-water);--light:var(--pine-light)}
+.tk>.top,.tk>.stub{background:var(--paper);-webkit-mask-composite:source-over;mask-composite:add}
+.tk>.top{display:flex;flex-direction:column;min-height:0;border-radius:var(--rounded-input) var(--rounded-input) 0 0;overflow:hidden;
+  -webkit-mask-image:radial-gradient(circle 9px at 0 100%,#0000 98%,#000),radial-gradient(circle 9px at 100% 100%,#0000 98%,#000);-webkit-mask-position:0 0,100% 0;-webkit-mask-size:51% 100%;-webkit-mask-repeat:no-repeat}
+.tk>.stub{position:relative;display:flex;align-items:center;justify-content:space-between;gap:8px;margin:-1px 0 0;padding:15px 26px 17px;border-radius:0 0 var(--rounded-input) var(--rounded-input);
+  -webkit-mask-image:radial-gradient(circle 9px at 0 0,#0000 98%,#000),radial-gradient(circle 9px at 100% 0,#0000 98%,#000);-webkit-mask-position:0 0,100% 0;-webkit-mask-size:51% 100%;-webkit-mask-repeat:no-repeat}
+.tk>.stub::before{content:"";position:absolute;left:18px;right:18px;top:0;height:3px;background:radial-gradient(circle,var(--text-muted) 1.1px,#0000 1.5px) 0 0/8px 3px}
+.tk .sky{flex:none;aspect-ratio:430/118;background:var(--sky)}
+.tk .sky::before{content:"";display:block;height:100%;background:url(../../design/ridge-small.webp) 0 34%/100% auto no-repeat;filter:var(--ridge-filter,none)}
+.tk[data-big=true] .sky{aspect-ratio:430/160}.tk[data-big=true] .sky::before{background-position:0 90%}
+.tk[data-calm=true] .sky{aspect-ratio:auto;height:78px}.tk[data-calm=true] .sky::before{background-position:0 74%;background-size:820px auto}
+[data-design=alpine] .tk[data-calm=true] .sky{background:#8fa79d;filter:saturate(.55) brightness(.8)}
+.tk .body{min-height:0;overflow:auto;padding:16px 26px 20px;-webkit-mask:linear-gradient(#000 calc(100% - 20px),#0000 calc(100% - 4px))}
+.tk h2,.tk h3{font:500 27px/1.14 var(--font-title);letter-spacing:-.02em;margin:0;text-wrap:balance}
+.tk p{margin:8px 0 0}.tk .sm{color:var(--text-muted)}
+.tk .btn{border-color:var(--field-line)}
+.tk .btn.main{border-color:var(--action);padding:0 20px}
+.tk .btn.plain{border-color:transparent;margin-left:-9px}
+.tk .stub span .btn.plain{margin-left:0}
+.tk :focus-visible{outline-color:var(--text)}
+
+/* What you read and what you fill in are the same line */
+.fact,.pickrow{display:flex;align-items:baseline;gap:8px;padding:3px 0;font-size:14.5px;color:var(--text)}
+.fact dt,.pickrow>span:first-child{color:var(--text-muted)}.fact dd{margin:0;text-align:right}
+.fact i,.pickrow i{flex:1;min-width:14px;height:3px;background:radial-gradient(circle,var(--text-muted) .9px,#0000 1.3px) 0 0/6px 3px;opacity:.75}
+.tk dl{display:block;margin:12px 0 0}
+
+/* Fields have no box. Text stands on a dotted line, and a choice has its arrow right after the word. */
+.field{display:grid;gap:0;margin-top:14px;font-size:13px;color:var(--text-muted)}
+.field :is(input,textarea){width:100%;min-height:36px;padding:3px 0 5px;border:0;border-radius:0;outline:0;resize:none;font-size:17px;line-height:28px;color:var(--text);background:radial-gradient(circle,var(--field-line) 1.1px,#0000 1.5px) 0 100%/6px 3px repeat-x}
+.field textarea{padding:0;min-height:60px;line-height:30px;field-sizing:content;background:radial-gradient(circle at 3px 28px,var(--field-line) 1.1px,#0000 1.5px) 0 0/6px 30px local}
+.field :is(input,textarea):focus-visible{outline:0;box-shadow:0 2px var(--text)}
+.pickrow{margin-top:12px;cursor:pointer;border-radius:var(--rounded-control)}
+.pickrow+.pickrow{margin-top:4px}
+.pickrow .sel{position:relative;display:inline-block;max-width:70%}
+.pickrow select{appearance:none;width:auto;max-width:100%;min-height:32px;padding:0 21px 0 0;border:0;border-radius:6px;background:none;font:inherit;font-size:15.5px;color:var(--text);cursor:pointer;field-sizing:content}
+.pickrow .sel svg{position:absolute;right:0;top:50%;width:15px;height:15px;margin-top:-7px;color:var(--text-muted);pointer-events:none}
+.pickrow:hover .sel svg{color:var(--text)}
+@supports (appearance:base-select){
+  .pickrow select,.pickrow select::picker(select){appearance:base-select}
+  .pickrow select{display:inline-flex;align-items:center}
+  .pickrow select::picker-icon{display:none}
+  .pickrow select::picker(select){position-area:block-end span-inline-start;position-try-fallbacks:block-start span-inline-start;margin:4px 0;padding:5px;min-width:190px;border:1px solid var(--field-line);border-radius:var(--rounded-card);background:var(--menu,var(--raised));color:var(--text)}
+  .pickrow option{display:flex;min-height:34px;align-items:center;justify-content:space-between;gap:14px;padding:0 10px;border-radius:var(--rounded-control);font-size:14.5px;outline:0}
+  .pickrow option::checkmark{order:1}
+  .pickrow option:is(:hover,:focus-visible){background:var(--current)}
+}
+.check{display:flex;gap:10px;align-items:flex-start;margin-top:16px;font-size:14.5px;color:var(--text);cursor:pointer}
+.check input{appearance:none;width:18px;height:18px;min-height:0;margin:2px 0 0;padding:0;flex:none;border:1.5px solid var(--field-line);border-radius:5px;background:none;display:grid;place-items:center}
+.check input:checked{background:var(--text);border-color:var(--text)}
+.check input:checked::after{content:"";width:9px;height:5px;border:solid var(--menu,var(--page));border-width:0 0 2px 2px;transform:translateY(-1px) rotate(-45deg)}
+[data-device=phone] .pickrow select,[data-device=phone] .field input{min-height:44px}
+[data-device=phone] .pickrow{align-items:center;padding:0;margin-top:6px}
+[data-device=phone] .pickrow+.pickrow{margin-top:0}
+[data-device=phone] .tk .btn{min-height:44px}
+[data-device=phone] .tk>.top>.body{padding-left:22px;padding-right:22px}
+[data-device=phone] .tk>.stub{padding-left:22px;padding-right:22px}
+@media (prefers-reduced-motion:no-preference){
+  .tk>.top{animation:print .42s cubic-bezier(.16,1,.3,1)}
+  .tk>.stub{animation:stub .3s .16s cubic-bezier(.16,1,.3,1) backwards}
+  .tk .sky::before{animation:rise .8s cubic-bezier(.16,1,.3,1)}
+  @keyframes print{from{clip-path:inset(0 0 100% 0)}to{clip-path:inset(0)}}
+  @keyframes stub{from{opacity:0;translate:0 -14px}}
+  @keyframes rise{from{background-position-y:130%}}
+}
+.opts{margin-top:12px}.opts button{display:flex;width:100%;min-height:44px;align-items:center;justify-content:space-between;padding:0 8px;margin:0 -8px;width:calc(100% + 16px);border-radius:var(--rounded-control)}.opts button:hover{background:var(--hover)}.opts svg{width:15px;height:15px;color:var(--text-muted)}
+
+@media (prefers-reduced-motion:no-preference){
+  .runline::after{animation:run 6.5s linear infinite}
+  .wire [data-w=run]{animation:wire .7s linear infinite}
+  @keyframes wire{to{stroke-dashoffset:calc(var(--p)*-1)}}
+  @keyframes run{to{top:100%}}
+  .face[data-s=work]::after{content:"";position:absolute;inset:-3.5px;border-radius:50%;border:1.5px solid var(--water);animation:ring 2.4s cubic-bezier(.16,1,.3,1) infinite}
+  @keyframes ring{from{opacity:.8}to{opacity:0;transform:scale(1.28)}}
+  .btn,.sq,.bot,.item{transition:background-color var(--motion-fast)}
+}
+</style>
+</head>
+<body>
+<div class="ctl" aria-label="Mockup controls">
+  <span class="seg" id="c-device"><button data-c="device:computer">Computer</button><button data-c="device:phone">Phone</button></span>
+  <span class="seg" id="c-design"><button data-c="design:classic">Classic</button><button data-c="design:alpine">Alpine</button></span>
+  <span class="seg" id="c-theme"><button data-c="theme:dark">Dark</button><button data-c="theme:light">Light</button></span>
+  <button class="again" data-c="first:1">First start</button><button class="again" style="margin-left:0" data-c="again:1">Reset</button>
+</div>
+<main class="screen" id="screen"></main>
+<p class="sr" id="say" role="status"></p>
+<dialog id="dlg"></dialog>
+<div id="menu" popover></div>
+
+<script>
+const P={pen:'<path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/><path d="M12 7v6M9 10h6"/>',sub:'<path d="m15 10 5 5-5 5"/><path d="M4 4v7a4 4 0 0 0 4 4h12"/>',clip:'<path d="m21.44 11.05-9.19 9.19a6 6 0 0 1-8.49-8.49l8.57-8.57A4 4 0 1 1 18 8.84l-8.59 8.57a2 2 0 0 1-2.83-2.83l8.49-8.48"/>',mic:'<path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2M12 19v3"/>',down:'<path d="m6 9 6 6 6-6"/>',search:'<circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/>',plus:'<path d="M5 12h14M12 5v14"/>',up:'<path d="m5 12 7-7 7 7M12 19V5"/>',back:'<path d="m12 19-7-7 7-7M19 12H5"/>',chev:'<path d="m9 18 6-6-6-6"/>',file:'<path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"/><path d="M14 2v4a2 2 0 0 0 2 2h4M10 9H8M16 13H8M16 17H8"/>',folder:'<path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/>',panel:'<rect width="18" height="18" x="3" y="3" rx="2"/><path d="M15 3v18"/>',inbox:'<path d="M22 12h-6l-2 3h-4l-2-3H2"/><path d="M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z"/>',msg:'<path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/>',more:'<circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/><circle cx="5" cy="12" r="1"/>',x:'<path d="M18 6 6 18M6 6l12 12"/>',home:'<path d="M15 21v-8a1 1 0 0 0-1-1h-4a1 1 0 0 0-1 1v8"/><path d="M3 10a2 2 0 0 1 .7-1.5l7-6a2 2 0 0 1 2.6 0l7 6A2 2 0 0 1 21 10v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/>',list:'<path d="m3 17 2 2 4-4M3 7l2 2 4-4M13 6h8M13 12h8M13 18h8"/>',team:'<path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87M16 3.13a4 4 0 0 1 0 7.75"/>'};
+const I=n=>`<svg class="i" viewBox="0 0 24 24" aria-hidden="true">${P[n]}</svg>`;
+const E=s=>String(s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+const $=s=>document.querySelector(s);
+let S,timers=[];
+const narrow=()=>innerWidth<700;
+
+function fresh(){
+  timers.forEach(clearTimeout);timers=[];
+  const look=S?{device:S.device,design:S.design,theme:S.theme}:{device:narrow()?'phone':'computer',design:'classic',theme:'dark'};
+  S={...look,view:'chats',bot:'ada',page:look.device==='phone'?'list':'chat',panel:innerWidth>1040,find:'',hit:null,edit:false,draft:{},editText:null,undo:null,from:null,approved:false,wsNote:false,
+  handoff:'needs',mail:true,first:false,open:{},files:[],quote:null,rec:false,slash:false,jump:0,
+  bots:{
+    ada:{name:'Ada',role:'Lead',tool:'Claude Code',model:'Opus 5.6',effort:'High',only:false,mute:false,lead:true,st:'Waiting for Bo',s:'',when:'9:41',unread:0,cost:'$3.20',
+      soul:'# Ada\n\nYou lead the launch. You plan, and you hand work to the right bot.\n\n## Rules\n\n- Start with the answer. Keep it under five lines.\n- Ask Bo for research and Cy for code.\n- Never publish without asking me.',
+      memory:'- The launch is on 14 January.\n- I prefer short lists over tables.\n- Prices are always shown with tax.',
+      results:[['Launch plan','Yesterday']],
+      log:[{k:'day',x:'Yesterday'},
+        {k:'me',x:'Can you write a plan for the launch?',t:'16:02'},
+        {k:'bot',x:'Done. It is two pages, with one open question about the date.',t:'16:20'},
+        {k:'file',x:'Launch plan'},
+        {k:'day',x:'Today'},
+        {k:'me',x:'Write the launch email and find a printer. Do both at once.',t:'9:08'},
+        {k:'bot',x:'I started a thread for each. I keep an eye on them, and you can talk to me meanwhile.',t:'9:08',did:['Started two threads'],dur:'5 s',c:'$0.02'},
+        {k:'fleet',ids:['ada~email','ada~printer']},
+        {k:'thread',id:'ada~party'},
+        {k:'me',x:'Are the prices on our site still right?',t:'9:36'},
+        {k:'bot',x:'I’ll ask Bo to check every page. Keep talking to me while he works.',t:'9:36',did:['Read her notes about prices','Asked Bo'],dur:'12 s',c:'$0.03'},
+        {k:'hand'},
+        {k:'me',x:'Meanwhile, what else is open this week?',t:'9:40'},
+        {k:'bot',x:'Two things. Cy is building the launch page, and the launch email is planned for Friday.',t:'9:41',did:['Looked at open work'],dur:'6 s',c:'$0.02'},
+        {k:'appr'}]},
+    bo:{name:'Bo',role:'Research',tool:'Codex',model:'GPT 6.3 Astra',effort:'High',only:false,mute:false,st:'Waiting on you',s:'needs',when:'9:40',unread:1,cost:'$1.10',
+      soul:'# Bo\n\nYou find things out and check facts.\n\n## Rules\n\n- Say where every fact comes from.\n- If two sources disagree, show both.',
+      memory:'- Our prices are on 18 pages.\n- The price list in Drive is the right one.',results:[['Competitor list','12 Dec']],
+      log:[{k:'day',x:'12 December'},{k:'me',x:'Who else sells something like this?',t:'11:05'},{k:'bot',x:'I found six. Two are close to us, and the other four only do printing.',t:'11:31'},{k:'file',x:'Competitor list'},{k:'day',x:'Today'},{k:'appr'}]},
+    cy:{name:'Cy',role:'Engineer',tool:'Claude Code',model:'Opus 5.6',effort:'High',only:false,mute:false,st:'Building the launch page',s:'work',when:'8:55',unread:0,cost:'$6.40',
+      soul:'# Cy\n\nYou write and fix the code of our site.\n\n## Rules\n\n- Small changes, one at a time.\n- Run the tests before you say it works.',
+      memory:'- The site is in the project “shop”.\n- We support Safari 17 and newer.',results:[['Fixed the menu on phones','20 Dec']],
+      log:[{k:'day',x:'Today'},{k:'me',x:'How is the launch page going?',t:'8:54'},{k:'bot',x:'The layout is done. I’m on the sign-up form now, and I’ll tell you if I need a decision.',t:'8:55',did:['Looked at his running task'],dur:'5 s',c:'$0.02'},{k:'pic'}]},
+    dee:{name:'Dee',role:'Support',tool:'OpenCode',model:'Gemini 4 Neon',effort:'High',only:false,mute:false,st:'Idle',s:'',when:'Tue',unread:1,cost:'$0.80',
+      soul:'# Dee\n\nYou answer customers.\n\n## Rules\n\n- Be kind and short.\n- Never promise a refund.',
+      memory:'- Most questions are about delivery.',results:[['Answers for December','Tue']],
+      log:[{k:'day',x:'Tuesday'},{k:'me',x:'Always sign replies with my name, not the company’s.',t:'14:10'},{k:'bot',x:'I can add that to my rules. It then counts for every reply.',t:'14:10'},{k:'rule',x:'Sign every reply with the owner’s name.'}]}},
+  tasks:[
+    {n:41,b:'bo',x:'Check the prices on every page',s:'needs',from:'Ada asked, from your chat'},
+    {n:39,b:'cy',x:'Build the launch page',s:'work',from:'You, in Workspace'},
+    {n:42,b:'ada',x:'Write the launch email',s:'plan',from:'You, in Workspace'},
+    {n:38,b:'ada',x:'Write the launch plan',s:'done',from:'You, in chat'},
+    {n:36,b:'dee',x:'Answer this week’s mail',s:'done',from:'A routine, every Tuesday'},
+    {n:35,b:'cy',x:'Fix the menu on phones',s:'done',from:'You, in Workspace'},
+    {n:31,b:'bo',x:'Find our competitors',s:'done',from:'You, in chat'}]};
+  thread('ada','email',{title:'Launch email',at:1,by:'bot',brief:'Write the launch email. Start with three subject lines. Friday morning is the best time to send it.',notes:'- Subject: “Your prints, ready to hang”\n- Goes out on Friday at 9:00',unread:1,when:'9:20',log:[
+    {k:'day',x:'Today'},
+    {k:'bot',x:'Three subject lines: 1. Your prints, ready to hang. 2. New on the wall. 3. Pick a print, we do the rest.',t:'9:11',did:['Read the launch plan'],dur:'8 s',c:'$0.02'},
+    {k:'me',x:'The first one. It should go out on Friday morning.',t:'9:19'},
+    {k:'bot',x:'The launch email has the subject “Your prints, ready to hang” and is planned for Friday at 9:00.',t:'9:20',did:['Planned the email','Saved it in this thread’s notes'],dur:'9 s',c:'$0.02'}]});
+  thread('ada','party',{title:'Party for the launch',at:3,when:'9:30',upto:'9:12',ctx:['The launch plan is written.','The launch email is a separate thread.'],log:[
+    {k:'day',x:'Today'},{k:'me',x:'Plan a small party for the launch, for about 20 people.',t:'9:26'},
+    {k:'bot',x:'I can look for a place now. One thing decides which ones fit.',t:'9:30',did:['Read the launch plan'],dur:'7 s',c:'$0.02'},
+    {k:'ask',x:'Indoors or outdoors?',o:['Indoors','Outdoors']}]});
+  thread('ada','printer',{title:'Find a printer',at:2,by:'bot',brief:'Find the cheapest printer in Germany for 200 prints in A2. Give me the price and the delivery time.',when:'9:12',typing:true,log:[
+    {k:'day',x:'Today'},{k:'bot',x:'I have a list of five printers. Now I compare their prices.',t:'9:12',did:['Searched the web'],dur:'40 s',c:'$0.05'},
+    {k:'live',x:'Comparing the prices of five printers',part:'So far I have three prices. The lowest is'}]});
+  thread('cy','font',{title:'Which font loads faster?',when:'Mon',upto:'Monday, 10:02',ctx:['The layout of the launch page is not started yet.'],log:[
+    {k:'day',x:'Monday'},{k:'me',x:'Which font loads faster, ours or a system font?',t:'10:03'},{k:'bot',x:'A system font. Ours adds about 40 KB, once. I would keep ours.',t:'10:04',did:['Measured the page'],dur:'21 s',c:'$0.04'}]});
+}
+const CTX={ada:['You asked if the prices on the site are right. Bo is checking every page.','Open this week: the launch page (Cy) and the launch email (Friday).','The launch plan is written. One question about the date is open.'],bo:['He found six competitors. Two are close to us.','He is checking our prices for Ada.'],cy:['The layout of the launch page is done.','He is working on the sign-up form.'],dee:['You want replies signed with your name.']};
+const OLDCTX=[['You wanted a short name that works in English and German.','“Northlight” was your favourite. Nothing was decided.'],['The normal rate is 19%, and 7% for books.','You wanted to know what to write on an invoice.'],['Four days, hand luggage only.','You still had to buy an adapter.']];
+const root=()=>S.bots[S.bot].parent||S.bot;
+const mains=()=>Object.entries(S.bots).filter(([,b])=>!b.parent);
+const threadsOf=id=>Object.entries(S.bots).filter(([,b])=>b.parent===id&&b.log.length);
+function thread(parent,key,o){const p=S.bots[parent],t=Object.create(p);
+  for(const k of['soul','memory','results'])Object.defineProperty(t,k,{get:()=>p[k],set:v=>{p[k]=v}});
+  Object.assign(t,{parent,title:'New thread',s:'',st:'Idle',base:{s:'',st:'Idle'},log:[],unread:0,when:'Now',typing:false,mute:false,stopped:false,at:Date.now(),by:null,brief:'',brought:false,ctx:null,notes:'',upto:'',old:null,closed:false,gen:0},o);S.bots[parent+'~'+key]=t;return parent+'~'+key}
+const B=()=>S.bots[S.bot], phone=()=>S.device==='phone';
+const openRule=b=>!b.closed&&b.log.some(m=>['rule','ask'].includes(m.k)&&!m.done);
+const state=t=>openRule(t)?'needs':t.typing?'run':t.stopped?'off':'done';
+const DOT={needs:'light',run:'water',off:'field-line',done:'done'},LABEL={needs:'Needs you',run:'Working',off:'Stopped',done:'Done'};
+const RANK={needs:0,run:1,off:2,done:3};
+const listed=id=>threadsOf(id).filter(([,t])=>!t.closed).sort((a,b)=>RANK[state(a[1])]-RANK[state(b[1])]||b[1].at-a[1].at);
+const needs=()=>(S.handoff==='needs')+S.mail+Object.values(S.bots).filter(openRule).length;
+function sync(){for(const b of Object.values(S.bots)){b.base??={s:b.s,st:b.st};b.s=b.base.s;b.st=b.base.st}
+  for(const b of Object.values(S.bots))if(openRule(b)){b.s='needs';b.st='Waiting on you'}
+  if(S.solo)return;
+  const h=S.handoff,{ada,bo}=S.bots;bo.s=h==='needs'?'needs':h==='work'?'work':'';bo.st={needs:'Waiting on you',work:'Checking prices',done:'Idle',stopped:'Idle'}[h];ada.st=h==='needs'||h==='work'?'Waiting for Bo':'Idle';
+  S.tasks.find(t=>t.n===41).s={needs:'needs',work:'work',done:'done',stopped:'done'}[h];
+  for(const b of Object.values(S.bots))if(openRule(b)){b.s='needs';b.st='Waiting on you'}}
+const later=(ms,f)=>timers.push(setTimeout(()=>{f();draw()},ms));
+const say=t=>$('#say').textContent=t;
+const last=b=>{const m=[...b.log].reverse().find(m=>['me','bot'].includes(m.k));return m?(m.k==='me'?'You: ':'')+m.x:'Say hello'};
+const face=(b)=>`<span class="face" data-s="${b.s}" aria-hidden="true">${E(b.name[0])}</span>`;
+const word={needs:'Waiting on you',work:'In progress',plan:'Planned',done:'Closed'};
+const dot=s=>`<i class="dot ${s==='work'?'work-d':s==='needs'?'needs-d':''}"></i>`;
+
+function apprCard(where){
+  if(S.handoff!=='needs')return '';
+  return `<div class="card"><p class="h">${dot('needs')}<span><b>Bo wants to add a file to Google Drive.</b></span></p>
+  <p class="s">“Prices, checked 24 December”, in the folder Website. ${where==='ada'?'Ada asked for this work.':'For Ada’s request.'}</p>
+  <div class="row"><button class="btn main" data-a="approve">Approve</button><button class="btn plain" data-a="exchange">Look first</button></div></div>`}
+function handLine(){
+  const h=S.handoff,t={needs:['needs','Waiting on you'],work:['work','Working, 5 min'],done:['','Finished in 6 min'],stopped:['','You stopped this']}[h];
+  return `<div class="work"><p>${h==='done'?'<b>Bo finished:</b> three of 18 prices are out of date.':'<b>Ada asked Bo</b> to check the prices on every page'}<span class="s">${dot(t[0])}${t[1]}</span></p>
+  <div class="acts"><button class="btn plain" data-a="exchange" aria-label="Open what Ada asked Bo">Open</button>${h==='needs'||h==='work'?'<button class="btn plain" data-a="stop" aria-label="Stop Bo’s work">Stop</button>':''}</div></div>`}
+function entry(m,i){
+  const hit=S.hit===i?' data-hit="true" tabindex="-1"':'';
+  if(m.k==='day')return `<div class="day">${E(m.x)}</div>`;
+  if(m.k==='me')return `<div class="m me"${hit}><span class="sr">You: </span>${m.q?`<span class="quoted">${E(m.q)}</span>`:''}${m.f?m.f.map(f=>`<span class="quoted">${E(f)}</span>`).join(''):''}${E(m.x)}<span class="t">${m.t}</span></div>`;
+  if(m.k==='bot')return `<div class="m"${hit}><span class="sr">${E(B().name)}: </span>${E(m.x)}<span class="t">${m.t}</span></div><div class="meta">${m.did?`<details class="did"><summary>${I('chev')}What ${E(B().name)} did · ${m.dur}</summary><ul>${m.did.map(d=>`<li>${E(d)}</li>`).join('')}<li>${E(m.model||B().model)} · ${m.c||'$0.02'}</li></ul></details>`:''}<button class="sq" data-a="msgmenu:${i}" aria-label="More for this message">${I('more')}</button></div>${m.stopped?'<p class="note" style="align-self:flex-start">You stopped this reply.</p>':''}`;
+  if(m.k==='pic')return `<img class="pic" src="../../design/ridge-small.webp" alt="Picture for the top of the launch page">`;
+  if(m.k==='file')return `<button class="filecard" data-a="result:${E(m.x)}">${I('file')}<span>${E(m.x)}</span></button>`;
+  if(m.k==='thread'){const t=S.bots[m.id];return t?`<button class="filecard" data-a="bot:${m.id}">${I('sub')}<span>Thread: ${E(t.title)}</span></button>`:''}
+  if(m.k==='fleet')return `<ul class="fleet" aria-label="Threads ${E(B().name)} started">${m.ids.filter(id=>S.bots[id]).map(id=>{const t=S.bots[id],w=state(t),live=t.log.find(x=>x.k==='live');return `<li><i class="dot" style="background:var(--${DOT[w]})"></i><span class="g">${E(t.title)}<small>${t.closed?'Archived':t.brought?'Done. The result is in this chat.':w==='run'?E(live?.x||'Working'):LABEL[w]}</small></span><span class="acts">${w==='run'&&!t.closed?`<button class="btn plain" data-a="stopthread:${id}" aria-label="Stop ${E(t.title)}">Stop</button>`:w==='done'&&!t.brought&&!t.closed?`<button class="btn plain" data-a="bringfrom:${id}" aria-label="Bring over the result of ${E(t.title)}">Bring over</button>`:''}<button class="btn plain" data-a="bot:${id}" aria-label="Open ${E(t.title)}">Open</button></span></li>`}).join('')}</ul>`;
+  if(m.k==='main')return `<div class="work"><p>${E(m.x)}<span class="s">From ${E(B().name)}’s main chat</span></p></div>`;
+  if(m.k==='from')return `<div class="work"><p>${E(m.x)}<span class="s">${m.auto?'The answer from':'You brought this from'} the thread “${E(m.title)}”</span></p><div class="acts"><button class="btn plain" data-a="bot:${m.id}" aria-label="Open the thread ${E(m.title)}">Open</button></div></div>`;
+  if(m.k==='bring')return m.done?`<p class="note">${m.done}</p>`:`<div class="work"><p><b>For the main chat?</b> ${E(m.x)}</p><div class="acts"><button class="btn plain" data-a="bring:${i}">Bring over</button><button class="btn plain" data-a="nobring:${i}">Not now</button></div></div>`;
+  if(m.k==='ask')return m.done?`<p class="note">You answered: ${E(m.done)}</p>`:`<div class="card"><p>${dot('needs')}<b>${E(m.x)}</b></p><div class="row">${m.o.map(o=>`<button class="btn" data-a="reply:${i}:${E(o)}">${E(o)}</button>`).join('')}</div><p class="s" style="margin-top:8px">Or write something else below.</p></div>`;
+  if(m.k==='hand')return handLine();
+  if(m.k==='appr')return apprCard(S.bot)||(S.bot==='bo'?(S.approved?'<p class="note">You approved this file.</p>':'')+(S.handoff==='done'?`<div class="m">Finished: three of 18 prices are out of date. I sent this to Ada.<span class="t">${S.doneAt}</span></div>`:S.handoff==='stopped'?'<p class="note">You stopped this work.</p>':'<p class="live">'+dot('work')+'Checking the last pages</p>'):'');
+  if(m.k==='note')return `<p class="note">${E(m.x)}</p>`;
+  if(m.k==='live')return '';
+  if(m.k==='rule')return m.done?`<p class="note">${m.done}</p>`:`<div class="card"><p>${E(B().name)} wants to change <b>soul.md</b></p><div class="diff">+ ${E(m.x)}</div><div class="row"><button class="btn ${S.bot==='ada'&&S.handoff==='needs'?'':'main'}" data-a="rule:${i}:yes">Use it</button><button class="btn plain" data-a="rule:${i}:no">Ignore</button></div></div>`;
+  return ''}
+
+const viewSwitch=()=>`<div class="seg" role="group" aria-label="View"><button data-a="view:chats" aria-pressed="${S.view==='chats'}">Chats</button><button data-a="view:work" aria-pressed="${S.view==='work'}">Workspace</button></div>`;
+const runline=()=>`<span class="runline" data-needs="${needs()>0}"></span>`;
+
+function botRows(){
+  const q=S.find.trim().toLowerCase();
+  if(q){
+    const out=[];
+    for(const[id,b]of Object.entries(S.bots)){
+      if((b.title||b.name).toLowerCase().includes(q))out.push(`<li><button class="bot" data-a="bot:${id}">${face(b)}<span><b>${E(b.title||b.name)}</b><span class="sub">${b.parent?'Thread with '+E(b.name):E(b.role)}</span></span></button></li>`);
+      b.log.forEach((m,i)=>{if(['me','bot'].includes(m.k)&&m.x.toLowerCase().includes(q))out.push(`<li><button class="bot" data-a="hit:${id}:${i}">${face(b)}<span><b>${E(b.name)}</b>${b.parent?` <span class="lead">${E(b.title)}</span>`:''}<span class="sub">${m.k==='me'?'You: ':''}${E(m.x)}</span></span><span class="when">${m.t}</span></button></li>`)});
+    }
+    return out.join('')||`<li class="sm" style="padding:12px 10px">Nothing found for “${E(S.find)}”.</li>`;
+  }
+  const here=!phone()&&['chat','exchange','file'].includes(S.page),H=phone()?28:22,mid=H/2,gap=phone()?5.6:5.5;
+  const words={needs:'<small class="amber">Needs you</small>',run:'<small>Working</small>',off:'<small>Stopped</small>'};
+  const row=([id,t],i,all)=>{const w=state(t),trunk=i?'':`<path data-w="${all.some(([,x])=>state(x)==='run')?'run':'off'}" d="M25 ${mid-gap*3}V${(all.length-1)*H+mid+.2}"/>`;
+    return `<li><svg class="wire" viewBox="0 0 40 ${H}" aria-hidden="true">${trunk}<path data-w="${w}" d="M${25+gap} ${mid}h${gap*2+.1}"/></svg><button class="thr" data-a="bot:${id}" ${id===S.bot&&here?'aria-current="true"':''}><span class="cut">${E(t.title)}</span>${w==='done'?`<small class="${t.unread?'unread ':''}done">${t.unread?'Done, new':'Done'}</small>`:words[w]}</button></li>`};
+  return mains().map(([id,b])=>{const th=listed(id),more=th.length-3,open=S.open[id]||th.slice(3).some(([k])=>k===S.bot&&here),hid=th.slice(3).map(([,t])=>state(t)),nw=hid.filter(x=>x==='needs').length,rw=hid.filter(x=>x==='run').length;return `<li><button class="bot" data-a="bot:${id}" ${id===S.bot&&here?'aria-current="true"':''}>${face(b)}<span><b>${E(b.name)}</b> ${b.lead?'<span class="lead">Lead</span>':''}<span class="sub">${b.s==='needs'?'Waiting on you':b.typing?'Answering…':E(last(b))}</span></span><span class="when">${b.when}${b.unread?`<span class="unread">${b.unread} new</span>`:''}</span></button></li>${(open?th:th.slice(0,3)).map(row).join('')}${more>0?`<li><button class="thr" data-a="fold:${id}" aria-expanded="${!!open}"><svg class="i chev" viewBox="0 0 24 24" aria-hidden="true">${P.chev}</svg><span class="cut">${open?'Show less':`${more} more`}</span>${open?'':nw?`<small class="amber">${nw} ${nw===1?'needs':'need'} you</small>`:rw?`<small>${rw} working</small>`:''}</button></li>`:''}`}).join('');
+}
+function railChats(){
+  const n=needs();
+  return `<nav class="rail" aria-label="Chats"><div class="rail-top">${viewSwitch()}
+  <div class="find"><label>${I('search')}<span class="sr">Search bots and messages</span><input id="find" type="search" placeholder="Search" value="${E(S.find)}" autocomplete="off"></label><button class="sq" data-a="newbot" aria-label="New bot">${I('plus')}</button><button class="sq" data-a="mainmenu" aria-label="${E(S.company||'Acme')}: menu">${I('more')}</button></div>
+  <button class="item" data-a="needs" ${S.page==='needs'?'aria-current="true"':''}>${I('inbox')}Needs you<span class="n ${n?'amber':''}">${n||''}</span></button>${phone()?runline():''}</div>
+  <ul class="bots scroll" id="bots">${botRows()}</ul>
+  ${phone()?'':runline()}</nav>`}
+
+function ctxCard(b){
+  if(b.brief)return `<div class="ctx"><button data-a="ctx" aria-expanded="${!!b.ctxOpen}">${I('chev')}<span>${E(b.name)} started this thread · The request</span></button>${b.ctxOpen?`<p style="padding:0 14px 4px 35px">${E(b.brief)}</p><div class="row"><button class="btn plain" data-a="bot:${b.parent}">Open the main chat</button></div>`:''}</div>`;
+  if(!b.parent||!b.ctx)return '';
+  return `<div class="ctx"><button data-a="ctx" aria-expanded="${!!b.ctxOpen}">${I('chev')}<span>${b.old!=null?`Starts from your old chat, ${OLD[b.old][1]}`:`Starts from ${E(b.name)}’s chat, up to ${E(b.upto)}`} · ${b.ctx.length} ${b.ctx.length===1?'point':'points'}</span></button>${b.ctxOpen?`<ul>${b.ctx.map(x=>`<li>${E(x)}</li>`).join('')}</ul><div class="row"><button class="btn plain" data-a="editctx">Edit</button><button class="btn plain" data-a="${b.old!=null?'old':'bot:'+b.parent}">${b.old!=null?'See old chats':'Open the main chat'}</button></div>`:''}</div>`}
+function emptyNote(b){
+  if(!b.parent)return `<p class="note">Say hello to ${E(b.name)}. Nothing runs until you write.</p>`;
+  const src=b.old!=null?`your old chat “${E(OLD[b.old][0])}”`:`the main chat, up to ${E(b.upto)}`;
+  return `<div class="ctx" style="padding:12px 14px"><p>${b.noctx?`${E(b.name)} starts this thread with its files only.`:`${E(b.name)} starts with a short summary of ${src}. You see it here with the first answer, and you can change it.`}</p><button class="btn plain" data-a="noctx" style="margin:6px 0 -4px -9px">${b.noctx?'Use the summary':'Start without it'}</button></div>`}
+function chat(){
+  const b=B(),busy=openRule(b)||S.handoff==='needs'&&(S.bot==='ada'||S.bot==='bo');
+  return `<section class="mid" aria-label="${b.parent?'Thread '+E(b.title)+' with':'Chat with'} ${E(b.name)}"><header class="head">${phone()?`<button class="sq" data-a="tab:list" aria-label="Back to chats">${I('back')}</button>`:''}${face(b)}<div><h1 class="cut">${E(b.title||b.name)}</h1><div class="st">${b.parent?'Thread with '+E(b.name):phone()?E(b.model):E(b.role)} · ${E(b.typing?'Answering':b.st)}</div></div>
+  <div class="end"><button class="pick" data-a="model" aria-label="Model: ${E(b.model)}, ${b.effort}. Change">${b.only?'Answer only · ':''}${E(b.model)} · ${b.effort}${I('down')}</button><button class="sq" data-a="newthread" aria-label="New thread" title="New thread">${I('pen')}</button><button class="sq" data-a="botmenu" aria-label="More">${I('more')}</button><button class="sq" data-a="panel" aria-label="${E(b.name)}’s work and files" aria-pressed="${S.panel}">${I('panel')}</button></div></header>
+  <div class="msgs scroll" id="msgs"><div class="col">${ctxCard(b)}${b.log.length<(b.parent?1:2)?emptyNote(b):''}${b.log.map((m,i)=>(i===S.newFrom?'<div class="new">New</div>':'')+entry(m,i)).join('')}</div></div>
+  <form class="dock" data-form="send">${S.jump?`<button type="button" class="btn jump" data-a="jump">${S.jump} new ${S.jump===1?'message':'messages'}${I('down')}</button>`:''}${b.typing?`<div class="strip">${dot('work')}${E(b.log.find(m=>m.k==='live')?.x||b.name+' is answering')}. You can keep writing.<button type="button" class="btn plain" data-a="stopreply">Stop</button></div>`:b.parent&&b.log.length?`<div class="strip"><span class="why">This stays in the thread.</span>${b.log.some(m=>m.k==='bring'&&!m.done)?'':'<button type="button" class="btn plain" data-a="bring">Bring over</button>'}</div>`:''}${S.rec?`<div class="strip">${dot('work')}Listening. Press the microphone again to finish.</div>`:''}
+  ${S.quote||S.files.length?`<div class="chips">${S.quote?`<div class="chip"><span>Reply to: ${E(S.quote)}</span><button type="button" data-a="noquote" aria-label="Remove the quote">${I('x')}</button></div>`:''}${S.files.map((f,i)=>`<div class="chip"><span>${E(f)}</span><button type="button" data-a="nofile:${i}" aria-label="Remove ${E(f)}">${I('x')}</button></div>`).join('')}</div>`:''}
+  <div class="box"><button type="button" class="tool" data-a="attach" aria-label="Add a file">${I('clip')}</button><label class="sr" for="msg">${b.parent?'Write in this thread':'Message '+E(b.name)}</label><textarea id="msg" rows="1" placeholder="${b.parent?'Write in this thread':'Message '+E(b.name)}">${E(S.draft[S.bot]||'')}</textarea><button type="button" class="tool" data-a="mic" aria-label="Speak" aria-pressed="${S.rec}">${I('mic')}</button><button class="btn ${busy?'':'main'}" aria-label="Send">${I('up')}</button></div></form></section>`}
+function pageWrap(title,body,back){
+  if(!back&&phone())back=['tab:list','Back to chats'];
+  return `<section class="mid">${back?`<header class="head"><button class="sq" data-a="${back[0]}" aria-label="${back[1]}">${I('back')}</button><span class="st">${back[1]}</span></header>`:''}<div class="page scroll" id="page"><div>${body}</div></div></section>`}
+const fromName=()=>{const f=S.from;return !f?S.bots[S.bot].name:f.view==='work'?'Workspace':({needs:'Needs you',archived:'Archived threads',old:'Old chats',list:'Chats'})[f.page]||S.bots[f.bot].title||S.bots[f.bot].name};
+const mark=()=>{if(!['exchange','file'].includes(S.page)||S.view==='work')S.from={view:S.view,page:S.page==='panel'?'chat':S.page,bot:S.bot}};
+function exchange(){
+  const h=S.handoff;
+  return pageWrap('',`<h2 class="title">Ada asked Bo to check the prices</h2><p class="facts">${dot(h==='needs'?'needs':h==='work'?'work':'')}${{needs:'Waiting on you',work:'Working',done:'Finished in 6 min · $0.42',stopped:'You stopped this'}[h]} · Task 41</p>
+  <h3>What Ada sent</h3><p class="quote">Check the price on every page of our site against the price list in Drive. Tell me which pages are wrong and what the right price is. Don’t change the site.</p>
+  <p class="facts">Bo got these words and nothing else from your chat.</p>
+  <h3>What Bo did</h3><ul class="steps"><li><time>9:36</time><span>Read 18 pages of the site.</span></li><li><time>9:39</time><span>Read the price list in Google Drive.</span></li>${h==='needs'?'<li><time>9:40</time><span>Asked you for approval.</span></li>':''}${h==='work'||h==='done'?'<li><time>9:42</time><span>You approved one file for Google Drive.</span></li>':''}${h==='done'?'<li><time>9:42</time><span>Sent the result to Ada.</span></li>':''}${h==='stopped'?`<li><time>9:42</time><span>You stopped the work. ${S.approved?'The file you approved may already be in Drive.':'Nothing was changed.'}</span></li>`:''}</ul>
+  ${h==='needs'?`<h3>What Bo needs from you</h3>${apprCard('bo').replace(/<button class="btn plain".*?<\/button>/,'<button class="btn plain" data-a="stop">Stop the work</button>')}`:''}${h==='done'?'<h3>Result</h3><p class="quote">Three of 18 prices are out of date: Poster A2, Mug and Gift card. The file in Drive has the right ones.</p>':''}`,['goback','Back to '+fromName()])}
+function filePage(){
+  const f=S.file,b=B(),own=['soul','memory','notes'].includes(f);
+  if(!own)return pageWrap('',`<h2 class="title">${E(f)}</h2><p class="facts">The page would open here. This mockup has no text for it.</p>`,['goback','Back to '+fromName()]);
+  return pageWrap('',`<h2 class="title">${f==='notes'?'Notes of this thread':f+'.md'}</h2><p class="facts">${f==='notes'?`What ${E(b.name)} keeps from “${E(b.title)}”. Only this thread uses it.`:f==='soul'?`Who ${E(b.name)} is and the rules. ${E(b.name)} reads it before every reply.`:`What ${E(b.name)} must always remember. ${E(b.name)} adds to it, and you can too.`} Changed ${S.changed===S.bot+f?'just now':'12 December'}.</p>
+  ${S.edit?`<form data-form="save"><label class="sr" for="edit">${f}.md</label><textarea class="edit" id="edit">${E(S.editText??b[f])}</textarea><div class="row" style="margin-top:10px"><button class="btn main">Save</button><button type="button" class="btn plain" data-a="noedit">Cancel</button></div></form>`:`<pre class="doc">${E(b[f]||'Nothing yet.')}</pre><div class="row" style="margin-top:20px"><button class="btn" data-a="edit">Edit</button>${S.changed===S.bot+f?'<button class="btn plain" data-a="undo">Undo</button>':''}</div>`}`,['goback','Back to '+fromName()])}
+function needsPage(){
+  const rules=Object.entries(S.bots).filter(([,b])=>openRule(b)),n=needs(),q=b=>b.log.find(m=>['rule','ask'].includes(m.k)&&!m.done);
+  return pageWrap('Needs you',`<h2 class="title">${n?`${['','One thing waits','Two things wait','Three things wait','Four things wait','Five things wait'][n]||n+' things wait'} on you`:'Nothing waits on you'}</h2><div style="display:grid;gap:10px;margin-top:20px">${apprCard('ada')}
+  ${rules.map(([id,b])=>`<div class="card"><p>${dot('needs')}<b>${q(b).k==='ask'?`${E(b.name)} asks: ${E(q(b).x)}`:`${E(b.name)} wants to change soul.md.`}</b></p><p class="s">${b.parent?`In the thread “${E(b.title)}”`:'+ '+E(q(b).x)}</p><div class="row"><button class="btn" data-a="bot:${id}">Open ${b.parent?'the thread':E(b.name)+'’s chat'}</button></div></div>`).join('')}
+  ${S.mail?`<div class="card"><p>${dot('needs')}<b>Gmail has to be connected again.</b></p><p class="s">Dee can’t read new mail until then. This is about the company, not one chat.</p><div class="row"><button class="btn" data-a="gmail">Reconnect</button></div></div>`:''}</div>`)}
+const OLD=[['Name ideas for the shop','3 Dec'],['Explain VAT for Germany','21 Nov'],['Packing list for Lisbon','9 Oct']];
+function oldPage(){return pageWrap('Old chats',`<h2 class="title">Old chats</h2><p class="facts">From the Chat screen that was here before. You can read them, but not write in them.</p><ul class="rows" style="margin-top:16px">${OLD.map(([t,w],i)=>`<li><div class="link-row" style="background:none"><span class="g">${t}<br><small>${w}</small></span><button class="btn plain" data-a="continue:${i}" aria-label="Continue “${t}” with a bot">Continue with a bot</button></div></li>`).join('')}</ul>`,['goback','Back to '+fromName()])}
+function startPage(){return `<div class="start"><form data-form="start"><h1 class="title">Start with one bot</h1><p class="facts" style="font-size:14.5px">It gets its own chat, files and memory. You can add more bots later.</p><label class="field">Bot’s name<input id="f-name" value="Ada" required maxlength="24" autocomplete="off"></label><label class="field">What should it help with?<textarea rows="3" id="f-role">Help me plan and answer questions.</textarea></label><label class="field">Company name<input id="f-co" value="Personal" required maxlength="40" autocomplete="off"></label><div class="row" style="margin-top:20px"><button class="btn main">Start chatting</button><button type="button" class="btn plain" data-a="nofirst">Use a template instead</button></div></form></div>`}
+function archivedPage(){const r=root(),l=threadsOf(r).filter(([,t])=>t.closed);return pageWrap('',`<h2 class="title">Archived threads</h2><p class="facts">${l.length?`${E(S.bots[r].name)} doesn’t use them. Restore one, or open it and write.`:'Nothing here. Archive a thread from its own menu.'}</p><ul class="rows" style="margin-top:16px">${l.map(([id,t])=>`<li><div class="link-row" style="background:none"><button class="g" data-a="bot:${id}">${E(t.title)}<br><small>${t.when}</small></button><button class="btn plain" data-a="restore:${id}" aria-label="Restore ${E(t.title)}">Restore</button></div></li>`).join('')}</ul>`,['goback','Back to '+fromName()])}
+
+function group(id){return S.tasks.filter(t=>t.b===id||(id==='ada'&&t.n===41&&!S.solo))}
+function panel(){
+  const b=S.bots[root()],rt=root(),th=listed(rt),g=group(rt),sec=(s,h)=>{const l=g.filter(t=>t.s===s);return l.length?`<h2>${h}</h2>${l.map(t=>`<button class="p" data-a="${t.n===41?'exchange':'view:work'}">${dot(s)}<span class="g">${E(t.x)}<small>${t.n===41&&rt==='ada'?{needs:'Bo is waiting on you',work:'Bo is on it'}[s]||'Bo did this':E(t.from)}</small></span></button>`).join('')}`:''};
+  return `<aside class="panel scroll" aria-label="${E(b.name)}’s work and files"><div class="top">${phone()?`<button class="sq" data-a="panel" aria-label="Back to the chat" style="margin-left:-12px">${I('back')}</button>`:''}<b style="flex:1">${E(b.name)}</b>${phone()?'':`<button class="sq" data-a="panel" aria-label="Close">${I('x')}</button>`}</div>
+  ${sec('needs','Needs you')}${sec('work','In progress')}${sec('plan','Planned')}
+  <h2>Threads</h2>${th.map(([id,t])=>`<button class="p one" data-a="bot:${id}" ${id===S.bot?'aria-current="true" style="background:var(--current)"':''}><i class="dot" style="background:var(--${{needs:'light',run:'water',off:'field-line',done:'done'}[state(t)]})"></i><span class="g cut">${E(t.title)}</span><small>${LABEL[state(t)]}</small></button>`).join('')}<button class="p" data-a="newthread">${I('plus')}<span class="g">New thread</span></button>
+  <h2>Results</h2>${b.results.map(([r,w])=>`<button class="p" data-a="result:${E(r)}">${I('file')}<span class="g">${E(r)}<small>${w}</small></span></button>`).join('')||'<p class="sm">Nothing yet.</p>'}
+  ${B().parent?`<h2>This thread</h2><button class="p" data-a="file:${S.bot}:notes">${I('file')}<span class="g">Notes</span></button>`:''}<h2>${B().parent?'Everywhere':E(b.name)+'’s files'}</h2>${['soul','memory'].map(f=>`<button class="p" data-a="file:${rt}:${f}">${I('file')}<span class="g">${f}.md</span></button>`).join('')}<button class="p" data-a="result:${E(b.name)}’s notes">${I('folder')}<span class="g">Notes, people, skills</span></button>
+  <h2>Shared with every bot in a team</h2><button class="p" data-a="result:Company memory">${I('folder')}<span class="g">Company memory</span></button>
+  <h2>This month</h2><p class="p">${b.cost} · ${E(b.tool)}</p>
+  <button class="btn" data-a="view:work" style="margin-top:12px;width:100%">Open in Workspace</button></aside>`}
+
+function work(){
+  const b=B(),g=S.tasks.filter(t=>t.b===S.bot),order=['needs','work','plan','done'];
+  const nav=[['home','Home'],['inbox','Inbox'],['list','Tasks'],['team','Team'],['folder','Memory']];
+  const rail=`<nav class="rail" aria-label="Workspace"><div class="rail-top">${viewSwitch()}<ul>${phone()?'':nav.map(([i,l])=>`<li><button class="item" data-a="soon">${I(i)}${l}${l==='Inbox'&&needs()?`<span class="n amber">${needs()}</span>`:''}</button></li>`).join('')}</ul>${phone()?runline():''}</div>
+  ${phone()?'':`<ul class="bots scroll"><li class="sm" style="padding:6px 8px">Agents</li>${mains().map(([id,b])=>`<li><button class="bot" data-a="agent:${id}" ${id===S.bot?'aria-current="true"':''}>${face(b)}<span><b>${E(b.name)}</b><span class="sub">${E(b.st)}</span></span></button></li>`).join('')}</ul>${runline()}`}</nav>`;
+  const main=`<section class="mid"><div class="page scroll" id="page"><div>${phone()?`<div class="row" style="margin-bottom:14px">${mains().map(([id,b])=>`<button data-a="agent:${id}" aria-label="${E(b.name)}" ${id===S.bot?'aria-current="true" style="background:var(--current)"':''} class="sq">${face(b)}</button>`).join('')}</div>`:''}
+  ${S.wsNote?'<p class="facts" style="margin:0 0 14px">The other screens stay as they are today, so they aren’t drawn here.</p>':''}
+  <div class="row" style="justify-content:space-between"><h2 class="title">${E(b.name)}</h2><button class="btn main" data-a="talk">Talk to ${E(b.name)}</button></div>
+  <p class="facts">${E(b.role)} · ${E(b.tool)} · ${E(b.st)} · ${b.cost} this month</p>
+  ${order.map(s=>{const l=g.filter(t=>t.s===s);return l.length?`<h3>${word[s]}</h3><ul class="rows">${l.map(t=>`<li><div class="link-row" style="background:none">${dot(s)}<span class="g">${E(t.x)}<br><small>${E(t.from)}</small></span><small>${t.n}</small></div></li>`).join('')}</ul>`:''}).join('')}
+  <h3>Files</h3><ul class="rows">${['soul','memory'].map(f=>`<li><button class="link-row" data-a="file:${S.bot}:${f}">${I('file')}<span class="g">${f}.md</span></button></li>`).join('')}</ul></div></div>
+  <form class="dock" data-form="task"><div class="box"><label class="sr" for="msg">Give ${E(b.name)} a task</label><textarea id="msg" rows="1" placeholder="Give ${E(b.name)} a task">${E(S.draft['task'+S.bot]||'')}</textarea><button class="btn" aria-label="Create the task">${I('up')}</button></div></form></section>`;
+  return phone()?`<div class="mid">${rail}<div class="mid" style="flex:1;min-height:0">${main.replace('class="mid"','class="mid" style="flex:1;min-height:0"')}</div></div>`:rail+main}
+
+let lastKey='',lastHit='';
+function draw(){sync();
+  const a=document.activeElement,keep=a&&(a.id||a.dataset.a),sel=a&&['find','msg','edit'].includes(a.id)?[a.selectionStart,a.selectionEnd]:null;
+  if(S.bringT&&!$('#dlg').open)S.bringT=null;
+  const old=$('#msgs'),atEnd=old?old.scrollHeight-old.scrollTop-old.clientHeight<90:true,top=old?old.scrollTop:0,ptop=$('#page')?.scrollTop||0;
+  const root=document.documentElement;root.dataset.device=S.device;
+  root.dataset.theme=S.theme;S.design==='alpine'?root.dataset.design='alpine':delete root.dataset.design;
+  root.dataset.agentsState=needs()?'needs':Object.values(S.bots).some(b=>b.s==='work'||b.typing)?'working':'quiet';
+  document.querySelectorAll('[data-c]').forEach(b=>{const[k,v]=b.dataset.c.split(':');if(!['again','first'].includes(k))b.setAttribute('aria-pressed',S[k]===v)});
+  const sc=$('#screen');sc.dataset.device=S.device;
+  const pages={exchange,file:filePage,needs:needsPage,archived:archivedPage,old:oldPage,chat};
+  let h;
+  if(S.first){sc.dataset.panel=false;h=startPage()}
+  else if(S.view==='work'){sc.dataset.panel=false;h=work()}
+  else if(phone()){sc.dataset.panel=false;h=S.page==='list'?railChats():S.page==='panel'?panel():pages[S.page]()}
+  else{const p=S.panel&&['chat','exchange','file'].includes(S.page);sc.dataset.panel=p;h=railChats()+(pages[S.page]||chat)()+(p?panel():'')}
+  sc.innerHTML=h;
+  const key=[S.view,S.page,S.bot,S.device].join(),m=$('#msgs');
+  if(m){m.scrollTop=key!==lastKey||atEnd?m.scrollHeight:top;if(S.hit!=null&&(key+S.hit)!==lastHit){lastHit=key+S.hit;const x=m.querySelector('[data-hit]');x?.scrollIntoView({block:'center'})}}
+  if($('#page')&&key===lastKey)$('#page').scrollTop=ptop;
+  if(keep){const t=document.getElementById(keep)||[...sc.querySelectorAll('[data-a]')].find(x=>x.dataset.a===keep);if(!$('#dlg').open&&t){t.focus({preventScroll:true});if(sel)t.setSelectionRange(...sel)}}
+  lastKey=key;if(a&&a!==document.body&&!$('#dlg').open)refocus()}
+function refocus(){const x=document.activeElement;if(x===document.body||$('#dlg').contains(x)){const f=(!phone()&&$('#msg'))||$('#screen').querySelector('h1,h2');if(f){if(f.id!=='msg')f.tabIndex=-1;f.focus({preventScroll:true})}}}
+
+const now=()=>new Date().toLocaleTimeString('en-GB',{hour:'numeric',minute:'2-digit'}).replace(/^0/,'');
+function openBot(id,page='chat'){for(const[k,b]of Object.entries(S.bots))if(b.parent&&!b.log.length&&k!==id)delete S.bots[k];S.jump=0;S.quote=null;S.files=[];S.rec=false;const b=S.bots[id];S.newFrom=b.unread?b.log.length-b.unread:null;S.bot=id;S.page=page;S.hit=null;S.edit=false;B().unread=0}
+function answer(id,text,did){const b=S.bots[id],m0=$('#msgs');if(m0&&S.bot===id&&S.view==='chats'&&S.page==='chat'&&m0.scrollHeight-m0.scrollTop-m0.clientHeight>=90)S.jump++;b.log=b.log.filter(m=>m.k!=='live');b.typing=false;b.at=Date.now();b.log.push({k:'bot',x:text,t:now(),did,dur:'4 s'});b.when='Now';if(!(S.view==='chats'&&S.bot===id&&['chat'].includes(S.page)))b.unread++;say(b.name+': '+text)}
+const upto=b=>[...b.log].reverse().find(m=>m.t)?.t;
+// every dialog is the ticket: the last row of buttons goes on the stub
+function dialog(html,o={}){const D=$('#dlg');D.innerHTML=html;let f=D.querySelector('form');if(!f){f=document.createElement('div');f.append(...D.childNodes);D.append(f)}
+  const end=[...f.children].filter(x=>x.matches('.row')).at(-1),top=document.createElement('div');top.className='top';top.innerHTML='<div class="sky"></div><div class="body"></div>';
+  end.remove();top.lastChild.append(...f.childNodes);end.className='stub';f.className='tk';f.dataset.calm=!!o.calm;f.append(top,end);D.showModal()}
+const pickrow=(label,name,l,v)=>`<label class="pickrow"><span>${label}</span><i></i><span class="sel"><select name="${name}">${l.map(x=>`<option ${x===v?'selected':''}>${x}</option>`).join('')}</select>${I('down')}</span></label>`;
+const facts=l=>`<dl>${l.map(([a,b])=>`<div class="fact"><dt>${a}</dt><i></i><dd>${b}</dd></div>`).join('')}</dl>`;
+
+function menu(btn,items){const m=$('#menu');m.innerHTML=items.map(([a,t,d])=>`<button data-a="${a}">${t}${d?`<small>${d}</small>`:''}</button>`).join('');m.showPopover();const b=btn.getBoundingClientRect(),w=m.offsetWidth,h=m.offsetHeight;m.style.left=Math.max(8,Math.min(b.left<innerWidth*.55?b.left:b.right-w,innerWidth-w-8))+'px';m.style.top=(b.bottom+h+6>innerHeight?Math.max(8,b.top-h-6):b.bottom+6)+'px';m.querySelector('button').focus()}
+const SLASH=[['thread','Start a thread from here'],['start fresh','Ada forgets this chat, you keep it'],['summarise','Shorten what the bot has to remember'],['model','Change the model for this chat'],['weekly-report','A skill of the company']];
+const MENUS=['msgmenu','botmenu','mainmenu'];
+const act={
+  msgmenu(i,btn){menu(btn,[['quote:'+i,'Reply'],B().parent?['bring:'+i,'Bring to main chat','You see the text first']:['newthread:'+i,'Start a thread here','It starts from a short summary'],['totask:'+i,'Turn into a task'],['star:'+i,B().log[i].star?'Remove star':'Star','Starred messages are in Results']])},
+  botmenu(btn){const b=B();if(b.parent)return menu(btn,[...(phone()?[['model','Model: '+E(b.model)]]:[]),['bot:'+b.parent,'Open the main chat'],['bring','Bring to main chat','You see the text first'],['mute',b.mute?'Turn alerts on':'Mute','You are still told when something needs you'],b.closed?['restore:'+S.bot,'Restore thread']:['archive',b.typing?'Stop and archive':'Archive thread',openRule(b)?'Its open question goes with it':'You find it in the menu of '+E(b.name)+'’s chat']]);menu(btn,[['newthread','New thread','Starts from a short summary of this chat'],...(threadsOf(S.bot).some(([,t])=>t.closed)?[['archived','Archived threads',String(threadsOf(S.bot).filter(([,t])=>t.closed).length)]]:[]),...(phone()?[['model','Model: '+E(b.model)]]:[]),['freshchat','Start fresh',E(b.name)+' forgets this chat. You keep the messages.'],['mute',b.mute?'Turn alerts on':'Mute','You are still told when something needs you'],...(b.lead?[]:[['lead','Make lead','First in the list']]),['old','Old chats'],['view:work','Open in Workspace']])},
+  newthread(i){i=typeof i==='string'?+i:null;const p=root(),m=S.bots[p],id=thread(p,Date.now(),{upto:i!=null?m.log[i].t:upto(m)||'',at:i,noctx:!upto(m)});S.view='chats';openBot(id);if(!phone())setTimeout(()=>$('#msg')?.focus())},
+  fold(id){S.open[id]=!(S.open[id]);if(!S.open[id]&&listed(id).slice(3).some(([k])=>k===S.bot))openBot(id)},
+  stopthread(id){halt(S.bots[id]);say(S.bots[id].title+' stopped.')},
+  bringfrom(id){S.bringT=id;act.bring()},
+  ctx(){B().ctxOpen=!B().ctxOpen}, noctx(){B().noctx=!B().noctx},
+  editctx(){dialog(`<form data-form="ctx"><h2>What ${E(B().name)} starts from</h2><p class="sm">One point on each line. Your change counts from the next answer.</p><label class="field"><span class="sr">Points</span><textarea name="t" rows="6">${E(B().ctx.join('\n'))}</textarea></label><div class="row"><button type="button" class="btn plain" data-d="close">Cancel</button><button class="btn main">Save</button></div></form>`)},
+  bring(i){const b=S.bots[S.bringT||(S.bringT=S.bot)];i=typeof i==='string'?+i:b.log.findIndex(m=>m.k==='bring'&&!m.done);if(i<0)i=b.log.findLastIndex(m=>m.k==='bot');S.bringI=i;
+    dialog(`<form data-form="bring"><h2>Bring this to the main chat?</h2><label class="field">Text<textarea name="t" rows="4" required>${E(b.log[i]?.x||'')}</textarea></label><label class="check"><input type="checkbox" name="mem"><span>Also add it to memory.md</span></label>${b.by?`<label class="check"><input type="checkbox" name="always"><span>Always do this for threads ${E(b.name)} starts<br><span class="sm">Only the final answer comes over, never the talk.</span></span></label>`:''}<p class="sm" style="margin-top:14px">Only this text goes over. ${b.by?`${E(b.name)} waits for it and answers once.`:`Nothing runs now. ${E(b.name)} reads it with your next message in the main chat.`}</p><div class="row"><button type="button" class="btn plain" data-d="close">Go back</button><button class="btn main">Bring over</button></div></form>`)},
+  nobring(i){B().log[i].done='Kept in this thread only.'},
+  archive(){const b=B();b.gen=(b.gen||0)+1;b.typing=false;b.log=b.log.filter(m=>m.k!=='live');b.closed=true;say('Thread archived.');openBot(b.parent)},
+  restore(id){S.bots[id].closed=false;say('Thread restored.')}, archived(){mark();S.page='archived'},
+  reply(i,o){const m=B().log[+i];m.done=o;S.draft[S.bot]=o;draw();forms.send()},
+  mainmenu(btn){menu(btn,[['result:Company memory','Company memory'],['old','Old chats'],['same:Routines','Routines'],['same:Spending','Spending'],['same:Settings','Settings'],['same:Switch company','Switch company',E(S.company||'Acme')]])},
+  same(x){dialog(`<h2>${x}</h2><p>This opens the same screen as today, so it isn’t drawn here.</p><div class="row"><button class="btn main" data-d="close">Close</button></div>`)},
+  quote(i){S.quote=B().log[i].x;setTimeout(()=>$('#msg')?.focus())}, noquote(){S.quote=null},
+  totask(i){S.tasks.unshift({n:Math.max(...S.tasks.map(t=>t.n))+1,b:root(),x:B().log[i].x.slice(0,60),s:'plan',from:'You, from the chat'});B().log.push({k:'note',x:'You made a task from this chat.'});say('Task created.')},
+  star(i){const m=B().log[i];m.star=!m.star;const t=m.x.slice(0,48);if(m.star)B().results.unshift([t,'Starred']);else B().results=B().results.filter(x=>x[0]!==t);say(m.star?'Starred.':'Star removed.')},
+  freshchat(){B().log.push({k:'day',x:`Fresh start. ${B().name} no longer uses the messages above.`});say('Started fresh.')},
+  mute(){B().mute=!B().mute;say(B().mute?'Muted.':'Alerts are on.')},
+  lead(){for(const b of Object.values(S.bots))b.lead=false;B().lead=true;const{[S.bot]:x,...o}=S.bots;S.bots={[S.bot]:x,...o};say(B().name+' is the lead.')},
+  attach(){S.files.push(['shop-front.jpg','price-list.pdf','voice-note.m4a'][S.files.length%3]);say('File added.')}, nofile(i){S.files.splice(i,1)},
+  mic(){S.rec=!S.rec;if(!S.rec)S.draft[S.bot]=((S.draft[S.bot]||'')+' What should I do first today?').trim()},
+  slash(t){S.draft[S.bot]='/'+t+' ';if(t==='thread'){S.draft[S.bot]='';act.newthread()}else if(t==='model'){S.draft[S.bot]='';act.model()}else if(t==='start fresh'){S.draft[S.bot]='';act.freshchat()}else setTimeout(()=>{const m=$('#msg');m?.focus();m?.setSelectionRange(99,99)})},
+  stopreply(){const b=B(),live=b.log.find(m=>m.k==='live');b.gen=(b.gen||0)+1;b.typing=false;b.log=b.log.filter(m=>m.k!=='live');b.stopped=true;b.log.push({k:'bot',x:live?.part||'Two things come to mind. First, the prices. Second,',t:now(),stopped:true});say('Stopped.')},
+  jump(){S.jump=0;setTimeout(()=>{const m=$('#msgs');m.scrollTop=m.scrollHeight})},
+  model(){const b=B(),o=(n,l,v)=>pickrow(n[1],n[0],l,v);dialog(`<form data-form="model"><h2>How ${E(b.name)} answers here</h2>${o(['tool','Runs on'],['Claude Code','Codex','OpenCode'],b.tool)}${o(['model','Model'],['Opus 5.6','Sonnet 5.6','GPT 6.3 Astra','Gemini 4 Neon'],b.model)}${o(['effort','Thinking'],['Low','Medium','High'],b.effort)}<label class="check"><input type="checkbox" name="only" ${b.only?'checked':''}><span>Answer only<br><span class="sm">Can’t change anything, use your apps or ask other bots.</span></span></label><p class="sm" style="margin-top:14px">This is for the chat. Tasks keep ${E(b.name)}’s own settings.</p><div class="row"><button type="button" class="btn plain" data-d="close">Cancel</button><button class="btn main">Save</button></div></form>`)},
+  continue(i){dialog(`<h2>Continue with which bot?</h2><p class="sm">“${OLD[i][0]}” opens as a new thread with that bot. Nothing runs until you write.</p><div class="opts">${mains().map(([id,b])=>`<button data-d="cont:${id}:${i}"><span>${E(b.name)} · ${E(b.role)}</span>${I('chev')}</button>`).join('')}</div><div class="row"><button class="btn plain" data-d="close">Cancel</button></div>`)},
+  nofirst(){S.first=false;S.view='work';S.wsNote=true},
+  view(v){S.view=v;if(v==='work')S.bot=root();S.wsNote=false;S.edit=false;if(v==='chats')phone()?S.page='list':openBot(S.bot)},
+  bot(id){openBot(id)}, agent(id){S.bot=id;S.wsNote=false}, talk(){S.view='chats';openBot(S.bot)},
+  hit(id,i){openBot(id);S.hit=+i},
+  needs(){S.page='needs'}, tab(p){S.page=p;S.wsNote=false;S.hit=null;S.newFrom=null}, goback(){const f=S.from||{view:'chats',page:'chat',bot:S.bot};S.view=f.view;S.edit=false;S.editText=null;f.page==='chat'&&f.view==='chats'?openBot(f.bot):(S.bot=f.bot,S.page=f.page);S.from=null}, exchange(){mark();S.page='exchange';if(!['ada','bo'].includes(S.bot))S.bot='bo'},
+  panel(){if(phone())S.page=S.page==='panel'?'chat':'panel';else S.panel=!S.panel},
+  result(x){mark();S.file=x;S.page='file';S.view='chats';S.edit=false}, file(id,f){mark();S.editText=null;S.bot=id;S.file=f;S.page='file';S.view='chats';S.edit=false},
+  edit(){S.edit=true;setTimeout(()=>$('#edit')?.focus())}, noedit(){S.edit=false;S.editText=null},
+  undo(){const u=S.undo;S.bots[u.bot][u.file]=u.text;if(u.m)u.m.done='You undid this change to soul.md.';S.changed=null;S.undo=null;say('The earlier version is back.')},
+  soon(){S.wsNote=true}, old(){mark();S.page='old';S.view='chats'},
+  gmail(){S.mail=false;say('Gmail is connected.')},
+  approve(){dialog(`<h2>Add this file to Google Drive?</h2>${facts([['File','Prices, 24 December'],['Folder','Website'],['Bot','Bo, asked by Ada']])}<p class="sm">This allows this one file and nothing else.</p><div class="row"><button class="btn plain" data-d="close" autofocus>Go back</button><button class="btn main" data-d="yes">Approve</button></div>`)},
+  stop(){dialog(`<h2>Stop Bo’s work?</h2><p>What he has done so far is kept. Ada is told that it was stopped.</p><div class="row"><button class="btn plain" data-d="close" autofocus>Go back</button><button class="btn" data-d="stop">Stop the work</button></div>`,{calm:true})},
+  rule(i,v){const m=B().log[+i];if(v==='yes'){S.undo={bot:S.bot,file:'soul',text:B().soul,m};B().soul+='\n- '+m.x;S.changed=root()+'soul'}m.done=v==='yes'?'You added this to soul.md.':'You ignored this change.';say(m.done)},
+  newbot(){dialog(`<form method="dialog" data-form="newbot"><h2>New bot</h2><label class="field">Name<input name="name" required maxlength="24" autocomplete="off" autofocus></label><label class="field">What should it do?<textarea name="role" rows="3" required></textarea></label>${pickrow('Runs on','tool',['Claude Code','Codex','OpenCode'])}<div class="row"><button type="button" class="btn plain" data-d="close">Cancel</button><button class="btn main">Create bot</button></div></form>`)}
+};
+// what the main chat can do with its threads
+function halt(t){t.gen=(t.gen||0)+1;const live=t.log.find(m=>m.k==='live');t.typing=false;t.stopped=true;t.log=t.log.filter(m=>m.k!=='live');t.log.push({k:'bot',x:live?.part||'I had only just started.',t:now(),stopped:true})}
+function over(id,x,mem){const t=S.bots[id],p=S.bots[t.parent];p.log.push({k:'from',x,id,title:t.title,auto:!mem&&mem!==false});p.when='Now';t.brought=true;if(mem)p.memory+='\n- '+x;
+  const done='You brought this to '+t.name+'’s chat'+(mem?' and to memory.md.':'.');t.log.push({k:'note',x:mem===undefined?'The answer went to '+t.name+'’s main chat, as you allowed.':done});say(done);
+  if(t.by){const g=p.gen=(p.gen||0)+1;p.typing=true;p.log.push({k:'live',x:'Reading the result'});later(1800,()=>p.gen===g&&answer(t.parent,'Thanks. I have the result of “'+t.title+'” now and use it from here.',['Read the result of a thread']))}}
+function runThread(id,ms,text){const t=S.bots[id],g=t.gen;later(ms,()=>{if(!t.typing||t.gen!==g)return;answer(id,text,['Did the work']);if(t.by&&S.bots[t.parent].always)over(id,text)})}
+function command(p,x){ // the few things this drawing understands in a main chat
+  const b=S.bots[p],low=x.toLowerCase(),all=listed(p),hit=all.filter(([,t])=>t.title.toLowerCase().split(/\W+/).some(w=>w.length>4&&low.includes(w))),note=(v,l)=>b.log.push({k:'note',x:`${b.name} ${v} ${l.map(([,t])=>'“'+t.title+'”').join(', ')}.`});
+  if(!/threads?\b/.test(low))return null;
+  if(/\bstop\b/.test(low)){const l=(hit.length?hit:all).filter(([,t])=>t.typing);l.forEach(([,t])=>halt(t));return()=>{answer(p,l.length?'Stopped. What they had so far is kept.':'No thread is running.',['Looked at her threads']);if(l.length)note('stopped',l)}}
+  if(/archive/.test(low)){const l=(hit.length?hit:all).filter(([,t])=>['done','off'].includes(state(t)));return()=>{l.forEach(([,t])=>t.closed=true);answer(p,l.length?`I archived ${l.length===1?'one thread':l.length+' threads'}. You find ${l.length===1?'it':'them'} in my menu.`:'Nothing to archive. The others are still open.',['Looked at her threads'])}}
+  if(/\btell\b|\bask\b/.test(low)&&hit.length){const[id,t]=hit[0],msg=x.replace(/^.*?threads?\b[\s,:]*(to |that )?/i,'')||x;return()=>{answer(p,`I passed it on to “${t.title}”.`,['Wrote to a thread']);t.log=t.log.filter(m=>m.k!=='live');t.log.push({k:'main',x:msg[0].toUpperCase()+msg.slice(1)},{k:'live',x:'Reading a message from the main chat'});t.gen++;t.typing=true;t.stopped=false;t.brought=false;runThread(id,3500,'Done, with that change.')}}
+  if(/\b(start|open|split|dispatch|make|run)\b/.test(low)){const parts=(x.split(/\bfor\b|:/i)[1]||'First part and second part').split(/,|\band\b/i).map(v=>v.trim().replace(/[.!?]+$/,'')).filter(Boolean).slice(0,3);
+    return()=>{const ids=parts.map((v,i)=>{const T=v[0].toUpperCase()+v.slice(1),id=thread(p,Date.now()+i,{title:T.slice(0,38),by:'bot',brief:T+'. Give me a short answer when you are done.',typing:true,log:[{k:'day',x:'Today'},{k:'live',x:'Working on it',part:'So far I have'}]});runThread(id,3000+i*2500,'Done: '+v+'. In the app the real result would be here.');return id});
+      answer(p,`I started ${ids.length===1?'one thread':ids.length+' threads'}. You can talk to me meanwhile.`,[`Started ${ids.length===1?'a thread':ids.length+' threads'}`]);b.log.push({k:'fleet',ids})}}
+  return()=>answer(p,all.length?all.map(([,t])=>`“${t.title}” ${({needs:'needs you',run:'is working',off:'is stopped',done:'is done'})[state(t)]}.`).join(' ')+' I see only their state, not what is said in them.':'I have no threads right now.',['Looked at her threads'])}
+const dact={
+  cont(id,i){const t=thread(id,Date.now(),{old:+i,title:OLD[i][0]});S.view='chats';openBot(t)},
+  close(){S.bringT=null}, 
+  yes(){if(S.handoff!=='needs')return;S.handoff='work';S.approved=true;S.bots.bo.unread=0;say('Approved.');later(2600,()=>{if(S.handoff!=='work')return;S.handoff='done';S.doneAt=now();S.bots.ada.typing=true;S.bots.ada.log.push({k:'live',x:'Reading Bo’s result'});S.bots.bo.results.unshift(['Prices, checked 24 December','Today']);S.bots.ada.results.unshift(['Prices, checked 24 December','Today'])});
+    later(4800,()=>S.handoff==='done'&&answer('ada','Three of our 18 prices are out of date: Poster A2, Mug and Gift card. Shall I ask Cy to fix them?',['Read Bo’s result']))},
+  stop(){if(!['needs','work'].includes(S.handoff))return;S.handoff='stopped';S.bots.bo.unread=0;say('Stopped.')}
+};
+const forms={
+  ctx(f){B().ctx=new FormData(f).get('t').split('\n').map(x=>x.trim()).filter(Boolean);say('Saved.')},
+  bring(f){const d=new FormData(f),x=d.get('t').trim(),id=S.bringT,b=S.bots[id];if(!x)return;const m=b.log[S.bringI];S.bringT=null;
+    if(d.has('always'))S.bots[b.parent].always=true;over(id,x,d.has('mem'));if(m?.k==='bring')m.done='You brought this over.'},
+  model(f){const d=new FormData(f),b=B();Object.assign(b,{tool:d.get('tool'),model:d.get('model'),effort:d.get('effort'),only:d.has('only')});say('Saved for this chat.')},
+  start(){const n=$('#f-name').value.trim(),role=$('#f-role').value.trim(),co=$('#f-co').value.trim();if(!n||!co)return;fresh();S.company=co;S.mail=false;S.handoff='stopped';S.tasks=[{n:41,b:'-',x:'',s:'none',from:''}];const mk={name:n,role:'Lead',tool:'Claude Code',model:'Opus 5.6',effort:'High',lead:true,st:'Idle',s:'',when:'Now',unread:0,cost:'$0.00',soul:`# ${n}\n\n${role}`,memory:'',results:[],log:[{k:'day',x:'Today'}]};S.bots={ada:mk};S.solo=true;openBot('ada')},
+  send(){const t=$('#msg').value.trim();if(!t&&!S.files.length)return;S.newFrom=null;S.hit=null;S.jump=0;const id=S.bot,b=B(),first=b.parent&&!b.log.length;
+    if(first){if(b.title==='New thread')b.title=t.length>38?t.slice(0,37).trim()+'…':t||'New thread';const L=S.bots[b.parent].log,e={k:'thread',id};b.at!=null?L.splice(b.at+1,0,e):L.push(e)}
+    b.closed=false;b.at=Date.now();b.stopped=false;b.brought=false;for(const m of b.log)if(m.k==='ask'&&!m.done)m.done=t;b.log.push({k:'me',x:t||'Look at this.',t:now(),q:S.quote,f:S.files.length?S.files:null});S.quote=null;S.files=[];S.draft[id]='';b.log=b.log.filter(m=>m.k!=='live');const g=b.gen=(b.gen||0)+1;b.when='Now';b.typing=true;b.log.push({k:'live',x:first&&!b.noctx?(b.old!=null?'Summing up the old chat':'Summing up the main chat'):'Reading your message'});if(first&&!b.noctx)later(1200,()=>{b.ctx=b.old!=null?OLDCTX[b.old]:S.solo?['You have only just started talking.']:CTX[b.parent]||['You have only just started talking.'];b.ctxOpen=true});draw();$('#msgs').scrollTop=1e6;
+    const r=/^(always|never)\b/i.test(t),cmd=!b.parent&&command(id,t);
+    later(2600,()=>{if(b.gen!==g)return;if(cmd)cmd();else if(r){answer(id,'I can add that to my rules. It then counts every time.');b.log.push({k:'rule',x:t[0].toUpperCase()+t.slice(1)})}else answer(id,'This is a drawing, so I can’t really answer. In the app my reply would be here, even while other work is going on.',['Read your message'])})},
+  task(){const t=$('#msg').value.trim();if(!t)return;S.draft['task'+S.bot]='';S.tasks.unshift({n:Math.max(...S.tasks.map(t=>t.n))+1,b:S.bot,x:t,s:'plan',from:'You, in Workspace'});say('Task created.')},
+  save(){const b=B();S.undo={bot:S.bot,file:S.file,text:b[S.file]};S.editText=null;b[S.file]=$('#edit').value;S.changed=S.bot+S.file;S.edit=false;say('Saved.')},
+  newbot(f){const d=new FormData(f),n=d.get('name').trim();if(!n)return;const id='b'+Date.now();S.bots={...S.bots,[id]:{name:n,role:'New',tool:d.get('tool'),model:'Opus 5.6',effort:'High',st:'Idle',s:'',when:'Now',unread:0,cost:'$0.00',soul:`# ${n}\n\n${d.get('role').trim()}`,memory:'',results:[],log:[{k:'day',x:'Today'},{k:'bot',x:`Hi, I’m ${n}. I’ve read what you want me to do. What should I start with?`,t:now()}]}};S.view='chats';openBot(id)}
+};
+document.addEventListener('click',e=>{
+  const c=e.target.closest('[data-c]'),a=e.target.closest('[data-a]'),d=e.target.closest('[data-d]');
+  if(c){const[k,v]=c.dataset.c.split(':');if(k==='again')fresh();else if(k==='first'){fresh();S.first=true}else{S[k]=v;if(k==='device'){S.panel=innerWidth>1040;v==='phone'?S.page='list':openBot(S.bot)}}draw()}
+  else if(d){const[k,...v]=d.dataset.d.split(':');$('#dlg').close();dact[k](...v);draw();refocus()}
+  else if(a){const[k,...v]=a.dataset.a.split(':');if(!MENUS.includes(k))$('#menu').matches(':popover-open')&&$('#menu').hidePopover();act[k](...v,a);if(MENUS.includes(k))return;draw();if(k==='talk'&&!phone())$('#msg')?.focus()}
+});
+document.addEventListener('submit',e=>{e.preventDefault();const f=e.target;forms[f.dataset.form](f);if($('#dlg').open)$('#dlg').close();draw();refocus()});
+document.addEventListener('input',e=>{if(e.target.id==='find'){S.find=e.target.value;$('#bots').innerHTML=botRows()}if(e.target.id==='msg')S.draft[(S.view==='work'?'task':'')+S.bot]=e.target.value;if(e.target.id==='edit')S.editText=e.target.value;if(e.target.id==='msg'&&S.view==='chats'&&e.target.value==='/'){menu(e.target,SLASH.map(([a,d])=>['slash:'+a,'/'+a,d.replace('Ada',B().name)]))}});
+document.addEventListener('keydown',e=>{if(e.target.id==='msg'&&e.key==='Enter'&&!e.shiftKey&&!e.isComposing){e.preventDefault();e.target.form.requestSubmit()}});
+document.addEventListener('scroll',e=>{const m=e.target;if(m.id==='msgs'&&S.jump&&m.scrollHeight-m.scrollTop-m.clientHeight<40){S.jump=0;$('.jump')?.remove()}},true);
+fresh();draw();
+// the whole line opens the list, not only the word
+document.addEventListener('click',e=>{const r=e.target.closest('.pickrow');if(r&&!e.target.closest('select,option')&&e.isTrusted){e.preventDefault();const x=r.querySelector('select');x.focus();x.showPicker?.()}});
+</script>
+</body>
+</html>
