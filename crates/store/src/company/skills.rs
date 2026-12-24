@@ -670,6 +670,16 @@ mod tests {
             .find(|w| w.agent_id == *agent_id && w.task_id.as_ref() == Some(&task.id))
             .unwrap();
         let run = db.claim_wakeup(&wakeup).unwrap().unwrap();
+        db.finish_run(
+            &run.id,
+            crate::RunFinish {
+                status: zerohead_core::RunStatus::Succeeded,
+                exit_code: Some(0),
+                error: None,
+                result_text: None,
+            },
+        )
+        .unwrap();
         (run.id, task.id)
     }
 

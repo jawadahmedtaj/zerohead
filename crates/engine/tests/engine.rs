@@ -512,7 +512,31 @@ async fn comments_wake_the_assignee_unless_it_or_zerohead_wrote_them() {
 
     h.comment(&Actor::User, &task, "please also do X");
     h.comment(&Actor::User, &task, "and Y");
-    h.comment(&me(&colleague), &task, "and Z");
+    h.db.add_wakeup(&colleague.id, None, WakeReason::Manual)
+        .unwrap();
+    let colleague_run =
+        h.db.claim_wakeup(&h.db.pending_wakeups().unwrap()[1])
+            .unwrap()
+            .unwrap();
+    h.engine
+        .add_comment_for_tool(
+            &h.company.id,
+            &me(&colleague),
+            &task.id,
+            "and Z",
+            &colleague_run.id,
+        )
+        .unwrap();
+    h.db.finish_run(
+        &colleague_run.id,
+        zerohead_store::RunFinish {
+            status: RunStatus::Succeeded,
+            exit_code: Some(0),
+            result_text: None,
+            error: None,
+        },
+    )
+    .unwrap();
     assert_eq!(
         h.pending(),
         [(Some(task.id.clone()), WakeReason::Comment)],
@@ -520,7 +544,7 @@ async fn comments_wake_the_assignee_unless_it_or_zerohead_wrote_them() {
     );
 
     h.run_once().await;
-    assert_eq!(h.runs().len(), 2);
+    assert_eq!(h.db.count_runs_since(&agent.id, 0).unwrap(), 2);
     assert!(
         h.spec(1).prompt.contains("- user: please also do X"),
         "the prompt has the comments"
@@ -2934,15 +2958,32 @@ async fn auto_done_child_wakes_manager_and_respects_budget_gate() {
 
     let parent = h.task("Ship release", Some(&manager));
     // Run Ada once so parent stays open (has open child) and consumes initial Assignment wakeup.
+    let manager_run =
+        h.db.claim_wakeup(&h.db.pending_wakeups().unwrap()[0])
+            .unwrap()
+            .unwrap();
     let mut child = new_task(
         "Build binary",
         Some(&worker),
         Actor::Agent(manager.id.clone()),
     );
     child.parent_task_id = Some(parent.id.clone());
-    let child = h.engine.create_task(&h.company.id, child).unwrap();
+    let child = h
+        .engine
+        .create_task_for_tool(&h.company.id, child, &manager_run.id)
+        .unwrap();
+    h.db.finish_run(
+        &manager_run.id,
+        zerohead_store::RunFinish {
+            status: RunStatus::Succeeded,
+            exit_code: Some(0),
+            error: None,
+            result_text: None,
+        },
+    )
+    .unwrap();
 
-    // Drain Ada's initial assignment wakeup and run Bo on child so auto_done closes child.
+    // Run Bo on the child so auto_done closes it.
     h.run_once().await;
     assert_eq!(h.db.get_task(&child.id).unwrap().status, TaskStatus::Done);
     // Ada should now have a ChildrenDone wakeup for the open parent task.

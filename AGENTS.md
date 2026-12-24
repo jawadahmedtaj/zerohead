@@ -32,6 +32,12 @@ day one, and its main edge is living company memory (see `plan/02` §4).
 
 ## Status
 
+Plan 51 R1 (company migration `0043_run_roots.sql`, internal only): `wakeups` are markers.
+Pass an explicit `Start` to `wakeups::insert`. `wake_causes` keeps each input and its attempts;
+`CompanyDb::admit` charges each compatible unbounded root once and inherits the most used.
+Across bounded roots only owner messages merge, charging the newest. See plan 51 appendix B.
+Production roots are unbounded. Test with `cargo test -p zerohead-engine --test run_roots`.
+
 **Phase 1: the first build (`plan/04`) is merged into `main`. The core loop, company memory (server and web), seven agent adapters, connectors (GitHub-style outside MCP servers) and zerohead Connect are in place:**
 the Rust workspace (including `memory` wired into prompts, `/mcp` tools and `/ws` API;
 since build 115 a run writes no handoff page and the next run on a task is told the last run's result, `plan/06` decision 94), the Claude Code, Codex, OpenCode, Pi, HTTP and process

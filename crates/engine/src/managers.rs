@@ -296,6 +296,7 @@ impl Engine {
         &self,
         company_id: &CompanyId,
         caller: &AgentId,
+        run: &RunId,
         agent_id: &AgentId,
         task_id: Option<&TaskId>,
     ) -> Result<()> {
@@ -363,7 +364,7 @@ impl Engine {
             }
             Err(error) => return Err(error),
         }
-        db.request_run_by(caller, agent_id, task_id)?;
+        db.request_run_by(caller, run, agent_id, task_id)?;
         Ok(())
     }
 

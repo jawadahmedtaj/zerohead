@@ -117,6 +117,12 @@ pub(crate) async fn handle(
         McpAuth::Agent(context) => context,
     };
     match method.as_str() {
+        "tools/list" if context.cause.final_answer => {
+            success(id, json!({"tools":[]})).into_response()
+        }
+        "tools/call" if context.cause.final_answer => {
+            failure(id, INVALID_PARAMS, "A final answer cannot use tools.").into_response()
+        }
         "tools/list" => {
             let store = state.store.clone();
             let company_id = context.company_id.clone();
@@ -2686,6 +2692,7 @@ impl Caller<'_> {
             .run_now_by(
                 &self.context.company_id,
                 &self.context.agent_id,
+                &self.context.run_id,
                 &agent.id,
                 args.task_id.as_ref(),
             )
@@ -3104,6 +3111,7 @@ impl Caller<'_> {
             .engine
             .run_routine_now_by(
                 &self.actor(),
+                Some(&self.context.run_id),
                 &self.context.company_id,
                 &args.routine_id,
                 now_ms(),

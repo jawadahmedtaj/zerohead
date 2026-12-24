@@ -620,6 +620,16 @@ mod tests {
         assert!(eleventh.is_err());
 
         // Separate run tests 100 MiB cap atomically.
+        db.finish_run(
+            &run1.id,
+            crate::RunFinish {
+                status: zerohead_core::RunStatus::Succeeded,
+                exit_code: Some(0),
+                error: None,
+                result_text: None,
+            },
+        )
+        .unwrap();
         let task2 = db
             .create_task(NewTask {
                 title: "Cap test 2".into(),

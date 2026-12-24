@@ -628,7 +628,12 @@ impl CompanyDb {
             return Err(StoreError::Invalid("invalid tracker import".into()));
         }
         if input.create {
-            l.task_id = tasks::insert_task_bundle(&tx, &new, None, now)?;
+            l.task_id = tasks::insert_task_bundle(
+                &tx,
+                &new,
+                super::roots::Start::Trigger(l.integration_id.as_str(), l.id.as_str()),
+                now,
+            )?;
         } else {
             let current = tasks::get_task(&tx, &l.task_id)?;
             if current.kind != TaskKind::Work
@@ -658,7 +663,7 @@ impl CompanyDb {
                     json!({"tracker":l.integration_id,"status":{"from":before.status,"to":after.status}}),
                     now,
                 )?;
-                tasks::emit_closure_wakeups(&tx, &before, &after, &Actor::System, now)?;
+                tasks::emit_closure_wakeups(&tx, &before, &after, &Actor::System, None, now)?;
                 inbox::sync_task_inbox(&tx, Some(&before), &after, &Actor::System, now)?;
             }
         }

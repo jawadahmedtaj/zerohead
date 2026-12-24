@@ -14,7 +14,8 @@ use zerohead_core::{
 };
 
 use super::attachments::insert_owner_uploads;
-use super::wakeups::{self, Eligibility};
+use super::roots::{self, Start};
+use super::wakeups::{self, Eligibility, Input};
 use super::{CompanyDb, OwnerUpload, get_actor};
 use crate::db::{bad_value, get_enum, get_id, get_opt_id};
 use crate::{Result, StoreError};
@@ -206,8 +207,18 @@ impl CompanyDb {
     ) -> Result<(Task, Vec<Attachment>)> {
         let mut conn = self.conn();
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let (task, attachments) =
-            insert_task_bundle_with_uploads(&tx, &new, tool_run, now_ms(), uploads)?;
+        let (task, attachments) = insert_task_bundle_with_uploads(
+            &tx,
+            &new,
+            tool_run,
+            match (tool_run, &new.created_by) {
+                (Some(run), _) => Start::Run(run),
+                (None, Actor::User) => Start::OwnerTask,
+                _ => Start::Unknown,
+            },
+            now_ms(),
+            uploads,
+        )?;
         tx.commit()?;
         Ok((task, attachments))
     }
@@ -269,6 +280,18 @@ impl CompanyDb {
             ],
         )?;
         set_blockers(&tx, &id, &new.blocked_by, now)?;
+        if new.kind != TaskKind::Personal {
+            roots::record_task(
+                &tx,
+                &id,
+                if new.created_by == Actor::User {
+                    Start::OwnerTask
+                } else {
+                    Start::Unknown
+                },
+                now,
+            )?;
+        }
         let created = get_task(&tx, &id)?;
         super::assistants::validate_chat_invariant(&tx, &created)?;
         tx.commit()?;
@@ -603,32 +626,85 @@ impl CompanyDb {
             )?;
         }
 
+        let run = tool_run.map(|(_, r)| r);
         if root_needs_update {
+            let start = match (run, actor) {
+                (Some(r), _) => Start::Run(r),
+                (None, Actor::User) => Start::Instruction,
+                _ => Start::TaskEdge(id),
+            };
+            if before_root.kind == TaskKind::Personal && after_root.kind != TaskKind::Personal {
+                roots::record_task(&tx, id, start, now)?;
+            }
+            let revision: i64 = tx
+                .query_row(
+                    "UPDATE task_causes SET revision=revision+1 WHERE task_id=? RETURNING revision",
+                    [id.as_str()],
+                    |r| r.get(0),
+                )
+                .optional()?
+                .unwrap_or(0);
+            let assignment = format!("{id}:{revision}");
             if before_root.assignee_agent_id != after_root.assignee_agent_id
                 && let Some(agent) = &after_root.assignee_agent_id
                 && actor.agent_id() != Some(agent)
             {
-                insert_wakeup(&tx, agent, Some(id), WakeReason::Assignment, now)?;
+                insert_wakeup(
+                    &tx,
+                    agent,
+                    Some(id),
+                    WakeReason::Assignment,
+                    now,
+                    Input::new(start, "assignment", &assignment),
+                )?;
             }
             if before_root.assignee_team_id != after_root.assignee_team_id
                 && let Some(agent) = &after_root.asked_agent_id
                 && actor.agent_id() != Some(agent)
             {
-                insert_wakeup(&tx, agent, Some(id), WakeReason::Assignment, now)?;
+                insert_wakeup(
+                    &tx,
+                    agent,
+                    Some(id),
+                    WakeReason::Assignment,
+                    now,
+                    Input::new(start, "team", &assignment),
+                )?;
             }
-            if actor == &Actor::User
+            if before_root.assignee_agent_id == after_root.assignee_agent_id
+                && actor == &Actor::User
                 && before_root.status.is_closed()
                 && !after_root.status.is_closed()
                 && let Some(agent) = &after_root.assignee_agent_id
             {
-                insert_wakeup(&tx, agent, Some(id), WakeReason::Reopened, now)?;
+                insert_wakeup(
+                    &tx,
+                    agent,
+                    Some(id),
+                    WakeReason::Reopened,
+                    now,
+                    Input::new(start, "reopened", &assignment),
+                )?;
             }
         }
 
-        emit_closure_wakeups_batch(&tx, &newly_closed, actor, now)?;
+        emit_closure_wakeups_batch(&tx, &newly_closed, actor, run, now)?;
 
         if root_needs_update {
             super::inbox::sync_task_inbox(&tx, Some(&before_root), &after_root, actor, now)?;
+            // A reply before the run ends must already point to its request. Do
+            // not rewrite the task's original edge when a later run blocks it.
+            if let Some(run) = run
+                && before_root.status != TaskStatus::Blocked
+                && after_root.status == TaskStatus::Blocked
+            {
+                tx.execute(
+                    "UPDATE inbox_items SET run_id=?1 WHERE task_id=?2 AND done_at IS NULL
+                     AND cause_key IN ('task_question:'||?2,'task_blocked:'||?2)
+                     AND EXISTS(SELECT 1 FROM runs WHERE id=?1)",
+                    params![run.as_str(), id.as_str()],
+                )?;
+            }
         }
         for (desc_before, desc_after) in &cascaded_pairs {
             super::inbox::sync_task_inbox(&tx, Some(desc_before), desc_after, actor, now)?;
@@ -645,21 +721,22 @@ impl CompanyDb {
     }
 
     /// The asked agent's run on a team's task ended: the ask is spent, so the task waits for the
-    /// owner from now on (`plan/22` milestone 3). `true` when it changed.
-    pub fn release_ask(&self, task_id: &TaskId, agent_id: &AgentId) -> Result<bool> {
-        let now = now_ms();
-        let mut conn = self.conn();
-        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    /// owner from now on (`plan/22` milestone 3). Commit with the terminal attempt.
+    pub(super) fn release_ask(
+        tx: &Transaction<'_>,
+        task_id: &TaskId,
+        agent_id: &AgentId,
+        now: i64,
+    ) -> Result<()> {
         let changed = tx.execute(
             "UPDATE tasks SET asked_agent_id = NULL, updated_at = ?3
              WHERE id = ?1 AND asked_agent_id = ?2 AND assignee_team_id IS NOT NULL",
             params![task_id.as_str(), agent_id.as_str(), now],
         )?;
         if changed == 1 {
-            super::inbox::sync_team_task_inbox_by_id(&tx, task_id, now)?;
+            super::inbox::sync_team_task_inbox_by_id(tx, task_id, now)?;
         }
-        tx.commit()?;
-        Ok(changed == 1)
+        Ok(())
     }
 
     /// Marks a succeeded run's task done when nothing is pending (`plan/05` §7), in one
@@ -670,13 +747,29 @@ impl CompanyDb {
     /// since the run was made (the agent has not read it), nor has another run that was made at
     /// or after this one or is still going (only the newest run closes its task). A tie on
     /// `created_at` (`>=`) keeps the task open on purpose. Writes `task.auto_done` and
-    /// the engine's note as a comment; wakes nobody. `None` when anything kept the task open.
+    /// the engine's note as a comment, and releases waiting parents and dependents.
     pub fn auto_done_task(&self, run: &Run) -> Result<Option<(Task, TaskComment)>> {
+        let mut conn = self.conn();
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let result = Self::auto_done_in(&tx, run)?;
+        tx.commit()?;
+        Ok(result)
+    }
+
+    pub(super) fn auto_done_in(
+        tx: &Transaction<'_>,
+        run: &Run,
+    ) -> Result<Option<(Task, TaskComment)>> {
         let Some(task_id) = &run.task_id else {
             return Ok(None);
         };
-        let mut conn = self.conn();
-        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        if tx.query_row(
+            "SELECT final_answer FROM runs WHERE id=?",
+            [run.id.as_str()],
+            |r| r.get::<_, bool>(0),
+        )? {
+            return Ok(None);
+        }
         let nothing_pending = tx
             .query_row(
                 "SELECT 1 FROM tasks t
@@ -722,11 +815,11 @@ impl CompanyDb {
             status: Some(TaskStatus::Done),
             ..TaskPatch::default()
         };
-        let (before, task) = update_task_inner(&tx, task_id, patch)?;
+        let (before, task) = update_task_inner(tx, task_id, patch)?;
         // After the run's end, so "What happened" never puts the note above it.
         let now = now_ms().max(run.finished_at.map_or(0, |finished| finished + 1));
         insert_activity(
-            &tx,
+            tx,
             &Actor::System,
             "task.auto_done",
             "task",
@@ -747,7 +840,7 @@ impl CompanyDb {
             params![comment.id.as_str(), task_id.as_str(), Actor::System.to_string(), comment.body, now],
         )?;
         insert_activity(
-            &tx,
+            tx,
             &Actor::System,
             "comment.created",
             "task",
@@ -756,14 +849,14 @@ impl CompanyDb {
             now,
         )?;
         emit_closure_wakeups(
-            &tx,
+            tx,
             &before,
             &task,
             &Actor::Agent(run.agent_id.clone()),
+            Some(&run.id),
             now,
         )?;
-        super::inbox::sync_task_inbox(&tx, Some(&before), &task, &Actor::System, now)?;
-        tx.commit()?;
+        super::inbox::sync_task_inbox(tx, Some(&before), &task, &Actor::System, now)?;
         Ok(Some((task, comment)))
     }
 
@@ -912,12 +1005,22 @@ impl CompanyDb {
             && let Some(agent) = &task.assignee_agent_id
             && actor.agent_id() != Some(agent)
         {
+            let mut request = None;
+            let start = match (tool_run, block, actor) {
+                (Some(r), _, _) => Start::Run(r),
+                (_, Some(b), _) => Start::Request(&b.run_id),
+                (_, _, Actor::User) => {
+                    roots::owner_comment(&tx, task_id, &comment.id, &mut request)?
+                }
+                _ => Start::Unknown,
+            };
             insert_wakeup(
                 &tx,
                 agent,
                 Some(task_id),
                 WakeReason::Comment,
                 comment.created_at,
+                Input::new(start, "comment", comment.id.as_str()),
             )?;
         }
         if actor == &Actor::User {
@@ -987,6 +1090,23 @@ impl CompanyDb {
         let comments = statement.query_map([task_id.as_str()], comment_from_row)?;
         Ok(comments.collect::<rusqlite::Result<_>>()?)
     }
+
+    /// Unclaimed comments are inputs for a different run, not conversation history.
+    pub fn prompt_comments(&self, task_id: &TaskId) -> Result<Vec<TaskComment>> {
+        let conn = self.conn();
+        let mut stmt=conn.prepare(
+            "SELECT * FROM task_comments t WHERE task_id=? AND NOT EXISTS (
+                 SELECT 1 FROM wake_causes c WHERE c.source_kind IN ('comment','report')
+                 AND c.source_id=t.id AND (c.state='pending' OR EXISTS (
+                     SELECT 1 FROM run_causes rc JOIN wake_causes retry ON retry.parent_run_id=rc.run_id
+                     WHERE rc.cause_id=c.id AND retry.state='pending' AND retry.origin IN ('fallback','retry')
+                 ))
+             ) ORDER BY id",
+        )?;
+        Ok(stmt
+            .query_map([task_id.as_str()], comment_from_row)?
+            .collect::<rusqlite::Result<_>>()?)
+    }
 }
 
 /// Resolves an omitted project inside the task creation transaction.
@@ -1015,11 +1135,11 @@ pub(super) fn inherited_task_project(
 pub(super) fn insert_task_bundle(
     tx: &Transaction<'_>,
     new: &NewTask,
-    tool_run: Option<&RunId>,
+    start: Start<'_>,
     now: i64,
 ) -> Result<TaskId> {
     Ok(
-        insert_task_bundle_with_uploads(tx, new, tool_run, now, &[])?
+        insert_task_bundle_with_uploads(tx, new, None, start, now, &[])?
             .0
             .id,
     )
@@ -1029,6 +1149,7 @@ fn insert_task_bundle_with_uploads(
     tx: &Transaction<'_>,
     new: &NewTask,
     tool_run: Option<&RunId>,
+    start: Start<'_>,
     now: i64,
     uploads: &[OwnerUpload],
 ) -> Result<(Task, Vec<Attachment>)> {
@@ -1122,17 +1243,26 @@ fn insert_task_bundle_with_uploads(
         )?;
     }
     let attachments = insert_owner_uploads(tx, uploads, &id, None)?;
+    if new.kind != TaskKind::Personal {
+        roots::record_task(tx, &id, start, now)?;
+    }
+    let kind = match start {
+        Start::Request(_) => "report",
+        Start::Routine(..) | Start::Trigger(..) => "occurrence",
+        _ => "assignment",
+    };
+    let input = Input::new(Start::TaskEdge(&id), kind, id.as_str());
     if let Some(agent) = &new.assignee_agent_id
         && new.created_by.agent_id() != Some(agent)
     {
-        insert_wakeup(tx, agent, Some(&id), WakeReason::Assignment, now)?;
+        insert_wakeup(tx, agent, Some(&id), WakeReason::Assignment, now, input)?;
     }
     // A team's task wakes the agent above once, to pick a member; nobody when there is none
     // or when that agent created the task itself.
     if let Some(agent) = &asked
         && new.created_by.agent_id() != Some(agent)
     {
-        insert_wakeup(tx, agent, Some(&id), WakeReason::Assignment, now)?;
+        insert_wakeup(tx, agent, Some(&id), WakeReason::Assignment, now, input)?;
     }
     let created = get_task(tx, &id)?;
     super::assistants::validate_chat_invariant(tx, &created)?;
@@ -1409,8 +1539,17 @@ pub(super) fn insert_wakeup(
     task_id: Option<&TaskId>,
     reason: WakeReason,
     now: i64,
-) -> rusqlite::Result<()> {
-    wakeups::insert(conn, agent_id, task_id, reason, now, Eligibility::Live)?;
+    input: Input<'_>,
+) -> Result<()> {
+    wakeups::insert(
+        conn,
+        agent_id,
+        task_id,
+        reason,
+        now,
+        Eligibility::Live,
+        input,
+    )?;
     Ok(())
 }
 
@@ -1509,9 +1648,10 @@ pub(super) fn emit_closure_wakeups(
     before: &Task,
     after: &Task,
     actor: &Actor,
+    run: Option<&RunId>,
     now: i64,
 ) -> Result<()> {
-    emit_closure_wakeups_batch(tx, &[(before, after)], actor, now)
+    emit_closure_wakeups_batch(tx, &[(before, after)], actor, run, now)
 }
 
 /// Emits deduplicated `WakeReason::Unblocked` and `WakeReason::ChildrenDone` wakeups for a batch
@@ -1524,6 +1664,7 @@ fn emit_closure_wakeups_batch(
     tx: &Transaction<'_>,
     transitions: &[(&Task, &Task)],
     actor: &Actor,
+    run: Option<&RunId>,
     now: i64,
 ) -> Result<()> {
     let newly_closed: Vec<&Task> = transitions
@@ -1541,7 +1682,7 @@ fn emit_closure_wakeups_batch(
     for chunk in closed_ids.chunks(200) {
         let placeholders = vec!["?"; chunk.len()].join(", ");
         let sql = format!(
-            "SELECT DISTINCT d.id, d.assignee_agent_id, d.assignee_team_id, d.asked_agent_id
+            "SELECT DISTINCT d.id, d.assignee_agent_id, d.assignee_team_id, d.asked_agent_id,tb.blocked_by_task_id
              FROM task_blockers tb
              JOIN tasks d ON d.id = tb.task_id
              WHERE tb.blocked_by_task_id IN ({placeholders})
@@ -1553,17 +1694,19 @@ fn emit_closure_wakeups_batch(
                    WHERE b.task_id = d.id
                      AND o.status NOT IN ('done', 'cancelled')
                )
-             ORDER BY d.id"
+             ORDER BY d.id,tb.blocked_by_task_id"
         );
-        let unblocked: Vec<WakeTargetRow> = {
+        let unblocked: Vec<(WakeTargetRow, TaskId)> = {
             let mut stmt = tx.prepare(&sql)?;
-            let rows = stmt.query_map(
-                params_from_iter(chunk.iter().copied()),
-                WakeTargetRow::from_row,
-            )?;
+            let rows = stmt.query_map(params_from_iter(chunk.iter().copied()), |r| {
+                Ok((
+                    WakeTargetRow::from_row(r)?,
+                    get_id(r, "blocked_by_task_id")?,
+                ))
+            })?;
             rows.collect::<rusqlite::Result<_>>()?
         };
-        for row in unblocked {
+        for (row, source) in unblocked {
             if let Some((dep_id, target_agent)) = row.target_agent()
                 && woken_dependents.insert(dep_id.clone())
                 && actor.agent_id() != Some(&target_agent)
@@ -1575,6 +1718,14 @@ fn emit_closure_wakeups_batch(
                     WakeReason::Unblocked,
                     now,
                     Eligibility::ActiveOnly,
+                    Input::new(
+                        run.map_or(Start::TaskEdge(&source), Start::Run),
+                        "unblocked",
+                        &format!(
+                            "{source}:{}:{dep_id}",
+                            get_task(tx, &source)?.status_version
+                        ),
+                    ),
                 )?;
             }
         }
@@ -1616,6 +1767,11 @@ fn emit_closure_wakeups_batch(
                 WakeReason::ChildrenDone,
                 now,
                 Eligibility::ActiveOnly,
+                Input::new(
+                    run.map_or(Start::TaskEdge(&after.id), Start::Run),
+                    "children_done",
+                    &format!("{}:{}:{p_id}", after.id, after.status_version),
+                ),
             )?;
         }
     }
@@ -1971,6 +2127,7 @@ pub(crate) mod tests {
             Some(&task.id),
             WakeReason::Comment,
             now_ms(),
+            Input::new(Start::Instruction, "test", "personal"),
         )
         .unwrap();
         db.add_comment_with_side_effects(&task.id, owner, "Remember this")

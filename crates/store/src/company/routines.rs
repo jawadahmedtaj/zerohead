@@ -385,7 +385,13 @@ impl CompanyDb {
                 }
             }
             Decision::Create => {
-                let task = create_task(&tx, &row, fire, &Actor::System)?;
+                let task = create_task(
+                    &tx,
+                    &row,
+                    fire,
+                    &Actor::System,
+                    super::roots::Start::Routine(row.id.as_str(), fire.slot_at),
+                )?;
                 RoutineFired::Created {
                     routine: Box::new(view(&tx, id)?),
                     task: Box::new(task),
@@ -399,13 +405,14 @@ impl CompanyDb {
     /// Run now: makes the routine's task at once under the same rules, or refuses with why and
     /// writes nothing. Its due time does not move.
     pub fn run_routine_now(&self, id: &RoutineId, fire: &RoutineFire) -> Result<(Routine, Task)> {
-        self.run_routine_now_by(&Actor::User, id, fire)
+        self.run_routine_now_by(&Actor::User, None, id, fire)
     }
 
     /// Like [`Self::run_routine_now`], recording `actor` on the `routine.task_created` activity.
     pub fn run_routine_now_by(
         &self,
         actor: &Actor,
+        run: Option<&zerohead_core::RunId>,
         id: &RoutineId,
         fire: &RoutineFire,
     ) -> Result<(Routine, Task)> {
@@ -420,7 +427,12 @@ impl CompanyDb {
         match decide(&tx, &row, fire)? {
             Decision::Pause(why) | Decision::Skip(why) => Err(StoreError::Conflict(why)),
             Decision::Create => {
-                let task = create_task(&tx, &row, fire, actor)?;
+                let start = match (actor, run) {
+                    (Actor::User, None) => super::roots::Start::Instruction,
+                    (Actor::Agent(_), Some(r)) => super::roots::Start::Run(r),
+                    _ => super::roots::Start::Unknown,
+                };
+                let task = create_task(&tx, &row, fire, actor, start)?;
                 let routine = view(&tx, id)?;
                 tx.commit()?;
                 Ok((routine, task))
@@ -448,7 +460,7 @@ impl CompanyDb {
                 ..TaskPatch::default()
             },
         )?;
-        emit_closure_wakeups(&tx, &before, &task, &Actor::System, now)?;
+        emit_closure_wakeups(&tx, &before, &task, &Actor::System, None, now)?;
         tx.execute(
             "UPDATE wakeups SET status = 'done', updated_at = ?2
              WHERE task_id = ?1 AND status = 'pending'",
@@ -633,6 +645,7 @@ fn create_task(
     row: &StoredRow,
     fire: &RoutineFire,
     actor: &Actor,
+    start: super::roots::Start<'_>,
 ) -> Result<Task> {
     // `created_by` is zerohead, so the assignment wakeup is made (the owner's press is in the
     // activity log below): that wakeup is the only way a routine leads to a run.
@@ -658,7 +671,7 @@ fn create_task(
             invoked_skill_path: None,
             invocation: None,
         },
-        None,
+        start,
         fire.now,
     )?;
     tx.execute(
@@ -1274,6 +1287,11 @@ mod tests {
         let (_dir, db) = company_db();
         let ada = db.create_agent(new_agent("Ada", None)).unwrap();
         let agent_actor = Actor::Agent(ada.id.clone());
+        db.request_owner_run(&ada.id, None).unwrap();
+        let run = db
+            .claim_wakeup(&db.pending_wakeups().unwrap()[0])
+            .unwrap()
+            .unwrap();
 
         // Owner create -> Actor::User
         let owner_routine = routine_for(&db, &ada.id, false);
@@ -1309,6 +1327,7 @@ mod tests {
         .unwrap();
         db.run_routine_now_by(
             &agent_actor,
+            Some(&run.id),
             &agent_routine.id,
             &fire_for(&agent_routine, None, 3_000),
         )
@@ -1316,10 +1335,27 @@ mod tests {
         let refreshed = db.get_routine(&agent_routine.id).unwrap();
         db.run_routine_now_by(
             &agent_actor,
+            Some(&run.id),
             &refreshed.id,
             &fire_for(&refreshed, None, 3_000),
         )
         .unwrap();
+        let cause = db.run_cause(&run.id).unwrap();
+        db.finish_run(
+            &run.id,
+            crate::RunFinish {
+                status: zerohead_core::RunStatus::Succeeded,
+                exit_code: Some(0),
+                error: None,
+                result_text: None,
+            },
+        )
+        .unwrap();
+        let manual = db
+            .claim_wakeup(&db.pending_wakeups().unwrap()[0])
+            .unwrap()
+            .unwrap();
+        assert_eq!(db.run_cause(&manual.id).unwrap().root_id, cause.root_id);
         db.delete_routine_by(&agent_actor, &agent_routine.id, 4_000)
             .unwrap();
 

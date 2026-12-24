@@ -14,10 +14,14 @@ use tokio::net::TcpStream;
 use tokio::sync::mpsc;
 use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::{MaybeTlsStream, WebSocketStream};
-use zerohead_core::{AdapterKind, RpcError, RunEvent, RunOutcome};
+use zerohead_core::{
+    AdapterKind, AgentId, AgentStatus, RpcError, Run, RunEvent, RunId, RunOutcome, RunStatus,
+    TaskId,
+};
 use zerohead_engine::EngineConfig;
 use zerohead_runner::{AgentAdapter, CancelHandle, RunHandle, RunSpec, RunnerError};
 use zerohead_server::{Config, PAIRING_CODE_LIFETIME, PushMessage, PushTransport, Server};
+use zerohead_store::{CompanyDb, RunFinish};
 
 /// The push sender every test server starts with, so no test can reach a real push service.
 /// A test that looks at pushes puts its own recorder in `Config::push`.
@@ -102,6 +106,49 @@ impl TestServer {
 
     pub fn url(&self, path: &str) -> String {
         format!("http://{}{path}", self.server.address())
+    }
+
+    /// Hold across the previous finish too: a reply may already be waiting on
+    /// its checkout. Restore the agent's original status before releasing the hold.
+    pub async fn seed_run(
+        &self,
+        db: &CompanyDb,
+        agent: &AgentId,
+        task: Option<&TaskId>,
+        previous: Option<&RunId>,
+    ) -> Run {
+        let _hold = self.server.engine().hold_for_update().await;
+        if let Some(id) = previous {
+            db.finish_run(
+                id,
+                RunFinish {
+                    status: RunStatus::Succeeded,
+                    exit_code: Some(0),
+                    error: None,
+                    result_text: None,
+                },
+            )
+            .unwrap();
+        }
+        let paused = db.get_agent(agent).unwrap().status == AgentStatus::Paused;
+        if paused {
+            db.set_agent_status(agent, AgentStatus::Active).unwrap();
+        }
+        let pending = || {
+            db.pending_wakeups()
+                .unwrap()
+                .into_iter()
+                .find(|w| &w.agent_id == agent && w.task_id.as_ref() == task)
+        };
+        let wake = pending().unwrap_or_else(|| {
+            db.request_owner_run(agent, task).unwrap();
+            pending().unwrap()
+        });
+        let run = db.claim_wakeup(&wake).unwrap().expect("claim fixture run");
+        if paused {
+            db.set_agent_status(agent, AgentStatus::Paused).unwrap();
+        }
+        run
     }
 
     /// Pairs a new device the way the web app does and returns its token.

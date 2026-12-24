@@ -346,13 +346,14 @@ impl Engine {
         id: &RoutineId,
         now: i64,
     ) -> Result<(Routine, Task)> {
-        self.run_routine_now_by(&Actor::User, company_id, id, now)
+        self.run_routine_now_by(&Actor::User, None, company_id, id, now)
     }
 
     /// Like [`Self::run_routine_now`], recording `actor` on the `routine.task_created` activity.
     pub fn run_routine_now_by(
         &self,
         actor: &Actor,
+        run: Option<&zerohead_core::RunId>,
         company_id: &CompanyId,
         id: &RoutineId,
         now: i64,
@@ -380,12 +381,12 @@ impl Engine {
             now,
         };
         let refused = |why: &str| EngineError::Conflict(capital(why));
-        let (routine, task) =
-            db.run_routine_now_by(actor, id, &fire)
-                .map_err(|error| match error {
-                    StoreError::Conflict(why) => refused(&why),
-                    other => other.into(),
-                })?;
+        let (routine, task) = db
+            .run_routine_now_by(actor, run, id, &fire)
+            .map_err(|error| match error {
+                StoreError::Conflict(why) => refused(&why),
+                other => other.into(),
+            })?;
         if let Some(why) = self.withdraw_if_blocked(company_id, &db, &routine, &task, now) {
             return Err(refused(&why));
         }

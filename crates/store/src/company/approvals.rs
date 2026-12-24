@@ -143,6 +143,7 @@ fn hirer_refusal(conn: &rusqlite::Connection, agent_id: &AgentId) -> Result<Opti
 fn insert_hire(
     tx: &rusqlite::Transaction<'_>,
     asker: &AgentId,
+    run: &RunId,
     request: &HireRequest,
     intro_title: &str,
     intro_description: &str,
@@ -179,6 +180,7 @@ fn insert_hire(
         tx,
         new,
         &Actor::Agent(asker.clone()),
+        super::roots::Start::Run(run),
         intro_title,
         intro_description,
     )?;
@@ -299,6 +301,7 @@ impl CompanyDb {
     pub fn hire_at_once(
         &self,
         asker: &AgentId,
+        run: &RunId,
         hire: &HireRequest,
         intro_title: &str,
         intro_description: &str,
@@ -317,7 +320,15 @@ impl CompanyDb {
         // `paused: true` on the request starts the hire paused even under hire-without-approval
         // (`plan/49`, API level 51); without it the hire is made active.
         let paused = hire.paused.unwrap_or(false);
-        let made = insert_hire(&tx, asker, hire, intro_title, intro_description, paused)?;
+        let made = insert_hire(
+            &tx,
+            asker,
+            run,
+            hire,
+            intro_title,
+            intro_description,
+            paused,
+        )?;
         super::tasks::insert_activity(
             &tx,
             &Actor::Agent(asker.clone()),
@@ -781,6 +792,7 @@ impl CompanyDb {
                     let (agent, task) = insert_hire(
                         &tx,
                         &current.agent_id,
+                        &current.run_id,
                         request,
                         rules.intro_title,
                         rules.intro_description,
@@ -878,6 +890,11 @@ impl CompanyDb {
                 current.task_id.as_ref(),
                 WakeReason::Approval,
                 now,
+                super::wakeups::Input::new(
+                    super::roots::Start::Request(&current.run_id),
+                    "approval",
+                    id.as_str(),
+                ),
             )?;
         }
         tx.execute(
@@ -907,6 +924,17 @@ impl CompanyDb {
             hired,
             deleted,
         })
+    }
+
+    pub fn claimed_approval_notes(&self, run: &RunId) -> Result<Vec<Approval>> {
+        let conn = self.conn();
+        let mut statement = conn.prepare(
+            "SELECT a.* FROM approvals a JOIN run_approvals ra ON ra.approval_id=a.id
+             WHERE ra.run_id=? ORDER BY a.id",
+        )?;
+        Ok(statement
+            .query_map([run.as_str()], approval_from_row)?
+            .collect::<rusqlite::Result<_>>()?)
     }
 
     /// Decided approvals for this agent and task that no run has been shown yet.
@@ -939,7 +967,8 @@ impl CompanyDb {
         for approval in approvals {
             let updated = tx.execute(
                 "UPDATE approvals SET included_in_run_id = ?2, updated_at = ?3
-                 WHERE id = ?1 AND kind <> 'tracker_write' AND included_in_run_id IS NULL",
+                 WHERE id = ?1 AND kind <> 'tracker_write' AND (included_in_run_id IS NULL OR EXISTS
+                    (SELECT 1 FROM run_approvals WHERE run_id=?2 AND approval_id=?1))",
                 params![approval.id.as_str(), run_id.as_str(), now],
             )?;
             if updated != 1 {
@@ -1124,7 +1153,7 @@ mod tests {
         db.update_company_settings(None, Some(true), None, None, None, None, None)
             .unwrap();
         let error = db
-            .hire_at_once(&ada.id, &hire, "Intro", "Welcome")
+            .hire_at_once(&ada.id, &request.run_id, &hire, "Intro", "Welcome")
             .unwrap_err();
         assert!(
             error
@@ -1135,9 +1164,22 @@ mod tests {
 
         hire.paused = None;
         assert!(
-            db.hire_at_once(&ada.id, &hire, "Intro", "Welcome")
+            db.hire_at_once(&ada.id, &request.run_id, &hire, "Intro", "Welcome")
                 .unwrap()
                 .is_some()
+        );
+        let wake = db
+            .pending_wakeups()
+            .unwrap()
+            .into_iter()
+            .find(|w| w.agent_id != ada.id)
+            .unwrap();
+        let intro = db.claim_wakeup(&wake).unwrap().unwrap();
+        let cause = db.run_cause(&intro.id).unwrap();
+        assert_eq!(cause.origin, "intro");
+        assert_eq!(
+            cause.root_id,
+            db.run_cause(&request.run_id).unwrap().root_id
         );
     }
 
