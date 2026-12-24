@@ -53,7 +53,7 @@ export function chatLines(entries: readonly ChatEntry[], firstNew: number | unde
 
 /** What counts as a new message. A quiet line does not. */
 const COUNTED: ReadonlySet<ChatEntry["kind"]> = new Set([
-  "reply", "from_main", "brought", "request", "work", "handoff", "result", "failure",
+  "reply", "from_main", "brought", "request", "card", "work", "handoff", "result", "failure",
 ]);
 
 export function countNew(entries: readonly ChatEntry[], seen: number): number {
@@ -122,7 +122,7 @@ export function holdWords(hold: Hold, bot: string, now: number): HoldWords {
           : `${hold.tool} has no usage left for now. ${kept} and answered when there is some again.`,
       );
     case "limit":
-      return say(`${bot} stopped after ${hold.runs} runs for one message. Continue allows ${hold.runs} more.`, {
+      return say(`${bot} worked ${hold.runs} times on one message, which is the limit. Continue allows ${hold.more ?? hold.runs} more.`, {
         needs_you: true,
         button: "Continue",
         act: { do: "continue" },
@@ -161,7 +161,11 @@ export function holdWords(hold: Hold, bot: string, now: number): HoldWords {
         place: { to: "agent_tools" },
       });
     case "other":
-      return say(hold.words, { needs_you: hold.needs_you ?? false, closed: hold.closed ?? false });
+      return say(hold.words, {
+        needs_you: hold.needs_you ?? false,
+        closed: hold.closed ?? false,
+        ...(hold.button && hold.place ? { button: hold.button, place: hold.place } : {}),
+      });
   }
 }
 
@@ -257,6 +261,8 @@ export function spokenWords(entry: ChatEntry, bot: string): string | null {
         return `${bot} needs you: ${requestTitle(entry.request, bot)}`;
       case "result":
         return `${entry.who} finished: ${entry.body}`;
+      case "card":
+        return `${bot} shows a card.`;
       case "brought":
       case "from_main":
       case "note":
@@ -283,7 +289,7 @@ export function requestTitle(request: EntryOf<"request">["request"], bot: string
     case "bring":
       return "For the main chat?";
     case "limit":
-      return `${bot} has used the ${request.runs} runs of your message.`;
+      return `${bot} worked ${request.runs} times on your message, which is the limit.`;
   }
 }
 

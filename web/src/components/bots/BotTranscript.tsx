@@ -358,7 +358,12 @@ function useStableTools(props: BotTranscriptProps, onQuote: (seq: number) => voi
   const latest = useRef({ props, onQuote });
   latest.current = { props, onQuote };
   const { bot } = props;
-  const has = { menu: Boolean(props.messageMenu), files: Boolean(props.files), cards: Boolean(props.cards) };
+  const has = {
+    menu: Boolean(props.messageMenu),
+    files: Boolean(props.files),
+    cards: Boolean(props.cards),
+    steps: Boolean(props.steps),
+  };
   const link = useCallback<EntryTools["link"]>((to) => {
     const go = latest.current.props.link(to);
     return go.onPress ? { href: go.href, onPress: () => latest.current.props.link(to).onPress?.() } : go;
@@ -372,8 +377,9 @@ function useStableTools(props: BotTranscriptProps, onQuote: (seq: number) => voi
       messageMenu: has.menu ? (entry) => latest.current.props.messageMenu?.(entry) ?? [] : undefined,
       files: has.files ? (entry) => latest.current.props.files?.(entry) : undefined,
       cards: has.cards ? (entry) => latest.current.props.cards?.(entry) : undefined,
+      steps: has.steps ? (entry) => latest.current.props.steps?.(entry) : undefined,
     }),
-    [bot, link, has.menu, has.files, has.cards],
+    [bot, link, has.menu, has.files, has.cards, has.steps],
   );
 }
 

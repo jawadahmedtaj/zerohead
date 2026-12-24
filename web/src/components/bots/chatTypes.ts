@@ -20,7 +20,10 @@ export type ChatPlace =
   | { to: "old_chats" }
   /** Settings → General, how many runs may go at once. */
   | { to: "run_limit" }
-  | { to: "agent_tools" };
+  | { to: "agent_tools" }
+  | { to: "openrouter" }
+  /** Spending, where a record that failed is acknowledged. */
+  | { to: "spending" };
 
 /** Everything the owner can press in a chat. The screen does it, and asks first where that is due. */
 export type ChatAct =
@@ -33,8 +36,12 @@ export type ChatAct =
   | { do: "stop" | "retry" | "dismiss"; task_id: string }
   /** Twelve more runs. Without an ID: the reason above the message box. */
   | { do: "continue"; id?: string }
-  /** The reply being written, or the last one that failed. */
-  | { do: "stop_reply" | "retry_reply" }
+  /** The reply being written. */
+  | { do: "stop_reply" }
+  /** A reply or a summary that failed. Without `seq`: the last one. */
+  | { do: "retry_reply"; seq?: number }
+  /** A message of the owner that did not get out: send it again, or put it back in the box. */
+  | { do: "send_again" | "take_out"; key: string }
   /** A reply that ran out of time goes on as a task. */
   | { do: "continue_as_work"; seq: number }
   /** Opens the sheet. With `seq`: that message, else the last finished reply of the thread. */
@@ -48,8 +55,8 @@ export type ChatAct =
 export type Hold =
   | { why: "budget"; whose?: string }
   | { why: "usage"; tool: string; resets_at?: number | null }
-  /** The runs one message of the owner may start. */
-  | { why: "limit"; runs: number }
+  /** How often the bot worked on one message of the owner, and how much more Continue allows. */
+  | { why: "limit"; runs: number; more?: number }
   /** Three threads work already, or the computer runs as much at once as the owner allows. */
   | { why: "room"; limit: "threads" | "computer" }
   /** The owner's own messages in one hour. */
@@ -57,7 +64,7 @@ export type Hold =
   | { why: "paused" | "archived" | "archived_thread" | "sandbox" }
   | { why: "tool"; tool: string }
   /** Anything else, in words. */
-  | { why: "other"; words: string; closed?: boolean; needs_you?: boolean };
+  | { why: "other"; words: string; closed?: boolean; needs_you?: boolean; button?: string; place?: ChatPlace };
 
 /** One thread or one piece of work on a card. */
 export interface WorkRow {
@@ -81,7 +88,7 @@ export interface WorkRow {
 export type Request =
   /** A step outside. Only this and `change` take the one main button. */
   | { type: "approval"; title: string; detail?: string }
-  | { type: "question"; question: string; options: readonly string[] }
+  | { type: "question"; question: string; detail?: string; options: readonly string[] }
   | { type: "change"; file: string; added?: string; removed?: string }
   | { type: "bring"; text: string }
   | { type: "limit"; runs: number };
@@ -99,6 +106,14 @@ interface Base {
   starred?: boolean;
 }
 
+/** A message of the owner that the computer has not confirmed yet. */
+export interface Delivery {
+  key: string;
+  /** `offline`: it goes out by itself when the connection is back. */
+  state: "sending" | "offline" | "failed";
+  error?: string;
+}
+
 export type ChatEntry = Base &
   (
     | {
@@ -108,9 +123,10 @@ export type ChatEntry = Base &
         invocation?: SlashInvocation;
         /** Not answered yet: it waits for the reply before it, or for a reason that ends. */
         waiting?: boolean;
+        delivery?: Delivery;
       }
-    /** `thread_send`: the bot wrote it in its main chat. */
-    | { kind: "from_main"; body: string }
+    /** `thread_send`: the bot wrote it in its main chat. With `from`: another agent wrote it. */
+    | { kind: "from_main"; body: string; from?: string }
     | {
         kind: "reply";
         body: string;
@@ -128,11 +144,15 @@ export type ChatEntry = Base &
         unpriced?: boolean;
         estimated?: boolean;
         error?: string;
+        /** `false`: a stopped or failed one that cannot be tried again from here. */
+        retry?: boolean;
       }
+    /** What a run showed: the screen's `cards` draws it. */
+    | { kind: "card" }
     /** A quiet line: what happened to a thread, an answer that was given, a line that went over. */
     | { kind: "note"; body: string; place?: ChatPlace; place_label?: string }
     /** Text the owner brought over, or a final answer that came by itself. */
-    | { kind: "brought"; body: string; title: string; task_id: string; by_itself?: boolean }
+    | { kind: "brought"; body: string; title: string; /** Unset: the thread is gone. */ task_id?: string; by_itself?: boolean }
     | { kind: "request"; id: string; request: Request; closed?: string }
     /** The live card of threads or of `start_work`. */
     | { kind: "work"; rows: readonly WorkRow[] }

@@ -249,7 +249,7 @@ describe("what waits for the owner", () => {
     ["brought", { answer: "brought", by_bot: true }, "Done. The result is in this chat.", []],
     ["archived", { state: "working", archived: true }, "Archived", []],
     ["a task", { is_task: true }, "Done", []],
-    ["at the limit", { state: "needs", hold: { why: "limit", runs: 12 } }, "Ada stopped after 12 runs for one message. Continue allows 12 more.", ["hold"]],
+    ["at the limit", { state: "needs", hold: { why: "limit", runs: 12 } }, "Ada worked 12 times on one message, which is the limit. Continue allows 12 more.", ["hold"]],
     ["waiting for room", { state: "waiting", hold: { why: "room", limit: "threads" } }, "Waiting: three threads are working already. It starts by itself.", ["stop"]],
   ])("says the state of a thread on the card: %s", (_, over, words, actions) => {
     expect(rowWords(row(over), "Ada", NOW)).toEqual({ words, actions });
@@ -460,7 +460,7 @@ describe("the message box", () => {
   it.each<[Hold, string, string | undefined]>([
     [{ why: "budget" }, "Ada’s monthly budget is used up. Your message is kept.", "Raise budget"],
     [{ why: "usage", tool: "Claude Code", resets_at: at(2026, 11, 24, 14, 0) }, "Claude Code has no usage left until 14:00. Your message is kept and answered then.", undefined],
-    [{ why: "limit", runs: 12 }, "Ada stopped after 12 runs for one message. Continue allows 12 more.", "Continue"],
+    [{ why: "limit", runs: 12 }, "Ada worked 12 times on one message, which is the limit. Continue allows 12 more.", "Continue"],
     [{ why: "room", limit: "computer" }, "Waiting: this computer already runs as much at once as you allow. It starts by itself.", "Change the limit"],
     [{ why: "messages", per_hour: 60, again_at: at(2026, 11, 24, 10, 5) }, "You sent Ada 60 messages in an hour, which is the limit. Your message is kept and answered after 10:05.", undefined],
     [{ why: "archived" }, "Ada is archived. You can read this chat, but not write in it.", undefined],
