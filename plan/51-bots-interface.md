@@ -1,6 +1,6 @@
 # 51. Bots: a second, chat-first interface
 
-Status: **approved by the owner on 2026-12-24 (§11), with the clickable mockups `plan/51-mockups/bots.html` and `dialogs.html`.** The build starts with packages P0 and D (appendix F). Written against 0.30.0, API level 70, company migration 0042, instance migration 0027. A first draft was reviewed against the code, for safety and for ease of use, and changed after it.
+Status: **approved by the owner on 2026-12-24 (§11), with the clickable mockups `plan/51-mockups/bots.html` and `dialogs.html`.** The build starts with packages P0 and D (appendix F). Written against 0.30.0, API level 70, company migration 0042, instance migration 0027. A first draft, and later the threads, were reviewed against the code, for safety and for ease of use, and changed after it.
 
 It replaces two rules of `plan/31` ("only independent agents can chat", "assistants cannot message each other"). It also adds three ways for a run to start: work a bot starts from a chat (§4), a result that returns to a chat (§5), and a summary of old messages (§7). `AGENTS.md` "Spending safety" and `PRODUCT.md` line 24 must change in the same pull request that builds them.
 
@@ -73,7 +73,7 @@ It replaces two rules of `plan/31` ("only independent agents can chat", "assista
 - **Reading back never jumps.** A button says "3 new messages". Older messages load without moving the line being read.
 - **Reply to one message** quotes it, so a follow-up is not mixed up with running work.
 
-**Search** covers bot names and every message, and opens the chat at that message. **Results** lists files, finished work and hand-offs, and messages the owner starred. Each links back to its place in the chat.
+**Search** is the owner's. It covers bot names and every message in every main chat and thread, also archived ones ("Archived: Find a printer"), and opens the chat at that message. The bot's own `chat_search` covers only the conversation it is in. **Results** lists files, finished work and hand-offs, and messages the owner starred. Each links back to its place in the chat.
 
 **Needs you is the whole Inbox**, not a filter on bots, so company-wide items (a spend fault, an expired account) are never hidden.
 
@@ -159,30 +159,32 @@ Built the way OpenMausBot does it, with rules of the owner's on top: a thread **
 **When the owner starts one**
 
 - **New thread** in the chat's top row, in the bot's panel, or `/thread`. **Start a thread here** on a message starts from that point.
-- It opens at once and empty, and says that it will start with a short summary of the main chat, and up to when. **Start without it** turns that off. Nothing runs until the owner writes.
+- It opens at once and empty, and says that it will start with a short summary of the main chat, and up to when. That point is fixed when the thread is opened, so nothing said later gets in, also when the first message comes much later. An unsent draft keeps the thread in the list as **Not sent**. **Start without it** turns that off. Nothing runs until the owner writes.
 - With his first message, one short run without tools writes the summary. It is billed and counted like any other. A main chat that already has a recent summary (§7) uses that one instead.
-- The summary is a folded card at the top: "Starts from Ada's chat, up to 9:41 · 3 points". The owner can open it, change it and go to the main chat. The messages themselves are never copied into the thread.
-- If the summary fails, the card says so and the bot gets the newest messages of the main chat instead.
+- The summary is a folded card at the top: "Starts from Ada's chat, up to 9:41 · 3 points". The owner can open it, change it and go to the main chat. A change counts from his next message, and the card says so. A thread cannot look things up in the main chat, so what he takes out stays out. The messages themselves are never copied into the thread.
+- If the summary fails, the card says so and offers **Try again** and **Write it myself**. Until then the bot gets the newest messages of the main chat up to the fixed point.
 - What is said in the main chat afterwards does not reach the thread.
 
 **When the bot starts one.** In its main chat the bot can start threads itself, when the owner asks for several things or for something long: `start_thread {title, brief, project?, model?}`.
 
 - It writes the brief, and the brief is all the thread starts with. No summary run is needed. The card at the top says "Ada started this thread" and opens the brief.
-- Long work runs as a normal task, up to 30 minutes, in a project if one is named. The task is on the board, and the thread is where the owner can talk about it. So `start_thread` is what the bot uses in the main chat, and `start_work` is what it uses inside a thread.
-- The main chat shows one live card with every thread it started: state, what it is doing, **Stop**, **Open**, and **Bring over** when it is done.
+- Long work runs as a normal task, up to 30 minutes, in a project if one is named. The task is on the board, and the thread is where the owner can talk about it. The thread's top card names it ("Task 43"), and the bot's side panel lists it once, under Threads. So `start_thread` is what the bot uses in the main chat, and `start_work` is what it uses inside a thread.
+- The main chat shows one live card with every thread it started: state, what it is doing, **Stop**, **Open**, **Retry** when it failed, and **Bring over** when it is done. A thread the owner started has the same card, with one row, at the place where he started it. Until something was brought over it says "Done. Nothing brought over yet."
 - At most three in one reply. A thread cannot start threads.
 
 **Watching and controlling.** The bot has these in its main chat, for all its threads, also those the owner started:
 
 | Tool | What it does |
 |---|---|
-| `thread_list` | Name, state, current step, what it waits for, time and cost. **Never what is said in it** |
+| `thread_list` | A reference, state, step and what it waits for as fixed words, time and cost. **Never what is said in it** |
 | `thread_send` | Writes to a thread. It appears there as "From Ada's main chat" |
 | `thread_stop`, `thread_archive`, `thread_restore`, `thread_rename` | As the owner can. Each leaves a line in both chats |
 
 - "What are the threads doing?", "Stop the printer thread" and "Archive the finished ones" therefore work by talking.
+- **Names.** A thread names itself after its first message, so its name can give away what it is about. The bot gets such a name only as "Thread 4". The app puts the real name on the owner's screen, and when he writes a thread's name in the main chat, the app tells the bot which thread he means. Names the bot gave itself it knows.
+- **What it cannot know, it says.** Asked what a thread decided, the bot answers that it sees the thread and its state, does not read it, and that he can open it or bring the answer over.
 - The bot cannot delete a thread, answer a question or approval that is for the owner, or change what a thread may do.
-- Watching costs nothing: the app updates the card. When a thread fails, stalls or needs the owner, the app says so in the main chat and with a push. No run is made for that, and the bot does not look by itself on a timer.
+- Watching costs nothing: the app updates the card. When a thread fails, stalls or needs the owner, the app says so in the main chat, with **Open**, and with a push. The bot is not shown that line's text. No run is made for that, and the bot does not look by itself on a timer.
 
 **What stays in it.** While talking in a thread, the bot saves what it learns in **Notes of this thread**, a page that only this thread reads. It cannot write to `soul.md`, `memory.md` or company memory from there. If it wants to, or the owner says "always do this", the change is a card he accepts or ignores.
 
@@ -192,8 +194,10 @@ Built the way OpenMausBot does it, with rules of the owner's on top: a thread **
 2. He sees the exact text and can change it. A tick box adds it to `memory.md` as well.
 3. The main chat gets that text as one entry, with the thread's name and **Open**.
    - From a thread the owner started: nothing runs. The bot reads it with his next message.
-   - From a thread the bot started: the bot was waiting for it, so it answers once.
-4. For threads the bot started, the owner can tick **Always do this**. Then the final answer of such a thread comes over by itself, and only that, never the talk. Several that end close together give one answer. It is per bot, and Settings can turn it off.
+   - From a thread the bot started: the bot was waiting for it, so it answers once. **Dismiss** ends the waiting without an answer. Threads started together do not wait for each other.
+   - In the thread, a line says that it went over, with **Open the main chat**.
+   - The box is filled with the last finished reply. A stopped or failed one is never filled in.
+4. For threads the bot started, the owner can tick **Always do this**. Then the final answer of such a thread comes over by itself, and only that, never the talk. Several that end close together give one answer. It is per bot. While it is on, each such thread says "The final answer goes to the main chat by itself" with **Turn off**, and the bot's ⋯ menu has the same. An answer over 2,000 characters waits for him to shorten it, and a failed or partial one never goes over.
 
 Nothing else crosses. The main chat's searches, summaries and memory pages leave out what is said in threads.
 
@@ -202,21 +206,27 @@ Nothing else crosses. The main chat's searches, summaries and memory pages leave
 | Branch | Word beside it | Meaning |
 |---|---|---|
 | Water, dots moving toward the thread | Working | It is running |
-| Yellow, still | Needs you | It waits for the owner: a question, an approval, a change to accept, or it failed |
+| Yellow, still | Needs you | It waits for the owner: a question, an approval, a change to accept, a budget that is used up, or the limit of 12 runs |
+| Yellow, still | Failed | It failed and has **Retry** |
 | Green, still | Done | It finished. "Done, new" until the owner has opened it |
-| Grey, still | Stopped, or Waiting | It was stopped, or it waits for room to run |
+| Grey, still | Stopped, Waiting or Not sent | It was stopped, it waits for room to run or for a usage window, or it holds a draft |
 
-- Order: needs you, working, waiting, stopped, done, and the newest first in each.
-- **A toggle only from the fourth thread on:** "2 more", which opens and closes the rest. Closed, it still says how many of them work or need the owner.
-- **Tight rows:** 22 px on a computer and 28 px on a phone. The owner asked for it. On a phone that is below the app's own 44 px for touch. On a computer it is just below the 24 px of WCAG 2.2 AA, which allows it when the same action has a bigger target on the page: the bot's panel lists the threads in rows of 28 px. `PRODUCT.md` gets this one exception.
+- Order: needs you and failed, working, waiting, stopped, done, and the newest first in each.
+- **A toggle only from the fourth thread on:** "2 more", which opens and closes the rest. Closed, it still says how many of them need the owner and how many work, and the main line moves if any of them does. The thread being read stays in the list when the rest is closed.
+- **Tight rows:** 22 px on a computer and 28 px on a phone. The owner asked for it. On a phone that is below the app's own 44 px for touch. On a computer it is just below the 24 px of WCAG 2.2 AA, which allows it when the same action has a bigger target on the page: the bot's panel lists the threads in rows of 28 px, and of 44 px on a phone. `PRODUCT.md` gets this one exception.
+- For a screen reader each row says what it is: "Party for the launch, thread with Ada, Needs you". Opening and closing the toggle keeps the focus on it.
 - The word is always there, so the state is not told by colour or motion alone. With reduced motion the dots stand still.
-- Yellow is the same colour as everywhere else in the app for what needs the owner. **Green is new.** `DESIGN.md` says today that successes are plain text, so it changes with this: green is only for a finished thread. The colours are in the mockup and pass 4.5 to 1 for text and 3 to 1 for lines.
+- Yellow is the same colour as everywhere else in the app for what needs the owner. **Green is new.** `DESIGN.md` says today that successes are plain text, so it changes with this: green is only for a finished thread. The colours are in the mockup. They must pass 4.5 to 1 for text and 3 to 1 for lines on every surface, also on the current row, and `pnpm --dir design check` gets them.
 
-**Archiving.** In the thread's own ⋯ menu: **Archive thread**. It leaves the list. While it is running the item says **Stop and archive**, and an open question or approval in it is closed as not answered. **Archived threads** is in the ⋯ menu of the bot's main chat, where a thread can be opened, restored, or deleted after a confirmation. Writing in an archived thread restores it. A thread names itself after its first message and can be renamed in the same menu.
+**Archiving.** In the thread's own ⋯ menu: **Archive thread**. It leaves the list. While it is running, or has an open question or approval, the app asks first. Stopping comes first and covers everything the thread started, so nothing keeps working out of sight. What was written is kept, and an open question or approval is closed as not answered, which wakes nobody. **Archived threads** is in the ⋯ menu of the bot's main chat and at the end of Threads in its panel, where a thread can be opened, restored, or deleted after a confirmation. Writing in an archived thread restores it. A restored thread comes back as Stopped or Done and starts nothing by itself. Deleting removes the talk and the notes. Tasks, files and costs stay. A thread names itself after its first message and can be renamed in the same menu.
 
-**Several at once.** Up to three threads of one bot can work or answer at the same time, and its main chat can still answer beside them. The computer's own limit comes first: it is two runs at once unless the owner has raised it (Settings → General, up to 64), plus the one slot kept for his messages. A thread that has to wait for room says **Waiting** on a grey line, and the card in the main chat says why. All conversations of a bot share its 60 messages an hour. Each thread works in its own folder, so two of them do not change the same files.
+**Several at once.** Up to three threads of one bot can work or answer at the same time, and its main chat can still answer beside them. The computer's own limit comes first: it is two runs at once unless the owner has raised it (Settings → General, up to 64), plus the one slot kept for his messages. A thread that has to wait for room says **Waiting** on a grey line. The thread and its card in the main chat say why, and that it starts by itself. If it is the computer's limit, there is a link to that setting. All conversations of a bot share its 60 messages an hour. Each thread works in its own folder. In a project it uses its own copy of the project where the project has copies switched on (`plan/34`), and otherwise two threads take turns in the same project. Each has its own browser tabs.
 
-**What cannot be held back.** What a bot does in a thread is real: a task it makes is on the board, a file it changes in a project is changed, an email it sends is sent. Only the talk, its notes and its memory stay apart.
+**When money or usage runs out.** A used-up budget turns the thread yellow with "Ada's monthly budget is used up. Your message is kept." and **Raise budget**. A full usage window is grey, with the time it resets. As today, a kept message is answered by itself once there is room again. A run that was cut short is not repeated without **Retry**.
+
+**At the limit of 12 runs** the thread that hit it says so, with **Continue** in the thread and on its card in the main chat. It is one limit for the owner's message, so pressing it once is enough.
+
+**What cannot be held back.** What a bot does in a thread is real: a task it makes is on the board, a file it changes in a project is changed, an email it sends is sent. Only the talk, its notes and its memory stay apart. A task a thread made is the owner's to see on the board. The bot's main chat gets only its state. A hand-off from a thread follows §5: the other bot gets the words that were sent, which the owner can read, and the result returns to the thread.
 
 **Not in the first version:** threads inside threads, and OpenMausBot's side question (`/btw`), which answers once beside the chat and keeps nothing.
 
@@ -267,12 +277,14 @@ Every run knows what started it: a message from the owner, a routine, a trigger 
 
 | Limit | Start value |
 |---|---|
-| Runs from one start, once it includes a hand-off, a thread the bot started or wrote to, or work started from a chat | 12, with one kept for the final answer |
+| Runs from one message of the owner in Chats, counted from the first | 12, with one kept for the final answer |
 | Bots deep, the first bot included | 3 |
 | Hand-offs in one run | 4 |
 | Threads started in one run | 3 |
 | Asking a bot that is already in the chain, or sending the same open request again | Refused |
 | Thanking, or replying to a result | Starts nothing |
+
+Work given in Workspace, routines and triggers keep today's rules until a bot in them asks another bot or starts a thread. Then everything already counted counts.
 
 At a limit the bot stops and the chat offers **Continue**, which allows 12 more. A run whose start is unknown does not begin. A count is used because it works even when a price is unknown; a dollar limit can be added. One switch, **Pause all hand-offs**, stops new ones and holds returning results.
 
@@ -317,7 +329,7 @@ A bot that can run commands on the computer could still reach the outside by its
 Every message stays on screen. Each run is given the approved `soul.md`, `memory.md`, open work and hand-offs, a summary of older messages, the newest messages (24 or 24,000 characters, as the old Chat), and the new message or result in full. Pages from memory are chosen by what the owner just wrote.
 
 - When about 12,000 characters have left that window, one short summary run without tools is made. It is billed, counted and shown as "Older messages summarised", which opens the summary. A failed attempt is not repeated for the same messages.
-- `chat_search` lets a bot look up its own older messages in the conversation it is in. A thread can also look in the main chat up to where it started. No other bot can.
+- `chat_search` lets a bot look up older messages in the conversation it is in, and in no other.
 - **Start fresh** in the chat's menu makes the bot forget the chat. The messages stay on screen above a line. Its files stay.
 - Sessions of the tools are not resumed at first, so a chat works the same on every tool and survives a change of model. Resuming can come later to save cost.
 
@@ -373,7 +385,7 @@ Going back is switching the view. The messages and files of the old Chat and of 
 | A bot rewriting its own rules after reading something hostile | Only approved text is used |
 | Work forgotten because the chat is quiet | Every started job ends in a line and a push |
 | Losing old conversations | They stay where they are, readable. Nothing is converted or deleted by itself |
-| Something from a thread reaching the main chat by a side door | `thread_list` gives fields and never text. One test that puts a marked word in a thread and looks for it in every prompt of the main chat, its searches, summaries, memory and decision pages |
+| Something from a thread reaching the main chat by a side door | Every tool checks which conversation asks (appendix H), and `thread_list` gives fixed words. One test that puts a marked word in a thread and looks for it in every prompt of the main chat, its searches, summaries, memory and decision pages, and in what each of its tools answers, also for a manager |
 | Two views drifting apart | One data layer and shared parts |
 
 ## 11. What the owner decided (2026-12-24)
@@ -432,28 +444,30 @@ Studied 2026-12-24 from their sites, docs, issues and, where public, behaviour d
 
 - `wakeups` and `runs` get `origin` and `root_id`. A `roots` row holds the kind, the authorising message or occurrence, runs used and allowed. The count is taken in the transaction that admits the run.
 - Every insert goes through `INSERT_WAKEUP`, including assignment, comment, `report_up` replies, approval, unblocked, children done, `agent_run_now`, fallback requeue and introductions. Owner instructions and each authorised occurrence of a routine, trigger or heartbeat make a root. An automation a bot creates or changes needs the owner's approval before it can make roots.
-- The 12 applies once a root contains `ask_bot` or `start_work`. Other work keeps today's rules, so existing companies do not change.
-- `wakeups_one_pending` keeps one wake-up per agent and task and drops a second reason. An owner message must upgrade a pending one, and the run claims exact entry numbers and their roots. When they merge, the owner's new root is charged.
+- A root made by the owner's message in Chats is bounded from its first run. Any other root becomes bounded when it contains `ask_bot`, `start_work`, `start_thread` or `thread_send`, with the runs it already used. Everything automatic inherits the root: threads, work, assignments, reports, approvals, summaries, retries and returns. The twelfth run may answer and start nothing.
+- An automatic cause is never moved to a newer root. When it is pending together with a fresh owner message, both stay their own input and are charged apart.
+- `wakeups_one_pending` keeps one wake-up per agent and task and drops a second reason. An owner message must upgrade a pending one, and the run claims exact entry numbers and their roots. Only owner messages merge with each other, and the newest root is charged.
 - `runs` gets a purpose (`chat`, `work`, `summary`).
 
 ### C. Chat (step 3)
 
 - Keep `TaskKind::Chat`. Add `bot_chats` (`task_id` primary key, `agent_id`, `main_task_id` empty for the main chat, `context_from_seq`, `context_text`, `context_source`, `title_source`, `archived_at`, `last_seq`, `last_read_seq`, `delivered_seq`, `summary`, `summary_through_seq`, `generation`) and `bot_chat_entries` (`chat_task_id`, `seq`, `kind`, references, `created_at`), written in the same transaction as what they point to. What the owner has read and what the model was given are separate numbers. A partial unique index keeps one main chat per agent.
 - Threads use `bot_chats.main_task_id`, not `tasks.parent_task_id`, which chats may not have (`validate_chat_invariant`). `wakeups_one_pending` is already per agent and task, so each conversation has its own.
-- Both lanes are unique per conversation: the main chat has a talking and a working lane, and each thread has one run at a time, talking or working. At most three threads per agent run at once, checked in the transaction that admits the run, after `max_runs`. Work without a thread (tasks from Workspace, routines, hand-offs) stays one at a time per agent, as now. A thread runs in `agents/<id>/threads/<task id>/`.
+- At creation a row freezes where its start text comes from: source chat, generation and last entry. The summary, its retry and the fallback stop there.
+- Three kinds of lane key per agent: one for talking in the main chat, one for ordinary work, and one per thread that its talk, its summary and its linked task share. At most three thread keys are taken at once. Queued and launching runs count as taken. The slot, the hourly counts, the root, the budget reservation and the holds are all checked again in the transaction that admits the run, and the reservation is made before `tick_lock` is released, so a slow launch cannot block the owner's slot. The hourly counts are per agent and not per lane. Work without a thread (tasks from Workspace, routines, hand-offs) stays one at a time per agent, as now. A thread runs in `agents/<id>/threads/<task id>/`.
 - In a thread, `memory_write` goes to `threads/<task id>.md`. Writes to `soul.md` (also with `can_edit_own_instructions`), `memory.md`, other pages and company memory become a proposal shown as a card. Decision pages made there go to the thread's notes. `validate_path` allows `threads/` only in bot repositories, and lists, indexes, prompts, summaries, templates and manager tools leave it out.
-- **Bring over** is `bot_chats.bring {task_id, text, to_memory, key}`, owner only, 2,000 characters. It writes one entry of kind `brought` in the main chat and makes no wake-up. The model gets it quoted, as notes and not as instructions.
+- **Bring over** is `bot_chats.bring {task_id, text, to_memory, key, result_id?, expected_revision?}`, owner only, 2,000 characters. The model gets the text quoted, as notes and not as instructions. Without `result_id` it writes one entry of kind `brought` and makes no wake-up. With it, it settles the request of a thread the bot started: `held` becomes `released`, the entry is written and one reply is queued under the request's root, all in one transaction. By hand and by **Always** compete for the same row, so it happens once. `bot_chats.dismiss_result` settles it without a wake-up.
 - Results of `start_work` and hand-offs return to the conversation that asked, never to the main chat of the same bot.
 - `start_thread` makes the `bot_chats` row (`started_by_run_id`, `brief`), the first entry, and a linked work task with the same root, in one transaction. The thread's `context_text` is the brief. Its settled answer goes through the delivery of appendix D with a state `held` until the owner brings it over, or straight on with `bots.threads_return = 'always'`.
-- `thread_*` tools work only from the main chat of the same agent and only on its own threads. They return fields, never entry text, and the current step is the app's own sentence (`latestStep`), not the bot's words. `thread_send` wakes the thread under the root of the run that sent it and counts toward the 12. A thread's run has none of these tools.
+- `thread_*` tools work only from the main chat of the same agent and only on its own threads. They return fixed words, IDs, times and costs. The step is an enum such as `reading` or `writing`. It is never `latestStep`, which returns a whole message, a path or a command. `thread_send` has its own entry kind, written by the sending run. It makes one explicit wake-up of the same agent under the root of that run. It must not reuse `send_chat_message`, which writes as the owner and closes his open questions, nor an agent's comment on its own task, which wakes nobody. A thread's run has none of these tools.
 - Lines about a thread's state in the main chat are of kind `note`, make no wake-up and are left out of the prompt. The prompt gets a list of names and states instead.
-- The starting summary uses purpose `summary` and at most 2,000 characters, and is charged to the owner's first message.
+- The starting summary uses purpose `summary` and at most 2,000 characters, and is charged to the owner's first message. There is one job per thread, kept also when it failed or was cut short, and the first reply waits until it has ended.
 - A chat row is made when first opened or written to, for every agent whose adapter is not `http` or `process`. No wake-up is made for existing agents. For new ones the introduction (`intro_task_id`, today a Work task for team agents) is made as the chat.
-- Backfill the chosen thread's comments and replies as entries. If "Meet <name>" is not that thread, repoint `intro_task_id`, or `set_my_instructions` stops working. Pending runs and approvals on older threads finish there. The assistant's other threads become threads with no starting summary. An older app's `assistants.create_thread` makes a thread. Quick Capture uses the main chat instead of the newest thread (`capture.rs`).
+- Backfill the chosen thread's comments and replies as entries. All its threads get their entries, not only the chosen one, marked as already read and processed. An assistant with only archived threads gets an empty main chat. The right to write its first instructions stays with the introduction that is still open, whichever thread that is (`intro_task_id` is not moved), and a used one is never given again. Pending runs and approvals on older threads finish there. The assistant's other threads become threads with no starting summary. An older app's `assistants.create_thread` makes a thread. Quick Capture uses the main chat instead of the newest thread (`capture.rs`).
 - Lanes: make per-lane `has_active_run`, `last_run_at` (or chatting postpones heartbeats), `count_runs_since`, `limited_until` and the slot check. A reservation hold must be visible in one lane while the other runs. The web's single `runningRun` and the per-company browser session assume one.
 - The capture gate keeps the newest capture as source note for the whole thread (`action_policy.rs` `source_note_path`). In a permanent chat it must end with that capture's work.
 - Sends carry an idempotency key. `wake_scheduler` exists, but a pass can wait on worktree or Docker setup.
-- The summary and **Answer only** use Standalone Chat's locked-down tool settings. `mcp: None` alone leaves shell tools, and today the lock depends on the text `standalone-chat:` in the agent ID (`crates/runner/src/lib.rs`), so make it a field of `RunSpec` and also filter the tool list of that run's token in `mcp.rs`. Claude Code keeps web search in this mode, so never call it "no tools". The summary is excluded from replies, never brings back low-trust replies, and a late one is dropped if `generation` has moved.
+- **Answer only** uses Standalone Chat's locked-down tool settings. The summary is a second, stricter policy: no tools at all, also no web search. A tool that cannot promise that makes no summary, and the card offers **Write it myself**. `mcp: None` alone leaves shell tools, and today the lock depends on the text `standalone-chat:` in the agent ID (`crates/runner/src/lib.rs`), so make it a field of `RunSpec` and also filter the tool list of that run's token in `mcp.rs`. Claude Code keeps web search in Answer only, so never call that "no tools". The summary is excluded from replies, never brings back low-trust replies, and a late one is dropped if `generation` has moved.
 - OpenCode and Pi take the prompt as an argument, which Windows limits to about 32,000 characters. Reuse Standalone Chat's cap of 20,000 bytes for them.
 - Today a low-trust agent's own earlier replies are left out of its next prompt (`build_chat_turns`), so in one endless chat it would forget what it said. Give it its own replies back, quoted, in its own chat only. No other bot, summary for others or company memory gets them.
 - Low-trust bots in a company that requires a sandbox cannot chat, because a chat has no project (`budgets.rs` `sandbox_required_for_task`). The chat must say so.
@@ -464,7 +478,8 @@ Studied 2026-12-24 from their sites, docs, issues and, where public, behaviour d
 - `task_set_status done` closes a task before `result_text` exists, and failed or orphaned runs close no task. So settle from run finish, `finalize_exhausted_wakeup`, orphan recovery, owner closure, reassignment, archive and delete. Completion, entry and wake-up commit together. An interrupted delivery is shown as failed and never replayed.
 - A hand-off from a chat returns by delivery only. One from a work task uses `parent_task_id` and `ChildrenDone` only. Otherwise both wake.
 - Stopping a hand-off stops its descendants and retires their pending requests. Hand-off provenance passes to descendants, so asking again cannot avoid the forced approval.
-- An approval is bound to its task, generation, actor, destination and exact arguments, and is checked again when used.
+- An approval is bound to its conversation, task, generation, actor, destination and exact arguments, and is checked again when used.
+- A pending wake-up only says that there is something to do. Each message, result and retry is its own row with its root, state and attempts, and a run claims exact rows. After a restart, unclaimed rows make their wake-up again, finished work that was not settled is settled, and a claimed reply that was cut short is shown as failed.
 
 ### E. Files (step 2)
 
@@ -513,3 +528,15 @@ One package is one worktree and one pull request. Packages on one line can run a
 - **X1:** `/chat` and `/chat/:id` open Old chats. `list`, `get`, attachments and an owner-confirmed `delete` keep working. Writes answer in words, since apps from level 42 on still call them. No migration.
 - **X2:** remove the turn runtime, deltas and terminal writer. Keep the four tables and `<data dir>/chats/`. The hosted app keeps the old screen for computers below the X1 level until those are no longer supported.
 - `StandaloneChat.test.tsx` and the nine tests in `crates/server/tests/standalone_chat.rs` move to bot chats before their code goes.
+
+### H. What keeps a thread apart (from the review of 2026-12-24)
+
+These hold before C2 switches threads on. They are in the code of today's tools, so they belong to R1, R2, F1, C1 and C2, and not to H0.
+
+- **Every task and run knows its conversation.** `origin_chat_id` and its generation are written when a thread makes a task or starts a run, pass on to everything below it, and do not change when the task gets another assignee or parent.
+- **Every agent tool checks it**, besides the org tree: `task_get`, `task_list_*`, `run_get`, `run_log`, `run_list_recent`, activity, attachments, feedback, snapshots, blockers and parents, also by direct ID and for managers. Outside its conversation such a task shows number, state and assignee. The one exception is the bot that was handed the work. Today `task_get` returns all comments of a chat to the same bot and to its managers.
+- **Reports and comments** (`report_up`, `task_comment` on a task of another conversation) and what is sent to a tracker carry text out of a thread. From a thread they are shown to the owner as a card with the exact text first.
+- **Approvals.** Two threads that ask for the same call get two approvals. Today they are matched by agent and arguments only (`approvals.rs`), so the second thread would never hear the answer. Requests without a task (hiring, deleting) store the conversation too. A decision wakes only its own conversation and is written only in that thread's notes.
+- **Notes of a thread** are reached by the run's own conversation and never by a path the bot gives. The general read, search, history, diff, proposal and template calls refuse `threads/`. A decision is added to the notes and never replaces them.
+- **Stop, archive and delete** first end the thread's current epoch: pending causes, unanswered requests, unused approvals and results on their way are closed without waking anyone, also those of tasks it made. Then runs are cancelled. A late finish records its cost and nothing else. Archiving or deleting the agent does this before its tasks are unassigned.
+- **Not taken over from the review:** that a run which reads a result may start nothing (the 12 runs already end a loop, and a bot must be able to go on with a result), that a hand-off from a thread always needs the owner (§5 decides that), and that kept messages need **Resume** after a budget is raised (they run by themselves today).
