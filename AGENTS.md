@@ -159,6 +159,13 @@ takeover deep-links), TUI parity (`crates/tui`: Settings → Managed browser `w`
 screenshot viewing), and public `site/` docs (`26.managed-browser.md` plus reference/agent/remote/
 inbox/media updates).
 
+One run at a time owns a company's browser (`crates/server/src/browser/lease.rs`): the lease is free
+when the run ends, another conversation starts with no tabs, and Stop, Stop all, Take over and profile
+reset interrupt a running action at once without ending the run. A browser approval is bound to its
+tool, arguments, page, element and conversation, never to a run, so it still works after an idle
+shutdown or a restart once the page is open again. Test with
+`cargo test -p zerohead-server --test managed_browser`.
+
 Personal todos (API level 63, company migration `0038_personal_todos.sql`) are owner-only
 tasks on the Tasks board, list and TUI. Never enqueue or check out `TaskKind::Personal`.
 Only an owner can convert between work and personal via `tasks.update.kind`. Quick Capture

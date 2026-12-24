@@ -2,6 +2,8 @@
 //! screencast streaming, human takeover/handback, and `browser.*` RPC handlers (`plan/49`,
 //! API level 62).
 
+mod lease;
+
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -11,13 +13,13 @@ use std::time::{Duration, Instant};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use tokio::sync::{Mutex, broadcast, mpsc};
+use tokio::sync::{Mutex, OwnedSemaphorePermit, broadcast, mpsc};
 use tokio::task::JoinHandle;
 use zerohead_browser::{
-    AxSerializeOptions, BrowserActionKind, BrowserActionRequest, BrowserError, BrowserManager,
-    BrowserSession, GovernanceDecision, HostResolver, LaunchOptions, MAX_WAIT_MS, ScreencastFrame,
-    frame_untrusted_content, inspect_browser_status, remove_company_profile_dir,
-    validate_company_id,
+    AxNodeRef, AxSerializeOptions, BrowserActionKind, BrowserActionRequest, BrowserError,
+    BrowserManager, BrowserSession, GovernanceDecision, HostResolver, LaunchOptions, MAX_WAIT_MS,
+    ScreencastFrame, TabInfo, frame_untrusted_content, inspect_browser_status,
+    remove_company_profile_dir, validate_company_id,
 };
 use zerohead_core::{
     Actor, AgentFlagKind, AgentId, ApprovalId, ApprovalStatus, AttachmentKind, BrowserConfig,
@@ -132,6 +134,8 @@ struct WatcherEntry {
 
 #[derive(Default)]
 struct CompanyBrowserState {
+    lease: lease::Lease,
+    view: u64,
     takeover_state: BrowserTakeoverState,
     takeover_reason: Option<String>,
     takeover_agent_id: Option<AgentId>,
@@ -146,6 +150,17 @@ struct CompanyBrowserState {
     screencast_task: Option<JoinHandle<()>>,
     last_mouse_move_at: Option<Instant>,
     last_activity_at: Option<i64>,
+}
+
+impl CompanyBrowserState {
+    fn retire_view(&mut self) {
+        self.view += 1;
+        self.watchers.clear();
+        self.screencast_tab_id = None;
+        if let Some(task) = self.screencast_task.take() {
+            task.abort();
+        }
+    }
 }
 
 /// Server-wide managed browser runtime coordinator.
@@ -196,33 +211,61 @@ impl BrowserRuntime {
         Ok(session)
     }
 
-    /// Reaps idle managed browser sessions that have no active watchers and no active human
-    /// takeover, emitting `browser.session_changed` for each stopped company.
+    async fn owner_operation(&self, company_id: &CompanyId) -> Outcome<OwnedSemaphorePermit> {
+        self.companies
+            .lock()
+            .await
+            .entry(company_id.clone())
+            .or_default()
+            .lease
+            .try_operation()
+            .map_err(|msg| RpcError::conflict(msg).into())
+    }
+
+    async fn interrupt_agent(
+        &self,
+        company_id: &CompanyId,
+        reason: &'static str,
+    ) -> Outcome<OwnedSemaphorePermit> {
+        let request = self
+            .companies
+            .lock()
+            .await
+            .entry(company_id.clone())
+            .or_default()
+            .lease
+            .interrupt(reason);
+        request
+            .acquire()
+            .await
+            .map_err(|msg| RpcError::conflict(msg).into())
+    }
+
+    /// A quiet tab is not idle while a run owns it, even between calls.
     pub(crate) async fn reap_idle_sessions(&self) -> Vec<CompanyId> {
         let cfg = self.manager.config().await;
         let timeout = Duration::from_secs(u64::from(cfg.idle_shutdown_secs));
         let active_ids = self.manager.active_company_ids().await;
-        let mut to_stop = Vec::new();
+        let mut stopped = Vec::new();
         for id in active_ids {
             let cid = CompanyId::from(id.clone());
-            let protected = {
-                let map = self.companies.lock().await;
-                map.get(&cid).is_some_and(|st| {
-                    !st.watchers.is_empty() || st.takeover_state != BrowserTakeoverState::None
-                })
+            let Some(session) = self.manager.get_session(&id).await else {
+                continue;
             };
-            if protected {
+            if session.last_activity().await.elapsed() < timeout {
                 continue;
             }
-            if let Some(session) = self.manager.get_session(&id).await
-                && session.last_activity().await.elapsed() >= timeout
-            {
-                to_stop.push(cid);
-            }
-        }
-        let mut stopped = Vec::new();
-        for cid in to_stop {
-            if self.stop_company(&cid).await {
+            let _permit = {
+                let map = self.companies.lock().await;
+                let Some(st) = map.get(&cid).filter(|st| st.idle()) else {
+                    continue;
+                };
+                let Ok(permit) = st.lease.try_operation() else {
+                    continue;
+                };
+                permit
+            };
+            if session.last_activity().await.elapsed() >= timeout && self.stop_company(&cid).await {
                 stopped.push(cid);
             }
         }
@@ -235,6 +278,7 @@ impl BrowserRuntime {
             let mut map = self.companies.lock().await;
             let mut out = Vec::new();
             for st in map.values_mut() {
+                st.lease.shutdown();
                 if let Some(task) = st.screencast_task.take() {
                     out.push(task);
                 }
@@ -251,6 +295,7 @@ impl BrowserRuntime {
 
     /// Builds a live [`BrowserSessionSummary`] for `company_id`.
     pub(crate) async fn session_summary(&self, company_id: &CompanyId) -> BrowserSessionSummary {
+        let view = self.view(company_id).await;
         let session = self.manager.get_session(company_id.as_str()).await;
         let (active, tabs, active_tab_id, url, title) = match session {
             Some(ref s) if !s.cdp().is_closed() => {
@@ -277,21 +322,37 @@ impl BrowserRuntime {
         };
         let map = self.companies.lock().await;
         let st = map.get(company_id);
+        let current = st.is_none_or(|s| s.view == view && !s.lease.reset_tabs);
+        let holder = st
+            .and_then(|s| s.lease.last.as_ref())
+            .filter(|_| active && current);
         BrowserSessionSummary {
             company_id: company_id.clone(),
-            active,
-            tabs,
-            active_tab_id,
-            url,
-            title,
+            active: active && current,
+            tabs: if current { tabs } else { Vec::new() },
+            active_tab_id: active_tab_id.filter(|_| current),
+            url: url.filter(|_| current),
+            title: title.filter(|_| current),
             watcher_count: st.map_or(0, |s| s.watchers.len() as u32),
             takeover_state: st.map_or(BrowserTakeoverState::None, |s| s.takeover_state),
             takeover_reason: st.and_then(|s| s.takeover_reason.clone()),
-            takeover_agent_id: st.and_then(|s| s.takeover_agent_id.clone()),
-            takeover_task_id: st.and_then(|s| s.takeover_task_id.clone()),
+            takeover_agent_id: st
+                .and_then(|s| s.takeover_agent_id.clone())
+                .or_else(|| holder.map(|h| h.agent.clone())),
+            takeover_task_id: st
+                .and_then(|s| s.takeover_task_id.clone())
+                .or_else(|| holder.and_then(|h| h.task.clone())),
             takeover_inbox_item_id: st.and_then(|s| s.takeover_inbox_item_id.clone()),
             last_activity_at: st.and_then(|s| s.last_activity_at),
         }
+    }
+
+    async fn view(&self, company_id: &CompanyId) -> u64 {
+        self.companies
+            .lock()
+            .await
+            .get(company_id)
+            .map_or(0, |st| st.view)
     }
 
     async fn emit_session_changed(&self, company_id: &CompanyId) -> BrowserSessionSummary {
@@ -395,7 +456,10 @@ impl BrowserRuntime {
         let should_stop = {
             let mut map = self.companies.lock().await;
             if let Some(st) = map.get_mut(company_id) {
-                st.watchers.remove(&watcher_id);
+                if st.watchers.remove(&watcher_id).is_none() {
+                    drop(map);
+                    return self.session_summary(company_id).await;
+                }
                 st.watchers.is_empty()
             } else {
                 false
@@ -419,8 +483,23 @@ impl BrowserRuntime {
     /// Stops screencast and the managed Chromium process for `company_id`. Returns `true` if a
     /// live session was stopped.
     pub(crate) async fn stop_company(&self, company_id: &CompanyId) -> bool {
-        self.stop_screencast_for(company_id).await;
-        let stopped = self.manager.stop_company(company_id.as_str()).await;
+        let session = self.manager.get_session(company_id.as_str()).await;
+        let stop = async {
+            self.stop_screencast_for(company_id).await;
+            self.manager.stop_company(company_id.as_str()).await
+        };
+        tokio::pin!(stop);
+        // A stuck browser may not acknowledge Browser.close either. Disconnect to wake
+        // pending commands, then let the same shutdown finish reaping the process.
+        let stopped = match tokio::time::timeout(Duration::from_secs(1), &mut stop).await {
+            Ok(stopped) => stopped,
+            Err(_) => {
+                if let Some(session) = session {
+                    session.cdp().close().await;
+                }
+                stop.await
+            }
+        };
         let had_state = {
             let mut map = self.companies.lock().await;
             if let Some(st) = map.get_mut(company_id) {
@@ -431,7 +510,9 @@ impl BrowserRuntime {
                 st.takeover_agent_id = None;
                 st.takeover_task_id = None;
                 st.takeover_inbox_item_id = None;
-                st.screencast_tab_id = None;
+                st.last_activity_at = None;
+                st.lease.reset_tabs = false;
+                st.retire_view();
                 had
             } else {
                 false
@@ -447,6 +528,9 @@ impl BrowserRuntime {
         let (task, prev_tab) = {
             let mut map = self.companies.lock().await;
             if let Some(st) = map.get_mut(company_id) {
+                for watcher in st.watchers.values_mut() {
+                    watcher.pending = None;
+                }
                 (st.screencast_task.take(), st.screencast_tab_id.take())
             } else {
                 (None, None)
@@ -466,6 +550,7 @@ impl BrowserRuntime {
     /// Starts, reconfigures, or stops CDP `Page.startScreencast` to match the active tab and the
     /// current watcher set for `company_id`.
     async fn ensure_screencast_synced(&self, company_id: &CompanyId) {
+        let view = self.view(company_id).await;
         let session = match self.manager.get_session(company_id.as_str()).await {
             Some(s) if !s.cdp().is_closed() => s,
             _ => {
@@ -479,6 +564,9 @@ impl BrowserRuntime {
             let Some(st) = map.get(company_id) else {
                 return;
             };
+            if st.view != view || st.lease.reset_tabs {
+                return;
+            }
             if st.watchers.is_empty() {
                 (
                     false,
@@ -549,11 +637,8 @@ impl BrowserRuntime {
             }
         };
 
-        if !has_watchers {
+        let Some(tab) = active_tab.filter(|_| has_watchers) else {
             self.stop_screencast_for(company_id).await;
-            return;
-        }
-        let Some(tab) = active_tab else {
             return;
         };
 
@@ -587,6 +672,15 @@ impl BrowserRuntime {
         let Some(st) = map.get_mut(company_id) else {
             return;
         };
+        if st.view != view || st.lease.reset_tabs || st.watchers.is_empty() {
+            return;
+        }
+        if st.screencast_tab_id.as_deref() != Some(&tab.tab_id) {
+            for watcher in st.watchers.values_mut() {
+                watcher.pending = None;
+                watcher.last_sent_hash = None;
+            }
+        }
         st.screencast_tab_id = Some(tab.tab_id.clone());
         st.screencast_quality = quality;
         st.screencast_max_width = max_width;
@@ -597,7 +691,7 @@ impl BrowserRuntime {
             let session_for_task = Arc::clone(&session);
             let cid = company_id.clone();
             st.screencast_task = Some(tokio::spawn(async move {
-                run_screencast_pump(cid, session_for_task, companies, rx).await;
+                run_screencast_pump(cid, view, session_for_task, companies, rx).await;
             }));
         }
     }
@@ -631,19 +725,38 @@ impl BrowserRuntime {
         map.entry(company_id.clone()).or_default().last_activity_at = Some(now_ms());
     }
 
-    async fn ensure_agent_not_paused_for_takeover(
+    async fn prepare_view(
         &self,
-        company_id: &CompanyId,
+        cid: &CompanyId,
+        reset: bool,
+        old_tab: Option<String>,
     ) -> Result<(), String> {
-        let map = self.companies.lock().await;
-        if let Some(st) = map.get(company_id)
-            && st.takeover_state != BrowserTakeoverState::None
-        {
-            return Err(
-                "Browser session is paused for human takeover; wait until the owner hands control back."
-                    .to_owned(),
-            );
+        if reset {
+            // End the old subscription before announcing a different conversation.
+            self.emit_session_changed(cid).await;
         }
+        if let Some(session) = self.manager.get_session(cid.as_str()).await {
+            if let Some(tab) = old_tab {
+                let _ = session.stop_screencast(&tab).await;
+            }
+            if reset {
+                // Keep the signed-in Chromium profile, including session cookies. Leave the
+                // reset pending on error or interruption so no caller inherits a partial reset.
+                for tab in session.list_tabs().await {
+                    session
+                        .close_tab(&tab.tab_id)
+                        .await
+                        .map_err(|e| e.to_string())?;
+                }
+            }
+        }
+        if reset {
+            let mut map = self.companies.lock().await;
+            let st = map.get_mut(cid).ok_or(lease::ENDED)?;
+            st.lease.reset_tabs = false;
+            st.view += 1;
+        }
+        self.emit_session_changed(cid).await;
         Ok(())
     }
 }
@@ -655,6 +768,7 @@ impl BrowserRuntime {
 /// - Hard payload size capping and automatic quality/dimension step-down for Connect E2EE
 async fn run_screencast_pump(
     company_id: CompanyId,
+    view: u64,
     session: Arc<BrowserSession>,
     companies: Arc<Mutex<HashMap<CompanyId, CompanyBrowserState>>>,
     mut rx: broadcast::Receiver<ScreencastFrame>,
@@ -671,7 +785,7 @@ async fn run_screencast_pump(
                             .ack_screencast_frame(&frame.session_id, frame.screencast_session_id)
                             .await;
                         let maybe_reconfigure =
-                            deliver_screencast_frame(&company_id, &companies, frame).await;
+                            deliver_screencast_frame(&company_id, view, &companies, frame).await;
                         if let Some((tab_id, quality, width, height)) = maybe_reconfigure {
                             let _ = session
                                 .start_screencast(&tab_id, "jpeg", quality, width, height, 2)
@@ -683,7 +797,7 @@ async fn run_screencast_pump(
                 }
             }
             _ = flush_tick.tick() => {
-                let keep_going = flush_pending_frames(&company_id, &companies).await;
+                let keep_going = flush_pending_frames(&company_id, view, &companies).await;
                 if !keep_going {
                     break;
                 }
@@ -707,6 +821,7 @@ fn approx_decoded_bytes(data_base64: &str) -> usize {
 
 async fn deliver_screencast_frame(
     company_id: &CompanyId,
+    view: u64,
     companies: &Arc<Mutex<HashMap<CompanyId, CompanyBrowserState>>>,
     frame: ScreencastFrame,
 ) -> Option<(String, u8, u32, u32)> {
@@ -716,7 +831,10 @@ async fn deliver_screencast_frame(
 
     let mut map = companies.lock().await;
     let st = map.get_mut(company_id)?;
-    if st.watchers.is_empty() {
+    if st.view != view
+        || st.screencast_tab_id.as_ref() != Some(&frame.tab_id)
+        || st.watchers.is_empty()
+    {
         return None;
     }
 
@@ -828,6 +946,7 @@ async fn deliver_screencast_frame(
 
 async fn flush_pending_frames(
     company_id: &CompanyId,
+    view: u64,
     companies: &Arc<Mutex<HashMap<CompanyId, CompanyBrowserState>>>,
 ) -> bool {
     let now = Instant::now();
@@ -835,7 +954,7 @@ async fn flush_pending_frames(
     let Some(st) = map.get_mut(company_id) else {
         return false;
     };
-    if st.watchers.is_empty() {
+    if st.view != view || st.watchers.is_empty() {
         return false;
     }
     let mut dead = Vec::new();
@@ -1066,6 +1185,10 @@ async fn rpc_profile_reset(
     })
     .await?;
 
+    let _permit = state
+        .browser
+        .interrupt_agent(&p.company_id, lease::STOPPED)
+        .await?;
     let _ = state.browser.stop_company(&p.company_id).await;
     let data_dir = state.store.root().to_path_buf();
     let company_id = p.company_id.clone();
@@ -1143,6 +1266,10 @@ async fn rpc_sessions(
 }
 
 async fn rpc_takeover(state: &AppState, p: BrowserTakeoverParams) -> Outcome<BrowserSessionResult> {
+    let _permit = state
+        .browser
+        .interrupt_agent(&p.company_id, lease::TAKEN)
+        .await?;
     let store = state.store.clone();
     let cid = p.company_id.clone();
     let reason_clean = p
@@ -1179,6 +1306,7 @@ async fn rpc_takeover(state: &AppState, p: BrowserTakeoverParams) -> Outcome<Bro
 }
 
 async fn rpc_input(state: &AppState, p: BrowserInputParams) -> Outcome<BrowserInputResult> {
+    let _permit = state.browser.owner_operation(&p.company_id).await?;
     // Reject input unless human takeover is actively engaged.
     let throttled = {
         let mut map = state.browser.companies.lock().await;
@@ -1472,6 +1600,7 @@ async fn rpc_input(state: &AppState, p: BrowserInputParams) -> Outcome<BrowserIn
 }
 
 async fn rpc_handback(state: &AppState, p: BrowserHandbackParams) -> Outcome<BrowserSessionResult> {
+    let _permit = state.browser.owner_operation(&p.company_id).await?;
     let (inbox_item_id, _task_id) = {
         let mut map = state.browser.companies.lock().await;
         let st = map.entry(p.company_id.clone()).or_default();
@@ -1543,32 +1672,27 @@ async fn rpc_handback(state: &AppState, p: BrowserHandbackParams) -> Outcome<Bro
 }
 
 async fn rpc_stop(state: &AppState, p: BrowserStopParams) -> Outcome<BrowserStopResult> {
-    if let Some(company_id) = p.company_id {
-        let stopped = state.browser.stop_company(&company_id).await;
-        let stopped_company_ids = if stopped {
-            vec![company_id]
-        } else {
-            Vec::new()
-        };
-        return Ok(BrowserStopResult {
-            stopped_company_ids,
-        });
-    }
-    let mut ids: Vec<CompanyId> = state
-        .browser
-        .manager()
-        .active_company_ids()
-        .await
-        .into_iter()
-        .map(CompanyId::from)
-        .collect();
-    ids.sort_by(|a, b| a.as_str().cmp(b.as_str()));
+    // Interrupt all launches before asking the manager for sessions: a launch itself
+    // can be holding the manager's sessions lock until Chromium answers.
+    let requests = {
+        let mut companies = state.browser.companies.lock().await;
+        companies
+            .iter_mut()
+            .filter(|(id, _)| p.company_id.as_ref().is_none_or(|wanted| *id == wanted))
+            .map(|(id, st)| (id.clone(), st.lease.interrupt(lease::STOPPED)))
+            .collect::<Vec<_>>()
+    };
     let mut stopped_company_ids = Vec::new();
-    for cid in ids {
-        if state.browser.stop_company(&cid).await {
-            stopped_company_ids.push(cid);
-        }
+    for stopped in
+        futures_util::future::join_all(requests.into_iter().map(|(cid, request)| async move {
+            let _permit = request.acquire().await.map_err(RpcError::conflict)?;
+            Ok::<_, RpcError>(state.browser.stop_company(&cid).await.then_some(cid))
+        }))
+        .await
+    {
+        stopped_company_ids.extend(stopped?);
     }
+    stopped_company_ids.sort_by(|a, b| a.as_str().cmp(b.as_str()));
     Ok(BrowserStopResult {
         stopped_company_ids,
     })
@@ -1804,7 +1928,7 @@ pub(crate) async fn agent_call(
     name: String,
     arguments: Value,
 ) -> Result<String, String> {
-    agent_call_inner(&state, &context, &name, arguments, false).await
+    run_browser_call(&state, &context, &name, arguments, None).await
 }
 
 /// Executes a previously approved browser action via `approval_run { approval_id }`.
@@ -1813,22 +1937,82 @@ pub(crate) async fn agent_run_approval(
     context: RunContext,
     approval_id: ApprovalId,
 ) -> Result<String, String> {
-    let (enabled, _policy) = load_agent_browser_access(&state, &context).await?;
+    run_browser_call(
+        &state,
+        &context,
+        "approval_run",
+        Value::Null,
+        Some(approval_id),
+    )
+    .await
+}
+
+async fn run_browser_call(
+    state: &AppState,
+    context: &RunContext,
+    name: &str,
+    arguments: Value,
+    approval: Option<ApprovalId>,
+) -> Result<String, String> {
+    let (enabled, policy) = load_agent_browser_access(state, context).await?;
     if !enabled {
         log_agent_browser_activity(
-            &state,
-            &context,
+            state,
+            context,
             "browser.action_denied",
-            json!({ "tool": "approval_run", "approval_id": approval_id, "reason": "browser_enabled is false" }),
+            json!({ "tool": name, "approval_id": approval, "reason": "browser_enabled is false" }),
         )
         .await;
         return Err("Browser access is disabled for this agent (opt-in required).".to_owned());
     }
 
+    let cid = &context.company_id;
+    let ((_permit, end), interrupt, change) = {
+        let mut map = state.browser.companies.lock().await;
+        let st = map.entry(cid.clone()).or_default();
+        let moved = st
+            .lease
+            .last
+            .as_ref()
+            .is_some_and(|h| h.run != context.run_id);
+        let old_tab = st.screencast_tab_id.clone();
+        let access = st.enter(
+            context,
+            conversation_key(context),
+            approval.is_some(),
+            || state.engine.run_cancel_token(&context.run_id),
+        )?;
+        let change = (moved || st.lease.reset_tabs).then_some((st.lease.reset_tabs, old_tab));
+        (access, st.lease.listen(), change)
+    };
+    let call = async {
+        if let Some((reset, old_tab)) = change {
+            state.browser.prepare_view(cid, reset, old_tab).await?;
+        }
+        if let Some(id) = approval {
+            run_approval(state, context, id).await
+        } else {
+            agent_call_inner(state, context, name, arguments, (enabled, policy), None).await
+        }
+    };
+    tokio::select! {
+        biased;
+        reason = interrupt => Err(reason.unwrap_or(lease::ENDED).into()),
+        () = end.cancelled() => Err(lease::ENDED.into()),
+        () = state.shutdown.cancelled() => Err(lease::ENDED.into()),
+        result = call => result,
+    }
+}
+
+async fn run_approval(
+    state: &AppState,
+    context: &RunContext,
+    approval_id: ApprovalId,
+) -> Result<String, String> {
     let check_state = state.clone();
     let check_ctx = context.clone();
     let check_id = approval_id.clone();
-    let external = tokio::task::spawn_blocking(move || {
+    let (external, details) = tokio::task::spawn_blocking(move || {
         let db = check_state
             .store
             .company(&check_ctx.company_id)
@@ -1837,6 +2021,9 @@ pub(crate) async fn agent_run_approval(
             Ok(a) if a.agent_id == check_ctx.agent_id => a,
             _ => return Err("There is no approval of yours with that id.".to_owned()),
         };
+        if approval.task_id != check_ctx.task_id {
+            return Err("That browser approval belongs to another task.".to_owned());
+        }
         let Some(ext) = db
             .external_request(&check_id)
             .map_err(|e| e.to_string())?
@@ -1869,85 +2056,136 @@ pub(crate) async fn agent_run_approval(
                 return Err("That approval expired, so it authorises nothing.".to_owned());
             }
         }
-        Ok(ext)
+        Ok((ext, approval.details))
     })
     .await
     .map_err(|e| format!("internal error: {e}"))??;
 
-    // Still reject while human takeover is active so an approved run cannot race the owner.
-    state
-        .browser
-        .ensure_agent_not_paused_for_takeover(&context.company_id)
-        .await?;
+    if !matches!(
+        external.tool.as_str(),
+        "browser_click" | "browser_type" | "browser_press" | "browser_select"
+    ) {
+        return Err("That action cannot use a browser approval.".into());
+    }
 
-    // Atomically claim the approval so it can execute at most once.
-    let claim_state = state.clone();
+    let (enabled, policy) = load_agent_browser_access(state, context).await?;
+    if !enabled {
+        return Err("Browser access is disabled for this agent (opt-in required).".into());
+    }
+    agent_call_inner(
+        state,
+        context,
+        &external.tool,
+        external.arguments,
+        (enabled, policy),
+        Some(&ApprovedAction {
+            id: approval_id,
+            digest: external.arguments_digest,
+            details,
+        }),
+    )
+    .await
+}
+
+struct ApprovedAction {
+    id: ApprovalId,
+    digest: String,
+    details: String,
+}
+
+async fn claim_page_approval(
+    state: &AppState,
+    context: &RunContext,
+    approval_id: ApprovalId,
+    tool: &str,
+) -> Result<(), String> {
     let company_id = context.company_id.clone();
+    let engine = state.engine.clone();
     let agent_id = context.agent_id.clone();
     let claim_id = approval_id.clone();
     let claimed = tokio::task::spawn_blocking(move || {
-        claim_state
-            .engine
-            .claim_external_approval(&company_id, &claim_id, &agent_id)
+        engine.claim_external_approval(&company_id, &claim_id, &agent_id)
     })
     .await
     .map_err(|e| format!("internal error: {e}"))?
     .map_err(|e| e.to_string())?;
     if !claimed {
-        return Err(
-            "That approval can no longer be used: it was already used or expired.".to_owned(),
-        );
+        return Err("That approval can no longer be used: it was already used or expired.".into());
     }
-
-    log_agent_browser_activity(
-        &state,
-        &context,
-        "browser.approval_claimed",
-        json!({ "approval_id": approval_id, "tool": external.tool }),
-    )
-    .await;
-
-    agent_call_inner(&state, &context, &external.tool, external.arguments, true).await
+    // Don't put another database round trip between the claim and the action.
+    let state = state.clone();
+    let context = context.clone();
+    let details = json!({"approval_id": approval_id, "tool": tool});
+    tokio::spawn(async move {
+        log_agent_browser_activity(&state, &context, "browser.approval_claimed", details).await;
+    });
+    Ok(())
 }
 
-fn canonical_browser_digest(tool: &str, arguments: &Value) -> String {
-    let mut hasher = Sha256::new();
-    hasher.update(tool.as_bytes());
-    hasher.update(b":");
-    let canonical = canonical_json(arguments);
-    hasher.update(canonical.as_bytes());
-    let digest = hasher.finalize();
-    let mut out = String::with_capacity(digest.len() * 2);
-    for b in digest {
-        use std::fmt::Write as _;
-        let _ = write!(out, "{b:02x}");
-    }
-    out
+fn conversation_key(context: &RunContext) -> Option<&TaskId> {
+    context.task_id.as_ref()
 }
 
-fn canonical_json(value: &Value) -> String {
-    match value {
-        Value::Object(map) => {
-            let mut keys: Vec<&String> = map.keys().collect();
-            keys.sort();
-            let inner: Vec<String> = keys
-                .into_iter()
-                .map(|k| {
-                    format!(
-                        "{}:{}",
-                        serde_json::to_string(k).unwrap_or_default(),
-                        canonical_json(&map[k])
-                    )
-                })
-                .collect();
-            format!("{{{}}}", inner.join(","))
-        }
-        Value::Array(items) => {
-            let inner: Vec<String> = items.iter().map(canonical_json).collect();
-            format!("[{}]", inner.join(","))
-        }
-        other => serde_json::to_string(other).unwrap_or_default(),
+fn without_fragment(url: &str) -> &str {
+    url.split_once('#').map_or(url, |(page, _)| page)
+}
+
+const PAGE_CHANGED: &str = "The browser page changed. Open the approved page and try again.";
+const ELEMENT_CHANGED: &str =
+    "The browser element changed. Check the page and ask for approval again.";
+
+async fn action_target(
+    state: &AppState,
+    context: &RunContext,
+    tab_id: Option<&str>,
+) -> Result<(Arc<BrowserSession>, TabInfo), String> {
+    let session = state
+        .browser
+        .manager()
+        .get_session(context.company_id.as_str())
+        .await
+        .filter(|s| !s.cdp().is_closed())
+        .ok_or(lease::OPEN_FIRST)?;
+    let tab = session
+        .tab_by_id_or_active(tab_id)
+        .await
+        .map_err(|_| lease::OPEN_FIRST)?;
+    Ok((session, tab))
+}
+
+// A ref is only a position in the last snapshot. Re-read it even for the matching-call
+// shortcut. An explicit approval can be the first call after reopening the page.
+async fn element_target(
+    state: &AppState,
+    context: &RunContext,
+    tab_id: Option<&str>,
+    reference: &str,
+    approval: Option<&ApprovedAction>,
+) -> Result<(Arc<BrowserSession>, TabInfo, AxNodeRef), String> {
+    let (session, tab) = action_target(state, context, tab_id).await?;
+    let previous = session.resolve_ref_detail(&tab.tab_id, reference).await;
+    session
+        .snapshot_ax_tree(
+            &tab.tab_id,
+            AxSerializeOptions {
+                max_nodes: 1000,
+                max_chars: 64_000,
+            },
+        )
+        .await
+        .map_err(|e| e.to_string())?;
+    let current = session
+        .resolve_ref_detail(&tab.tab_id, reference)
+        .await
+        .ok_or(ELEMENT_CHANGED)?;
+    if approval.is_none() && previous.as_ref() != Some(&current) {
+        return Err(ELEMENT_CHANGED.into());
     }
+    let tab = session
+        .tab_by_id_or_active(Some(&tab.tab_id))
+        .await
+        .map_err(|_| lease::OPEN_FIRST)?;
+    Ok((session, tab, current))
 }
 
 fn looks_like_consequential_click(role: &str, name: &str) -> bool {
@@ -1981,7 +2219,7 @@ struct GovernanceCheck<'a> {
     target_url: Option<String>,
     description: String,
     raw_arguments: &'a Value,
-    approval_already_claimed: bool,
+    approval: Option<&'a ApprovedAction>,
 }
 
 async fn enforce_governance(
@@ -1997,7 +2235,7 @@ async fn enforce_governance(
         target_url,
         description,
         raw_arguments,
-        approval_already_claimed,
+        approval,
     } = check;
     let decision = zerohead_browser::evaluate_action(
         policy,
@@ -2008,6 +2246,33 @@ async fn enforce_governance(
             description: description.clone(),
         },
     );
+    let page = target_url.as_deref().map(without_fragment);
+    let digest = || {
+        // Not the run: the decision wakes a new one, also for work without a task.
+        zerohead_connectors::arguments_digest(&json!({
+            "tool": tool_name, "arguments": raw_arguments, "page": page,
+            "description": description, "conversation": conversation_key(context),
+        }))
+    };
+    if let Some(approved) = approval
+        && !matches!(decision, GovernanceDecision::Deny { .. })
+    {
+        if approved.digest != digest() {
+            // Only the digest decides. The displayed URL helps explain a refusal.
+            let original = approved
+                .details
+                .rsplit_once("\nURL: ")
+                .map(|(_, url)| without_fragment(url));
+            return Err(if original != page {
+                PAGE_CHANGED
+            } else {
+                ELEMENT_CHANGED
+            }
+            .into());
+        }
+        claim_page_approval(state, context, approved.id.clone(), tool_name).await?;
+        return Ok(None);
+    }
     match decision {
         GovernanceDecision::Allow => Ok(None),
         GovernanceDecision::Deny { reason } => {
@@ -2026,51 +2291,31 @@ async fn enforce_governance(
             Err(reason)
         }
         GovernanceDecision::RequireApproval { reason } => {
-            if approval_already_claimed {
-                return Ok(None);
-            }
-            let digest = canonical_browser_digest(tool_name, raw_arguments);
+            let digest = digest();
             // If an unused approved approval already matches this exact call, claim & execute it.
             let check_state = state.clone();
             let cid = context.company_id.clone();
             let aid = context.agent_id.clone();
             let tool_owned = tool_name.to_owned();
             let digest_for_check = digest.clone();
-            let claimed_existing =
-                tokio::task::spawn_blocking(move || -> Result<Option<ApprovalId>, String> {
-                    let existing = check_state
-                        .engine
-                        .usable_external_approval(
-                            &cid,
-                            &aid,
-                            BROWSER_APPROVAL_CONNECTOR_ID,
-                            &tool_owned,
-                            &digest_for_check,
-                            None,
-                        )
-                        .map_err(|e| e.to_string())?;
-                    if let Some((approval_id, _)) = existing {
-                        let ok = check_state
-                            .engine
-                            .claim_external_approval(&cid, &approval_id, &aid)
-                            .map_err(|e| e.to_string())?;
-                        if ok {
-                            return Ok(Some(approval_id));
-                        }
-                    }
-                    Ok(None)
-                })
-                .await
-                .map_err(|e| format!("internal error: {e}"))??;
+            let existing = tokio::task::spawn_blocking(move || {
+                check_state
+                    .engine
+                    .usable_external_approval(
+                        &cid,
+                        &aid,
+                        BROWSER_APPROVAL_CONNECTOR_ID,
+                        &tool_owned,
+                        &digest_for_check,
+                        None,
+                    )
+                    .map_err(|e| e.to_string())
+            })
+            .await
+            .map_err(|e| format!("internal error: {e}"))??;
 
-            if let Some(approval_id) = claimed_existing {
-                log_agent_browser_activity(
-                    state,
-                    context,
-                    "browser.approval_claimed",
-                    json!({ "approval_id": approval_id, "tool": tool_name }),
-                )
-                .await;
+            if let Some((approval_id, _)) = existing {
+                claim_page_approval(state, context, approval_id, tool_name).await?;
                 return Ok(None);
             }
 
@@ -2152,31 +2397,14 @@ async fn agent_call_inner(
     context: &RunContext,
     name: &str,
     arguments: Value,
-    approval_already_claimed: bool,
+    (enabled, policy): (bool, BrowserPolicy),
+    approval: Option<&ApprovedAction>,
 ) -> Result<String, String> {
-    let (enabled, policy) = load_agent_browser_access(state, context).await?;
-    if !enabled {
-        log_agent_browser_activity(
-            state,
-            context,
-            "browser.action_denied",
-            json!({ "tool": name, "reason": "browser_enabled is false" }),
-        )
-        .await;
-        return Err("Browser access is disabled for this agent (opt-in required).".to_owned());
-    }
-
     if name == "browser_request_takeover" {
         let args: BrowserRequestTakeoverArgs =
             serde_json::from_value(arguments).map_err(|e| format!("bad arguments: {e}"))?;
         return tool_request_takeover(state, context, args).await;
     }
-
-    // Reject subsequent agent browser calls while takeover is requested or active.
-    state
-        .browser
-        .ensure_agent_not_paused_for_takeover(&context.company_id)
-        .await?;
 
     match name {
         "browser_open" => {
@@ -2193,7 +2421,7 @@ async fn agent_call_inner(
                     target_url: Some(args.url.clone()),
                     description: format!("open {}", args.url),
                     raw_arguments: &arguments,
-                    approval_already_claimed,
+                    approval,
                 },
             )
             .await?
@@ -2289,29 +2517,20 @@ async fn agent_call_inner(
         "browser_click" => {
             let args: BrowserClickArgs = serde_json::from_value(arguments.clone())
                 .map_err(|e| format!("bad arguments: {e}"))?;
-            let session = state
-                .browser
-                .manager()
-                .get_session(context.company_id.as_str())
-                .await
-                .ok_or_else(|| "No active browser session. Call browser_open first.".to_owned())?;
-            let tab = session
-                .tab_by_id_or_active(args.tab_id.as_deref())
-                .await
-                .map_err(|e| e.to_string())?;
-            let detail = session.resolve_ref_detail(&tab.tab_id, &args.ref_id).await;
+            let (session, tab, detail) = element_target(
+                state,
+                context,
+                args.tab_id.as_deref(),
+                &args.ref_id,
+                approval,
+            )
+            .await?;
             let consequential = args.submit == Some(true)
-                || detail
-                    .as_ref()
-                    .is_some_and(|d| looks_like_consequential_click(&d.role, &d.name));
+                || looks_like_consequential_click(&detail.role, &detail.name);
             let action = if consequential {
                 BrowserActionKind::SubmitForm
             } else {
                 BrowserActionKind::Click
-            };
-            let desc = match &detail {
-                Some(d) if !d.name.is_empty() => format!("click {} \"{}\"", d.role, d.name),
-                _ => format!("click {}", args.ref_id),
             };
             if let Some(wait_msg) = enforce_governance(
                 state,
@@ -2322,9 +2541,9 @@ async fn agent_call_inner(
                     tool_name: name,
                     action,
                     target_url: Some(tab.url.clone()),
-                    description: desc,
+                    description: format!("click {} {:?}", detail.role, detail.name),
                     raw_arguments: &arguments,
-                    approval_already_claimed,
+                    approval,
                 },
             )
             .await?
@@ -2357,16 +2576,14 @@ async fn agent_call_inner(
         "browser_type" => {
             let args: BrowserTypeArgs = serde_json::from_value(arguments.clone())
                 .map_err(|e| format!("bad arguments: {e}"))?;
-            let session = state
-                .browser
-                .manager()
-                .get_session(context.company_id.as_str())
-                .await
-                .ok_or_else(|| "No active browser session. Call browser_open first.".to_owned())?;
-            let tab = session
-                .tab_by_id_or_active(args.tab_id.as_deref())
-                .await
-                .map_err(|e| e.to_string())?;
+            let (session, tab, detail) = element_target(
+                state,
+                context,
+                args.tab_id.as_deref(),
+                &args.ref_id,
+                approval,
+            )
+            .await?;
             let action = if args.submit {
                 BrowserActionKind::SubmitForm
             } else {
@@ -2382,12 +2599,13 @@ async fn agent_call_inner(
                     action,
                     target_url: Some(tab.url.clone()),
                     description: format!(
-                        "type into {}{}",
-                        args.ref_id,
+                        "type into {} {:?}{}",
+                        detail.role,
+                        detail.name,
                         if args.submit { " and submit" } else { "" }
                     ),
                     raw_arguments: &arguments,
-                    approval_already_claimed,
+                    approval,
                 },
             )
             .await?
@@ -2430,16 +2648,7 @@ async fn agent_call_inner(
         "browser_press" => {
             let args: BrowserPressArgs = serde_json::from_value(arguments.clone())
                 .map_err(|e| format!("bad arguments: {e}"))?;
-            let session = state
-                .browser
-                .manager()
-                .get_session(context.company_id.as_str())
-                .await
-                .ok_or_else(|| "No active browser session. Call browser_open first.".to_owned())?;
-            let tab = session
-                .tab_by_id_or_active(args.tab_id.as_deref())
-                .await
-                .map_err(|e| e.to_string())?;
+            let (session, tab) = action_target(state, context, args.tab_id.as_deref()).await?;
             let action = if args.submit == Some(true) {
                 BrowserActionKind::SubmitForm
             } else {
@@ -2456,7 +2665,7 @@ async fn agent_call_inner(
                     target_url: Some(tab.url.clone()),
                     description: format!("press key {}", args.key),
                     raw_arguments: &arguments,
-                    approval_already_claimed,
+                    approval,
                 },
             )
             .await?
@@ -2480,16 +2689,14 @@ async fn agent_call_inner(
         "browser_select" => {
             let args: BrowserSelectArgs = serde_json::from_value(arguments.clone())
                 .map_err(|e| format!("bad arguments: {e}"))?;
-            let session = state
-                .browser
-                .manager()
-                .get_session(context.company_id.as_str())
-                .await
-                .ok_or_else(|| "No active browser session. Call browser_open first.".to_owned())?;
-            let tab = session
-                .tab_by_id_or_active(args.tab_id.as_deref())
-                .await
-                .map_err(|e| e.to_string())?;
+            let (session, tab, detail) = element_target(
+                state,
+                context,
+                args.tab_id.as_deref(),
+                &args.ref_id,
+                approval,
+            )
+            .await?;
             if let Some(wait_msg) = enforce_governance(
                 state,
                 context,
@@ -2499,9 +2706,9 @@ async fn agent_call_inner(
                     tool_name: name,
                     action: BrowserActionKind::SelectOption,
                     target_url: Some(tab.url.clone()),
-                    description: format!("select option on {}", args.ref_id),
+                    description: format!("select option on {} {:?}", detail.role, detail.name),
                     raw_arguments: &arguments,
-                    approval_already_claimed,
+                    approval,
                 },
             )
             .await?
@@ -2604,7 +2811,12 @@ async fn agent_call_inner(
                 .get_session(context.company_id.as_str())
                 .await
                 .ok_or_else(|| "No active browser session. Call browser_open first.".to_owned())?;
-            let export = session.export_diagnostics().await;
+            let mut export = session.export_diagnostics().await;
+            // Diagnostics outlive closed tabs. Tab IDs are unique for this Chromium session.
+            let visible = |id: &str| export.tabs.iter().any(|tab| tab.tab_id == id);
+            export.console.retain(|entry| visible(&entry.tab_id));
+            export.failed_network.retain(|entry| visible(&entry.tab_id));
+            export.policy_events.retain(|entry| visible(&entry.tab_id));
             state.browser.note_activity(&context.company_id).await;
             if args.export_trace {
                 let framed = export.to_framed_json();
@@ -2802,6 +3014,9 @@ async fn tool_screenshot(
     context: &RunContext,
     args: BrowserScreenshotArgs,
 ) -> Result<String, String> {
+    if args.task_id.is_some() && args.task_id != context.task_id {
+        return Err("A screenshot can only go to this run's task.".into());
+    }
     let session = state
         .browser
         .manager()
@@ -2823,7 +3038,7 @@ async fn tool_screenshot(
     let Some(task_id) = task_id else {
         return Ok(json!({
             "attached": false,
-            "note": "No task_id in run context; pass task_id to persist the screenshot as an attachment.",
+            "note": "This run has no task to attach the screenshot to.",
             "tab_id": tab.tab_id,
             "url": captured.url,
             "title": captured.title,
@@ -2942,6 +3157,9 @@ async fn tool_request_takeover(
     context: &RunContext,
     args: BrowserRequestTakeoverArgs,
 ) -> Result<String, String> {
+    if args.task_id.is_some() && args.task_id != context.task_id {
+        return Err("Request browser takeover only for this run's task.".into());
+    }
     let reason = args.reason.trim().to_owned();
     if reason.is_empty() {
         return Err("reason is required for browser_request_takeover".to_owned());
