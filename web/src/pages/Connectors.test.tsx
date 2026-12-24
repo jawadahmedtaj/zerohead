@@ -12,6 +12,8 @@ import type {
 } from "../api/types";
 import { ExternalActionCard } from "../components/connectors/ExternalActionCard";
 import { AgentConnectorsCard } from "../components/connectors/AgentConnectorsCard";
+import { approvalAsk } from "../lib/approvals";
+import { externalLine } from "../lib/connectors";
 import { ADA, renderInShell, RpcFailure } from "../test/harness";
 import { ApprovalDetailPage } from "./ApprovalDetailPage";
 import { ApprovalsPage } from "./ApprovalsPage";

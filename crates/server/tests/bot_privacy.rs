@@ -4,7 +4,6 @@
 
 mod common;
 #[path = "../../connectors/tests/standin/mod.rs"]
-#[allow(dead_code)]
 mod standin;
 
 use std::collections::BTreeMap;
@@ -802,7 +801,7 @@ async fn words_leave_a_thread_only_as_the_owner_saw_them() {
     assert_eq!(comments(&w).last().unwrap().1, "Ada was here");
 
     // Nothing changes in the main chat.
-    let direct = json!({"kind": "note", "title": "The rest"});
+    let direct = json!({"kind": "note", "title": "The rest", "task_id": plain});
     let sent = w.tool(&in_main.token, "report_up", direct).await;
     assert!(sent.unwrap().starts_with("Reported to Boss"));
     let comment = json!({"task_id": plain, "body": "From the main chat"});

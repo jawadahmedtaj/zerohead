@@ -237,7 +237,7 @@ impl Caller<'_> {
         let Some(chat) = self.own_chat()? else {
             return Ok(());
         };
-        if self.in_chat(task, &chat.chat)? {
+        if self.context.task_id.as_ref() == Some(task) || self.in_chat(task, &chat.chat)? {
             return Ok(());
         }
         Err(

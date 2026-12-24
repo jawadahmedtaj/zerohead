@@ -328,6 +328,13 @@ async fn each_short_form_calls_its_tool() {
     assert!(said.ok && said.out.contains("\"budgets\""), "{}", said.err);
     let said = agent(session, &["skills"], "").await;
     assert!(said.ok, "{}", said.err);
+    // Ordinary work has no conversation to search.
+    let said = agent(session, &["chat-search", "tea", "--before", "9"], "").await;
+    assert!(
+        !said.ok && said.err.contains("unknown tool `chat_search`"),
+        "{}",
+        said.err
+    );
     // A run of the subordinate: `run show` and `run cancel` on it.
     let said = agent(session, &["run", "show", "no-such-run"], "").await;
     assert!(!said.ok, "{}", said.out);

@@ -4241,7 +4241,17 @@ impl Caller<'_> {
     }
 
     fn report_up(&self, args: FlagOrReportArgs) -> ToolOutcome {
-        let task_id = self.resolve_notice_task(args.task_id)?;
+        // A report of the main chat may be about any task the agent can see, as before.
+        let task_id = match args.task_id {
+            Some(task_id) => {
+                self.task_in_scope(&task_id)?;
+                if self.leaves_thread(&task_id)? {
+                    self.check_stays(&task_id)?;
+                }
+                Some(task_id)
+            }
+            None => self.default_task()?,
+        };
         let params = AgentNoticeParams {
             agent_id: self.context.agent_id.clone(),
             run_id: Some(self.context.run_id.clone()),
