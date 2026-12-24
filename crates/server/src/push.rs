@@ -13,7 +13,9 @@ use sad_web_push::{
 };
 use serde_json::json;
 use tokio::sync::broadcast;
-use zerohead_core::{AgentId, BudgetIncidentKind, DeviceId, Event, RunStatus, enum_str, now_ms};
+use zerohead_core::{
+    AgentId, BudgetIncidentKind, DeviceId, Event, Purpose, RunStatus, enum_str, now_ms,
+};
 use zerohead_engine::Published;
 use zerohead_store::{StoredSubscription, VAPID_PRIVATE_SETTING};
 
@@ -131,6 +133,8 @@ fn notice_for(state: &AppState, event: &Event) -> Option<Notice> {
             body: approval.title.clone(),
             navigate: format!("/approvals/{}", approval.id),
         }),
+        // A summary that failed takes nothing from the owner. Its chat shows it.
+        Event::RunFinished { run } if run.purpose == Some(Purpose::Summary) => None,
         Event::RunFinished { run } => {
             let (title, navigate) = match run.status {
                 RunStatus::Failed => ("Run failed", format!("/runs/{}", run.id)),

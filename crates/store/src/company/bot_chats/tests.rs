@@ -489,6 +489,7 @@ fn work_keeps_its_conversation_through_every_change_and_level() {
     let max = db.create_agent(new_agent("Max", None)).unwrap().id;
     let boss = db.create_task(new_task("Big thing", Some(&max))).unwrap();
     let (main, thread, run, work) = thread_with_work(&db, &bo);
+    let from_thread = run.clone();
     let here = (Some(thread.to_string()), Some(1));
     assert_eq!(origin(&db, "tasks", work.id.as_str()), here);
     assert_eq!(origin(&db, "runs", run.as_str()), here);
@@ -539,6 +540,7 @@ fn work_keeps_its_conversation_through_every_change_and_level() {
     // Who may see the words: the conversation itself, and the other bot that got the work.
     let see = |run: &RunId, task: &TaskId| db.sight_of_task(run, task).unwrap();
     assert_eq!(see(&run, &child.id), Sight::All);
+    assert_eq!(see(&run, &thread), Sight::State, "another bot's chat");
     assert_eq!(
         see(&run, &boss.id),
         Sight::All,
@@ -547,6 +549,7 @@ fn work_keeps_its_conversation_through_every_change_and_level() {
     db.send_chat_message(&main, "What now?").unwrap();
     let from_main = start(&db, &main);
     assert_eq!(see(&from_main, &main), Sight::All);
+    assert_eq!(see(&from_thread, &thread), Sight::All);
     for task in [&thread, &work.id, &child.id] {
         assert_eq!(see(&from_main, task), Sight::State);
     }

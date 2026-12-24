@@ -294,6 +294,9 @@ impl Engine {
     /// What a run's prompt says from memory: the bot's `memory.md`, and the relevant pages of each
     /// memory it may read. Any memory failure is logged and leaves that part out, so it never
     /// prevents a run.
+    ///
+    /// `said` is what the owner just wrote in a bot's chat. The pages are chosen by it, because a
+    /// chat that never ends would always get the same ones by its title.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn memory_brief(
         &self,
@@ -305,6 +308,7 @@ impl Engine {
         comments: &[TaskComment],
         team_memory: Option<&TeamMemory>,
         last_consumed_run_at: Option<i64>,
+        said: Option<&str>,
     ) -> Option<MemoryBrief> {
         let warn = |what: &str, error: &dyn std::fmt::Display| {
             tracing::warn!(company = %company_id, agent = %agent.id, %error, "could not {what} for a prompt");
@@ -332,6 +336,7 @@ impl Engine {
         let company = open(&MemoryScope::Company);
 
         let query = match task {
+            _ if said.is_some() => said.unwrap_or_default().to_owned(),
             Some(task) if !task.description.trim().is_empty() => {
                 format!("{}\n{}", task.title, task.description)
             }
@@ -339,7 +344,7 @@ impl Engine {
             None => String::new(),
         };
         let mut skill_query = query.clone();
-        if !comments.is_empty() {
+        if said.is_none() && !comments.is_empty() {
             let skip = comments.len().saturating_sub(5);
             for comment in &comments[skip..] {
                 if !comment.body.trim().is_empty() {

@@ -1036,6 +1036,7 @@ fn last_run_result_for_task(tx: &Transaction<'_>, task_id: &TaskId) -> Result<Op
         .query_row(
             "SELECT result_text FROM runs
              WHERE task_id = ?1 AND result_text IS NOT NULL AND trim(result_text) != ''
+               AND purpose IS NOT 'summary'
              ORDER BY COALESCE(finished_at, updated_at) DESC, created_at DESC LIMIT 1",
             [task_id.as_str()],
             |row| row.get(0),

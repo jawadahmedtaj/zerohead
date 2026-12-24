@@ -9,7 +9,9 @@ use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use zerohead_core::{AgentId, Run, RunId, RunStatus, TaskId, Wakeup, WakeupId};
 
 use super::CompanyDb;
+use super::chat_summaries::SummaryKind;
 use super::costs::budgets_have_room;
+use super::wakeups::START_KIND;
 use crate::db::get_id;
 use crate::{Result, StoreError};
 
@@ -68,10 +70,20 @@ pub struct WaitingInput {
     pub lane: RunLane,
     /// The owner wrote it in a chat or a thread himself. Only where chats are on.
     pub owner_message: bool,
+    /// It asks for a summary, and not for a reply or work.
+    pub summary: Option<SummaryKind>,
     /// `None` when nobody can say what started it. Then it never runs.
     pub root_id: Option<String>,
     /// Its start used up its runs and waits for the owner.
     pub root_held: bool,
+}
+
+impl WaitingInput {
+    /// Whether the owner is waiting for this, so it may use the place that is kept for him. The
+    /// summary a thread starts from is made between his first message and its answer.
+    pub fn for_owner(&self) -> bool {
+        self.owner_message || self.summary == Some(SummaryKind::Start)
+    }
 }
 
 /// What must still be true in the transaction that admits a run.
@@ -144,7 +156,7 @@ pub(super) fn waiting_input(conn: &Connection, wake: &str) -> Result<Option<Wait
             // An answer to a question the bot asked carries the start of that question, and it is
             // the owner's own message all the same.
             &format!(
-                "SELECT {} AS lane, r.id AS root, coalesce(r.held, 0) AS held,
+                "SELECT {} AS lane, r.id AS root, coalesce(r.held, 0) AS held, h.source_kind AS source,
                      coalesce(h.rate_class = 'owner_message' OR (h.purpose = 'chat'
                          AND h.source_kind = 'comment' AND EXISTS (SELECT 1 FROM task_comments m
                              WHERE m.id = h.source_id AND m.task_id = w.task_id
@@ -156,7 +168,13 @@ pub(super) fn waiting_input(conn: &Connection, wake: &str) -> Result<Option<Wait
             ),
             [wake],
             |row| {
+                let source: Option<String> = row.get("source")?;
                 Ok(WaitingInput {
+                    summary: match source.as_deref() {
+                        Some("summary") => Some(SummaryKind::Older),
+                        Some(START_KIND) => Some(SummaryKind::Start),
+                        _ => None,
+                    },
                     chats_on,
                     lane: RunLane::read(row.get("lane")?),
                     owner_message: chats_on && row.get("owner")?,
@@ -286,7 +304,7 @@ impl Admission<'_> {
         agent: &AgentId,
         input: &WaitingInput,
     ) -> Result<bool> {
-        if self.owner_slot && !input.owner_message {
+        if self.owner_slot && !input.for_owner() {
             return Ok(false);
         }
         let spent = if input.owner_message {

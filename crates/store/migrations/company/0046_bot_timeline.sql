@@ -301,6 +301,7 @@ FROM (
     SELECT task_id, coalesce(finished_at, updated_at), 3, iif(status = 'succeeded', 'reply', 'failure'),
            'run', id, id, origin_chat_generation, origin_chat_epoch, agent_id
     FROM runs WHERE task_id IN (SELECT task_id FROM bot_chats) AND status NOT IN ('queued', 'running')
+        AND purpose IS NOT 'summary'
     UNION ALL
     SELECT coalesce(p.task_id, r.task_id), p.created_at, 1, 'request', 'approval', p.id, p.run_id,
            r.origin_chat_generation, NULL, NULL
