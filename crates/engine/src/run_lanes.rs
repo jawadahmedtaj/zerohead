@@ -9,7 +9,7 @@ use zerohead_core::{
     AdapterKind, Agent, AgentStatus, BudgetId, CompanyId, Project, RunId, SandboxMode, Task,
     TaskId, TaskKind, Wakeup, WorkspaceMode,
 };
-use zerohead_store::{BudgetRoom, CompanyDb, LaneBlock, StoreError, WaitingInput};
+use zerohead_store::{BudgetRoom, CompanyDb, LaneBlock, StoreError, SummaryKind, WaitingInput};
 
 use crate::fallback::{Resolution, ResolvedTarget};
 use crate::scheduler::HOUR_MS;
@@ -84,7 +84,8 @@ pub enum RunWait {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Slot {
     Normal,
-    /// The one extra place, for a message the owner wrote.
+    /// The one extra place, for what the owner waits for: his message, or the summary a thread
+    /// makes before it answers his first one.
     Owner,
 }
 
@@ -137,11 +138,11 @@ fn shared_folder(db: &CompanyDb, agent: &Agent, task: Option<&Task>) -> Result<O
 }
 
 impl Engine {
-    /// The place a run would take now. The extra one is only for a message the owner wrote, only
+    /// The place a run would take now. The extra one is only for what the owner waits for, only
     /// when every normal place is taken, and there is one in the whole install. After the limit
     /// was lowered, nothing starts until the runs going are down to it. Called under `tick_lock`,
     /// where every run is added, so the answer holds until the caller has added its run.
-    pub(crate) fn slot(&self, owner_message: bool) -> Option<Slot> {
+    pub(crate) fn slot(&self, for_owner: bool) -> Option<Slot> {
         let (going, extra) = {
             let active = lock(&self.inner.active);
             let extra = active.values().filter(|run| run.owner_slot).count();
@@ -151,7 +152,7 @@ impl Engine {
         let max = self.max_runs();
         if going - extra < max {
             Some(Slot::Normal)
-        } else if owner_message && extra == 0 && going <= max {
+        } else if for_owner && extra == 0 && going <= max {
             Some(Slot::Owner)
         } else {
             None
@@ -297,10 +298,17 @@ impl Engine {
         let task = db.get_task(task_id)?;
         let check = self.check_start(company_id, &db, &agent, Some(&task), &wakeup, &input, now)?;
         Ok(Some(match check {
+            // Nobody waits an hour for the summary a thread starts from. The next pass leaves it
+            // out and answers.
+            StartCheck::Wait(RunWait::AutomaticLimit { .. })
+                if input.summary == Some(SummaryKind::Start) =>
+            {
+                RunWait::NextPass
+            }
             StartCheck::Wait(RunWait::AutomaticLimit { .. }) => RunWait::AutomaticLimit { until },
             StartCheck::Wait(why) => why,
             StartCheck::Exhausted => RunWait::NextPass,
-            StartCheck::Go { .. } if self.slot(input.owner_message).is_none() => {
+            StartCheck::Go { .. } if self.slot(input.for_owner()).is_none() => {
                 RunWait::ComputerFull {
                     max_runs: self.max_runs(),
                 }

@@ -356,7 +356,7 @@ fn chat_from_row(row: &Row<'_>) -> rusqlite::Result<BotChat> {
     })
 }
 
-fn entry_from_row(row: &Row<'_>) -> rusqlite::Result<BotChatEntry> {
+pub(super) fn entry_from_row(row: &Row<'_>) -> rusqlite::Result<BotChatEntry> {
     let kind: Option<String> = row.get("ref_type")?;
     let id: Option<String> = row.get("ref_id")?;
     Ok(BotChatEntry {
@@ -375,7 +375,7 @@ fn entry_from_row(row: &Row<'_>) -> rusqlite::Result<BotChatEntry> {
     })
 }
 
-fn chat_opt(conn: &Connection, chat: &TaskId) -> Result<Option<BotChat>> {
+pub(super) fn chat_opt(conn: &Connection, chat: &TaskId) -> Result<Option<BotChat>> {
     Ok(conn
         .query_row(
             "SELECT * FROM bot_chats WHERE task_id = ?1",
@@ -385,7 +385,7 @@ fn chat_opt(conn: &Connection, chat: &TaskId) -> Result<Option<BotChat>> {
         .optional()?)
 }
 
-fn chat_in(conn: &Connection, chat: &TaskId) -> Result<BotChat> {
+pub(super) fn chat_in(conn: &Connection, chat: &TaskId) -> Result<BotChat> {
     chat_opt(conn, chat)?
         .filter(|chat| chat.deleted_at.is_none())
         .ok_or_else(|| StoreError::NotFound(format!("chat {chat}")))
@@ -572,7 +572,7 @@ pub(super) fn adopt_task(conn: &Connection, chat: &TaskId, task: &TaskId) -> Res
 }
 
 /// Records which entries of its chat a run was started for. Admission calls it, after the run's
-/// causes are stored. An input named `entry` is `<chat>:<seq>`, for entries that point nowhere.
+/// causes are stored, and also keeps how far the chat was. An input named `entry` is `<chat>:<seq>`, for entries that point nowhere.
 pub(super) fn claim_inputs(tx: &Transaction<'_>, run: &RunId) -> Result<()> {
     for matches in [
         "e.ref_id = i.source_id AND e.ref_type =
@@ -598,6 +598,11 @@ pub(super) fn claim_inputs(tx: &Transaction<'_>, run: &RunId) -> Result<()> {
              (SELECT max(seq) FROM bot_chat_run_inputs
               WHERE run_id = ?1 AND chat_task_id = c.task_id), 0))
          WHERE task_id = (SELECT task_id FROM runs WHERE id = ?1)",
+        [run.as_str()],
+    )?;
+    tx.execute(
+        "UPDATE runs SET chat_through_seq =
+             (SELECT last_seq FROM bot_chats WHERE task_id = runs.task_id) WHERE id = ?1",
         [run.as_str()],
     )?;
     Ok(())
@@ -873,6 +878,28 @@ fn set_thread_status(
     Ok(after)
 }
 
+fn record_capture_in(
+    tx: &Transaction<'_>,
+    chat: &TaskId,
+    message: &CommentId,
+    note: &str,
+    now: i64,
+) -> Result<()> {
+    let added = tx.execute(
+        "INSERT OR IGNORE INTO bot_chat_captures
+             (chat_task_id, seq, root_id, note_path, created_at)
+         SELECT e.chat_task_id, e.seq, i.root_id, ?3, ?4 FROM bot_chat_entries e
+         JOIN wake_causes i ON i.source_kind = 'comment' AND i.source_id = e.ref_id
+         WHERE e.chat_task_id = ?1 AND e.ref_type = 'comment' AND e.ref_id = ?2
+           AND i.root_id IS NOT NULL ORDER BY i.id LIMIT 1",
+        params![chat.as_str(), message.as_str(), note, now],
+    )?;
+    if added == 0 {
+        return Err(StoreError::NotFound(format!("message {message}")));
+    }
+    Ok(())
+}
+
 /// The words around the first match, on one line.
 fn snippet(text: &str, word: &str) -> String {
     let line: Vec<char> = text
@@ -901,7 +928,10 @@ fn snippet(text: &str, word: &str) -> String {
 }
 
 impl CompanyDb {
-    fn chat_tx<T>(&self, work: impl FnOnce(&Transaction<'_>, i64) -> Result<T>) -> Result<T> {
+    pub(super) fn chat_tx<T>(
+        &self,
+        work: impl FnOnce(&Transaction<'_>, i64) -> Result<T>,
+    ) -> Result<T> {
         let mut conn = self.conn();
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let done = work(&tx, now_ms())?;
@@ -917,7 +947,8 @@ impl CompanyDb {
 
     /// Adds every chat and entry that is missing, and until chats are switched on also chooses
     /// each bot's main chat again. It can run any number of times. With `switch_on` it does so a
-    /// last time, marks everything there as read and as given to the model, and switches on.
+    /// last time, marks everything there as read, as given to the model and as not to be
+    /// summarised, and switches on. Old talk must not start runs.
     pub fn reconcile_bot_chats(&self, switch_on: bool) -> Result<Reconciled> {
         self.chat_tx(|tx, _| {
             let count = |table: &str| -> Result<i64> {
@@ -931,7 +962,8 @@ impl CompanyDb {
             tx.execute_batch(fill())?;
             if switch_on {
                 tx.execute_batch(
-                    "UPDATE bot_chats SET last_read_seq = last_seq, delivered_seq = last_seq
+                    "UPDATE bot_chats SET last_read_seq = last_seq, delivered_seq = last_seq,
+                         summary_through_seq = last_seq
                      WHERE (SELECT bot_chats_on FROM company_settings WHERE id = 1) = 0;
                      UPDATE company_settings SET bot_chats_on = 1 WHERE id = 1;",
                 )?;
@@ -1413,6 +1445,7 @@ impl CompanyDb {
             for table in [
                 "bot_chat_entries WHERE chat_task_id",
                 "bot_chat_sends WHERE task_id",
+                "chat_summaries WHERE chat_task_id",
             ] {
                 tx.execute(&format!("DELETE FROM {table} = ?1"), [id])?;
             }
@@ -1461,20 +1494,29 @@ impl CompanyDb {
     /// Keeps a captured note with the message that brought it. Only work that comes from that
     /// message gets it as its source ([`Self::capture_of_run`]).
     pub fn record_capture(&self, chat: &TaskId, message: &CommentId, note: &str) -> Result<()> {
+        self.chat_tx(|tx, now| record_capture_in(tx, chat, message, note, now))
+    }
+
+    /// Writes a captured note into a chat as the owner's message, or into a new one. Where chats
+    /// are on, the note is recorded in the same transaction, so the bot cannot start on the
+    /// message before zerohead knows that it came from a note.
+    pub fn send_captured_note(
+        &self,
+        agent: &AgentId,
+        chat: Option<&TaskId>,
+        title: &str,
+        body: &str,
+        note: &str,
+    ) -> Result<(Task, TaskComment)> {
         self.chat_tx(|tx, now| {
-            let added = tx.execute(
-                "INSERT OR IGNORE INTO bot_chat_captures
-                     (chat_task_id, seq, root_id, note_path, created_at)
-                 SELECT e.chat_task_id, e.seq, i.root_id, ?3, ?4 FROM bot_chat_entries e
-                 JOIN wake_causes i ON i.source_kind = 'comment' AND i.source_id = e.ref_id
-                 WHERE e.chat_task_id = ?1 AND e.ref_type = 'comment' AND e.ref_id = ?2
-                   AND i.root_id IS NOT NULL ORDER BY i.id LIMIT 1",
-                params![chat.as_str(), message.as_str(), note, now],
-            )?;
-            if added == 0 {
-                return Err(StoreError::NotFound(format!("message {message}")));
+            let (task, comment) = match chat {
+                Some(chat) => super::assistants::owner_message_in(tx, chat, body, None, None, now)?,
+                None => super::assistants::new_chat_in(tx, agent, body, Some(title), None, now)?,
+            };
+            if super::run_lanes::chats_on(tx)? {
+                record_capture_in(tx, &task.id, &comment.id, note, now)?;
             }
-            Ok(())
+            Ok((task, comment))
         })
     }
 
@@ -1533,7 +1575,8 @@ impl CompanyDb {
     /// Whether this run may see what is said in a task. The task's place below the agent is
     /// another question, and the caller still asks it. A task of another conversation is only its
     /// state, also for a manager and for the same bot. The bot that another bot handed the work to
-    /// sees it all. A run or task that cannot be read is an error, so nothing is shown.
+    /// sees it all. A chat itself is seen only by its own bot, also when the run of another bot came
+    /// from it. A run or task that cannot be read is an error, so nothing is shown.
     pub fn sight_of_task(&self, run: &RunId, task: &TaskId) -> Result<Sight> {
         let conn = self.conn();
         let (agent, from): (AgentId, Option<TaskId>) = conn
@@ -1567,12 +1610,14 @@ impl CompanyDb {
             // A chat always knows its conversation. One that does not is not shown.
             return Ok(if chat { Sight::State } else { Sight::All });
         };
-        let handed = !chat && assignee.as_ref() == Some(&agent) && bot.is_some_and(|b| b != agent);
-        Ok(if from.as_ref() == Some(&of) || handed {
-            Sight::All
+        let mine = assignee.as_ref() == Some(&agent);
+        let here = from.as_ref() == Some(&of);
+        let seen = if chat {
+            here && mine
         } else {
-            Sight::State
-        })
+            here || (mine && bot.is_some_and(|b| b != agent))
+        };
+        Ok(if seen { Sight::All } else { Sight::State })
     }
 
     pub fn bot(&self, agent: &AgentId) -> Result<Bot> {

@@ -17,6 +17,16 @@ mod bot_files;
 pub use bot_files::{BotFileReview, BotFileRow, BotReviewSource, BotReviewState, BotText};
 mod browser;
 mod budgets;
+mod chat_context;
+pub use chat_context::{
+    ChatForRun, ChatLine, ChatStart, OpenWork, ThreadStatus, ThreadView, WINDOW_CHARS,
+    WINDOW_MESSAGES,
+};
+mod chat_summaries;
+pub use chat_summaries::{
+    ChatSummary, RunRefusal, START_MAX_CHARS, SUMMARY_MAX_CHARS, SummaryKind, SummaryProblem,
+    SummaryState, SummaryWork,
+};
 mod connectors;
 mod costs;
 mod faults;
@@ -126,6 +136,7 @@ pub(crate) const MIGRATIONS: &[&str] = &[
     include_str!("../../migrations/company/0045_bot_files.sql"),
     bot_chats::MIGRATION,
     include_str!("../../migrations/company/0047_run_lanes.sql"),
+    include_str!("../../migrations/company/0048_chat_summaries.sql"),
 ];
 
 pub struct CompanyDb {

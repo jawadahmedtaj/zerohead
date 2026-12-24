@@ -3,8 +3,8 @@
 use rusqlite::{Connection, OptionalExtension, Row, ToSql, TransactionBehavior, params};
 use zerohead_core::model::ModelSource;
 use zerohead_core::{
-    AdapterKind, AgentId, FallbackReason, Run, RunId, RunStatus, TaskId, WakeReason, Wakeup,
-    WakeupId, enum_str, now_ms, parse_enum,
+    AdapterKind, AgentId, FallbackReason, Purpose, Run, RunId, RunStatus, TaskId, WakeReason,
+    Wakeup, WakeupId, enum_str, now_ms, parse_enum,
 };
 
 use super::CompanyDb;
@@ -489,22 +489,32 @@ impl CompanyDb {
             params![run_id.as_str(), attempted_json, wid],
         )?;
         super::bot_chats::claim_inputs(&tx, &run_id)?;
+        let summary = purpose == "summary";
+        if summary && !super::chat_summaries::claimed(&tx, wid, &run_id)? {
+            return Ok(None);
+        }
         // A failed launch can leave an unshown decision with no waiting input.
         // A pending decision (including one in a retry) still belongs to its partition.
-        tx.execute(
-            "INSERT INTO run_approvals SELECT ?1,a.id FROM approvals a
-             WHERE a.status IN ('approved','rejected') AND a.kind!='tracker_write'
-               AND a.agent_id=?2 AND a.task_id IS ?3
-               AND (EXISTS (SELECT 1 FROM wake_causes f JOIN run_approvals ra ON ra.run_id=f.parent_run_id
-                     WHERE f.wakeup_id=?4 AND f.state='claimed' AND f.origin='fallback' AND ra.approval_id=a.id)
-                 OR (a.included_in_run_id IS NULL AND NOT EXISTS (
-                   SELECT 1 FROM wake_causes c WHERE c.state='pending' AND (
-                 (c.source_kind='approval' AND c.source_id=a.id) OR
-                 EXISTS (SELECT 1 FROM legacy_decisions l WHERE l.cause_id=c.id AND l.approval_id=a.id) OR
-                 (c.origin IN ('fallback','retry') AND EXISTS (SELECT 1 FROM run_approvals ra
-                     WHERE ra.run_id=c.parent_run_id AND ra.approval_id=a.id))))))",
-            params![run_id.as_str(),wakeup.agent_id.as_str(),wakeup.task_id.as_ref().map(TaskId::as_str),wid],
-        )?;
+        // Where chats are on, a decision without a task belongs to the conversation that asked.
+        // A summary answers nobody, so it takes no decision away from the reply.
+        if !summary {
+            tx.execute(
+                "INSERT INTO run_approvals SELECT ?1,a.id FROM approvals a
+                 WHERE a.status IN ('approved','rejected') AND a.kind!='tracker_write'
+                   AND a.agent_id=?2 AND ((a.task_id IS ?3 AND (NOT ?5 OR a.task_id IS NOT NULL
+                         OR a.origin_chat_id IS (SELECT origin_chat_id FROM runs WHERE id=?1)))
+                     OR (?5 AND a.task_id IS NULL AND a.origin_chat_id=?3))
+                   AND (EXISTS (SELECT 1 FROM wake_causes f JOIN run_approvals ra ON ra.run_id=f.parent_run_id
+                         WHERE f.wakeup_id=?4 AND f.state='claimed' AND f.origin='fallback' AND ra.approval_id=a.id)
+                     OR (a.included_in_run_id IS NULL AND NOT EXISTS (
+                       SELECT 1 FROM wake_causes c WHERE c.state='pending' AND (
+                     (c.source_kind='approval' AND c.source_id=a.id) OR
+                     EXISTS (SELECT 1 FROM legacy_decisions l WHERE l.cause_id=c.id AND l.approval_id=a.id) OR
+                     (c.origin IN ('fallback','retry') AND EXISTS (SELECT 1 FROM run_approvals ra
+                         WHERE ra.run_id=c.parent_run_id AND ra.approval_id=a.id))))))",
+                params![run_id.as_str(),wakeup.agent_id.as_str(),wakeup.task_id.as_ref().map(TaskId::as_str),wid,input.chats_on],
+            )?;
+        }
         wakeups::split(&tx, wakeup, now)?;
         if final_answer
             || (bounded
@@ -536,7 +546,7 @@ impl CompanyDb {
         let mut statement = conn.prepare(
             "SELECT * FROM runs
              WHERE (?1 IS NULL OR agent_id = ?1) AND (?2 IS NULL OR task_id = ?2)
-               AND (?4 = 0 OR (status = 'failed' AND seen_at IS NULL))
+               AND (?4 = 0 OR (status = 'failed' AND seen_at IS NULL AND purpose IS NOT 'summary'))
                AND (?5 IS NULL OR status = ?5)
              ORDER BY id DESC LIMIT ?3",
         )?;
@@ -611,6 +621,7 @@ impl CompanyDb {
                  WHERE task_id = ?1
                    AND id != ?2
                    AND status IN ('succeeded', 'cancelled')
+                   AND purpose IS NOT 'summary'
                  ORDER BY id DESC
                  LIMIT 1",
                 params![task_id.as_str(), exclude_run_id.as_str()],
@@ -628,7 +639,7 @@ impl CompanyDb {
         let mut statement = conn.prepare(
             "SELECT runs.* FROM runs JOIN agents ON agents.id = runs.agent_id
              WHERE runs.task_id = ?1 AND runs.status NOT IN ('queued', 'running')
-               AND agents.trust <> 'low'
+               AND agents.trust <> 'low' AND runs.purpose IS NOT 'summary'
                AND TRIM(COALESCE(runs.result_text, ''), ' ' || char(9, 10, 13)) <> ''
              ORDER BY runs.id DESC LIMIT 1",
         )?;
@@ -887,12 +898,20 @@ impl CompanyDb {
             "UPDATE tasks SET checkout_run_id = NULL, updated_at = ?2 WHERE checkout_run_id = ?1",
             params![id.as_str(), now],
         )?;
-        let requeue_wakeup = requeue_wakeup && wakeups::retry(&tx, id, now)?;
+        let run = get_run(&tx, id)?;
+        // A summary is tried once. Only the owner asks for it again.
+        let summary = run.purpose == Some(Purpose::Summary);
+        let requeue_wakeup = requeue_wakeup && !summary && wakeups::retry(&tx, id, now)?;
         tx.execute(
             "UPDATE wakeups SET status = 'done', updated_at = ?2 WHERE run_id = ?1",
             params![id.as_str(), now],
         )?;
-        let run = get_run(&tx, id)?;
+        if summary {
+            // It is not an answer: it changes no list, asks for nothing and settles no task.
+            super::chat_summaries::settle(&tx, &run, now)?;
+            tx.commit()?;
+            return Ok((run, None));
+        }
         if super::bot_chats::was_ended(&tx, id)? {
             // Its conversation was stopped meanwhile. What it cost is recorded, and nothing else
             // comes from it. A team's task must not go on saying that somebody was asked.
@@ -915,6 +934,7 @@ impl CompanyDb {
             }
             super::inbox::record_failed_run_inbox(&tx, &run, now)?;
             super::inbox::sync_blocked_task_after_run(&tx, &run, now)?;
+            super::chat_summaries::after_reply(&tx, &run, now)?;
         }
         let comment = if settle && run.status == RunStatus::Succeeded {
             Self::auto_done_in(&tx, &run)?.map(|(_, comment)| comment)
@@ -1032,7 +1052,9 @@ impl CompanyDb {
         let mut failed_runs = Vec::with_capacity(orphans.len());
         for id in orphans {
             let run = get_run(&tx, &RunId::from(id))?;
-            if !super::bot_chats::was_ended(&tx, &run.id)? {
+            if run.purpose == Some(Purpose::Summary) {
+                super::chat_summaries::settle(&tx, &run, now)?;
+            } else if !super::bot_chats::was_ended(&tx, &run.id)? {
                 super::inbox::record_failed_run_inbox(&tx, &run, now)?;
             }
             failed_runs.push(run);

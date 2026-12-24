@@ -255,14 +255,19 @@ impl CompanyDb {
         let tx = conn
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(StoreError::from)?;
-        let task_id: Option<String> = tx
+        let (task_id, summary): (Option<String>, bool) = tx
             .query_row(
-                "SELECT task_id FROM runs WHERE id = ?1",
+                "SELECT task_id, purpose IS 'summary' FROM runs WHERE id = ?1",
                 [input.run_id.as_str()],
-                |row| row.get(0),
+                |row| Ok((row.get(0)?, row.get(1)?)),
             )
             .optional()?
             .ok_or_else(|| StoreError::NotFound(format!("run {}", input.run_id)))?;
+        if summary {
+            return Err(StoreError::Invalid(
+                "A summary is not an answer, so it takes no feedback.".into(),
+            ));
+        }
         let existing: Option<String> = tx
             .query_row(
                 "SELECT id FROM run_feedback WHERE run_id = ?1",

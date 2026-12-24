@@ -519,6 +519,20 @@ pub(crate) fn source_note_path(
         .map(str::to_owned)
 }
 
+/// The captured note this run's work comes from, where chats are on. A chat never ends, so its
+/// newest capture must not stay the source of everything said after it: only what the capture's
+/// own message caused has it. A task made straight from a capture still names its note itself.
+pub(crate) fn source_note_of_run(
+    db: &zerohead_store::CompanyDb,
+    run: &zerohead_core::RunId,
+    task: &zerohead_core::Task,
+) -> crate::Result<Option<String>> {
+    Ok(match db.capture_of_run(run)? {
+        None if task.kind != zerohead_core::TaskKind::Chat => source_note_path(task, &[]),
+        note => note,
+    })
+}
+
 /// Captures in this assistant thread, newest first. The handoff marker is
 /// always the first line, before the untrusted transcript.
 pub fn chat_capture_paths(comments: &[zerohead_core::TaskComment]) -> impl Iterator<Item = &str> {

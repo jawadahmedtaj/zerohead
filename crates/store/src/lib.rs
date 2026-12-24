@@ -57,6 +57,11 @@ pub use company::{
 };
 pub use company::{BotFileReview, BotFileRow, BotReviewSource, BotReviewState, BotText};
 pub use company::{
+    ChatForRun, ChatLine, ChatStart, ChatSummary, OpenWork, RunRefusal, START_MAX_CHARS,
+    SUMMARY_MAX_CHARS, SummaryKind, SummaryProblem, SummaryState, SummaryWork, ThreadStatus,
+    ThreadView, WINDOW_CHARS, WINDOW_MESSAGES,
+};
+pub use company::{
     IncomingTriggerEvent, NewTrigger, TRIGGER_EVENTS_KEPT_MS, TRIGGER_NOTES_PER_TASK, TriggerPatch,
     TriggerRecord, TriggerWords,
 };

@@ -2009,7 +2009,7 @@ pub(super) fn serialize_invocation(invocation: Option<&SlashInvocation>) -> Resu
         .map_err(|err| StoreError::Invalid(format!("could not serialize slash invocation: {err}")))
 }
 
-fn parse_invocation(
+pub(super) fn parse_invocation(
     raw: Option<String>,
     column: &'static str,
 ) -> rusqlite::Result<Option<SlashInvocation>> {

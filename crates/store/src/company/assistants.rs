@@ -148,7 +148,7 @@ impl CompanyDb {
                      SELECT 1 FROM runs r
                      WHERE r.task_id = t.id
                        AND r.status IN ('failed', 'timed_out')
-                       AND r.seen_at IS NULL
+                       AND r.seen_at IS NULL AND r.purpose IS NOT 'summary'
                  ) AS unseen_failed,
                  COALESCE((
                      SELECT SUM(c.cost_e7) FROM costs c
@@ -282,96 +282,11 @@ impl CompanyDb {
         title: Option<&str>,
         invocation: Option<&SlashInvocation>,
     ) -> Result<(Task, TaskComment)> {
-        let invocation_json = serialize_invocation(invocation)?;
-        let now = now_ms();
         let mut conn = self.conn();
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        ensure_active_independent_agent(&tx, agent_id)?;
-        let resolved_title = title
-            .map(str::trim)
-            .filter(|t| !t.is_empty())
-            .map(ToOwned::to_owned)
-            .unwrap_or_else(|| derive_chat_title(message));
-        let task_id = TaskId::new();
-        tx.execute(
-            "INSERT INTO tasks (id, number, title, description, status, kind, priority,
-                 project_id, assignee_agent_id, parent_task_id, created_by, created_at, updated_at,
-                 last_message_at)
-             VALUES (?1, (SELECT COALESCE(MAX(number), 0) + 1 FROM tasks), ?2, '', ?3, ?4, ?5,
-                 NULL, ?6, NULL, ?7, ?8, ?8, ?8)",
-            params![
-                task_id.as_str(),
-                resolved_title,
-                enum_str(&TaskStatus::InProgress),
-                enum_str(&TaskKind::Chat),
-                enum_str(&TaskPriority::Medium),
-                agent_id.as_str(),
-                Actor::User.to_string(),
-                now,
-            ],
-        )?;
-        insert_activity(
-            &tx,
-            &Actor::User,
-            "task.created",
-            "task",
-            task_id.as_str(),
-            json!({"title": resolved_title, "assignee_agent_id": agent_id, "kind": "chat"}),
-            now,
-        )?;
-        let comment = TaskComment {
-            id: CommentId::new(),
-            task_id: task_id.clone(),
-            author: Actor::User,
-            body: message.to_owned(),
-            invocation: invocation.cloned(),
-            created_at: now,
-        };
-        tx.execute(
-            "INSERT INTO task_comments (id, task_id, author, body, created_at, invocation_json)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-            params![
-                comment.id.as_str(),
-                task_id.as_str(),
-                Actor::User.to_string(),
-                comment.body,
-                now,
-                invocation_json,
-            ],
-        )?;
-        insert_activity(
-            &tx,
-            &Actor::User,
-            "comment.created",
-            "task",
-            task_id.as_str(),
-            json!({"comment_id": comment.id}),
-            now,
-        )?;
-        if title.is_some_and(|t| !t.trim().is_empty()) {
-            super::bot_chats::named_by_owner(&tx, &task_id)?;
-        }
-        super::roots::record_task(
-            &tx,
-            &task_id,
-            super::roots::Start::Message(&comment.id),
-            now,
-        )?;
-        insert_wakeup(
-            &tx,
-            agent_id,
-            Some(&task_id),
-            WakeReason::Comment,
-            now,
-            super::wakeups::Input::new(
-                super::roots::Start::Message(&comment.id),
-                "comment",
-                comment.id.as_str(),
-            ),
-        )?;
-        let thread = get_task(&tx, &task_id)?;
+        let made = new_chat_in(&tx, agent_id, message, title, invocation, now_ms())?;
         tx.commit()?;
-        Ok((thread, comment))
+        Ok(made)
     }
 
     /// Appends an owner message to an open chat thread, updates `last_message_at`, closes open
@@ -504,6 +419,98 @@ impl CompanyDb {
     }
 }
 
+/// The body of [`CompanyDb::create_chat_thread_with_invocation`], in a transaction the caller
+/// commits.
+pub(super) fn new_chat_in(
+    tx: &rusqlite::Transaction<'_>,
+    agent_id: &AgentId,
+    message: &str,
+    title: Option<&str>,
+    invocation: Option<&SlashInvocation>,
+    now: i64,
+) -> Result<(Task, TaskComment)> {
+    let invocation_json = serialize_invocation(invocation)?;
+    ensure_active_independent_agent(tx, agent_id)?;
+    let resolved_title = title
+        .map(str::trim)
+        .filter(|t| !t.is_empty())
+        .map(ToOwned::to_owned)
+        .unwrap_or_else(|| derive_chat_title(message));
+    let task_id = TaskId::new();
+    tx.execute(
+        "INSERT INTO tasks (id, number, title, description, status, kind, priority,
+             project_id, assignee_agent_id, parent_task_id, created_by, created_at, updated_at,
+             last_message_at)
+         VALUES (?1, (SELECT COALESCE(MAX(number), 0) + 1 FROM tasks), ?2, '', ?3, ?4, ?5,
+             NULL, ?6, NULL, ?7, ?8, ?8, ?8)",
+        params![
+            task_id.as_str(),
+            resolved_title,
+            enum_str(&TaskStatus::InProgress),
+            enum_str(&TaskKind::Chat),
+            enum_str(&TaskPriority::Medium),
+            agent_id.as_str(),
+            Actor::User.to_string(),
+            now,
+        ],
+    )?;
+    insert_activity(
+        tx,
+        &Actor::User,
+        "task.created",
+        "task",
+        task_id.as_str(),
+        json!({"title": resolved_title, "assignee_agent_id": agent_id, "kind": "chat"}),
+        now,
+    )?;
+    let comment = TaskComment {
+        id: CommentId::new(),
+        task_id: task_id.clone(),
+        author: Actor::User,
+        body: message.to_owned(),
+        invocation: invocation.cloned(),
+        created_at: now,
+    };
+    tx.execute(
+        "INSERT INTO task_comments (id, task_id, author, body, created_at, invocation_json)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+        params![
+            comment.id.as_str(),
+            task_id.as_str(),
+            Actor::User.to_string(),
+            comment.body,
+            now,
+            invocation_json,
+        ],
+    )?;
+    insert_activity(
+        tx,
+        &Actor::User,
+        "comment.created",
+        "task",
+        task_id.as_str(),
+        json!({"comment_id": comment.id}),
+        now,
+    )?;
+    if title.is_some_and(|t| !t.trim().is_empty()) {
+        super::bot_chats::named_by_owner(tx, &task_id)?;
+    }
+    super::roots::record_task(tx, &task_id, super::roots::Start::Message(&comment.id), now)?;
+    insert_wakeup(
+        tx,
+        agent_id,
+        Some(&task_id),
+        WakeReason::Comment,
+        now,
+        super::wakeups::Input::new(
+            super::roots::Start::Message(&comment.id),
+            "comment",
+            comment.id.as_str(),
+        ),
+    )?;
+    Ok((get_task(tx, &task_id)?, comment))
+}
+
 /// The one place that writes an owner's message into a chat, inside the caller's transaction.
 pub(super) fn owner_message_in(
     tx: &rusqlite::Transaction<'_>,
@@ -596,7 +603,7 @@ fn latest_thread_preview(conn: &Connection, thread_id: &TaskId) -> Result<String
     let run_reply: Option<(i64, String)> = conn
         .query_row(
             "SELECT COALESCE(finished_at, updated_at), result_text FROM runs
-             WHERE task_id = ?1 AND status = 'succeeded'
+             WHERE task_id = ?1 AND status = 'succeeded' AND purpose IS NOT 'summary'
                AND TRIM(COALESCE(result_text, ''), ' ' || char(9, 10, 13)) <> ''
              ORDER BY COALESCE(finished_at, updated_at) DESC, id DESC LIMIT 1",
             [thread_id.as_str()],

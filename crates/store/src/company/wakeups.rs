@@ -3,6 +3,10 @@ use crate::{Result, StoreError};
 use rusqlite::{Connection, OptionalExtension, params};
 use zerohead_core::{AgentId, RunId, TaskId, WakeReason, WakeupId, enum_str};
 
+/// The input that asks for the summary a thread starts from. The thread's first reply waits for it,
+/// so it goes before every other input of the thread.
+pub(super) const START_KIND: &str = "starting_summary";
+
 #[derive(Clone, Copy)]
 pub(super) struct Input<'a> {
     pub start: Start<'a>,
@@ -39,6 +43,7 @@ pub(super) fn insert(
     let Some(wake) = wake else { return Ok(false) };
     let mut line = input.start.resolve(conn, Some(agent_id), task_id, now)?;
     let mut purpose = "work";
+    let summary = matches!(input.kind, "summary" | START_KIND);
     if let Some(t) = task_id {
         let (chat, id, generation, ended): (bool, Option<String>, Option<i64>, bool) = conn
             .query_row(
@@ -56,6 +61,9 @@ pub(super) fn insert(
         };
         if chat {
             purpose = "chat";
+        }
+        if summary {
+            purpose = "summary";
         }
         if ended {
             // The owner stopped the conversation this task came from. Another task closing does
@@ -98,7 +106,8 @@ pub(super) fn insert(
     }
     let owner = matches!(input.start, Start::Message(_));
     let origin = match input.kind {
-        "intro" | "report" | "occurrence" | "approval" | "retry" | "fallback" => input.kind,
+        "intro" | "report" | "occurrence" | "approval" | "retry" | "fallback" | "summary"
+        | START_KIND => input.kind,
         _ if owner => "owner",
         _ if matches!(input.start, Start::Heartbeat(..)) => "occurrence",
         _ => &enum_str(&reason),
@@ -141,6 +150,11 @@ pub(super) fn insert(
             roots::hold(conn, Some(id), &wake)?
         }
         _ => {}
+    }
+    if purpose == "chat"
+        && let (Some(chat), Some(root)) = (task_id, &line.root)
+    {
+        super::chat_summaries::before_first_reply(conn, chat, root, now)?;
     }
     Ok(added)
 }
@@ -193,7 +207,7 @@ pub(super) fn project(db: &Connection, wake: &str) -> Result<()> {
         (SELECT c.id,c.root_id,c.origin,c.purpose,c.rate_class,c.parent_run_id,c.chain_id,c.reason,c.attempted_fallbacks,
             CASE WHEN w.cause_id IS NULL OR w.cause_id=c.id THEN w.updated_at ELSE max(w.updated_at+1,c.created_at) END
          FROM wake_causes c LEFT JOIN roots r ON r.id=c.root_id WHERE c.wakeup_id=w.id AND c.state='pending'
-         ORDER BY r.id IS NULL, r.held OR (r.bounded AND r.used>=r.allowed-1),
+         ORDER BY r.id IS NULL, c.source_kind!='starting_summary', r.held OR (r.bounded AND r.used>=r.allowed-1),
             c.origin='owner' DESC, c.attempted_fallbacks!='[]',
             CASE WHEN c.origin='owner' THEN -c.id ELSE c.id END LIMIT 1)
         WHERE w.id=? AND w.status='pending'",[wake])?;

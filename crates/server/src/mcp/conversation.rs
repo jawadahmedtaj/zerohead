@@ -11,7 +11,9 @@ use zerohead_core::{
     TaskId, TaskKind, enum_str, now_ms,
 };
 use zerohead_engine::{ApprovalAsk, Engine, RunContext};
-use zerohead_store::{AgentNoticeParams, BotChatHit, BotEntryKind, ChatSearch, ExternalRequest};
+use zerohead_store::{
+    AgentNoticeParams, BotChatHit, BotEntryKind, ChatSearch, ExternalRequest, RunCause,
+};
 
 use super::{Caller, Tool, ToolOutcome, summary};
 use crate::AppState;
@@ -44,15 +46,21 @@ pub(super) struct Offer {
     pub chat_search: bool,
 }
 
+/// Why a run gets no tools. A summary is not even told where they are, so for it this is the second
+/// lock.
+fn no_tools(cause: &RunCause) -> Option<&'static str> {
+    if cause.final_answer {
+        Some("A final answer cannot use tools.")
+    } else if cause.purpose == "summary" {
+        Some("A summary cannot use tools.")
+    } else {
+        None
+    }
+}
+
 impl Offer {
     pub async fn of(state: &AppState, context: &RunContext) -> Self {
-        let nothing = if context.cause.final_answer {
-            Some("A final answer cannot use tools.")
-        } else if context.cause.purpose == "summary" {
-            Some("A summary cannot use tools.")
-        } else {
-            None
-        };
+        let nothing = no_tools(&context.cause);
         if nothing.is_some() {
             return Self {
                 nothing,
@@ -569,3 +577,30 @@ impl Caller<'_> {
 
 const GONE: &str = "That approval was already used, or it is too old. Nothing was sent. If it is \
     still needed, send it again to ask the owner anew.";
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_summary_and_a_final_answer_have_no_tool() {
+        for (purpose, final_answer, has) in [
+            ("chat", false, true),
+            ("work", false, true),
+            ("summary", false, false),
+            ("chat", true, false),
+        ] {
+            let offer = Offer {
+                nothing: no_tools(&RunCause {
+                    purpose: purpose.into(),
+                    final_answer,
+                    ..RunCause::default()
+                }),
+                chat_search: true,
+            };
+            for tool in ["task_get", "chat_search"] {
+                assert_eq!(offer.has(tool), has, "{purpose} {final_answer} {tool}");
+            }
+        }
+    }
+}

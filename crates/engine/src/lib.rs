@@ -10,6 +10,7 @@ mod approvals;
 mod archive;
 pub mod bot_files;
 mod budgets;
+mod chat_context;
 pub mod fallback;
 mod harness;
 pub mod hiring;

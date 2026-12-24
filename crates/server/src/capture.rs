@@ -883,12 +883,12 @@ pub(crate) fn capture_create(
         );
         match run_handoff(
             state,
-            &db,
             &p.company_id,
             handoff_agent.as_ref(),
             handoff_mode,
             &title,
             &body,
+            &written.note_path,
         ) {
             Ok(id) => (Some(id), None),
             Err(err) => {
@@ -911,45 +911,38 @@ pub(crate) fn capture_create(
 
 fn run_handoff(
     state: &AppState,
-    db: &zerohead_store::CompanyDb,
     company_id: &CompanyId,
     agent: Option<&zerohead_core::Agent>,
     handoff_mode: CaptureHandoffMode,
     title: &str,
     body: &str,
+    note_path: &str,
 ) -> Result<TaskId, String> {
     if let Some(agent) = agent
         && agent.independent
         && handoff_mode == CaptureHandoffMode::AssistantThread
     {
+        let db = state.store.company(company_id).map_err(|e| e.to_string())?;
         let existing = db
             .list_chat_threads(Some(&agent.id), false)
             .map_err(|e| e.to_string())?;
-        if let Some(summary) = existing.first() {
-            let (thread, comment) = db
-                .send_chat_message(&summary.id, body)
-                .map_err(|e| e.to_string())?;
-            let id = thread.id.clone();
-            state
-                .engine
-                .publish(company_id, Event::TaskUpdated { task: thread });
-            state
-                .engine
-                .publish(company_id, Event::CommentCreated { comment });
-            Ok(id)
-        } else {
-            let (thread, comment) = db
-                .create_chat_thread(&agent.id, body, Some(title))
-                .map_err(|e| e.to_string())?;
-            let id = thread.id.clone();
-            state
-                .engine
-                .publish(company_id, Event::TaskCreated { task: thread });
-            state
-                .engine
-                .publish(company_id, Event::CommentCreated { comment });
-            Ok(id)
-        }
+        let thread = existing.first().map(|summary| &summary.id);
+        let (task, comment) = db
+            .send_captured_note(&agent.id, thread, title, body, note_path)
+            .map_err(|e| e.to_string())?;
+        let id = task.id.clone();
+        state.engine.publish(
+            company_id,
+            if thread.is_some() {
+                Event::TaskUpdated { task }
+            } else {
+                Event::TaskCreated { task }
+            },
+        );
+        state
+            .engine
+            .publish(company_id, Event::CommentCreated { comment });
+        Ok(id)
     } else {
         let new_task = NewTask {
             title: title.to_owned(),

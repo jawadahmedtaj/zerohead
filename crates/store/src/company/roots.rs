@@ -34,7 +34,7 @@ impl RunRoot {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct RunCause {
     pub root_id: String,
     pub origin: String,
@@ -58,6 +58,8 @@ pub(super) enum Start<'a> {
     Run(&'a RunId),
     Request(&'a RunId),
     TaskEdge(&'a TaskId),
+    /// A start that exists already, by its ID.
+    Root(&'a str),
     Unknown,
 }
 
@@ -116,6 +118,12 @@ impl Start<'_> {
                 )
                 .optional()?
                 .unwrap_or_default()),
+            Self::Root(id) => {
+                return Ok(Lineage {
+                    root: Some(id.to_owned()),
+                    ..Default::default()
+                });
+            }
             Self::Unknown => return Ok(Lineage::default()),
             Self::OwnerTask => (
                 "owner_task",

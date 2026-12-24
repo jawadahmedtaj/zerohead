@@ -9,13 +9,17 @@ use serde_json::json;
 use tokio::sync::mpsc::{self, Receiver};
 use tokio_util::sync::CancellationToken;
 use zerohead_core::{
-    Actor, Agent, AgentId, AgentStatus, AgentTrust, Approval, CompanyId, Event, Project, Run,
-    RunEvent, RunId, RunOutcome, RunStatus, SandboxMode, SkillScope, Task, now_ms,
+    Actor, Agent, AgentId, AgentStatus, AgentTrust, Approval, CompanyId, Event, Project, Purpose,
+    Run, RunEvent, RunId, RunOutcome, RunStatus, SandboxMode, SkillScope, Task, now_ms,
 };
-use zerohead_runner::{CancelHandle, McpEndpoint, RunHandle, RunSpec};
-use zerohead_store::{Admission, CompanyDb, RunFinish, RunTargetInfo, new_token};
+use zerohead_runner::{CancelHandle, McpEndpoint, RunHandle, RunPolicy, RunSpec, RunnerError};
+use zerohead_store::{
+    Admission, CompanyDb, RunFinish, RunRefusal, RunTargetInfo, StoredAttachment, SummaryKind,
+    SummaryProblem, new_token,
+};
 
 use crate::agent_config;
+use crate::chat_context;
 use crate::fallback::{Resolution, ResolvedTarget};
 use crate::memory::truncate_chars;
 use crate::prompt::{self, LastRun, PROMPT_LAST_RUN_MAX_CHARS, TaskBrief};
@@ -50,6 +54,35 @@ struct Planned {
     disable_slash_commands: bool,
     /// Invoked skill to log once the adapter actually starts (never before launch succeeds).
     invoked_skill_ref: Option<(String, SkillScope)>,
+    /// What the run may do besides writing.
+    policy: RunPolicy,
+}
+
+/// What [`Engine::brief`] works out for a run.
+struct Brief {
+    prompt: String,
+    /// The working folder, or why there is none.
+    cwd: std::result::Result<PathBuf, String>,
+    worktree_target: Option<(Project, Task)>,
+    sandbox_project: Option<Project>,
+    disable_slash_commands: bool,
+    invoked_skill_ref: Option<(String, SkillScope)>,
+    policy: RunPolicy,
+}
+
+/// Why no agent was started.
+struct StartError {
+    words: String,
+    refusal: Option<RunRefusal>,
+}
+
+impl From<String> for StartError {
+    fn from(words: String) -> Self {
+        Self {
+            words,
+            refusal: None,
+        }
+    }
 }
 
 impl Engine {
@@ -540,12 +573,26 @@ impl Engine {
             let Some(input) = db.waiting_input(&wakeup.id)? else {
                 continue;
             };
-            let Some(slot) = self.slot(input.owner_message) else {
+            let Some(slot) = self.slot(input.for_owner()) else {
                 continue;
             };
             let check =
                 self.check_start(company_id, db, &agent, task.as_ref(), &wakeup, &input, now);
+            if let Some(kind) = input.summary
+                && let Some(problem) = summary_problem(kind, &check)
+            {
+                // It ends here, without a run. A reply that waited for it is next.
+                db.skip_summary(&wakeup.id, problem)?;
+                self.inner.wake_scheduler.notify_one();
+                continue;
+            }
             let (target, folder) = match check {
+                Ok(StartCheck::Go { target, .. })
+                    if input.summary.is_some() && !can_summarise(target.adapter) =>
+                {
+                    // Only the bot's fallback tool cannot. Its own one is back later.
+                    continue;
+                }
                 Ok(StartCheck::Go { target, folder }) => (*target, folder),
                 Ok(StartCheck::Wait(why)) => {
                     self.note_wait(company_id, db, &agent, &why, now);
@@ -687,15 +734,29 @@ impl Engine {
                     continue;
                 }
             };
-            match self.brief(&mut context, db, &agent, target.adapter, task, &notes) {
-                Ok((
+            let brief = if input.summary.is_some() {
+                self.summary_brief(&context, db, &agent, target.adapter)
+            } else {
+                self.brief(
+                    &mut context,
+                    db,
+                    &agent,
+                    target.adapter,
+                    task,
+                    &notes,
+                    chats_on,
+                )
+            };
+            match brief {
+                Ok(Brief {
                     prompt,
                     cwd,
                     worktree_target,
                     sandbox_project,
                     disable_slash_commands,
                     invoked_skill_ref,
-                )) => {
+                    policy,
+                }) => {
                     // What the run is, for its tools. It has its folder once that is ready.
                     if let Some(active) = lock(&self.inner.active).get_mut(&context.run_id) {
                         active.context = context.clone();
@@ -716,6 +777,7 @@ impl Engine {
                         sandbox_project,
                         disable_slash_commands,
                         invoked_skill_ref,
+                        policy,
                     });
                 }
                 // The run is already claimed, so it must not be left queued.
@@ -755,8 +817,55 @@ impl Engine {
         }
     }
 
+    /// What the run of a summary gets: the messages, and nothing of the bot's own.
+    fn summary_brief(
+        &self,
+        context: &RunContext,
+        db: &CompanyDb,
+        agent: &Agent,
+        adapter: zerohead_core::AdapterKind,
+    ) -> Result<Brief> {
+        let work = db.summary_work(&context.run_id)?;
+        let Some(prompt) = chat_context::summary_prompt(db, &work, adapter) else {
+            db.refuse_run(&context.run_id, RunRefusal::PromptTooLong)?;
+            return Err(EngineError::Invalid(
+                "The messages are too long for a summary.".into(),
+            ));
+        };
+        Ok(Brief {
+            prompt,
+            // The runner makes an empty folder of its own for it.
+            cwd: self.own_folder(context, agent),
+            worktree_target: None,
+            sandbox_project: None,
+            disable_slash_commands: true,
+            invoked_skill_ref: None,
+            policy: RunPolicy::Summary,
+        })
+    }
+
+    /// The folder an agent works in without a project, and each of its threads in one under it.
+    /// The name is the thread's ID from the database.
+    fn own_folder(
+        &self,
+        context: &RunContext,
+        agent: &Agent,
+    ) -> std::result::Result<PathBuf, String> {
+        let company_dir = self.inner.store.company_dir(&context.company_id);
+        let mut folder = company_dir.join("agents").join(agent.id.as_str());
+        if let Some(thread) = &context.thread {
+            folder = folder
+                .join("threads")
+                .join(zerohead_memory::ThreadIdentity::thread_id(thread));
+        }
+        match std::fs::create_dir_all(&folder) {
+            Ok(()) => Ok(folder),
+            Err(error) => Err(format!("could not create {}: {error}", folder.display())),
+        }
+    }
+
     /// The prompt, working folder, optional worktree target, and invoked-skill metadata for a run.
-    #[allow(clippy::type_complexity, clippy::too_many_arguments)]
+    #[allow(clippy::too_many_arguments)]
     fn brief(
         &self,
         context: &mut RunContext,
@@ -765,14 +874,8 @@ impl Engine {
         effective_adapter: zerohead_core::AdapterKind,
         task: Option<Task>,
         approvals: &[Approval],
-    ) -> Result<(
-        String,
-        std::result::Result<PathBuf, String>,
-        Option<(Project, Task)>,
-        Option<Project>,
-        bool,
-        Option<(String, SkillScope)>,
-    )> {
+        chats_on: bool,
+    ) -> Result<Brief> {
         let company_id = &context.company_id;
         let run_id = &context.run_id;
         let project = match task.as_ref().and_then(|task| task.project_id.as_ref()) {
@@ -804,28 +907,30 @@ impl Engine {
                     }
                 }
             }
-            // Without a project the agent works in its own folder, and each of its threads in one
-            // under it. The name is the thread's ID from the database.
-            None => {
-                let company_dir = self.inner.store.company_dir(company_id);
-                let mut folder = company_dir.join("agents").join(agent.id.as_str());
-                if let Some(thread) = &context.thread {
-                    folder = folder
-                        .join("threads")
-                        .join(zerohead_memory::ThreadIdentity::thread_id(thread));
-                }
-                match std::fs::create_dir_all(&folder) {
-                    Ok(()) => Ok(folder),
-                    Err(error) => Err(format!("could not create {}: {error}", folder.display())),
-                }
+            // Without a project the agent works in its own folder.
+            None => self.own_folder(context, agent),
+        };
+        let talk = match &task {
+            Some(task) if chats_on && task.kind == zerohead_core::TaskKind::Chat => {
+                Some(db.chat_for_run(run_id)?)
             }
+            _ => None,
         };
         let brief = match task {
             Some(task) => {
-                let comments = db.prompt_comments(&task.id)?;
-                context.source_note_path = crate::action_policy::source_note_path(&task, &comments);
+                // With chats on a bot is given its chat by the entries, and a captured note
+                // belongs only to the work its message caused.
+                let comments = match &talk {
+                    Some(talk) => chat_context::commands(talk),
+                    None => db.prompt_comments(&task.id)?,
+                };
+                context.source_note_path = if chats_on {
+                    crate::action_policy::source_note_of_run(db, run_id, &task)?
+                } else {
+                    crate::action_policy::source_note_path(&task, &comments)
+                };
                 let is_chat = task.kind == zerohead_core::TaskKind::Chat;
-                let chat_turns = if is_chat {
+                let chat_turns = if is_chat && talk.is_none() {
                     build_chat_turns(db, &task.id, &agent.id, &comments)
                 } else {
                     Vec::new()
@@ -833,8 +938,12 @@ impl Engine {
                 let sandboxed = project
                     .as_ref()
                     .is_some_and(|project| project.sandbox_mode != SandboxMode::Local);
+                let files = match &talk {
+                    Some(_) => db.chat_files_for_run(run_id)?,
+                    None => db.list_attachments(&task.id, None)?,
+                };
                 let task_attachments =
-                    load_task_attachments(self, company_id, db, &task.id, sandboxed)?;
+                    load_task_attachments(self, company_id, db, files, sandboxed);
                 Some(TaskBrief {
                     comments,
                     blockers: if is_chat {
@@ -870,9 +979,15 @@ impl Engine {
                 None
             }
         };
-        let last_consumed_run_at = brief
-            .as_ref()
-            .and_then(|b| db.last_consumed_run_at(&b.task.id, run_id).ok().flatten());
+        let said = talk.as_ref().map(chat_context::what_was_said);
+        let last_consumed_run_at = if talk.is_some() {
+            // The run has its own messages and no others, so none of their commands is used up.
+            Some(i64::MIN)
+        } else {
+            brief
+                .as_ref()
+                .and_then(|b| db.last_consumed_run_at(&b.task.id, run_id).ok().flatten())
+        };
         let memory = self.memory_brief(
             company_id,
             db,
@@ -882,6 +997,7 @@ impl Engine {
             brief.as_ref().map_or(&[], |b| b.comments.as_slice()),
             team_memory.as_ref(),
             last_consumed_run_at,
+            said.as_deref(),
         );
         let invoked_skill_ref = memory.as_ref().and_then(|m| m.invoked_skill_ref.clone());
         let disable_slash_commands = memory.as_ref().is_some_and(|m| m.invoked_skill.is_some());
@@ -890,6 +1006,54 @@ impl Engine {
         let connectors = db
             .effective_connector_grants(Some(&agent.id))
             .is_ok_and(|grants| !grants.is_empty());
+        let notes = context.thread.as_ref().map_or_else(String::new, |thread| {
+            self.thread_notes(company_id, &agent.id, thread)
+                .unwrap_or_else(|error| {
+                    tracing::warn!(%error, agent = %agent.id, "could not read the notes of a thread");
+                    String::new()
+                })
+        });
+        if let (Some(talk), Some(brief)) = (&talk, &brief) {
+            let main = talk.chat.is_main;
+            let (threads, work) = if main {
+                (
+                    self.threads_for_prompt(company_id, db, talk)?,
+                    Self::work_for_prompt(db, talk)?,
+                )
+            } else {
+                (Vec::new(), Vec::new())
+            };
+            // Only a new bot's introduction has one. It is over when older messages are.
+            let new = talk.chat.generation == 1 && !talk.left_out && talk.chat.summary.is_none();
+            let prompt = chat_context::Conversation {
+                agent,
+                read: talk,
+                about: if new { &brief.task.description } else { "" },
+                approvals,
+                memory: memory.as_ref(),
+                connectors,
+                notes: &notes,
+                files: &brief.task_attachments,
+                work: &work,
+                threads: &threads,
+            }
+            .prompt(db, effective_adapter);
+            let Some(prompt) = prompt else {
+                db.refuse_run(run_id, RunRefusal::PromptTooLong)?;
+                return Err(EngineError::Invalid(chat_context::too_long(
+                    effective_adapter,
+                )));
+            };
+            return Ok(Brief {
+                prompt,
+                cwd,
+                worktree_target,
+                sandbox_project: project,
+                disable_slash_commands,
+                invoked_skill_ref,
+                policy: RunPolicy::Normal,
+            });
+        }
         // The teams it is the agent above of (`plan/22`), so it knows whom it may move. Read
         // once per run; a failure leaves the section out, never fails the run.
         let teams = team_briefs(db, &agent.id).unwrap_or_default();
@@ -910,24 +1074,28 @@ impl Engine {
         let full_subagent_control = db
             .effective_full_subagent_control(&agent.id)
             .unwrap_or(false);
-        Ok((
-            prompt::build_with_managing(
-                agent,
-                brief.as_ref(),
-                approvals,
-                memory.as_ref(),
-                connectors,
-                &teams,
-                has_reports,
-                &attached_projects,
-                full_subagent_control,
-            ),
+        let mut prompt = prompt::build_with_managing(
+            agent,
+            brief.as_ref(),
+            approvals,
+            memory.as_ref(),
+            connectors,
+            &teams,
+            has_reports,
+            &attached_projects,
+            full_subagent_control,
+        );
+        // Work a thread made. There is none while chats are off.
+        prompt::thread_notes_section(&mut prompt, &notes);
+        Ok(Brief {
+            prompt,
             cwd,
             worktree_target,
-            project,
+            sandbox_project: project,
             disable_slash_commands,
             invoked_skill_ref,
-        ))
+            policy: RunPolicy::Normal,
+        })
     }
 
     /// Starts the agent and a thread that pumps its events.
@@ -946,6 +1114,7 @@ impl Engine {
             sandbox_project,
             disable_slash_commands,
             invoked_skill_ref,
+            policy,
         } = planned;
         let mut worktree_branch: Option<String> = None;
         // Prepare or reuse per-task git worktree off the async threads, before `start_adapter`
@@ -1136,12 +1305,20 @@ impl Engine {
                             mcp_url_override,
                             run_env,
                             time_limit,
+                            policy,
                         )
                         .await
                 })
                 .await;
                 match start {
-                    Ok(result) => result.map_err(|error| (RunOutcome::Failed, error)),
+                    Ok(Err(StartError {
+                        words,
+                        refusal: Some(why),
+                    })) => {
+                        self.keep_refusal(&context, why).await;
+                        Err((RunOutcome::Failed, words))
+                    }
+                    Ok(result) => result.map_err(|error| (RunOutcome::Failed, error.words)),
                     Err(error) => {
                         // A panicking adapter may have partially started work. Revoke the token
                         // and run the normal durable failure path; the run's cancel handle is
@@ -1255,6 +1432,18 @@ impl Engine {
         }
     }
 
+    async fn keep_refusal(&self, context: &RunContext, why: RunRefusal) {
+        let (engine, context) = (self.clone(), context.clone());
+        let kept = tokio::task::spawn_blocking(move || {
+            let db = engine.inner.store.company(&context.company_id)?;
+            db.refuse_run(&context.run_id, why)
+        })
+        .await;
+        if !matches!(kept, Ok(Ok(()))) {
+            tracing::error!("could not keep why no agent was started");
+        }
+    }
+
     #[allow(clippy::too_many_arguments)]
     async fn start_adapter(
         &self,
@@ -1268,7 +1457,8 @@ impl Engine {
         mcp_url_override: Option<String>,
         run_env: Option<zerohead_runner::env::RunEnvironment>,
         timeout: Duration,
-    ) -> std::result::Result<RunHandle, String> {
+        policy: RunPolicy,
+    ) -> std::result::Result<RunHandle, StartError> {
         let config = &self.inner.config;
         let saved = &target.config;
         let adapter = (config.adapters)(target.adapter)
@@ -1343,7 +1533,9 @@ impl Engine {
                 }
             }
         }
-        if let Some(program) = &config.zerohead_bin {
+        if let Some(program) = &config.zerohead_bin
+            && policy != RunPolicy::Summary
+        {
             env.push((
                 zerohead_runner::BIN_VAR.to_owned(),
                 program.to_string_lossy().into_owned(),
@@ -1359,18 +1551,24 @@ impl Engine {
             cwd,
             prompt,
             system_append: None,
+            // A summary has no tools, so it gets no way to call any.
             mcp: mcp_url_override
                 .or_else(|| config.mcp_url.clone())
+                .filter(|_| policy != RunPolicy::Summary)
                 .map(|url| McpEndpoint { url, token }),
             env,
             resume_session: None,
             timeout,
-            policy: zerohead_runner::RunPolicy::Normal,
+            policy,
         };
         adapter
             .start_in_environment(spec, run_env)
             .await
-            .map_err(|error| agent_config::redact(&error.to_string(), &run_config_for_errors))
+            .map_err(|error| StartError {
+                refusal: matches!(error, RunnerError::PolicyUnsupported { .. })
+                    .then_some(RunRefusal::ToolUnsupported),
+                words: agent_config::redact(&error.to_string(), &run_config_for_errors),
+            })
     }
 
     /// Runs on a blocking thread for the life of the run.
@@ -1594,7 +1792,8 @@ impl Engine {
         // place and we can decide whether to hand off the wakeup to the next fallback target.
         // HTTP and Process adapters are never classified, cooled down, or usage-windowed.
         let mut requeue_wakeup = false;
-        if crate::fallback::is_harness_adapter(target.adapter) {
+        let refused = db.run_refusal(&context.run_id)?.is_some();
+        if crate::fallback::is_harness_adapter(target.adapter) && !refused {
             if finish.status == RunStatus::Succeeded {
                 self.clear_auth_cooldown_for_adapter(target.adapter);
             } else if finish.status == RunStatus::Failed
@@ -1653,7 +1852,8 @@ impl Engine {
             }
         }
 
-        requeue_wakeup &= !context.cause.final_answer;
+        let summary = context.cause.purpose == "summary";
+        requeue_wakeup &= !context.cause.final_answer && !summary;
         let (run, comment) = db.finish_and_settle(&context.run_id, finish, requeue_wakeup)?;
         if let Err(error) = self.refresh_holds(&context.company_id, db, clock) {
             tracing::error!(run = %context.run_id, %error, "could not refresh budget holds after finishing run");
@@ -1661,6 +1861,10 @@ impl Engine {
         self.after_run(&context.company_id, db, &run, requeue_wakeup)?;
         if let Some(comment) = comment {
             self.publish(&context.company_id, Event::CommentCreated { comment });
+        }
+        if summary {
+            // The owner's message may have waited for it.
+            self.inner.wake_scheduler.notify_one();
         }
         self.publish_task(context, db)
     }
@@ -1689,7 +1893,8 @@ impl Engine {
             }),
         )?;
         self.publish(company_id, Event::RunFinished { run: run.clone() });
-        if requeued_for_fallback {
+        // How a summary ended is kept with it, and the chat goes on without one.
+        if requeued_for_fallback || run.purpose == Some(Purpose::Summary) {
             return Ok(());
         }
         let how = match run.status {
@@ -1961,10 +2166,9 @@ fn load_task_attachments(
     engine: &Engine,
     company_id: &CompanyId,
     db: &CompanyDb,
-    task_id: &zerohead_core::TaskId,
+    stored: Vec<StoredAttachment>,
     sandboxed: bool,
-) -> Result<Vec<prompt::PromptAttachment>> {
-    let stored = db.list_attachments(task_id, None)?;
+) -> Vec<prompt::PromptAttachment> {
     let attachments_dir = engine.inner.store.company_attachments_dir(company_id);
     let mut names: HashMap<AgentId, Option<String>> = HashMap::new();
     let mut out = Vec::with_capacity(stored.len());
@@ -1996,7 +2200,30 @@ fn load_task_attachments(
             agent_name,
         });
     }
-    Ok(out)
+    out
+}
+
+/// Whether a tool can promise a run without tools. For Pi its version decides too, which is looked
+/// at when the run starts.
+fn can_summarise(adapter: zerohead_core::AdapterKind) -> bool {
+    zerohead_runner::policy_support(adapter, RunPolicy::Summary).is_ok()
+}
+
+/// Why a summary that is next ends without a run, or `None` when it runs or waits like any input.
+fn summary_problem(kind: SummaryKind, check: &Result<StartCheck>) -> Option<SummaryProblem> {
+    match check {
+        // Older messages can wait for the bot's own tool. The owner waits for a thread's start.
+        Ok(StartCheck::Go { target, .. }) => (!can_summarise(target.adapter)
+            && (kind == SummaryKind::Start || target.fallback_index.is_none()))
+        .then_some(SummaryProblem::ToolUnsupported),
+        Ok(StartCheck::Exhausted) => Some(SummaryProblem::Failed),
+        // The bot may answer the owner although its other runs of this hour are used up. An hour
+        // without an answer would be worse than a thread that starts without a summary.
+        Ok(StartCheck::Wait(RunWait::AutomaticLimit { .. })) if kind == SummaryKind::Start => {
+            Some(SummaryProblem::HourLimit)
+        }
+        _ => None,
+    }
 }
 
 #[cfg(test)]
@@ -2508,11 +2735,12 @@ mod tests {
                 None,
                 None,
                 Duration::from_secs(60),
+                RunPolicy::Normal,
             )
             .await
             .err()
             .expect("the launch fails");
-        assert_eq!(error, crate::openrouter::MISSING_KEY);
+        assert_eq!(error.words, crate::openrouter::MISSING_KEY);
     }
 
     #[test]

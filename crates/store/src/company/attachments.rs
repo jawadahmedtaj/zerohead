@@ -367,7 +367,7 @@ fn read_company_library_row(row: &Row<'_>) -> rusqlite::Result<CompanyLibraryRow
     })
 }
 
-fn read_stored_attachment(row: &Row<'_>) -> rusqlite::Result<StoredAttachment> {
+pub(super) fn read_stored_attachment(row: &Row<'_>) -> rusqlite::Result<StoredAttachment> {
     let bytes: Option<i64> = row.get("bytes")?;
     let attachment = Attachment {
         id: get_id(row, "id")?,
