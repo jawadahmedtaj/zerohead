@@ -7,6 +7,8 @@ import {
   inboxSubtitle,
   inboxTargetLink,
   needsAnswer,
+  normalizeInboxSearchTerm,
+  normalizeInboxSearchText,
   partitionInbox,
 } from "./inbox";
 
@@ -425,5 +427,19 @@ describe("inboxBodyPreview", () => {
     expect(inboxSubtitle(1, 0)).toBe("1 needs you.");
     expect(inboxSubtitle(2, 3)).toBe("2 need you, 3 to read.");
     expect(inboxSubtitle(0, 4)).toBe("4 to read.");
+  });
+});
+
+describe("inbox search normalization", () => {
+  it("trims and case-folds search terms", () => {
+    expect(normalizeInboxSearchTerm("  Action Needed  ")).toBe("action needed");
+  });
+
+  it("drops UUID tokens from searchable text while preserving words", () => {
+    expect(
+      normalizeInboxSearchText(
+        "Review task 01a26593-a2bb-76c1-a163-b9a4dd632a28 from Ada 550e8400-e29b-41d4-a716-446655440000",
+      ),
+    ).toBe("review task from ada");
   });
 });

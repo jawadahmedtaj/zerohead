@@ -1,10 +1,10 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { ChevronRight, Columns3, List } from "lucide-react";
 import { Link, useSearchParams } from "react-router";
 import { useCreateTask, useTaskTeams, useTeams } from "../api/hooks";
 import { useApi } from "../api/provider";
 import { hasAgentProjects, hasPersonalTodos } from "../api/serverInfo";
-import type { Task, TaskStatus, Team } from "../api/types";
+import type { Task, TaskPriority, TaskStatus, Team } from "../api/types";
 import { AgentFace } from "../components/AgentFace";
 import { TasksBoard, useTaskMoves } from "../components/task/TasksBoard";
 import { TaskRow, useTaskRowFacts } from "../components/TaskRow";
@@ -13,7 +13,12 @@ import { TaskDockComposer } from "../components/TaskDockComposer";
 import { ErrorState, OfflineState } from "../components/ui";
 import { formatErrorMessage } from "../lib/errors";
 import { agentsByTeam, teamPath } from "../lib/teams";
-import { TASK_STATUS_LABELS, TASK_STATUS_ORDER } from "../lib/format";
+import {
+  TASK_PRIORITY_LABELS,
+  TASK_PRIORITY_ORDER,
+  TASK_STATUS_LABELS,
+  TASK_STATUS_ORDER,
+} from "../lib/format";
 import {
   NO_PROJECT,
   PERSONAL,
@@ -42,6 +47,9 @@ const EMPTY_WORDS: Record<TaskFilter, string> = {
   finished: "Nothing has finished yet.",
   all: "There are no tasks.",
 };
+
+type TaskHierarchyFilter = "all" | "top" | "subtasks";
+const NUMBER_LOOKUP = /^#(\d+)$/;
 
 /** The list and board share the same filters, live facts and new task draft. */
 export function TasksPage() {
@@ -73,17 +81,49 @@ export function TasksPage() {
   const [createdTask, setCreatedTask] = useState<Task | null>(null);
   const [draft, setDraft] = useState("");
   const [grouping, setGrouping] = useState<TaskGrouping>(readTaskGrouping);
+  const [moreFiltersOpen, setMoreFiltersOpen] = useState(false);
+  const [titleFilter, setTitleFilter] = useState("");
+  const [priorityFilter, setPriorityFilter] = useState<TaskPriority | "">("");
+  const [hierarchyFilter, setHierarchyFilter] = useState<TaskHierarchyFilter>("all");
   const chooseGrouping = (value: TaskGrouping) => {
     setGrouping(value);
     keepTaskGrouping(value);
   };
 
+  useEffect(() => {
+    setMoreFiltersOpen(false);
+    setTitleFilter("");
+    setPriorityFilter("");
+    setHierarchyFilter("all");
+  }, [companyId]);
+
   const allTasks = tasksQuery.data;
 
-  const narrowed = useMemo(
-    () => (allTasks ? applyExtraFilters(allTasks, extra) : []),
-    [allTasks, extra.status, extra.agent, extra.project],
-  );
+  const titleNeedle = titleFilter.trim().toLowerCase();
+  const numberLookup = titleNeedle.match(NUMBER_LOOKUP);
+  const searchedNumber = numberLookup ? Number(numberLookup[1]) : null;
+  const hasLocal = Boolean(titleNeedle || priorityFilter || hierarchyFilter !== "all");
+  const narrowed = useMemo(() => {
+    if (!allTasks) return [];
+    const scoped = applyExtraFilters(allTasks, extra);
+    return scoped.filter((task) => {
+      if (priorityFilter && task.priority !== priorityFilter) return false;
+      if (hierarchyFilter === "top" && task.parent_task_id !== null) return false;
+      if (hierarchyFilter === "subtasks" && task.parent_task_id === null) return false;
+      if (!titleNeedle) return true;
+      if (searchedNumber !== null) return task.number === searchedNumber;
+      return task.title.toLowerCase().includes(titleNeedle);
+    });
+  }, [
+    allTasks,
+    extra.status,
+    extra.agent,
+    extra.project,
+    priorityFilter,
+    hierarchyFilter,
+    titleNeedle,
+    searchedNumber,
+  ]);
   const counts = {
     total: narrowed.length,
     open: narrowed.filter(isOpenTask).length,
@@ -119,9 +159,16 @@ export function TasksPage() {
   const offline = allTasks === undefined && !tasksQuery.isError && connection.state !== "connected";
   const loading = allTasks === undefined && !tasksQuery.isError && !offline;
 
-  const sentence = allTasks ? tasksSentence(counts) : null;
+  const hasFilters = hasExtra || hasLocal;
+  useEffect(() => {
+    if (hasFilters) setMoreFiltersOpen(true);
+  }, [hasFilters]);
+
+  const filteredEmpty = Boolean(allTasks && allTasks.length > 0 && narrowed.length === 0 && hasFilters);
+  const sentence = allTasks && !filteredEmpty ? tasksSentence(counts) : null;
   let sub: string | undefined = sentence?.sub;
   if (canPersonal && allTasks?.length === 0) sub = "Add a personal todo or give a task to an agent.";
+  if (filteredEmpty) sub = undefined;
   if (loading) sub = "Loading your tasks.";
   if (offline) sub = "Not connected to zerohead yet, so there is nothing to show.";
 
@@ -170,7 +217,7 @@ export function TasksPage() {
 
   const emptyNotice = allTasks && allTasks.length > 0 && shown.length === 0 ? (
     <p className="home-note" role="status">
-      {hasExtra && narrowed.length === 0 ? "No task matches these filters." : EMPTY_WORDS[filter]}
+      {hasFilters && narrowed.length === 0 ? "No task matches these filters." : EMPTY_WORDS[filter]}
     </p>
   ) : null;
 
@@ -249,12 +296,27 @@ export function TasksPage() {
             </div>
           ) : null}
 
-          <details className="more-filters" open={hasExtra || undefined}>
+          <details
+            className="more-filters"
+            open={moreFiltersOpen || undefined}
+            onToggle={(e) => setMoreFiltersOpen(e.currentTarget.open)}
+          >
             <summary>
               <ChevronRight className="fold-icon" aria-hidden="true" />
-              More filters{hasExtra ? " (on)" : ""}
+              More filters{hasFilters ? " (on)" : ""}
             </summary>
             <div className="more-filters-body">
+              <label>
+                <span>Title or #number</span>
+                <input
+                  className="inbox-filter-input"
+                  aria-label="Filter by title or number"
+                  type="search"
+                  value={titleFilter}
+                  onChange={(e) => setTitleFilter(e.target.value)}
+                  placeholder="Title or #42"
+                />
+              </label>
               <label>
                 <span>Status</span>
                 <select
@@ -266,6 +328,21 @@ export function TasksPage() {
                   {TASK_STATUS_ORDER.map((s) => (
                     <option key={s} value={s}>
                       {TASK_STATUS_LABELS[s]}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <label>
+                <span>Priority</span>
+                <select
+                  aria-label="Filter by priority"
+                  value={priorityFilter}
+                  onChange={(e) => setPriorityFilter(e.target.value as TaskPriority | "")}
+                >
+                  <option value="">Any priority</option>
+                  {TASK_PRIORITY_ORDER.map((priority) => (
+                    <option key={priority} value={priority}>
+                      {TASK_PRIORITY_LABELS[priority]}
                     </option>
                   ))}
                 </select>
@@ -303,17 +380,32 @@ export function TasksPage() {
                   ))}
                 </select>
               </label>
-              {hasExtra ? (
+              <label>
+                <span>Hierarchy</span>
+                <select
+                  aria-label="Filter by hierarchy"
+                  value={hierarchyFilter}
+                  onChange={(e) => setHierarchyFilter(e.target.value as TaskHierarchyFilter)}
+                >
+                  <option value="all">All tasks</option>
+                  <option value="top">Top-level only</option>
+                  <option value="subtasks">Subtasks only</option>
+                </select>
+              </label>
+              {hasFilters ? (
                 <button
                   type="button"
                   className="btn btn-plain"
-                  onClick={() =>
+                  onClick={() => {
+                    setTitleFilter("");
+                    setPriorityFilter("");
+                    setHierarchyFilter("all");
                     search((next) => {
                       next.delete("status");
                       next.delete("agent");
                       next.delete("project");
-                    }, true)
-                  }
+                    }, true);
+                  }}
                 >
                   Clear filters
                 </button>

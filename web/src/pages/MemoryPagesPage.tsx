@@ -1,19 +1,21 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Link } from "react-router";
-import { useKnownAgents, useMemoryPages, useMemoryProposals, useMemorySearch } from "../api/hooks";
+import { useKnownAgents, useMemoryPages, useMemoryProposals, useMemorySearch, useTeams } from "../api/hooks";
 import { useApi } from "../api/provider";
-import { hasSkills } from "../api/serverInfo";
+import { hasSkills, hasTeamMemory } from "../api/serverInfo";
+import type { Agent, AgentId, CompanyId, MemoryAuthor, MemoryPageInfo, Team } from "../api/types";
 import { ErrorState, OfflineState } from "../components/ui";
 import { agoWords, asSentence, proposalTitle } from "../lib/agentsState";
 import { formatErrorMessage } from "../lib/errors";
 import {
+  MEMORY_FOLDERS,
   PAGES_SHOWN,
-  formatMemoryAuthor,
   formatProposalAuthor,
   memoryPageHref,
   memorySentence,
   pagesByRecency,
 } from "../lib/memory";
+import { teamPath } from "../lib/teams";
 import { useNow } from "../lib/useNow";
 import { memoryName, memoryReaders, readOnlyNote, useMemoryScope } from "../lib/memoryScope";
 import { SearchSnippet } from "../components/memory/SearchSnippet";
@@ -22,15 +24,129 @@ import { useMemoryPathWords } from "../lib/useMemoryPathWords";
 const DEBOUNCE_MS = 250;
 const SLIPS_SHOWN = 3;
 
+const OTHER_FOLDER = "other";
+const UNKNOWN_TEAM = "teams";
+const UNKNOWN_EDITOR = "unknown";
+
+type PageSort = "recent" | "title";
+
+interface BrowseOption {
+  /** What a page is matched on. It may hold an ID, so it never reaches the screen. */
+  key: string;
+  /** What the menu shows and uses as its value: unique among the options. */
+  label: string;
+}
+
+/** The folder a page is browsed under: a known folder, a known team's, or a shared fallback. */
+function folderOf(path: string, teams: readonly Team[]): BrowseOption {
+  const [top, next, ...rest] = path.split("/");
+  if (top === "teams" && next && rest.length > 0) {
+    const team = teams.find((t) => t.id === next);
+    return team
+      ? { key: `teams/${team.id}`, label: `Team: ${teamPath(team, teams)}` }
+      : { key: UNKNOWN_TEAM, label: "Unknown team" };
+  }
+  const folder = next === undefined ? undefined : MEMORY_FOLDERS.find((f) => f.id === top);
+  return folder ? { key: folder.id, label: folder.title } : { key: OTHER_FOLDER, label: "Other" };
+}
+
+/** Who last changed a page. An editor with no readable name is unknown, never an ID. */
+function editorOf(
+  author: MemoryAuthor | null | undefined,
+  agentsById: ReadonlyMap<AgentId, Agent>,
+): BrowseOption {
+  const unknown = { key: UNKNOWN_EDITOR, label: "Unknown editor" };
+  if (!author) return unknown;
+  if (author.id === "user") return { key: author.id, label: "You" };
+  if (author.id === "system") return { key: author.id, label: "zerohead" };
+  const id = author.id.replace(/^agent:/, "");
+  const name = (agentsById.get(id)?.name ?? author.name).trim();
+  const isId =
+    (id !== "" && name.includes(id)) ||
+    name.startsWith("agent:") ||
+    /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-/i.test(name);
+  return !name || isId ? unknown : { key: author.id, label: name };
+}
+
+/** One option per key, in label order; a second option with the same name gets a number. */
+function browseOptions(found: readonly BrowseOption[]): BrowseOption[] {
+  const byKey = new Map<string, string>();
+  for (const { key, label } of found) if (!byKey.has(key)) byKey.set(key, label);
+  const used = new Set<string>();
+  return [...byKey]
+    .map(([key, label]) => ({ key, label }))
+    .sort((a, b) => a.label.localeCompare(b.label) || a.key.localeCompare(b.key))
+    .map(({ key, label }) => {
+      let unique = label;
+      for (let n = 2; used.has(unique); n += 1) unique = `${label} (${n})`;
+      used.add(unique);
+      return { key, label: unique };
+    });
+}
+
+function pagesByTitle(pages: readonly MemoryPageInfo[]): MemoryPageInfo[] {
+  return [...pages].sort(
+    (a, b) =>
+      a.title.localeCompare(b.title, undefined, { numeric: true, sensitivity: "base" }) ||
+      a.path.localeCompare(b.path),
+  );
+}
+
+function BrowseSelect({
+  label,
+  all,
+  options,
+  selected,
+  onSelect,
+  selectRef,
+}: {
+  label: string;
+  all: string;
+  options: readonly BrowseOption[];
+  selected: BrowseOption | undefined;
+  onSelect: (key: string | null) => void;
+  selectRef?: React.Ref<HTMLSelectElement>;
+}) {
+  return (
+    <label className="inbox-filter-item">
+      <span className="inbox-filter-label">{label}</span>
+      <select
+        ref={selectRef}
+        className="inbox-filter-select"
+        value={selected?.label ?? ""}
+        onChange={(e) => onSelect(options.find((o) => o.label === e.target.value)?.key ?? null)}
+      >
+        <option value="">{all}</option>
+        {options.map((option) => (
+          <option key={option.key} value={option.label}>
+            {option.label}
+          </option>
+        ))}
+      </select>
+    </label>
+  );
+}
+
 /**
  * Memory: one sentence that says its state, the proposals that wait for the owner (amber), the
  * pages newest first and a search. The change feed, search results page and the proposals'
  * review screen are one link away.
  */
 export function MemoryPagesPage() {
-  const { activeCompanyId: companyId, connection, reconnectNow } = useApi();
+  const { activeCompanyId } = useApi();
+  const { agentId } = useMemoryScope();
+  if (!activeCompanyId) return null;
+  // A new key per company and memory, so no search, filter or open list carries over.
+  return <MemoryPagesList key={`${activeCompanyId}/${agentId ?? ""}`} companyId={activeCompanyId} />;
+}
+
+function MemoryPagesList({ companyId }: { companyId: CompanyId }) {
+  const { connection, reconnectNow } = useApi();
   const pathWords = useMemoryPathWords();
   const scope = useMemoryScope();
+  const teamMemory = hasTeamMemory(connection.server);
+  // The same query `useMemoryPathWords` reads, so it asks nothing more.
+  const teamsData = useTeams(teamMemory ? companyId : null).data;
   const pagesQuery = useMemoryPages(companyId, undefined, scope.agentId);
   const proposalsQuery = useMemoryProposals(companyId, scope.agentId);
   const agentsQuery = useKnownAgents(companyId);
@@ -40,6 +156,10 @@ export function MemoryPagesPage() {
   const [query, setQuery] = useState("");
   const [showAll, setShowAll] = useState(false);
   const [showAllSlips, setShowAllSlips] = useState(false);
+  const [folderKey, setFolderKey] = useState<string | null>(null);
+  const [editorKey, setEditorKey] = useState<string | null>(null);
+  const [sort, setSort] = useState<PageSort>("recent");
+  const folderSelect = useRef<HTMLSelectElement>(null);
   useEffect(() => {
     const trimmed = input.trim();
     if (!trimmed) {
@@ -60,6 +180,39 @@ export function MemoryPagesPage() {
   const existing = useMemo(() => new Set(pages.map((p) => p.path)), [pages]);
   const waitingPaths = useMemo(() => new Set(proposals.map((p) => p.path)), [proposals]);
 
+  const browse = useMemo(
+    () =>
+      pages.map((page) => ({
+        page,
+        folder: folderOf(page.path, teamsData ?? []),
+        editor: editorOf(page.changed_by, agentsById),
+      })),
+    [pages, teamsData, agentsById],
+  );
+  const folders = useMemo(() => browseOptions(browse.map((b) => b.folder)), [browse]);
+  const editors = useMemo(() => browseOptions(browse.map((b) => b.editor)), [browse]);
+  // A choice whose last page is gone is no choice any more.
+  const folder = folders.find((o) => o.key === folderKey);
+  const editor = editors.find((o) => o.key === editorKey);
+  const filtering = Boolean(folder || editor);
+  const matching = useMemo(() => {
+    const kept = browse
+      .filter((b) => (!folder || b.folder.key === folder.key) && (!editor || b.editor.key === editor.key))
+      .map((b) => b.page);
+    return sort === "title" ? pagesByTitle(kept) : kept;
+  }, [browse, folder, editor, sort]);
+  const pathLabel = (path: string) =>
+    teamMemory && folderOf(path, teamsData ?? []).key === UNKNOWN_TEAM
+      ? path.replace(/^teams\/[^/]+/, "teams/Unknown team")
+      : pathWords(path);
+  const resetBrowse = () => {
+    setFolderKey(null);
+    setEditorKey(null);
+    setSort("recent");
+    // The button turns off, so the focus goes to the first control rather than nowhere.
+    folderSelect.current?.focus();
+  };
+
   const loaded = pagesQuery.data !== undefined;
   const offline = !loaded && !pagesQuery.isError && connection.state !== "connected";
   const loading = !loaded && !pagesQuery.isError && !offline;
@@ -70,10 +223,8 @@ export function MemoryPagesPage() {
 
   const searching = query.length > 0;
   const hits = search.data ?? [];
-  const shownPages = showAll ? pages : pages.slice(0, PAGES_SHOWN);
+  const shownPages = showAll ? matching : matching.slice(0, PAGES_SHOWN);
   const shownSlips = showAllSlips ? proposals : proposals.slice(0, SLIPS_SHOWN);
-
-  if (!companyId) return null;
 
   return (
     <div className="home memory-page">
@@ -219,7 +370,7 @@ export function MemoryPagesPage() {
                     <Link to={memoryPageHref(hit.path, scope.base)} className="task-row">
                       <span className="task-main">
                         <span className="task-title">{hit.title}</span>
-                        <span className="path">{pathWords(hit.path)}</span>
+                        <span className="path">{pathLabel(hit.path)}</span>
                         {hit.snippet.length > 0 ? <SearchSnippet parts={hit.snippet} /> : null}
                       </span>
                     </Link>
@@ -229,38 +380,81 @@ export function MemoryPagesPage() {
             )
           ) : loading || pages.length === 0 ? null : (
             <>
-              <ul className="task-list" aria-label="Memory pages">
-                {shownPages.map((page) => {
-                  const author = page.changed_by
-                    ? formatMemoryAuthor(page.changed_by.id, page.changed_by.name, agentsById)
-                    : null;
-                  const waiting = waitingPaths.has(page.path);
-                  return (
-                    <li key={page.path}>
-                      <Link to={memoryPageHref(page.path, scope.base)} className="task-row">
-                        <span className="task-main">
-                          <span className="task-title">{page.title}</span>
-                          <span className="path">{pathWords(page.path)}</span>
-                        </span>
-                        <span className="task-state" data-tone={waiting ? "you" : undefined}>
-                          {waiting ? (
-                            <>
-                              <span className="dot" data-tone="you" aria-hidden="true" />
-                              A change waits for review
-                            </>
-                          ) : page.changed_at ? (
-                            `${author ? `${author}, ` : ""}${agoWords(page.changed_at, now)}`
-                          ) : null}
-                        </span>
-                      </Link>
-                    </li>
-                  );
-                })}
-              </ul>
-              {pages.length > PAGES_SHOWN && !showAll ? (
+              <div className="inbox-filters" role="group" aria-label="Browse memory pages">
+                <BrowseSelect
+                  label="Folder"
+                  all="All folders"
+                  options={folders}
+                  selected={folder}
+                  onSelect={setFolderKey}
+                  selectRef={folderSelect}
+                />
+                <BrowseSelect
+                  label="Last editor"
+                  all="All editors"
+                  options={editors}
+                  selected={editor}
+                  onSelect={setEditorKey}
+                />
+                <label className="inbox-filter-item">
+                  <span className="inbox-filter-label">Sort by</span>
+                  <select
+                    className="inbox-filter-select"
+                    value={sort}
+                    onChange={(e) => setSort(e.target.value === "title" ? "title" : "recent")}
+                  >
+                    <option value="recent">Newest change</option>
+                    <option value="title">Title, A to Z</option>
+                  </select>
+                </label>
+                <button
+                  type="button"
+                  className="btn"
+                  disabled={!filtering && sort === "recent"}
+                  onClick={resetBrowse}
+                >
+                  Reset
+                </button>
+              </div>
+              <p className={filtering ? "home-note" : undefined} role="status">
+                {!filtering
+                  ? null
+                  : matching.length === 0
+                    ? "No pages match this folder and editor."
+                    : `${matching.length} of ${pages.length} ${pages.length === 1 ? "page" : "pages"}`}
+              </p>
+              {matching.length > 0 ? (
+                <ul className="task-list" aria-label="Memory pages">
+                  {shownPages.map((page) => {
+                    const author = page.changed_by ? editorOf(page.changed_by, agentsById).label : null;
+                    const waiting = waitingPaths.has(page.path);
+                    return (
+                      <li key={page.path}>
+                        <Link to={memoryPageHref(page.path, scope.base)} className="task-row">
+                          <span className="task-main">
+                            <span className="task-title">{page.title}</span>
+                            <span className="path">{pathLabel(page.path)}</span>
+                          </span>
+                          <span className="task-state" data-tone={waiting ? "you" : undefined}>
+                            {waiting ? (
+                              <>
+                                <span className="dot" data-tone="you" aria-hidden="true" />
+                                A change waits for review
+                              </>
+                            ) : page.changed_at ? (
+                              `${author ? `${author}, ` : ""}${agoWords(page.changed_at, now)}`
+                            ) : null}
+                          </span>
+                        </Link>
+                      </li>
+                    );
+                  })}
+                </ul>
+              ) : null}
+              {matching.length > PAGES_SHOWN && !showAll ? (
                 <p className="raw">
                   <button type="button" onClick={() => setShowAll(true)}>
-                    Show all {pages.length}
+                    Show all {matching.length}
                   </button>
                 </p>
               ) : null}

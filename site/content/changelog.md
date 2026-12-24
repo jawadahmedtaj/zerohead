@@ -1,11 +1,31 @@
 ---
 title: Changelog
-description: Shipped releases of zerohead through v0.29.0, including updates to the local server, web app, terminal UI, adapters, and safety controls.
+description: Shipped releases of zerohead through v0.30.0, including updates to the local server, web app, terminal UI, adapters, and safety controls.
 seo:
   title: Changelog · zerohead
 ---
 
 Every shipped release of zerohead is signed and published at zerohead.app. By default, zerohead checks once a day for a newer release and installs it between runs without cutting active work short. Read [Updates](/docs/using-zerohead/updates) to switch to notify-only or turn checks off, or follow the [Install guide](/docs/get-started/install) to install the latest release.
+
+## 0.30.0 — 2026-12-24
+
+### Added
+
+- **Inbox search:** Find items in the web app's [Inbox](/docs/using-zerohead/inbox) by title, agent name, or message text. Approvals match by title and name only.
+- **Inbox kind filter:** Show one kind at a time, such as questions, approvals, or failed runs, alone or together with search. Matching items under **Earlier** are listed too, and **Reset filters** brings everything back.
+- **Task search:** Narrow the web app's Tasks list or board by words in the title, or type `#` and a number such as `#42` to find that exact task.
+- **Task priority filter:** Show only tasks of one priority.
+- **Task hierarchy filter:** Show only top-level tasks or only subtasks.
+- **Routine state filter:** Switch the web app's Routines list between all, active, and paused routines.
+- **Routine agent filter:** Show only the routines of one agent.
+- **Routine order:** List routines by the soonest due time first. Routines with no next time come last.
+- **Memory folder filter:** Show only the pages in one Memory folder in the web app, including a team's folder.
+- **Memory editor filter:** Show only the pages last changed by you, by zerohead, or by one agent.
+- **Memory title order:** List pages by title from A to Z instead of by newest change.
+
+### Changed
+
+- **Mark all read** is hidden while the Inbox is filtered, so it cannot mark items you are not seeing.
 
 ## 0.29.0 — 2026-12-23
 

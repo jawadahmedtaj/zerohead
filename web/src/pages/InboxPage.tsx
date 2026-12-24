@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Link, useNavigate } from "react-router";
 import {
   useAnswerInbox,
@@ -16,7 +16,15 @@ import {
 } from "../api/hooks";
 import { useApi } from "../api/provider";
 import { hasInbox, hasManagedBrowser, hasSkills, hasTrackers } from "../api/serverInfo";
-import type { Agent, AgentId, Approval, CompanyId, InboxItem, UiBlockRecord } from "../api/types";
+import type {
+  Agent,
+  AgentId,
+  Approval,
+  CompanyId,
+  InboxItem,
+  InboxItemKind,
+  UiBlockRecord,
+} from "../api/types";
 import { SafeMarkdown } from "../components/memory/SafeMarkdown";
 import { RunFeedbackBar } from "../components/skills/RunFeedbackBar";
 import { TrackerWriteCard, TrackerWriteSummary } from "../components/TrackerWriteCard";
@@ -34,10 +42,13 @@ import {
 } from "../lib/trackers";
 import {
   INBOX_KIND_LABEL,
+  INBOX_KIND_FILTER_OPTIONS,
   cleanInboxText,
   inboxBodyPreview,
   inboxSubtitle,
   inboxTargetLink,
+  normalizeInboxSearchTerm,
+  normalizeInboxSearchText,
   needsAnswer,
   partitionInbox,
 } from "../lib/inbox";
@@ -107,8 +118,11 @@ export function InboxPage() {
   const [error, setError] = useState<string | null>(null);
   const [drafts, setDrafts] = useState<Record<string, string>>({});
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
+  const [searchText, setSearchText] = useState("");
+  const [kindFilter, setKindFilter] = useState<"all" | InboxItemKind>("all");
   const busyAll = useRef(false);
   const busyItems = useRef<Set<string>>(new Set());
+  const filtersCompany = useRef<CompanyId | null>(null);
 
   const entityNames = useMemo(() => {
     const map = new Map<string, string>();
@@ -122,6 +136,13 @@ export function InboxPage() {
     () => new Set((known.data ?? []).filter((a) => a.independent).map((a) => a.id)),
     [known.data],
   );
+
+  useEffect(() => {
+    if (filtersCompany.current === activeCompanyId) return;
+    filtersCompany.current = activeCompanyId;
+    setSearchText("");
+    setKindFilter("all");
+  }, [activeCompanyId]);
 
   if (connection.server && !hasInbox(connection.server)) {
     return (
@@ -157,7 +178,41 @@ export function InboxPage() {
   }
 
   const companyId = activeCompanyId;
-  const { needsYou, toRead, earlier } = partitionInbox(inbox.data.items);
+  const query = normalizeInboxSearchTerm(searchText);
+  const filtering = query.length > 0 || kindFilter !== "all";
+  const searchableText = (item: InboxItem): string => {
+    const matchedApproval =
+      item.kind === "approval" && item.approval_id ? approvalsById.get(item.approval_id) : undefined;
+    const trackerWrite =
+      matchedApproval?.kind === TRACKER_WRITE_KIND ? trackerWriteFromApproval(matchedApproval) : null;
+    const who = item.agent_id
+      ? agentNameOf(known.data, item.agent_id)
+      : trackerWrite
+        ? trackerWriteActorName(trackerWrite, agentsById)
+        : "";
+    const plainBody = item.kind === "approval" ? "" : cleanInboxText(item.body, entityNames);
+    const title = cleanInboxText(item.title, entityNames, { fallbackIfEmpty: true });
+    return normalizeInboxSearchText([title, who, plainBody].filter(Boolean).join(" "));
+  };
+  const allSections = partitionInbox(inbox.data.items);
+  const filteredItems = filtering
+    ? inbox.data.items.filter((item) => {
+        if (kindFilter !== "all" && item.kind !== kindFilter) return false;
+        if (!query) return true;
+        return searchableText(item).includes(query);
+      })
+    : inbox.data.items;
+  const { needsYou, toRead, earlier } = partitionInbox(filteredItems);
+  const visibleItemIds = new Set(filteredItems.map((item) => item.id));
+  const visibleNeedsCount = allSections.needsYou.filter((item) => visibleItemIds.has(item.id)).length;
+  const visibleToReadCount = allSections.toRead.filter((item) => visibleItemIds.has(item.id)).length;
+  const visibleEarlierCount = allSections.earlier.filter((item) => visibleItemIds.has(item.id)).length;
+  const totalItems = inbox.data.items.length;
+  const shownItems = filteredItems.length;
+  const noMatches = filtering && shownItems === 0;
+  const subtitle = filtering
+    ? `Showing ${shownItems} of ${totalItems} items.`
+    : inboxSubtitle(allSections.needsYou.length, allSections.toRead.length);
   const unreadCount = inbox.data.unread_count;
   const firstSkillProposalId = needsYou.find((i) => i.kind === "skill_proposal" && i.proposal_id)?.id;
 
@@ -218,7 +273,7 @@ export function InboxPage() {
     }
   }
 
-  function renderItem(item: InboxItem, mode: "needs" | "to_read" | "earlier") {
+  function renderItem(item: InboxItem, mode: "needs" | "to_read" | "earlier", visible = true) {
     const isNeeds = mode === "needs";
     const isIndependentProposal = Boolean(item.agent_id && independentAgentIds.has(item.agent_id));
     const isUnread = item.read_at == null && item.done_at == null;
@@ -283,6 +338,7 @@ export function InboxPage() {
     return (
       <li
         key={item.id}
+        hidden={!visible}
         className="inbox-item"
         data-needs={isNeeds ? "true" : undefined}
         data-unread={isUnread ? "true" : undefined}
@@ -505,55 +561,127 @@ export function InboxPage() {
           <header className="top">
             <div className="top-text">
               <h1 className="say">Inbox</h1>
-              <p className="sub">{inboxSubtitle(needsYou.length, toRead.length)}</p>
+              <p className="sub">{subtitle}</p>
+              <div className="inbox-filters" role="group" aria-label="Filter inbox items">
+                <label className="inbox-filter-item">
+                  <span className="inbox-filter-label">Search</span>
+                  <input
+                    type="search"
+                    className="inbox-filter-input"
+                    value={searchText}
+                    onChange={(e) => setSearchText(e.target.value)}
+                    placeholder="Search inbox"
+                    aria-label="Search inbox items"
+                  />
+                </label>
+                <label className="inbox-filter-item">
+                  <span className="inbox-filter-label">Kind</span>
+                  <select
+                    className="inbox-filter-select"
+                    value={kindFilter}
+                    onChange={(e) => {
+                      const next = e.target.value;
+                      setKindFilter(next === "all" ? "all" : (next as InboxItemKind));
+                    }}
+                    aria-label="Filter inbox by kind"
+                  >
+                    <option value="all">All kinds</option>
+                    {INBOX_KIND_FILTER_OPTIONS.map(([kind, label]) => (
+                      <option key={kind} value={kind}>
+                        {label}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                <button
+                  type="button"
+                  className="btn btn-plain"
+                  disabled={!filtering}
+                  onClick={() => {
+                    setSearchText("");
+                    setKindFilter("all");
+                  }}
+                >
+                  Reset filters
+                </button>
+              </div>
             </div>
             <div className="top-acts">
-              <button
-                type="button"
-                className="btn btn-plain"
-                disabled={unreadCount === 0 || markAllRead.isPending}
-                onClick={() => void onMarkAllRead()}
-              >
-                Mark all read
-              </button>
+              {filtering ? null : (
+                <button
+                  type="button"
+                  className="btn btn-plain"
+                  disabled={unreadCount === 0 || markAllRead.isPending}
+                  onClick={() => void onMarkAllRead()}
+                >
+                  Mark all read
+                </button>
+              )}
             </div>
           </header>
 
           {error ? <InlineAlert className="mt-4">{error}</InlineAlert> : null}
 
-          {needsYou.length > 0 ? (
-            <section className="inbox-section" aria-labelledby="inbox-needs-heading">
+          {allSections.needsYou.length > 0 ? (
+            <section
+              className="inbox-section"
+              aria-labelledby="inbox-needs-heading"
+              hidden={visibleNeedsCount === 0}
+            >
               <h2 className="label" id="inbox-needs-heading">
                 Needs you
               </h2>
               <ul className="inbox-list" data-kind="needs" data-testid="inbox-needs-list">
-                {needsYou.map((item) => renderItem(item, "needs"))}
+                {allSections.needsYou.map((item) =>
+                  renderItem(item, "needs", visibleItemIds.has(item.id)),
+                )}
               </ul>
             </section>
           ) : null}
 
-          {toRead.length > 0 ? (
-            <section className="inbox-section" aria-labelledby="inbox-toread-heading">
+          {allSections.toRead.length > 0 ? (
+            <section
+              className="inbox-section"
+              aria-labelledby="inbox-toread-heading"
+              hidden={visibleToReadCount === 0}
+            >
               <h2 className="label" id="inbox-toread-heading">
                 To read
               </h2>
               <ul className="inbox-list" data-kind="rows" data-testid="inbox-toread-list">
-                {toRead.map((item) => renderItem(item, "to_read"))}
+                {allSections.toRead.map((item) =>
+                  renderItem(item, "to_read", visibleItemIds.has(item.id)),
+                )}
               </ul>
             </section>
           ) : null}
 
-          {needsYou.length === 0 && toRead.length === 0 ? (
+          {!filtering && needsYou.length === 0 && toRead.length === 0 && !noMatches ? (
             <p className="home-note" data-testid="inbox-empty">
               Nothing waiting for you right now.
             </p>
           ) : null}
 
-          {earlier.length > 0 ? (
-            <details className="inbox-earlier" data-testid="inbox-earlier">
+          {noMatches ? (
+            <p className="home-note" data-testid="inbox-no-matches">
+              No items match your search and kind filters.
+            </p>
+          ) : null}
+
+          {allSections.earlier.length > 0 ? (
+            <details
+              className="inbox-earlier"
+              data-filtering={filtering ? "true" : undefined}
+              data-testid={filtering ? "inbox-earlier-active" : "inbox-earlier"}
+              open={filtering ? true : undefined}
+              hidden={visibleEarlierCount === 0}
+            >
               <summary>Earlier ({earlier.length})</summary>
+              {filtering ? <h2 className="label">Earlier</h2> : null}
               <ul className="inbox-list" data-kind="rows">
-                {earlier.map((item) => renderItem(item, "earlier"))}
+                {allSections.earlier.map((item) =>
+                  renderItem(item, "earlier", visibleItemIds.has(item.id)),
+                )}
               </ul>
             </details>
           ) : null}

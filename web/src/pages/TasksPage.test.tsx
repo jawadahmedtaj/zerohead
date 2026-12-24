@@ -2,7 +2,7 @@ import { act, fireEvent, screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it } from "vitest";
 import type { Agent, AgentHold, Approval, Run, Task, TaskCostRow } from "../api/types";
-import { ADA, NEVER_ANSWERED, RpcFailure, renderInShell, type RpcHandlers } from "../test/harness";
+import { ADA, COMPANY, NEVER_ANSWERED, RpcFailure, renderInShell, type RpcHandlers } from "../test/harness";
 import { TasksPage } from "./TasksPage";
 
 const ROUTES = [
@@ -118,6 +118,18 @@ async function tasks(handlers: RpcHandlers = FULL, entry = "/tasks", serverApiLe
 const title = () => screen.getByRole("heading", { level: 1 });
 const rows = () => Array.from(screen.getByRole("main").querySelectorAll<HTMLElement>("a.task-row"));
 const rowOf = (name: RegExp) => within(screen.getByRole("main")).getByRole("link", { name });
+
+async function openMoreFilters(user: ReturnType<typeof userEvent.setup>) {
+  const summary = screen.getByText(/More filters/);
+  const panel = summary.closest("details");
+  if (!panel?.hasAttribute("open")) await user.click(summary);
+}
+
+function noMatchStatuses() {
+  return screen
+    .queryAllByRole("status")
+    .filter((node) => node.textContent?.trim() === "No task matches these filters.");
+}
 
 describe("Tasks", () => {
   it("says there are no tasks yet, in a sentence, and the box to write one is there", async () => {
@@ -346,12 +358,123 @@ describe("Tasks", () => {
     const user = userEvent.setup();
     await tasks();
     await waitFor(() => expect(rows()).toHaveLength(4));
-    await user.click(screen.getByText("More filters"));
+    await openMoreFilters(user);
     await user.selectOptions(screen.getByLabelText("Filter by assignee"), "__unassigned__");
     await waitFor(() => expect(rows()).toHaveLength(1));
     expect(rowOf(/Write the December changelog/)).toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "Clear filters" }));
     await waitFor(() => expect(rows()).toHaveLength(4));
+  });
+
+  it("filters by title or #number, priority and hierarchy, and updates counts before rendering", async () => {
+    const user = userEvent.setup();
+    const parent = task(26, "Launch prep", { priority: "high" });
+    const child = task(27, "Launch checklist", { parent_task_id: parent.id, priority: "low" });
+    const other = task(28, "Unrelated task", { priority: "medium" });
+    await tasks({
+      ...FULL,
+      "tasks.list": () => ({ tasks: [parent, child, other] }),
+      "approvals.list": () => ({ approvals: [] }),
+      "runs.list": () => ({ runs: [] }),
+    });
+    await waitFor(() => expect(rows()).toHaveLength(3));
+    await openMoreFilters(user);
+    await user.type(screen.getByLabelText("Filter by title or number"), " launch ");
+    await waitFor(() => expect(rows()).toHaveLength(2));
+    expect(screen.getByRole("link", { name: /^Open/ })).toHaveTextContent("2");
+    await user.clear(screen.getByLabelText("Filter by title or number"));
+    await user.type(screen.getByLabelText("Filter by title or number"), "#27");
+    await waitFor(() => expect(rows()).toHaveLength(1));
+    expect(rowOf(/Launch checklist/)).toBeInTheDocument();
+    await user.selectOptions(screen.getByLabelText("Filter by priority"), "low");
+    await waitFor(() => expect(rows()).toHaveLength(1));
+    await user.selectOptions(screen.getByLabelText("Filter by hierarchy"), "top");
+    expect(await screen.findByRole("status")).toHaveTextContent("No task matches these filters.");
+    await user.selectOptions(screen.getByLabelText("Filter by hierarchy"), "subtasks");
+    await waitFor(() => expect(rows()).toHaveLength(1));
+    expect(rowOf(/Launch checklist/)).toBeInTheDocument();
+  });
+
+  it("clears URL and local filter inputs without dropping view or deep-link filters", async () => {
+    const user = userEvent.setup();
+    const { router } = await tasks(FULL, "/tasks?view=board&show=all&status=todo");
+    await screen.findByRole("region", { name: "Task board" });
+    await openMoreFilters(user);
+    await user.type(screen.getByLabelText("Filter by title or number"), "pricing");
+    await user.selectOptions(screen.getByLabelText("Filter by priority"), "high");
+    await user.selectOptions(screen.getByLabelText("Filter by hierarchy"), "subtasks");
+    await user.click(screen.getByRole("button", { name: "Clear filters" }));
+    expect(screen.getByLabelText("Filter by title or number")).toHaveValue("");
+    expect(screen.getByLabelText("Filter by priority")).toHaveValue("");
+    expect(screen.getByLabelText("Filter by hierarchy")).toHaveValue("all");
+    const query = new URLSearchParams(router.state.location.search);
+    expect(query.get("view")).toBe("board");
+    expect(query.get("show")).toBe("all");
+    expect(query.get("status")).toBeNull();
+    expect(query.get("agent")).toBeNull();
+    expect(query.get("project")).toBeNull();
+  });
+
+  it("resets local filters after switching to another company", async () => {
+    const user = userEvent.setup();
+    const beta = { ...COMPANY, id: "comp-2", name: "Beta", created_at: 2, updated_at: 2 };
+    await renderInShell({
+      entry: "/tasks?show=all",
+      routes: ROUTES,
+      companies: [COMPANY, beta],
+      handlers: {
+        ...FULL,
+        "tasks.list": (params) => {
+          if (params.company_id === beta.id) {
+            return { tasks: [task(41, "Beta planning")] };
+          }
+          return { tasks: [WAITING, FAILED, RUNNING, NOBODY, DONE] };
+        },
+      },
+    });
+    await waitFor(() => expect(rows()).toHaveLength(5));
+    await openMoreFilters(user);
+    await user.type(screen.getByLabelText("Filter by title or number"), "pricing");
+    await user.selectOptions(screen.getByLabelText("Filter by priority"), "high");
+    await waitFor(() => expect(rows()).toHaveLength(0));
+    await user.click(screen.getAllByRole("button", { name: "Switch company" })[0]!);
+    await user.click(await screen.findByRole("menuitem", { name: "Beta" }));
+    await waitFor(() => {
+      expect(screen.getAllByRole("button", { name: "Switch company" })[0]).toHaveTextContent("Beta");
+    });
+    expect(screen.getByLabelText("Filter by title or number")).toHaveValue("");
+    expect(screen.getByLabelText("Filter by priority")).toHaveValue("");
+    expect(screen.getByLabelText("Filter by hierarchy")).toHaveValue("all");
+    expect(await screen.findByText("Beta planning")).toBeInTheDocument();
+  });
+
+  it("shows a neutral heading and only one no-match status in list and board when filters empty the narrowed set", async () => {
+    const user = userEvent.setup();
+    const { router } = await tasks(FULL, "/tasks");
+    await waitFor(() => expect(rows()).toHaveLength(4));
+    await openMoreFilters(user);
+    await user.type(screen.getByLabelText("Filter by title or number"), "zzzz-no-match");
+    await waitFor(() => expect(screen.getByRole("heading", { level: 1 })).toHaveTextContent("Tasks"));
+    expect(screen.queryByText("Write one below and give it to an agent.")).toBeNull();
+    expect(noMatchStatuses()).toHaveLength(1);
+    await user.click(screen.getByRole("button", { name: "Board" }));
+    expect(router.state.location.search).toBe("?view=board");
+    expect(noMatchStatuses()).toHaveLength(1);
+    expect(screen.getByRole("heading", { level: 1 })).toHaveTextContent("Tasks");
+  });
+
+  it("keeps More filters open when clearing the last search character", async () => {
+    const user = userEvent.setup();
+    await tasks(FULL, "/tasks");
+    await waitFor(() => expect(rows()).toHaveLength(4));
+    await openMoreFilters(user);
+    const input = screen.getByLabelText("Filter by title or number");
+    await user.type(input, "a");
+    await user.clear(input);
+    expect(input).toHaveValue("");
+    expect(screen.getByText(/More filters/).closest("details")).toHaveAttribute("open");
+    await user.type(input, "b");
+    expect(input).toHaveValue("b");
   });
 
   it("says an agent's hold on its task, in amber words", async () => {
