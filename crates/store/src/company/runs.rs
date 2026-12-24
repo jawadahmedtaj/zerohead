@@ -8,8 +8,9 @@ use zerohead_core::{
 };
 
 use super::CompanyDb;
+use super::roots::{self, Start};
 use super::tasks::checkout;
-use super::wakeups::{self, Eligibility};
+use super::wakeups::{self, Eligibility, Input};
 use crate::db::{bad_value, get_enum, get_id, get_opt_id};
 use crate::{Result, StoreError};
 
@@ -69,27 +70,90 @@ pub struct RecordedRuntime {
 impl CompanyDb {
     // Wakeups
 
-    /// Asks for the agent to be run. Returns `false` when a pending wakeup for the same agent and
-    /// task already exists (the two collapse into one), or when the agent is archived or deleted.
+    /// Seed a task edge or owner press in fixtures. Scheduler and tool requests
+    /// have dedicated writers and must supply the actual occurrence or run.
+    #[doc(hidden)]
     pub fn add_wakeup(
         &self,
         agent_id: &AgentId,
         task_id: Option<&TaskId>,
         reason: WakeReason,
     ) -> Result<bool> {
-        Ok(wakeups::insert(
-            &self.conn(),
+        let start = match reason {
+            WakeReason::Manual => return self.request_owner_run(agent_id, task_id),
+            WakeReason::Assignment
+            | WakeReason::Comment
+            | WakeReason::Reopened
+            | WakeReason::Unblocked
+            | WakeReason::ChildrenDone => task_id.map_or(Start::Unknown, Start::TaskEdge),
+            WakeReason::Approval | WakeReason::Schedule => Start::Unknown,
+        };
+        let mut conn = self.conn();
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let added = wakeups::insert(
+            &tx,
             agent_id,
             task_id,
             reason,
             now_ms(),
             Eligibility::Live,
-        )?)
+            Input::new(start, "edge", WakeupId::new().as_str()),
+        )?;
+        tx.commit()?;
+        Ok(added)
+    }
+
+    pub fn request_owner_run(&self, agent_id: &AgentId, task_id: Option<&TaskId>) -> Result<bool> {
+        let mut conn = self.conn();
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let added = wakeups::insert(
+            &tx,
+            agent_id,
+            task_id,
+            WakeReason::Manual,
+            now_ms(),
+            Eligibility::Live,
+            Input::new(Start::Instruction, "request", WakeupId::new().as_str()),
+        )?;
+        tx.commit()?;
+        Ok(added)
+    }
+
+    pub fn heartbeat(&self, agent: &AgentId, version: i64, due: i64) -> Result<()> {
+        let mut conn = self.conn();
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        // A delayed heartbeat is one occurrence, however often the scheduler checks it. One
+        // that was dropped before it ran (its agent tool was connected late, say) is asked
+        // again: nothing else would ever move its due time.
+        let asked: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM wake_causes c JOIN roots r ON r.id=c.root_id
+             WHERE r.kind='heartbeat' AND r.source_key=? AND c.state!='cancelled')",
+            [format!("{agent}:{version}:{due}")],
+            |r| r.get(0),
+        )?;
+        if !asked {
+            wakeups::insert(
+                &tx,
+                agent,
+                None,
+                WakeReason::Schedule,
+                now_ms(),
+                Eligibility::ActiveOnly,
+                Input::new(
+                    Start::Heartbeat(version, due),
+                    "heartbeat",
+                    WakeupId::new().as_str(),
+                ),
+            )?;
+        }
+        tx.commit()?;
+        Ok(())
     }
 
     pub fn request_run_by(
         &self,
         caller: &AgentId,
+        run: &RunId,
         agent_id: &AgentId,
         task_id: Option<&TaskId>,
     ) -> Result<()> {
@@ -109,7 +173,14 @@ impl CompanyDb {
             }
         }
         let now = now_ms();
-        super::tasks::insert_wakeup(&tx, agent_id, task_id, WakeReason::Manual, now)?;
+        super::tasks::insert_wakeup(
+            &tx,
+            agent_id,
+            task_id,
+            WakeReason::Manual,
+            now,
+            Input::new(Start::Run(run), "manual", WakeupId::new().as_str()),
+        )?;
         super::tasks::insert_activity(
             &tx,
             &zerohead_core::Actor::Agent(caller.clone()),
@@ -149,6 +220,19 @@ impl CompanyDb {
         Ok(wakeups.collect::<rusqlite::Result<_>>()?)
     }
 
+    /// Held inputs stay queued without repeatedly planning a target or writing
+    /// a notice. A hold or extension reselects the head of every affected marker.
+    pub fn ready_wakeups(&self) -> Result<Vec<Wakeup>> {
+        let conn = self.conn();
+        let mut stmt = conn.prepare(
+            "SELECT w.* FROM wakeups w JOIN roots r ON r.id=w.root_id
+             WHERE w.status='pending' AND r.held=0 ORDER BY w.id",
+        )?;
+        Ok(stmt
+            .query_map([], wakeup_from_row)?
+            .collect::<rusqlite::Result<_>>()?)
+    }
+
     pub fn get_wakeup(&self, id: &WakeupId) -> Result<Wakeup> {
         self.conn()
             .query_row(
@@ -163,7 +247,7 @@ impl CompanyDb {
     /// Marks a pending wakeup done without running anything.
     pub fn drop_wakeup(&self, id: &WakeupId) -> Result<()> {
         self.conn().execute(
-            "UPDATE wakeups SET status = 'done', updated_at = ?2 WHERE id = ?1",
+            "UPDATE wakeups SET status = 'done', updated_at = ?2 WHERE id = ?1 AND status='pending'",
             params![id.as_str(), now_ms()],
         )?;
         Ok(())
@@ -171,38 +255,33 @@ impl CompanyDb {
 
     /// Marks an exhausted handed-off wakeup done and runs the deferred failed-run Inbox and
     /// chat-timestamp recording for its latest run, returning that run so the engine can post
-    /// the failure comment and release any team-task ask.
-    pub fn finalize_exhausted_wakeup(
-        &self,
-        id: &WakeupId,
-        agent_id: &AgentId,
-        task_id: Option<&TaskId>,
-    ) -> Result<Option<Run>> {
+    /// the failure comment. A legacy retry has no recorded predecessor.
+    pub fn finalize_exhausted_wakeup(&self, wakeup: &Wakeup) -> Result<Option<Run>> {
         let now = now_ms();
         let mut conn = self.conn();
-        let tx = conn.transaction()?;
-        tx.execute(
-            "UPDATE wakeups SET status = 'done', updated_at = ?2 WHERE id = ?1",
-            params![id.as_str(), now],
-        )?;
-        let last_run_id: Option<String> = match task_id {
-            Some(tid) => tx
-                .query_row(
-                    "SELECT id FROM runs WHERE agent_id = ?1 AND task_id = ?2
-                     ORDER BY id DESC LIMIT 1",
-                    params![agent_id.as_str(), tid.as_str()],
-                    |row| row.get(0),
-                )
-                .optional()?,
-            None => tx
-                .query_row(
-                    "SELECT id FROM runs WHERE agent_id = ?1 AND task_id IS NULL
-                     ORDER BY id DESC LIMIT 1",
-                    params![agent_id.as_str()],
-                    |row| row.get(0),
-                )
-                .optional()?,
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let id = wakeup.id.as_str();
+        let Some((cause, last_run_id)) = tx
+            .query_row(
+                "SELECT cause_id,parent_run_id FROM wakeups WHERE id=? AND status='pending'
+             AND updated_at=? AND attempted_fallbacks!='[]'",
+                params![id, wakeup.updated_at],
+                |r| Ok((r.get::<_, i64>(0)?, r.get::<_, Option<String>>(1)?)),
+            )
+            .optional()?
+        else {
+            return Ok(None);
         };
+        tx.execute("UPDATE wake_causes SET state='done' WHERE id=?", [cause])?;
+        tx.execute("UPDATE wakeups SET status='claimed' WHERE id=?", [id])?;
+        wakeups::split(&tx, wakeup, now)?;
+        tx.execute(
+            "UPDATE wakeups SET status='done',updated_at=? WHERE id=?",
+            params![now, id],
+        )?;
+        if let Some(task) = &wakeup.task_id {
+            Self::release_ask(&tx, task, &wakeup.agent_id, now)?;
+        }
         let last_run = match last_run_id {
             Some(rid) => {
                 let run = get_run(&tx, &RunId::from(rid))?;
@@ -237,15 +316,81 @@ impl CompanyDb {
         wakeup: &Wakeup,
         target: Option<&RunTargetInfo>,
     ) -> Result<Option<Run>> {
+        self.admit(wakeup, target, false)
+    }
+
+    /// Reserved for a restricted answer. Ordinary scheduling never uses this entry point.
+    pub fn claim_final_answer(&self, wakeup: &Wakeup) -> Result<Option<Run>> {
+        self.admit(wakeup, None, true)
+    }
+
+    fn admit(
+        &self,
+        wakeup: &Wakeup,
+        target: Option<&RunTargetInfo>,
+        final_answer: bool,
+    ) -> Result<Option<Run>> {
         let run_id = RunId::new();
         let now = now_ms();
         let mut conn = self.conn();
-        let tx = conn.transaction()?;
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let wid = wakeup.id.as_str();
+        let current=tx.query_row(
+            "SELECT w.* FROM wakeups w JOIN agents a ON a.id=w.agent_id
+            LEFT JOIN tasks t ON t.id=w.task_id WHERE w.id=? AND w.status='pending'
+            AND a.status='active' AND a.archived_at IS NULL AND a.deleted_at IS NULL
+            AND NOT EXISTS(SELECT 1 FROM runs WHERE agent_id=a.id AND status IN ('queued','running'))
+            AND (w.task_id IS NULL OR (t.status NOT IN ('done','cancelled') AND t.kind!='personal'
+                AND (t.assignee_agent_id=a.id OR (t.assignee_team_id IS NOT NULL AND t.asked_agent_id=a.id))))",
+            [wid],wakeup_from_row,
+        ).optional()?;
+        if current.as_ref() != Some(wakeup) {
+            return Ok(None);
+        }
+        if let Some(task) = &wakeup.task_id
+            && let Some(team) = super::tasks::get_task(&tx, task)?.assignee_team_id
+            && super::teams::agent_to_ask(&tx, &team)?.as_ref() != Some(&wakeup.agent_id)
+        {
+            return Ok(None);
+        }
+        let head = tx.query_row(
+            "SELECT r.id,r.bounded,r.held,r.used,r.allowed FROM wakeups w JOIN wake_causes c ON c.id=w.cause_id AND c.wakeup_id=w.id
+            JOIN roots r ON r.id=c.root_id AND r.id=w.root_id WHERE w.id=? AND c.state='pending'
+            AND c.attempted_fallbacks=w.attempted_fallbacks AND c.origin=w.origin AND c.purpose=w.purpose
+            AND c.rate_class=w.rate_class AND c.parent_run_id IS w.parent_run_id AND c.chain_id IS w.chain_id
+            AND (c.origin_chat_id IS NULL)=(c.origin_chat_generation IS NULL)
+            AND NOT EXISTS(SELECT 1 FROM tasks t WHERE t.id=w.task_id AND t.origin_chat_id IS NOT NULL
+                AND (t.origin_chat_id IS NOT c.origin_chat_id OR t.origin_chat_generation IS NOT c.origin_chat_generation))",
+            [wid],|r|Ok((r.get::<_,String>(0)?,r.get::<_,bool>(1)?,r.get::<_,bool>(2)?,r.get::<_,i64>(3)?,r.get::<_,i64>(4)?)),
+        ).optional()?;
+        let Some((head_root, bounded, held, used, allowed)) = head else {
+            roots::hold(&tx, None, wid)?;
+            tx.commit()?;
+            return Ok(None);
+        };
+        if final_answer && (!bounded || used != allowed - 1) {
+            return Ok(None);
+        }
+        if !final_answer && (held || (bounded && used >= allowed - 1)) {
+            roots::hold(&tx, Some(&head_root), wid)?;
+            tx.commit()?;
+            return Ok(None);
+        }
         if let Some(task_id) = &wakeup.task_id
             && !checkout(&tx, task_id, &run_id)?
         {
             return Ok(None);
         }
+        let mut attempted = wakeup.attempted_fallbacks.clone();
+        if let Some(info) = target {
+            if attempted.contains(&info.target_key) {
+                return Ok(None);
+            }
+            attempted.push(info.target_key.clone());
+        }
+        let attempted_json =
+            serde_json::to_string(&attempted).map_err(|e| StoreError::Conflict(e.to_string()))?;
+        let root_id = wakeups::claim_inputs(&tx, wid, &head_root, bounded, &attempted_json)?;
         let eff_adapter = target
             .and_then(|t| t.effective_adapter)
             .map(|a| enum_str(&a));
@@ -259,8 +404,10 @@ impl CompanyDb {
                  id, agent_id, task_id, status,
                  effective_adapter, effective_model, effective_effort,
                  fallback_reason, fallback_index, model_source,
-                 created_at, updated_at
-             ) VALUES (?1, ?2, ?3, 'queued', ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?10)",
+                 created_at, updated_at,root_id,origin,purpose,rate_class,parent_run_id,chain_id,origin_chat_id,origin_chat_generation,final_answer
+             ) SELECT ?1, ?2, ?3, 'queued', ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?10,
+                ?13,origin,purpose,rate_class,parent_run_id,chain_id,origin_chat_id,origin_chat_generation,?11
+                FROM wake_causes WHERE id=(SELECT cause_id FROM wakeups WHERE id=?12)",
             params![
                 run_id.as_str(),
                 wakeup.agent_id.as_str(),
@@ -272,15 +419,9 @@ impl CompanyDb {
                 fb_index,
                 model_source,
                 now,
+                final_answer,wid,root_id,
             ],
         )?;
-        let mut attempted = wakeup.attempted_fallbacks.clone();
-        if let Some(info) = target
-            && !attempted.contains(&info.target_key)
-        {
-            attempted.push(info.target_key.clone());
-        }
-        let attempted_json = serde_json::to_string(&attempted).unwrap_or_else(|_| "[]".to_owned());
         // A wakeup dropped since it was read (its agent archived, say) is not claimed.
         let claimed = tx.execute(
             "UPDATE wakeups
@@ -290,6 +431,46 @@ impl CompanyDb {
         )?;
         if claimed != 1 {
             return Ok(None);
+        }
+        tx.execute(
+            "INSERT INTO run_causes SELECT ?1,id,attempted_fallbacks FROM wake_causes
+             WHERE wakeup_id=?2 AND state='claimed'",
+            params![run_id.as_str(), wid],
+        )?;
+        // A retry owns a new attempt, but also claims the original input IDs.
+        tx.execute(
+            "INSERT OR IGNORE INTO run_causes SELECT ?1,rc.cause_id,?2 FROM wake_causes c
+             JOIN run_causes rc ON rc.run_id=c.parent_run_id WHERE c.wakeup_id=?3
+             AND c.state='claimed' AND c.origin IN ('fallback','retry')",
+            params![run_id.as_str(), attempted_json, wid],
+        )?;
+        // A failed launch can leave an unshown decision with no waiting input.
+        // A pending decision (including one in a retry) still belongs to its partition.
+        tx.execute(
+            "INSERT INTO run_approvals SELECT ?1,a.id FROM approvals a
+             WHERE a.status IN ('approved','rejected') AND a.kind!='tracker_write'
+               AND a.agent_id=?2 AND a.task_id IS ?3
+               AND (EXISTS (SELECT 1 FROM wake_causes f JOIN run_approvals ra ON ra.run_id=f.parent_run_id
+                     WHERE f.wakeup_id=?4 AND f.state='claimed' AND f.origin='fallback' AND ra.approval_id=a.id)
+                 OR (a.included_in_run_id IS NULL AND NOT EXISTS (
+                   SELECT 1 FROM wake_causes c WHERE c.state='pending' AND (
+                 (c.source_kind='approval' AND c.source_id=a.id) OR
+                 EXISTS (SELECT 1 FROM legacy_decisions l WHERE l.cause_id=c.id AND l.approval_id=a.id) OR
+                 (c.origin IN ('fallback','retry') AND EXISTS (SELECT 1 FROM run_approvals ra
+                     WHERE ra.run_id=c.parent_run_id AND ra.approval_id=a.id))))))",
+            params![run_id.as_str(),wakeup.agent_id.as_str(),wakeup.task_id.as_ref().map(TaskId::as_str),wid],
+        )?;
+        wakeups::split(&tx, wakeup, now)?;
+        if final_answer
+            || (bounded
+                && used + 1 >= allowed - 1
+                && tx.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM wake_causes WHERE root_id=? AND state='pending')",
+                    [&root_id],
+                    |r| r.get::<_, bool>(0),
+                )?)
+        {
+            roots::hold(&tx, Some(&root_id), wid)?;
         }
         tx.commit()?;
         get_run(&conn, &run_id).map(Some)
@@ -607,21 +788,41 @@ impl CompanyDb {
     }
 
     /// Ends a run in one transaction. When `requeue_wakeup` is `true` (early-failure fallback
-    /// handoff, `plan/32`), the wakeup is returned to `pending` (keeping `attempted_fallbacks`)
-    /// instead of marked `done`, and no failed-run Inbox item is raised yet.
+    /// handoff, `plan/32`), a new input carries the same root and attempt history,
+    /// and no failed-run Inbox item is raised yet.
     pub fn finish_run_with_requeue(
         &self,
         id: &RunId,
         finish: RunFinish,
         requeue_wakeup: bool,
     ) -> Result<Run> {
+        Ok(self.finish_inner(id, finish, requeue_wakeup, false)?.0)
+    }
+
+    /// The scheduler's success and any fan-in it releases are one commit.
+    pub fn finish_and_settle(
+        &self,
+        id: &RunId,
+        finish: RunFinish,
+        requeue: bool,
+    ) -> Result<(Run, Option<zerohead_core::TaskComment>)> {
+        self.finish_inner(id, finish, requeue, true)
+    }
+
+    fn finish_inner(
+        &self,
+        id: &RunId,
+        finish: RunFinish,
+        requeue_wakeup: bool,
+        settle: bool,
+    ) -> Result<(Run, Option<zerohead_core::TaskComment>)> {
         let now = now_ms();
         let mut conn = self.conn();
-        let tx = conn.transaction()?;
-        tx.execute(
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let updated = tx.execute(
             "UPDATE runs SET status = ?2, exit_code = ?3, error = ?4, result_text = ?5,
                  finished_at = ?6, updated_at = ?6
-             WHERE id = ?1",
+             WHERE id = ?1 AND status IN ('queued','running')",
             params![
                 id.as_str(),
                 enum_str(&finish.status),
@@ -631,55 +832,24 @@ impl CompanyDb {
                 now,
             ],
         )?;
+        if updated == 0 {
+            return Ok((get_run(&tx, id)?, None));
+        }
         tx.execute(
             "UPDATE tasks SET checkout_run_id = NULL, updated_at = ?2 WHERE checkout_run_id = ?1",
             params![id.as_str(), now],
         )?;
-        if requeue_wakeup {
-            let claimed: Option<(String, String, Option<String>)> = tx
-                .query_row(
-                    "SELECT id, agent_id, task_id
-                     FROM wakeups WHERE run_id = ?1",
-                    [id.as_str()],
-                    |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
-                )
-                .optional()?;
-            if let Some((wid, agent_id, task_id)) = claimed {
-                // Check whether another pending wakeup already exists for the same (agent, task)
-                // (e.g. a fresh owner wakeup that arrived while this run was executing). If so,
-                // keep the new wakeup's own `attempted_fallbacks` untouched instead of inheriting
-                // stale attempts from the old wakeup, and retire the old claimed wakeup.
-                let existing_pending: Option<String> = tx
-                    .query_row(
-                        "SELECT id FROM wakeups
-                         WHERE status = 'pending' AND agent_id = ?1
-                           AND COALESCE(task_id, '') = COALESCE(?2, '')",
-                        params![agent_id, task_id],
-                        |row| row.get(0),
-                    )
-                    .optional()?;
-                if existing_pending.is_some() {
-                    tx.execute(
-                        "UPDATE wakeups SET status = 'done', updated_at = ?2 WHERE id = ?1",
-                        params![wid, now],
-                    )?;
-                } else {
-                    tx.execute(
-                        "UPDATE wakeups SET status = 'pending', run_id = NULL, updated_at = ?2
-                         WHERE id = ?1",
-                        params![wid, now],
-                    )?;
-                }
-            }
-        } else {
-            tx.execute(
-                "UPDATE wakeups SET status = 'done', updated_at = ?2 WHERE run_id = ?1",
-                params![id.as_str(), now],
-            )?;
-        }
+        let requeue_wakeup = requeue_wakeup && wakeups::retry(&tx, id, now)?;
+        tx.execute(
+            "UPDATE wakeups SET status = 'done', updated_at = ?2 WHERE run_id = ?1",
+            params![id.as_str(), now],
+        )?;
         let run = get_run(&tx, id)?;
         if !requeue_wakeup {
             if let Some(task_id) = &run.task_id {
+                if settle {
+                    Self::release_ask(&tx, task_id, &run.agent_id, now)?;
+                }
                 tx.execute(
                     "UPDATE tasks SET last_message_at = ?2, updated_at = ?2
                      WHERE id = ?1 AND kind = 'chat'",
@@ -689,8 +859,13 @@ impl CompanyDb {
             super::inbox::record_failed_run_inbox(&tx, &run, now)?;
             super::inbox::sync_blocked_task_after_run(&tx, &run, now)?;
         }
+        let comment = if settle && run.status == RunStatus::Succeeded {
+            Self::auto_done_in(&tx, &run)?.map(|(_, comment)| comment)
+        } else {
+            None
+        };
         tx.commit()?;
-        Ok(run)
+        Ok((run, comment))
     }
 
     /// Reads the `attempted_fallbacks` list of the wakeup that owns `run_id`, if any.
@@ -825,6 +1000,10 @@ impl CompanyDb {
             [now],
         )?;
         tx.execute(
+            "UPDATE wake_causes SET state='interrupted' WHERE state='claimed'",
+            [],
+        )?;
+        tx.execute(
             "UPDATE wakeups SET status = 'done', updated_at = ?1 WHERE status = 'claimed'",
             [now],
         )?;
@@ -852,7 +1031,7 @@ pub(super) fn get_run(conn: &Connection, id: &RunId) -> Result<Run> {
     .ok_or_else(|| StoreError::NotFound(format!("run {id}")))
 }
 
-fn wakeup_from_row(row: &Row<'_>) -> rusqlite::Result<Wakeup> {
+pub(super) fn wakeup_from_row(row: &Row<'_>) -> rusqlite::Result<Wakeup> {
     let attempted_raw: String = row.get("attempted_fallbacks")?;
     let attempted_fallbacks = serde_json::from_str(&attempted_raw)
         .map_err(|_| bad_value("attempted_fallbacks", &attempted_raw))?;
@@ -1069,6 +1248,14 @@ mod tests {
         low.trust = zerohead_core::AgentTrust::Low;
         let low = db.create_agent(low).unwrap();
         let run_by = |agent: &AgentId, result: Option<&str>| {
+            db.update_task(
+                &task.id,
+                crate::TaskPatch {
+                    assignee_agent_id: Some(Some(agent.clone())),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
             db.add_wakeup(agent, Some(&task.id), WakeReason::Assignment)
                 .unwrap();
             let wakeup = db.pending_wakeups().unwrap().remove(0);

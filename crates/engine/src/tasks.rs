@@ -5,7 +5,7 @@
 use serde_json::json;
 use zerohead_core::{
     Actor, AdapterKind, Agent, AgentId, AgentStatus, CompanyId, EffortLevel, Event, RunId,
-    SlashInvocation, Task, TaskComment, TaskId, TaskKind, TaskStatus, WakeReason, enum_str, now_ms,
+    SlashInvocation, Task, TaskComment, TaskId, TaskKind, TaskStatus, enum_str, now_ms,
 };
 use zerohead_store::{CompanyDb, NewTask, OwnerUpload, TaskPatch, TaskUpdateOutcome};
 
@@ -472,7 +472,7 @@ impl Engine {
             }
             Err(error) => return Err(error),
         }
-        db.add_wakeup(agent_id, task_id, WakeReason::Manual)?;
+        db.request_owner_run(agent_id, task_id)?;
         db.add_activity(
             &Actor::User,
             "agent.run_requested",

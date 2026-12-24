@@ -8,8 +8,7 @@ use serde_json::json;
 use tokio::sync::mpsc::{self, Receiver};
 use zerohead_core::{
     Actor, Agent, AgentId, AgentStatus, AgentTrust, Approval, CompanyId, Event, Project, Run,
-    RunEvent, RunId, RunOutcome, RunStatus, SandboxMode, SkillScope, Task, WakeReason,
-    WorkspaceMode, now_ms,
+    RunEvent, RunId, RunOutcome, RunStatus, SandboxMode, SkillScope, Task, WorkspaceMode, now_ms,
 };
 use zerohead_runner::{CancelHandle, McpEndpoint, RunHandle, RunSpec};
 use zerohead_store::{CompanyDb, RunFinish, RunTargetInfo, new_token};
@@ -287,14 +286,17 @@ impl Engine {
                 );
             }
             // Never during a run: a run longer than the interval must not queue the next one.
-            if heartbeat_due(
-                &agent,
-                db.last_run_at(&agent.id)?,
-                db.heartbeat_set_at(&agent.id)?,
-                now,
-            ) && !db.has_active_run(&agent.id)?
+            let last = db.last_run_at(&agent.id)?;
+            let version = db.heartbeat_set_at(&agent.id)?;
+            if heartbeat_due(&agent, last, version, now)
+                && !db.has_active_run(&agent.id)?
+                && let Some(interval) = agent.heartbeat_interval_s
             {
-                db.add_wakeup(&agent.id, None, WakeReason::Schedule)?;
+                db.heartbeat(
+                    &agent.id,
+                    version,
+                    last.unwrap_or(agent.created_at).max(version) + interval * 1000,
+                )?;
             }
             let agent = match self.apply_holds(company_id, db, &agent, now) {
                 Ok(agent) => agent,
@@ -338,7 +340,7 @@ impl Engine {
         planned: &mut Vec<Planned>,
         agents: &HashMap<AgentId, Agent>,
     ) -> Result<()> {
-        for wakeup in db.pending_wakeups()? {
+        for wakeup in db.ready_wakeups()? {
             if *free == 0 {
                 break;
             }
@@ -457,20 +459,11 @@ impl Engine {
                 Ok(Resolution::PrimaryBlocked) | Ok(Resolution::HoldUntil { .. }) => continue,
                 Ok(Resolution::Exhausted) => {
                     if !wakeup.attempted_fallbacks.is_empty() {
-                        let last_run = db.finalize_exhausted_wakeup(
-                            &wakeup.id,
-                            &agent.id,
-                            wakeup.task_id.as_ref(),
-                        )?;
+                        let last_run = db.finalize_exhausted_wakeup(&wakeup)?;
+                        if last_run.is_none() {
+                            continue;
+                        }
                         if let Some(task_id) = &wakeup.task_id {
-                            if let Err(error) = db.release_ask(task_id, &agent.id) {
-                                tracing::error!(
-                                    agent = %agent.id,
-                                    task = %task_id,
-                                    %error,
-                                    "could not release team ask after exhausted fallback"
-                                );
-                            }
                             let error_text = last_run
                                 .as_ref()
                                 .and_then(|r| r.error.as_deref())
@@ -530,6 +523,7 @@ impl Engine {
             }
             *free -= 1;
             let mut context = RunContext {
+                cause: db.run_cause(&run.id)?.into(),
                 company_id: company_id.clone(),
                 run_id: run.id,
                 agent_id: agent.id.clone(),
@@ -537,7 +531,7 @@ impl Engine {
                 source_note_path: None,
                 cwd: None,
             };
-            let notes = match db.approval_notes(&agent.id, context.task_id.as_ref()) {
+            let notes = match db.claimed_approval_notes(&context.run_id) {
                 Ok(notes) => notes,
                 Err(error) => {
                     self.finish(
@@ -653,7 +647,7 @@ impl Engine {
         };
         let brief = match task {
             Some(task) => {
-                let comments = db.list_comments(&task.id)?;
+                let comments = db.prompt_comments(&task.id)?;
                 context.source_note_path = crate::action_policy::source_note_path(&task, &comments);
                 let is_chat = task.kind == zerohead_core::TaskKind::Chat;
                 let chat_turns = if is_chat {
@@ -1467,38 +1461,16 @@ impl Engine {
             }
         }
 
-        let run = db.finish_run_with_requeue(&context.run_id, finish, requeue_wakeup)?;
+        requeue_wakeup &= !context.cause.final_answer;
+        let (run, comment) = db.finish_and_settle(&context.run_id, finish, requeue_wakeup)?;
         if let Err(error) = self.refresh_holds(&context.company_id, db, clock) {
             tracing::error!(run = %context.run_id, %error, "could not refresh budget holds after finishing run");
         }
-        // The asked agent's run on a team's task has ended, however it ended: it is not asked
-        // again, and the task waits for the owner if it is still the team's (`plan/22`).
-        if !requeue_wakeup
-            && let Some(task_id) = &run.task_id
-            && let Err(error) = db.release_ask(task_id, &run.agent_id)
-        {
-            tracing::error!(run = %run.id, %error, "could not record that a team's task was looked at");
-        }
         self.after_run(&context.company_id, db, &run, requeue_wakeup)?;
-        if run.status == RunStatus::Succeeded {
-            self.auto_done(&context.company_id, db, &run);
+        if let Some(comment) = comment {
+            self.publish(&context.company_id, Event::CommentCreated { comment });
         }
         self.publish_task(context, db)
-    }
-
-    /// A succeeded run's task is done when nothing is left pending on it (`plan/05` §7). The
-    /// `task.updated` that follows says so; nothing is woken. A failure here is only logged: it
-    /// never fails the run's end.
-    fn auto_done(&self, company_id: &CompanyId, db: &CompanyDb, run: &Run) {
-        match db.auto_done_task(run) {
-            Ok(Some((_task, comment))) => {
-                self.publish(company_id, Event::CommentCreated { comment });
-            }
-            Ok(None) => {}
-            Err(error) => {
-                tracing::error!(run = %run.id, %error, "could not mark the run's task done");
-            }
-        }
     }
 
     /// What follows every ended run: an activity entry, the `run.finished` event and, when the
@@ -1835,6 +1807,7 @@ fn load_task_attachments(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use zerohead_core::WakeReason;
     use zerohead_core::{AdapterKind, AgentTrust};
 
     #[test]
@@ -2005,6 +1978,7 @@ mod tests {
         assert_eq!(run.started_at, None);
 
         let context = RunContext {
+            cause: db.run_cause(&run.id).unwrap().into(),
             company_id: company.id.clone(),
             run_id: run.id.clone(),
             agent_id: agent.id.clone(),

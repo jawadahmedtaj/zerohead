@@ -177,6 +177,7 @@ pub struct Published {
 /// The run behind a tool-endpoint token.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RunContext {
+    pub cause: Arc<zerohead_store::RunCause>,
     pub company_id: CompanyId,
     pub run_id: RunId,
     pub agent_id: AgentId,

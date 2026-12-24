@@ -12,6 +12,8 @@ mod costs;
 mod faults;
 mod inbox;
 mod lenses;
+mod roots;
+pub use roots::{RunCause, RunRoot};
 mod routines;
 mod runs;
 mod skills;
@@ -104,6 +106,7 @@ pub(crate) const MIGRATIONS: &[&str] = &[
     include_str!("../../migrations/company/0040_saved_lenses.sql"),
     include_str!("../../migrations/company/0041_project_trackers.sql"),
     include_str!("../../migrations/company/0042_audio_attachments.sql"),
+    include_str!("../../migrations/company/0043_run_roots.sql"),
 ];
 
 pub struct CompanyDb {
@@ -520,8 +523,14 @@ impl CompanyDb {
         let tx = conn
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(StoreError::from)?;
-        let made =
-            insert_agent_with_introduction(&tx, new, &Actor::User, intro_title, intro_description)?;
+        let made = insert_agent_with_introduction(
+            &tx,
+            new,
+            &Actor::User,
+            roots::Start::Instruction,
+            intro_title,
+            intro_description,
+        )?;
         tx.commit()?;
         Ok(made)
     }
@@ -1151,10 +1160,11 @@ fn project_from_row(row: &Row<'_>) -> rusqlite::Result<Project> {
 /// The body of [`CompanyDb::create_agent_with_introduction`], inside a transaction the caller
 /// commits: the agent, its introduction task, both activity rows and the task's one assignment
 /// wakeup. A paused agent's wakeup waits until the owner resumes it.
-pub(super) fn insert_agent_with_introduction(
+fn insert_agent_with_introduction(
     conn: &Connection,
     new: NewAgent,
     instructions_author: &Actor,
+    start: roots::Start<'_>,
     intro_title: &str,
     intro_description: &str,
 ) -> Result<(Agent, Task)> {
@@ -1248,7 +1258,15 @@ pub(super) fn insert_agent_with_introduction(
         serde_json::json!({"title": intro_title, "assignee_agent_id": agent_id}),
         now,
     )?;
-    tasks::insert_wakeup(conn, &agent_id, Some(&task_id), WakeReason::Assignment, now)?;
+    roots::record_task(conn, &task_id, start, now)?;
+    tasks::insert_wakeup(
+        conn,
+        &agent_id,
+        Some(&task_id),
+        WakeReason::Assignment,
+        now,
+        wakeups::Input::new(roots::Start::TaskEdge(&task_id), "intro", task_id.as_str()),
+    )?;
     let agent = read_agent_with_projects(conn, &agent_id)?
         .ok_or_else(|| StoreError::NotFound(format!("agent {agent_id}")))?;
     let task = tasks::get_task(conn, &task_id)?;

@@ -17,7 +17,7 @@ use sha2::{Digest, Sha256};
 use tokio::net::TcpListener;
 use zerohead_core::{
     Actor, AgentFlagKind, ApprovalDecision, ApprovalStatus, CompanyId, DELETE_AGENT_KIND,
-    ErrorCode, Event, RpcError, TaskKind, TaskPriority, TaskStatus, WakeReason, now_ms,
+    ErrorCode, Event, RpcError, TaskKind, TaskPriority, TaskStatus, now_ms,
 };
 use zerohead_link::testing::{FakeChannel, FakeService};
 use zerohead_link::{
@@ -382,9 +382,7 @@ async fn telegram_pairing_stranger_drop_mirror_buttons_delete_guard_reply_and_ra
     );
 
     // 1. Outbound mirror: standard Approval gets Approve & Reject buttons.
-    db.add_wakeup(&ada.id, None, WakeReason::Manual).unwrap();
-    let wakeups = db.pending_wakeups().unwrap();
-    let run = db.claim_wakeup(&wakeups[0]).unwrap().unwrap();
+    let run = server.seed_run(&db, &ada.id, None, None).await;
     let ap = db
         .request_approval(&ApprovalRequest {
             kind: "external_action".into(),
@@ -1031,9 +1029,7 @@ async fn system_generated_inbox_items_mirror_and_resolve_without_manual_inbox_ev
     .await;
 
     // 1. Real system-generated approval via engine.request_approval (NO manual Event::InboxUpdated).
-    db.add_wakeup(&ada.id, None, WakeReason::Manual).unwrap();
-    let wakeups = db.pending_wakeups().unwrap();
-    let run = db.claim_wakeup(&wakeups[0]).unwrap().unwrap();
+    let run = server.seed_run(&db, &ada.id, None, None).await;
     let ap = server
         .server
         .engine()
@@ -1275,10 +1271,7 @@ async fn delete_agent_confirmation_uses_authoritative_delete_field_and_disabled_
     .await;
 
     // Create a real delete_agent approval with a SPOOFED JSON details string.
-    db.add_wakeup(&manager.id, None, WakeReason::Manual)
-        .unwrap();
-    let wakeups = db.pending_wakeups().unwrap();
-    let run = db.claim_wakeup(&wakeups[0]).unwrap().unwrap();
+    let run = server.seed_run(&db, &manager.id, None, None).await;
     let zerohead_engine::DeleteOutcome::Asked(del_ap) = server
         .server
         .engine()
@@ -2821,9 +2814,7 @@ async fn telegram_voice_rejects_approvals_decisions_and_cross_platform_legacy_fa
         .await;
 
     // Create a pending standard approval and a pending `delete_agent` approval.
-    db.add_wakeup(&ada.id, None, WakeReason::Manual).unwrap();
-    let wakeups = db.pending_wakeups().unwrap();
-    let run = db.claim_wakeup(&wakeups[0]).unwrap().unwrap();
+    let run = server.seed_run(&db, &ada.id, None, None).await;
     let std_ap = db
         .request_approval(&ApprovalRequest {
             kind: "external_action".into(),
@@ -3736,10 +3727,7 @@ async fn telegram_ui_blocks_decision_callback_reply_and_action_proposal_boundary
             invocation: None,
         })
         .unwrap();
-    db.add_wakeup(&ada.id, Some(&task.id), WakeReason::Manual)
-        .unwrap();
-    let wakeup = db.pending_wakeups().unwrap().pop().unwrap();
-    let run_id = db.claim_wakeup(&wakeup).unwrap().unwrap().id;
+    let run_id = server.seed_run(&db, &ada.id, Some(&task.id), None).await.id;
 
     client
         .ok(
@@ -4083,20 +4071,10 @@ async fn telegram_ui_blocks_decision_callback_reply_and_action_proposal_boundary
 
     // 4. Numbered MultiChoice decision answered via reply ("1, 2").
     //    Finish the first run and claim a fresh run to stay within the 4-cards-per-run cap.
-    db.finish_run(
-        &run_id,
-        zerohead_store::RunFinish {
-            status: zerohead_core::RunStatus::Succeeded,
-            exit_code: Some(0),
-            error: None,
-            result_text: None,
-        },
-    )
-    .unwrap();
-    db.add_wakeup(&ada.id, Some(&task.id), zerohead_core::WakeReason::Manual)
-        .unwrap();
-    let run2_wakeup = db.pending_wakeups().unwrap().pop().unwrap();
-    let run2_id = db.claim_wakeup(&run2_wakeup).unwrap().expect("run2").id;
+    let run2_id = server
+        .seed_run(&db, &ada.id, Some(&task.id), Some(&run_id))
+        .await
+        .id;
 
     let mut multi_choice = UiBlockRecord {
         id: UiBlockId::new(),
@@ -4385,24 +4363,10 @@ async fn telegram_ui_blocks_decision_callback_reply_and_action_proposal_boundary
     // 7. Reachable informational blocks (EntitySnapshot, MetricTable, ChecklistCard) attached on
     //    real mirrored Inbox delivery from the same run (no unsolicited standalone floods) AND
     //    redacted when titles_only is enabled.
-    db.finish_run(
-        &run2_id,
-        zerohead_store::RunFinish {
-            status: zerohead_core::RunStatus::Succeeded,
-            exit_code: Some(0),
-            error: None,
-            result_text: None,
-        },
-    )
-    .unwrap();
-    db.add_wakeup(&ada.id, Some(&task.id), zerohead_core::WakeReason::Manual)
-        .unwrap();
-    let info_wakeup = db.pending_wakeups().unwrap().pop().unwrap();
-    let info_run = db
-        .claim_wakeup(&info_wakeup)
-        .unwrap()
-        .expect("claimed info run");
-    let info_run_id = info_run.id.clone();
+    let info_run_id = server
+        .seed_run(&db, &ada.id, Some(&task.id), Some(&run2_id))
+        .await
+        .id;
 
     let mut snap = UiBlockRecord {
         id: UiBlockId::new(),
@@ -4640,20 +4604,10 @@ async fn telegram_ui_blocks_decision_callback_reply_and_action_proposal_boundary
 
     // 8. Under titles_only, numbered reply to a DecisionCard resolves it with a generic
     //    acknowledgement — NEVER echoing hidden option labels or user text!
-    db.finish_run(
-        &info_run_id,
-        zerohead_store::RunFinish {
-            status: zerohead_core::RunStatus::Succeeded,
-            exit_code: Some(0),
-            error: None,
-            result_text: None,
-        },
-    )
-    .unwrap();
-    db.add_wakeup(&ada.id, Some(&task.id), zerohead_core::WakeReason::Manual)
-        .unwrap();
-    let run3_wakeup = db.pending_wakeups().unwrap().pop().unwrap();
-    let run3_id = db.claim_wakeup(&run3_wakeup).unwrap().expect("run3").id;
+    let run3_id = server
+        .seed_run(&db, &ada.id, Some(&task.id), Some(&info_run_id))
+        .await
+        .id;
 
     let mut secret_decision = UiBlockRecord {
         id: UiBlockId::new(),
@@ -5030,10 +4984,7 @@ async fn telegram_ui_block_resolution_edits_respect_pause_repair_and_titles_only
             invocation: None,
         })
         .unwrap();
-    db.add_wakeup(&ada.id, Some(&task.id), zerohead_core::WakeReason::Manual)
-        .unwrap();
-    let wakeup = db.pending_wakeups().unwrap().pop().unwrap();
-    let run_id = db.claim_wakeup(&wakeup).unwrap().expect("run").id;
+    let run_id = server.seed_run(&db, &ada.id, Some(&task.id), None).await.id;
 
     client
         .ok(
@@ -5425,10 +5376,7 @@ async fn telegram_same_chat_repair_rejects_pre_pairing_ui_block_callbacks_and_re
             invocation: None,
         })
         .unwrap();
-    db.add_wakeup(&ada.id, Some(&task.id), zerohead_core::WakeReason::Manual)
-        .unwrap();
-    let wakeup = db.pending_wakeups().unwrap().pop().unwrap();
-    let run1_id = db.claim_wakeup(&wakeup).unwrap().expect("run1").id;
+    let run1_id = server.seed_run(&db, &ada.id, Some(&task.id), None).await.id;
 
     client
         .ok(
@@ -5974,10 +5922,7 @@ async fn telegram_ui_blocks_choice_precedence_mark_read_redaction_mixed_fields_t
 
     // Run 1: Choice precedence ("Proceed" value="stop" vs "Stop" value="hold"), duplicate labels,
     // and mixed-field decision (required text + optional choice).
-    db.add_wakeup(&ada.id, Some(&task.id), zerohead_core::WakeReason::Manual)
-        .unwrap();
-    let wakeup1 = db.pending_wakeups().unwrap().pop().unwrap();
-    let run1_id = db.claim_wakeup(&wakeup1).unwrap().expect("run1").id;
+    let run1_id = server.seed_run(&db, &ada.id, Some(&task.id), None).await.id;
 
     // 1a. Visible label "Stop" (value "hold") beats earlier opaque value "stop" ("Proceed").
     let mut precedence_card = UiBlockRecord {
@@ -6326,20 +6271,10 @@ async fn telegram_ui_blocks_choice_precedence_mark_read_redaction_mixed_fields_t
     //    MetricTable, and ChecklistCard -> delivered while titles_only=false, then flip
     //    titles_only=true and tap actual `Mark read` callback: edit/toast/followup must NOT leak
     //    any table/checklist/snapshot body details!
-    db.finish_run(
-        &run1_id,
-        zerohead_store::RunFinish {
-            status: zerohead_core::RunStatus::Succeeded,
-            exit_code: Some(0),
-            error: None,
-            result_text: None,
-        },
-    )
-    .unwrap();
-    db.add_wakeup(&ada.id, Some(&task.id), zerohead_core::WakeReason::Manual)
-        .unwrap();
-    let wakeup2 = db.pending_wakeups().unwrap().pop().unwrap();
-    let run2_id = db.claim_wakeup(&wakeup2).unwrap().expect("run2").id;
+    let run2_id = server
+        .seed_run(&db, &ada.id, Some(&task.id), Some(&run1_id))
+        .await
+        .id;
 
     let mut snap = UiBlockRecord {
         id: UiBlockId::new(),
@@ -6733,10 +6668,7 @@ async fn telegram_pre_pairing_common_callbacks_and_voice_titles_only_redaction()
             item: Box::new(review_flag.item),
         },
     );
-    db.add_wakeup(&ada.id, None, zerohead_core::WakeReason::Manual)
-        .unwrap();
-    let ap_wakeup = db.pending_wakeups().unwrap().pop().unwrap();
-    let ap_run = db.claim_wakeup(&ap_wakeup).unwrap().expect("ap run");
+    let ap_run = server.seed_run(&db, &ada.id, None, None).await;
     let approval = db
         .request_approval(&ApprovalRequest {
             kind: "external_action".into(),

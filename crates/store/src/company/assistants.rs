@@ -346,7 +346,24 @@ impl CompanyDb {
             json!({"comment_id": comment.id}),
             now,
         )?;
-        insert_wakeup(&tx, agent_id, Some(&task_id), WakeReason::Comment, now)?;
+        super::roots::record_task(
+            &tx,
+            &task_id,
+            super::roots::Start::Message(&comment.id),
+            now,
+        )?;
+        insert_wakeup(
+            &tx,
+            agent_id,
+            Some(&task_id),
+            WakeReason::Comment,
+            now,
+            super::wakeups::Input::new(
+                super::roots::Start::Message(&comment.id),
+                "comment",
+                comment.id.as_str(),
+            ),
+        )?;
         let thread = get_task(&tx, &task_id)?;
         tx.commit()?;
         Ok((thread, comment))
@@ -432,7 +449,20 @@ impl CompanyDb {
             json!({"comment_id": comment.id}),
             now,
         )?;
-        insert_wakeup(&tx, agent_id, Some(thread_id), WakeReason::Comment, now)?;
+        let mut request = None;
+        let start = if let Some(block) = block {
+            super::roots::Start::Request(&block.run_id)
+        } else {
+            super::roots::owner_comment(&tx, thread_id, &comment.id, &mut request)?
+        };
+        insert_wakeup(
+            &tx,
+            agent_id,
+            Some(thread_id),
+            WakeReason::Comment,
+            now,
+            super::wakeups::Input::new(start, "comment", comment.id.as_str()),
+        )?;
         super::inbox::close_open_questions_for_task(&tx, thread_id, now)?;
         let updated = get_task(&tx, thread_id)?;
         tx.commit()?;
@@ -521,7 +551,7 @@ impl CompanyDb {
             ));
         }
         new.kind = TaskKind::Work;
-        let id = insert_task_bundle(&tx, &new, None, now)?;
+        let id = insert_task_bundle(&tx, &new, super::roots::Start::OwnerTask, now)?;
         tx.execute(
             "UPDATE tasks SET promoted_from_task_id = ?2 WHERE id = ?1",
             params![id.as_str(), thread_id.as_str()],

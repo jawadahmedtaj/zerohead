@@ -400,7 +400,7 @@ impl Engine {
         };
         let intro = intro_task_description(&hire.title);
         if let Some((agent, task)) =
-            db.hire_at_once(&ask.agent_id, &hire, INTRO_TASK_TITLE, &intro)?
+            db.hire_at_once(&ask.agent_id, &ask.run_id, &hire, INTRO_TASK_TITLE, &intro)?
         {
             let has_team = agent.team_id.is_some();
             self.publish(

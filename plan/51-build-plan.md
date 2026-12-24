@@ -2,7 +2,7 @@
 >
 > | Below | Instead |
 > |---|---|
-> | R: the 12 runs start with `ask_bot` or `start_work` | The owner's messages in Chats are bounded from the first run. `start_thread` and `thread_send` bound any other root (appendix B). Add their origins, the starting summary and the release of a held result. Automatic causes never move to a newer root |
+> | R: the 12 runs start with `ask_bot` or `start_work` | The owner's messages in Chats are bounded from the first run. `start_thread` and `thread_send` bound any other root (appendix B). Add their origins, the starting summary and the release of a held result. Automatic causes on bounded roots stay on that root. Compatible unbounded inputs share a run, charge each root once and inherit the most-used root (appendix B). |
 > | F: files are scoped by agent | F0 and F1 also add `threads/<task id>.md`, reached only through the run's own conversation (appendix H) |
 > | C 0046: `bot_chats(agent_id PK, task_id UNIQUE)` | Keyed by `task_id`, with `main_task_id`, a unique main chat per agent, the frozen source of the start text, epoch and archive state. Pinned, muted, lead and `threads_return` are settings of the bot, in a table of their own |
 > | C: other threads of an assistant are read-only, `assistants.create_thread` adds a message | They stay writable threads, and it makes a thread |

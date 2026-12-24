@@ -165,6 +165,17 @@ mod tests {
 
     fn run() -> RunContext {
         RunContext {
+            cause: Arc::new(zerohead_store::RunCause {
+                root_id: "root".into(),
+                origin: "assignment".into(),
+                purpose: "work".into(),
+                rate_class: "automatic".into(),
+                parent_run_id: None,
+                chain_id: None,
+                origin_chat_id: None,
+                origin_chat_generation: None,
+                final_answer: false,
+            }),
             company_id: CompanyId::new(),
             run_id: RunId::new(),
             agent_id: AgentId::new(),

@@ -465,7 +465,7 @@ impl CompanyDb {
                         invoked_skill_path: None,
                         invocation: None,
                     },
-                    None,
+                    super::roots::Start::Trigger(trigger_id.as_str(), &incoming.webhook_id),
                     now,
                 )?;
                 tx.execute(

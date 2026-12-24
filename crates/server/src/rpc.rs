@@ -186,8 +186,8 @@ pub(crate) fn dispatch(
         {
             Err(RpcError::invalid("Team routing and routine IDs are managed by the server.").into())
         }
-        "tasks.create" => call(raw, |p| tasks_create(state, p, remote)),
-        "tasks.update" => call(raw, |p| tasks_update(state, p, false)),
+        "tasks.create" => call(raw, |p| tasks_create(state, p, remote, None)),
+        "tasks.update" => call(raw, |p| tasks_update(state, p, false, None)),
         "tasks.comment" => call(raw, |p| tasks_comment(state, p, remote)),
         "tasks.comments" => call(raw, |p| tasks_comments(state, p)),
         "runs.list" => call(raw, |p| runs_list(state, p)),
@@ -1472,6 +1472,7 @@ pub(crate) fn tasks_create(
     state: &AppState,
     p: TasksCreateParams,
     remote: bool,
+    proposal: Option<&zerohead_core::RunId>,
 ) -> Outcome<TaskResult> {
     if p.kind == Some(TaskKind::Chat) {
         return Err(
@@ -1534,9 +1535,12 @@ pub(crate) fn tasks_create(
     };
     let staged =
         crate::attachments::StagedUploads::prepare(state, &p.company_id, p.staged_upload_ids)?;
-    let task = state
-        .engine
-        .create_task_with_uploads(&p.company_id, new, &staged.uploads)?;
+    let task = match proposal {
+        Some(run) => state.engine.create_task_for_tool(&p.company_id, new, run)?,
+        None => state
+            .engine
+            .create_task_with_uploads(&p.company_id, new, &staged.uploads)?,
+    };
     staged.commit();
     Ok(TaskResult { task })
 }
@@ -1545,6 +1549,7 @@ pub(crate) fn tasks_update(
     state: &AppState,
     p: TasksUpdateParams,
     exclude_personal: bool,
+    proposal: Option<&zerohead_core::RunId>,
 ) -> Outcome<TaskResult> {
     let patch = TaskPatch {
         exclude_personal,
@@ -1563,9 +1568,19 @@ pub(crate) fn tasks_update(
         effort_override: p.effort_override,
         include_subtasks: p.include_subtasks,
     };
-    let task = state
-        .engine
-        .update_task(&p.company_id, &Actor::User, &p.task_id, patch)?;
+    let task = match proposal {
+        Some(run) => state.engine.update_task_for_tool_named(
+            &p.company_id,
+            &Actor::User,
+            &p.task_id,
+            patch,
+            run,
+            "present_ui",
+        )?,
+        None => state
+            .engine
+            .update_task(&p.company_id, &Actor::User, &p.task_id, patch)?,
+    };
     Ok(TaskResult { task })
 }
 

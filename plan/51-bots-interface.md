@@ -445,8 +445,9 @@ Studied 2026-12-24 from their sites, docs, issues and, where public, behaviour d
 - `wakeups` and `runs` get `origin` and `root_id`. A `roots` row holds the kind, the authorising message or occurrence, runs used and allowed. The count is taken in the transaction that admits the run.
 - Every insert goes through `INSERT_WAKEUP`, including assignment, comment, `report_up` replies, approval, unblocked, children done, `agent_run_now`, fallback requeue and introductions. Owner instructions and each authorised occurrence of a routine, trigger or heartbeat make a root. An automation a bot creates or changes needs the owner's approval before it can make roots.
 - A root made by the owner's message in Chats is bounded from its first run. Any other root becomes bounded when it contains `ask_bot`, `start_work`, `start_thread` or `thread_send`, with the runs it already used. Everything automatic inherits the root: threads, work, assignments, reports, approvals, summaries, retries and returns. The twelfth run may answer and start nothing.
-- An automatic cause is never moved to a newer root. When it is pending together with a fresh owner message, both stay their own input and are charged apart.
-- `wakeups_one_pending` keeps one wake-up per agent and task and drops a second reason. An owner message must upgrade a pending one, and the run claims exact entry numbers and their roots. Only owner messages merge with each other, and the newest root is charged.
+- An automatic cause on a bounded root never moves to another root. Automatic inputs of the same bounded root can share one run. A held or exhausted root waits.
+- `wakeups_one_pending` keeps one marker per agent and task. Owner messages take priority, and the run claims exact entries and their roots. Across bounded roots only owner messages merge, and the newest root is charged.
+- Unbounded inputs for the same agent and task share one run when their chain, conversation, generation and purpose match. Each distinct root is charged once, and the run inherits the root with the most runs already used (oldest first on a tie). When a retry joins fresh input, the fresh input's attempt history wins.
 - `runs` gets a purpose (`chat`, `work`, `summary`).
 
 ### C. Chat (step 3)

@@ -390,6 +390,7 @@ fn execute(
     origin: Origin,
 ) -> Outcome<(Option<EntityRef>, Option<ApprovalId>)> {
     let c = &b.company_id;
+    let proposal = matches!(origin, Origin::Agent).then_some(&b.run_id);
     let entity = match op {
         SaveLens {
             title,
@@ -501,7 +502,7 @@ fn execute(
             )?;
             params.project_id = project_id.clone().map(Some);
             EntityRef::Task {
-                id: rpc::tasks_create(state, params, remote)?.task.id,
+                id: rpc::tasks_create(state, params, remote, proposal)?.task.id,
             }
         }
         UpdateTask {
@@ -516,7 +517,7 @@ fn execute(
             params.assignee_agent_id = assignee_agent_id.clone().map(Some);
             params.assignee_team_id = assignee_team_id.clone().map(Some);
             EntityRef::Task {
-                id: rpc::tasks_update(state, params, true)?.task.id,
+                id: rpc::tasks_update(state, params, true, proposal)?.task.id,
             }
         }
         CreateRoutine {

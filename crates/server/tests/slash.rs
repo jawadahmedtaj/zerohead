@@ -1702,12 +1702,7 @@ async fn failed_run_retains_task_skill_and_coalesced_comments_preserve_invoked_s
         .clone();
     let tid = zerohead_core::TaskId::from(task_id.as_str().unwrap());
     // Simulate a failed first run (e.g. before fallback retry).
-    let pending = db.pending_wakeups().unwrap();
-    let w1 = pending
-        .into_iter()
-        .find(|w| w.task_id.as_ref() == Some(&tid))
-        .unwrap();
-    let r1 = db.claim_wakeup(&w1).unwrap().unwrap();
+    let r1 = server.seed_run(&db, &worker, Some(&tid), None).await;
     db.finish_run(
         &r1.id,
         zerohead_store::RunFinish {
@@ -1739,7 +1734,9 @@ async fn failed_run_retains_task_skill_and_coalesced_comments_preserve_invoked_s
         "/stop",
     )
     .await;
-    tokio::time::sleep(Duration::from_millis(50)).await;
+    tokio::time::timeout(common::PATIENCE, server.server.engine().idle())
+        .await
+        .unwrap();
 
     // (b) Coalesced comment window on an Assistant: `/personal:p-audit` followed by plain user
     // follow-up and `/cost` system notice.
@@ -1901,8 +1898,8 @@ async fn cost_command_distinguishes_unpriced_and_mixed_usage() {
         .clone();
 
     // Insert one unpriced cost row.
-    let w1 = db.pending_wakeups().unwrap().remove(0);
-    let r1 = db.claim_wakeup(&w1).unwrap().unwrap();
+    let tid = zerohead_core::TaskId::from(task_id.as_str().unwrap());
+    let r1 = server.seed_run(&db, &aid, Some(&tid), None).await;
     db.finish_run(
         &r1.id,
         zerohead_store::RunFinish {

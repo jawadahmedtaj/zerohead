@@ -1648,7 +1648,23 @@ pub(super) fn handle_report_task_comment(
     if source_after.assignee_agent_id.as_ref() == Some(&employee)
         && actor.agent_id() != Some(&employee)
     {
-        insert_wakeup(tx, &employee, Some(&source_id), WakeReason::Comment, now)?;
+        let source_run: Option<RunId> = tx.query_row(
+            "SELECT source_run_id FROM agent_reports WHERE id=?",
+            [&report_id],
+            |r| get_opt_id(r, "source_run_id"),
+        )?;
+        let start = source_run.as_ref().map_or(
+            super::roots::Start::TaskEdge(task_id),
+            super::roots::Start::Request,
+        );
+        insert_wakeup(
+            tx,
+            &employee,
+            Some(&source_id),
+            WakeReason::Comment,
+            now,
+            super::wakeups::Input::new(start, "report", copied_comment.id.as_str()),
+        )?;
     }
     Ok(Some(ReportReplyPropagation {
         source_task: source_after,
@@ -2209,7 +2225,18 @@ impl CompanyDb {
             if !updated.status.is_closed()
                 && let Some(agent) = &updated.assignee_agent_id
             {
-                insert_wakeup(&tx, agent, Some(task_id), WakeReason::Comment, now)?;
+                let start = current.run_id.as_ref().map_or(
+                    super::roots::Start::TaskEdge(task_id),
+                    super::roots::Start::Request,
+                );
+                insert_wakeup(
+                    &tx,
+                    agent,
+                    Some(task_id),
+                    WakeReason::Comment,
+                    now,
+                    super::wakeups::Input::new(start, "comment", created.id.as_str()),
+                )?;
             }
             comment = Some(created);
             task_after = Some(updated);
@@ -2328,6 +2355,7 @@ impl CompanyDb {
                     &before_old,
                     &cancelled,
                     &Actor::Agent(agent.id.clone()),
+                    params.run_id.as_ref(),
                     now,
                 )?;
                 tx.execute(
@@ -2406,7 +2434,10 @@ impl CompanyDb {
                 invoked_skill_path: None,
                 invocation: None,
             },
-            None,
+            params
+                .run_id
+                .as_ref()
+                .map_or(super::roots::Start::Unknown, super::roots::Start::Request),
             now,
         )?;
         let manager_task = get_task(&tx, &manager_task_id)?;
@@ -2415,8 +2446,8 @@ impl CompanyDb {
         tx.execute(
             "INSERT INTO agent_reports (
                  id, from_agent_id, to_agent_id, source_task_id, manager_task_id,
-                 kind, wait_blocked, answered_at, created_at, updated_at
-             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, NULL, ?8, ?8)",
+                 kind, wait_blocked, answered_at, created_at, updated_at,source_run_id
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, NULL, ?8, ?8,?9)",
             params![
                 report_id.as_str(),
                 agent.id.as_str(),
@@ -2426,6 +2457,7 @@ impl CompanyDb {
                 enum_str(&params.kind),
                 i64::from(params.wait),
                 now,
+                params.run_id.as_ref().map(RunId::as_str),
             ],
         )?;
 

@@ -41,6 +41,10 @@ struct Member {
 }
 
 async fn org() -> Org {
+    org_with_worker_failure(None).await
+}
+
+async fn org_with_worker_failure(failure: Option<&str>) -> Org {
     let mut specs = None;
     let server = TestServer::start_with(|config| {
         specs = Some(HoldingAdapter::install(config));
@@ -68,6 +72,29 @@ async fn org() -> Org {
             "reports_to": reports_to,
         });
         let id = client.ok("agents.create", agent).await["agent"]["id"].clone();
+        // Seed history before the task below takes the Worker's only run slot.
+        if name == "Worker"
+            && let Some(error) = failure
+        {
+            let db = server
+                .server
+                .store()
+                .company(&zerohead_core::CompanyId::from(company_id.as_str()))
+                .unwrap();
+            let worker = zerohead_core::AgentId::from(id.as_str().unwrap());
+            let run = server.seed_run(&db, &worker, None, None).await;
+            db.mark_run_running(&run.id).unwrap();
+            db.finish_run(
+                &run.id,
+                zerohead_store::RunFinish {
+                    status: zerohead_core::RunStatus::Failed,
+                    exit_code: Some(1),
+                    error: Some(error.to_owned()),
+                    result_text: Some("raw secret output".into()),
+                },
+            )
+            .unwrap();
+        }
         let task = json!({"company_id": company_id, "title": format!("{name}'s task"), "assignee_agent_id": id});
         let task = client.ok("tasks.create", task).await["task"].clone();
         let spec = next_run(&mut specs).await;
@@ -1027,7 +1054,9 @@ async fn mcp_memory_tools_report_missing_git_clearly() {
 
 #[tokio::test]
 async fn tree_scoped_discovery_tools_isolate_subtrees_and_omit_secrets() {
-    let mut org = org().await;
+    let agent_secret = "sk-ant-super-secret-agent-token-999999";
+    let mut org =
+        org_with_worker_failure(Some(&format!("request failed with key {agent_secret}"))).await;
     let c = org.company_id.clone();
     let boss_id = org.member("Boss").id.as_str().unwrap().to_owned();
     let worker_id = org.member("Worker").id.as_str().unwrap().to_owned();
@@ -1035,7 +1064,6 @@ async fn tree_scoped_discovery_tools_isolate_subtrees_and_omit_secrets() {
     let peer_id = org.member("Peer").id.as_str().unwrap().to_owned();
 
     // Inject secrets into Worker's adapter_config and a project's environment_config.
-    let agent_secret = "sk-ant-super-secret-agent-token-999999";
     org.client
         .ok(
             "agents.update",
@@ -1294,37 +1322,6 @@ async fn tree_scoped_discovery_tools_isolate_subtrees_and_omit_secrets() {
 
     // 5. run_list_recent: returns runs strictly within Caller::scope(), never Peer or superior.
     // Also verify secret redaction on a run's error field.
-    let company_db = org
-        .server
-        .server
-        .engine()
-        .store()
-        .company(&zerohead_core::CompanyId::from(c.as_str()))
-        .unwrap();
-    let worker_aid = zerohead_core::AgentId::from(worker_id.as_str());
-    company_db
-        .add_wakeup(&worker_aid, None, zerohead_core::WakeReason::Manual)
-        .unwrap();
-    let wu = company_db
-        .pending_wakeups()
-        .unwrap()
-        .into_iter()
-        .find(|w| w.agent_id == worker_aid && w.task_id.is_none())
-        .unwrap();
-    let err_run = company_db.claim_wakeup(&wu).unwrap().unwrap();
-    company_db.mark_run_running(&err_run.id).unwrap();
-    company_db
-        .finish_run(
-            &err_run.id,
-            zerohead_store::RunFinish {
-                status: zerohead_core::RunStatus::Failed,
-                exit_code: Some(1),
-                error: Some(format!("request failed with key {agent_secret}")),
-                result_text: Some("raw secret output".into()),
-            },
-        )
-        .unwrap();
-
     let boss_runs_raw = org
         .tool("Boss", "run_list_recent", json!({"limit": 20}))
         .await
