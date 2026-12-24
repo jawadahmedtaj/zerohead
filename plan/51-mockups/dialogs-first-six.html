@@ -1,0 +1,217 @@
+<!doctype html>
+<html lang="en" data-theme="dark" data-agents-state="working">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>zerohead: six dialog designs (plan 51 mockup)</title>
+<!-- A drawing, not the app. The same three questions in six designs. Colours, fonts and corners
+     come from the design package: open this file from the repository so the links resolve. -->
+<link rel="stylesheet" href="../../design/fonts.css">
+<link rel="stylesheet" href="../../design/tokens.css">
+<style>
+*,*::before,*::after{box-sizing:border-box}
+html,body{margin:0}
+body{padding:14px;background:var(--side);color:var(--text);font:400 14.5px/1.5 var(--font-body);accent-color:var(--action)}
+button,input,textarea,select{font:inherit;color:inherit}
+button{appearance:none;border:0;background:none;padding:0;text-align:inherit;cursor:pointer}
+h2,h3,p,dl,dd,ul{margin:0;padding:0}ul{list-style:none}
+:focus-visible{outline:2px solid var(--text);outline-offset:2px;border-radius:6px}
+.ctl{display:flex;flex-wrap:wrap;gap:8px 12px;margin-bottom:18px;font-size:13px}
+.seg{display:inline-grid;grid-auto-flow:column;grid-auto-columns:1fr;border:1px solid var(--line);border-radius:var(--rounded-card);overflow:hidden}
+.seg button{padding:5px 11px;text-align:center;color:var(--text-muted)}
+.seg button+button{border-left:1px solid var(--line)}
+.seg button[aria-pressed=true]{background:var(--current);color:var(--text);font-weight:600}
+
+.all{display:grid;gap:34px}
+[data-device=phone] .all{grid-template-columns:repeat(auto-fit,minmax(min(100%,330px),1fr));gap:30px 20px}
+.name{display:flex;align-items:baseline;gap:10px;flex-wrap:wrap;margin-bottom:8px}
+.name h2{font:500 24px/1.2 var(--font-title);letter-spacing:-.02em}
+.name p{color:var(--text-muted);font-size:13.5px;flex:1 1 260px}
+.stage{position:relative;height:440px;overflow:hidden;border:1px solid var(--line);border-radius:var(--rounded-input);background:var(--page);container-type:size}
+[data-device=phone] .stage{height:600px;max-width:360px}
+
+/* a piece of the app behind each dialog */
+.app{position:absolute;inset:0;display:grid;grid-template-columns:190px minmax(0,1fr);transition:right var(--motion-base)}
+[data-device=phone] .app{grid-template-columns:minmax(0,1fr)}
+[data-device=phone] .rail{display:none}
+[data-device=phone][data-sit=edit] .rail,[data-device=phone][data-sit=del] .rail{display:block}
+[data-device=phone][data-sit=edit] .chat,[data-device=phone][data-sit=del] .chat{display:none}
+.rail{background:var(--side);border-right:1px solid var(--line);padding:12px 10px;font-size:13px}
+.rail .top{display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;font-weight:650}
+.sq{width:30px;height:30px;display:grid;place-items:center;border-radius:var(--rounded-control)}
+.who{display:grid;grid-template-columns:28px minmax(0,1fr);gap:9px;align-items:center;padding:6px 4px}
+.who small,.thr small{color:var(--text-muted)}.who small{display:block}
+.face{width:28px;height:28px;border-radius:50%;display:grid;place-items:center;background:var(--raised);color:var(--text-secondary);font-weight:650;font-size:12px}
+.thr{display:flex;justify-content:space-between;width:100%;padding:3px 6px 3px 41px;border-radius:var(--rounded-control)}
+.chat{display:flex;flex-direction:column;justify-content:flex-end;gap:9px;padding:16px;min-width:0}
+.m{max-width:80%;padding:8px 12px;border-radius:var(--rounded-card);background:var(--raised);width:fit-content}
+.m.me{align-self:flex-end;background:color-mix(in srgb,var(--text) 15%,var(--page))}
+.ask{padding:11px 14px;border-radius:var(--rounded-card);background:var(--raised);max-width:88%}
+.ask .row{margin-top:8px}
+.composer{height:44px;border:1px solid var(--field-line);border-radius:var(--rounded-input);padding:10px 14px;color:var(--text-muted);background:var(--raised)}
+.shade{position:absolute;inset:0;background:var(--overlay)}
+
+/* shared parts */
+.row{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+.btn{display:inline-flex;align-items:center;justify-content:center;min-height:34px;padding:0 14px;border-radius:var(--rounded-control);border:1px solid var(--line);white-space:nowrap}
+.btn:hover{background:var(--hover)}
+.btn.main{background:var(--action);border-color:var(--action);color:var(--action-text);font-weight:600}
+.btn.main:hover{background:var(--action-hover)}
+.btn.plain{border-color:transparent;padding:0 9px;color:var(--text-secondary)}
+[data-device=phone] .btn{min-height:44px}
+.muted{color:var(--text-muted)}.sm{font-size:13px}
+.serif{font:500 26px/1.15 var(--font-title);letter-spacing:-.02em;text-wrap:balance}
+label{display:grid;gap:4px;font-size:13px;color:var(--text-muted)}
+input,textarea,select{width:100%;min-height:36px;padding:7px 10px;border:1px solid var(--field-line);border-radius:var(--rounded-control);background:var(--page);font-size:14.5px;color:var(--text)}
+textarea{resize:none}
+[data-device=phone] :is(input,select){min-height:44px}
+.again{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);background:var(--raised)}
+.d{position:absolute}
+
+/* 1. Ticket: torn edge, dotted leaders, a stub that holds the decision */
+.d1{left:50%;top:50%;width:min(410px,calc(100% - 28px));transform:translate(-50%,-50%);filter:none}
+.d1>div{background:var(--raised);padding:20px 24px;-webkit-mask-composite:source-in}
+.d1 .body{border-radius:var(--rounded-card) var(--rounded-card) 0 0;-webkit-mask:radial-gradient(circle 9px at 0 100%,#0000 98%,#000) 0 0/51% 100% no-repeat,radial-gradient(circle 9px at 100% 100%,#0000 98%,#000) 100% 0/51% 100% no-repeat;-webkit-mask-composite:source-over;mask-composite:add}
+.d1 .stub{margin-top:-1px;padding:15px 24px;border-radius:0 0 var(--rounded-card) var(--rounded-card);-webkit-mask:radial-gradient(circle 9px at 0 0,#0000 98%,#000) 0 0/51% 100% no-repeat,radial-gradient(circle 9px at 100% 0,#0000 98%,#000) 100% 0/51% 100% no-repeat;-webkit-mask-composite:source-over;mask-composite:add;position:relative;display:flex;justify-content:space-between;align-items:center;gap:8px}
+.d1 .stub::before{content:"";position:absolute;left:18px;right:18px;top:-1px;height:2px;background:radial-gradient(circle,var(--text-muted) 1px,#0000 1.4px) 0 0/8px 2px}
+.d1 .from{display:flex;align-items:center;gap:8px;font-size:13px;color:var(--text-secondary);margin-bottom:12px}
+.d1 .from .face{background:var(--page)}
+.lead{display:flex;align-items:baseline;gap:7px;padding:3px 0}
+.lead dt{color:var(--text-muted)}.lead dd{text-align:right}
+.lead i{flex:1;min-width:14px;height:2px;background:radial-gradient(circle,var(--text-muted) .8px,#0000 1.2px) 0 0/6px 2px;opacity:.7}
+
+/* 2. On a line: tied to what asked, nothing is dimmed */
+.d2{width:min(300px,calc(100% - 28px));padding:14px 16px;background:var(--page);border:2px dotted var(--tone);border-radius:var(--rounded-card)}
+.d2 h3{font-size:14.5px;font-weight:650;margin-bottom:4px}
+.wire{position:absolute;inset:0;width:100%;height:100%;pointer-events:none;fill:none;stroke:var(--tone);stroke-width:2.6;stroke-linecap:round;stroke-dasharray:.1 6.4}
+.d2 .row{margin-top:12px}
+
+/* 3. The bot asks: its face, its words, and answers you can read */
+.d3{left:50%;top:50%;transform:translate(-50%,-46%);width:min(430px,calc(100% - 28px));padding:44px 22px 16px;background:var(--raised);border-radius:var(--rounded-card);text-align:center}
+.d3 .big{position:absolute;left:50%;top:-32px;transform:translateX(-50%);width:64px;height:64px;border-radius:50%;display:grid;place-items:center;background:var(--page);font:500 28px/1 var(--font-title);box-shadow:0 0 0 4px var(--raised),0 0 0 6px var(--tone)}
+.d3 .answers{display:grid;margin:16px -8px 0;text-align:left}
+.d3 .answers button{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:0 12px;align-items:center;padding:9px 12px;border-top:1px solid var(--line)}
+.d3 .answers button:hover,.d3 .answers button:first-child{background:var(--current)}
+.d3 .answers button:first-child{border-radius:var(--rounded-control);border-color:transparent}
+.d3 .answers button:first-child+button{border-color:transparent}
+.d3 .answers small{grid-column:1;color:var(--text-muted);font-size:13px}
+.d3 .answers svg{grid-column:2;grid-row:1/3}
+.d3 .fill{font:500 21px/1.75 var(--font-title);text-align:left}
+.d3 .fill :is(input,select){display:inline-block;width:auto;min-height:0;padding:0 4px;border:0;border-bottom:2px dotted var(--text-muted);border-radius:0;background:none;font:inherit}
+
+/* 4. Side panel: the page moves over, the buttons stay put */
+.d4{top:0;right:0;bottom:0;width:min(330px,100%);display:flex;flex-direction:column;background:var(--raised);border-left:1px solid var(--line)}
+[data-device=phone] .d4{width:100%;border-left:0}
+.d4 .hd{display:flex;justify-content:space-between;align-items:flex-start;gap:10px;padding:18px 12px 14px 20px}
+.d4 .bd{flex:1;overflow:auto;padding:0 20px}
+.d4 .sec{padding:11px 0;border-top:1px solid var(--line)}
+.d4 .sec dt{font-size:13px;color:var(--text-muted)}
+.d4 .ft{display:grid;grid-template-columns:1fr 1fr;border-top:1px solid var(--line)}
+.d4 .ft button{min-height:54px;text-align:center;font-weight:600}
+.d4 .ft button:first-child{color:var(--text-secondary);font-weight:400}
+.d4 .ft button:first-child:hover{background:var(--hover)}
+.d4 .ft .go{background:var(--action);color:var(--action-text)}
+.d4 .ft .go.quiet{background:var(--current);color:var(--text)}
+.stage[data-open="4"] .app{right:330px}
+[data-device=phone] .stage[data-open="4"] .app{right:0}
+
+/* 5. In the message box: it grows out of where you type, and keys answer it */
+.d5{left:206px;right:16px;bottom:16px;background:var(--raised);border:1px solid var(--field-line);border-radius:var(--rounded-input);overflow:hidden}
+[data-device=phone] .d5{left:16px}
+.d5 .tx{padding:14px 16px 12px}
+.d5 h3{font-size:15px;font-weight:650}
+.d5 .bar{display:flex;flex-wrap:wrap;align-items:center;gap:4px 6px;padding:7px 8px;border-top:1px solid var(--line);background:color-mix(in srgb,var(--page) 45%,var(--raised))}
+kbd{font:500 11.5px/1 var(--font-mono);padding:3px 5px;border:1px solid currentColor;border-radius:4px;opacity:.75;margin-left:7px}
+[data-device=phone] kbd{display:none}
+.chipf{display:inline-flex;gap:6px;padding:3px 9px;border-radius:var(--rounded-control);background:var(--current);font-size:13px}
+.chipf span{color:var(--text-muted)}
+.d5 .cols{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-top:10px}
+.d5 .cols label:nth-child(2){grid-column:1/-1;grid-row:2}
+
+/* 6. Landscape: a picture on top, for the moments that matter */
+.d6{left:50%;top:50%;transform:translate(-50%,-50%);width:min(420px,calc(100% - 28px));background:var(--pine);color:var(--pine-text);border-radius:var(--rounded-input);overflow:hidden;--text-muted:var(--pine-muted);--text-secondary:var(--pine-text);--line:var(--pine-current);--field-line:var(--pine-muted)}
+.d6 .sky{height:126px;background:url(../../design/ridge-small.webp) 50% 22%/cover,#e9efe0}
+.d6 .sky[data-calm=true]{height:84px;filter:grayscale(1) brightness(.72)}
+.d6 .tx{padding:18px 24px 22px;margin-top:-1px}
+.d6 .row{margin-top:18px}
+.d6 .btn.main{background:var(--pine-text);border-color:var(--pine-text);color:var(--pine);flex:1}
+.d6 .btn{border-color:var(--pine-muted)}
+.d6 .btn:not(.main):hover{background:var(--pine-current)}
+.d6 .btn.plain{border-color:transparent}
+.d6 :is(input,textarea,select){background:color-mix(in srgb,var(--pine) 75%,#000);color:var(--pine-text)}
+.d6 label{color:var(--pine-muted)}
+.stack{display:grid;gap:10px;margin-top:12px}
+.pair{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+
+@media (prefers-reduced-motion:no-preference){
+  @keyframes pop{from{opacity:0;translate:0 10px}}
+  @keyframes print{from{clip-path:inset(0 0 100% 0)}to{clip-path:inset(0)}}
+  @keyframes slide{from{translate:100% 0}}
+  @keyframes grow{from{clip-path:inset(calc(100% - 44px) 0 0 0 round 10px)}to{clip-path:inset(0)}}
+  @keyframes run{to{stroke-dashoffset:-6.5}}
+  @keyframes drop{from{transform:translateX(-50%) scale(.4)}}
+  @keyframes rise{from{background-position:50% 90%}}
+  .d1{animation:print .5s cubic-bezier(.16,1,.3,1)}
+  .d2{animation:pop var(--motion-base)}.wire path{animation:run .7s linear infinite}
+  .d3{animation:pop var(--motion-base)}.d3 .big{animation:drop .45s cubic-bezier(.16,1,.3,1)}
+  .d4{animation:slide .32s cubic-bezier(.16,1,.3,1)}
+  .d5{animation:grow .34s cubic-bezier(.16,1,.3,1)}
+  .d6{animation:pop var(--motion-base)}.d6 .sky{animation:rise .9s cubic-bezier(.16,1,.3,1)}
+}
+</style>
+</head>
+<body>
+<div class="ctl">
+  <span class="seg" role="group" aria-label="Situation"><button data-c="sit:approve">Approve</button><button data-c="sit:edit">Fill in</button><button data-c="sit:del">Delete</button></span>
+  <span class="seg" role="group" aria-label="Device"><button data-c="device:computer">Computer</button><button data-c="device:phone">Phone</button></span>
+  <span class="seg" role="group" aria-label="Design"><button data-c="design:classic">Classic</button><button data-c="design:alpine">Alpine</button></span>
+  <span class="seg" role="group" aria-label="Colours"><button data-c="theme:dark">Dark</button><button data-c="theme:light">Light</button></span>
+</div>
+<div class="all" id="all"></div>
+<script>
+const E=s=>String(s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+const S={sit:'approve',device:innerWidth<700?'phone':'computer',design:'classic',theme:'dark',shut:{}};
+const svg=(p,s=17)=>`<svg width="${s}" height="${s}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${p}</svg>`;
+const X=svg('<path d="M18 6 6 18M6 6l12 12"/>'),PLUS=svg('<path d="M5 12h14M12 5v14"/>'),GO=svg('<path d="m9 18 6-6-6-6"/>',15);
+const D={
+ approve:{face:'B',from:'Bo asks, for Ada',title:'Add this file to Google Drive?',say:'Can I add a file to Google Drive?',tone:'var(--light)',facts:[['File','Prices, 24 December'],['Folder','Website'],['Counts for','This one file']],
+  text:'It counts for this one file and nothing else.',yes:['Approve','Only this file, only once'],mid:['Look first','See what Bo has done so far'],no:['Not now','Bo waits, and works on other things']},
+ edit:{face:'+',from:'A new bot',title:'New bot',say:'Who should join?',tone:'var(--water)',form:true,text:'It gets its own chat, files and memory.',yes:['Create bot'],no:['Cancel']},
+ del:{face:'A',from:'Ada’s thread',title:'Delete “Find a printer”?',say:'Shall I delete “Find a printer”?',tone:'var(--text-muted)',facts:[['Messages','14'],['Notes','1 page'],['Can be undone','No']],
+  text:'Its 14 messages and its notes are gone for good. Archiving keeps them.',danger:true,yes:['Delete thread','Gone for good'],mid:['Archive instead','Out of the way, and kept'],no:['Keep it','Nothing changes']}};
+const N=[['Ticket','A slip with a dotted tear line. Facts on top, your decision on the stub.'],['On a line','Tied by a dotted line to the thing that asked. Nothing goes dark, and the page stays usable.'],['The bot asks','The bot’s face and words. Every answer says what it does.'],['Side panel','Slides in from the edge. Room for long forms, with the buttons always in the same place.'],['In the message box','Grows out of the place where you type. Enter and Esc answer it.'],['Landscape','Your mountain picture on top. For the few moments that matter.']];
+const main=d=>d.danger?'btn':'btn main';
+const leads=d=>`<dl>${d.facts.map(([a,b])=>`<div class="lead"><dt>${a}</dt><i></i><dd>${b}</dd></div>`).join('')}</dl>`;
+const F={name:n=>`<label>Name<input value="Eve" aria-label="Name"></label>`,role:()=>`<label>What should it do?<textarea rows="2">Look after our newsletter.</textarea></label>`,tool:()=>`<label>Runs on<select><option>Claude Code</option><option>Codex</option></select></label>`};
+const B=(t,c)=>`<button class="${c}" data-x>${t}</button>`;
+const V=[
+ d=>`<div class="shade"></div><div class="d d1" role="dialog" aria-label="${E(d.title)}"><div class="body"><p class="from"><span class="face">${d.face}</span>${d.from}</p><h3 class="serif">${d.title}</h3>${d.form?`<div class="stack"><div class="pair">${F.name()}${F.tool()}</div>${F.role()}</div>`:`<div style="margin-top:14px">${leads(d)}${d.mid&&S.device==='phone'?`<div style="margin:4px 0 -10px -9px">${B(d.mid[0],'btn plain')}</div>`:''}</div>`}</div><div class="stub">${B(d.no[0],'btn plain')}<span class="row">${d.mid&&S.device!=='phone'?B(d.mid[0],'btn plain'):''}${B(d.yes[0],main(d))}</span></div></div>`,
+ d=>`<svg class="wire" style="--tone:${d.tone}"><path/></svg><div class="d d2" style="--tone:${d.tone}" role="dialog" aria-label="${E(d.title)}"><h3>${d.title}</h3>${d.form?`<div class="stack" style="margin-top:8px">${F.name()}${F.role()}${F.tool()}</div>`:`<p class="muted sm">${d.text}</p>`}<div class="row">${B(d.yes[0],main(d))}${d.mid?B(d.mid[0],'btn plain'):B(d.no[0],'btn plain')}</div></div>`,
+ d=>`<div class="shade"></div><div class="d d3" style="--tone:${d.tone}" role="dialog" aria-label="${E(d.title)}"><span class="big">${d.face}</span><h3 class="serif">${d.say}</h3>${d.form?`<p class="fill" style="margin-top:12px">Call it <input value="Eve" size="4" aria-label="Name">. It should <input value="look after our newsletter" size="21" aria-label="What it does"> and runs on <select aria-label="Runs on"><option>Claude Code</option><option>Codex</option></select>.</p><div class="row" style="justify-content:center;margin:18px 0 6px">${B(d.no[0],'btn plain')}${B(d.yes[0],'btn main')}</div>`:`<p class="muted" style="margin-top:6px">${d.facts[0][1]}${d.danger?' messages and one page of notes':', in the folder '+d.facts[1][1]}</p><div class="answers">${[d.danger?d.mid:d.yes,d.danger?d.yes:d.mid,d.no].map(([a,b])=>`<button data-x><b>${a}</b>${GO}<small>${b}</small></button>`).join('')}</div>`}</div>`,
+ d=>`<div class="d d4" role="dialog" aria-label="${E(d.title)}"><div class="hd"><h3 class="serif">${d.title}</h3><button class="sq" data-x aria-label="Close">${X}</button></div><div class="bd"><p class="muted" style="margin-bottom:14px">${d.text}</p>${d.form?`<div class="stack" style="margin:0">${F.name()}${F.role()}${F.tool()}</div>`:`<dl>${d.facts.map(([a,b])=>`<div class="sec"><dt>${a}</dt><dd>${b}</dd></div>`).join('')}</dl>${d.mid?`<div class="sec">${B(d.mid[0],'btn')}</div>`:''}`}</div><div class="ft"><button data-x>${d.no[0]}</button><button data-x class="go ${d.danger?'quiet':''}">${d.yes[0]}</button></div></div>`,
+ d=>`<div class="d d5" role="dialog" aria-label="${E(d.title)}"><div class="tx"><h3>${d.title}</h3>${d.form?`<div class="cols">${F.name()}${F.role()}${F.tool()}</div>`:`<div class="row" style="margin-top:8px;gap:6px">${d.facts.map(([a,b])=>`<span class="chipf"><span>${a}</span>${b}</span>`).join('')}</div>`}</div><div class="bar"><button class="${main(d)}" data-x>${d.yes[0]}${d.danger?'':'<kbd>Enter</kbd>'}</button>${d.mid?B(d.mid[0],'btn plain'):''}<button class="btn plain" data-x style="margin-left:auto">${d.no[0]}<kbd>Esc</kbd></button></div></div>`,
+ d=>`<div class="shade"></div><div class="d d6" role="dialog" aria-label="${E(d.title)}"><div class="sky" data-calm="${!!d.danger}"></div><div class="tx"><h3 class="serif" style="font-size:30px">${d.title}</h3>${d.form?`<div class="stack"><div class="pair">${F.name()}${F.tool()}</div>${F.role()}</div>`:`<p style="margin-top:8px;color:var(--pine-muted)">${d.danger?d.text:`Bo wants to put “${d.facts[0][1]}” in the folder ${d.facts[1][1]}. ${d.text}`}</p>`}<div class="row">${B(d.yes[0],main(d))}${d.mid?B(d.mid[0],'btn plain'):B(d.no[0],'btn plain')}</div></div></div>`];
+const app=()=>`<div class="app" aria-hidden="true"><div class="rail"><div class="top"><span>Chats</span><span class="sq" data-from="edit">${PLUS}</span></div><div class="who"><span class="face">A</span><span><b>Ada</b><small>Bo is checking…</small></span></div><div class="thr"><span>Launch email</span><small>Done</small></div><div class="thr" data-from="del" style="background:var(--current)"><span>Find a printer</span><small>Stopped</small></div><div class="who"><span class="face">B</span><span><b>Bo</b><small>Waiting on you</small></span></div></div>
+<div class="chat"><p class="m me">Are the prices on our site still right?</p><p class="m">I’ll ask Bo to check every page.</p><div class="ask"><b>Bo wants to add a file to Google Drive.</b><div class="row"><span class="btn" data-from="approve">Approve</span></div></div><div class="composer">Message Ada</div></div></div>`;
+function wire(st){const w=st.querySelector('.wire');if(!w)return;const a=st.querySelector(`[data-from=${S.sit}]`),p=st.querySelector('.d2'),R=st.getBoundingClientRect(),r=a.getBoundingClientRect(),W=p.offsetWidth,H=p.offsetHeight,phone=S.device==='phone';
+  const ax=r.right-R.left+4,ay=r.top-R.top+r.height/2;let x,y,d;
+  if(phone&&S.sit!=='approve'){x=(R.width-W)/2;y=Math.min(ay+44,R.height-H-12);const sx=Math.min(r.left-R.left+r.width/2,x+W-20);d=`M${sx} ${ay+r.height/2+3}V${y-2}`}
+  else if(phone){const c=a.closest('.ask').getBoundingClientRect(),t=c.top-R.top;x=(R.width-W)/2;y=Math.max(12,t-H-34);d=`M${r.left-R.left+r.width/2} ${t-4}V${y+H+2}`}
+  else{x=Math.min(ax+70,R.width-W-16);y=Math.max(14,Math.min(ay-H*(S.sit==='approve'?.75:.3),R.height-H-14));let ty=Math.max(y+22,Math.min(y+H-22,ay));if(Math.abs(ty-ay)<17)ty=ay;d=ty===ay?`M${ax} ${ay}H${x-2}`:`M${ax} ${ay}h18q8 0 8 ${ty>ay?8:-8}V${ty+(ty>ay?-8:8)}q0 ${ty>ay?8:-8} 8 ${ty>ay?8:-8}H${x-2}`}
+  p.style.left=x+'px';p.style.top=y+'px';w.firstElementChild.setAttribute('d',d)}
+function draw(only){
+  const r=document.documentElement;r.dataset.device=S.device;r.dataset.theme=S.theme;r.dataset.sit=S.sit;S.design==='alpine'?r.dataset.design='alpine':delete r.dataset.design;
+  document.querySelectorAll('[data-c]').forEach(b=>{const[k,v]=b.dataset.c.split(':');b.setAttribute('aria-pressed',S[k]===v)});
+  const stage=i=>`${app()}${S.shut[i]?`<button class="btn again" data-o="${i}">Open again</button>`:V[i](D[S.sit])}`;
+  if(only==null)document.querySelector('#all').innerHTML=N.map(([n,t],i)=>`<section><div class="name"><h2>${i+1}. ${n}</h2><p>${t}</p></div><div class="stage" data-i="${i}"></div></section>`).join('');
+  document.querySelectorAll('.stage').forEach((st,i)=>{if(only!=null&&only!==i)return;st.innerHTML=stage(i);st.dataset.open=S.shut[i]?'':i+1;if(i===1&&!S.shut[i])wire(st)})}
+document.addEventListener('click',e=>{const c=e.target.closest('[data-c]'),x=e.target.closest('[data-x]'),o=e.target.closest('[data-o]');
+  if(c){const[k,v]=c.dataset.c.split(':');S[k]=v;S.shut={};draw()}
+  else if(x){const i=+x.closest('.stage').dataset.i;S.shut[i]=true;draw(i);document.querySelector(`[data-o="${i}"]`).focus()}
+  else if(o){const i=+o.dataset.o;S.shut[i]=false;draw(i);document.querySelector(`.stage[data-i="${i}"] [data-x]`).focus()}});
+document.addEventListener('keydown',e=>{const st=e.target.closest?.('.stage');if(e.key==='Escape'&&st)st.querySelector('[data-x]')?.click()});
+addEventListener('resize',()=>{const s=document.querySelectorAll('.stage')[1];s&&wire(s)});
+draw();document.fonts?.ready.then(()=>wire(document.querySelectorAll('.stage')[1]));
+</script>
+</body>
+</html>

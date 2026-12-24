@@ -1,0 +1,173 @@
+<!doctype html>
+<html lang="en" data-theme="dark" data-agents-state="working">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>zerohead: the dialog (plan 51 mockup)</title>
+<!-- A drawing, not the app. One dialog for the whole app: the ticket with the ridge on top. Colours, fonts and corners
+     come from the design package: open this file from the repository so the links resolve. -->
+<link rel="stylesheet" href="../../design/fonts.css">
+<link rel="stylesheet" href="../../design/tokens.css">
+<style>
+*,*::before,*::after{box-sizing:border-box}
+html,body{margin:0}
+body{padding:14px;background:var(--side);color:var(--text);font:400 14.5px/1.5 var(--font-body);accent-color:var(--action)}
+button,input,textarea,select{font:inherit;color:inherit}
+button{appearance:none;border:0;background:none;padding:0;text-align:inherit;cursor:pointer}
+h2,h3,p,dl,dd,ul{margin:0;padding:0}ul{list-style:none}
+:focus-visible{outline:2px solid var(--text);outline-offset:2px;border-radius:6px}
+.ctl{display:flex;flex-wrap:wrap;gap:8px 12px;margin-bottom:10px;font-size:13px}
+.seg{display:inline-grid;grid-auto-flow:column;grid-auto-columns:1fr;border:1px solid var(--line);border-radius:var(--rounded-card);overflow:hidden}
+.seg button{padding:5px 11px;text-align:center;color:var(--text-muted)}
+.seg button+button{border-left:1px solid var(--line)}
+.seg button[aria-pressed=true]{background:var(--current);color:var(--text);font-weight:600}
+
+
+.all{display:grid;gap:26px}
+.stage{position:relative;height:520px;overflow:hidden;border:1px solid var(--line);border-radius:var(--rounded-input);background:var(--page)}
+.stage[data-g=fill]{height:560px}
+[data-device=phone] .all{grid-template-columns:repeat(auto-fit,minmax(min(100%,330px),1fr))}
+[data-device=phone] .stage{height:600px;max-width:360px}
+/* a piece of the app behind each dialog */
+.app{position:absolute;inset:0;display:grid;grid-template-columns:190px minmax(0,1fr);transition:right var(--motion-base)}
+[data-device=phone] .app{grid-template-columns:minmax(0,1fr)}
+[data-device=phone] .rail{display:none}
+[data-device=phone][data-sit=edit] .rail,[data-device=phone][data-sit=del] .rail{display:block}
+[data-device=phone][data-sit=edit] .chat,[data-device=phone][data-sit=del] .chat{display:none}
+.rail{background:var(--side);border-right:1px solid var(--line);padding:12px 10px;font-size:13px}
+.rail .top{display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;font-weight:650}
+.sq{width:30px;height:30px;display:grid;place-items:center;border-radius:var(--rounded-control)}
+.who{display:grid;grid-template-columns:28px minmax(0,1fr);gap:9px;align-items:center;padding:6px 4px}
+.who small,.thr small{color:var(--text-muted)}.who small{display:block}
+.face{width:28px;height:28px;border-radius:50%;display:grid;place-items:center;background:var(--raised);color:var(--text-secondary);font-weight:650;font-size:12px}
+.thr{display:flex;justify-content:space-between;width:100%;padding:3px 6px 3px 41px;border-radius:var(--rounded-control)}
+.chat{display:flex;flex-direction:column;justify-content:flex-end;gap:9px;padding:16px;min-width:0}
+.m{max-width:80%;padding:8px 12px;border-radius:var(--rounded-card);background:var(--raised);width:fit-content}
+.m.me{align-self:flex-end;background:color-mix(in srgb,var(--text) 15%,var(--page))}
+.ask{padding:11px 14px;border-radius:var(--rounded-card);background:var(--raised);max-width:88%}
+.ask .row{margin-top:8px}
+.composer{height:44px;border:1px solid var(--field-line);border-radius:var(--rounded-input);padding:10px 14px;color:var(--text-muted);background:var(--raised)}
+.shade{position:absolute;inset:0;background:var(--overlay)}
+
+.row{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+.btn{display:inline-flex;align-items:center;justify-content:center;min-height:36px;padding:0 14px;border-radius:var(--rounded-control);border:1px solid var(--line);white-space:nowrap}
+.btn:hover{background:var(--hover)}
+.btn.main{background:var(--action);border-color:var(--action);color:var(--action-text);font-weight:600}
+.btn.main:hover{background:var(--action-hover)}
+.btn.plain{border-color:transparent;padding:0 9px;color:var(--text-secondary)}
+
+.d{position:absolute;inset:14px;display:grid;grid-template:minmax(0,1fr)/minmax(0,1fr);place-items:center;pointer-events:none}
+.d>.tk{pointer-events:auto;width:min(430px,100%);max-height:min(100%,532px)}
+.again{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);background:var(--raised)}
+/* The ticket: the ridge on top, the facts, a dotted tear line, and the decision on the stub.
+   Classic: the theme's own paper and its warm grey ridge. Alpine: pine paper and the ridge in colour. */
+.tk{--paper:var(--raised);--sky:color-mix(in srgb,var(--text) 20%,var(--raised));--menu:var(--paper);display:grid;grid-template-rows:minmax(0,1fr) auto;max-height:inherit;color:var(--text);font-size:14.5px}
+[data-theme=light] .tk{--sky:color-mix(in srgb,var(--text) 9%,var(--raised))}
+[data-design=alpine] .tk{--paper:var(--pine);--sky:#e9efe0;
+  --text:var(--pine-text);--text-secondary:var(--pine-text);--text-muted:var(--pine-muted);--field-line:var(--pine-muted);--line:var(--pine-current);--hover:var(--pine-current);--current:var(--pine-current);
+  --action:var(--pine-text);--action-hover:#fff;--action-text:var(--pine);--water:var(--pine-water);--light:var(--pine-light)}
+.tk>.top,.tk>.stub{background:var(--paper);-webkit-mask-composite:source-over;mask-composite:add}
+.tk>.top{display:flex;flex-direction:column;min-height:0;border-radius:var(--rounded-input) var(--rounded-input) 0 0;overflow:hidden;
+  -webkit-mask-image:radial-gradient(circle 9px at 0 100%,#0000 98%,#000),radial-gradient(circle 9px at 100% 100%,#0000 98%,#000);-webkit-mask-position:0 0,100% 0;-webkit-mask-size:51% 100%;-webkit-mask-repeat:no-repeat}
+.tk>.stub{position:relative;display:flex;align-items:center;justify-content:space-between;gap:8px;margin:-1px 0 0;padding:15px 26px 17px;border-radius:0 0 var(--rounded-input) var(--rounded-input);
+  -webkit-mask-image:radial-gradient(circle 9px at 0 0,#0000 98%,#000),radial-gradient(circle 9px at 100% 0,#0000 98%,#000);-webkit-mask-position:0 0,100% 0;-webkit-mask-size:51% 100%;-webkit-mask-repeat:no-repeat}
+.tk>.stub::before{content:"";position:absolute;left:18px;right:18px;top:0;height:3px;background:radial-gradient(circle,var(--text-muted) 1.1px,#0000 1.5px) 0 0/8px 3px}
+.tk .sky{flex:none;aspect-ratio:430/118;background:var(--sky)}
+.tk .sky::before{content:"";display:block;height:100%;background:url(../../design/ridge-small.webp) 0 34%/100% auto no-repeat;filter:var(--ridge-filter,none)}
+.tk[data-big=true] .sky{aspect-ratio:430/160}.tk[data-big=true] .sky::before{background-position:0 90%}
+.tk[data-calm=true] .sky{aspect-ratio:auto;height:78px}.tk[data-calm=true] .sky::before{background-position:0 74%;background-size:820px auto}
+[data-design=alpine] .tk[data-calm=true] .sky{background:#8fa79d;filter:saturate(.55) brightness(.8)}
+.tk .body{min-height:0;overflow:auto;padding:16px 26px 20px;-webkit-mask:linear-gradient(#000 calc(100% - 20px),#0000 calc(100% - 4px))}
+.tk h2,.tk h3{font:500 27px/1.14 var(--font-title);letter-spacing:-.02em;margin:0;text-wrap:balance}
+.tk p{margin:8px 0 0}.tk .sm{color:var(--text-muted)}
+.tk .btn{border-color:var(--field-line)}
+.tk .btn.main{border-color:var(--action);padding:0 20px}
+.tk .btn.plain{border-color:transparent;margin-left:-9px}
+.tk .stub span .btn.plain{margin-left:0}
+.tk :focus-visible{outline-color:var(--text)}
+
+/* What you read and what you fill in are the same line */
+.fact,.pickrow{display:flex;align-items:baseline;gap:8px;padding:3px 0;font-size:14.5px;color:var(--text)}
+.fact dt,.pickrow>span:first-child{color:var(--text-muted)}.fact dd{margin:0;text-align:right}
+.fact i,.pickrow i{flex:1;min-width:14px;height:3px;background:radial-gradient(circle,var(--text-muted) .9px,#0000 1.3px) 0 0/6px 3px;opacity:.75}
+.tk dl{display:block;margin:12px 0 0}
+
+/* Fields have no box. Text stands on a dotted line, and a choice has its arrow right after the word. */
+.field{display:grid;gap:0;margin-top:14px;font-size:13px;color:var(--text-muted)}
+.field :is(input,textarea){width:100%;min-height:36px;padding:3px 0 5px;border:0;border-radius:0;outline:0;resize:none;font-size:17px;line-height:28px;color:var(--text);background:radial-gradient(circle,var(--field-line) 1.1px,#0000 1.5px) 0 100%/6px 3px repeat-x}
+.field textarea{padding:0;min-height:60px;line-height:30px;field-sizing:content;background:radial-gradient(circle at 3px 28px,var(--field-line) 1.1px,#0000 1.5px) 0 0/6px 30px local}
+.field :is(input,textarea):focus-visible{outline:0;box-shadow:0 2px var(--text)}
+.pickrow{margin-top:12px;cursor:pointer;border-radius:var(--rounded-control)}
+.pickrow+.pickrow{margin-top:4px}
+.pickrow .sel{position:relative;display:inline-block;max-width:70%}
+.pickrow select{appearance:none;width:auto;max-width:100%;min-height:32px;padding:0 21px 0 0;border:0;border-radius:6px;background:none;font:inherit;font-size:15.5px;color:var(--text);cursor:pointer;field-sizing:content}
+.pickrow .sel svg{position:absolute;right:0;top:50%;width:15px;height:15px;margin-top:-7px;color:var(--text-muted);pointer-events:none}
+.pickrow:hover .sel svg{color:var(--text)}
+@supports (appearance:base-select){
+  .pickrow select,.pickrow select::picker(select){appearance:base-select}
+  .pickrow select{display:inline-flex;align-items:center}
+  .pickrow select::picker-icon{display:none}
+  .pickrow select::picker(select){position-area:block-end span-inline-start;position-try-fallbacks:block-start span-inline-start;margin:4px 0;padding:5px;min-width:190px;border:1px solid var(--field-line);border-radius:var(--rounded-card);background:var(--menu,var(--raised));color:var(--text)}
+  .pickrow option{display:flex;min-height:34px;align-items:center;justify-content:space-between;gap:14px;padding:0 10px;border-radius:var(--rounded-control);font-size:14.5px;outline:0}
+  .pickrow option::checkmark{order:1}
+  .pickrow option:is(:hover,:focus-visible){background:var(--current)}
+}
+.check{display:flex;gap:10px;align-items:flex-start;margin-top:16px;font-size:14.5px;color:var(--text);cursor:pointer}
+.check input{appearance:none;width:18px;height:18px;min-height:0;margin:2px 0 0;padding:0;flex:none;border:1.5px solid var(--field-line);border-radius:5px;background:none;display:grid;place-items:center}
+.check input:checked{background:var(--text);border-color:var(--text)}
+.check input:checked::after{content:"";width:9px;height:5px;border:solid var(--menu,var(--page));border-width:0 0 2px 2px;transform:translateY(-1px) rotate(-45deg)}
+[data-device=phone] .pickrow select,[data-device=phone] .field input{min-height:44px}
+[data-device=phone] .pickrow{align-items:center;padding:0;margin-top:6px}
+[data-device=phone] .pickrow+.pickrow{margin-top:0}
+[data-device=phone] .tk .btn{min-height:44px}
+[data-device=phone] .tk>.top>.body{padding-left:22px;padding-right:22px}
+[data-device=phone] .tk>.stub{padding-left:22px;padding-right:22px}
+@media (prefers-reduced-motion:no-preference){
+  .tk>.top{animation:print .42s cubic-bezier(.16,1,.3,1)}
+  .tk>.stub{animation:stub .3s .16s cubic-bezier(.16,1,.3,1) backwards}
+  .tk .sky::before{animation:rise .8s cubic-bezier(.16,1,.3,1)}
+  @keyframes print{from{clip-path:inset(0 0 100% 0)}to{clip-path:inset(0)}}
+  @keyframes stub{from{opacity:0;translate:0 -14px}}
+  @keyframes rise{from{background-position-y:130%}}
+}
+</style>
+</head>
+<body>
+<div class="ctl">
+  <span class="seg" role="group" aria-label="Device"><button data-c="device:computer">Computer</button><button data-c="device:phone">Phone</button></span>
+  <span class="seg" role="group" aria-label="Design"><button data-c="design:classic">Classic</button><button data-c="design:alpine">Alpine</button></span>
+  <span class="seg" role="group" aria-label="Colours"><button data-c="theme:dark">Dark</button><button data-c="theme:light">Light</button></span>
+</div>
+<div class="all" id="all"></div>
+<script>
+const S={ask:'approve',fill:'bot',device:innerWidth<700?'phone':'computer',design:'classic',theme:'dark',shut:{}};
+const svg=(p,s=17)=>`<svg width="${s}" height="${s}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${p}</svg>`;
+const PLUS=svg('<path d="M5 12h14M12 5v14"/>'),DOWN=svg('<path d="m6 9 6 6 6-6"/>');
+const facts=l=>`<dl>${l.map(([a,b])=>`<div class="fact"><dt>${a}</dt><i></i><dd>${b}</dd></div>`).join('')}</dl>`;
+const pick=(n,...o)=>`<label class="pickrow"><span>${n}</span><i></i><span class="sel"><select>${o.map(x=>`<option>${x}</option>`).join('')}</select>${DOWN}</span></label>`;
+const line=(n,v)=>`<label class="field">${n}<input value="${v}" autocomplete="off"></label>`,text=(n,v)=>`<label class="field">${n}<textarea rows="2">${v}</textarea></label>`;
+const check=(n,s,on)=>`<label class="check"><input type="checkbox" ${on?'checked':''}><span>${n}<br><span class="sm" style="font-size:13px">${s}</span></span></label>`;
+const D={
+ approve:{t:'Add this file to Google Drive?',b:facts([['Asked by','Bo, for Ada'],['File','Prices, 24 December'],['Folder','Website'],['Counts for','This one file']]),no:'Not now',mid:'Look first',yes:'Approve'},
+ del:{calm:1,t:'Delete “Find a printer”?',b:facts([['Messages','14'],['Notes','1 page'],['Can be undone','No']]),no:'Keep it',mid:'Archive instead',yes:'Delete thread',quiet:1},
+ bot:{t:'New bot',b:line('Name','Eve')+text('What should it do?','Look after our newsletter. Write one every second Friday and show me the draft first.')+pick('Runs on','Claude Code','Codex','OpenCode')+pick('Reports to','Ada','Nobody'),no:'Cancel',yes:'Create bot'},
+ long:{t:'How Ada answers',b:pick('Runs on','Claude Code','Codex','OpenCode')+pick('Model','Opus 5.6','Sonnet 5.6','GPT 6.3 Astra')+pick('Thinking','High','Medium','Low')+pick('If it hits a limit','Use Codex','Wait')+text('Always keep in mind','Prices are in euros. We never promise a delivery date.')+line('Monthly budget','$40')+check('Answer only','Can’t change anything or use your apps.')+check('Ask other bots in the team','Bots outside the team need your yes first.',1)+check('Tell me when it is done','On your phone, only for answers that took a while.',1),no:'Cancel',yes:'Save'},
+ start:{big:1,t:'Start with one bot',b:line('Bot’s name','Ada')+text('What should it help with?','Help me plan and answer questions.'),no:'Use a template',yes:'Start chatting'}};
+const G={ask:[['approve','Approve'],['del','Delete']],fill:[['bot','New bot'],['long','Long form'],['start','First start']]};
+const ticket=d=>`<div class="tk" role="dialog" aria-label="${d.t}" data-calm="${!!d.calm}" data-big="${!!d.big}"><div class="top"><div class="sky"></div><div class="body"><h3>${d.t}</h3>${d.b}${d.mid&&S.device==='phone'?`<button class="btn plain" data-x style="margin-top:6px">${d.mid}</button>`:''}</div></div><div class="stub"><button class="btn plain" data-x>${d.no}</button><span class="row">${d.mid&&S.device!=='phone'?`<button class="btn plain" data-x>${d.mid}</button>`:''}<button class="btn ${d.quiet?'':'main'}" data-x>${d.yes}</button></span></div></div>`;
+const app=()=>`<div class="app" aria-hidden="true"><div class="rail"><div class="top"><span>Chats</span><span class="sq" data-from="edit">${PLUS}</span></div><div class="who"><span class="face">A</span><span><b>Ada</b><small>Bo is checking…</small></span></div><div class="thr"><span>Launch email</span><small>Done</small></div><div class="thr" data-from="del" style="background:var(--current)"><span>Find a printer</span><small>Stopped</small></div><div class="who"><span class="face">B</span><span><b>Bo</b><small>Waiting on you</small></span></div></div>
+<div class="chat"><p class="m me">Are the prices on our site still right?</p><p class="m">I’ll ask Bo to check every page.</p><div class="ask"><b>Bo wants to add a file to Google Drive.</b><div class="row"><span class="btn" data-from="approve">Approve</span></div></div><div class="composer">Message Ada</div></div></div>`;
+function stage(g){const st=document.querySelector(`.stage[data-g=${g}]`);st.innerHTML=app()+(S.shut[g]?`<button class="btn again" data-o="${g}">Open again</button>`:`<div class="shade"></div><div class="d">${ticket(D[S[g]])}</div>`)}
+function marks(){document.querySelectorAll('[data-c]').forEach(b=>{const[k,v]=b.dataset.c.split(':');b.setAttribute('aria-pressed',S[k]===v)})}
+function draw(){const r=document.documentElement;r.dataset.device=S.device;r.dataset.theme=S.theme;S.design==='alpine'?r.dataset.design='alpine':delete r.dataset.design;
+  document.querySelector('#all').innerHTML=Object.entries(G).map(([g,l])=>`<section><div class="ctl"><span class="seg" role="group" aria-label="Dialog">${l.map(([k,n])=>`<button data-c="${g}:${k}">${n}</button>`).join('')}</span></div><div class="stage" data-g="${g}"></div></section>`).join('');Object.keys(G).forEach(stage);marks()}
+document.addEventListener('click',e=>{const q=s=>e.target.closest(s),c=q('[data-c]'),x=q('[data-x]'),o=q('[data-o]'),r=q('.pickrow');
+  if(c){const[k,v]=c.dataset.c.split(':');S[k]=v;if(G[k]){S.shut[k]=false;stage(k);marks()}else{S.shut={};draw()}}
+  else if(x){const g=x.closest('.stage').dataset.g;S.shut[g]=true;stage(g);document.querySelector(`[data-o=${g}]`).focus()}
+  else if(o){const g=o.dataset.o;S.shut[g]=false;stage(g);document.querySelector(`.stage[data-g=${g}] .tk :is(input,button)`).focus()}
+  else if(r&&!q('select,option')&&e.isTrusted){e.preventDefault();const s=r.querySelector('select');s.focus();s.showPicker?.()}});
+document.addEventListener('keydown',e=>{const st=e.target.closest?.('.stage');if(e.key==='Escape'&&st)st.querySelector('.stub [data-x]')?.click()});
+draw();
+</script>
+</body>
+</html>
