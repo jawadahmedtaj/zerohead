@@ -22,6 +22,8 @@ for (const design of ["classic", "alpine"]) {
           const { company } = await rpc<{ company: { id: string } }>(page, "companies.create", { name: "Studio" });
           await page.evaluate((id) => localStorage.setItem("zerohead.active_company_id", id), company.id);
           await rpc(page, "tasks.create", { company_id: company.id, title: "Read the brief" });
+          // Leaving while a part of the page still loads would count as a failed request.
+          await page.waitForLoadState("networkidle");
           await page.goto(server.baseUrl);
           await openSection(page, size.width === 390, "Views");
           const main = page.locator(".views-page");

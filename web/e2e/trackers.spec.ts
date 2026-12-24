@@ -1083,6 +1083,22 @@ for (const design of ["classic", "alpine"] as const) {
                     whats_new_unseen: false,
                   });
                   break;
+                case "operator.config_get":
+                  reply({
+                    config: {
+                      enabled: false,
+                      adapter: null,
+                      model: null,
+                      effort: null,
+                      max_turns_per_hour: 20,
+                    },
+                    adapters: [],
+                    turns_last_hour: 0,
+                  });
+                  break;
+                case "ui_blocks.list":
+                  reply([]);
+                  break;
                 default:
                   reply({});
               }
