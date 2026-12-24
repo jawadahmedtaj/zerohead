@@ -1,6 +1,5 @@
 import { SlashComposer } from "../components/slash/SlashComposer";
 import { useSlashActions } from "../components/slash/useSlashActions";
-import { InvocationText } from "../components/slash/SlashInvocationChip";
 import * as DropdownMenu from "@radix-ui/react-dropdown-menu";
 import { useQueryClient } from "@tanstack/react-query";
 import {
@@ -11,7 +10,6 @@ import {
   Check,
   ChevronDown,
   ChevronRight,
-  ChevronUp,
   Ellipsis,
   MessagesSquare,
   Plus,
@@ -50,11 +48,14 @@ import type {
   EffortLevel,
   ModelOption,
   StandaloneChatGetResult,
-  StandaloneChatMessage,
   StandaloneChatSummary,
 } from "../api/types";
 import { ConfirmSheet } from "../components/ConfirmSheet";
-import { SafeMarkdown } from "../components/memory/SafeMarkdown";
+import { Composer, sendOnEnter } from "../components/conversation/Composer";
+import { Message } from "../components/conversation/Message";
+import { replyMeta } from "../components/conversation/replyMeta";
+import { OlderMessages, Transcript } from "../components/conversation/Transcript";
+import { useFollowLatest } from "../components/conversation/useFollowLatest";
 import { MediaUploads, useMediaUploads } from "../components/attachments/MediaUploads";
 import { AttachmentGallery } from "../components/attachments/AttachmentGallery";
 import { UiBlockStream } from "../components/ui-blocks";
@@ -76,7 +77,6 @@ import {
   validEffortLevels,
 } from "../lib/models";
 import { parseStoredModelId, serializeOpenRouterModelId } from "../lib/openrouter";
-import { formatMoneyE7 } from "../lib/money";
 import { useNow } from "../lib/useNow";
 import { usePhone } from "../lib/usePhone";
 import { useReadingMode } from "../lib/useReadingMode";
@@ -101,12 +101,6 @@ function allowedDuringReply(text: string): boolean {
   return /^\/(stop|cancel|cost|usage)$/.test(text) || /^\/(skills|help)(?:\s|$)/.test(text);
 }
 
-function isCoarsePointer(): boolean {
-  return typeof window !== "undefined" && typeof window.matchMedia === "function"
-    ? window.matchMedia("(pointer: coarse)").matches
-    : false;
-}
-
 /** What a phone's reading mode hides above the messages. */
 function chromeAbove(pane: HTMLElement): (HTMLElement | null)[] {
   const shell = pane.closest(".shell");
@@ -115,31 +109,6 @@ function chromeAbove(pane: HTMLElement): (HTMLElement | null)[] {
     shell?.querySelector<HTMLElement>(".workspace-bar") ?? null,
     pane.parentElement?.querySelector<HTMLElement>(":scope > header") ?? null,
   ];
-}
-
-function formatTokens(inp: number | null, out: number | null): string | null {
-  const total = (inp ?? 0) + (out ?? 0);
-  if (total <= 0) return null;
-  if (total >= 1000) {
-    return `${(total / 1000).toFixed(1)}k tokens`;
-  }
-  return `${total} tokens`;
-}
-
-function formatAssistantMeta(msg: StandaloneChatMessage): string | null {
-  const parts: string[] = [];
-  if (msg.adapter) {
-    parts.push(ADAPTER_LABELS[msg.adapter] ?? msg.adapter);
-  }
-  if (msg.model) {
-    parts.push(msg.model);
-  }
-  const tokens = formatTokens(msg.input_tokens, msg.output_tokens);
-  if (tokens) parts.push(tokens);
-  if (msg.cost_e7 != null && msg.cost_e7 > 0) {
-    parts.push(formatMoneyE7(msg.cost_e7));
-  }
-  return parts.length > 0 ? parts.join(" · ") : null;
 }
 
 export function StandaloneChatPage() {
@@ -206,8 +175,6 @@ export function StandaloneChatPage() {
   const preparedChat = useRef<{ id: string; settings: string } | null>(null);
   const chatGenRef = useRef(0);
   const scrollRef = useRef<HTMLDivElement | null>(null);
-  const endRef = useRef<HTMLDivElement | null>(null);
-  const nearBottomRef = useRef(true);
   const composerRef = useRef<HTMLDivElement | null>(null);
   const phone = usePhone();
   const [settingsOpen, setSettingsOpen] = useState(false);
@@ -384,6 +351,11 @@ export function StandaloneChatPage() {
     chromeAbove,
   });
   const { reading, keepPlace, reset: resetReading } = readingMode;
+  const { endRef, follow, onScroll: noteFollowing } = useFollowLatest(
+    scrollRef,
+    messages.length,
+    messages[messages.length - 1]?.content ?? "",
+  );
 
   // Keep mobile pane synced when navigating directly to `/chat/:chatId`.
   useEffect(() => {
@@ -408,11 +380,11 @@ export function StandaloneChatPage() {
     setCustomModelOpen(false);
     setCustomModelHarness(null);
     setCustomModelDraft("");
-    nearBottomRef.current = true;
+    follow();
     setSettingsOpen(false);
     resetReading();
     return () => { chatGenRef.current += 1; };
-  }, [chatId, client, resetReading]);
+  }, [chatId, client, follow, resetReading]);
 
   // Close open model/effort sheet & custom ID input immediately when a chat run starts.
   useEffect(() => {
@@ -455,25 +427,6 @@ export function StandaloneChatPage() {
       return changed ? next : prev;
     });
   }, [messages]);
-
-  // Auto-scroll to bottom only when the user is near the bottom (avoid fighting manual scroll-up
-  // and avoid "smooth" jank on every 60ms streaming delta).
-  const lastMsg = messages[messages.length - 1];
-  const lastMsgContent = lastMsg?.content ?? "";
-  useEffect(() => {
-    if (!nearBottomRef.current) return;
-    if (endRef.current && typeof endRef.current.scrollIntoView === "function") {
-      endRef.current.scrollIntoView({ behavior: "auto", block: "end" });
-    }
-  }, [messages.length, lastMsgContent]);
-
-  function handleStreamScroll() {
-    const el = scrollRef.current;
-    if (!el) return;
-    const distance = el.scrollHeight - el.scrollTop - el.clientHeight;
-    nearBottomRef.current = distance < 80;
-    readingMode.onScroll();
-  }
 
   const activeChats = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -530,7 +483,7 @@ export function StandaloneChatPage() {
       }
     };
     setActionError(null);
-    nearBottomRef.current = true;
+    follow();
     sendingRef.current = true;
     setSendingMedia(withMedia);
     try {
@@ -944,15 +897,6 @@ export function StandaloneChatPage() {
     }
   }
 
-  function handleComposerKeyDown(e: React.KeyboardEvent<HTMLTextAreaElement>) {
-    if (e.key !== "Enter") return;
-    if (e.shiftKey || e.nativeEvent.isComposing || e.keyCode === 229 || isCoarsePointer()) {
-      return;
-    }
-    e.preventDefault();
-    void handleSend();
-  }
-
   const selectedCompanyId = activeChat ? activeChat.company_id : newCompanyId;
   const companies = companiesQuery.data ?? [];
   const selectedCompanyName = activeChat
@@ -1346,203 +1290,201 @@ export function StandaloneChatPage() {
         </header>
 
         {/* Message stream */}
-        <div
+        <Transcript
           ref={scrollRef}
-          onScroll={handleStreamScroll}
+          onScroll={() => {
+            noteFollowing();
+            readingMode.onScroll();
+          }}
           {...readingMode.inputProps}
           data-testid="chat-messages"
-          className="min-h-0 flex-1 overflow-y-auto px-4 py-6"
+          className="px-4 py-6"
         >
-          <div className="mx-auto w-full max-w-[var(--column-width)] space-y-5">
-            {isChatLoading ? (
-              <div className="py-16 text-center text-sm text-[var(--text-muted)]" role="status">
-                Loading chat…
-              </div>
-            ) : isChatNotFound ? (
-              <div className="py-16 text-center space-y-3">
-                <h2 className="text-base font-medium text-[var(--text)]">Chat not found</h2>
-                <p className="mx-auto max-w-md text-sm text-[var(--text-muted)]">
-                  This chat may have been deleted or is no longer available.
-                </p>
-                <Button
-                  variant="primary"
-                  onClick={() => {
-                    setMobilePane("chat");
-                    void navigate("/chat");
-                  }}
-                >
-                  Start a new chat
-                </Button>
-              </div>
-            ) : (
-              <>
-                {chatHarnessDisconnected ? (
-                  <InlineAlert tone="warning">
-                    {connectedHarnesses.length === 0
-                      ? "No agent tool is connected yet. "
-                      : `${ADAPTER_LABELS[activeChat!.adapter]} is disconnected. `}
-                    <Link to="/settings/agent-tools" className="underline">
-                      Open Settings → Agent tools
-                    </Link>
-                  </InlineAlert>
-                ) : null}
+          {isChatLoading ? (
+            <div className="py-16 text-center text-sm text-[var(--text-muted)]" role="status">
+              Loading chat…
+            </div>
+          ) : isChatNotFound ? (
+            <div className="py-16 text-center space-y-3">
+              <h2 className="text-base font-medium text-[var(--text)]">Chat not found</h2>
+              <p className="mx-auto max-w-md text-sm text-[var(--text-muted)]">
+                This chat may have been deleted or is no longer available.
+              </p>
+              <Button
+                variant="primary"
+                onClick={() => {
+                  setMobilePane("chat");
+                  void navigate("/chat");
+                }}
+              >
+                Start a new chat
+              </Button>
+            </div>
+          ) : (
+            <>
+              {chatHarnessDisconnected ? (
+                <InlineAlert tone="warning">
+                  {connectedHarnesses.length === 0
+                    ? "No agent tool is connected yet. "
+                    : `${ADAPTER_LABELS[activeChat!.adapter]} is disconnected. `}
+                  <Link to="/settings/agent-tools" className="underline">
+                    Open Settings → Agent tools
+                  </Link>
+                </InlineAlert>
+              ) : null}
 
-                {actionError && !media.files.length ? <InlineAlert tone="error">{actionError}</InlineAlert> : null}
+              {actionError && !media.files.length ? <InlineAlert tone="error">{actionError}</InlineAlert> : null}
 
-                {hasMore ? (
-                  <div className="flex justify-center">
-                    <Button
-                      size="sm"
-                      variant="ghost"
-                      className="min-h-11 md:min-h-8"
-                      disabled={loadingOlder}
-                      onClick={() => void handleLoadEarlier()}
-                    >
-                      {loadingOlder ? "Loading…" : "Load earlier messages"}
-                    </Button>
-                  </div>
-                ) : null}
+              {hasMore ? (
+                <OlderMessages loading={loadingOlder} onLoad={() => void handleLoadEarlier()} />
+              ) : null}
 
-                {!activeChat && messages.length === 0 ? (
-                  <div className="py-16 text-center space-y-2">
-                    <MessagesSquare
-                      className="mx-auto h-7 w-7 text-[var(--text-muted)]"
-                      aria-hidden="true"
-                    />
-                    <h2 className="text-base font-medium text-[var(--text)]">
-                      {selectedCompanyName ? `Chat with ${selectedCompanyName} memory` : "Start an independent chat"}
-                    </h2>
-                    <p className="mx-auto max-w-md text-sm text-[var(--text-muted)]">
-                      {selectedCompanyName
-                        ? "Ask about company decisions, notes, people, teams, or skills. This chat can read company memory and cannot change it."
-                        : "Talk directly with your connected AI tool. Attach a company above for read-only access to its memory."}
-                    </p>
-                  </div>
-                ) : null}
+              {!activeChat && messages.length === 0 ? (
+                <div className="py-16 text-center space-y-2">
+                  <MessagesSquare
+                    className="mx-auto h-7 w-7 text-[var(--text-muted)]"
+                    aria-hidden="true"
+                  />
+                  <h2 className="text-base font-medium text-[var(--text)]">
+                    {selectedCompanyName ? `Chat with ${selectedCompanyName} memory` : "Start an independent chat"}
+                  </h2>
+                  <p className="mx-auto max-w-md text-sm text-[var(--text-muted)]">
+                    {selectedCompanyName
+                      ? "Ask about company decisions, notes, people, teams, or skills. This chat can read company memory and cannot change it."
+                      : "Talk directly with your connected AI tool. Attach a company above for read-only access to its memory."}
+                  </p>
+                </div>
+              ) : null}
 
-                {messages.map((msg, idx) => {
-                  const previousCommand = messages[idx - 1]?.invocation?.command;
-                  const compacting = msg.status === "running" && (previousCommand === "/compact" || previousCommand === "/compress");
-                  if (msg.message_kind === "command_notice" || compacting) {
-                    return <div key={msg.id} className="slash-notice" role="status">
-                      {msg.status === "running" ? "Compacting earlier messages…" : msg.error || msg.content}
-                    </div>;
-                  }
-                  const msgAttachments = chatAttachments.filter((a) => a.message_id === msg.id);
-                  const gallery = activeChat && msgAttachments.length > 0
-                    ? <AttachmentGallery attachments={msgAttachments} scope={{ chatId: activeChat.id }} />
-                    : null;
-                  if (msg.role === "user") {
-                    return (
-                      <div key={msg.id} className="flex justify-end">
-                        <div className="chat-owner max-w-[85%] rounded-[var(--rounded-card)] border border-[var(--line)] bg-[var(--raised)] px-3.5 py-2.5 text-sm text-[var(--text)] whitespace-pre-wrap [overflow-wrap:anywhere]">
-                          <InvocationText invocation={msg.invocation} text={msg.content} />
-                          {gallery}
-                          <div className="mt-1 text-right text-[11px] text-[var(--text-muted)]">
-                            {agoWords(msg.created_at, now)}
-                          </div>
-                        </div>
-                      </div>
-                    );
-                  }
-
-                  const meta = msg.status === "complete" ? formatAssistantMeta(msg) : null;
-                  const prevUser =
-                    idx > 0 && messages[idx - 1]?.role === "user" ? messages[idx - 1] : null;
-                  const activity = liveActivity[msg.id];
-                  const msgUiBlocks = activeChat
-                    ? chatUiBlocks.filter((b) => b.turn_id === msg.id)
-                    : [];
-
+              {messages.map((msg, idx) => {
+                const previousCommand = messages[idx - 1]?.invocation?.command;
+                const compacting = msg.status === "running" && (previousCommand === "/compact" || previousCommand === "/compress");
+                if (msg.message_kind === "command_notice" || compacting) {
+                  return <div key={msg.id} className="slash-notice" role="status">
+                    {msg.status === "running" ? "Compacting earlier messages…" : msg.error || msg.content}
+                  </div>;
+                }
+                const msgAttachments = chatAttachments.filter((a) => a.message_id === msg.id);
+                const gallery = activeChat && msgAttachments.length > 0
+                  ? <AttachmentGallery attachments={msgAttachments} scope={{ chatId: activeChat.id }} />
+                  : null;
+                if (msg.role === "user") {
                   return (
-                    <div key={msg.id} className="space-y-1.5">
-                      {(msg.content ||
-                        (msg.status !== "running" &&
-                          msgAttachments.length === 0 &&
-                          msgUiBlocks.length === 0)) && (
-                        <div className="text-sm leading-relaxed text-[var(--text)]">
-                          {msg.content ? (
-                            <SafeMarkdown content={msg.content} />
-                          ) : (
-                            <p className="text-xs text-[var(--text-muted)] italic">No reply text.</p>
-                          )}
+                    <div key={msg.id} className="flex justify-end">
+                      <Message
+                        from="owner"
+                        text={msg.content}
+                        invocation={msg.invocation}
+                        files={gallery}
+                        className="chat-owner max-w-[85%] rounded-[var(--rounded-card)] border border-[var(--line)] bg-[var(--raised)] px-3.5 py-2.5 text-sm text-[var(--text)] whitespace-pre-wrap [overflow-wrap:anywhere]"
+                      >
+                        <div className="mt-1 text-right text-[11px] text-[var(--text-muted)]">
+                          {agoWords(msg.created_at, now)}
                         </div>
-                      )}
-                      {activeChat && msgUiBlocks.length > 0 ? (
-                        <UiBlockStream
-                          blocks={msgUiBlocks}
-                          scope={{ kind: "standalone_chat", chatId: activeChat.id }}
-                          now={now}
-                        />
-                      ) : null}
-                      {gallery}
-
-                      {msg.status === "running" ? (
-                        <div
-                          className="flex items-center gap-2 text-xs text-[var(--text-secondary)]"
-                          data-testid="streaming-indicator"
-                        >
-                          <span
-                            className="h-2 w-2 rounded-full bg-[var(--water)] animate-pulse"
-                            aria-hidden="true"
-                          />
-                          <span>{activity || "Thinking…"}</span>
-                        </div>
-                      ) : null}
-
-                      {meta ? (
-                        <p className="text-[11px] text-[var(--text-muted)]">{meta}</p>
-                      ) : null}
-
-                      {msg.status === "failed" || msg.status === "cancelled" ? (
-                        <div className="flex flex-wrap items-center gap-2 text-xs text-[var(--text-muted)]">
-                          <span>
-                            {msg.error ||
-                              (msg.status === "cancelled" ? "Stopped." : "Reply failed.")}
-                          </span>
-                          {prevUser && !isRunning && !chatAttachments.some((a) => a.message_id === prevUser.id) ? (
-                            <Button
-                              size="sm"
-                              variant="ghost"
-                              onClick={() => void handleSend(prevUser.content, true)}
-                            >
-                              <RotateCcw className="h-3 w-3" aria-hidden="true" />
-                              Retry
-                            </Button>
-                          ) : null}
-                        </div>
-                      ) : null}
+                      </Message>
                     </div>
                   );
-                })}
+                }
 
-                {contextNotice ? (
-                  <p
-                    role="status"
-                    data-testid="context-notice"
-                    className="border-t border-b border-[var(--line)] py-2 text-center text-xs text-[var(--text-muted)]"
+                const meta = msg.status === "complete" ? replyMeta(msg) : null;
+                const prevUser =
+                  idx > 0 && messages[idx - 1]?.role === "user" ? messages[idx - 1] : null;
+                const activity = liveActivity[msg.id];
+                const msgUiBlocks = activeChat
+                  ? chatUiBlocks.filter((b) => b.turn_id === msg.id)
+                  : [];
+
+                return (
+                  <Message
+                    key={msg.id}
+                    from="reply"
+                    text={msg.content}
+                    cards={activeChat && msgUiBlocks.length > 0 ? (
+                      <UiBlockStream
+                        blocks={msgUiBlocks}
+                        scope={{ kind: "standalone_chat", chatId: activeChat.id }}
+                        now={now}
+                      />
+                    ) : null}
+                    files={gallery}
+                    className="space-y-1.5"
+                    textClassName="text-sm leading-relaxed text-[var(--text)]"
                   >
-                    {contextNotice}
-                  </p>
-                ) : null}
+                    {!msg.content && msg.status !== "running" && !gallery && msgUiBlocks.length === 0 ? (
+                      <p className="text-xs text-[var(--text-muted)] italic">No reply text.</p>
+                    ) : null}
+                    {msg.status === "running" ? (
+                      <div
+                        className="flex items-center gap-2 text-xs text-[var(--text-secondary)]"
+                        data-testid="streaming-indicator"
+                      >
+                        <span
+                          className="h-2 w-2 rounded-full bg-[var(--water)] animate-pulse"
+                          aria-hidden="true"
+                        />
+                        <span>{activity || "Thinking…"}</span>
+                      </div>
+                    ) : null}
 
-                <div ref={endRef} />
-              </>
-            )}
-          </div>
-        </div>
+                    {meta ? (
+                      <p className="text-[11px] text-[var(--text-muted)]">{meta}</p>
+                    ) : null}
+
+                    {msg.status === "failed" || msg.status === "cancelled" ? (
+                      <div className="flex flex-wrap items-center gap-2 text-xs text-[var(--text-muted)]">
+                        <span>
+                          {msg.error ||
+                            (msg.status === "cancelled" ? "Stopped." : "Reply failed.")}
+                        </span>
+                        {prevUser && !isRunning && !chatAttachments.some((a) => a.message_id === prevUser.id) ? (
+                          <Button
+                            size="sm"
+                            variant="ghost"
+                            onClick={() => void handleSend(prevUser.content, true)}
+                          >
+                            <RotateCcw className="h-3 w-3" aria-hidden="true" />
+                            Retry
+                          </Button>
+                        ) : null}
+                      </div>
+                    ) : null}
+                  </Message>
+                );
+              })}
+
+              {contextNotice ? (
+                <p
+                  role="status"
+                  data-testid="context-notice"
+                  className="border-t border-b border-[var(--line)] py-2 text-center text-xs text-[var(--text-muted)]"
+                >
+                  {contextNotice}
+                </p>
+              ) : null}
+
+              <div ref={endRef} />
+            </>
+          )}
+        </Transcript>
 
         {/* Docked composer */}
         {!isChatLoading && !isChatNotFound ? (
-          <div ref={composerRef} data-testid="chat-composer"
-            className="chat-composer shrink-0 border-t border-[var(--line)] bg-[var(--page)] px-4 py-3"
-            {...media.mediaTarget(mediaDisabled)}>
-            <div className="chat-composer-extras mx-auto w-full max-w-[var(--column-width)]">
-              {actionError && media.files.length > 0 && <InlineAlert tone="error">{actionError}</InlineAlert>}
-              <MediaUploads queue={media} label="Attach media" disabled={mediaDisabled} />
-              {slash.feedback}
-            </div>
-            <div className="chat-composer-row mx-auto flex w-full max-w-[var(--column-width)] items-end gap-2">
+          <Composer
+            ref={composerRef}
+            data-testid="chat-composer"
+            className="px-4 py-3"
+            compact
+            reading={reading}
+            onShow={readingMode.restore}
+            {...media.mediaTarget(mediaDisabled)}
+            above={
+              <>
+                {actionError && media.files.length > 0 && <InlineAlert tone="error">{actionError}</InlineAlert>}
+                <MediaUploads queue={media} label="Attach media" disabled={mediaDisabled} />
+                {slash.feedback}
+              </>
+            }
+            field={
               <SlashComposer
                 context={{ surface: "chat", ...target, adapter: effectiveAdapter ?? undefined }}
                 voiceCompanyId={activeChat?.company_id ?? null}
@@ -1550,7 +1492,7 @@ export function StandaloneChatPage() {
                 value={draft}
                 onValueChange={updateDraft}
                 onRun={text => void handleSend(text)}
-                onKeyDown={handleComposerKeyDown}
+                onKeyDown={(e) => sendOnEnter(e, () => void handleSend())}
                 readOnly={sendingMedia}
                 disabled={(chatHarnessDisconnected && !dispatch) || activeChat?.archived_at != null}
                 placeholder={
@@ -1562,7 +1504,9 @@ export function StandaloneChatPage() {
                 rows={phone ? 1 : 2}
                 className="flex-1 resize-none rounded-input border border-[var(--field-line)] bg-[var(--raised)] p-2 text-base placeholder:text-[var(--text-muted)] disabled:opacity-60 sm:text-sm"
               />
-              {isRunning && !(dispatch && allowedDuringReply(draft.trim())) ? (
+            }
+            action={
+              isRunning && !(dispatch && allowedDuringReply(draft.trim())) ? (
                 <Button
                   variant="secondary"
                   className="min-h-11"
@@ -1589,27 +1533,9 @@ export function StandaloneChatPage() {
                   <Send className="h-3.5 w-3.5" aria-hidden="true" />
                   <span className="chat-send-label">Send</span>
                 </Button>
-              )}
-            </div>
-          </div>
-        ) : null}
-        {reading ? (
-          <button
-            type="button"
-            className="chat-restore"
-            data-testid="chat-restore"
-            onClick={(e) => readingMode.restore(e.detail === 0)}
-          >
-            {/* Shown by the hidden composer's own dictation state (chat.css). */}
-            <span className="chat-restore-voice" data-voice="recording">
-              <span className="chat-restore-dot" aria-hidden="true" />
-              Recording ·
-            </span>
-            <span className="chat-restore-voice" data-voice="transcribing">Transcribing ·</span>
-            <span className="chat-restore-voice" data-voice="error">Dictation stopped ·</span>
-            Show message box
-            <ChevronUp className="icon" aria-hidden="true" />
-          </button>
+              )
+            }
+          />
         ) : null}
       </section>
 
