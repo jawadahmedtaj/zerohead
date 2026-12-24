@@ -64,6 +64,7 @@ uuid = { version = "1", features = ["v7"] }
 unsafe_code = "deny"
 
 [profile.release]
+# After a change here, raise the number in the shared-keys of .github/workflows/release-build.yml.
 # zerohead is an I/O-bound control plane (HTTP/WS, SQLite, spawning agent CLIs).
 # Third-party dependencies (rusqlite, ring, rustls, tokio, axum, serde_json, ratatui, ...)
 # are compiled at opt-level 2 and cached across releases; workspace crates use opt-level 1

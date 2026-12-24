@@ -14,6 +14,9 @@
 #
 # The web app is built once (on Linux) and handed to all three platform builds via ZEROHEAD_EMBED_WEB_DIR,
 # and each platform caches its compiled Rust dependencies with Swatinem/rust-cache.
+# Its key follows Cargo.lock and the compiler, not [profile.release] in Cargo.toml: after a change
+# there, raise the number in every shared-key (release-2-...), or each release restores dependencies
+# it cannot use, compiles them all again and saves nothing.
 #
 # The actions are pinned to commits (their tag in a comment), as in release.yml.
 name: Release build
@@ -94,7 +97,7 @@ jobs:
 
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
-          shared-key: release-linux-x86_64
+          shared-key: release-2-linux-x86_64
 
       # musl-gcc compiles SQLite and ring for the static program.
       - name: musl tools
@@ -142,7 +145,7 @@ jobs:
 
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
-          shared-key: release-macos-aarch64
+          shared-key: release-2-macos-aarch64
 
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
@@ -200,7 +203,7 @@ jobs:
 
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
-          shared-key: release-windows-x86_64
+          shared-key: release-2-windows-x86_64
 
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
