@@ -144,6 +144,9 @@ pub fn process_start_time(pid: u32) -> io::Result<ProcessStartedAt> {
 /// matches, so nothing is killed on a guess. One real failure does not skip the remaining
 /// processes; the first such error is returned after the rest have been signalled.
 ///
+/// A tree with this process in it is refused as a whole: no agent started zerohead, so the record
+/// is wrong, and killing it would end zerohead or everything the user runs.
+///
 /// The start time is read again immediately before the signal. A process that exits and whose
 /// id is reused in that gap, with the same start time, can still be killed. On Linux the start
 /// time is in clock ticks, so that gap is one tick. On macOS and Windows it is one second.
@@ -158,8 +161,9 @@ pub fn kill_process_tree(pid: u32, started_at: ProcessStartedAt) -> io::Result<b
     if root.started == 0 || root.started != started_at.0 {
         return Ok(false);
     }
+    let below = below_without(std::process::id(), pid, &nodes)?;
     let mut first_error = None;
-    for child in descendants(pid, &nodes) {
+    for child in below {
         if let Err(error) = signal_if_same(child.pid, child.started)
             && first_error.is_none()
         {
@@ -298,6 +302,18 @@ fn snapshot() -> io::Result<Vec<Proc>> {
     {
         sysinfo_snapshot()
     }
+}
+
+/// What is under `root`, or an error when `own` is `root` or one of them.
+fn below_without(own: u32, root: u32, nodes: &[Proc]) -> io::Result<Vec<Proc>> {
+    let below = descendants(root, nodes);
+    if root == own || below.iter().any(|node| node.pid == own) {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "zerohead itself runs under that process",
+        ));
+    }
+    Ok(below)
 }
 
 fn descendants(root: u32, nodes: &[Proc]) -> Vec<Proc> {
@@ -684,6 +700,38 @@ mod tests {
         assert_eq!(ProcessStartedAt::from_persist("0"), None);
         assert_eq!(ProcessStartedAt::from_persist("1.0"), None);
         assert_eq!(ProcessStartedAt::from_persist(" 1"), None);
+    }
+
+    // Only the decision is tested: a real call on a parent of the test would end the test run.
+    #[test]
+    fn a_tree_with_this_process_in_it_is_refused() {
+        let proc = |pid, parent| Proc {
+            pid,
+            started: 1,
+            parent,
+        };
+        // 1 started a shell (2) and an agent (5); the shell started zerohead (3), which has a
+        // child of its own (4).
+        let nodes = [proc(1, 0), proc(2, 1), proc(3, 2), proc(4, 3), proc(5, 1)];
+        for root in [1, 2, 3] {
+            let refused = below_without(3, root, &nodes).err().unwrap();
+            assert_eq!(refused.kind(), io::ErrorKind::PermissionDenied, "{root}");
+        }
+        let below = |root| -> Vec<u32> {
+            let below = below_without(3, root, &nodes).unwrap();
+            below.iter().map(|node| node.pid).collect()
+        };
+        assert!(below(4).is_empty());
+        assert!(below(5).is_empty());
+        assert_eq!(
+            below_without(5, 2, &nodes)
+                .unwrap()
+                .iter()
+                .map(|node| node.pid)
+                .collect::<Vec<_>>(),
+            [4, 3],
+            "the deepest first"
+        );
     }
 
     #[test]
