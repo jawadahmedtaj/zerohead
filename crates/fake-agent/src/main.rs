@@ -629,6 +629,7 @@ fn try_write_memory(format: Format, args: &[String], prompt: &str) -> Result<(),
             "path": "knowledge/fake-agent-note.md",
             "content": "# Fake Agent Note\n\nRecorded during the task run.\n",
             "message": "Record note from fake agent",
+            "scope": "company",
         }),
     )?;
     mcp.tool(

@@ -711,11 +711,24 @@ pub(crate) enum MemoryAction {
         /// Boost notes linked to this person slug (and `people/<slug>.md`).
         #[arg(long)]
         person_slug: Option<String>,
+        /// Which memory: `mine` or `company`.
+        #[arg(long, value_parser = ["mine", "company"])]
+        scope: Option<String>,
     },
     /// List memory pages, optionally in one folder (`memory_list`).
-    List { folder: Option<String> },
+    List {
+        folder: Option<String>,
+        /// Which memory: `mine` or `company`.
+        #[arg(long, value_parser = ["mine", "company"])]
+        scope: Option<String>,
+    },
     /// Read a memory page (`memory_read`).
-    Read { path: String },
+    Read {
+        path: String,
+        /// Which memory: `mine` or `company`.
+        #[arg(long, value_parser = ["mine", "company"])]
+        scope: Option<String>,
+    },
     /// Create or update a memory page from a file, or `-` for stdin (`memory_write`).
     Write {
         path: String,
@@ -724,6 +737,10 @@ pub(crate) enum MemoryAction {
         /// What changed, for the page's history.
         #[arg(long, default_value = "Written with the zerohead CLI")]
         message: String,
+        /// `mine` for a page only you read, `company` for what others should know. Needed when
+        /// you use both.
+        #[arg(long, value_parser = ["mine", "company"])]
+        scope: Option<String>,
     },
 }
 
@@ -1167,8 +1184,12 @@ fn outcome(action: AgentAction) -> Result<String, String> {
                 folder,
                 recency_weighted,
                 person_slug,
+                scope,
             } => {
                 let mut arguments = json!({"query": query});
+                if let Some(scope) = scope {
+                    arguments["scope"] = json!(scope);
+                }
                 if let Some(limit) = limit {
                     arguments["limit"] = json!(limit);
                 }
@@ -1183,15 +1204,27 @@ fn outcome(action: AgentAction) -> Result<String, String> {
                 }
                 ("memory_search".into(), arguments)
             }
-            MemoryAction::List { folder } => ("memory_list".into(), object([("folder", folder)])),
-            MemoryAction::Read { path } => ("memory_read".into(), json!({"path": path})),
+            MemoryAction::List { folder, scope } => (
+                "memory_list".into(),
+                object([("folder", folder), ("scope", scope)]),
+            ),
+            MemoryAction::Read { path, scope } => (
+                "memory_read".into(),
+                object([("path", Some(path)), ("scope", scope)]),
+            ),
             MemoryAction::Write {
                 path,
                 file,
                 message,
+                scope,
             } => (
                 "memory_write".into(),
-                json!({"path": path, "content": read_input(&file)?, "message": message}),
+                object([
+                    ("path", Some(path)),
+                    ("content", Some(read_input(&file)?)),
+                    ("message", Some(message)),
+                    ("scope", scope),
+                ]),
             ),
         },
         AgentAction::Approval { action } => match action {

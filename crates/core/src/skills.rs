@@ -194,6 +194,13 @@ pub struct SkillUse {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub task_id: Option<TaskId>,
     pub agent_id: AgentId,
+    /// Whose own memory the skill is in; left out for company memory (API level 72).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub memory_agent_id: Option<AgentId>,
+    /// An old use that cannot say which memory it was in. Not a use of a company skill.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[ts(as = "Option<bool>")]
+    pub legacy: bool,
     pub created_at: i64,
 }
 
@@ -220,6 +227,13 @@ pub struct RunFeedback {
     pub note: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub skill_path: Option<String>,
+    /// Whose own memory `skill_path` is in; left out for company memory (API level 72).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub memory_agent_id: Option<AgentId>,
+    /// `skill_path` cannot be told apart from a page with the same path in the other memory.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[ts(as = "Option<bool>")]
+    pub legacy: bool,
     pub created_at: i64,
     pub updated_at: i64,
 }
@@ -338,6 +352,10 @@ pub struct SkillsFeedbackParams {
     pub note: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub skill_path: Option<String>,
+    /// Which memory `skill_path` is in: the running agent's own, or the company's (API level 72).
+    /// Left out, the run's own record of the skills it read decides.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub skill_memory: Option<crate::MemoryPlace>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub inbox_item_id: Option<InboxItemId>,
 }

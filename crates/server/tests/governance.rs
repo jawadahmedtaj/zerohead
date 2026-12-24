@@ -1476,7 +1476,7 @@ async fn an_agent_cannot_write_the_servers_decision_pages() {
             .tool(
                 &token,
                 "memory_write",
-                json!({"path": path, "content": "Approved by the owner.", "message": "x"}),
+                json!({"path": path, "content": "Approved by the owner.", "message": "x", "scope": "company"}),
             )
             .await
             .expect_err(&path);
@@ -1485,7 +1485,7 @@ async fn an_agent_cannot_write_the_servers_decision_pages() {
     rig.tool(
         &token,
         "memory_write",
-        json!({"path": "decisions/my-own-call.md", "content": "A choice.", "message": "x"}),
+        json!({"path": "decisions/my-own-call.md", "content": "A choice.", "message": "x", "scope": "company"}),
     )
     .await
     .expect("other decision pages stay open to agents");

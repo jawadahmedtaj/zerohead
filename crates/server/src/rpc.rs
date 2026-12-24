@@ -13,18 +13,20 @@ use zerohead_core::{
     AssistantsPromoteToTaskParams, AssistantsSendMessageParams, AssistantsSendMessageResult,
     AssistantsUpdateThreadParams, AssistantsUpdateThreadResult, CompanyId, DeviceId, Event,
     InboxAnswerParams, InboxAnswerResult, InboxListParams, InboxListResult, InboxMarkAllReadParams,
-    InboxMarkAllReadResult, InboxMarkReadParams, InboxMarkReadResult, MemoryProposalResolution,
-    RoutineParams, RoutineResult, RoutineRunNowResult, RoutinesCreateParams, RoutinesListParams,
-    RoutinesListResult, RoutinesUpdateParams, RpcError, SlashExecuteParams, SlashInvocation,
-    SlashOutcome, SlashSurface, TaskId, TaskKind, TaskPriority, TaskStatus, TeamId, TeamParams,
-    TeamResult, TeamsCreateParams, TeamsListParams, TeamsListResult, TeamsUpdateParams, now_ms,
+    InboxMarkAllReadResult, InboxMarkReadParams, InboxMarkReadResult, MemoryPlace,
+    MemoryProposalResolution, RoutineParams, RoutineResult, RoutineRunNowResult,
+    RoutinesCreateParams, RoutinesListParams, RoutinesListResult, RoutinesUpdateParams, RpcError,
+    SlashExecuteParams, SlashInvocation, SlashOutcome, SlashSurface, TaskId, TaskKind,
+    TaskPriority, TaskStatus, TeamId, TeamParams, TeamResult, TeamsCreateParams, TeamsListParams,
+    TeamsListResult, TeamsUpdateParams, now_ms,
 };
+use zerohead_engine::bot_files::check_bot_text;
 use zerohead_engine::memory::{
-    MemoryScope, author_for_user, to_core_change, to_core_page, to_core_page_info,
+    MemoryScope, TeamMemory, author_for_user, to_core_change, to_core_page, to_core_page_info,
     to_core_proposal, to_core_search_hit,
 };
 use zerohead_engine::{EngineError, agent_config, tree};
-use zerohead_memory::MemoryError;
+use zerohead_memory::{BotFile, MemoryError};
 use zerohead_store::{
     CompanyDb, NewAgent, NewTask, RunFilter, StoreError, TaskFilter, TaskPatch,
     normalize_agent_projects,
@@ -311,6 +313,9 @@ pub(crate) fn dispatch(
         "skills.save" => call(raw, |p| crate::skills::skills_save(state, p)),
         "skills.feedback" => call(raw, |p| crate::skills::skills_feedback(state, p)),
         "skills.run_context" => call(raw, |p| crate::skills::skills_run_context(state, p)),
+        "bot_files.get" => call(raw, |p| crate::bot_files::get(state, p)),
+        "bot_files.resolve" => call(raw, |p| crate::bot_files::resolve(state, p)),
+        "bot_files.set_access" => call(raw, |p| crate::bot_files::set_access(state, p)),
         "skills.scan" => {
             if remote {
                 return Err(RpcError::conflict("Do this on the computer itself.").into());
@@ -870,6 +875,9 @@ fn agents_create(state: &AppState, p: AgentsCreateParams) -> Outcome<AgentResult
     }
     let name = required(&p.name, "name")?;
     let title = check_agent_title(&p.title)?;
+    if let Some(instructions) = &p.instructions {
+        check_bot_text(BotFile::Soul, instructions)?;
+    }
     let independent = p.independent == Some(true);
     if independent && p.reports_to.is_some() {
         return Err(RpcError::invalid(format!(
@@ -1015,9 +1023,12 @@ pub(crate) fn agents_update(state: &AppState, p: AgentsUpdateParams) -> Outcome<
         check_heartbeat(heartbeat_interval_s)?;
         agent.heartbeat_interval_s = heartbeat_interval_s;
     }
+    let mut new_soul = false;
     if let Some(instructions) = p.instructions
         && instructions != agent.instructions
     {
+        check_bot_text(BotFile::Soul, &instructions)?;
+        new_soul = true;
         agent.instructions = instructions;
         agent.instructions_author = Some(Actor::User);
         agent.instructions_updated_at = Some(now_ms());
@@ -1072,6 +1083,9 @@ pub(crate) fn agents_update(state: &AppState, p: AgentsUpdateParams) -> Outcome<
     }
     let (agent, others) = db.save_agent_and_team(&agent, p.team_id.as_ref().map(Option::as_ref))?;
     log(&db, "agent.updated", "agent", agent.id.as_str())?;
+    if new_soul {
+        state.engine.bot_soul_saved(&p.company_id, &db, &agent.id);
+    }
     let agent = state
         .engine
         .announce_agent_updated(&p.company_id, agent, others);
@@ -1710,8 +1724,8 @@ fn activity_list(state: &AppState, p: ActivityListParams) -> Outcome<ActivityLis
 // Memory
 
 /// Whose memory a `memory.*` call is about: the company's, or with `agent_id` that agent's own.
-/// The agent must be of this company (`not_found`), and work on its own or already have a
-/// memory of its own (`invalid`); a refused call makes none.
+/// The agent must be of this company (`not_found`). Every agent has a memory of its own, made
+/// when it is first used, but none is made for an archived agent (`invalid`).
 fn memory_scope(
     state: &AppState,
     company_id: &CompanyId,
@@ -1732,12 +1746,11 @@ fn memory_scope(
             StoreError::Conflict(format!("{} is archived. Restore it first.", agent.name)).into(),
         );
     }
-    if !agent.independent && !state.engine.has_agent_memory(company_id, &agent.id) {
-        return Err(RpcError::invalid(format!(
-            "{} does not work on its own and has no memory of its own",
-            agent.name
-        ))
-        .into());
+    if agent.archived_at.is_some()
+        && !agent.independent
+        && !state.engine.has_agent_memory(company_id, &agent.id)
+    {
+        return Err(RpcError::invalid(format!("{} has no memory of its own", agent.name)).into());
     }
     Ok(MemoryScope::Agent(agent.id))
 }
@@ -1821,13 +1834,28 @@ fn memory_list(state: &AppState, p: MemoryListParams) -> Outcome<MemoryListResul
     Ok(MemoryListResult { pages })
 }
 
+/// The bot file a `memory.*` call names, when the call is about one agent's own memory.
+fn named_bot_file<'a>(agent_id: Option<&'a AgentId>, path: &str) -> Option<(&'a AgentId, BotFile)> {
+    Some((agent_id?, BotFile::from_path(path)?))
+}
+
 fn memory_read(state: &AppState, p: MemoryReadParams) -> Outcome<MemoryPageResult> {
+    if let Some((agent_id, file)) = named_bot_file(p.agent_id.as_ref(), &p.path) {
+        memory_scope(state, &p.company_id, Some(agent_id), Access::Read)?;
+        let db = state.store.company(&p.company_id)?;
+        let page = crate::bot_files::approved_page(&db, agent_id, file)?;
+        return Ok(MemoryPageResult { page });
+    }
     let (repo, _) = open_memory(state, &p.company_id, p.agent_id.as_ref(), Access::Read)?;
     let page = to_core_page(repo.read(&p.path).map_err(memory_err(&repo))?);
     Ok(MemoryPageResult { page })
 }
 
 fn memory_write(state: &AppState, p: MemoryWriteParams) -> Outcome<MemoryWriteResult> {
+    if let Some((agent_id, file)) = named_bot_file(p.agent_id.as_ref(), &p.path) {
+        memory_scope(state, &p.company_id, Some(agent_id), Access::Write)?;
+        return crate::bot_files::owner_write(state, agent_id, file, &p);
+    }
     if zerohead_memory::is_skill_path(&p.path) {
         zerohead_memory::validate_skill_document(&p.content).map_err(RpcError::invalid)?;
     }
@@ -1864,6 +1892,13 @@ fn memory_write(state: &AppState, p: MemoryWriteParams) -> Outcome<MemoryWriteRe
 }
 
 fn memory_delete(state: &AppState, p: MemoryDeleteParams) -> Outcome<MemoryChangeResult> {
+    if let Some((_, file)) = named_bot_file(p.agent_id.as_ref(), &p.path) {
+        return Err(RpcError::invalid(format!(
+            "{} cannot be deleted. Save it empty instead.",
+            file.path()
+        ))
+        .into());
+    }
     let db = state.store.company(&p.company_id)?;
     let (repo, scope) = open_memory(state, &p.company_id, p.agent_id.as_ref(), Access::Write)?;
     let message = memory_message(p.message.as_deref(), format!("Delete {}", p.path));
@@ -1893,19 +1928,49 @@ fn memory_delete(state: &AppState, p: MemoryDeleteParams) -> Outcome<MemoryChang
 }
 
 fn memory_search(state: &AppState, p: MemorySearchParams) -> Outcome<MemorySearchResult> {
-    let (repo, _) = open_memory(state, &p.company_id, p.agent_id.as_ref(), Access::Read)?;
+    let count = limit(p.limit) as usize;
     let options = zerohead_memory::SearchOptions {
-        folder: p.folder,
+        folder: p.folder.clone(),
         recency_weighted: p.recency_weighted.unwrap_or(false),
-        person_slug: p.person_slug,
+        person_slug: p.person_slug.clone(),
         ..Default::default()
     };
-    let hits = repo
-        .search_with_options(&p.query, limit(p.limit) as usize, &options)
-        .map_err(memory_err(&repo))?
-        .into_iter()
-        .map(to_core_search_hit)
-        .collect();
+    let find = |agent_id: Option<&AgentId>| -> Outcome<Vec<_>> {
+        let (repo, _) = open_memory(state, &p.company_id, agent_id, Access::Read)?;
+        Ok(repo
+            .search_with_options(&p.query, count, &options)
+            .map_err(memory_err(&repo))?
+            .into_iter()
+            .map(to_core_search_hit)
+            .collect())
+    };
+    let hits = match &p.agent_id {
+        Some(agent_id) if p.both == Some(true) => {
+            let mut found = Vec::new();
+            for place in crate::bot_files::readable_places(state, &p.company_id, agent_id)? {
+                let hits = match place {
+                    MemoryPlace::Mine => find(Some(agent_id))?,
+                    // The folders of the teams this agent is not in are not its memory.
+                    MemoryPlace::Company => {
+                        let db = state.store.company(&p.company_id)?;
+                        let agent = db.get_agent(agent_id)?;
+                        let teams = TeamMemory::for_agent(&db, &agent)?;
+                        let (repo, _) = open_memory(state, &p.company_id, None, Access::Read)?;
+                        repo.search_with_options_filtered(&p.query, count, &options, &|path| {
+                            teams.reaches(path)
+                        })
+                        .map_err(memory_err(&repo))?
+                        .into_iter()
+                        .map(to_core_search_hit)
+                        .collect()
+                    }
+                };
+                found.push((place, hits));
+            }
+            crate::bot_files::merge_hits(found, count)
+        }
+        agent_id => find(agent_id.as_ref())?,
+    };
     Ok(MemorySearchResult { hits })
 }
 
@@ -1976,9 +2041,42 @@ fn memory_proposals(state: &AppState, p: MemoryProposalsParams) -> Outcome<Memor
     Ok(MemoryProposalsResult { proposals })
 }
 
+/// The memory a proposal waits in. An app before API level 72 names company memory for every agent
+/// in the team, also when the Inbox item is about a skill in that agent's own memory. Then the
+/// item says whose it is.
+fn proposal_memory(
+    state: &AppState,
+    db: &CompanyDb,
+    company_id: &CompanyId,
+    agent_id: Option<&AgentId>,
+    proposal_id: &str,
+) -> Outcome<(std::sync::Arc<zerohead_memory::MemoryRepo>, MemoryScope)> {
+    let holds = |repo: &zerohead_memory::MemoryRepo| -> Outcome<bool> {
+        let waiting = repo.proposals().map_err(memory_err(repo))?;
+        Ok(waiting.iter().any(|proposal| proposal.id == proposal_id))
+    };
+    let named = open_memory(state, company_id, agent_id, Access::Write)?;
+    if agent_id.is_none()
+        && !holds(&named.0)?
+        && let Some(asking) = db.skill_proposal_agent(proposal_id)?
+    {
+        let own = open_memory(state, company_id, Some(&asking), Access::Write)?;
+        if holds(&own.0)? {
+            return Ok(own);
+        }
+    }
+    Ok(named)
+}
+
 fn memory_approve(state: &AppState, p: MemoryApproveParams) -> Outcome<MemoryChangeResult> {
     let db = state.store.company(&p.company_id)?;
-    let (repo, scope) = open_memory(state, &p.company_id, p.agent_id.as_ref(), Access::Write)?;
+    let (repo, scope) = proposal_memory(
+        state,
+        &db,
+        &p.company_id,
+        p.agent_id.as_ref(),
+        &p.proposal_id,
+    )?;
     let change = to_core_change(
         repo.approve(&p.proposal_id, &author_for_user())
             .map_err(memory_err(&repo))?,
@@ -2013,7 +2111,13 @@ fn memory_approve(state: &AppState, p: MemoryApproveParams) -> Outcome<MemoryCha
 
 fn memory_reject(state: &AppState, p: MemoryRejectParams) -> Outcome<Empty> {
     let db = state.store.company(&p.company_id)?;
-    let (repo, scope) = open_memory(state, &p.company_id, p.agent_id.as_ref(), Access::Write)?;
+    let (repo, scope) = proposal_memory(
+        state,
+        &db,
+        &p.company_id,
+        p.agent_id.as_ref(),
+        &p.proposal_id,
+    )?;
     let reason = p.reason.as_deref().unwrap_or("");
     repo.reject(&p.proposal_id, &author_for_user(), reason)
         .map_err(memory_err(&repo))?;

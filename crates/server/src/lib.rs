@@ -2,6 +2,7 @@
 //! plain HTTP, the agent tool endpoint at `/mcp`, and the web app at everything else.
 
 mod attachments;
+mod bot_files;
 mod browser;
 mod capture;
 mod chat;

@@ -489,7 +489,24 @@ async fn each_short_form_calls_its_tool() {
         "# The CLI\n\nAgents can use it.\n",
     )
     .await;
+    assert!(!said.ok && said.err.contains("scope"), "{}", said.err);
+    let said = agent(
+        session,
+        &[
+            "memory",
+            "write",
+            "knowledge/cli.md",
+            "--file",
+            "-",
+            "--scope",
+            "company",
+        ],
+        "# The CLI\n\nAgents can use it.\n",
+    )
+    .await;
     assert!(said.ok, "{}", said.err);
+    let own = ["memory", "read", "knowledge/cli.md", "--scope", "mine"];
+    assert!(!agent(session, &own, "").await.ok);
     let said = agent(session, &["memory", "read", "knowledge/cli.md"], "").await;
     assert!(
         said.ok && said.out.contains("Agents can use it."),

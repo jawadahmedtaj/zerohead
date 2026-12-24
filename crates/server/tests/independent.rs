@@ -400,7 +400,7 @@ async fn the_four_memory_tools_reach_only_the_callers_own_memory() {
         server,
         &team_token,
         "memory_write",
-        json!({"path": "skills/tess.md", "content": "# Tess's skill", "message": "add"}),
+        json!({"path": "skills/tess.md", "content": "# Tess's skill", "message": "add", "scope": "company"}),
     )
     .await
     .unwrap();
@@ -539,21 +539,27 @@ async fn memory_methods_take_an_agent_id() {
     let bo = s.agent("Bo", json!({"independent": true})).await;
     let team = s.agent("Tess", json!({})).await;
 
-    // An agent in the team with no memory of its own: refused, and none is made.
-    let refused = s
+    // An agent in the team has a memory of its own too, made when it is first used.
+    let listed = s
         .memory("memory.list", Some(&team), json!({}))
         .await
-        .unwrap_err();
-    assert_eq!(code(&refused), "invalid");
-    let refused = s
-        .memory(
-            "memory.write",
-            Some(&team),
-            json!({"path": "knowledge/x.md", "content": "x"}),
-        )
-        .await
-        .unwrap_err();
-    assert_eq!(code(&refused), "invalid");
+        .unwrap();
+    assert_eq!(listed["pages"], json!([]));
+    s.memory(
+        "memory.write",
+        Some(&team),
+        json!({"path": "knowledge/x.md", "content": "x"}),
+    )
+    .await
+    .unwrap();
+    assert!(
+        s.memory("memory.read", None, json!({"path": "knowledge/x.md"}))
+            .await
+            .is_err(),
+        "nothing of it is in company memory"
+    );
+    let event = changed(&mut s.client, "knowledge/x.md").await;
+    assert_eq!(event["data"]["agent_id"], team["id"], "{event}");
     let unknown = json!({"id": "no-such-agent"});
     let refused = s
         .memory("memory.list", Some(&unknown), json!({}))

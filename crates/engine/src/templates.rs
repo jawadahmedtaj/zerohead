@@ -948,7 +948,7 @@ fn apply_import_in_staging(
             continue;
         };
         let agent_dir = crate::memory::agent_memory_dir(staging_dir, agent_id);
-        let repo = MemoryRepo::open(&agent_dir)?;
+        let repo = MemoryRepo::open_bot(&agent_dir)?;
         repo.write_many(pages, &author, &commit_msg)?;
         counts.memory_pages += pages.len() as u32;
     }

@@ -729,6 +729,7 @@ async fn memory_tools_enforce_trust_paths_and_log_activity_without_waking() {
                 "path": "decisions/database.md",
                 "content": "# Database\n\nUse SQLite with WAL mode.\n",
                 "message": "Record database choice",
+                "scope": "company",
             }),
         )
         .await
@@ -789,6 +790,7 @@ async fn memory_tools_enforce_trust_paths_and_log_activity_without_waking() {
                 "path": "skills/deploy.md",
                 "content": "# Deploy\n\nRun cargo test first.\n",
                 "message": "Propose deploy skill",
+                "scope": "company",
             }),
         )
         .await
@@ -862,7 +864,7 @@ async fn memory_tools_enforce_trust_paths_and_log_activity_without_waking() {
             .tool(
                 agent,
                 "memory_write",
-                json!({"path": path, "content": "nope", "message": "try"}),
+                json!({"path": path, "content": "nope", "message": "try", "scope": "company"}),
             )
             .await
             .unwrap_err();
@@ -989,6 +991,7 @@ async fn mcp_memory_git_failure_redacts_paths_and_internal_detail() {
                 "path": "knowledge/blocked.md",
                 "content": "# Blocked\nbody\n",
                 "message": "try write during git failure",
+                "scope": "company",
             }),
         )
         .await
@@ -1019,8 +1022,11 @@ async fn mcp_memory_tools_report_missing_git_clearly() {
         .engine()
         .set_memory_git_for_test(&company_id, &missing_git);
 
+    // Its own memory still works, so a call that covers both says why the other is missing.
+    let both = org.tool("Boss", "memory_list", json!({})).await.unwrap();
+    assert!(both.contains("git is required"), "{both}");
     let list_err = org
-        .tool("Boss", "memory_list", json!({}))
+        .tool("Boss", "memory_list", json!({"scope": "company"}))
         .await
         .unwrap_err();
     assert!(
@@ -1040,6 +1046,7 @@ async fn mcp_memory_tools_report_missing_git_clearly() {
                 "path": "knowledge/note.md",
                 "content": "# Note\nbody",
                 "message": "add note",
+                "scope": "company",
             }),
         )
         .await

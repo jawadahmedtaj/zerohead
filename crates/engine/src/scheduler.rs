@@ -565,6 +565,7 @@ impl Engine {
             }
             *free -= 1;
             let mut context = RunContext {
+                thread: crate::bot_files::RunThread::of_task(task.as_ref()),
                 cause: db.run_cause(&run.id)?.into(),
                 company_id: company_id.clone(),
                 run_id: run.id,
@@ -725,6 +726,9 @@ impl Engine {
             }
             None => None,
         };
+        // The files of the agent are compared before every run. The run gets the approved texts
+        // whatever is found.
+        self.compare_bot_files(company_id, &agent.id);
         // The team folders of memory it reaches (`plan/22` §6). When they cannot be read the
         // prompt shows no team's page, and the run still starts.
         let team_memory = match crate::memory::TeamMemory::for_agent(db, agent) {
@@ -1081,6 +1085,7 @@ impl Engine {
                     );
                 }
             } else if let Err(error) = db.record_skill_use(
+                (*skill_scope == SkillScope::Agent).then_some(&context.agent_id),
                 path,
                 &context.run_id,
                 context.task_id.as_ref(),
@@ -2020,6 +2025,7 @@ mod tests {
         assert_eq!(run.started_at, None);
 
         let context = RunContext {
+            thread: None,
             cause: db.run_cause(&run.id).unwrap().into(),
             company_id: company.id.clone(),
             run_id: run.id.clone(),

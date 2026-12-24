@@ -22,8 +22,8 @@ use zerohead_core::{
     Actor, Agent, AgentFlagKind, AgentId, AgentStatus, AgentTrust, AttachmentId, AttachmentKind,
     Budget, BudgetId, BudgetScope, BudgetsSetParams, CommentId, CompanyId, ComposioAccountStatus,
     Connector, ConnectorGrantScope, ConnectorId, ConnectorKind, Event, FallbackMode,
-    FallbackTarget, MAX_ATTACHMENTS_PER_RUN, MAX_MEDIA_BYTES_PER_RUN, ProjectId, Routine,
-    RoutineId, RoutineNotify, RoutineSchedule, RoutinesCreateParams, RoutinesUpdateParams,
+    FallbackTarget, MAX_ATTACHMENTS_PER_RUN, MAX_MEDIA_BYTES_PER_RUN, MemoryPlace, ProjectId,
+    Routine, RoutineId, RoutineNotify, RoutineSchedule, RoutinesCreateParams, RoutinesUpdateParams,
     RpcError, RunEvent, RunId, RunLogEntry, RunStatus, Task, TaskId, TaskKind, TaskPriority,
     TaskStatus, TeamId, TeamPlace, Trigger, TriggerId, TriggerResume, TriggerRule,
     TriggersCreateParams, TriggersDeleteParams, TriggersTypesParams, TriggersUpdateParams,
@@ -34,7 +34,7 @@ use zerohead_engine::memory::{
     to_core_page_info, to_core_proposal, to_core_search_hit,
 };
 use zerohead_engine::{EngineError, RunContext, tree};
-use zerohead_memory::MemoryRepo;
+use zerohead_memory::{BotFile, MemoryError, MemoryRepo};
 use zerohead_runner::CHAT_MEMORY_TOOLS;
 use zerohead_store::{
     AgentNoticeParams, CompanyDb, NewCompanyAttachment, NewTask, ReportUpOutcome, TaskFilter,
@@ -220,6 +220,10 @@ pub(crate) async fn handle(
 
 fn chat_memory_schema(tool: &Tool) -> Value {
     let mut properties: Value = serde_json::from_str(tool.properties).unwrap_or_default();
+    // A chat reads one memory only.
+    if let Some(properties) = properties.as_object_mut() {
+        properties.remove("scope");
+    }
     if let Some(folder) = properties.get_mut("folder") {
         folder["enum"] = json!(
             zerohead_memory::TOP_FOLDERS
@@ -228,10 +232,11 @@ fn chat_memory_schema(tool: &Tool) -> Value {
                 .collect::<Vec<_>>()
         );
     }
-    let description = if tool.name == "memory_search" {
-        "Search the connected company's memory by keyword."
-    } else {
-        tool.description
+    let description = match tool.name {
+        "memory_search" => "Search the connected company's memory by keyword.",
+        "memory_list" => "List memory pages, optionally restricted to one folder.",
+        "memory_read" => "Read a memory page by its path.",
+        _ => tool.description,
     };
     json!({
         "name": tool.name, "description": description,
@@ -294,8 +299,16 @@ fn chat_memory_call(repo: &MemoryRepo, name: &str, args: Value) -> ToolOutcome {
     }
     let visible = |path: &str| !path.starts_with("handoffs/");
     match name {
-        "memory_list" => list_pages(repo, parse(args)?, &visible),
-        "memory_search" => search_pages(repo, parse(args)?, &visible),
+        "memory_list" => {
+            let args: MemoryList = parse(args)?;
+            let pages = list_pages(repo, &args, &visible)?;
+            Ok(json!({"pages": pages}).to_string())
+        }
+        "memory_search" => {
+            let args: MemorySearch = parse(args)?;
+            let hits = search_pages(repo, &args, &visible)?;
+            Ok(json!({"hits": hits}).to_string())
+        }
         "memory_read" => {
             let args: MemoryRead = parse(args)?;
             if !visible(&args.path) {
@@ -311,36 +324,41 @@ fn chat_memory_call(repo: &MemoryRepo, name: &str, args: Value) -> ToolOutcome {
     }
 }
 
+fn search_limit(args: &MemorySearch) -> usize {
+    args.limit.unwrap_or(20).clamp(1, 100) as usize
+}
+
 fn search_pages(
     repo: &MemoryRepo,
-    args: MemorySearch,
+    args: &MemorySearch,
     visible: &dyn Fn(&str) -> bool,
-) -> ToolOutcome {
-    let limit = args.limit.unwrap_or(20).clamp(1, 100) as usize;
+) -> Result<Vec<zerohead_core::MemorySearchHit>, String> {
     let options = zerohead_memory::SearchOptions {
-        folder: args.folder,
+        folder: args.folder.clone(),
         recency_weighted: args.recency_weighted.unwrap_or(false),
-        person_slug: args.person_slug,
+        person_slug: args.person_slug.clone(),
         ..Default::default()
     };
-    let hits: Vec<_> = repo
-        .search_with_options_filtered(&args.query, limit, &options, visible)
+    Ok(repo
+        .search_with_options_filtered(&args.query, search_limit(args), &options, visible)
         .map_err(|error| crate::rpc::map_memory_error(error, Some(repo.repo_path())).message)?
         .into_iter()
         .map(to_core_search_hit)
-        .collect();
-    Ok(json!({"hits": hits}).to_string())
+        .collect())
 }
 
-fn list_pages(repo: &MemoryRepo, args: MemoryList, visible: &dyn Fn(&str) -> bool) -> ToolOutcome {
-    let pages: Vec<_> = repo
+fn list_pages(
+    repo: &MemoryRepo,
+    args: &MemoryList,
+    visible: &dyn Fn(&str) -> bool,
+) -> Result<Vec<zerohead_core::MemoryPageInfo>, String> {
+    Ok(repo
         .list(args.folder.as_deref())
         .map_err(|error| crate::rpc::map_memory_error(error, Some(repo.repo_path())).message)?
         .into_iter()
         .filter(|page| visible(&page.path))
         .map(to_core_page_info)
-        .collect();
-    Ok(json!({"pages": pages}).to_string())
+        .collect())
 }
 
 fn resolve_people(repo: &MemoryRepo, args: PeopleResolve) -> ToolOutcome {
@@ -482,37 +500,44 @@ const TOOLS: [Tool; 50] = [
     },
     Tool {
         name: "memory_search",
-        description: "Search memory pages by full-text query: company memory, or your own \
-                      memory when you work on your own. Optionally restrict by folder, enable \
+        description: "Search memory pages by full-text query, in every memory you can read: your \
+                      own (`mine`) and the company's (`company`). Each hit says its scope when \
+                      you have both. Optionally restrict by scope or folder, enable \
                       recency-weighted recall, or boost pages matching a person_slug.",
-        properties: r#"{"query": {"type": "string"}, "limit": {"type": "integer", "minimum": 1, "maximum": 100}, "folder": {"type": "string", "enum": ["decisions", "skills", "knowledge", "handoffs", "teams", "notes", "people"]}, "recency_weighted": {"type": "boolean"}, "person_slug": {"type": "string"}}"#,
+        properties: r#"{"query": {"type": "string"}, "limit": {"type": "integer", "minimum": 1, "maximum": 100}, "folder": {"type": "string", "enum": ["decisions", "skills", "knowledge", "handoffs", "teams", "notes", "people"]}, "recency_weighted": {"type": "boolean"}, "person_slug": {"type": "string"}, "scope": {"type": "string", "enum": ["mine", "company"]}}"#,
         required: &["query"],
     },
     Tool {
         name: "memory_list",
-        description: "List memory pages, optionally restricted to one folder.",
-        properties: r#"{"folder": {"type": "string", "enum": ["decisions", "skills", "knowledge", "handoffs", "teams", "notes", "people"]}}"#,
+        description: "List memory pages in every memory you can read, optionally in one scope or \
+                      folder.",
+        properties: r#"{"folder": {"type": "string", "enum": ["decisions", "skills", "knowledge", "handoffs", "teams", "notes", "people"]}, "scope": {"type": "string", "enum": ["mine", "company"]}}"#,
         required: &[],
     },
     Tool {
         name: "memory_read",
-        description: "Read a memory page by its path.",
-        properties: r#"{"path": {"type": "string"}}"#,
+        description: "Read a memory page by its path. Say `scope: mine` for a page of your own when \
+                      you also use company memory. `soul.md` and `memory.md` are your own.",
+        properties: r#"{"path": {"type": "string"}, "scope": {"type": "string", "enum": ["mine", "company"]}}"#,
         required: &["path"],
     },
     Tool {
         name: "memory_write",
         description: "Create or update a memory page under decisions/, skills/, knowledge/, \
                       notes/, or people/, or in teams/<team id>/ for a team you are in or above. \
-                      Agents cannot write under handoffs/.",
-        properties: r#"{"path": {"type": "string"}, "content": {"type": "string"}, "message": {"type": "string"}}"#,
+                      Agents cannot write under handoffs/. When you use company memory, say \
+                      `scope: company` for what others should know, or `scope: mine` for a page \
+                      only you read. `memory.md` is your own notes and is replaced whole. \
+                      `soul.md` is your instructions: without the right to change them, the \
+                      owner sees your text as a suggestion.",
+        properties: r#"{"path": {"type": "string"}, "content": {"type": "string"}, "message": {"type": "string"}, "scope": {"type": "string", "enum": ["mine", "company"]}}"#,
         required: &["path", "content", "message"],
     },
     Tool {
         name: "people_resolve",
         description: "Resolve a person's name, alias, email, or handle against people/ memory \
                       pages using exact, trigram, and phonetic matching.",
-        properties: r#"{"query": {"type": "string"}, "limit": {"type": "integer", "minimum": 1, "maximum": 50}}"#,
+        properties: r#"{"query": {"type": "string"}, "limit": {"type": "integer", "minimum": 1, "maximum": 50}, "scope": {"type": "string", "enum": ["mine", "company"]}}"#,
         required: &["query"],
     },
     Tool {
@@ -1452,11 +1477,13 @@ struct MemorySearch {
     folder: Option<String>,
     recency_weighted: Option<bool>,
     person_slug: Option<String>,
+    scope: Option<MemoryPlace>,
 }
 
 #[derive(Deserialize)]
 struct MemoryList {
     folder: Option<String>,
+    scope: Option<MemoryPlace>,
 }
 
 #[derive(Deserialize)]
@@ -1471,11 +1498,13 @@ struct ActionCheckPolicy {
 struct PeopleResolve {
     query: String,
     limit: Option<u32>,
+    scope: Option<MemoryPlace>,
 }
 
 #[derive(Deserialize)]
 struct MemoryRead {
     path: String,
+    scope: Option<MemoryPlace>,
 }
 
 #[derive(Deserialize)]
@@ -1483,6 +1512,7 @@ struct MemoryWrite {
     path: String,
     content: String,
     message: String,
+    scope: Option<MemoryPlace>,
 }
 
 #[derive(Deserialize)]
@@ -2756,6 +2786,11 @@ impl Caller<'_> {
                     }
                     let seq = entry.seq;
                     let at = entry.at;
+                    let entry = if run.agent_id == self.context.agent_id {
+                        entry
+                    } else {
+                        without_memory(entry)
+                    };
                     let mut rendered = run_log_entry_json(entry, config.as_ref());
                     let mut size = rendered.to_string().len() + 1;
                     if size > remaining {
@@ -2799,30 +2834,41 @@ impl Caller<'_> {
     }
 
     fn skill_list(&self, _args: EmptyArgs) -> ToolOutcome {
-        let (_repo, scope, agent) = self.memory()?;
+        let agent = self.working_agent()?;
         let team_memory = self.team_memory(&agent)?;
         let connectors = self.db.list_connectors().map_err(|e| e.to_string())?;
-        let stats_map = self
-            .db
-            .skill_stats_map(if agent.independent {
-                Some(&agent.id)
-            } else {
-                None
-            })
-            .map_err(|e| e.to_string())?;
-        let read_only = matches!(scope, MemoryScope::Agent(_)) && agent.archived_at.is_some();
         let mut skills = Vec::new();
-        for meta in _repo.list_skills_meta().map_err(|e| e.to_string())? {
-            if !team_memory.reaches(&meta.path) {
-                continue;
-            }
-            let team_id = zerohead_memory::skill_team_id(&meta.path).map(TeamId::from);
-            let skill_scope = match &scope {
-                MemoryScope::Agent(_) => zerohead_core::SkillScope::Agent,
-                MemoryScope::Company if team_id.is_some() => zerohead_core::SkillScope::Team,
-                MemoryScope::Company => zerohead_core::SkillScope::Company,
+        // An agent's own skills, and the company's when it is in the team. A bot that works on
+        // its own reads company pages at most, not the team's playbooks.
+        let mut places = vec![MemoryPlace::Mine];
+        if !agent.independent {
+            places.push(MemoryPlace::Company);
+        }
+        let mut metas = Vec::new();
+        for place in places {
+            let repo = match self.open_place(&agent, place) {
+                Ok(repo) => repo,
+                Err(_) if !agent.independent && place == MemoryPlace::Mine => continue,
+                Err(error) => return Err(error),
             };
-            let stats = stats_map.get(&meta.path).cloned().unwrap_or_default();
+            let stats = self
+                .db
+                .skill_stats_map((place == MemoryPlace::Mine).then_some(&agent.id))
+                .map_err(|e| e.to_string())?;
+            for meta in repo.list_skills_meta().map_err(|e| e.to_string())? {
+                if Self::reaches(&team_memory, place, &meta.path) {
+                    let stats = stats.get(&meta.path).cloned().unwrap_or_default();
+                    metas.push((place, meta, stats));
+                }
+            }
+        }
+        for (place, meta, stats) in metas {
+            let team_id = zerohead_memory::skill_team_id(&meta.path).map(TeamId::from);
+            let skill_scope = match place {
+                MemoryPlace::Mine => zerohead_core::SkillScope::Agent,
+                MemoryPlace::Company if team_id.is_some() => zerohead_core::SkillScope::Team,
+                MemoryPlace::Company => zerohead_core::SkillScope::Company,
+            };
             let statuses =
                 crate::skills::connector_statuses(&meta.required_connectors, &connectors);
             skills.push(json!({
@@ -2838,11 +2884,12 @@ impl Caller<'_> {
                 "required_connectors": meta.required_connectors,
                 "connector_statuses": statuses,
                 "stats": stats,
-                "read_only": read_only,
+                "read_only": false,
                 "frontmatter_error": meta.frontmatter_error,
             }));
         }
-        if matches!(scope, MemoryScope::Company) {
+        if !agent.independent {
+            let stats_map = self.db.skill_stats_map(None).map_err(|e| e.to_string())?;
             for source in self.db.list_skill_sources().map_err(|e| e.to_string())? {
                 if let Some(ref tid) = source.team_id
                     && !team_memory.teams.iter().any(|t| &t.id == tid)
@@ -3974,26 +4021,56 @@ impl Caller<'_> {
         Ok(summary(&updated).to_string())
     }
 
-    /// The memory this agent's tools use: its own when it works on its own, else the company's
-    /// (`plan/14`). Read from the agent as it is now, on every call, so switching takes effect at
-    /// once. A tool never names another memory: no other agent's, and not the company's for an
-    /// agent that works on its own. Also returns the agent as read, so a write's author, trust
-    /// and memory come from one read.
-    fn memory(&self) -> Result<(Arc<MemoryRepo>, MemoryScope, Agent), String> {
-        // An archived or deleted agent never runs; were a tool called for one, it reaches no
-        // memory.
-        let agent = self
-            .db
+    /// The agent as it is now, read for every call, so a change of its team, trust or access
+    /// takes effect at once. An archived or deleted agent never runs; were a tool called for one,
+    /// it reaches no memory.
+    fn working_agent(&self) -> Result<Agent, String> {
+        self.db
             .get_working_agent(&self.context.agent_id)
-            .map_err(|error| error.to_string())?;
-        let scope = MemoryScope::for_agent(&agent);
+            .map_err(|error| error.to_string())
+    }
+
+    /// The memories the agent may read now, its own first. When its access cannot be read, the
+    /// call is refused.
+    fn readable(&self, agent: &Agent) -> Result<Vec<MemoryPlace>, String> {
+        let scopes = MemoryScope::readable(self.db, agent).map_err(|error| {
+            tracing::error!(%error, "could not tell which memory an agent may read");
+            MEMORY_UNAVAILABLE.to_owned()
+        })?;
+        Ok(scopes
+            .iter()
+            .map(|scope| match scope {
+                MemoryScope::Agent(_) => MemoryPlace::Mine,
+                MemoryScope::Company => MemoryPlace::Company,
+            })
+            .collect())
+    }
+
+    /// The memories a read covers: the one it names, or every readable one.
+    fn asked_places(
+        &self,
+        agent: &Agent,
+        asked: Option<MemoryPlace>,
+    ) -> Result<Vec<MemoryPlace>, String> {
+        let readable = self.readable(agent)?;
+        match asked {
+            None => Ok(readable),
+            Some(place) if readable.contains(&place) => Ok(vec![place]),
+            Some(_) => Err(COMPANY_CLOSED.into()),
+        }
+    }
+
+    /// Opens one of the agent's two memories. A tool never names another agent's.
+    fn open_place(&self, agent: &Agent, place: MemoryPlace) -> Result<Arc<MemoryRepo>, String> {
         let company_dir = self.state.store.company_dir(&self.context.company_id);
-        let repo_path = match &scope {
-            MemoryScope::Company => company_dir.join("memory"),
-            MemoryScope::Agent(id) => agent_memory_dir(&company_dir, id).join("memory"),
+        let (scope, repo_path) = match place {
+            MemoryPlace::Company => (MemoryScope::Company, company_dir.join("memory")),
+            MemoryPlace::Mine => (
+                MemoryScope::Agent(agent.id.clone()),
+                agent_memory_dir(&company_dir, &agent.id).join("memory"),
+            ),
         };
-        let repo = self
-            .state
+        self.state
             .engine
             .memory_in(&self.context.company_id, &scope)
             .map_err(|error| match error {
@@ -4002,10 +4079,44 @@ impl Caller<'_> {
                 }
                 other => {
                     tracing::error!(%other, repo = %repo_path.display(), "memory open failed");
-                    "memory is unavailable right now".into()
+                    MEMORY_UNAVAILABLE.into()
                 }
-            })?;
-        Ok((repo, scope, agent))
+            })
+    }
+
+    /// Whether the agent reaches a page: in company memory not another team's folder, and in its
+    /// own memory none, because a team has no folder there.
+    fn reaches(teams: &TeamMemory, place: MemoryPlace, path: &str) -> bool {
+        match place {
+            MemoryPlace::Company => teams.reaches(path),
+            MemoryPlace::Mine => TeamMemory::default().reaches(path),
+        }
+    }
+
+    /// Runs `read` on each memory a call covers. One that cannot be used is left out and named in
+    /// the answer, unless it was the only one.
+    fn read_places<T>(
+        &self,
+        agent: &Agent,
+        asked: Option<MemoryPlace>,
+        read: impl Fn(MemoryPlace, &MemoryRepo) -> Result<T, String>,
+    ) -> Result<(Vec<(MemoryPlace, T)>, Unavailable), String> {
+        let (mut found, mut missing) = (Vec::new(), Unavailable::new());
+        for place in self.asked_places(agent, asked)? {
+            match self
+                .open_place(agent, place)
+                .and_then(|repo| read(place, &repo))
+            {
+                Ok(value) => found.push((place, value)),
+                Err(error) => missing.push((place, error)),
+            }
+        }
+        if found.is_empty()
+            && let Some((_, error)) = missing.pop()
+        {
+            return Err(error);
+        }
+        Ok((found, missing))
     }
 
     fn resolve_notice_task(&self, task_id: Option<TaskId>) -> Result<Option<TaskId>, String> {
@@ -4161,15 +4272,32 @@ impl Caller<'_> {
     }
 
     fn memory_search(&self, args: MemorySearch) -> ToolOutcome {
-        let (repo, _, agent) = self.memory()?;
+        let agent = self.working_agent()?;
         let teams = self.team_memory(&agent)?;
-        search_pages(&repo, args, &|path| teams.reaches(path))
+        let (found, missing) = self.read_places(&agent, args.scope, |place, repo| {
+            search_pages(repo, &args, &|path| Self::reaches(&teams, place, path))
+        })?;
+        let hits = crate::bot_files::merge_hits(found, search_limit(&args));
+        Ok(with_missing(json!({"hits": hits}), &missing))
     }
 
     fn memory_list(&self, args: MemoryList) -> ToolOutcome {
-        let (repo, _, agent) = self.memory()?;
+        let agent = self.working_agent()?;
         let teams = self.team_memory(&agent)?;
-        list_pages(&repo, args, &|path| teams.reaches(path))
+        let (found, missing) = self.read_places(&agent, args.scope, |place, repo| {
+            list_pages(repo, &args, &|path| Self::reaches(&teams, place, path))
+        })?;
+        let pages: Vec<Value> = found
+            .into_iter()
+            .flat_map(|(place, pages)| {
+                pages.into_iter().map(move |page| {
+                    let mut page = json!(page);
+                    page["scope"] = json!(place);
+                    page
+                })
+            })
+            .collect();
+        Ok(with_missing(json!({"pages": pages}), &missing))
     }
 
     fn action_check_policy(&self, args: ActionCheckPolicy) -> ToolOutcome {
@@ -4225,12 +4353,26 @@ impl Caller<'_> {
     }
 
     fn people_resolve(&self, args: PeopleResolve) -> ToolOutcome {
-        let (repo, _, _) = self.memory()?;
-        resolve_people(&repo, args)
+        let agent = self.working_agent()?;
+        // Without a scope this is the memory the agent works in, where captures keep people.
+        let place = match args.scope {
+            Some(place) => self.asked_places(&agent, Some(place))?.remove(0),
+            None if agent.independent => MemoryPlace::Mine,
+            None => MemoryPlace::Company,
+        };
+        resolve_people(&*self.open_place(&agent, place)?, args)
     }
 
     fn memory_read(&self, args: MemoryRead) -> ToolOutcome {
-        let (repo, _, agent) = self.memory()?;
+        let agent = self.working_agent()?;
+        if let Some(file) = BotFile::from_path(&args.path) {
+            if args.scope == Some(MemoryPlace::Company) {
+                return Err(own_file_only(file));
+            }
+            let page = crate::bot_files::approved_page(self.db, &agent.id, file)
+                .map_err(|error| error.to_string())?;
+            return Ok(json!({"page": page, "scope": MemoryPlace::Mine}).to_string());
+        }
         let team_memory = self.team_memory(&agent)?;
         if args.path.starts_with("external/") {
             let found = zerohead_engine::skills::read_external_skill(
@@ -4243,12 +4385,7 @@ impl Caller<'_> {
             )?
             .ok_or_else(|| format!("memory page not found: {}", args.path))?;
             let (_source, file) = found;
-            let _ = self.db.record_skill_use(
-                &args.path,
-                &self.context.run_id,
-                self.context.task_id.as_ref(),
-                &self.context.agent_id,
-            );
+            self.record_skill_use(None, &args.path);
             let page = zerohead_core::MemoryPage {
                 path: args.path,
                 title: file.parsed.meta.name,
@@ -4259,24 +4396,169 @@ impl Caller<'_> {
             };
             return Ok(json!({"page": page}).to_string());
         }
-        Self::check_team_path(&team_memory, &args.path)?;
-        let page = to_core_page(repo.read(&args.path).map_err(|error| {
-            crate::rpc::map_memory_error(error, Some(repo.repo_path())).message
-        })?);
-        if zerohead_memory::is_skill_path(&page.path) {
-            let _ = self.db.record_skill_use(
-                &page.path,
-                &self.context.run_id,
-                self.context.task_id.as_ref(),
-                &self.context.agent_id,
+        // A path alone means the memory the agent works in first, as before it had two.
+        let mut places = self.asked_places(&agent, args.scope)?;
+        if !agent.independent {
+            places.reverse();
+        }
+        if !places
+            .iter()
+            .any(|&place| Self::reaches(&team_memory, place, &args.path))
+        {
+            Self::check_team_path(&team_memory, &args.path)?;
+            return Err("teams have a folder in company memory only".into());
+        }
+        let mut refused = None;
+        for (index, &place) in places.iter().enumerate() {
+            if !Self::reaches(&team_memory, place, &args.path) {
+                continue;
+            }
+            let repo = self.open_place(&agent, place)?;
+            let page = match repo.read(&args.path) {
+                Ok(page) => to_core_page(page),
+                Err(error) => {
+                    let missing = matches!(error, MemoryError::NotFound(_));
+                    let words = crate::rpc::map_memory_error(error, Some(repo.repo_path())).message;
+                    if !missing {
+                        return Err(words);
+                    }
+                    refused.get_or_insert(words);
+                    continue;
+                }
+            };
+            if zerohead_memory::is_skill_path(&page.path) {
+                self.record_skill_use(
+                    (place == MemoryPlace::Mine).then_some(&agent.id),
+                    &page.path,
+                );
+            }
+            let mut answer = json!({"page": page, "scope": place});
+            // The other memory may have a page with the same path. Say so, or it is never found.
+            if let Some(other) = places[index + 1..].iter().find(|&&other| {
+                Self::reaches(&team_memory, other, &args.path)
+                    && self
+                        .open_place(&agent, other)
+                        .is_ok_and(|repo| repo.read(&args.path).is_ok())
+            }) {
+                answer["also_in"] = json!(other);
+            }
+            return Ok(answer.to_string());
+        }
+        Err(refused.unwrap_or_else(|| format!("memory page not found: {}", args.path)))
+    }
+
+    fn record_skill_use(&self, memory: Option<&AgentId>, path: &str) {
+        let _ = self.db.record_skill_use(
+            memory,
+            path,
+            &self.context.run_id,
+            self.context.task_id.as_ref(),
+            &self.context.agent_id,
+        );
+    }
+
+    /// Which memory a write goes to. An agent that uses both has to say it, so a private note
+    /// never lands in the company by accident.
+    fn write_place(
+        agent: &Agent,
+        asked: Option<MemoryPlace>,
+        path: &str,
+    ) -> Result<MemoryPlace, String> {
+        let team_folder = zerohead_engine::memory::team_folder_of(path).is_some();
+        match asked {
+            Some(MemoryPlace::Company) if agent.independent => Err(
+                "You work on your own, so you cannot write to company memory. Leave out scope."
+                    .into(),
+            ),
+            Some(MemoryPlace::Mine) if team_folder => {
+                Err("teams have a folder in company memory only".into())
+            }
+            Some(place) => Ok(place),
+            None if agent.independent => Ok(MemoryPlace::Mine),
+            None if team_folder => Ok(MemoryPlace::Company),
+            None => Err(
+                "Say which memory: `scope: company` for what others should know, or `scope: mine` \
+                 for a page only you read. Nothing was written."
+                    .into(),
+            ),
+        }
+    }
+
+    /// `memory_write` of the agent's own `soul.md` or `memory.md`. The soul follows the rules of
+    /// `set_my_instructions`. What the agent may not change itself is kept as a suggestion.
+    fn write_bot_file(&self, file: BotFile, args: &MemoryWrite) -> ToolOutcome {
+        if args.scope == Some(MemoryPlace::Company) {
+            return Err(own_file_only(file));
+        }
+        let message = args.message.trim();
+        if message.is_empty() {
+            return Err("message must not be empty".into());
+        }
+        if has_disallowed_control_chars(&args.content) {
+            return Err(
+                "content must not contain control characters other than newline and tab".into(),
             );
         }
-        Ok(json!({"page": page}).to_string())
+        let agent = self.working_agent()?;
+        // A bot whose folder cannot be opened writes nothing, not even to the approved text.
+        self.open_place(&agent, MemoryPlace::Mine)?;
+        let text = match file {
+            BotFile::Soul => {
+                check_instructions(&args.content)?;
+                args.content.trim()
+            }
+            BotFile::Memory => args.content.as_str(),
+        };
+        // From a thread nothing reaches the bot's files without the owner.
+        let in_thread = self.context.thread.is_some();
+        let saved = match file {
+            _ if in_thread => false,
+            BotFile::Soul => self.save_my_instructions(text, None)?,
+            BotFile::Memory if agent.trust == AgentTrust::Low => false,
+            BotFile::Memory => {
+                self.state
+                    .engine
+                    .save_bot_file(
+                        &self.context.company_id,
+                        &agent.id,
+                        file,
+                        text,
+                        &Actor::Agent(agent.id.clone()),
+                    )
+                    .map_err(|error| error.to_string())?;
+                true
+            }
+        };
+        if saved {
+            return Ok(json!({"status": "saved", "path": file.path()}).to_string());
+        }
+        let review = self
+            .state
+            .engine
+            .propose_bot_file(
+                &self.context.company_id,
+                &agent.id,
+                Some(&self.context.run_id),
+                file,
+                text,
+                message,
+            )
+            .map_err(|error| error.to_string())?;
+        Ok(json!({
+            "status": "pending_approval",
+            "message": "The owner sees your suggestion. Nothing changes until it is used.",
+            "review_id": review,
+            "path": file.path(),
+        })
+        .to_string())
     }
 
     fn memory_write(&self, args: MemoryWrite) -> ToolOutcome {
+        if let Some(file) = BotFile::from_path(&args.path) {
+            return self.write_bot_file(file, &args);
+        }
         if args.path.starts_with("external/") {
-            let (_, _, agent) = self.memory()?;
+            let agent = self.working_agent()?;
             let team_memory = self.team_memory(&agent)?;
             let source_name = if agent.independent {
                 None
@@ -4321,19 +4603,29 @@ impl Caller<'_> {
         if message.is_empty() {
             return Err("message must not be empty".into());
         }
-        let (repo, scope, agent) = self.memory()?;
-        Self::check_team_path(&self.team_memory(&agent)?, &path)?;
+        let agent = self.working_agent()?;
+        // Refused in the same words whatever scope was named, or the scope would tell.
+        let team_memory = self.team_memory(&agent)?;
+        Self::check_team_path(&team_memory, &path)?;
+        let place = Self::write_place(&agent, args.scope, &path)?;
+        let repo = self.open_place(&agent, place)?;
+        let scope = match place {
+            MemoryPlace::Mine => MemoryScope::Agent(agent.id.clone()),
+            MemoryPlace::Company => MemoryScope::Company,
+        };
         let author = author_for_agent(&agent);
 
-        let company_skill_gated =
-            if is_skill && !agent.independent && zerohead_memory::skill_team_id(&path).is_none() {
-                self.db
-                    .company_settings()
-                    .map_err(|e| format!("could not read company settings: {e}"))?
-                    .company_skills_need_approval
-            } else {
-                false
-            };
+        let company_skill_gated = if is_skill
+            && place == MemoryPlace::Company
+            && zerohead_memory::skill_team_id(&path).is_none()
+        {
+            self.db
+                .company_settings()
+                .map_err(|e| format!("could not read company settings: {e}"))?
+                .company_skills_need_approval
+        } else {
+            false
+        };
         let needs_proposal = agent.trust == AgentTrust::Low || company_skill_gated;
 
         if !needs_proposal {
@@ -4410,21 +4702,8 @@ impl Caller<'_> {
     /// it may change its own instructions, otherwise only while this run is working on its
     /// introduction task.
     fn set_my_instructions(&self, args: SetMyInstructionsArgs) -> ToolOutcome {
-        if has_disallowed_control_chars(&args.instructions) {
-            return Err(
-                "instructions must not contain control characters other than newline and tab"
-                    .into(),
-            );
-        }
+        check_instructions(&args.instructions)?;
         let instructions = args.instructions.trim();
-        if instructions.is_empty() {
-            return Err("instructions must not be empty".into());
-        }
-        if args.instructions.chars().count() > MAX_INSTRUCTIONS_CHARS {
-            return Err(format!(
-                "instructions must be at most {MAX_INSTRUCTIONS_CHARS} characters"
-            ));
-        }
         let title = match args.title {
             Some(raw_title) => {
                 if raw_title
@@ -4447,6 +4726,30 @@ impl Caller<'_> {
             }
             None => None,
         };
+        if self.context.thread.is_some() {
+            return Err(
+                "In a thread your instructions stay as they are. Suggest the change to the owner \
+                 with memory_write and the path `soul.md`."
+                    .into(),
+            );
+        }
+        if !self.save_my_instructions(instructions, title.as_deref())? {
+            return Err(
+                "set_my_instructions can only be used during your open introduction task, and \
+                 not after the owner has written your instructions"
+                    .into(),
+            );
+        }
+        Ok("Your instructions have been updated.".into())
+    }
+
+    /// Saves the calling agent's own instructions, where it may change them now. Returns whether
+    /// it could.
+    fn save_my_instructions(
+        &self,
+        instructions: &str,
+        title: Option<&str>,
+    ) -> Result<bool, String> {
         let updated = self
             .db
             .set_agent_instructions_from_tool(
@@ -4454,21 +4757,61 @@ impl Caller<'_> {
                 self.context.task_id.as_ref(),
                 &self.context.run_id,
                 instructions,
-                title.as_deref(),
+                title,
             )
             .map_err(|error| error.to_string())?;
         let Some(agent) = updated else {
-            return Err(
-                "set_my_instructions can only be used during your open introduction task, and \
-                 not after the owner has written your instructions"
-                    .into(),
-            );
+            return Ok(false);
         };
+        let company_id = &self.context.company_id;
         self.state
             .engine
-            .publish(&self.context.company_id, Event::AgentUpdated { agent });
-        Ok("Your instructions have been updated.".into())
+            .bot_soul_saved(company_id, self.db, &agent.id);
+        self.state
+            .engine
+            .publish(company_id, Event::AgentUpdated { agent });
+        Ok(true)
     }
+}
+
+const MEMORY_UNAVAILABLE: &str = "memory is unavailable right now";
+const COMPANY_CLOSED: &str = "You work on your own, and the owner has not let you read company \
+    memory.";
+
+fn own_file_only(file: BotFile) -> String {
+    format!(
+        "{} is only in your own memory. Leave out scope.",
+        file.path()
+    )
+}
+
+/// The memories a call could not use, and why.
+type Unavailable = Vec<(MemoryPlace, String)>;
+
+/// An answer from several memories, naming those that could not be used.
+fn with_missing(mut answer: Value, missing: &Unavailable) -> String {
+    for (place, why) in missing {
+        answer["unavailable"][enum_str(place)] = json!(why);
+    }
+    answer.to_string()
+}
+
+/// The rules for a text an agent writes as its own instructions.
+fn check_instructions(text: &str) -> Result<(), String> {
+    if has_disallowed_control_chars(text) {
+        return Err(
+            "instructions must not contain control characters other than newline and tab".into(),
+        );
+    }
+    if text.trim().is_empty() {
+        return Err("instructions must not be empty".into());
+    }
+    if text.chars().count() > MAX_INSTRUCTIONS_CHARS {
+        return Err(format!(
+            "instructions must be at most {MAX_INSTRUCTIONS_CHARS} characters"
+        ));
+    }
+    Ok(())
 }
 
 /// The caller and every live (non-archived, non-deleted) agent below it in the tree.
@@ -4971,6 +5314,29 @@ fn run_summary(run: &zerohead_core::Run, adapter_config: Option<&Value>) -> Valu
         "worktree_branch": run.worktree_branch,
         "created_at": run.created_at,
     })
+}
+
+/// The tools whose arguments and answers can hold an agent's own memory. A manager reads the runs
+/// below it and never their memory, so for it these keep only their name. A shell command in the
+/// log is shown as it is: it runs as the owner's user, whom no tool can keep out of a folder.
+const MEMORY_TOOLS: [&str; 6] = [
+    "memory_search",
+    "memory_list",
+    "memory_read",
+    "memory_write",
+    "people_resolve",
+    "skill_list",
+];
+
+fn without_memory(mut entry: RunLogEntry) -> RunLogEntry {
+    if let RunEvent::ToolCall { name, summary } | RunEvent::ToolResult { name, summary, .. } =
+        &mut entry.event
+        // Each tool program puts its own prefix before the name.
+        && MEMORY_TOOLS.iter().any(|tool| name.ends_with(tool))
+    {
+        *summary = "(memory is not shown)".into();
+    }
+    entry
 }
 
 fn run_log_entry_json(entry: RunLogEntry, adapter_config: Option<&Value>) -> Value {

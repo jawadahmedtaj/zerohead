@@ -254,7 +254,8 @@ async fn skills_crud_external_sources_import_and_mcp_learning_loop() {
         json!({
             "path": "skills/bad.md",
             "content": "---\ntriggers: not-a-list\n---\nBody",
-            "message": "bad fm"
+            "message": "bad fm",
+            "scope": "company"
         }),
     )
     .await
@@ -283,7 +284,8 @@ async fn skills_crud_external_sources_import_and_mcp_learning_loop() {
         json!({
             "path": "skills/new-playbook.md",
             "content": "---\nname: New playbook\nwhen_to_use: Always\n---\n\nStep 1.\n",
-            "message": "Propose new playbook"
+            "message": "Propose new playbook",
+            "scope": "company"
         }),
     )
     .await

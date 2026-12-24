@@ -2315,7 +2315,7 @@ async fn an_agent_on_its_own_reads_its_own_memory_only() {
         "the run changed no memory"
     );
 
-    // Switched off: the next run uses company memory again, and its own memory is kept.
+    // Switched off: the next run reads company memory too, beside its own (`plan/51` §6).
     let mut back = db.get_agent(&bo.id).unwrap();
     back.independent = false;
     db.save_agent(&back).unwrap();
@@ -2329,8 +2329,13 @@ async fn an_agent_on_its_own_reads_its_own_memory_only() {
     let memory = &prompt[..prompt
         .find("## Last run on this task")
         .unwrap_or(prompt.len())];
-    assert!(memory.contains("invoices in euros"), "{prompt}");
-    assert!(!memory.contains("invoices in dollars"), "{prompt}");
+    let split = memory.find("## Company memory").expect("company memory");
+    let (own_part, company_part) = memory.split_at(split);
+    assert!(own_part.contains("## Your memory"), "{prompt}");
+    assert!(own_part.contains("invoices in dollars"), "{prompt}");
+    assert!(!own_part.contains("invoices in euros"), "{prompt}");
+    assert!(company_part.contains("invoices in euros"), "{prompt}");
+    assert!(!company_part.contains("invoices in dollars"), "{prompt}");
     assert!(engine.has_agent_memory(&company.id, &bo.id));
     assert!(
         own.read("knowledge/billing.md").is_ok(),

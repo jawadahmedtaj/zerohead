@@ -287,6 +287,9 @@ impl Engine {
                 Ok(())
             },
         )?;
+        if instructions.is_some() {
+            self.bot_soul_saved(company_id, &db, &updated.id);
+        }
         if ask.heartbeat_interval_s.flatten().is_some()
             && let Some(a) = db.heartbeat_request(&ask.run_id, &ask.target)?
         {

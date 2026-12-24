@@ -205,30 +205,51 @@ impl Context {
         let mut sources = Vec::new();
         let mut connectors = Vec::new();
         if let Some(id) = &self.company {
-            let scope = self
-                .agent
-                .as_ref()
-                .map(MemoryScope::for_agent)
-                .unwrap_or(MemoryScope::Company);
             let db = state.store.company(id)?;
-            if scope == MemoryScope::Company {
+            // An agent's own skills first, then the company's for one that is in the team.
+            let mut scopes = Vec::new();
+            if let Some(agent) = &self.agent {
+                scopes.push(MemoryScope::Agent(agent.id.clone()));
+            }
+            if self.agent.as_ref().is_none_or(|agent| !agent.independent) {
+                scopes.push(MemoryScope::Company);
                 connectors = db.list_connectors()?;
                 sources = db.list_skill_sources()?;
             }
-            let repo = state.engine.memory_in(id, &scope)?;
-            for meta in repo.list_skills_meta()? {
-                let kind = match &scope {
-                    MemoryScope::Agent(_) => SkillScope::Agent,
-                    MemoryScope::Company if skill_team_id(&meta.path).is_some() => SkillScope::Team,
-                    MemoryScope::Company => SkillScope::Company,
+            let several = scopes.len() > 1;
+            for scope in scopes {
+                let metas = state
+                    .engine
+                    .memory_in(id, &scope)
+                    .and_then(|repo| Ok(repo.list_skills_meta()?));
+                let metas = match metas {
+                    Ok(metas) => metas,
+                    // A bot's own folder that cannot be opened does not take the company's
+                    // skills away.
+                    Err(error) if several && scope != MemoryScope::Company => {
+                        tracing::warn!(company = %id, ?scope, %error, "could not list a bot's own skills");
+                        continue;
+                    }
+                    Err(error) => return Err(error.into()),
                 };
-                if let Some(entry) = self.skill(&meta, kind, None, &connectors) {
-                    let explicit_description =
-                        (!meta.description.is_empty()).then(|| line(&meta.description));
-                    out.push(Candidate {
-                        explicit_description,
-                        ..Candidate::new(entry)
-                    });
+                for meta in metas {
+                    let kind = match &scope {
+                        // A bot's own memory has no team in it.
+                        MemoryScope::Agent(_) if skill_team_id(&meta.path).is_some() => continue,
+                        MemoryScope::Agent(_) => SkillScope::Agent,
+                        MemoryScope::Company if skill_team_id(&meta.path).is_some() => {
+                            SkillScope::Team
+                        }
+                        MemoryScope::Company => SkillScope::Company,
+                    };
+                    if let Some(entry) = self.skill(&meta, kind, None, &connectors) {
+                        let explicit_description =
+                            (!meta.description.is_empty()).then(|| line(&meta.description));
+                        out.push(Candidate {
+                            explicit_description,
+                            ..Candidate::new(entry)
+                        });
+                    }
                 }
             }
         }
@@ -349,12 +370,12 @@ impl Context {
         let path = entry.skill_path.as_deref().ok_or_else(missing)?;
         let page = match entry.skill_scope {
             Some(SkillScope::Personal) => with_repo(state, |repo| Ok(repo.read(path)?))?,
-            Some(SkillScope::Company | SkillScope::Team | SkillScope::Agent) => {
-                let scope = self
-                    .agent
-                    .as_ref()
-                    .map(MemoryScope::for_agent)
-                    .unwrap_or(MemoryScope::Company);
+            Some(kind @ (SkillScope::Company | SkillScope::Team | SkillScope::Agent)) => {
+                let scope = if kind == SkillScope::Agent {
+                    MemoryScope::Agent(self.agent.as_ref().ok_or_else(missing)?.id.clone())
+                } else {
+                    MemoryScope::Company
+                };
                 state
                     .engine
                     .memory_in(self.company.as_ref().ok_or_else(missing)?, &scope)?

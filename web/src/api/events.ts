@@ -229,6 +229,7 @@ export const queryKeys = {
     ["task-attachments", companyId, taskId] as const,
   standaloneChatAttachments: (chatId: StandaloneChatId) =>
     ["standalone-chat-attachments", chatId] as const,
+  botFiles: (companyId: CompanyId, agentId: AgentId) => ["bot-files", companyId, agentId] as const,
   uiBlocksAll: (companyId: CompanyId) => ["ui-blocks", companyId] as const,
   uiBlocks: (companyId: CompanyId, filter?: UiBlocksFilter) =>
     ["ui-blocks", companyId, filter ?? {}] as const,
@@ -805,6 +806,13 @@ export function applyEventToQueryCache(
         removeIfLoaded(prev, frame.data.routine_id),
       );
       void queryClient.invalidateQueries({ queryKey: queryKeys.inbox(companyId) });
+      return;
+    }
+
+    case "bot_files.changed": {
+      void queryClient.invalidateQueries({
+        queryKey: queryKeys.botFiles(companyId, frame.data.agent_id),
+      });
       return;
     }
 
