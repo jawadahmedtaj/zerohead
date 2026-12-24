@@ -901,16 +901,20 @@ pub(super) fn close_by_cause(
             |row| row.get(0),
         )
         .optional()?;
-    let Some(id) = existing else {
-        return Ok(None);
-    };
+    existing
+        .map(|id| close_item(tx, &InboxItemId::from(id), now))
+        .transpose()
+}
+
+/// Marks an item done and read.
+pub(super) fn close_item(tx: &Transaction<'_>, id: &InboxItemId, now: i64) -> Result<InboxItem> {
     tx.execute(
         "UPDATE inbox_items
          SET done_at = ?2, read_at = COALESCE(read_at, ?2), updated_at = ?2
          WHERE id = ?1",
-        params![id, now],
+        params![id.as_str(), now],
     )?;
-    Ok(Some(get_item(tx, &InboxItemId::from(id))?))
+    get_item(tx, id)
 }
 
 /// Closes any open `question`, `action_needed`, or `decision` Inbox items tied to `task_id`.
@@ -929,13 +933,7 @@ pub(super) fn close_open_questions_for_task(
     };
     let mut closed = Vec::with_capacity(ids.len());
     for id in ids {
-        tx.execute(
-            "UPDATE inbox_items
-             SET done_at = ?2, read_at = COALESCE(read_at, ?2), updated_at = ?2
-             WHERE id = ?1",
-            params![id, now],
-        )?;
-        closed.push(get_item(tx, &InboxItemId::from(id))?);
+        closed.push(close_item(tx, &InboxItemId::from(id), now)?);
     }
     Ok(closed)
 }
@@ -1683,6 +1681,9 @@ pub(super) fn flag_for_owner_in_tx(
     tool_action: &str,
     now: i64,
 ) -> Result<OwnerFlagOutcome> {
+    if let Some(run) = &params.run_id {
+        super::bot_chats::refuse_ended(tx, run)?;
+    }
     let options_json =
         serde_json::to_string(options).map_err(|error| StoreError::Conflict(error.to_string()))?;
     let inbox_kind: InboxItemKind = params.kind.into();

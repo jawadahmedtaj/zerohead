@@ -40,6 +40,7 @@ impl CompanyDb {
     ) -> Result<Option<OwnerFlagOutcome>> {
         let mut conn = self.conn();
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        super::bot_chats::refuse_ended(&tx, &b.run_id)?;
         let count: i64 = tx.query_row(
             "SELECT count(*) FROM ui_blocks WHERE run_id=?",
             [b.run_id.as_str()],

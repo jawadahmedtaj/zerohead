@@ -40,28 +40,56 @@ pub(super) fn insert(
     let mut line = input.start.resolve(conn, Some(agent_id), task_id, now)?;
     let mut purpose = "work";
     if let Some(t) = task_id {
-        let (chat, id, generation): (bool, Option<String>, Option<i64>) = conn.query_row(
-            "SELECT kind='chat',origin_chat_id,origin_chat_generation FROM tasks WHERE id=?",
-            [t.as_str()],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-        )?;
+        let (chat, id, generation, ended): (bool, Option<String>, Option<i64>, bool) = conn
+            .query_row(
+                "SELECT t.kind='chat',t.origin_chat_id,t.origin_chat_generation,
+                     coalesce(t.origin_chat_epoch!=c.epoch,0)
+                 FROM tasks t LEFT JOIN bot_chats c ON c.task_id=t.origin_chat_id WHERE t.id=?",
+                [t.as_str()],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+            )?;
+        let nobody = || -> Result<bool> {
+            if added {
+                conn.execute("DELETE FROM wakeups WHERE id=?", [&wake])?;
+            }
+            Ok(false)
+        };
         if chat {
             purpose = "chat";
         }
+        if ended {
+            // The owner stopped the conversation this task came from. Another task closing does
+            // not start it again. A new instruction does.
+            if matches!(reason, WakeReason::Unblocked | WakeReason::ChildrenDone) {
+                return nobody();
+            }
+            conn.execute(
+                "UPDATE tasks SET origin_chat_epoch=(SELECT epoch FROM bot_chats WHERE task_id=origin_chat_id)
+                 WHERE id=?",
+                [t.as_str()],
+            )?;
+        }
         if id.is_some() {
             // An indirect edge carries the cause's budget into the destination's
-            // conversation. A retry or decision must still match its own epoch.
-            let indirect = matches!(
-                reason,
-                WakeReason::Assignment
-                    | WakeReason::Unblocked
-                    | WakeReason::ChildrenDone
-                    | WakeReason::Comment
-            ) && !matches!(input.kind, "fallback" | "retry");
-            if !indirect
-                && line.chat.is_some()
+            // conversation. A retry or decision must still match its own generation.
+            let retry = matches!(input.kind, "fallback" | "retry");
+            let indirect = line.chat != id
+                || matches!(
+                    reason,
+                    WakeReason::Assignment
+                        | WakeReason::Unblocked
+                        | WakeReason::ChildrenDone
+                        | WakeReason::Comment
+                        | WakeReason::Manual
+                );
+            if line.chat.is_some()
+                && (retry || !indirect)
                 && (line.chat != id || line.generation != generation)
             {
+                // The bot was told to forget what it asked for. The decision is kept.
+                if input.kind == "approval" {
+                    return nobody();
+                }
                 return Err(StoreError::Conflict("Conversation changed.".into()));
             }
             line.chat = id;
@@ -247,6 +275,9 @@ pub(super) fn split(db: &Connection, w: &zerohead_core::Wakeup, now: i64) -> Res
 }
 
 pub(super) fn retry(db: &Connection, run: &RunId, now: i64) -> Result<bool> {
+    if super::bot_chats::was_left_behind(db, run)? {
+        return Ok(false);
+    }
     let Some(w) = db
         .query_row(
             "SELECT * FROM wakeups WHERE run_id=? AND status='claimed'

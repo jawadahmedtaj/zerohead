@@ -230,64 +230,7 @@ pub(super) fn archive_in(
         let rows = statement.query_map([id.as_str()], approval_from_row)?;
         rows.collect::<rusqlite::Result<_>>()?
     };
-    let mut unblocked: Vec<TaskId> = Vec::new();
-    for approval in &pending {
-        let hire_json = approval
-            .hire
-            .as_ref()
-            .map(super::approvals::scrub_hire_secrets)
-            .map(|h| serde_json::to_string(&h))
-            .transpose()
-            .map_err(|error| StoreError::Conflict(error.to_string()))?;
-        tx.execute(
-            "UPDATE approvals SET status = 'rejected', decided_by = ?2, decided_at = ?3,
-                     reason = ?4, updated_at = ?3, hire = COALESCE(?5, hire)
-                 WHERE id = ?1 AND status = 'pending'",
-            params![
-                approval.id.as_str(),
-                Actor::System.to_string(),
-                now,
-                because,
-                hire_json,
-            ],
-        )?;
-        super::inbox::close_approval_inbox(tx, &approval.id, now)?;
-        if approval.blocked_task
-            && let Some(task_id) = &approval.task_id
-        {
-            let changed = tx.execute(
-                "UPDATE tasks SET status = 'todo',
-                         status_version = status_version + 1, updated_at = ?2
-                     WHERE id = ?1 AND status = 'blocked'",
-                params![task_id.as_str(), now],
-            )?;
-            if changed > 0 && !unblocked.contains(task_id) {
-                unblocked.push(task_id.clone());
-            }
-        }
-        insert_activity(
-            tx,
-            &Actor::System,
-            "approval.decided",
-            "approval",
-            approval.id.as_str(),
-            json!({
-                "decision": "rejected",
-                "reason": because,
-                "agent_id": approval.agent_id,
-                "task_id": approval.task_id,
-            }),
-            now,
-        )?;
-    }
-    let mut approvals = Vec::with_capacity(pending.len());
-    for approval in pending {
-        approvals.push(tx.query_row(
-            "SELECT * FROM approvals WHERE id = ?1",
-            [approval.id.as_str()],
-            approval_from_row,
-        )?);
-    }
+    let (approvals, unblocked) = super::approvals::retire_in(tx, &pending, &because, now)?;
 
     // Its open tasks: unassigned, each with a `system` comment (which wakes nobody).
     // Chat threads (`kind = 'chat'`) stay linked to the assistant so they remain readable while
@@ -554,6 +497,7 @@ pub(super) fn delete_in_with_reason(
         [id.as_str()],
     )?;
     tx.execute("DELETE FROM bot_files WHERE agent_id = ?1", [id.as_str()])?;
+    tx.execute("DELETE FROM bots WHERE agent_id = ?1", [id.as_str()])?;
     let grants: Vec<String> = {
         let mut statement = tx.prepare(
             "SELECT connector_id FROM connector_grants WHERE agent_id = ?1 ORDER BY connector_id",

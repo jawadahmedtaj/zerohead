@@ -941,6 +941,9 @@ impl CompanyDb {
         let invocation_json = serialize_invocation(invocation)?;
         let mut conn = self.conn();
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        if let Some(run) = tool_run {
+            super::bot_chats::refuse_ended(&tx, run)?;
+        }
         if let Some(block) = block {
             super::ui_blocks::finish(&tx, block)?;
         }
@@ -2028,7 +2031,7 @@ fn task_from_row(row: &Row<'_>) -> rusqlite::Result<Task> {
     })
 }
 
-fn comment_from_row(row: &Row<'_>) -> rusqlite::Result<TaskComment> {
+pub(super) fn comment_from_row(row: &Row<'_>) -> rusqlite::Result<TaskComment> {
     Ok(TaskComment {
         id: get_id(row, "id")?,
         task_id: get_id(row, "task_id")?,

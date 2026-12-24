@@ -99,7 +99,11 @@ impl Start<'_> {
                     Some((_, true)) => Err(StoreError::Conflict(
                         "A final answer cannot start work.".into(),
                     )),
-                    Some((line, false)) => Ok(line),
+                    Some((line, false)) => {
+                        // A run can still call a tool in the moment before it is stopped.
+                        super::bot_chats::refuse_ended(db, id)?;
+                        Ok(line)
+                    }
                     None => Ok(Lineage::default()),
                 };
             }
@@ -165,7 +169,10 @@ pub(super) fn record_task(
     )?;
     if line.chat.is_some() {
         db.execute(
-            "UPDATE tasks SET origin_chat_id=?,origin_chat_generation=? WHERE id=?",
+            // A chat is its own conversation, whoever made it.
+            "UPDATE tasks SET origin_chat_id=?1,origin_chat_generation=?2,
+                 origin_chat_epoch=(SELECT epoch FROM bot_chats WHERE task_id=?1)
+             WHERE id=?3 AND kind!='chat'",
             params![line.chat, line.generation, task.as_str()],
         )?;
     }

@@ -46,6 +46,11 @@ pub use company::{
     TeamsChanged, UpsertTaskWorktree, normalize_agent_projects,
 };
 pub use company::{AutomationEdit, Provision, Provisioned, RunCause, RunRoot};
+pub use company::{
+    Bot, BotChat, BotChatEntry, BotChatHit, BotChatPage, BotChatPlace, BotEntryKind, BotEntryRef,
+    BotPatch, ChatCursor, ChatSearch, ChatSend, ContextSource, EndedWork, NewThread, Reconciled,
+    Sight, ThreadStart, ThreadsReturn, TitleSource,
+};
 pub use company::{BotFileReview, BotFileRow, BotReviewSource, BotReviewState, BotText};
 pub use company::{
     IncomingTriggerEvent, NewTrigger, TRIGGER_EVENTS_KEPT_MS, TRIGGER_NOTES_PER_TASK, TriggerPatch,
