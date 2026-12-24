@@ -115,6 +115,34 @@ fn agent_above(
 }
 
 /// The team and every team inside it, at any depth.
+pub(super) fn team_people(conn: &Connection, team: &TeamId) -> Result<Vec<AgentId>> {
+    let inside = team_and_inside(&load_teams(conn)?, team);
+    Ok(live_agents(conn)?
+        .into_iter()
+        .filter(|a| a.team_id.as_ref().is_some_and(|t| inside.contains(t)))
+        .map(|a| a.id)
+        .collect())
+}
+
+pub(super) fn teams_of(conn: &Connection, agent: &Agent) -> Result<Vec<TeamId>> {
+    let Some(first) = &agent.team_id else {
+        return Ok(Vec::new());
+    };
+    let teams = load_teams(conn)?;
+    let mut chain = vec![first.clone()];
+    while let Some(parent) = teams
+        .iter()
+        .find(|t| Some(&t.id) == chain.last())
+        .and_then(|t| t.parent_team_id.clone())
+    {
+        if chain.contains(&parent) {
+            break;
+        }
+        chain.push(parent);
+    }
+    Ok(chain)
+}
+
 fn team_and_inside(teams: &[Team], root: &TeamId) -> HashSet<TeamId> {
     let mut found = HashSet::from([root.clone()]);
     loop {
@@ -615,33 +643,12 @@ impl CompanyDb {
     /// The live agents in `team` and in the teams inside it, as they are now: whose spend a team
     /// budget counts and whom it holds.
     pub fn team_people(&self, team: &TeamId) -> Result<Vec<AgentId>> {
-        let conn = self.conn();
-        let inside = team_and_inside(&load_teams(&conn)?, team);
-        Ok(live_agents(&conn)?
-            .into_iter()
-            .filter(|a| a.team_id.as_ref().is_some_and(|t| inside.contains(t)))
-            .map(|a| a.id)
-            .collect())
+        team_people(&self.conn(), team)
     }
 
     /// The teams an agent is in: its own team, then each team that team sits inside, going up.
     pub fn teams_of(&self, agent: &Agent) -> Result<Vec<TeamId>> {
-        let Some(first) = &agent.team_id else {
-            return Ok(Vec::new());
-        };
-        let teams = load_teams(&self.conn())?;
-        let mut chain = vec![first.clone()];
-        while let Some(parent) = teams
-            .iter()
-            .find(|t| Some(&t.id) == chain.last())
-            .and_then(|t| t.parent_team_id.clone())
-        {
-            if chain.contains(&parent) {
-                break;
-            }
-            chain.push(parent);
-        }
-        Ok(chain)
+        teams_of(&self.conn(), agent)
     }
 
     /// The agent above `team` now (`None`: the owner).

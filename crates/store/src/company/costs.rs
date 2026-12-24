@@ -1,9 +1,9 @@
 //! One row per `Usage` event. A null `cost_e7` is unpriced and is not treated as zero.
 
-use rusqlite::{TransactionBehavior, params};
+use rusqlite::{Connection, TransactionBehavior, params};
 use zerohead_core::{
-    AdapterKind, AgentId, CostGroup, CostId, CostSummaryRow, RunId, TaskCostRow, TaskId, enum_str,
-    now_ms,
+    AdapterKind, AgentId, Budget, BudgetScope, CostGroup, CostId, CostSummaryRow, RunId,
+    TaskCostRow, TaskId, enum_str, now_ms,
 };
 
 use super::CompanyDb;
@@ -73,6 +73,100 @@ pub struct BudgetPosition {
     pub unsettled_runs: i64,
 }
 
+/// What a budget says about starting one more run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BudgetRoom {
+    Free,
+    /// Room for this run alone, but not while the runs already started keep their reservation.
+    WaitsForRuns,
+    /// Spend alone leaves no room.
+    Full,
+}
+
+impl BudgetPosition {
+    /// A budget with hard stop off only warns, so it always has room.
+    pub fn room(&self, budget: &Budget) -> BudgetRoom {
+        if !budget.hard_stop {
+            return BudgetRoom::Free;
+        }
+        let spend = i128::from(self.spend_e7);
+        let limit = i128::from(budget.limit_e7);
+        let reservation = i128::from(budget.reservation_e7);
+        if spend + reservation > limit || spend >= limit {
+            BudgetRoom::Full
+        } else if spend + reservation * (i128::from(self.unsettled_runs) + 1) > limit {
+            BudgetRoom::WaitsForRuns
+        } else {
+            BudgetRoom::Free
+        }
+    }
+}
+
+/// Whether every budget that applies to the agent has room for one more run, on the connection
+/// that admits it. The rules are the ones the engine reads for the screens.
+pub(super) fn budgets_have_room(
+    conn: &Connection,
+    ledger: Option<&crate::operator::Ledger>,
+    agent: &AgentId,
+    (from, to): (i64, i64),
+) -> Result<bool> {
+    let budgets = super::budgets::list_budgets(conn)?;
+    if budgets.is_empty() {
+        return Ok(true);
+    }
+    let teams = super::teams::teams_of(conn, &super::teams::read_agent(conn, agent)?)?;
+    for budget in budgets {
+        let people = match (budget.scope, &budget.agent_id, &budget.team_id) {
+            (BudgetScope::Company, _, _) => None,
+            (BudgetScope::Agent, Some(of), _) if of == agent => Some(vec![of.clone()]),
+            (BudgetScope::Team, _, Some(team)) if teams.contains(team) => {
+                Some(super::teams::team_people(conn, team)?)
+            }
+            _ => continue,
+        };
+        let position = position(conn, ledger, people.as_deref(), from, to)?;
+        if position.room(&budget) != BudgetRoom::Free {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+fn position(
+    conn: &Connection,
+    ledger: Option<&crate::operator::Ledger>,
+    agents: Option<&[AgentId]>,
+    from: i64,
+    to: i64,
+) -> Result<BudgetPosition> {
+    let company = agents.is_none();
+    let agents = agents.map(|ids| {
+        serde_json::Value::from(ids.iter().map(AgentId::as_str).collect::<Vec<_>>()).to_string()
+    });
+    let (mut spend_e7, mut unsettled_runs): (i64, i64) = conn.query_row(
+        "SELECT
+             (SELECT COALESCE(SUM(cost_e7), 0) FROM costs
+               WHERE created_at >= ?1 AND created_at < ?2
+                 AND (?3 IS NULL OR agent_id IN (SELECT value FROM json_each(?3)))),
+             (SELECT COUNT(*) FROM runs
+               WHERE status IN ('queued', 'running')
+                 AND (?3 IS NULL OR agent_id IN (SELECT value FROM json_each(?3)))
+                 AND NOT EXISTS (SELECT 1 FROM costs
+                                  WHERE costs.run_id = runs.id AND costs.cost_e7 IS NOT NULL))",
+        params![from, to, agents],
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    )?;
+    if company && let Some(ledger) = ledger {
+        let operator = ledger.position(from, to)?;
+        spend_e7 = spend_e7.saturating_add(operator.spend_e7);
+        unsettled_runs = unsettled_runs.saturating_add(operator.unsettled_runs);
+    }
+    Ok(BudgetPosition {
+        spend_e7,
+        unsettled_runs,
+    })
+}
+
 impl CompanyDb {
     pub fn insert_cost(&self, cost: &NewCost<'_>) -> Result<()> {
         self.conn().execute(
@@ -136,33 +230,7 @@ impl CompanyDb {
         from: i64,
         to: i64,
     ) -> Result<BudgetPosition> {
-        let agents = agents.map(|ids| {
-            serde_json::Value::from(ids.iter().map(AgentId::as_str).collect::<Vec<_>>()).to_string()
-        });
-        let (mut spend_e7, mut unsettled_runs): (i64, i64) = self.conn().query_row(
-            "SELECT
-                 (SELECT COALESCE(SUM(cost_e7), 0) FROM costs
-                   WHERE created_at >= ?1 AND created_at < ?2
-                     AND (?3 IS NULL OR agent_id IN (SELECT value FROM json_each(?3)))),
-                 (SELECT COUNT(*) FROM runs
-                   WHERE status IN ('queued', 'running')
-                     AND (?3 IS NULL OR agent_id IN (SELECT value FROM json_each(?3)))
-                     AND NOT EXISTS (SELECT 1 FROM costs
-                                      WHERE costs.run_id = runs.id AND costs.cost_e7 IS NOT NULL))",
-            params![from, to, agents],
-            |row| Ok((row.get(0)?, row.get(1)?)),
-        )?;
-        if agents.is_none()
-            && let Some(ledger) = &self.ledger
-        {
-            let operator = ledger.position(from, to)?;
-            spend_e7 = spend_e7.saturating_add(operator.spend_e7);
-            unsettled_runs = unsettled_runs.saturating_add(operator.unsettled_runs);
-        }
-        Ok(BudgetPosition {
-            spend_e7,
-            unsettled_runs,
-        })
+        position(&self.conn(), self.ledger.as_ref(), agents, from, to)
     }
 
     /// What each task has cost, over all its runs and all time: the priced rows added up, and

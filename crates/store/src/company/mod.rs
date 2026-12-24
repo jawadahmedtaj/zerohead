@@ -25,6 +25,11 @@ mod lenses;
 mod roots;
 pub use roots::{RunCause, RunRoot};
 mod routines;
+mod run_lanes;
+pub use run_lanes::{
+    Admission, Admitted, LaneBlock, MAX_THREADS_AT_ONCE, OwnerLimit, RunLane, TALK_LIMIT_MS,
+    WaitingInput,
+};
 mod runs;
 mod skills;
 mod tasks;
@@ -58,7 +63,7 @@ pub use connectors::{
     ComposioConnectorPatch, ConnectorPatch, NewComposioConnector, NewConnector, NewConnectorCall,
     StoredConnector,
 };
-pub use costs::{BudgetPosition, EntityCostTotals, NewCost, NewEstimate};
+pub use costs::{BudgetPosition, BudgetRoom, EntityCostTotals, NewCost, NewEstimate};
 pub use inbox::{AgentNoticeParams, OwnerFlagOutcome, ReportReplyPropagation, ReportUpOutcome};
 pub use routines::{NewRoutine, RoutineFire, RoutineFired, RoutinePatch};
 pub use runs::{RecordedProcess, RecordedRuntime, RunFilter, RunFinish, RunTargetInfo};
@@ -120,6 +125,7 @@ pub(crate) const MIGRATIONS: &[&str] = &[
     include_str!("../../migrations/company/0044_automation_authority.sql"),
     include_str!("../../migrations/company/0045_bot_files.sql"),
     bot_chats::MIGRATION,
+    include_str!("../../migrations/company/0047_run_lanes.sql"),
 ];
 
 pub struct CompanyDb {

@@ -1019,6 +1019,83 @@ async fn browser_lease_race_cancel_and_change_of_conversation() {
     server.stop().await;
 }
 
+/// The two runs are of one bot, and still only one of them has the company's browser.
+#[tokio::test]
+async fn a_bot_that_talks_and_works_uses_the_browser_from_one_of_them() {
+    let mut specs = None;
+    let server = TestServer::start_with(|config| {
+        specs = Some(HoldingAdapter::install(config));
+    })
+    .await;
+    let mut specs = specs.unwrap();
+    let mut client = server.client().await;
+    let company =
+        client.ok("companies.create", json!({"name":"Lanes"})).await["company"]["id"].clone();
+    let company_id = CompanyId::from(company.as_str().unwrap().to_owned());
+    let agent = client
+        .ok(
+            "agents.create",
+            json!({
+                "company_id": company, "name": "Ada", "title": "Assistant",
+                "adapter": "claude_code", "browser_enabled": true, "independent": true
+            }),
+        )
+        .await["agent"]["id"]
+        .clone();
+    let db = server.server.store().company(&company_id).unwrap();
+    db.reconcile_bot_chats(true).unwrap();
+    assign(&mut client, &company, &agent, "Look at the shop").await;
+    let work = next_run(&mut specs).await;
+    let bot = zerohead_core::AgentId::from(agent.as_str().unwrap().to_owned());
+    let chat = db.open_main_chat(&bot).unwrap();
+    db.send_to_chat(&zerohead_store::ChatSend {
+        chat: &chat.task_id,
+        generation: chat.generation,
+        key: "one",
+        body: "How is it going?",
+        reply_to_seq: None,
+        invocation: None,
+    })
+    .unwrap();
+    let talk = next_run(&mut specs).await;
+    assert_eq!(work.agent_id, talk.agent_id);
+
+    let cdp = MockCdp::start().await;
+    server
+        .server
+        .attach_browser_cdp_session_for_tests(
+            &company_id,
+            &cdp.ws_url,
+            BrowserPolicy::default(),
+            StaticResolver::new(&[]),
+        )
+        .await
+        .unwrap();
+    let list = |token| mcp_tool(&server, token, "browser_tabs", json!({"action":"list"}));
+    let (working, talking) = (
+        &work.mcp.as_ref().unwrap().token,
+        &talk.mcp.as_ref().unwrap().token,
+    );
+    let (failed, tabs) = list(working).await;
+    assert!(!failed, "{tabs}");
+    let (failed, busy) = list(talking).await;
+    assert!(failed && busy.contains("another run"), "{busy}");
+    client
+        .ok(
+            "runs.cancel",
+            json!({"company_id": company, "run_id": work.run_id}),
+        )
+        .await;
+    let run = zerohead_core::RunId::from(work.run_id.clone());
+    until("the work ended", || {
+        db.get_run(&run).unwrap().finished_at.is_some()
+    })
+    .await;
+    let (failed, tabs) = list(talking).await;
+    assert!(!failed, "{tabs}");
+    server.stop().await;
+}
+
 #[tokio::test]
 async fn browser_approval_follows_the_same_task_but_not_another_on_the_same_page() {
     let mut specs = None;

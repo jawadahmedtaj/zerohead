@@ -108,7 +108,8 @@ impl Engine {
         self.check_operator(&c)?;
         let db = self.inner.store.company(company)?;
         self.operator_policy(&c, company, &db)?;
-        if self.runs_going() >= self.max_runs() {
+        // The place kept for the owner's messages is neither used nor taken away by a turn.
+        if self.normal_runs_going() >= self.max_runs() {
             return Err(unavailable());
         }
         let now = now_ms();
@@ -121,7 +122,7 @@ impl Engine {
         {
             if !matches!(
                 budgets::judge(&b, db.budget_position(None, from, to)?),
-                budgets::StartCheck::Go
+                zerohead_store::BudgetRoom::Free
             ) {
                 return Err(unavailable());
             }

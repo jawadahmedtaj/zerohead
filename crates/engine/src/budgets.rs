@@ -10,7 +10,7 @@ use zerohead_core::{
     CostsSummaryParams, DEFAULT_RESERVATION_E7, Event, IncidentId, RunId, SPEND_FAULT_HOLD_REASON,
     SpendFault, TaskCostRow,
 };
-use zerohead_store::{BudgetPosition, CompanyDb, NewCost, NewEstimate};
+use zerohead_store::{BudgetPosition, BudgetRoom, CompanyDb, NewCost, NewEstimate};
 
 use crate::{Engine, EngineError, Result, lock};
 
@@ -79,31 +79,8 @@ fn as_i64_tokens(tokens: u64) -> i64 {
 }
 
 /// What a budget says about starting one more run.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum StartCheck {
-    Go,
-    /// Spend alone leaves no room for this run: the agent is held and the owner is told.
-    Blocked,
-    /// Room for this run alone, but not while the runs already started each keep their
-    /// reservation. The wakeup waits, with no hold and no notice, until one of them settles.
-    Deferred,
-}
-
-/// A budget with hard stop off only warns, so it never holds a run.
-pub(super) fn judge(budget: &Budget, position: BudgetPosition) -> StartCheck {
-    if !budget.hard_stop {
-        return StartCheck::Go;
-    }
-    let spend = i128::from(position.spend_e7);
-    let limit = i128::from(budget.limit_e7);
-    let reservation = i128::from(budget.reservation_e7);
-    if spend + reservation > limit || spend >= limit {
-        StartCheck::Blocked
-    } else if spend + reservation * (i128::from(position.unsettled_runs) + 1) > limit {
-        StartCheck::Deferred
-    } else {
-        StartCheck::Go
-    }
+pub(super) fn judge(budget: &Budget, position: BudgetPosition) -> BudgetRoom {
+    position.room(budget)
 }
 
 fn warning_reached(budget: &Budget, spend: i64) -> bool {
@@ -358,12 +335,12 @@ impl Engine {
     }
 
     /// Each applicable budget, its position and what it says about starting one more run for `agent_id`.
-    fn judgements(
+    pub(super) fn judgements(
         &self,
         db: &CompanyDb,
         agent_id: &AgentId,
         now: i64,
-    ) -> Result<Vec<(Budget, BudgetPosition, StartCheck)>> {
+    ) -> Result<Vec<(Budget, BudgetPosition, BudgetRoom)>> {
         let budgets = db.list_budgets()?;
         let (_, from, to) = month_bounds(now);
         let mut judged = Vec::new();
@@ -373,26 +350,6 @@ impl Engine {
             judged.push((budget, position, check));
         }
         Ok(judged)
-    }
-
-    /// Whether one more run for the agent may start now. Runs already started keep their
-    /// reservation until their cost is recorded or they end.
-    pub(super) fn start_check(
-        &self,
-        db: &CompanyDb,
-        agent_id: &AgentId,
-        now: i64,
-    ) -> Result<StartCheck> {
-        let judged = self.judgements(db, agent_id, now)?;
-        let mut result = StartCheck::Go;
-        for (_, _, check) in judged {
-            match check {
-                StartCheck::Blocked => return Ok(StartCheck::Blocked),
-                StartCheck::Deferred => result = StartCheck::Deferred,
-                StartCheck::Go => {}
-            }
-        }
-        Ok(result)
     }
 
     /// `true` when some applicable budget refuses a new run, counting recorded spend and this
@@ -406,7 +363,7 @@ impl Engine {
         Ok(self
             .judgements(db, agent_id, now)?
             .iter()
-            .any(|(_, _, check)| *check == StartCheck::Blocked))
+            .any(|(_, _, check)| *check == BudgetRoom::Full))
     }
 
     /// Fail-closed check for `low_trust_requires_sandbox` (`plan/34` §4.2).
@@ -462,23 +419,25 @@ impl Engine {
             budget_blocked = true;
             holds.push(AgentHold::SpendFault);
         } else {
-            let has_active = db.has_active_run(&agent.id)?;
+            // A running agent says by itself what it does. The wait is shown next to it only when
+            // something of its own could go on beside that run.
+            let shows_wait = !db.has_active_run(&agent.id)? || db.could_run_beside(&agent.id)?;
             for (budget, _, check) in self.judgements(db, &agent.id, now)? {
                 match check {
-                    StartCheck::Blocked => {
+                    BudgetRoom::Full => {
                         budget_blocked = true;
                         holds.push(AgentHold::BudgetReached {
                             budget_id: budget.id,
                             scope: budget.scope,
                         });
                     }
-                    StartCheck::Deferred if !has_active => {
+                    BudgetRoom::WaitsForRuns if shows_wait => {
                         holds.push(AgentHold::BudgetReserved {
                             budget_id: budget.id,
                             scope: budget.scope,
                         });
                     }
-                    StartCheck::Deferred | StartCheck::Go => {}
+                    BudgetRoom::WaitsForRuns | BudgetRoom::Free => {}
                 }
             }
         }
@@ -638,7 +597,7 @@ impl Engine {
     ) -> Result<()> {
         let (month, _, _) = month_bounds(now);
         for (budget, position, check) in self.judgements(db, &agent.id, now)? {
-            if check == StartCheck::Blocked {
+            if check == BudgetRoom::Full {
                 self.record_incident(
                     company_id,
                     db,
@@ -1094,12 +1053,12 @@ mod tests {
             updated_at: 0,
         };
         let check = || judge(&budget, position_of(&db, &budget, 0, 100).unwrap());
-        assert_eq!(check(), StartCheck::Go);
+        assert_eq!(check(), BudgetRoom::Free);
         for (id, price) in [("first", 5), ("second", 10)] {
             store
                 .reserve_operator(&config, &company.id, id, 1, 50)
                 .unwrap();
-            assert_eq!(check(), StartCheck::Deferred);
+            assert_eq!(check(), BudgetRoom::WaitsForRuns);
             let mut usage = zerohead_store::OperatorUsage::default();
             usage.record(1, 1, Some(price));
             store
@@ -1108,9 +1067,9 @@ mod tests {
             assert_eq!(
                 check(),
                 if id == "first" {
-                    StartCheck::Go
+                    BudgetRoom::Free
                 } else {
-                    StartCheck::Blocked
+                    BudgetRoom::Full
                 }
             );
         }

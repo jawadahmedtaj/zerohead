@@ -12,10 +12,7 @@ use crate::{Result, StoreError};
 
 impl CompanyDb {
     pub fn list_budgets(&self) -> Result<Vec<Budget>> {
-        let conn = self.conn();
-        let mut statement = conn.prepare("SELECT * FROM budgets ORDER BY id")?;
-        let budgets = statement.query_map([], budget_from_row)?;
-        Ok(budgets.collect::<rusqlite::Result<_>>()?)
+        list_budgets(&self.conn())
     }
 
     pub fn get_budget(&self, id: &BudgetId) -> Result<Budget> {
@@ -312,6 +309,12 @@ fn check_budget_scope(
             "only budgets for agents or teams below you can be changed here".into(),
         )),
     }
+}
+
+pub(super) fn list_budgets(conn: &rusqlite::Connection) -> Result<Vec<Budget>> {
+    let mut statement = conn.prepare("SELECT * FROM budgets ORDER BY id")?;
+    let budgets = statement.query_map([], budget_from_row)?;
+    Ok(budgets.collect::<rusqlite::Result<_>>()?)
 }
 
 fn budget_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Budget> {

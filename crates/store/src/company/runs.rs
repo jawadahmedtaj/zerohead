@@ -9,6 +9,7 @@ use zerohead_core::{
 
 use super::CompanyDb;
 use super::roots::{self, Start};
+use super::run_lanes::{self, Admission, Admitted};
 use super::tasks::checkout;
 use super::wakeups::{self, Eligibility, Input};
 use crate::db::{bad_value, get_enum, get_id, get_opt_id};
@@ -324,12 +325,28 @@ impl CompanyDb {
         wakeup: &Wakeup,
         target: Option<&RunTargetInfo>,
     ) -> Result<Option<Run>> {
-        self.admit(wakeup, target, false)
+        Ok(self
+            .admit(wakeup, target, false, None)?
+            .map(|admitted| admitted.run))
+    }
+
+    /// Admits a run for the scheduler. Everything the scheduler looked at before is checked again
+    /// here, in the transaction that writes the run, so two lanes cannot both take the last slot
+    /// in an hour, the last run of a start or the last room in a budget.
+    pub fn admit_run(
+        &self,
+        wakeup: &Wakeup,
+        target: &RunTargetInfo,
+        admission: &Admission<'_>,
+    ) -> Result<Option<Admitted>> {
+        self.admit(wakeup, Some(target), false, Some(admission))
     }
 
     /// Reserved for a restricted answer. Ordinary scheduling never uses this entry point.
     pub fn claim_final_answer(&self, wakeup: &Wakeup) -> Result<Option<Run>> {
-        self.admit(wakeup, None, true)
+        Ok(self
+            .admit(wakeup, None, true, None)?
+            .map(|admitted| admitted.run))
     }
 
     fn admit(
@@ -337,7 +354,8 @@ impl CompanyDb {
         wakeup: &Wakeup,
         target: Option<&RunTargetInfo>,
         final_answer: bool,
-    ) -> Result<Option<Run>> {
+        admission: Option<&Admission<'_>>,
+    ) -> Result<Option<Admitted>> {
         let run_id = RunId::new();
         let now = now_ms();
         let mut conn = self.conn();
@@ -347,12 +365,23 @@ impl CompanyDb {
             "SELECT w.* FROM wakeups w JOIN agents a ON a.id=w.agent_id
             LEFT JOIN tasks t ON t.id=w.task_id WHERE w.id=? AND w.status='pending'
             AND a.status='active' AND a.archived_at IS NULL AND a.deleted_at IS NULL
-            AND NOT EXISTS(SELECT 1 FROM runs WHERE agent_id=a.id AND status IN ('queued','running'))
             AND (w.task_id IS NULL OR (t.status NOT IN ('done','cancelled') AND t.kind!='personal'
                 AND (t.assignee_agent_id=a.id OR (t.assignee_team_id IS NOT NULL AND t.asked_agent_id=a.id))))",
             [wid],wakeup_from_row,
         ).optional()?;
         if current.as_ref() != Some(wakeup) {
+            return Ok(None);
+        }
+        let Some(input) = run_lanes::waiting_input(&tx, wid)? else {
+            return Ok(None);
+        };
+        let folder = admission.and_then(|admission| admission.shared_folder);
+        if run_lanes::lane_block(&tx, &wakeup.agent_id, &input, folder)?.is_some() {
+            return Ok(None);
+        }
+        if let Some(admission) = admission
+            && !admission.allows(&tx, self.ledger.as_ref(), &wakeup.agent_id, &input)?
+        {
             return Ok(None);
         }
         if let Some(task) = &wakeup.task_id
@@ -362,16 +391,16 @@ impl CompanyDb {
             return Ok(None);
         }
         let head = tx.query_row(
-            "SELECT r.id,r.bounded,r.held,r.used,r.allowed FROM wakeups w JOIN wake_causes c ON c.id=w.cause_id AND c.wakeup_id=w.id
+            "SELECT r.id,r.bounded,r.held,r.used,r.allowed,c.purpose FROM wakeups w JOIN wake_causes c ON c.id=w.cause_id AND c.wakeup_id=w.id
             JOIN roots r ON r.id=c.root_id AND r.id=w.root_id WHERE w.id=? AND c.state='pending'
             AND c.attempted_fallbacks=w.attempted_fallbacks AND c.origin=w.origin AND c.purpose=w.purpose
             AND c.rate_class=w.rate_class AND c.parent_run_id IS w.parent_run_id AND c.chain_id IS w.chain_id
             AND (c.origin_chat_id IS NULL)=(c.origin_chat_generation IS NULL)
             AND NOT EXISTS(SELECT 1 FROM tasks t WHERE t.id=w.task_id AND t.origin_chat_id IS NOT NULL
                 AND (t.origin_chat_id IS NOT c.origin_chat_id OR t.origin_chat_generation IS NOT c.origin_chat_generation))",
-            [wid],|r|Ok((r.get::<_,String>(0)?,r.get::<_,bool>(1)?,r.get::<_,bool>(2)?,r.get::<_,i64>(3)?,r.get::<_,i64>(4)?)),
+            [wid],|r|Ok((r.get::<_,String>(0)?,r.get::<_,bool>(1)?,r.get::<_,bool>(2)?,r.get::<_,i64>(3)?,r.get::<_,i64>(4)?,r.get::<_,String>(5)?)),
         ).optional()?;
-        let Some((head_root, bounded, held, used, allowed)) = head else {
+        let Some((head_root, bounded, held, used, allowed, purpose)) = head else {
             roots::hold(&tx, None, wid)?;
             tx.commit()?;
             return Ok(None);
@@ -407,15 +436,17 @@ impl CompanyDb {
         let fb_reason = target.and_then(|t| t.fallback_reason).map(|r| enum_str(&r));
         let fb_index = target.and_then(|t| t.fallback_index);
         let model_source = target.and_then(|t| t.model_source).map(|s| enum_str(&s));
+        let time_limit_ms = admission.map(|a| a.time_limit_ms(input.chats_on, &purpose));
         tx.execute(
             "INSERT INTO runs (
                  id, agent_id, task_id, status,
                  effective_adapter, effective_model, effective_effort,
                  fallback_reason, fallback_index, model_source,
-                 created_at, updated_at,root_id,origin,purpose,rate_class,parent_run_id,chain_id,origin_chat_id,origin_chat_generation,final_answer,origin_chat_epoch
+                 created_at, updated_at,root_id,origin,purpose,rate_class,parent_run_id,chain_id,origin_chat_id,origin_chat_generation,final_answer,origin_chat_epoch,
+                 lane_key,shared_folder,time_limit_ms
              ) SELECT ?1, ?2, ?3, 'queued', ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?10,
-                ?13,origin,purpose,rate_class,parent_run_id,chain_id,origin_chat_id,origin_chat_generation,?11,
-                (SELECT epoch FROM bot_chats WHERE task_id=origin_chat_id)
+                ?13,origin,purpose,iif(?16,'owner_message',rate_class),parent_run_id,chain_id,origin_chat_id,origin_chat_generation,?11,
+                (SELECT epoch FROM bot_chats WHERE task_id=origin_chat_id),?14,?15,?17
                 FROM wake_causes WHERE id=(SELECT cause_id FROM wakeups WHERE id=?12)",
             params![
                 run_id.as_str(),
@@ -429,6 +460,10 @@ impl CompanyDb {
                 model_source,
                 now,
                 final_answer,wid,root_id,
+                input.lane.key(),
+                folder,
+                input.owner_message,
+                time_limit_ms,
             ],
         )?;
         // A wakeup dropped since it was read (its agent archived, say) is not claimed.
@@ -483,7 +518,10 @@ impl CompanyDb {
             roots::hold(&tx, Some(&root_id), wid)?;
         }
         tx.commit()?;
-        get_run(&conn, &run_id).map(Some)
+        Ok(Some(Admitted {
+            run: get_run(&conn, &run_id)?,
+            time_limit_ms: time_limit_ms.unwrap_or_default(),
+        }))
     }
 
     // Runs
@@ -914,41 +952,6 @@ impl CompanyDb {
             |_| Ok(()),
         );
         Ok(found.optional()?.is_some())
-    }
-
-    /// How many runs the agent has started since `since` (Unix milliseconds).
-    pub fn count_runs_since(&self, agent_id: &AgentId, since: i64) -> Result<i64> {
-        Ok(self.conn().query_row(
-            "SELECT COUNT(*) FROM runs WHERE agent_id = ?1 AND created_at > ?2",
-            params![agent_id.as_str(), since],
-            |row| row.get(0),
-        )?)
-    }
-
-    /// When the run at `position` (0 is the oldest) of the agent's runs since `since` was created.
-    pub fn nth_run_since(
-        &self,
-        agent_id: &AgentId,
-        since: i64,
-        position: i64,
-    ) -> Result<Option<i64>> {
-        Ok(self
-            .conn()
-            .query_row(
-                "SELECT created_at FROM runs WHERE agent_id = ?1 AND created_at > ?2
-                 ORDER BY created_at LIMIT 1 OFFSET ?3",
-                params![agent_id.as_str(), since, position],
-                |row| row.get(0),
-            )
-            .optional()?)
-    }
-
-    pub fn oldest_run_since(&self, agent_id: &AgentId, since: i64) -> Result<Option<i64>> {
-        Ok(self.conn().query_row(
-            "SELECT MIN(created_at) FROM runs WHERE agent_id = ?1 AND created_at > ?2",
-            params![agent_id.as_str(), since],
-            |row| row.get(0),
-        )?)
     }
 
     /// When the agent last ran: the end of its latest run, or the start of one still going.
