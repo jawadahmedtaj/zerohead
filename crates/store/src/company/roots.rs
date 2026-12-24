@@ -34,7 +34,7 @@ impl RunRoot {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct RunCause {
     pub root_id: String,
     pub origin: String,

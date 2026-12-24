@@ -636,28 +636,25 @@ async fn a_word_is_only_where_it_may_be() {
 async fn a_summary_has_no_tools_at_all() {
     let mut w = World::new(true).await;
     let main = w.main();
-    {
-        let _hold = w.server.server.engine().hold_for_update().await;
-        w.say(&main, "Hello");
-        w.sql()
-            .execute_batch(
-                "UPDATE wake_causes SET purpose = 'summary' WHERE state = 'pending';
-                 UPDATE wakeups SET purpose = 'summary' WHERE status = 'pending';",
-            )
-            .unwrap();
-    }
-    let held = w.run(main.as_str()).await;
-    assert!(w.tools(&held.token).await.is_empty());
-    for tool in [
-        "task_list_mine",
-        "chat_search",
-        "x_mail_send",
-        "browser_open",
-        "approval_run",
-    ] {
-        let refused = w.tool(&held.token, tool, json!({"query": "a"})).await;
-        assert_eq!(refused.unwrap_err(), "A summary cannot use tools.");
-    }
+    let held = w.talk(&main, "Our launch is in May").await;
+    w.end(held, "Noted").await;
+    // Its first message has a summary of the main chat made first.
+    let thread =
+        w.db.make_thread(&NewThread {
+            agent_id: &AgentId::from(w.ada.as_str()),
+            title: None,
+            start: ThreadStart::Summary { through_seq: None },
+            key: None,
+        })
+        .unwrap()
+        .task_id;
+    let held = w.talk(&thread, "Book a room").await;
+    assert!(held.prompt.contains("Write a summary of a chat"));
+    assert_eq!(held.token, "", "it is not told where the tools are");
+    w.end(held, "The launch is in May.").await;
+    let held = w.run(thread.as_str()).await;
+    assert!(held.prompt.contains("Book a room"));
+    assert!(!w.tools(&held.token).await.is_empty());
     w.server.stop().await;
 }
 
