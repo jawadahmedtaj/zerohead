@@ -637,10 +637,11 @@ async fn an_update_waits_for_a_run_that_is_going_and_never_cancels_it() {
 
 #[tokio::test]
 async fn automatic_mode_waits_for_a_moment_with_no_run_before_it_holds() {
-    let site = Site::good();
+    let site = Site::new(None);
     let server = TestServer::start_with(|config| {
         config.update = site.options(UpdateTiming {
-            first_check: Duration::from_millis(300),
+            first_check: Duration::from_millis(100),
+            interval: Duration::from_millis(100),
             ..quick()
         });
         config.update.auto_applies = true;
@@ -650,10 +651,16 @@ async fn automatic_mode_waits_for_a_moment_with_no_run_before_it_holds() {
     let mut client = server.client().await;
     let (company, ada) = company_with_agent(&mut client, "hang").await;
     task_for(&mut client, &company, &ada, "Never ends").await;
+    // Not just made: a run counts as going a moment after its row is there.
     eventually("the run started", async || {
-        !runs(&mut client, &company).await.is_empty()
+        runs(&mut client, &company)
+            .await
+            .iter()
+            .any(|run| run["status"] == "running")
     })
     .await;
+    // Only now, so the update never starts before the run does.
+    site.bucket.publish(Release::good(NEXT));
     // The daily check finds the release; the update waits for a gap and does not hold: a second
     // agent's run still starts meanwhile.
     let looking = until_phase(&mut client, "downloading").await;
