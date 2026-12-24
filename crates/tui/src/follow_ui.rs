@@ -5,12 +5,14 @@ use ratatui::Frame;
 use ratatui::layout::Rect;
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, Borders, Clear, Paragraph, Wrap};
+use ratatui::widgets::{Paragraph, Wrap};
 use zerohead_core::governance::ApprovalStatus;
 use zerohead_core::{Agent, Approval, Run, RunStatus};
 
 use crate::actions::EXTERNAL_ONCE_ONLY;
+use crate::agent_runs;
 use crate::follow::{self, CancelConfirm};
+use crate::memory_ui::{confirm_popup, status_of};
 use crate::screens;
 use crate::state::{AppState, ConnectionStatus, Screen, clock_time};
 use crate::theme::Palette;
@@ -26,7 +28,7 @@ pub fn render(frame: &mut Frame, area: Rect, app: &AppState, now_ms: i64, palett
         render_runs(frame, area, app, now_ms, palette);
     }
     if let Some(confirm) = &app.follow.cancel {
-        render_cancel(frame, confirm, palette);
+        render_cancel(frame, app, confirm, now_ms, palette);
     }
 }
 
@@ -38,7 +40,7 @@ pub fn keybar(app: &AppState) -> String {
         if app.follow.open_run.is_some() {
             let running = open_run(app).is_some_and(|run| run.status == RunStatus::Running);
             if running {
-                "g Raw log  s All  x Cancel run  Esc Back".into()
+                "g Raw log  s All  x Stop  Esc Back".into()
             } else {
                 "g Raw log  s All  Esc Back".into()
             }
@@ -187,41 +189,47 @@ fn render_run(
     paint_log(frame, area, lines, app, palette);
 }
 
-fn render_cancel(frame: &mut Frame, confirm: &CancelConfirm, palette: &Palette) {
-    let area = frame.area();
-    let width = area.width.saturating_sub(4).min(62);
-    let height = 9.min(area.height);
-    let popup = centered(width, height, area);
-    frame.render_widget(Clear, popup);
-    let block = Block::default()
-        .title(" Cancel this run? ")
-        .borders(Borders::ALL)
-        .border_style(Style::default().fg(palette.line))
-        .style(Style::default().bg(palette.raised_bg).fg(palette.text));
-    let inner = inset(block.inner(popup));
-    frame.render_widget(block, popup);
-    if inner.width == 0 || inner.height == 0 {
-        return;
-    }
-    let mut lines = vec![
-        bold("Cancel this run?", palette),
-        muted_line(
-            "This stops the run. It will not start again on its own.",
-            palette,
-        ),
-        Line::raw(""),
-    ];
-    if let Some(error) = confirm.error.as_deref() {
-        lines.push(text_line(format!("▲ {error}"), palette));
-    } else if confirm.submitting {
-        lines.push(muted_line("Cancelling…", palette));
-    }
-    lines.push(Line::from(vec![
-        button("Go back", !confirm.focus_confirm, palette),
-        Span::raw("  "),
-        button("Cancel run", confirm.focus_confirm, palette),
-    ]));
-    paint_on(frame, inner, lines, 0, palette.raised_bg);
+fn render_cancel(
+    frame: &mut Frame,
+    app: &AppState,
+    confirm: &CancelConfirm,
+    now_ms: i64,
+    palette: &Palette,
+) {
+    let runs = &app.company_data.runs;
+    let question = match runs.iter().find(|run| run.id == confirm.run_id) {
+        Some(run) => {
+            let others = agent_runs::going_runs(
+                runs.iter()
+                    .filter(|other| other.agent_id == run.agent_id && other.id != run.id),
+            );
+            agent_runs::stop_question(
+                &agent_name(app, run.agent_id.as_str()),
+                run,
+                agent_runs::task_of(run, &app.company_data.tasks),
+                others.len(),
+                now_ms,
+                &app.local_zone,
+            )
+        }
+        None => agent_runs::StopQuestion {
+            title: "Stop this run?".into(),
+            body: "It ends now. What it changed so far stays.".into(),
+            action: "Stop the run",
+        },
+    };
+    confirm_popup(
+        frame,
+        &question.title,
+        &question.body,
+        status_of(&confirm.error, confirm.submitting, "Stopping…"),
+        vec![
+            button("Go back", !confirm.focus_confirm, palette),
+            Span::raw("  "),
+            button(question.action, confirm.focus_confirm, palette),
+        ],
+        palette,
+    );
 }
 
 fn render_approvals(frame: &mut Frame, area: Rect, app: &AppState, palette: &Palette) {
@@ -672,6 +680,11 @@ fn task_words(app: &AppState, run: &Run) -> String {
     let Some(task_id) = run.task_id.as_ref() else {
         return "General wakeup".into();
     };
+    if agent_runs::run_is(run, agent_runs::task_of(run, &app.company_data.tasks))
+        == agent_runs::RunIs::Talk
+    {
+        return "A reply in a chat".into();
+    }
     app.company_data
         .tasks
         .iter()
@@ -827,23 +840,6 @@ fn paint_on(frame: &mut Frame, area: Rect, lines: Vec<Line<'static>>, scroll: u1
         .wrap(Wrap { trim: false })
         .scroll((scroll, 0));
     frame.render_widget(paragraph, area);
-}
-
-fn centered(width: u16, height: u16, area: Rect) -> Rect {
-    let width = width.min(area.width);
-    let height = height.min(area.height);
-    let x = area.x + (area.width.saturating_sub(width)) / 2;
-    let y = area.y + (area.height.saturating_sub(height)) / 2;
-    Rect::new(x, y, width, height)
-}
-
-fn inset(area: Rect) -> Rect {
-    Rect::new(
-        area.x + 1,
-        area.y,
-        area.width.saturating_sub(2),
-        area.height,
-    )
 }
 
 #[cfg(test)]

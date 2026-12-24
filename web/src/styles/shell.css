@@ -391,6 +391,21 @@
 .doing[data-you="true"] {
   color: var(--light);
 }
+/* "Fix the login and 1 more · also answering": the title gives way first, down to a few letters. */
+.doing-both {
+  display: flex;
+}
+.doing-both > span {
+  min-width: 0;
+  /* The second part starts with a space. */
+  white-space: pre;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.doing-both > span:last-child {
+  flex: none;
+  max-width: calc(100% - 4em);
+}
 .side-empty {
   padding: 2px 8px;
   font-size: 12px;

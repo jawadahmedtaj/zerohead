@@ -8,7 +8,7 @@ import type { AgentId, TaskId } from "../api/types";
 import { AgentFace } from "../components/AgentFace";
 import { LiveStep } from "../components/run/LiveStep";
 import { ErrorState, OfflineState } from "../components/ui";
-import { clockTime } from "../lib/agentsState";
+import { clockTime, runIs } from "../lib/agentsState";
 import { formatErrorMessage } from "../lib/errors";
 import { formatMoneyE7 } from "../lib/money";
 import { RUN_FILTERS, filterRuns, parseRunFilter, runCounts, runState, runSub, runsSentence } from "../lib/runs";
@@ -202,7 +202,13 @@ export function RunsPage() {
                       <span className="task-main">
                         <span className="task-title" data-by="true">
                           <b>{name}</b>
-                          {task ? ` on ${task.title}` : run.task_id ? " on a task" : ", with no task"}
+                          {task
+                            ? ` on ${task.title}`
+                            : runIs(run, null) === "talk"
+                              ? ", in a chat"
+                              : run.task_id
+                                ? " on a task"
+                                : ", with no task"}
                         </span>
                         {run.status === "running" ? (
                           <LiveStep

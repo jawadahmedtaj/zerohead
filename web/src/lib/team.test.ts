@@ -1,10 +1,12 @@
 import { describe, expect, it } from "vitest";
 import type { Agent, Budget, CostSummaryRow, Run, Task } from "../api/types";
+import { clockTime } from "./agentsState";
 import {
   ARCHIVE_KEEP_MS,
   agentBudget,
   archiveQuestion,
   agentDisplayName,
+  agentRunRows,
   archivedDeletedOn,
   deleteQuestion,
   introductionUnderway,
@@ -16,8 +18,10 @@ import {
   roleWords,
   runDurationWords,
   runStateWords,
+  runTitle,
   spendWords,
   spentByAgent,
+  stopQuestion,
   teamCounts,
   teamRows,
   teamSentence,
@@ -226,6 +230,68 @@ describe("spend against a budget", () => {
     expect(spendWords(124_000_000, null)).toBe("$12.40 this month");
     expect(spendWords(undefined, null)).toBeNull();
     expect(spendWords(0, null)).toBeNull();
+  });
+});
+
+describe("the runs on an agent's page", () => {
+  const run = (id: string, extra: Partial<Run> = {}): Run => ({
+    id,
+    agent_id: "a",
+    task_id: null,
+    status: "running",
+    started_at: NOW - 60_000,
+    finished_at: null,
+    exit_code: null,
+    error: null,
+    session_id: null,
+    result_text: null,
+    input_tokens: null,
+    output_tokens: null,
+    cost_e7: null,
+    created_at: NOW - 60_000,
+    updated_at: NOW,
+    ...extra,
+  });
+  const ended = (id: string) => run(id, { status: "succeeded", finished_at: NOW });
+  const ADA = agent("a", "Ada");
+  const LOGIN = { title: "Fix the login", kind: "work" as const };
+
+  it("are the running ones first, all of them, then the newest others up to the limit", () => {
+    const own = [ended("r9"), ended("r8"), run("r7"), ended("r6"), ended("r5")];
+    const company = [run("r7"), run("r2"), run("r3", { agent_id: "b" })];
+    const ids = (max: number) => agentRunRows("a", own, company, max).map((r) => r.id);
+    expect(ids(4)).toEqual(["r7", "r2", "r9", "r8"]);
+    expect(ids(1)).toEqual(["r7", "r2"]);
+  });
+
+  it("does not bring back a run that the agent's own list says has ended", () => {
+    expect(agentRunRows("a", [ended("r1")], [run("r1")], 5).map((r) => r.status)).toEqual(["succeeded"]);
+  });
+
+  it("are named by the task, by the chat, or by what little is known", () => {
+    expect(runTitle(run("r"), LOGIN)).toBe("Fix the login");
+    expect(runTitle(run("r", { task_id: "0123456789", purpose: "chat" }), null)).toBe("A reply in a chat");
+    expect(runTitle(run("r", { task_id: "0123456789" }), null)).toBe("Task 01234567");
+    expect(runTitle(run("r"), null)).toBe("A general wake-up");
+  });
+
+  it("ask before one is stopped, and say that the others go on", () => {
+    expect(stopQuestion(ADA, run("r"), LOGIN, 0, NOW)).toEqual({
+      title: "Stop Ada's run?",
+      body: "Its run on Fix the login ends now. What it changed so far stays.",
+      action: "Stop the run",
+      label: "Stop the run on Fix the login",
+    });
+    const at = clockTime(NOW - 60_000, NOW);
+    expect(stopQuestion(ADA, run("r", { task_id: "x", purpose: "chat" }), null, 1, NOW)).toEqual({
+      title: "Stop Ada's reply?",
+      body: `Its reply that started at ${at} ends now. What it changed so far stays. Ada's other run goes on.`,
+      action: "Stop the reply",
+      label: `Stop the reply that started at ${at}`,
+    });
+    expect(stopQuestion(ADA, run("r"), null, 2, NOW).body).toMatch(
+      /^Its run that started at \d\d:\d\d ends now\. .* Ada's two other runs go on\.$/,
+    );
   });
 });
 

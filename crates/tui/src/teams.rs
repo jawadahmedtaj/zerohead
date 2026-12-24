@@ -668,6 +668,7 @@ mod tests {
             archived: &[],
             teams,
             tasks: &[],
+            runs: &[],
             zone: None,
             model_catalogs: None,
             full_subagent_control_company: None,

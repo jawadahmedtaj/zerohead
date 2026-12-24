@@ -304,6 +304,32 @@ button.tree-row {
 .agent-runs > li > .task-row {
   color: inherit;
 }
+/* A run that is running has its Stop where the others have their cost, so the states line up. */
+.agent-runs > .run-stop {
+  display: flex;
+  align-items: center;
+  border-bottom: 1px solid var(--line);
+}
+.agent-runs > .run-stop > .task-row {
+  flex: 1;
+  min-width: 0;
+  padding-right: 0;
+  border-bottom: 0;
+}
+.agent-runs > .run-stop .task-state {
+  max-width: none;
+}
+.agent-runs > .run-stop > .btn {
+  flex: none;
+  min-width: 52px;
+  margin: 0 2px 0 12px;
+}
+[data-design="alpine"] .agent-runs > .run-stop:last-child {
+  border-bottom: 0;
+}
+[data-design="alpine"] .agent-runs > .run-stop > .btn {
+  margin-right: 16px;
+}
 .agent-more {
   display: grid;
   grid-template-columns: minmax(0, 1fr);

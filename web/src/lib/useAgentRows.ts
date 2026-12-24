@@ -1,6 +1,6 @@
 import { useMemo } from "react";
 import { useTasks } from "../api/hooks";
-import type { Agent, CompanyId, HarnessInfo, Run } from "../api/types";
+import type { Agent, CompanyId, HarnessInfo, Run, Task } from "../api/types";
 import { agentLine, type AgentLine, type AgentsStateResult } from "./agentsState";
 import { pendingByAgent } from "./governance";
 import { waitingFor } from "./harness";
@@ -20,35 +20,36 @@ export function useAgentRows(
   agents: Agent[],
   result: AgentsStateResult | null,
   pending: ReturnType<typeof pendingByAgent>,
-  taskTitle: (id: string | null) => string | null,
+  tasks: readonly Task[] | undefined,
   now: number,
   harnesses: readonly HarnessInfo[] | undefined,
 ): AgentRowData[] {
   return useMemo(() => {
-    const runningBy = new Map<string, Run>();
+    const runsBy = new Map<string, Run[]>();
     for (const run of result?.running ?? []) {
-      if (!runningBy.has(run.agent_id)) runningBy.set(run.agent_id, run);
+      const list = runsBy.get(run.agent_id);
+      if (list) list.push(run);
+      else runsBy.set(run.agent_id, [run]);
     }
+    const tasksById = new Map((tasks ?? []).map((task) => [task.id as string, task]));
+    const taskOf = (id: string | null) => (id ? (tasksById.get(id) ?? null) : null);
     const filesBy = new Map(
       (result?.needs ?? []).flatMap((need) =>
         need.kind === "agent_files" ? [[need.agent.id, need.questions] as const] : [],
       ),
     );
-    return agents.map((agent) => {
-      const runningRun = runningBy.get(agent.id) ?? null;
-      return {
-        agent,
-        line: agentLine(agent, {
-          runningRun,
-          taskTitle: taskTitle(runningRun?.task_id ?? null),
-          pendingApprovals: pending.get(agent.id) ?? 0,
-          now,
-          waitingFor: agent.status === "active" ? waitingFor(agent, harnesses) : null,
-          fileQuestions: filesBy.get(agent.id) ?? [],
-        }),
-      };
-    });
-  }, [agents, result, pending, taskTitle, now, harnesses]);
+    return agents.map((agent) => ({
+      agent,
+      line: agentLine(agent, {
+        runs: runsBy.get(agent.id) ?? [],
+        taskOf,
+        pendingApprovals: pending.get(agent.id) ?? 0,
+        now,
+        waitingFor: agent.status === "active" ? waitingFor(agent, harnesses) : null,
+        fileQuestions: filesBy.get(agent.id) ?? [],
+      }),
+    }));
+  }, [agents, result, pending, tasks, now, harnesses]);
 }
 
 /** The same lines for a screen that is not the shell: it asks the (shared, cached) queries itself. */
@@ -56,11 +57,7 @@ export function useAgentLines(companyId: CompanyId | null) {
   const state = useAgentsState(companyId);
   const tasks = useTasks(companyId);
   const now = useNow(true, 30_000);
-  const taskTitle = useMemo(() => {
-    const byId = new Map((tasks.data ?? []).map((t) => [t.id, t.title]));
-    return (id: string | null) => (id ? (byId.get(id) ?? null) : null);
-  }, [tasks.data]);
   const pending = useMemo(() => pendingByAgent(state.approvals), [state.approvals]);
-  const rows = useAgentRows(state.agents, state.result, pending, taskTitle, now, state.harnesses);
+  const rows = useAgentRows(state.agents, state.result, pending, tasks.data, now, state.harnesses);
   return { state, rows, now, tasks: tasks.data };
 }

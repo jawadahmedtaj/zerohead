@@ -168,12 +168,8 @@ export function AppShell({ companies }: { companies: Company[] }) {
   const now = useNow(true, 30_000);
 
   const tasks = tasksQuery.data;
-  const taskTitle = useMemo(() => {
-    const byId = new Map((tasks ?? []).map((t) => [t.id, t.title]));
-    return (id: string | null) => (id ? (byId.get(id) ?? null) : null);
-  }, [tasks]);
   const pending = useMemo(() => pendingByAgent(state.approvals), [state.approvals]);
-  const rows = useAgentRows(state.agents, result, pending, taskTitle, now, state.harnesses);
+  const rows = useAgentRows(state.agents, result, pending, tasks, now, state.harnesses);
   // Agents grouped by team (plan/22): those in no team first, then each team with people.
   const teams = useTeams(activeCompanyId).data;
   const sections = useMemo(() => {
@@ -515,9 +511,17 @@ export function AppShell({ companies }: { companies: Company[] }) {
                           <AgentFace name={agent.name} ring={line.ring} />
                           <span className="agent-text">
                             <span className="agent-name">{agent.name}</span>
-                            <span className="doing" data-you={line.needsYou ? "true" : undefined} title={line.text}>
-                              {line.text}
-                            </span>
+                            {line.more ? (
+                              // The task's title is cut to fit, never what the agent does beside it.
+                              <span className="doing doing-both" title={line.text}>
+                                <span>{line.text.slice(0, -line.more.length)}</span>
+                                <span>{line.more}</span>
+                              </span>
+                            ) : (
+                              <span className="doing" data-you={line.needsYou ? "true" : undefined} title={line.text}>
+                                {line.text}
+                              </span>
+                            )}
                           </span>
                         </Link>
                       </li>

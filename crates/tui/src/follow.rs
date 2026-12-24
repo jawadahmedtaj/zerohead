@@ -279,7 +279,7 @@ pub fn cancel_finished(follow: &mut Follow, ok: bool, message: String) {
     if let Some(confirm) = follow.cancel.as_mut() {
         confirm.submitting = false;
         confirm.error = Some(if message.trim().is_empty() {
-            "Could not cancel the run.".into()
+            "Could not stop the run.".into()
         } else {
             message
         });
