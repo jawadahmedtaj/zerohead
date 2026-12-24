@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import type { FormEvent } from "react";
 import type {
   AdapterKind,
@@ -50,8 +50,9 @@ import { TEAM_ASSIGNEE } from "../lib/teams";
 import { EffortSliderPopover } from "./model/EffortSliderPopover";
 import { UnifiedModelSelector } from "./model/UnifiedModelSelector";
 import { AssigneeOptions } from "./task/TaskMetadataCard";
-import { Sheet } from "./Sheet";
-import { Button, Field, Input, Select, Textarea } from "./ui";
+import { Sheet, SheetStub } from "./Sheet";
+import { Check, ControlRow, PickRow } from "./ticket";
+import { Button, Field, Input, Textarea } from "./ui";
 import { VoiceDictateButton } from "./voice/VoiceDictateButton";
 
 export interface TaskCreateFormProps {
@@ -114,6 +115,7 @@ export function TaskCreateForm({
   const titleRef = useRef<HTMLInputElement>(null);
   const descriptionRef = useRef<HTMLTextAreaElement>(null);
   const submitting = saving || pending;
+  const formId = useId();
   const [title, setTitle] = useState(defaultTitle ?? "");
   const [description, setDescription] = useState("");
   const [status, setStatus] = useState<TaskStatus>("todo");
@@ -420,7 +422,7 @@ export function TaskCreateForm({
   }
 
   return (
-    <form onSubmit={handleSubmit} className="space-y-4" {...media.mediaTarget(submitting)}>
+    <form id={formId} onSubmit={handleSubmit} {...media.mediaTarget(submitting)}>
       <Field
         label="Title"
         htmlFor="task-create-title"
@@ -479,209 +481,198 @@ export function TaskCreateForm({
       </Field>
 
       {canPersonal && (
-        <label className="personal-choice">
-          <input type="checkbox" checked={kind === "personal"} disabled={submitting}
-            onChange={(e) => setKind(e.target.checked ? "personal" : "work")} />
-          Personal todo (only for me — never runs an agent)
-        </label>
+        <Check
+          label="Personal todo (only for me — never runs an agent)"
+          checked={kind === "personal"}
+          disabled={submitting}
+          onChange={(e) => setKind(e.target.checked ? "personal" : "work")}
+        />
       )}
-      {kind !== "personal" && <Field
-        label="Assignee"
-        htmlFor="task-create-assignee"
-        hint={
-          assigneeWaitingOnCatalogs
-            ? "Loading model catalogs…"
-            : "Assigning an active agent wakes it up."
-        }
-      >
-        <Select
+      {kind !== "personal" && (
+        <PickRow
+          label="Assignee"
           id="task-create-assignee"
+          hint={
+            assigneeWaitingOnCatalogs
+              ? "Loading model catalogs…"
+              : "Assigning an active agent wakes it up."
+          }
           value={assigneeId}
           onChange={(e) => handleAssigneeChange(e.target.value)}
           disabled={submitting || assigneeWaitingOnCatalogs}
         >
           <option value="">Unassigned</option>
           <AssigneeOptions agents={agents} teams={teams} />
-        </Select>
-      </Field>}
+        </PickRow>
+      )}
 
-      <MediaUploads queue={media} label={media.audio ? "Attach media" : "Attach photos or videos"} disabled={submitting} />
+      <div className="mt-3">
+        <MediaUploads queue={media} label={media.audio ? "Attach media" : "Attach photos or videos"} disabled={submitting} />
+      </div>
 
       {/* The rest have defaults (To do, Medium, Work, none), so they wait under one toggle. */}
-      <details className="group min-w-0" open={defaultParentTaskId ? true : undefined}>
-        <summary className="flex min-h-10 cursor-pointer list-none items-center gap-1.5 text-sm font-medium text-[var(--text-muted)] hover:text-[var(--text-secondary)] [&::-webkit-details-marker]:hidden">
+      <details className="group mt-2 min-w-0" open={defaultParentTaskId ? true : undefined}>
+        <summary className="flex min-h-11 cursor-pointer list-none items-center gap-1.5 text-sm font-medium text-[var(--text-muted)] hover:text-[var(--text-secondary)] [&::-webkit-details-marker]:hidden">
           <ChevronRight aria-hidden="true" className="h-4 w-4 transition-transform group-open:rotate-90" />
           More options
         </summary>
-        <div className="space-y-4 pt-2">
-          <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-            <Field label="Status" htmlFor="task-create-status">
-              <Select
-                id="task-create-status"
-                value={status}
-                onChange={(e) => setStatus(e.target.value as TaskStatus)}
-                disabled={submitting}
-              >
-                {TASK_STATUS_ORDER.map((s) => (
-                  <option key={s} value={s}>
-                    {TASK_STATUS_LABELS[s]}
-                  </option>
-                ))}
-              </Select>
-            </Field>
-
-            <Field label="Priority" htmlFor="task-create-priority">
-              <Select
-                id="task-create-priority"
-                value={priority}
-                onChange={(e) => setPriority(e.target.value as TaskPriority)}
-                disabled={submitting}
-              >
-                {TASK_PRIORITY_ORDER.map((p) => (
-                  <option key={p} value={p}>
-                    {TASK_PRIORITY_LABELS[p]}
-                  </option>
-                ))}
-              </Select>
-            </Field>
-
-            {kind !== "personal" && <Field label="Kind" htmlFor="task-create-kind">
-              <Select
-                id="task-create-kind"
-                value={kind}
-                onChange={(e) => setKind(e.target.value as TaskKind)}
-                disabled={submitting}
-              >
-                {TASK_KIND_ORDER.map((k) => (
-                  <option key={k} value={k}>
-                    {TASK_KIND_LABELS[k]}
-                  </option>
-                ))}
-              </Select>
-            </Field>}
-          </div>
-
+        <div>
+          <PickRow
+            label="Status"
+            id="task-create-status"
+            value={status}
+            onChange={(e) => setStatus(e.target.value as TaskStatus)}
+            disabled={submitting}
+          >
+            {TASK_STATUS_ORDER.map((s) => (
+              <option key={s} value={s}>
+                {TASK_STATUS_LABELS[s]}
+              </option>
+            ))}
+          </PickRow>
+          <PickRow
+            label="Priority"
+            id="task-create-priority"
+            value={priority}
+            onChange={(e) => setPriority(e.target.value as TaskPriority)}
+            disabled={submitting}
+          >
+            {TASK_PRIORITY_ORDER.map((p) => (
+              <option key={p} value={p}>
+                {TASK_PRIORITY_LABELS[p]}
+              </option>
+            ))}
+          </PickRow>
+          {kind !== "personal" && (
+            <PickRow
+              label="Kind"
+              id="task-create-kind"
+              value={kind}
+              onChange={(e) => setKind(e.target.value as TaskKind)}
+              disabled={submitting}
+            >
+              {TASK_KIND_ORDER.map((k) => (
+                <option key={k} value={k}>
+                  {TASK_KIND_LABELS[k]}
+                </option>
+              ))}
+            </PickRow>
+          )}
           {projects.length > 0 ? (
-            <Field
+            <PickRow
               label="Project"
-              htmlFor="task-create-project"
+              id="task-create-project"
               hint={
                 projectChoice === undefined && inheritedProjectId !== null
                   ? "Pre-filled from the assignee's default project."
                   : undefined
               }
+              value={projectId ?? ""}
+              onChange={(e) => setProjectChoice(e.target.value || null)}
+              disabled={submitting}
             >
-              <Select
-                id="task-create-project"
-                value={projectId ?? ""}
-                onChange={(e) => setProjectChoice(e.target.value || null)}
-                disabled={submitting}
-              >
-                <option value="">No project</option>
-                {projects.map((project) => (
-                  <option key={project.id} value={project.id}>
-                    {project.name}
-                  </option>
-                ))}
-              </Select>
-            </Field>
+              <option value="">No project</option>
+              {projects.map((project) => (
+                <option key={project.id} value={project.id}>
+                  {project.name}
+                </option>
+              ))}
+            </PickRow>
           ) : null}
 
           {canOverrideModel ? (
-            <div className="space-y-2">
-              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                <Field label="Model override" htmlFor="task-create-model">
-                  <UnifiedModelSelector
-                    id="task-create-model"
-                    label="Model override"
-                    harness={overrideHarness ?? "claude_code"}
-                    openrouter={inherited.openrouter}
-                    models={inherited.openrouter ? openRouterModels : assigneeModels}
-                    value={overrideLookupId}
-                    valueOpenRouter={overrideRaw ? overrideUsesOpenRouter : inherited.openrouter}
-                    valueModels={overrideUsesOpenRouter ? openRouterModels : assigneeModels}
-                    isOther={modelOther !== null}
-                    effort={effortOverride || null}
-                    inheritedEffort={rawAgentConfiguredEffort || null}
-                    showEffortPane={(inherited.openrouter ? openRouterModels : assigneeModels).length > 0}
-                    allowDefault
-                    defaultLabel={assignee ? `Default (Follow ${assignee.name})` : "Default (Follow agent)"}
-                    defaultDescription={
-                      assignee
-                        ? inheritedModelOption
-                          ? `Follows ${assignee.name} · ${inheritedModelOption.label}`
-                          : `Follows ${assignee.name}'s configured model`
-                        : "Use the assigned agent's configured model"
+            <div className="tk-choice">
+              <ControlRow label="Model override" htmlFor="task-create-model">
+                <UnifiedModelSelector
+                  id="task-create-model"
+                  label="Model override"
+                  harness={overrideHarness ?? "claude_code"}
+                  openrouter={inherited.openrouter}
+                  models={inherited.openrouter ? openRouterModels : assigneeModels}
+                  value={overrideLookupId}
+                  valueOpenRouter={overrideRaw ? overrideUsesOpenRouter : inherited.openrouter}
+                  valueModels={overrideUsesOpenRouter ? openRouterModels : assigneeModels}
+                  isOther={modelOther !== null}
+                  effort={effortOverride || null}
+                  inheritedEffort={rawAgentConfiguredEffort || null}
+                  showEffortPane={(inherited.openrouter ? openRouterModels : assigneeModels).length > 0}
+                  allowDefault
+                  defaultLabel={assignee ? `Default (Follow ${assignee.name})` : "Default (Follow agent)"}
+                  defaultDescription={
+                    assignee
+                      ? inheritedModelOption
+                        ? `Follows ${assignee.name} · ${inheritedModelOption.label}`
+                        : `Follows ${assignee.name}'s configured model`
+                      : "Use the assigned agent's configured model"
+                  }
+                  defaultOption={inheritedModelOption}
+                  allowOther
+                  variant="field"
+                  align="end"
+                  disabled={submitting}
+                  open={modelSelectorOpen}
+                  onOpenChange={setModelSelectorOpen}
+                  onSelect={(selection) => {
+                    if (selection.other) {
+                      setModelOther(effectiveModelOverride);
+                      return;
                     }
-                    defaultOption={inheritedModelOption}
-                    allowOther
+                    const nextModel = overrideHarness
+                      ? serializeOpenRouterModelId({
+                          adapter: overrideHarness,
+                          slug: selection.modelId,
+                          openrouter: Boolean(selection.openrouter),
+                          hasExplicitProvider: hasExplicitOrProvider,
+                        })
+                      : selection.modelId.trim();
+                    setModelOverride(nextModel);
+                    setModelOther(null);
+                    if (selection.effort !== undefined) {
+                      setEffortOverride(selection.effort ?? "");
+                    }
+                  }}
+                />
+              </ControlRow>
+              {modelOther !== null ? (
+                <Input
+                  aria-label="Other model"
+                  className="font-mono"
+                  value={modelOther}
+                  placeholder="Type the model slug"
+                  onChange={(e) => setModelOther(e.target.value)}
+                  maxLength={256}
+                  disabled={submitting}
+                  autoFocus
+                />
+              ) : null}
+              {availableEffortLevels.length > 0 ||
+              effortOverride !== "" ||
+              incompatibleInheritedEffort !== null ? (
+                <ControlRow label="Effort override" htmlFor="task-create-effort">
+                  <EffortSliderPopover
+                    id="task-create-effort"
                     variant="field"
-                    align="start"
+                    align="end"
+                    value={effortOverride || null}
+                    levels={availableEffortLevels}
+                    defaultEffort={inheritedDefaultEffort}
+                    defaultLabel={assignee ? `Follow ${assignee.name}` : "Follow the agent"}
+                    incompatibleInheritedEffort={incompatibleInheritedEffort}
+                    modelName={
+                      effectiveModelOverride.trim()
+                        ? modelLabel(overrideLookupId, activePool)
+                        : assignee
+                          ? inheritedModelOption
+                            ? `${assignee.name}'s model (${inheritedModelOption.label})`
+                            : `${assignee.name}'s model`
+                          : "Agent model"
+                    }
+                    onChange={(next) => setEffortOverride(next ?? "")}
+                    onSelectModelClick={() => setModelSelectorOpen(true)}
                     disabled={submitting}
-                    open={modelSelectorOpen}
-                    onOpenChange={setModelSelectorOpen}
-                    onSelect={(selection) => {
-                      if (selection.other) {
-                        setModelOther(effectiveModelOverride);
-                        return;
-                      }
-                      const nextModel = overrideHarness
-                        ? serializeOpenRouterModelId({
-                            adapter: overrideHarness,
-                            slug: selection.modelId,
-                            openrouter: Boolean(selection.openrouter),
-                            hasExplicitProvider: hasExplicitOrProvider,
-                          })
-                        : selection.modelId.trim();
-                      setModelOverride(nextModel);
-                      setModelOther(null);
-                      if (selection.effort !== undefined) {
-                        setEffortOverride(selection.effort ?? "");
-                      }
-                    }}
                   />
-                  {modelOther !== null ? (
-                    <Input
-                      aria-label="Other model"
-                      className="mt-2 font-mono text-sm"
-                      value={modelOther}
-                      placeholder="Type the model slug"
-                      onChange={(e) => setModelOther(e.target.value)}
-                      maxLength={256}
-                      disabled={submitting}
-                      autoFocus
-                    />
-                  ) : null}
-                </Field>
-                {availableEffortLevels.length > 0 ||
-                effortOverride !== "" ||
-                incompatibleInheritedEffort !== null ? (
-                  <Field label="Effort override" htmlFor="task-create-effort">
-                    <EffortSliderPopover
-                      id="task-create-effort"
-                      variant="field"
-                      align="end"
-                      value={effortOverride || null}
-                      levels={availableEffortLevels}
-                      defaultEffort={inheritedDefaultEffort}
-                      defaultLabel={assignee ? `Follow ${assignee.name}` : "Follow the agent"}
-                      incompatibleInheritedEffort={incompatibleInheritedEffort}
-                      modelName={
-                        effectiveModelOverride.trim()
-                          ? modelLabel(overrideLookupId, activePool)
-                          : assignee
-                            ? inheritedModelOption
-                              ? `${assignee.name}'s model (${inheritedModelOption.label})`
-                              : `${assignee.name}'s model`
-                            : "Agent model"
-                      }
-                      onChange={(next) => setEffortOverride(next ?? "")}
-                      onSelectModelClick={() => setModelSelectorOpen(true)}
-                      disabled={submitting}
-                    />
-                  </Field>
-                ) : null}
-              </div>
+                </ControlRow>
+              ) : null}
               {effectiveModelOverride.trim() || effortOverride ? (
                 <div className="flex justify-end">
                   <button
@@ -703,65 +694,55 @@ export function TaskCreateForm({
 
           {tasks.length > 0 ? (
             <>
-              <Field label="Parent task" htmlFor="task-create-parent">
-                <Select
-                  id="task-create-parent"
-                  value={parentTaskId}
-                  onChange={(e) => setParentTaskId(e.target.value)}
-                  disabled={submitting}
-                >
-                  <option value="">None</option>
-                  {tasks.map((t) => (
-                    <option key={t.id} value={t.id}>
-                      #{t.number} {t.title}
-                    </option>
-                  ))}
-                </Select>
-              </Field>
+              <PickRow
+                label="Parent task"
+                id="task-create-parent"
+                value={parentTaskId}
+                onChange={(e) => setParentTaskId(e.target.value)}
+                disabled={submitting}
+              >
+                <option value="">None</option>
+                {tasks.map((t) => (
+                  <option key={t.id} value={t.id}>
+                    #{t.number} {t.title}
+                  </option>
+                ))}
+              </PickRow>
 
               {/* min-w-0: a fieldset is as wide as its longest title otherwise, past the dialog. */}
-              <fieldset className="min-w-0 space-y-1.5">
-                <legend className="text-sm font-medium text-[var(--text)]">
-                  Blocked by
-                </legend>
-                <div className="max-h-36 space-y-1 overflow-y-auto rounded-lg border border-[var(--border)] bg-[var(--bg)] p-2">
-                  {tasks.map((t) => {
-                    const checked = blockedBy.includes(t.id);
-                    return (
-                      <label
-                        key={t.id}
-                        className="flex min-h-9 min-w-0 cursor-pointer items-center gap-2 rounded px-1.5 py-1 text-sm text-[var(--text)] hover:bg-[var(--surface-hover)]"
-                      >
-                        <input
-                          type="checkbox"
-                          checked={checked}
-                          onChange={() => toggleBlocker(t.id)}
-                          className="h-4 w-4 shrink-0 rounded accent-[var(--accent-solid)]"
-                        />
-                        <span className="shrink-0 font-mono text-xs text-[var(--text-muted)] tabular-nums">
-                          #{t.number}
-                        </span>
-                        <span className="min-w-0 truncate">{t.title}</span>
-                      </label>
-                    );
-                  })}
-                </div>
+              <fieldset className="tk-part min-w-0">
+                <legend className="tk-part-title">Blocked by</legend>
+                {tasks.map((t) => (
+                  <Check
+                    key={t.id}
+                    label={
+                      <>
+                        <span className="text-[var(--text-muted)] tabular-nums">#{t.number}</span> {t.title}
+                      </>
+                    }
+                    checked={blockedBy.includes(t.id)}
+                    onChange={() => toggleBlocker(t.id)}
+                  />
+                ))}
               </fieldset>
             </>
           ) : null}
         </div>
       </details>
 
-      <div className="flex justify-end gap-2 pt-2">
-        {onCancel ? (
-          <Button variant="ghost" onClick={onCancel} disabled={submitting}>
-            Cancel
-          </Button>
-        ) : null}
-        <Button type="submit" variant="primary" disabled={submitting}>
+      <SheetStub
+        out={
+          onCancel ? (
+            <Button variant="ghost" onClick={onCancel} disabled={submitting}>
+              Cancel
+            </Button>
+          ) : null
+        }
+      >
+        <Button type="submit" form={formId} variant="primary" disabled={submitting}>
           {submitting ? "Creating…" : "Create task"}
         </Button>
-      </div>
+      </SheetStub>
     </form>
   );
 }

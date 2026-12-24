@@ -24,6 +24,8 @@ const COLOUR_TOKENS = {
   "pine-current": ["dark", "--pine-current"],
   "pine-water": ["dark", "--pine-water"],
   "pine-light": ["dark", "--pine-light"],
+  "pine-sky": ["dark", "--pine-sky"],
+  "pine-sky-calm": ["dark", "--pine-sky-calm"],
   "sun": ["dark", "--sun"],
   "editorial": ["alpineDark", "--editorial"],
   "light-editorial": ["alpineLight", "--editorial"],
@@ -323,6 +325,29 @@ test("contrast on the persistent navigation and platform band", () => {
       const ratio = contrast(colour(token), colour(surface));
       assert.ok(ratio >= (token === "--pine-water" ? 3 : 4.5), `${token} on ${surface}: ${ratio.toFixed(2)}`);
     }
+  }
+});
+
+test("a dialog's paper in Alpine: every role is a pine one and readable, in both themes", () => {
+  const paper = blocks[':root[data-design="alpine"] [data-paper="ticket"]'];
+  assert.ok(paper, "the pine paper is missing");
+  for (const [name, target] of Object.entries(ALIASES)) assert.equal(paper[name], target, name);
+  const colour = (name) => {
+    const pine = paper[name]?.match(/^var\((--pine[a-z-]*)\)$/)?.[1];
+    assert.ok(pine, `${name} must be a pine colour`);
+    return parseColour(theme.dark[pine]);
+  };
+  for (const surface of ["--page", "--side", "--raised", "--hover", "--current"]) {
+    for (const [token, min] of [
+      ["--text", 4.5], ["--text-secondary", 4.5], ["--text-muted", 4.5], ["--light", 4.5],
+      ["--water", 3], ["--field-line", 3],
+    ]) {
+      const ratio = contrast(colour(token), colour(surface));
+      assert.ok(ratio >= min, `${token} on ${surface}: ${ratio.toFixed(2)}`);
+    }
+  }
+  for (const fill of ["--action", "--action-hover"]) {
+    assert.ok(contrast(colour("--action-text"), colour(fill)) >= 4.5, `--action-text on ${fill}`);
   }
 });
 

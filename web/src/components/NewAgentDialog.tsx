@@ -746,7 +746,7 @@ function NewAgentDialogBody({
                             </label>
                             <input
                               id="onboard-agent-name"
-                              className="onboard-input"
+                              className="tk-line"
                               type="text"
                               placeholder="Ada"
                               value={name}
@@ -781,7 +781,7 @@ function NewAgentDialogBody({
                             <input
                               ref={roleSentenceRef}
                               id="onboard-agent-title"
-                              className="onboard-input"
+                              className="tk-line"
                               type="text"
                               placeholder="Builds and tests changes in the main repo"
                               maxLength={MAX_TITLE_CHARS}
@@ -887,6 +887,7 @@ function NewAgentDialogBody({
                                     id="onboard-agent-model"
                                     label="Model"
                                     harness={router.harness}
+                                    otherClassName="tk-line font-mono"
                                     openrouter
                                     models={effectiveOpenRouterCatalog.models}
                                     draft={{ value: model, other: modelOther }}

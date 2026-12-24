@@ -186,7 +186,7 @@ for (const vp of VIEWPORTS) {
 
       // The owner changing the instructions, in place, removes the "Written by" line.
       await instructionsSection.getByRole("button", { name: /^Instructions/ }).click();
-      await instructionsSection.getByLabel("Instructions").fill("Owner updated instructions.");
+      await instructionsSection.getByLabel("Instructions", { exact: true }).fill("Owner updated instructions.");
       await instructionsSection.getByRole("button", { name: "Save" }).click();
       await expect(instructionsSection.getByRole("button", { name: "Save" })).toHaveCount(0);
       await expect(instructionsSection).toContainText("Owner updated instructions.");

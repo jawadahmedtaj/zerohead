@@ -50,7 +50,7 @@ describe("AddComputerSheet", () => {
     await user.click(within(dialog).getByRole("button", { name: "Add computer" }));
     await waitFor(() => expect(held).not.toBeNull());
 
-    await user.click(within(dialog).getByRole("button", { name: "Close" }));
+    await user.click(within(dialog).getByRole("button", { name: "Cancel" }));
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
 
     await act(async () => {

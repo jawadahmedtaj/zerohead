@@ -317,29 +317,6 @@
   color: var(--text-secondary);
 }
 
-.onboard-input {
-  width: 100%;
-  height: 48px;
-  padding: 0 14px;
-  border: 1px solid var(--field-line);
-  border-radius: var(--rounded-input);
-  background: var(--raised);
-  color: var(--text);
-  font: inherit;
-  font-size: 16px;
-  transition: border-color var(--motion-fast), background-color var(--motion-fast);
-}
-
-.onboard-input::placeholder {
-  color: var(--text-muted);
-  opacity: 1;
-}
-
-.onboard-input:focus-visible {
-  outline: 2px solid var(--text);
-  outline-offset: 1px;
-}
-
 /* ---------- Square tool icon cards (Step 2) ---------- */
 
 .onboard-tool-section {
@@ -853,9 +830,6 @@ of them the default. The tick box mirrors `.tick-box` of the agent's lines (`tea
   .onboard-title {
     font-size: 28px;
   }
-  .onboard-input {
-    height: 48px;
-  }
   .onboard-choice {
     min-height: 68px;
     padding: 14px 16px;
@@ -906,7 +880,6 @@ of them the default. The tick box mirrors `.tick-box` of the agent's lines (`tea
   .onboard-tool-icon,
   .onboard-progress-fill,
   .onboard-close,
-  .onboard-input,
   .onboard-dot,
   .onboard-more,
   .onboard-meet-face,
@@ -935,7 +908,6 @@ of them the default. The tick box mirrors `.tick-box` of the agent's lines (`tea
 .onboard-screen[data-reduced-motion="true"] .onboard-tool-icon,
 .onboard-screen[data-reduced-motion="true"] .onboard-progress-fill,
 .onboard-screen[data-reduced-motion="true"] .onboard-close,
-.onboard-screen[data-reduced-motion="true"] .onboard-input,
 .onboard-screen[data-reduced-motion="true"] .onboard-dot,
 .onboard-screen[data-reduced-motion="true"] .onboard-more,
 .onboard-screen[data-reduced-motion="true"] .onboard-meet-face,

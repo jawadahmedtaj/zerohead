@@ -1,6 +1,6 @@
-import { useState } from "react";
+import { useId, useState } from "react";
 import { Link } from "react-router";
-import { ExternalLink, Hourglass, KeyRound, Plug, Search } from "lucide-react";
+import { ExternalLink, Hourglass, KeyRound, Plug } from "lucide-react";
 import {
   useComposioCliStatus,
   useComposioStatus,
@@ -21,7 +21,9 @@ import type {
 import { toolkitNeedsApiKey } from "../../lib/composio";
 import { formatErrorMessage } from "../../lib/errors";
 import { COMPOSIO_SETTINGS_PATH } from "../../lib/settings";
-import { Button, Field, InlineAlert, Input, LoadingState, Select } from "../ui";
+import { SheetStub } from "../Sheet";
+import { PickRow } from "../ticket";
+import { Button, Field, InlineAlert, Input, LoadingState } from "../ui";
 
 type Step =
   | { kind: "choose" }
@@ -92,27 +94,24 @@ export function AddConnectorForm({
     const shownToolkits = [...toolkits].sort((a, b) => Number(b.featured) - Number(a.featured));
 
     return (
-      <div className="space-y-4">
+      <>
         {composioSupported ? (
-          <div className="space-y-2.5">
+          <div className="tk-part">
             <div className="flex items-center justify-between gap-2">
-              <h3 className="text-xs font-semibold tracking-wide text-[var(--text-muted)] uppercase">
-                Composio apps
-              </h3>
+              <h3 className="tk-part-title">Composio apps</h3>
               <Link
                 to={COMPOSIO_SETTINGS_PATH}
                 onClick={onCancel}
-                className="inline-flex min-h-11 items-center text-xs text-[var(--text-secondary)] underline underline-offset-2 hover:text-[var(--text)]"
+                className="tk-link inline-flex min-h-11 items-center text-[13px] text-[var(--text-secondary)] sm:min-h-0"
               >
                 Composio settings
               </Link>
             </div>
-            {connectError ? <InlineAlert>{connectError}</InlineAlert> : null}
             {!composioStatus.data && !cliStatus.data ? (
-              <p className="text-xs text-[var(--text-muted)]">Checking Composio…</p>
+              <p className="tk-note">Checking Composio…</p>
             ) : !composioReady ? (
-              <div className="space-y-2 rounded-xl border border-[var(--border)] bg-[var(--surface)] p-3.5">
-                <p className="text-xs text-[var(--text-secondary)]">
+              <>
+                <p className="tk-say">
                   {hasComposioCli(connection.server)
                     ? "Turn on Composio in Settings and sign in. Or use a project key instead."
                     : "Connect Gmail, Google Calendar, Slack, GitHub, Linear, Notion and other apps through your own Composio project. Save your Composio API key in Settings first."}
@@ -120,58 +119,43 @@ export function AddConnectorForm({
                 <Link
                   to={COMPOSIO_SETTINGS_PATH}
                   onClick={onCancel}
-                  className="inline-flex min-h-11 items-center text-xs font-medium text-[var(--accent-text)] underline underline-offset-2"
+                  className="tk-link inline-flex min-h-11 items-center"
                 >
                   Open Settings → Composio
                 </Link>
-              </div>
+              </>
             ) : (
-              <div className="space-y-2.5">
-                <div className="relative">
-                  <Search
-                    className="pointer-events-none absolute top-1/2 left-3 h-3.5 w-3.5 -translate-y-1/2 text-[var(--text-muted)]"
-                    aria-hidden="true"
-                  />
-                  <Input
-                    aria-label="Search Composio apps"
-                    placeholder="Search Composio apps (Gmail, Slack, Notion…)"
-                    value={search}
-                    onChange={(event) => setSearch(event.target.value)}
-                    className="pl-8"
-                  />
-                </div>
+              <>
+                <Input
+                  aria-label="Search Composio apps"
+                  placeholder="Search Composio apps (Gmail, Slack, Notion…)"
+                  value={search}
+                  onChange={(event) => setSearch(event.target.value)}
+                />
                 {toolkitsQuery.isLoading ? (
                   <LoadingState label="Loading Composio apps…" />
                 ) : toolkitsQuery.isError ? (
-                  <InlineAlert>
+                  <InlineAlert className="mt-3">
                     {formatErrorMessage(toolkitsQuery.error, "Could not load Composio apps.")}
                   </InlineAlert>
                 ) : shownToolkits.length === 0 ? (
-                  <p className="text-xs text-[var(--text-muted)]">No matching Composio apps.</p>
+                  <p className="tk-note">No matching Composio apps.</p>
                 ) : (
-                  <ul className="space-y-2" aria-label="Composio apps">
+                  <ul className="tk-list" aria-label="Composio apps">
                     {shownToolkits.map((tk) => {
                       const isApiKey = toolkitNeedsApiKey(tk);
                       const pending = connectingSlug === tk.slug && connectComposio.isPending;
                       return (
-                        <li
-                          key={tk.slug}
-                          className="flex flex-col gap-2 rounded-xl border border-[var(--border)] bg-[var(--surface)] p-3 sm:flex-row sm:items-center sm:justify-between"
-                        >
-                          <div className="min-w-0 space-y-0.5">
-                            <p className="text-sm font-semibold text-[var(--text)]">{tk.name}</p>
+                        <li key={tk.slug}>
+                          <div className="min-w-0 flex-1 basis-44">
+                            <p className="font-semibold">{tk.name}</p>
                             {tk.description ? (
-                              <p className="text-xs text-[var(--text-secondary)]">
-                                {tk.description}
-                              </p>
+                              <p className="text-[13px] text-[var(--text-muted)]">{tk.description}</p>
                             ) : null}
                           </div>
                           <Button
-                            size="sm"
-                            variant="primary"
                             disabled={connectComposio.isPending}
                             onClick={() => void startComposioConnect(tk)}
-                            className="shrink-0"
                           >
                             {isApiKey ? (
                               <KeyRound className="h-3.5 w-3.5" aria-hidden="true" />
@@ -185,48 +169,35 @@ export function AddConnectorForm({
                     })}
                   </ul>
                 )}
-              </div>
+              </>
             )}
           </div>
         ) : null}
 
         {presets.length > 0 ? (
-          <div className="space-y-2.5">
-            <h3 className="text-xs font-semibold tracking-wide text-[var(--text-muted)] uppercase">
-              MCP presets
-            </h3>
-            <ul className="space-y-2.5" aria-label="Presets">
+          <div className="tk-part">
+            <h3 className="tk-part-title">MCP presets</h3>
+            <ul className="tk-list" aria-label="Presets">
               {presets.map((preset) => {
                 const ready = preset.status === "ready";
                 return (
-                  <li
-                    key={preset.id}
-                    className="space-y-2 rounded-xl border border-[var(--border)] bg-[var(--surface)] p-3.5"
-                  >
-                    <div className="flex flex-wrap items-center gap-2">
-                      <span className="text-sm font-semibold text-[var(--text)]">{preset.name}</span>
-                      <span
-                        className={`rounded px-1.5 py-0.5 text-xs font-medium ${
-                          ready
-                            ? "bg-[var(--success-soft)] text-[var(--success)]"
-                            : "bg-[var(--surface-subtle)] text-[var(--text-secondary)]"
-                        }`}
-                      >
-                        {ready ? "Works now" : "Waiting on sign-in"}
-                      </span>
+                  <li key={preset.id}>
+                    <div className="min-w-0 flex-1 basis-44">
+                      <p>
+                        <span className="font-semibold">{preset.name}</span>{" "}
+                        <span className="text-[13px] text-[var(--text-muted)]">
+                          {ready ? "Works now" : "Waiting on sign-in"}
+                        </span>
+                      </p>
+                      <p className="text-[13px] text-[var(--text-muted)]">{preset.status_note}</p>
                     </div>
-                    <p className="text-xs text-[var(--text-secondary)]">{preset.status_note}</p>
                     {ready ? (
-                      <Button
-                        size="sm"
-                        variant="primary"
-                        onClick={() => setStep({ kind: "preset", preset })}
-                      >
+                      <Button onClick={() => setStep({ kind: "preset", preset })}>
                         <Plug className="h-3.5 w-3.5" aria-hidden="true" />
                         Add {preset.name}
                       </Button>
                     ) : (
-                      <Button size="sm" variant="secondary" disabled>
+                      <Button disabled>
                         <Hourglass className="h-3.5 w-3.5" aria-hidden="true" />
                         Cannot be added yet
                       </Button>
@@ -238,19 +209,24 @@ export function AddConnectorForm({
           </div>
         ) : null}
 
-        <div className="space-y-2 rounded-xl border border-[var(--border)] p-3.5">
-          <p className="text-sm font-semibold text-[var(--text)]">Any other MCP server</p>
-          <p className="text-xs text-[var(--text-secondary)]">
+        <div className="tk-part">
+          <p className="font-semibold">Any other MCP server</p>
+          <p className="text-[13px] text-[var(--text-muted)]">
             Give its address. An address must be https, or http on this computer only.
           </p>
-          <Button size="sm" variant="secondary" onClick={() => setStep({ kind: "custom" })}>
+          <Button className="mt-2.5" onClick={() => setStep({ kind: "custom" })}>
             Add a custom server
           </Button>
         </div>
-        <Button variant="ghost" onClick={onCancel}>
-          Cancel
-        </Button>
-      </div>
+        <SheetStub
+          error={connectError}
+          out={
+            <Button variant="ghost" onClick={onCancel}>
+              Cancel
+            </Button>
+          }
+        />
+      </>
     );
   }
 
@@ -288,6 +264,7 @@ function ComposioApiKeyFields({
 }) {
   const connect = useConnectComposio();
   const [apiKey, setApiKey] = useState("");
+  const formId = useId();
   const [error, setError] = useState<string | null>(null);
 
   async function submit(event: React.FormEvent) {
@@ -310,9 +287,8 @@ function ComposioApiKeyFields({
   }
 
   return (
-    <form onSubmit={(event) => void submit(event)} className="space-y-3.5">
-      <h3 className="text-sm font-semibold text-[var(--text)]">Connect {toolkit.name}</h3>
-      {error ? <InlineAlert>{error}</InlineAlert> : null}
+    <form id={formId} onSubmit={(event) => void submit(event)}>
+      <h3 className="tk-say font-semibold">Connect {toolkit.name}</h3>
       <Field
         label={`${toolkit.name} API key`}
         htmlFor="composio-toolkit-api-key"
@@ -328,14 +304,23 @@ function ComposioApiKeyFields({
           onChange={(event) => setApiKey(event.target.value)}
         />
       </Field>
-      <div className="grid grid-cols-2 gap-2">
-        <Button variant="ghost" onClick={onBack} disabled={connect.isPending}>
-          Back
-        </Button>
-        <Button type="submit" variant="primary" disabled={connect.isPending || !apiKey.trim()}>
+      <SheetStub
+        error={error}
+        out={
+          <Button variant="ghost" onClick={onBack} disabled={connect.isPending}>
+            Back
+          </Button>
+        }
+      >
+        <Button
+          type="submit"
+          form={formId}
+          variant="primary"
+          disabled={connect.isPending || !apiKey.trim()}
+        >
           {connect.isPending ? "Connecting…" : `Connect ${toolkit.name}`}
         </Button>
-      </div>
+      </SheetStub>
     </form>
   );
 }
@@ -352,6 +337,7 @@ function ConnectorFields({
   onCreated: (connector: Connector) => void;
 }) {
   const create = useCreateConnector();
+  const formId = useId();
   const [server, setServer] = useState(preset?.servers[0]?.slug ?? "");
   const [name, setName] = useState("");
   const [slug, setSlug] = useState("");
@@ -398,29 +384,27 @@ function ConnectorFields({
   }
 
   return (
-    <form onSubmit={(event) => void submit(event)} className="space-y-3.5">
-      <h3 className="text-sm font-semibold text-[var(--text)]">
+    <form id={formId} onSubmit={(event) => void submit(event)}>
+      <h3 className="tk-say font-semibold">
         {preset ? `Add ${preset.name}` : "Add a custom server"}
       </h3>
-      {error ? <InlineAlert>{error}</InlineAlert> : null}
       {preset ? (
         <>
           {preset.servers.length > 1 ? (
-            <Field label="Server" htmlFor="connector-server">
-              <Select
-                id="connector-server"
-                value={server}
-                onChange={(event) => setServer(event.target.value)}
-              >
-                {preset.servers.map((s) => (
-                  <option key={s.slug} value={s.slug}>
-                    {s.name}
-                  </option>
-                ))}
-              </Select>
-            </Field>
+            <PickRow
+              label="Server"
+              id="connector-server"
+              value={server}
+              onChange={(event) => setServer(event.target.value)}
+            >
+              {preset.servers.map((s) => (
+                <option key={s.slug} value={s.slug}>
+                  {s.name}
+                </option>
+              ))}
+            </PickRow>
           ) : null}
-          <p className="text-xs break-all text-[var(--text-muted)]">
+          <p className="tk-note break-all">
             {preset.servers.find((s) => s.slug === server)?.url}
           </p>
         </>
@@ -466,17 +450,16 @@ function ConnectorFields({
               onChange={(event) => setUrl(event.target.value)}
             />
           </Field>
-          <Field label="Authentication" htmlFor="connector-auth">
-            <Select
-              id="connector-auth"
-              value={authType}
-              onChange={(event) => setAuthType(event.target.value as ConnectorAuth["type"])}
-            >
-              <option value="bearer">Bearer token</option>
-              <option value="header">A header of its own</option>
-              <option value="none">None</option>
-            </Select>
-          </Field>
+          <PickRow
+            label="Authentication"
+            id="connector-auth"
+            value={authType}
+            onChange={(event) => setAuthType(event.target.value as ConnectorAuth["type"])}
+          >
+            <option value="bearer">Bearer token</option>
+            <option value="header">A header of its own</option>
+            <option value="none">None</option>
+          </PickRow>
           {authType === "header" ? (
             <Field label="Header name" htmlFor="connector-header">
               <Input
@@ -509,14 +492,18 @@ function ConnectorFields({
           />
         </Field>
       ) : null}
-      <div className="grid grid-cols-2 gap-2">
-        <Button variant="ghost" onClick={onBack} disabled={create.isPending}>
-          Back
-        </Button>
-        <Button type="submit" variant="primary" disabled={create.isPending}>
+      <SheetStub
+        error={error}
+        out={
+          <Button variant="ghost" onClick={onBack} disabled={create.isPending}>
+            Back
+          </Button>
+        }
+      >
+        <Button type="submit" form={formId} variant="primary" disabled={create.isPending}>
           {create.isPending ? "Adding…" : "Add connector"}
         </Button>
-      </div>
+      </SheetStub>
     </form>
   );
 }

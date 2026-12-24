@@ -391,6 +391,7 @@ export function RoutineDetailPage() {
         title={`Delete "${routine.title}"?`}
         body="It makes no more tasks. The tasks it made stay."
         action="Delete"
+        calm
         onClose={() => setAsking(null)}
         onConfirm={async () => {
           await remove.mutateAsync({ company_id: companyId, routine_id: routine.id });

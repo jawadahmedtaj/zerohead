@@ -1619,6 +1619,7 @@ export function StandaloneChatPage() {
         title="Delete this chat?"
         body="This permanently removes the chat history and its workspace folder."
         action="Delete chat"
+        calm
         onConfirm={handleDelete}
       />
     </div>

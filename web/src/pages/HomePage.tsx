@@ -34,11 +34,11 @@ import { AgentFace } from "../components/AgentFace";
 import { ApproveSheet, taskLabel } from "../components/ApproveSheet";
 import { useCommandBar } from "../components/CommandBarContext";
 import { ReleaseNotesView } from "../components/ReleaseNotesView";
-import { Sheet } from "../components/Sheet";
+import { Sheet, SheetStub } from "../components/Sheet";
 import { BudgetForm } from "../components/spending/BudgetForm";
 import { TaskCreateSheet } from "../components/TaskCreateForm";
 import { TaskDockComposer } from "../components/TaskDockComposer";
-import { Button, InlineAlert } from "../components/ui";
+import { Button } from "../components/ui";
 import {
   agoWords,
   asSentence,
@@ -927,30 +927,29 @@ function AcknowledgeSheet({
       }}
       title="Acknowledge the spend fault?"
     >
-      <div className="space-y-4 text-sm">
-        <p className="leading-relaxed text-[var(--text-secondary)]">
-          Spend could not be recorded for this company, so no run can start. Acknowledging lets
-          runs start again. The spend that was not recorded is not reconstructed and stays missing
-          from this month&apos;s total. Raising a budget does not clear this.
-        </p>
-        {fault.detail ? (
-          <p className="font-mono text-xs break-words text-[var(--text)]">{fault.detail}</p>
-        ) : null}
-        <p>
-          <Link to="/activity" onClick={onClose} className="underline underline-offset-2">
-            See what happened in Activity
-          </Link>
-        </p>
-        {error ? <InlineAlert>{error}</InlineAlert> : null}
-        <div className="flex flex-wrap justify-end gap-2">
-          <Button variant="ghost" disabled={acknowledge.isPending} onClick={onClose}>
+      <p className="tk-say">
+        Spend could not be recorded for this company, so no run can start. Acknowledging lets
+        runs start again. The spend that was not recorded is not reconstructed and stays missing
+        from this month&apos;s total. Raising a budget does not clear this.
+      </p>
+      {fault.detail ? <p className="tk-say font-mono text-xs">{fault.detail}</p> : null}
+      <p className="tk-say">
+        <Link to="/activity" onClick={onClose} className="tk-link">
+          See what happened in Activity
+        </Link>
+      </p>
+      <SheetStub
+        error={error}
+        out={
+          <Button variant="ghost" autoFocus disabled={acknowledge.isPending} onClick={onClose}>
             Cancel
           </Button>
-          <Button variant="primary" disabled={acknowledge.isPending} onClick={() => void confirm()}>
-            {acknowledge.isPending ? "Acknowledging…" : "Confirm acknowledge"}
-          </Button>
-        </div>
-      </div>
+        }
+      >
+        <Button variant="primary" disabled={acknowledge.isPending} onClick={() => void confirm()}>
+          {acknowledge.isPending ? "Acknowledging…" : "Confirm acknowledge"}
+        </Button>
+      </SheetStub>
     </Sheet>
   );
 }

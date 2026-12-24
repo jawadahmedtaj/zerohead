@@ -1,0 +1,676 @@
+/*
+ * The ticket: the app's one dialog (DESIGN.md, "Dialogs"). Tokens only. The ridge is a file and
+ * nothing here is an inline style, for the hosted app's policy.
+ *
+ * `[data-paper="ticket"]` in design/tokens.css sets the paper: the theme's raised surface in
+ * Classic, pine in Alpine. The New agent steps are not a ticket and use the fields (`.tk-line`) too.
+ */
+
+.tk-shade {
+  position: fixed;
+  inset: 0;
+  z-index: 50;
+  background: var(--overlay);
+}
+
+/* ---------- The paper ---------- */
+
+.tk {
+  --tk-gap: 14px;
+  --tk-pad: 26px;
+  /* --tk-top and --tk-bottom: what an on-screen keyboard covers (useKeyboardInset.ts). */
+  --tk-above: calc(var(--tk-gap) + env(safe-area-inset-top) + var(--tk-top, 0px));
+  --tk-below: calc(var(--tk-gap) + env(safe-area-inset-bottom) + var(--tk-bottom, 0px));
+  position: fixed;
+  z-index: 50;
+  inset: var(--tk-above) var(--tk-gap) var(--tk-below);
+  margin: auto;
+  display: grid;
+  grid-template: minmax(0, 1fr) auto / minmax(0, 1fr);
+  width: min(430px, 100vw - 2 * var(--tk-gap));
+  height: fit-content;
+  max-height: min(720px, 100dvh - var(--tk-above) - var(--tk-below));
+  outline: 0;
+  color: var(--text);
+  font-size: 14.5px;
+  line-height: 1.5;
+}
+.tk[data-size="lg"] {
+  width: min(560px, 100vw - 2 * var(--tk-gap));
+}
+
+/* Each half is cut by its own notches, so the page shows through them. */
+.tk-top,
+.tk-stub {
+  background: var(--raised);
+  mask-position: 0 0, 100% 0;
+  mask-size: 51% 100%;
+  mask-repeat: no-repeat;
+}
+.tk-top {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  overflow: hidden;
+  border-radius: var(--rounded-input) var(--rounded-input) 0 0;
+  mask-image:
+    radial-gradient(circle 9px at 0 100%, transparent 98%, black),
+    radial-gradient(circle 9px at 100% 100%, transparent 98%, black);
+}
+.tk-stub {
+  position: relative;
+  min-height: 68px;
+  margin-top: -1px;
+  padding: 15px var(--tk-pad) 17px;
+  border-radius: 0 0 var(--rounded-input) var(--rounded-input);
+  mask-image:
+    radial-gradient(circle 9px at 0 0, transparent 98%, black),
+    radial-gradient(circle 9px at 100% 0, transparent 98%, black);
+}
+/* The tear line. */
+.tk-stub::before {
+  content: "";
+  position: absolute;
+  inset: 0 18px auto;
+  height: 3px;
+  background: radial-gradient(circle, var(--text-muted) 1.1px, transparent 1.5px) 0 0 / 8px 3px;
+}
+
+/* ---------- The picture ---------- */
+
+.tk-sky {
+  flex: none;
+  aspect-ratio: 430 / 118;
+  overflow: hidden;
+  background: var(--ticket-sky);
+}
+.tk-sky::before {
+  content: "";
+  display: block;
+  height: 100%;
+  background: url("@zerohead/design/ridge-small.webp") 0 34% / 100% auto no-repeat;
+  filter: var(--ridge-filter, none);
+}
+.tk[data-size="lg"] .tk-sky {
+  aspect-ratio: 560 / 130;
+}
+.tk[data-tone="big"] .tk-sky {
+  aspect-ratio: 430 / 160;
+}
+.tk[data-tone="big"] .tk-sky::before {
+  background-position: 0 90%;
+}
+.tk[data-tone="calm"] .tk-sky {
+  aspect-ratio: auto;
+  height: 78px;
+  background: var(--ticket-sky-calm);
+}
+.tk[data-tone="calm"] .tk-sky::before {
+  background-position: 0 74%;
+  background-size: 820px auto;
+}
+:root[data-design="alpine"] .tk[data-tone="calm"] .tk-sky {
+  filter: saturate(0.55) brightness(0.8);
+}
+/* On a short screen the words and the buttons matter more. */
+@media (max-height: 560px) {
+  .tk[data-tone] .tk-sky {
+    aspect-ratio: auto;
+    height: 56px;
+  }
+}
+@media (max-height: 430px) {
+  .tk[data-tone] .tk-sky {
+    display: none;
+  }
+}
+.tk[data-keyboard] .tk-sky {
+  display: none;
+}
+
+/* ---------- What it is about ---------- */
+
+.tk-body {
+  min-height: 0;
+  overflow: hidden auto;
+  overscroll-behavior: contain;
+  padding: 16px var(--tk-pad) 22px;
+  scroll-padding-block: 12px 28px;
+  overflow-wrap: anywhere;
+  /* The last lines fade into the tear line while there is more to scroll to. */
+  mask: linear-gradient(black calc(100% - 20px), transparent calc(100% - 4px));
+}
+.tk-title {
+  margin: 0;
+  font: 500 27px/1.14 var(--font-title);
+  letter-spacing: -0.02em;
+  text-wrap: balance;
+}
+.tk-title[data-long] {
+  font-size: 20px;
+  line-height: 1.2;
+  letter-spacing: -0.01em;
+}
+.tk-lead {
+  margin: 8px 0 0;
+  color: var(--text-muted);
+}
+.tk-say {
+  margin: 10px 0 0;
+}
+.tk-note {
+  margin: 12px 0 0;
+  font-size: 13px;
+  line-height: 1.45;
+  color: var(--text-muted);
+}
+.tk-more {
+  margin: 8px 0 0 -10px;
+}
+.tk-link {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+/* A part with a name of its own. */
+.tk-part {
+  margin-top: 18px;
+}
+.tk-part-title {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 400;
+  color: var(--text-muted);
+}
+/* Text as it was given: arguments, instructions, a comment. */
+.tk-quote {
+  margin: 4px 0 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+pre.tk-quote {
+  font: 12.5px/1.5 var(--font-code);
+}
+/* A list between hairlines. */
+.tk-list {
+  margin: 12px 0 0;
+  padding: 0;
+  border-top: 1px solid var(--line);
+  list-style: none;
+}
+.tk-list > li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 12px;
+  min-height: 48px;
+  padding: 8px 0;
+  border-bottom: 1px solid var(--line);
+}
+
+/* ---------- The stub ---------- */
+
+.tk-acts,
+.tk-acts-main {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.tk-acts {
+  justify-content: space-between;
+}
+.tk-acts-main {
+  margin-left: auto;
+}
+.tk-acts[data-stacked] {
+  flex-direction: column-reverse;
+  align-items: stretch;
+}
+.tk-acts[data-stacked] > .btn-plain {
+  align-self: flex-start;
+}
+.tk-acts[data-stacked] .tk-acts-main {
+  flex-direction: column;
+  align-items: stretch;
+  margin: 0;
+}
+.tk-error {
+  max-height: 30dvh;
+  margin-bottom: 12px;
+  overflow: auto;
+}
+/* Weak on purpose: a part with larger targets of its own keeps them. */
+:where(.tk) .btn {
+  gap: 7px;
+  height: auto;
+  min-height: 36px;
+}
+.tk .btn {
+  border-color: var(--field-line);
+}
+.tk .btn svg {
+  flex: none;
+  width: 16px;
+  height: 16px;
+}
+.tk .btn-main {
+  border-color: var(--action);
+}
+.tk-stub .btn-main {
+  padding: 0 20px;
+}
+.tk .btn-plain {
+  border-color: transparent;
+}
+/* The word starts where the text above it does. */
+.tk-acts > .btn-plain {
+  margin-left: -10px;
+}
+.tk .btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+.tk .btn:disabled:hover {
+  background: transparent;
+}
+.tk .btn-main:disabled:hover {
+  background: var(--action);
+}
+
+/* ---------- Facts and choices are the same line ---------- */
+
+.tk-facts {
+  margin: 12px 0 0;
+}
+.tk-fact,
+.tk-row {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  padding: 3px 0;
+}
+.tk-fact dt,
+.tk-fact-long dt,
+.tk-row > label {
+  color: var(--text-muted);
+}
+/* The leader, between the two by order. */
+.tk-fact::before,
+.tk-row::before {
+  content: "";
+  order: 1;
+  flex: 1;
+  min-width: 14px;
+  height: 3px;
+  background: radial-gradient(circle, var(--text-muted) 0.9px, transparent 1.3px) 0 0 / 6px 3px;
+  opacity: 0.75;
+}
+.tk-fact dd {
+  order: 2;
+  max-width: 68%;
+  margin: 0;
+  text-align: right;
+}
+.tk-fact-long {
+  padding: 3px 0;
+}
+.tk-fact-long dd {
+  margin: 0;
+  white-space: pre-wrap;
+}
+.tk-choice {
+  margin-top: 12px;
+}
+.tk-choice + .tk-choice {
+  margin-top: 4px;
+}
+.tk-row > label {
+  flex: none;
+  max-width: 50%;
+}
+.tk-row[data-pick],
+.tk-row[data-pick] > label {
+  cursor: pointer;
+}
+.tk-row[data-disabled],
+.tk-row[data-disabled] > label {
+  cursor: not-allowed;
+}
+.tk-control {
+  order: 2;
+  min-width: 0;
+  max-width: 68%;
+}
+.tk-control:has(> .tk-short) {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+}
+.tk-line.tk-short {
+  width: 2.6em;
+  text-align: right;
+}
+.tk-days {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(116px, 1fr));
+  margin: 4px 0 0;
+  padding: 0;
+  border: 0;
+}
+.tk-days .tk-choice {
+  margin: 0;
+}
+/* The model and effort pickers' own buttons, as a choice. */
+:is(.tk, .onboard-openrouter) .ems-field-trigger {
+  width: auto;
+  max-width: 100%;
+  min-height: 32px;
+  gap: 6px;
+  padding: 0;
+  border: 0;
+  background: none;
+  font-size: 15.5px;
+}
+.tk-pick {
+  order: 2;
+  position: relative;
+  display: inline-block;
+  min-width: 0;
+  max-width: 70%;
+}
+.tk-pick select {
+  appearance: none;
+  width: auto;
+  max-width: 100%;
+  min-height: 32px;
+  padding: 0 21px 0 0;
+  border: 0;
+  border-radius: 6px;
+  background: none;
+  color: var(--text);
+  font: inherit;
+  font-size: 15.5px;
+  text-overflow: ellipsis;
+  cursor: pointer;
+  field-sizing: content;
+}
+.tk-pick select:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+/* A browser that draws the list itself takes these two from here. */
+.tk-pick :is(option, optgroup) {
+  background: var(--raised);
+  color: var(--text);
+}
+.tk-pick > svg {
+  position: absolute;
+  right: 0;
+  top: 50%;
+  width: 15px;
+  height: 15px;
+  margin-top: -7px;
+  color: var(--text-muted);
+  pointer-events: none;
+}
+.tk-row:hover .tk-pick > svg {
+  color: var(--text);
+}
+@supports (appearance: base-select) {
+  .tk-pick select,
+  .tk-pick select::picker(select) {
+    appearance: base-select;
+  }
+  /* Here a long choice can take a second line instead of being cut. */
+  .tk-pick select {
+    display: inline-flex;
+    align-items: center;
+    justify-content: flex-end;
+    padding-block: 3px;
+    line-height: 1.35;
+    text-align: right;
+    white-space: normal;
+  }
+  .tk-pick select::picker-icon {
+    display: none;
+  }
+  .tk-pick select::picker(select) {
+    position-area: block-end span-inline-start;
+    position-try-fallbacks: block-start span-inline-start;
+    min-width: 190px;
+    max-width: min(360px, 100vw - 28px);
+    margin: 4px 0;
+    padding: 5px;
+    border: 1px solid var(--field-line);
+    border-radius: var(--rounded-card);
+    background: var(--raised);
+    color: var(--text);
+    text-align: left;
+  }
+  .tk-pick option {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 14px;
+    min-height: 34px;
+    padding: 4px 10px;
+    border-radius: var(--rounded-control);
+    background: none;
+    font-size: 14.5px;
+    white-space: normal;
+    outline: 0;
+  }
+  .tk-pick optgroup {
+    padding-top: 6px;
+    background: none;
+    font-size: 13px;
+    font-weight: 400;
+    color: var(--text-muted);
+  }
+  .tk-pick optgroup option {
+    color: var(--text);
+  }
+  .tk-pick option::checkmark {
+    order: 1;
+  }
+  .tk-pick option:is(:hover, :focus-visible) {
+    background: var(--current);
+  }
+}
+
+/* ---------- Text fields: a dotted line, solid with the focus ---------- */
+
+.tk-field {
+  margin-top: 14px;
+}
+.tk-field-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.tk-label {
+  display: block;
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--text-muted);
+}
+.tk-line {
+  display: block;
+  width: 100%;
+  min-height: 36px;
+  margin: 0;
+  padding: 3px 0 5px;
+  border: 0;
+  border-radius: 0;
+  background: radial-gradient(circle, var(--field-line) 1.1px, transparent 1.5px) 0 100% / 6px 3px repeat-x;
+  color: var(--text);
+  font: inherit;
+  font-size: 17px;
+  line-height: 28px;
+}
+.tk-line.font-mono {
+  font-family: var(--font-code);
+  font-size: 16px;
+}
+textarea.tk-line {
+  min-height: 60px;
+  max-height: 240px;
+  padding: 0;
+  line-height: 30px;
+  resize: none;
+  field-sizing: content;
+  /* A line under every row of text, moving with it. */
+  background: radial-gradient(circle at 3px 28px, var(--field-line) 1.1px, transparent 1.5px) 0 0 / 6px 30px local;
+}
+textarea.tk-line:is([rows="3"], [rows="4"], [rows="5"]) {
+  min-height: 90px;
+}
+.tk-line::placeholder {
+  color: var(--text-muted);
+  opacity: 1;
+}
+/* `:is(input)` outranks the app's own ring on every field (app.css). */
+:is(input, textarea).tk-line:focus-visible {
+  /* Seen in a high-contrast mode, which draws no backgrounds. */
+  outline: 2px solid transparent;
+  outline-offset: 0;
+  background: linear-gradient(var(--text), var(--text)) 0 100% / 100% 2px no-repeat;
+}
+textarea.tk-line:focus-visible {
+  background:
+    linear-gradient(var(--text), var(--text)) 0 100% / 100% 2px no-repeat,
+    radial-gradient(circle at 3px 28px, var(--field-line) 1.1px, transparent 1.5px) 0 0 / 6px 30px local;
+}
+.tk-line:disabled {
+  opacity: 0.6;
+}
+.tk-hint {
+  margin: 3px 0 0;
+  font-size: 13px;
+  line-height: 1.45;
+  color: var(--text-muted);
+}
+.tk-field > .tk-hint {
+  margin-top: 5px;
+}
+.tk-problem {
+  margin: 5px 0 0;
+  font-size: 13px;
+  line-height: 1.45;
+  color: var(--text);
+}
+
+/* ---------- Checks ---------- */
+
+.tk-check {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 5px 0;
+  color: var(--text);
+  cursor: pointer;
+}
+.tk-check input {
+  appearance: none;
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 18px;
+  height: 18px;
+  margin: 2px 0 0;
+  border: 1.5px solid var(--field-line);
+  border-radius: 5px;
+  background: none;
+  cursor: inherit;
+}
+.tk-check input:checked {
+  border-color: var(--text);
+  background: var(--text);
+}
+.tk-check input:checked::after {
+  content: "";
+  width: 9px;
+  height: 5px;
+  border: solid var(--raised);
+  border-width: 0 0 2px 2px;
+  transform: translateY(-1px) rotate(-45deg);
+}
+.tk-check:has(input:disabled) {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+.tk-check-hint {
+  margin: 0 0 0 28px;
+}
+
+/* ---------- A phone ---------- */
+
+@media (max-width: 639.98px) {
+  .tk {
+    --tk-pad: 22px;
+  }
+  /* The room for a finger is above the text, which stays on its line. */
+  .tk-line:not(textarea) {
+    padding-top: 11px;
+  }
+  .tk .btn,
+  .tk-pick select,
+  :is(.tk, .onboard-openrouter) .ems-field-trigger {
+    min-height: 44px;
+  }
+  /* Smaller, and iOS zooms in on it. */
+  .tk-pick select {
+    font-size: 16px;
+  }
+  .tk-row {
+    align-items: center;
+    min-height: 44px;
+    padding: 0;
+  }
+  .tk-choice {
+    margin-top: 6px;
+  }
+  .tk-choice + .tk-choice {
+    margin-top: 0;
+  }
+  .tk-check {
+    align-items: center;
+    min-height: 44px;
+  }
+  .tk-check input {
+    margin: 0;
+  }
+}
+
+/* ---------- Opening ---------- */
+
+@media (prefers-reduced-motion: no-preference) {
+  .tk-top {
+    animation: tk-print 420ms cubic-bezier(0.16, 1, 0.3, 1);
+  }
+  .tk-stub {
+    animation: tk-stub 300ms 160ms cubic-bezier(0.16, 1, 0.3, 1) backwards;
+  }
+  .tk-sky::before {
+    animation: tk-rise 800ms cubic-bezier(0.16, 1, 0.3, 1);
+  }
+}
+@keyframes tk-print {
+  from {
+    clip-path: inset(0 0 100% 0);
+  }
+  to {
+    clip-path: inset(0);
+  }
+}
+@keyframes tk-stub {
+  from {
+    opacity: 0;
+    translate: 0 -14px;
+  }
+}
+@keyframes tk-rise {
+  from {
+    background-position-y: 130%;
+  }
+}

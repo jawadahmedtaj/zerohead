@@ -908,6 +908,7 @@ export function AgentDetailPage() {
         title={archiveAsk.title}
         body={archiveAsk.body}
         action="Archive"
+        calm
         onClose={() => setAsking(null)}
         onConfirm={async () => {
           await archiveAgent.mutateAsync({ company_id: activeCompanyId, agent_id: agent.id });
@@ -920,6 +921,7 @@ export function AgentDetailPage() {
         title={deleteAsk.title}
         body={deleteAsk.body}
         action="Delete for good"
+        calm
         onClose={() => setAsking(null)}
         onConfirm={async () => {
           await deleteAgent.mutateAsync({ company_id: activeCompanyId, agent_id: agent.id });

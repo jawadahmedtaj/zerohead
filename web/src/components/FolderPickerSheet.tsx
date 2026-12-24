@@ -11,14 +11,13 @@ import {
   FolderPlus,
   Home,
   Pencil,
-  Search,
 } from "lucide-react";
 import { useCreateDir, useListDirs } from "../api/hooks";
 import type { FsListDirsResult } from "../api/types";
 import { formatErrorMessage } from "../lib/errors";
 import { looksAbsolutePath, pathBasename, pathParent, splitBreadcrumbs } from "../lib/paths";
-import { Sheet } from "./Sheet";
-import { Button, InlineAlert, LoadingState } from "./ui";
+import { Sheet, SheetStub } from "./Sheet";
+import { Button, InlineAlert, Input, LoadingState } from "./ui";
 
 export interface FolderPickerSheetProps {
   open: boolean;
@@ -401,7 +400,7 @@ function FolderPickerBody({
   }
 
   return (
-    <div className="space-y-3" onKeyDown={handleContainerKeyDown}>
+    <div className="mt-3 space-y-3" onKeyDown={handleContainerKeyDown}>
       {fallbackNotice ? (
         <InlineAlert tone="warning">{fallbackNotice}</InlineAlert>
       ) : null}
@@ -457,7 +456,7 @@ function FolderPickerBody({
       ) : null}
 
       {/* Breadcrumb & Go-to-path bar */}
-      <div className="flex flex-wrap items-center gap-1.5">
+      <div className="flex flex-wrap items-start gap-1.5">
         <Button
           type="button"
           variant="secondary"
@@ -473,7 +472,7 @@ function FolderPickerBody({
 
         <nav
           aria-label="Current folder path"
-          className="flex min-h-11 sm:min-h-9 min-w-0 flex-1 flex-wrap items-center gap-0.5 rounded-lg border border-[var(--border)] bg-[var(--bg)] px-2 py-1"
+          className="flex min-h-11 sm:min-h-9 min-w-0 flex-1 flex-wrap items-center gap-0.5"
         >
           {breadcrumbs.map((seg, idx) => (
             <span key={seg.path} className="inline-flex min-w-0 items-center">
@@ -519,8 +518,8 @@ function FolderPickerBody({
       </div>
 
       {goToOpen ? (
-        <div className="flex flex-wrap items-center gap-2 rounded-lg border border-[var(--border)] bg-[var(--bg)] p-2">
-          <input
+        <div className="flex items-end gap-2">
+          <Input
             ref={goToInputRef}
             type="text"
             value={goToValue}
@@ -533,9 +532,9 @@ function FolderPickerBody({
             }}
             placeholder="/srv/repos"
             aria-label="Go to folder path"
-            className="min-h-11 sm:min-h-9 min-w-0 flex-1 rounded-md border border-[var(--border-strong)] bg-[var(--surface)] px-2.5 py-1 font-mono text-base sm:text-xs text-[var(--text)] placeholder:text-[var(--text-muted)]"
+            className="min-w-0 flex-1 font-mono"
           />
-          <Button type="button" size="sm" variant="primary" onClick={handleGoToSubmit}>
+          <Button type="button" size="sm" onClick={handleGoToSubmit}>
             <CornerDownLeft className="h-3.5 w-3.5" aria-hidden="true" />
             <span>Open</span>
           </Button>
@@ -555,20 +554,14 @@ function FolderPickerBody({
 
       {/* Toolbar: filter, hidden toggle, new folder */}
       <div className="flex flex-wrap items-center gap-2">
-        <div className="relative min-w-44 flex-1">
-          <Search
-            className="pointer-events-none absolute top-1/2 left-2.5 h-4 w-4 -translate-y-1/2 text-[var(--text-muted)]"
-            aria-hidden="true"
-          />
-          <input
-            type="search"
-            value={filter}
-            onChange={(e) => setFilter(e.target.value)}
-            placeholder="Filter folders…"
-            aria-label="Filter folders"
-            className="min-h-11 sm:min-h-9 w-full rounded-lg border border-[var(--border-strong)] bg-[var(--bg)] py-1.5 pr-3 pl-8 text-base sm:text-sm text-[var(--text)] placeholder:text-[var(--text-muted)]"
-          />
-        </div>
+        <Input
+          type="search"
+          value={filter}
+          onChange={(e) => setFilter(e.target.value)}
+          placeholder="Filter folders…"
+          aria-label="Filter folders"
+          className="min-w-44 flex-1 basis-0"
+        />
 
         <Button
           type="button"
@@ -606,9 +599,9 @@ function FolderPickerBody({
       </div>
 
       {newFolderOpen ? (
-        <div className="space-y-2 rounded-lg border border-[var(--border)] bg-[var(--bg)] p-2.5">
-          <div className="flex flex-wrap items-center gap-2">
-            <input
+        <div className="space-y-2">
+          <div className="flex items-end gap-2">
+            <Input
               ref={newFolderInputRef}
               type="text"
               value={newFolderName}
@@ -622,12 +615,11 @@ function FolderPickerBody({
               placeholder="New folder name"
               aria-label="New folder name"
               disabled={createDir.isPending}
-              className="min-h-11 sm:min-h-9 min-w-0 flex-1 rounded-md border border-[var(--border-strong)] bg-[var(--surface)] px-2.5 py-1 text-base sm:text-sm text-[var(--text)] placeholder:text-[var(--text-muted)]"
+              className="min-w-0 flex-1"
             />
             <Button
               type="button"
               size="sm"
-              variant="primary"
               disabled={createDir.isPending || !newFolderName.trim()}
               onClick={() => void handleCreateFolder()}
             >
@@ -655,7 +647,7 @@ function FolderPickerBody({
         ref={listRef}
         role="listbox"
         aria-label="Folders"
-        className="max-h-72 min-h-48 overflow-y-auto rounded-lg border border-[var(--border)] bg-[var(--bg)]"
+        className="max-h-64 min-h-44 overflow-y-auto border-y border-[var(--border)]"
       >
         {listQuery.isLoading && !data ? (
           <LoadingState label="Loading folders…" />
@@ -729,35 +721,29 @@ function FolderPickerBody({
         </p>
       ) : null}
 
-      {/* Footer */}
-      <div className="flex flex-col gap-3 border-t border-[var(--border)] pt-3 sm:flex-row sm:items-center sm:justify-between">
-        <div className="flex min-w-0 items-center gap-2">
-          <span
-            className="truncate font-mono text-xs text-[var(--text-secondary)]"
-            title={displayPath}
-          >
-            {displayPath ?? "…"}
-          </span>
-          {data?.current_is_git_repo ? (
-            <span className="shrink-0 rounded border border-[var(--border)] bg-[var(--surface-subtle)] px-1.5 py-0.5 text-[11px] text-[var(--text-secondary)]">
-              Git repository
-            </span>
-          ) : null}
-        </div>
-        <div className="flex shrink-0 justify-end gap-2">
-          <Button type="button" variant="ghost" onClick={() => onOpenChange(false)}>
+      <p className="flex min-w-0 items-center gap-2">
+        <span className="min-w-0 font-mono text-[13px]" title={displayPath}>
+          {displayPath ?? "…"}
+        </span>
+        {data?.current_is_git_repo ? (
+          <span className="shrink-0 text-[13px] text-[var(--text-muted)]">Git repository</span>
+        ) : null}
+      </p>
+      <SheetStub
+        out={
+          <Button variant="ghost" onClick={() => onOpenChange(false)}>
             Cancel
           </Button>
-          <Button
-            type="button"
-            variant="primary"
-            disabled={!data?.current || listQuery.isError}
-            onClick={handleConfirmSelection}
-          >
-            Select this folder
-          </Button>
-        </div>
-      </div>
+        }
+      >
+        <Button
+          variant="primary"
+          disabled={!data?.current || listQuery.isError}
+          onClick={handleConfirmSelection}
+        >
+          Select this folder
+        </Button>
+      </SheetStub>
     </div>
   );
 }

@@ -76,7 +76,7 @@ for (const vp of VIEWPORTS) {
       // New routine: the browser's zone to start with, Ada chosen, every weekday at 09:00.
       await main.getByRole("button", { name: "New routine" }).click();
       const sheet = page.getByRole("dialog", { name: "New routine" });
-      await sheet.getByLabel("Title").fill("Morning check");
+      await sheet.getByLabel("Title", { exact: true }).fill("Morning check");
       await sheet.getByLabel("What to do").fill("Read new support email and list what needs me.");
       await expect(sheet.getByLabel("Time zone")).toHaveValue(ZONE);
       await expect(sheet.getByLabel("How often")).toHaveValue("weekdays");
@@ -128,7 +128,7 @@ for (const vp of VIEWPORTS) {
       // A second press is refused by the same rules (open, or within the hour) and makes nothing.
       await main.getByRole("button", { name: "Run now" }).click();
       await page.getByRole("dialog").getByRole("button", { name: "Make the task" }).click();
-      await expect(page.getByRole("dialog").getByText(/still open|less than an hour/)).toBeVisible();
+      await expect(page.getByRole("dialog").getByRole("alert").getByText(/still open|less than an hour/)).toBeVisible();
       await shoot(page, vp, "routine-run-refused");
       await page.getByRole("dialog").getByRole("button", { name: "Go back" }).click();
       await expect(made).toHaveCount(1);

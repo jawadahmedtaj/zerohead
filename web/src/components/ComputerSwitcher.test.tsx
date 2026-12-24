@@ -837,7 +837,7 @@ describe("ComputerSwitcher, switching isolation, Settings, and remote guards", (
     expect(view.state.localCalls.filter((c) => c.method === "remotes.add_by_code")).toHaveLength(1);
 
     // Close the sheet and reopen it while the first RPC is still in flight.
-    await user.click(within(dialog).getByRole("button", { name: "Close" }));
+    await user.click(within(dialog).getByRole("button", { name: "Cancel" }));
     await waitFor(() => expect(screen.queryByRole("dialog", { name: /Add a computer/i })).toBeNull());
     await user.click(within(card).getByRole("button", { name: /Add a computer/i }));
     const reopened = await screen.findByRole("dialog", { name: /Add a computer/i });
@@ -902,7 +902,7 @@ describe("ComputerSwitcher, switching isolation, Settings, and remote guards", (
     expect(view.state.localCalls.filter((c) => c.method === "remotes.rename")).toHaveLength(1);
 
     // Close and reopen Rename while still in flight
-    await user.click(within(renameDialog).getByRole("button", { name: "Close" }));
+    await user.click(within(renameDialog).getByRole("button", { name: "Cancel" }));
     await waitFor(() => expect(screen.queryByRole("dialog", { name: /Rename computer/i })).toBeNull());
     await user.click(within(card).getByRole("button", { name: /Rename/i }));
     const reopenedRename = await screen.findByRole("dialog", { name: /Rename computer/i });

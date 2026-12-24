@@ -450,6 +450,7 @@ export function RunDetailPage() {
         title={`Stop ${agentName}'s run?`}
         body="It ends now. What it changed so far stays."
         action="Stop the run"
+        calm
         onConfirm={async () => {
           await cancelRun.mutateAsync({ company_id: companyId, run_id: run.id });
           setStopping(false);

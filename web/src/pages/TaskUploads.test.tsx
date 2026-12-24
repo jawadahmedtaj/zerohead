@@ -254,7 +254,7 @@ describe("Owner attachments", () => {
     choose("Attach photos or videos", image);
     await user.click(screen.getByRole("button", { name: "Create task" }));
     const dialog = screen.getByRole("dialog");
-    expect(within(dialog).getByRole("button", { name: "Close" })).toBeDisabled();
+    expect(within(dialog).getByRole("button", { name: "Cancel" })).toBeDisabled();
     await user.keyboard("{Escape}");
     fireEvent.pointerDown(dialog.previousElementSibling!, { button: 0 });
     expect(dialog).toBeInTheDocument();
@@ -275,7 +275,7 @@ describe("Owner attachments", () => {
     await user.click(screen.getByRole("button", { name: "Create task" }));
     await waitFor(() => expect(calls.some(({ method }) => method === "tasks.create")).toBe(true));
     await user.keyboard("{Escape}");
-    expect(within(screen.getByRole("dialog")).getByRole("button", { name: "Close" })).toBeDisabled();
+    expect(within(screen.getByRole("dialog")).getByRole("button", { name: "Cancel" })).toBeDisabled();
   });
 
   it.each(["/tasks/task", "/create", "/comments"])("hides pickers on level 51 at %s", async (entry) => {

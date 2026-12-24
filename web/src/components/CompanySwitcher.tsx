@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useId, useState } from "react";
 import type { FormEvent } from "react";
 import * as DropdownMenu from "@radix-ui/react-dropdown-menu";
 import { Check, ChevronsUpDown, Pencil, Plus } from "lucide-react";
@@ -11,7 +11,7 @@ import { formatErrorMessage } from "../lib/errors";
 import { listRouteForDetailPath } from "../lib/routes";
 import { useSwitchCompany } from "../lib/useSwitchCompany";
 import { NewCompanyFlow } from "./NewCompanyFlow";
-import { Sheet } from "./Sheet";
+import { Sheet, SheetStub } from "./Sheet";
 import { useUnsavedGuard } from "./UnsavedGuard";
 import { Button, Field, Input } from "./ui";
 
@@ -39,6 +39,7 @@ export function CompanySwitcher({ companies }: { companies: Company[] }) {
   const [renameOpen, setRenameOpen] = useState(false);
   const [renameValue, setRenameValue] = useState("");
   const [renameError, setRenameError] = useState<string | null>(null);
+  const renameFormId = useId();
 
   function selectCompany(companyId: CompanyId) {
     if (companyId === activeCompanyId) return;
@@ -98,6 +99,10 @@ export function CompanySwitcher({ companies }: { companies: Company[] }) {
           <DropdownMenu.Content
             align="start"
             sideOffset={6}
+            // A dialog opened from here has the focus, and gives it back to the button.
+            onCloseAutoFocus={(e) => {
+              if (createOpen || renameOpen) e.preventDefault();
+            }}
             className="z-50 min-w-[220px] max-w-[90vw] rounded-xl border border-[var(--border)] bg-[var(--surface)] p-1.5 shadow-lg"
           >
             <DropdownMenu.Label className="px-2 py-1 text-xs font-medium text-[var(--text-muted)]">
@@ -176,7 +181,7 @@ export function CompanySwitcher({ companies }: { companies: Company[] }) {
         onOpenChange={setRenameOpen}
         title="Rename company"
       >
-        <form onSubmit={handleRename} className="space-y-4">
+        <form id={renameFormId} onSubmit={handleRename}>
           <Field label="Company name" htmlFor="rename-company-name" error={renameError}>
             <Input
               id="rename-company-name"
@@ -185,18 +190,17 @@ export function CompanySwitcher({ companies }: { companies: Company[] }) {
               autoFocus
             />
           </Field>
-          <div className="flex justify-end gap-2">
-            <Button variant="ghost" onClick={() => setRenameOpen(false)}>
-              Cancel
-            </Button>
-            <Button
-              type="submit"
-              variant="primary"
-              disabled={updateCompany.isPending}
-            >
+          <SheetStub
+            out={
+              <Button variant="ghost" onClick={() => setRenameOpen(false)}>
+                Cancel
+              </Button>
+            }
+          >
+            <Button type="submit" form={renameFormId} variant="primary" disabled={updateCompany.isPending}>
               {updateCompany.isPending ? "Saving…" : "Save name"}
             </Button>
-          </div>
+          </SheetStub>
         </form>
       </Sheet>
     </>

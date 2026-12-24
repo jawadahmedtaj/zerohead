@@ -74,7 +74,7 @@ for (const vp of VIEWPORTS) {
       await shoot(page, vp, "hire-home");
 
       await needs.getByRole("button", { name: "Approve" }).click();
-      const dialog = page.getByRole("dialog", { name: "Approve this request?" });
+      const dialog = page.getByRole("dialog", { name: "Hire Bo" });
       const card = dialog.getByTestId("hire-request");
       await expect(card).toContainText("Tester");
       await expect(card).toContainText("Claude Code");

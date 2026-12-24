@@ -568,6 +568,9 @@ describe("Budgets screen", () => {
 
     await user.click(within(dialog).getByRole("button", { name: "Remove budget" }));
     expect(calls.some((c) => c.method === "budgets.delete")).toBe(false);
+    expect(within(dialog).getByRole("button", { name: "Confirm remove" })).toHaveAccessibleDescription(
+      /^This removes the monthly limit on what the whole company may spend\./,
+    );
     await user.click(within(dialog).getByRole("button", { name: "Confirm remove" }));
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     expect(calls.find((c) => c.method === "budgets.delete")!.params).toEqual({

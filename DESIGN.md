@@ -8,6 +8,8 @@ colors:
   pine-current: "#29574c"
   pine-water: "#8cd7be"
   pine-light: "#ffce91"
+  pine-sky: "#e9efe0"
+  pine-sky-calm: "#8fa79d"
   sun: "#e85a30"
   editorial: "#ffb294"
   light-editorial: "#a13a1e"
@@ -243,7 +245,7 @@ Keep controls and panels flat. Separate them with thin lines or one step of surf
 ## Shapes
 
 - Controls (buttons, nav items, filters): 7 px corners.
-- Cards: 8 px. The write box: 10 px.
+- Cards: 8 px. The write box and dialogs: 10 px.
 - **Agents are the only round things**: their faces are circles. Status dots are small circles too.
 - The mark is two peaks holding a dot.
 
@@ -262,7 +264,24 @@ A card is a thing that needs the owner: a sentence with the agent's name in bold
 
 ### Inputs / Fields
 
-The write box: raised surface, a `field-line` border (at least 3:1 against the page), 10 px corners, docked at the bottom. On focus it gets a 2 px ring in the text colour. Placeholder text in the quietest text colour.
+On a page, the write box: raised surface, a `field-line` border (at least 3:1 against the page), 10 px corners, docked at the bottom. On focus it gets a 2 px ring in the text colour. Placeholder text in the quietest text colour.
+
+In a dialog and in the New agent steps a field has no box. Its text stands on a dotted `field-line`, and the focus makes that line solid in the text colour. A choice is a line like the dialog's facts: its name, a dotted leader, the word, and the arrow directly after it. The whole line opens the list.
+
+### Dialogs
+
+Every dialog is one ticket (`web/src/components/Sheet.tsx`, `ticket.tsx`, `web/src/styles/ticket.css`), 430 px wide, or 560 px for browsing. From the top: the ridge, a Newsreader title at 27 px, what it is about, a dotted tear line with a round notch at each edge, and the decision on the stub.
+
+- **Paper:** Classic uses the theme's own raised surface, with the ridge toned by `--ridge-filter`. Alpine uses pine in light and dark, with the ridge in colour under `pine-sky`.
+- **The picture follows the stakes:** tall for the first start, normal for most, lower and without the sun for stopping, deleting, removing, archiving, revoking or discarding (in Alpine also greyed, under `pine-sky-calm`). It shrinks on a short screen and goes when a keyboard is open.
+- **An approval** has the agent's own words as its title, and under it, in the app's words, what kind of request it is.
+- **Facts** are lines: label, dotted leader, value. A sentence goes under its label.
+- **The stub** has the way out on the left, then other actions, then the main button on the right. There is no close button in a corner. A destructive action is an outline button. Why something failed is said above the buttons.
+- A long form scrolls between the picture and the stub, so the buttons stay in view. On a phone it is the same centred ticket with 44 px targets, and a second action is the last line above the tear.
+- A question starts with the focus on its way out, a form on its first field. Closing gives the focus back to what opened it.
+- It opens from the top in under half a second, and at once with reduced motion.
+
+The Ctrl/Cmd+K bar, the model picker and menus are not dialogs and keep their own look.
 
 ### Navigation
 

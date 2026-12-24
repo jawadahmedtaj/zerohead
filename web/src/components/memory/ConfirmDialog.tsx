@@ -1,5 +1,5 @@
-import { Sheet } from "../Sheet";
-import { Button, InlineAlert } from "../ui";
+import { Sheet, SheetStub } from "../Sheet";
+import { Button } from "../ui";
 
 export interface ConfirmDialogProps {
   open: boolean;
@@ -33,29 +33,21 @@ export function ConfirmDialog({
         if (!busy) onOpenChange(next);
       }}
       title={title}
+      tone={confirmVariant === "danger" ? "calm" : "normal"}
     >
-      <div className="space-y-4">
-        <p className="text-sm leading-relaxed text-[var(--text-secondary)]">
-          {description}
-        </p>
-        {error ? <InlineAlert>{error}</InlineAlert> : null}
-        <div className="flex flex-wrap justify-end gap-2 pt-1">
-          <Button
-            variant="ghost"
-            disabled={busy}
-            onClick={() => onOpenChange(false)}
-          >
+      <p className="tk-say">{description}</p>
+      <SheetStub
+        error={error}
+        out={
+          <Button variant="ghost" autoFocus disabled={busy} onClick={() => onOpenChange(false)}>
             {cancelLabel}
           </Button>
-          <Button
-            variant={confirmVariant}
-            disabled={busy}
-            onClick={() => void onConfirm()}
-          >
-            {confirmLabel}
-          </Button>
-        </div>
-      </div>
+        }
+      >
+        <Button variant={confirmVariant} disabled={busy} onClick={() => void onConfirm()}>
+          {confirmLabel}
+        </Button>
+      </SheetStub>
     </Sheet>
   );
 }

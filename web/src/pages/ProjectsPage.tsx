@@ -14,13 +14,13 @@ import { useApi } from "../api/provider";
 import { hasFolderPicker, hasWorktrees } from "../api/serverInfo";
 import type { JsonValue, Project, SandboxMode, WorkspaceMode } from "../api/types";
 import { FolderPickerSheet } from "../components/FolderPickerSheet";
-import { Sheet } from "../components/Sheet";
+import { Sheet, SheetStub } from "../components/Sheet";
+import { PickRow } from "../components/ticket";
 import {
   Button,
   EmptyState,
   ErrorState,
   Field,
-  InlineAlert,
   Input,
   LoadingState,
   OfflineState,
@@ -373,7 +373,7 @@ export function ProjectsPage() {
         title={editing ? `Edit ${editing.name}` : "New project"}
         description="Agents run inside this folder whenever a task belongs to the project."
       >
-        <form onSubmit={handleSubmit} className="space-y-4">
+        <form id="project-form" onSubmit={handleSubmit}>
           <Field label="Name" htmlFor="project-name">
             <Input
               id="project-name"
@@ -394,65 +394,51 @@ export function ProjectsPage() {
                 : "Must be an absolute path on the machine running zerohead (e.g. /home/you/projects/app or C:\\dev\\app)."
             }
           >
-            <div className="flex flex-wrap sm:flex-nowrap gap-2">
-              <Input
-                id="project-path"
-                placeholder="/home/user/projects/my-app"
-                className="min-w-44 flex-1 font-mono"
-                value={path}
-                onChange={(e) => setPath(e.target.value)}
-                onBlur={() => void handleInspectFolder()}
-                disabled={submitting}
-              />
-              {pickerSupported ? (
-                <Button
-                  type="button"
-                  size="md"
-                  variant="secondary"
-                  className="min-h-11 shrink-0"
-                  disabled={submitting}
-                  onClick={() => setPickerOpen(true)}
-                >
-                  <FolderOpen className="h-4 w-4" aria-hidden="true" />
-                  <span>Browse…</span>
-                </Button>
-              ) : null}
-              {worktreesSupported && !localOnlyBlocked ? (
-                <Button
-                  type="button"
-                  size="md"
-                  variant="secondary"
-                  className="min-h-11 shrink-0"
-                  disabled={inspectGit.isPending || !path.trim()}
-                  onClick={() => void handleInspectFolder()}
-                >
-                  Check folder
-                </Button>
-              ) : null}
-            </div>
+            <Input
+              id="project-path"
+              placeholder="/home/user/projects/my-app"
+              className="font-mono"
+              value={path}
+              onChange={(e) => setPath(e.target.value)}
+              onBlur={() => void handleInspectFolder()}
+              disabled={submitting}
+            />
+            {pickerSupported || (worktreesSupported && !localOnlyBlocked) ? (
+              <div className="mt-2.5 flex flex-wrap gap-2">
+                {pickerSupported ? (
+                  <Button disabled={submitting} onClick={() => setPickerOpen(true)}>
+                    <FolderOpen className="h-4 w-4" aria-hidden="true" />
+                    <span>Browse…</span>
+                  </Button>
+                ) : null}
+                {worktreesSupported && !localOnlyBlocked ? (
+                  <Button
+                    disabled={inspectGit.isPending || !path.trim()}
+                    onClick={() => void handleInspectFolder()}
+                  >
+                    Check folder
+                  </Button>
+                ) : null}
+              </div>
+            ) : null}
             {gitHint ? (
-              <p className="mt-1 text-xs text-[var(--text-secondary)]">{gitHint}</p>
+              <p className="mt-1.5 text-[13px] text-[var(--text-secondary)]">{gitHint}</p>
             ) : null}
           </Field>
 
           {worktreesSupported ? (
             <>
-              <Field
+              <PickRow
                 label="Workspace mode"
-                htmlFor="project-workspace-mode"
+                id="project-workspace-mode"
                 hint="Worktree gives every task its own git branch and folder so parallel agents never collide."
+                value={workspaceMode}
+                onChange={(e) => setWorkspaceMode(e.target.value as WorkspaceMode)}
+                disabled={submitting}
               >
-                <select
-                  id="project-workspace-mode"
-                  value={workspaceMode}
-                  onChange={(e) => setWorkspaceMode(e.target.value as WorkspaceMode)}
-                  disabled={submitting}
-                  className="w-full rounded-lg border border-[var(--field-line)] bg-[var(--bg)] px-3 py-2 text-sm text-[var(--text)]"
-                >
-                  <option value="worktree">Worktree (isolated per task)</option>
-                  <option value="in_place">In place (shared folder)</option>
-                </select>
-              </Field>
+                <option value="worktree">Worktree (isolated per task)</option>
+                <option value="in_place">In place (shared folder)</option>
+              </PickRow>
 
               {workspaceMode === "worktree" ? (
                 <Field
@@ -471,25 +457,23 @@ export function ProjectsPage() {
                 </Field>
               ) : null}
 
-              <Field label="Environment" htmlFor="project-sandbox-mode">
-                <select
-                  id="project-sandbox-mode"
-                  value={sandboxMode}
-                  onChange={(e) => {
-                    setSandboxMode(e.target.value as SandboxMode);
-                    setEnvCheckMsg(null);
-                  }}
-                  disabled={submitting}
-                  className="w-full rounded-lg border border-[var(--field-line)] bg-[var(--bg)] px-3 py-2 text-sm text-[var(--text)]"
-                >
-                  <option value="local">This computer</option>
-                  <option value="docker">Docker container</option>
-                  <option value="ssh">SSH machine</option>
-                </select>
-              </Field>
+              <PickRow
+                label="Environment"
+                id="project-sandbox-mode"
+                value={sandboxMode}
+                onChange={(e) => {
+                  setSandboxMode(e.target.value as SandboxMode);
+                  setEnvCheckMsg(null);
+                }}
+                disabled={submitting}
+              >
+                <option value="local">This computer</option>
+                <option value="docker">Docker container</option>
+                <option value="ssh">SSH machine</option>
+              </PickRow>
 
               {sandboxMode === "docker" ? (
-                <div className="space-y-3 rounded-lg border border-[var(--line)] p-3">
+                <div>
                   <Field label="Container image" htmlFor="docker-image">
                     <Input
                       id="docker-image"
@@ -499,23 +483,21 @@ export function ProjectsPage() {
                       disabled={submitting}
                     />
                   </Field>
-                  <Field label="Network" htmlFor="docker-network">
-                    <select
-                      id="docker-network"
-                      value={dockerNetwork}
-                      onChange={(e) => setDockerNetwork(e.target.value)}
-                      disabled={submitting}
-                      className="w-full rounded-lg border border-[var(--field-line)] bg-[var(--bg)] px-3 py-2 text-sm text-[var(--text)]"
-                    >
-                      <option value="bridge">Bridge (API access)</option>
-                      <option value="none">None (offline / local model)</option>
-                    </select>
-                  </Field>
+                  <PickRow
+                    label="Network"
+                    id="docker-network"
+                    value={dockerNetwork}
+                    onChange={(e) => setDockerNetwork(e.target.value)}
+                    disabled={submitting}
+                  >
+                    <option value="bridge">Bridge (API access)</option>
+                    <option value="none">None (offline / local model)</option>
+                  </PickRow>
                 </div>
               ) : null}
 
               {sandboxMode === "ssh" ? (
-                <div className="space-y-3 rounded-lg border border-[var(--line)] p-3">
+                <div>
                   <Field label="SSH host" htmlFor="ssh-host">
                     <Input
                       id="ssh-host"
@@ -550,7 +532,7 @@ export function ProjectsPage() {
               ) : null}
 
               {sandboxMode !== "local" && !localOnlyBlocked ? (
-                <div className="flex flex-wrap items-center gap-2">
+                <div className="mt-3.5 flex flex-wrap items-center gap-2">
                   <Button
                     type="button"
                     size="sm"
@@ -561,31 +543,29 @@ export function ProjectsPage() {
                     {checkEnvironment.isPending ? "Checking…" : "Test connection"}
                   </Button>
                   {envCheckMsg ? (
-                    <span className="text-xs text-[var(--text-secondary)]">{envCheckMsg}</span>
+                    <span className="text-[13px] text-[var(--text-secondary)]">{envCheckMsg}</span>
                   ) : null}
                 </div>
               ) : null}
             </>
           ) : null}
 
-          {formError ? <InlineAlert>{formError}</InlineAlert> : null}
-
-          <div className="flex justify-end gap-2 pt-2">
-            <Button
-              variant="ghost"
-              onClick={() => setSheetOpen(false)}
-              disabled={submitting}
-            >
-              Cancel
-            </Button>
-            <Button type="submit" variant="primary" disabled={submitting}>
+          <SheetStub
+            error={formError}
+            out={
+              <Button variant="ghost" onClick={() => setSheetOpen(false)} disabled={submitting}>
+                Cancel
+              </Button>
+            }
+          >
+            <Button type="submit" form="project-form" variant="primary" disabled={submitting}>
               {submitting
                 ? "Saving…"
                 : editing
                   ? "Save project"
                   : "Create project"}
             </Button>
-          </div>
+          </SheetStub>
         </form>
       </Sheet>
 

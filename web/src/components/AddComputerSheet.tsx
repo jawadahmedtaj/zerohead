@@ -1,11 +1,11 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import type { FormEvent, KeyboardEvent } from "react";
 import { KeyRound, Loader2 } from "lucide-react";
 import { useApi } from "../api/provider";
 import type { RemoteComputer } from "../api/types";
 import { formatErrorMessage } from "../lib/errors";
-import { Sheet } from "./Sheet";
-import { Button, Field, InlineAlert, Input } from "./ui";
+import { Sheet, SheetStub } from "./Sheet";
+import { Button, Field, Input } from "./ui";
 
 export interface AddComputerSheetProps {
   open: boolean;
@@ -24,6 +24,7 @@ export function AddComputerSheet({ open, onOpenChange, onAdded }: AddComputerShe
   const [name, setName] = useState("");
   const [busy, setBusy] = useState(false);
   const submittingRef = useRef(false);
+  const formId = useId();
   // Bumped each time the sheet closes: an add that finishes for a sheet since dismissed completes
   // (the list is already updated) but must not call `onAdded` or close a reopened sheet.
   const dismissalsRef = useRef(0);
@@ -90,11 +91,7 @@ export function AddComputerSheet({ open, onOpenChange, onAdded }: AddComputerShe
       title="Add a computer"
       description="On the other computer, open zerohead, go to Settings → Pair a device, and enter the code it shows."
     >
-      <form
-        onSubmit={(event) => void handleSubmit(event)}
-        onKeyDown={handleKeyDown}
-        className="space-y-4"
-      >
+      <form id={formId} onSubmit={(event) => void handleSubmit(event)} onKeyDown={handleKeyDown}>
         <Field label="Pairing code" htmlFor="add-computer-code">
           <Input
             id="add-computer-code"
@@ -107,7 +104,7 @@ export function AddComputerSheet({ open, onOpenChange, onAdded }: AddComputerShe
             spellCheck={false}
             maxLength={32}
             placeholder="ABCDE-FGHJK"
-            className="font-mono text-base tracking-wider uppercase"
+            className="font-mono tracking-wider uppercase"
             disabled={busy}
             autoFocus
           />
@@ -128,13 +125,16 @@ export function AddComputerSheet({ open, onOpenChange, onAdded }: AddComputerShe
           />
         </Field>
 
-        {error ? <InlineAlert>{error}</InlineAlert> : null}
-
-        <div className="flex justify-end gap-2">
-          <Button variant="ghost" onClick={() => handleOpenChange(false)} disabled={busy}>
-            Cancel
-          </Button>
-          <Button type="submit" variant="primary" disabled={busy}>
+        <SheetStub
+          error={error}
+          // It also closes while the code is on its way: the computer is added all the same.
+          out={
+            <Button variant="ghost" onClick={() => handleOpenChange(false)}>
+              Cancel
+            </Button>
+          }
+        >
+          <Button type="submit" form={formId} variant="primary" disabled={busy}>
             {busy ? (
               <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
             ) : (
@@ -142,7 +142,7 @@ export function AddComputerSheet({ open, onOpenChange, onAdded }: AddComputerShe
             )}
             {busy ? "Adding…" : "Add computer"}
           </Button>
-        </div>
+        </SheetStub>
       </form>
     </Sheet>
   );

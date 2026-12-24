@@ -586,6 +586,7 @@ export function SkillDetailPage() {
         title="Delete personal skill?"
         body={skill.summary.name}
         action="Delete skill"
+        calm
         onClose={() => setDeleting(false)}
         onConfirm={async () => {
           try {
@@ -606,6 +607,7 @@ export function SkillDetailPage() {
             : ""
         }
         action="Undo change"
+        calm
         onConfirm={async () => {
           if (undoTarget) {
             await handleUndo(undoTarget.id);

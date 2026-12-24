@@ -43,7 +43,7 @@ async function giveTaskFromHome(page: Page, size: Size, title: string) {
   await box.fill(title);
   await box.press("Enter");
   await expect(page.getByRole("dialog", { name: "New task" })).toBeHidden();
-  await expect(page.locator(".home-dock").getByRole("status")).toContainText("given to Ada.");
+  await expect(page.locator(".home-dock .dock-note")).toContainText("given to Ada.");
 }
 
 /** Light, then dark, screenshots of what is on screen, with the layout checked in each. */
@@ -94,7 +94,7 @@ for (const size of SIZES) {
       await page.getByRole("button", { name: "Add details" }).click();
       const detailsDialog = page.getByRole("dialog", { name: "New task" });
       await expect(detailsDialog).toBeVisible();
-      await expect(detailsDialog.getByLabel("Title")).toHaveValue("Draft for details");
+      await expect(detailsDialog.getByLabel("Title", { exact: true })).toHaveValue("Draft for details");
       await page.keyboard.press("Escape");
       await expect(detailsDialog).toBeHidden();
       await draftBox.fill("");
@@ -194,7 +194,7 @@ for (const size of SIZES) {
       await shoot(page, size, "home-needs");
 
       await needs.getByRole("button", { name: "Approve" }).click();
-      const dialog = page.getByRole("dialog", { name: "Approve this request?" });
+      const dialog = page.getByRole("dialog", { name: "Run the database migration" });
       await expect(dialog.getByRole("button", { name: "Confirm approval" })).toBeVisible();
       await dialog.getByRole("button", { name: "Back" }).click();
       await expect(dialog.getByRole("button", { name: "Reject" })).toBeVisible();
