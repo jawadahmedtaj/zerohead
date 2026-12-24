@@ -118,15 +118,18 @@ export function botName(bot: BotRow, when: string): string {
 
 const DAY_MS = 86_400_000;
 
+/** "9:41", as the mockup writes a time. */
+export function clockWords(at: number): string {
+  return new Date(at).toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" }).replace(/^0/, "");
+}
+
 /** "9:41" today, "Tue" within a week, then "12 Dec", with the year when it is another one. */
 export function whenWords(at: number | null | undefined, now: number): string {
   if (!at) return "";
   const date = new Date(at);
   const today = new Date(now);
   const midnight = new Date(today.getFullYear(), today.getMonth(), today.getDate());
-  if (at >= midnight.getTime()) {
-    return date.toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" }).replace(/^0/, "");
-  }
+  if (at >= midnight.getTime()) return clockWords(at);
   if (at >= midnight.getTime() - 6 * DAY_MS) return date.toLocaleDateString("en-GB", { weekday: "short" });
   const year = date.getFullYear() === today.getFullYear() ? undefined : "numeric";
   return date.toLocaleDateString("en-GB", { day: "numeric", month: "short", year });

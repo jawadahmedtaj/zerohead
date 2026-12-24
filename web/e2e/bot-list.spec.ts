@@ -1,10 +1,5 @@
-import fs from "node:fs";
-import http from "node:http";
-import os from "node:os";
-import path from "node:path";
-import { fileURLToPath } from "node:url";
 import { expect, test, type Locator, type Page } from "@playwright/test";
-import { build } from "vite";
+import { doubleText, serveBotsSite, type BotsSite } from "./botsSite";
 import { installLoopbackConnectCspSimulation } from "./connectCsp";
 import {
   APPEARANCES,
@@ -21,54 +16,16 @@ import {
  * hosted app's policy. It builds that page itself and needs no zerohead server.
  */
 
-const TYPES: Record<string, string> = {
-  ".html": "text/html",
-  ".js": "text/javascript",
-  ".css": "text/css",
-  ".svg": "image/svg+xml",
-  ".webp": "image/webp",
-  ".woff2": "font/woff2",
-};
-
-let site = "";
-let server: http.Server;
-let baseUrl = "";
-
+let site: BotsSite;
 test.beforeAll(async () => {
-  site = fs.mkdtempSync(path.join(os.tmpdir(), "zerohead-bots-page-"));
-  await build({
-    configFile: fileURLToPath(new URL("bots/vite.config.ts", import.meta.url)),
-    build: { outDir: site, emptyOutDir: true },
-    logLevel: "warn",
-  });
-  server = http.createServer((request, response) => {
-    const name = decodeURIComponent(new URL(request.url!, "http://localhost").pathname);
-    const file = path.join(site, name.endsWith("/") ? `${name}index.html` : name);
-    if (!file.startsWith(site) || !fs.existsSync(file)) {
-      response.writeHead(404).end();
-      return;
-    }
-    response.writeHead(200, { "content-type": TYPES[path.extname(file)] ?? "application/octet-stream" });
-    fs.createReadStream(file).pipe(response);
-  });
-  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
-  baseUrl = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+  site = await serveBotsSite();
 });
-
-test.afterAll(() => {
-  server?.close();
-  fs.rmSync(site, { recursive: true, force: true });
-});
+test.afterAll(() => site?.close());
 
 const rail = (page: Page) => page.getByRole("navigation", { name: "Chats" });
 const panel = (page: Page) => page.getByRole("complementary");
 
-async function open(page: Page, query: string) {
-  await page.goto(`${baseUrl}/e2e/bots/?${query}`);
-  // Not by its role: an open sheet hides the page behind it from the accessibility tree.
-  await expect(page.locator(".page")).toBeVisible();
-  await page.evaluate(() => document.fonts.ready);
-}
+const open = (page: Page, query: string) => site.open(page, query);
 
 /** Nothing wider than the window or its own list, and every row keeps its time and its word. */
 async function assertNothingCut(page: Page, name: string) {
@@ -118,8 +75,8 @@ for (const vp of VIEWPORTS) {
     });
     const page = await context.newPage();
     const watch = watchPage(page);
-    watch.setAllowedHost(new URL(baseUrl).host);
-    const csp = await installLoopbackConnectCspSimulation(page, path.join(site, "e2e/bots"), baseUrl);
+    watch.setAllowedHost(new URL(site.baseUrl).host);
+    const csp = await installLoopbackConnectCspSimulation(page, site.pageDir, site.baseUrl);
     await open(page, "scene=list");
 
     for (const look of APPEARANCES) {
@@ -197,11 +154,7 @@ for (const vp of VIEWPORTS) {
     const page = await context.newPage();
     for (const query of ["scene=many", "scene=many&panel", "scene=list&sheet=tools"]) {
       await open(page, query);
-      // As a browser that enlarges only text: every size is read before any is changed.
-      await page.evaluate(() => {
-        const all = [...document.querySelectorAll<HTMLElement>("body *")].map((el) => [el, parseFloat(getComputedStyle(el).fontSize)] as const);
-        for (const [el, size] of all) if (!(el instanceof SVGElement)) el.style.fontSize = `${size * 2}px`;
-      });
+      await doubleText(page);
       await assertNothingCut(page, `${query} at 200 percent`);
       const over = await page.locator(".thread-row:visible, .bot-row:visible, .panel-row:visible").evaluateAll((rows) =>
         rows.filter((row) => row.scrollHeight > row.clientHeight + 1).map((row) => row.textContent),

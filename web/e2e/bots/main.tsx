@@ -2,6 +2,7 @@ import { StrictMode, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { MemoryRouter } from "react-router";
 import { BotPanel } from "../../src/components/bots/BotPanel";
+import { ChatSearch } from "../../src/components/bots/ChatSearch";
 import { BotRail } from "../../src/components/bots/BotRail";
 import { NewBotSheet } from "../../src/components/bots/NewBotSheet";
 import type { Loadable, RailPlace } from "../../src/components/bots/types";
@@ -20,13 +21,15 @@ import {
   TOOLS,
   WORK,
 } from "../../src/test/bots";
+import { HITS } from "../../src/test/botChat";
 import "../../src/styles/app.css";
+import { TestChat } from "./chat";
 import "./page.css";
 
 /*
  * The parts of Chats with made-up data, for the browser test and for looking at them. The address
  * says what to show: ?scene=list | many | empty | loading | failed, and &panel, &sheet=tools | none |
- * failed | loading, and &state= the agents' state. It is not part of the app.
+ * failed | loading, and &state= the agents' state. &chat= opens a chat beside the list (chat.tsx). It is not part of the app.
  */
 
 const nonce = document.querySelector('meta[name="csp-nonce"]')?.getAttribute("content");
@@ -54,8 +57,9 @@ function Page() {
   const [sheet, setSheet] = useState(params.has("sheet"));
   const bots = many ? MANY_BOTS : BOTS;
   const tools = params.get("sheet");
+  const hits = params.get("hits");
   return (
-    <main className="page" data-panel={panel || undefined}>
+    <main className="page" data-panel={panel || undefined} data-chat={params.get("chat") || undefined}>
       <BotRail
         bots={scene === "list" || many ? bots : []}
         state={scene === "loading" || scene === "failed" ? scene : undefined}
@@ -66,6 +70,18 @@ function Page() {
         onView={() => {}}
         search={search}
         onSearch={setSearch}
+        searchResults={
+          hits ? (
+            <ChatSearch
+              search={search}
+              hits={hits === "loading" || hits === "failed" ? hits : hits === "none" ? [] : HITS}
+              now={NOW}
+              link={(hit) => ({ href: `#${hit.task_id}/${hit.seq}` })}
+              onRetry={() => {}}
+              more={{ loading: false, onLoad: () => {} }}
+            />
+          ) : undefined
+        }
         onNewBot={() => setSheet(true)}
         needsYou={scene === "empty" ? 0 : 5}
         companies={[{ id: "acme", name: "Acme" }, { id: "personal", name: "Personal" }]}
@@ -74,9 +90,13 @@ function Page() {
         openThreads={open}
         onToggleThreads={(id) => setOpen(open.includes(id) ? open.filter((x) => x !== id) : [...open, id])}
       />
-      <section className="page-chat">
-        <button type="button" className="btn" onClick={() => setPanel(!panel)}>Ada’s work and files</button>
-      </section>
+      {params.has("chat") ? (
+        <TestChat panel={panel} onPanel={() => setPanel(!panel)} />
+      ) : (
+        <section className="page-chat">
+          <button type="button" className="btn" onClick={() => setPanel(!panel)}>Ada’s work and files</button>
+        </section>
+      )}
       {panel ? (
         <BotPanel
           botName="Ada"

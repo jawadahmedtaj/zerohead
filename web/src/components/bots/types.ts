@@ -15,6 +15,14 @@ export interface Go {
   onPress?: () => void;
 }
 
+/** One item of a menu the screen gives. */
+export interface MenuChoice extends Go {
+  id: string;
+  label: string;
+  /** A quieter line under it. */
+  note?: string;
+}
+
 /** What is not there yet: a list that is on its way, or that could not be read. */
 export type Loadable<T> = readonly T[] | "loading" | "failed";
 
