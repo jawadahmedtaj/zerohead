@@ -9,7 +9,10 @@ use serde_json::Value;
 use crate::codex_stream::Parser;
 use crate::platform;
 use crate::redact::for_run;
-use crate::{AdapterKind, AgentAdapter, RunHandle, RunSpec, RunnerError, agent_session, process};
+use crate::{
+    AdapterKind, AgentAdapter, RunHandle, RunPolicy, RunSpec, RunnerError, agent_session, process,
+    restricted,
+};
 
 const HINT: &str = "Install the Codex CLI so `codex` is on PATH, or set `command` in the adapter \
 config to the full path of the executable";
@@ -29,7 +32,7 @@ pub struct Codex;
 /// What `RunSpec::config` may hold for this adapter. Every field is optional.
 #[derive(Debug, Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
-struct Config {
+pub(crate) struct Config {
     /// The program to run instead of `codex`.
     command: Option<String>,
     model: Option<String>,
@@ -60,6 +63,10 @@ impl AgentAdapter for Codex {
         spec: RunSpec,
         env: Option<crate::env::RunEnvironment>,
     ) -> Result<RunHandle, RunnerError> {
+        restricted::policy_support(AdapterKind::Codex, spec.policy)?;
+        if spec.policy == RunPolicy::Summary {
+            return start_summary(spec, env).await;
+        }
         let config = parse_config(&spec.config)?;
         let program = config.command.as_deref().unwrap_or("codex");
         let mut command = platform::command_with_env(program, HINT, env.as_ref())?;
@@ -84,6 +91,41 @@ impl AgentAdapter for Codex {
             session.into_iter().collect(),
         )
     }
+}
+
+/// Strictly tool-free Codex summary run (`RunPolicy::Summary`).
+/// Uses `--ephemeral --ignore-user-config --ignore-rules --skip-git-repo-check -s read-only`,
+/// `features.shell_tool=false`, `web_search="disabled"`, no MCP, no agent CLI session, a fresh
+/// empty working folder, and a stream guard that aborts on any tool/command/file/search/MCP event.
+async fn start_summary(
+    spec: RunSpec,
+    env: Option<crate::env::RunEnvironment>,
+) -> Result<RunHandle, RunnerError> {
+    restricted::validate_summary_spec(&spec, env.as_ref())?;
+    let config = parse_config(&spec.config)?;
+    let program = config.command.as_deref().unwrap_or("codex");
+    let mut command = platform::command_with_env(program, HINT, None)?;
+    let work_holder = restricted::create_empty_summary_workdir("zerohead-codex-summary-")?;
+    let work_dir = work_holder.dir().join("work");
+    let args = summary_arguments(&config, &work_dir);
+    restricted::ensure_command_line_fits(&spec, program, &args)?;
+    command
+        .args(&args)
+        .current_dir(&work_dir)
+        .envs(&config.env)
+        .envs(spec.env.iter().map(|(name, value)| (name, value)));
+    restricted::strip_zerohead_tool_envs(&mut command);
+    let prompt = prompt_text(&spec);
+    let secrets = for_run(&spec, &config.secrets);
+    process::start_with_env(
+        &spec,
+        None,
+        command,
+        prompt,
+        restricted::SummaryStreamGuard::new(AdapterKind::Codex, Parser::default()),
+        secrets,
+        vec![work_holder],
+    )
 }
 
 fn parse_config(config: &Value) -> Result<Config, RunnerError> {
@@ -134,12 +176,15 @@ pub(crate) fn prompt_text(spec: &RunSpec) -> String {
 }
 
 fn arguments(spec: &RunSpec, config: &Config) -> Result<Vec<String>, RunnerError> {
+    if spec.policy == RunPolicy::Summary {
+        return Ok(summary_arguments(config, &spec.cwd));
+    }
     let resume = spec.resume_session.as_deref();
     let mut args = vec!["exec".to_owned()];
     if resume.is_some() {
         // The sandbox flag belongs to exec, before the resume subcommand. Reassert
         // the chat sandbox even if the saved session or local defaults differ.
-        if spec.is_standalone_chat() {
+        if spec.policy == RunPolicy::AnswerOnly {
             args.extend(["--sandbox".to_owned(), "read-only".to_owned()]);
         }
         args.push("resume".to_owned());
@@ -166,13 +211,15 @@ fn arguments(spec: &RunSpec, config: &Config) -> Result<Vec<String>, RunnerError
             format!("model_reasoning_effort={}", toml_basic(wire)),
         ]);
     }
-    if config.bypass_approvals_and_sandbox {
+    if spec.policy == RunPolicy::AnswerOnly {
+        if resume.is_none() {
+            args.extend(["--sandbox".to_owned(), "read-only".to_owned()]);
+        }
+        args.extend(["-c".to_owned(), "features.shell_tool=false".to_owned()]);
+    } else if config.bypass_approvals_and_sandbox {
         args.push("--dangerously-bypass-approvals-and-sandbox".to_owned());
     } else if resume.is_none() {
         args.extend(["--sandbox".to_owned(), sandbox_mode(config)?.to_owned()]);
-    }
-    if spec.is_standalone_chat() {
-        args.extend(["-c".to_owned(), "features.shell_tool=false".to_owned()]);
     }
     if let Some(mcp) = &spec.mcp {
         args.extend([
@@ -205,6 +252,40 @@ fn arguments(spec: &RunSpec, config: &Config) -> Result<Vec<String>, RunnerError
     Ok(args)
 }
 
+fn summary_arguments(config: &Config, cwd: &std::path::Path) -> Vec<String> {
+    let mut args = vec![
+        "exec".to_owned(),
+        "--json".to_owned(),
+        "--color".to_owned(),
+        "never".to_owned(),
+        "--ephemeral".to_owned(),
+        "--ignore-user-config".to_owned(),
+        "--ignore-rules".to_owned(),
+        "--skip-git-repo-check".to_owned(),
+        "-C".to_owned(),
+        cwd.to_string_lossy().into_owned(),
+    ];
+    if let Some(model) = &config.model {
+        args.extend(["-m".to_owned(), model.clone()]);
+    }
+    if let Some(effort) = &config.effort {
+        let wire = match zerohead_core::EffortLevel::from_name(effort) {
+            Some(zerohead_core::EffortLevel::Off) => "none",
+            _ => effort.as_str(),
+        };
+        args.extend([
+            "-c".to_owned(),
+            format!("model_reasoning_effort={}", toml_basic(wire)),
+        ]);
+    }
+    args.extend(["--sandbox".to_owned(), "read-only".to_owned()]);
+    for &(flag, value) in restricted::CODEX_SUMMARY_OVERRIDES {
+        args.extend([flag.to_owned(), value.to_owned()]);
+    }
+    args.push("-".to_owned());
+    args
+}
+
 /// A TOML basic string, which is how `-c` parses the value.
 fn toml_basic(value: &str) -> String {
     let mut escaped = String::from("\"");
@@ -217,6 +298,16 @@ fn toml_basic(value: &str) -> String {
     }
     escaped.push('"');
     escaped
+}
+
+#[cfg(test)]
+pub(crate) fn parse_config_for_test(config: &Value) -> Config {
+    parse_config(config).unwrap()
+}
+
+#[cfg(test)]
+pub(crate) fn arguments_for_test(spec: &RunSpec, config: &Config) -> Vec<String> {
+    arguments(spec, config).unwrap()
 }
 
 #[cfg(test)]
@@ -243,6 +334,7 @@ mod tests {
             env: Vec::new(),
             resume_session: None,
             timeout: Duration::from_secs(60),
+            policy: RunPolicy::Normal,
         }
     }
 
@@ -254,7 +346,7 @@ mod tests {
     #[test]
     fn resumed_chat_keeps_read_only_sandbox_and_disables_shell() {
         let mut chat = spec();
-        chat.agent_id = "standalone-chat:example".into();
+        chat.policy = RunPolicy::AnswerOnly;
         chat.resume_session = Some("session".into());
         chat.mcp = Some(McpEndpoint {
             url: "http://localhost/mcp".into(),
@@ -267,6 +359,45 @@ mod tests {
             args.iter()
                 .any(|arg| arg.starts_with("mcp_servers.zerohead.url="))
         );
+
+        // Fresh AnswerOnly matches exact Standalone Chat arguments.
+        let mut fresh_chat = spec();
+        fresh_chat.policy = RunPolicy::AnswerOnly;
+        assert_eq!(
+            line(
+                &fresh_chat,
+                serde_json::json!({"sandbox": "read-only", "bypass_approvals_and_sandbox": false})
+            ),
+            [
+                "exec",
+                "--json",
+                "--color",
+                "never",
+                "--skip-git-repo-check",
+                "-C",
+                "/work/project",
+                "--sandbox",
+                "read-only",
+                "-c",
+                "features.shell_tool=false",
+                "-",
+            ]
+        );
+
+        // Normal policy with synthetic standalone-chat: agent_id is NOT locked.
+        let mut normal_synthetic = spec();
+        normal_synthetic.agent_id = "standalone-chat:example".into();
+        normal_synthetic.resume_session = Some("session".into());
+        let normal_args = line(
+            &normal_synthetic,
+            serde_json::json!({"sandbox":"read-only"}),
+        );
+        assert!(
+            !normal_args
+                .iter()
+                .any(|arg| arg == "features.shell_tool=false")
+        );
+        assert_eq!(&normal_args[..2], ["exec", "resume"]);
     }
 
     #[test]

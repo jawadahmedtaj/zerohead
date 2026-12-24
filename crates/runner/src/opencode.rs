@@ -11,8 +11,8 @@ use crate::codex::prompt_text;
 use crate::opencode_stream::Parser;
 use crate::redact::for_run;
 use crate::{
-    AdapterKind, AgentAdapter, McpEndpoint, RunHandle, RunSpec, RunnerError, agent_session,
-    mcp_file, platform, process,
+    AdapterKind, AgentAdapter, McpEndpoint, RunHandle, RunPolicy, RunSpec, RunnerError,
+    agent_session, mcp_file, platform, process, restricted,
 };
 
 const HINT: &str = "Install OpenCode so `opencode` is on PATH, or set `command` in the adapter \
@@ -30,7 +30,7 @@ pub struct Opencode;
 /// What `RunSpec::config` may hold for this adapter. Every field is optional.
 #[derive(Debug, Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
-struct Config {
+pub(crate) struct Config {
     /// The program to run instead of `opencode`.
     command: Option<String>,
     /// Passed to `--model`, in `provider/model#variant` form.
@@ -62,19 +62,24 @@ impl AgentAdapter for Opencode {
         spec: RunSpec,
         env: Option<crate::env::RunEnvironment>,
     ) -> Result<RunHandle, RunnerError> {
+        restricted::policy_support(AdapterKind::Opencode, spec.policy)?;
+        if spec.policy == RunPolicy::Summary {
+            return start_summary(spec, env).await;
+        }
         let config = parse_config(&spec.config)?;
         check_prompt(&prompt_text(&spec))?;
         let program = config.command.as_deref().unwrap_or("opencode");
         // Reject the config and resolve the executable before creating the private config folder.
         let mut command = platform::command_with_env(program, HINT, env.as_ref())?;
-        let mcp_dir = if spec.mcp.is_some() || spec.is_standalone_chat() {
+        let answer_only = spec.policy == RunPolicy::AnswerOnly;
+        let mcp_dir = if spec.mcp.is_some() || answer_only {
             Some(
                 mcp_file::write_named(
                     "zerohead-opencode-",
                     Some("opencode"),
                     "opencode",
                     ".json",
-                    &run_config(spec.mcp.as_ref(), spec.is_standalone_chat()),
+                    &run_config(spec.mcp.as_ref(), answer_only),
                 )
                 .map_err(|error| {
                     RunnerError::InvalidConfig(format!(
@@ -93,7 +98,7 @@ impl AgentAdapter for Opencode {
         if let Some(dir) = &mcp_dir {
             command.env("XDG_CONFIG_HOME", dir.dir());
         }
-        if spec.is_standalone_chat() {
+        if answer_only {
             command.env("OPENCODE_DISABLE_PROJECT_CONFIG", "1");
         }
         if let Some(mcp) = &spec.mcp {
@@ -114,6 +119,55 @@ impl AgentAdapter for Opencode {
             mcp_dir.into_iter().chain(session).collect(),
         )
     }
+}
+
+/// Strictly tool-free OpenCode summary run (`RunPolicy::Summary`).
+/// Writes a private `opencode.json` with deny-all permissions (no memory exceptions, no MCP),
+/// sets `XDG_CONFIG_HOME` to the private directory and `OPENCODE_DISABLE_PROJECT_CONFIG=1`,
+/// runs in a fresh empty working folder without `--auto`, `--agent`, or `--session`, and guards
+/// the stream against any tool event.
+async fn start_summary(
+    spec: RunSpec,
+    env: Option<crate::env::RunEnvironment>,
+) -> Result<RunHandle, RunnerError> {
+    restricted::validate_summary_spec(&spec, env.as_ref())?;
+    let config = parse_config(&spec.config)?;
+    check_prompt(&prompt_text(&spec))?;
+    let program = config.command.as_deref().unwrap_or("opencode");
+    let mut command = platform::command_with_env(program, HINT, None)?;
+    let args = summary_arguments(&spec, &config);
+    restricted::ensure_command_line_fits(&spec, program, &args)?;
+    let config_dir = mcp_file::write_named(
+        "zerohead-opencode-summary-",
+        Some("opencode"),
+        "opencode",
+        ".json",
+        &run_config(None, true),
+    )
+    .map_err(|error| {
+        RunnerError::InvalidConfig(format!(
+            "could not create the private OpenCode summary config: {error}"
+        ))
+    })?;
+    let work_dir = restricted::ensure_empty_summary_workdir(config_dir.dir())?;
+    command
+        .args(&args)
+        .current_dir(&work_dir)
+        .envs(&config.env)
+        .envs(spec.env.iter().map(|(name, value)| (name, value)))
+        .env("XDG_CONFIG_HOME", config_dir.dir())
+        .env("OPENCODE_DISABLE_PROJECT_CONFIG", "1");
+    restricted::strip_zerohead_tool_envs(&mut command);
+    let secrets = for_run(&spec, &config.secrets);
+    process::start_with_env(
+        &spec,
+        None,
+        command,
+        String::new(),
+        restricted::SummaryStreamGuard::new(AdapterKind::Opencode, Parser::default()),
+        secrets,
+        vec![config_dir],
+    )
 }
 
 fn parse_config(config: &Value) -> Result<Config, RunnerError> {
@@ -152,30 +206,23 @@ fn check_prompt(prompt: &str) -> Result<(), RunnerError> {
 }
 
 fn arguments(spec: &RunSpec, config: &Config) -> Vec<String> {
+    if spec.policy == RunPolicy::Summary {
+        return summary_arguments(spec, config);
+    }
     let mut args = vec![
         "run".to_owned(),
         "--standalone".to_owned(),
         "--format".to_owned(),
         "json".to_owned(),
     ];
-    if config.auto_approve.unwrap_or(true) {
+    if spec.policy != RunPolicy::AnswerOnly && config.auto_approve.unwrap_or(true) {
         args.push("--auto".to_owned());
     }
     if let Some(model) = &config.model {
-        let model_arg = match config.effort.as_deref() {
-            Some(effort) => {
-                let model = model
-                    .split_once('#')
-                    .map_or(model.as_str(), |(base, _)| base);
-                let wire = match zerohead_core::EffortLevel::from_name(effort) {
-                    Some(zerohead_core::EffortLevel::Off) => "none",
-                    _ => effort,
-                };
-                format!("{model}#{wire}")
-            }
-            _ => model.clone(),
-        };
-        args.extend(["--model".to_owned(), model_arg]);
+        args.extend([
+            "--model".to_owned(),
+            model_with_effort(model, config.effort.as_deref()),
+        ]);
     }
     if let Some(agent) = &config.agent {
         args.extend(["--agent".to_owned(), agent.clone()]);
@@ -185,6 +232,37 @@ fn arguments(spec: &RunSpec, config: &Config) -> Vec<String> {
     }
     args.push(prompt_text(spec));
     args
+}
+
+fn summary_arguments(spec: &RunSpec, config: &Config) -> Vec<String> {
+    let mut args = vec![
+        "run".to_owned(),
+        "--standalone".to_owned(),
+        "--format".to_owned(),
+        "json".to_owned(),
+    ];
+    if let Some(model) = &config.model {
+        args.extend([
+            "--model".to_owned(),
+            model_with_effort(model, config.effort.as_deref()),
+        ]);
+    }
+    args.push(prompt_text(spec));
+    args
+}
+
+fn model_with_effort(model: &str, effort: Option<&str>) -> String {
+    match effort {
+        Some(effort) => {
+            let base = model.split_once('#').map_or(model, |(base, _)| base);
+            let wire = match zerohead_core::EffortLevel::from_name(effort) {
+                Some(zerohead_core::EffortLevel::Off) => "none",
+                _ => effort,
+            };
+            format!("{base}#{wire}")
+        }
+        None => model.to_owned(),
+    }
 }
 
 /// OpenCode v2 `opencode.json` MCP server block. The bearer token is referenced through
@@ -221,6 +299,16 @@ fn run_config(mcp: Option<&McpEndpoint>, chat: bool) -> String {
 }
 
 #[cfg(test)]
+pub(crate) fn parse_config_for_test(config: &Value) -> Config {
+    parse_config(config).unwrap()
+}
+
+#[cfg(test)]
+pub(crate) fn arguments_for_test(spec: &RunSpec, config: &Config) -> Vec<String> {
+    arguments(spec, config)
+}
+
+#[cfg(test)]
 mod tests {
     use std::path::PathBuf;
     use std::time::Duration;
@@ -243,6 +331,7 @@ mod tests {
             env: Vec::new(),
             resume_session: None,
             timeout: Duration::from_secs(60),
+            policy: RunPolicy::Normal,
         }
     }
 
@@ -353,6 +442,17 @@ mod tests {
                 assert!(rule["action"].as_str().unwrap().starts_with("zerohead_"));
             }
         }
+        // Normal run with no MCP writes no permissions array.
+        let normal_cfg: Value = serde_json::from_str(&run_config(None, false)).unwrap();
+        assert_eq!(normal_cfg, json!({}));
+
+        // AnswerOnly command line with auto_approve: false matches Standalone Chat verbatim.
+        let mut chat = spec();
+        chat.policy = RunPolicy::AnswerOnly;
+        assert_eq!(
+            line(&chat, json!({"auto_approve": false})),
+            ["run", "--standalone", "--format", "json", "Do the thing",]
+        );
     }
 
     #[test]

@@ -908,3 +908,23 @@ load hooks and plugin servers under strict MCP configuration. `codex` and
 `antigravity` sandbox switches leave built-in tools. `opencode` can load user
 configuration and plugins. `cursor` uses shared MCP settings and ask mode.
 `http` and `process` delegate tool control to the configured endpoint or program.
+
+## Summary runs (`RunPolicy::Summary`)
+
+Summary runs (`src/restricted.rs`) enforce a tool-free model boundary: the model
+cannot run commands, read or write the user's files, search the web, or call a
+server. Supported for `claude_code`, `codex`, `opencode`, and `pi` (1.7.0+ within
+major version 1); `cursor`, `antigravity`, `http`, and `process` return
+`RunnerError::PolicyUnsupported` before anything is started. Every supported
+adapter runs in a fresh empty working folder with no MCP endpoint, no resumed
+session, no `ZEROHEAD_AGENT_SESSION` / `ZEROHEAD_BIN`, and under
+`SummaryStreamGuard`, which kills the process and fails the run on the first
+tool, command, file change, web search, or MCP event.
+
+- **Claude Code:** `-p --output-format stream-json --verbose --safe-mode --tools "" --strict-mcp-config --permission-mode dontAsk --permission-prompts none --no-session-persistence --disable-slash-commands` (all in `tests/fixtures/claude/help/print-help.txt`). `--safe-mode` disables plugins, user hooks, skills, `CLAUDE.md`, and MCP while keeping sign-in working. The guard also requires `system`/`init` with `tools: []` and `mcp_servers: []` (matching `tests/fixtures/claude/stream/text.jsonl`); an older CLI that rejects a flag fails as unsupported without retrying.
+- **Codex:** `exec --json --color never --ephemeral --ignore-user-config --ignore-rules --skip-git-repo-check -C <empty> --sandbox read-only -c features.shell_tool=false -c web_search="disabled" -` (CLI flags from `tests/fixtures/codex/help/exec-help.txt`). Config keys verified against the official OpenAI Codex Configuration Reference (`https://developers.openai.com/codex/config-reference/`, read 2026-12-24):
+  - `features.shell_tool` (`boolean`): "Enable command execution tools (stable; on by default)."
+  - `web_search` (`disabled | cached | indexed | live`): `Use "live" for unrestricted live retrieval, or "disabled" to remove the tool.` (supersedes deprecated `features.web_search*` toggles).
+- **OpenCode:** `run --standalone --format json` (no `--auto`, `--agent`, or `--session`) with a private `XDG_CONFIG_HOME` holding `opencode/opencode.json` (`{"permissions":[{"action":"*","resource":"*","effect":"deny"}]}` with no MCP servers and no memory exceptions) and `OPENCODE_DISABLE_PROJECT_CONFIG=1`.
+- **Pi:** `--mode json --print --offline --no-session --no-approve --no-tools --no-builtin-tools --no-extensions --no-mcp --no-skills --no-prompt-templates --no-themes --no-context-files --agent-dir <private> -- <prompt>` with empty `mcp.json`, minimal `settings.json`, cleared environment with isolated path variables, and a private `--version` check accepting `1.7.0+` within major version 1 (`operator.rs` keeps its exact `1.7.0` check).
+

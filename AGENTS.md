@@ -166,6 +166,12 @@ tool, arguments, page, element and conversation, never to a run, so it still wor
 shutdown or a restart once the page is open again. Test with
 `cargo test -p zerohead-server --test managed_browser`.
 
+Launch policies (`crates/runner/src/restricted.rs`): `RunSpec.policy` is `Normal`, `AnswerOnly`
+(Standalone Chat) or `Summary` (no tools at all, a new empty folder, no session). Never key a lock on
+an agent ID. `Summary` works with Claude Code, Codex, OpenCode and Pi 1.7.0 or newer; the others refuse
+before they start. `SummaryStreamGuard` stops the run at the first tool event. Check text for OpenCode
+and Pi with `check_prompt_size` (20,000 bytes).
+
 Personal todos (API level 63, company migration `0038_personal_todos.sql`) are owner-only
 tasks on the Tasks board, list and TUI. Never enqueue or check out `TaskKind::Personal`.
 Only an owner can convert between work and personal via `tasks.update.kind`. Quick Capture

@@ -12,7 +12,7 @@ use crate::process::StreamParser;
 use crate::redact::for_run;
 use crate::{
     AdapterKind, AgentAdapter, RunEvent, RunHandle, RunSpec, RunnerError, agent_session, mcp_file,
-    platform, process,
+    platform, process, restricted,
 };
 
 const HINT: &str = "Set `command` in the adapter config to an executable on PATH or its full path";
@@ -83,6 +83,7 @@ impl AgentAdapter for Process {
         spec: RunSpec,
         env: Option<crate::env::RunEnvironment>,
     ) -> Result<RunHandle, RunnerError> {
+        restricted::policy_support(AdapterKind::Process, spec.policy)?;
         let config = parse_config(&spec.config)?;
         let program = config
             .command
