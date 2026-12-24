@@ -53,6 +53,7 @@ fn make_spec(home: &Path, cwd: &Path, scenario: &str, timeout: Duration, token: 
         env: Vec::new(),
         resume_session: None,
         timeout,
+        policy: zerohead_runner::RunPolicy::Normal,
     }
 }
 

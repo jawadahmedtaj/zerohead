@@ -13,8 +13,8 @@ use crate::pi_stream::Parser;
 use crate::process::StreamParser;
 use crate::redact::for_run;
 use crate::{
-    AdapterKind, AgentAdapter, McpEndpoint, RunHandle, RunSpec, RunnerError, agent_session,
-    mcp_file, platform, process,
+    AdapterKind, AgentAdapter, McpEndpoint, RunHandle, RunPolicy, RunSpec, RunnerError,
+    agent_session, mcp_file, platform, process, restricted,
 };
 
 const HINT: &str = "Install Pi so `pi` is on PATH, or set `command` in the adapter config to \
@@ -61,7 +61,7 @@ pub struct Pi;
 /// What `RunSpec::config` may hold for this adapter. Every field is optional.
 #[derive(Debug, Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
-struct Config {
+pub(crate) struct Config {
     /// The program to run instead of `pi`.
     command: Option<String>,
     /// Passed to `--provider`. Requires `model` (per `pi --help`).
@@ -100,6 +100,10 @@ impl AgentAdapter for Pi {
         spec: RunSpec,
         env: Option<crate::env::RunEnvironment>,
     ) -> Result<RunHandle, RunnerError> {
+        restricted::policy_support(AdapterKind::Pi, spec.policy)?;
+        if spec.policy == RunPolicy::Summary {
+            return start_summary(spec, env).await;
+        }
         let config = parse_config(&spec.config)?;
         let program = config.command.as_deref().unwrap_or("pi");
         // Reject the config and resolve the executable before creating any private directory.
@@ -148,6 +152,62 @@ impl AgentAdapter for Pi {
     }
 }
 
+/// Strictly isolated, tool-free Pi summary run (`RunPolicy::Summary`).
+async fn start_summary(
+    spec: RunSpec,
+    env: Option<crate::env::RunEnvironment>,
+) -> Result<RunHandle, RunnerError> {
+    restricted::validate_summary_spec(&spec, env.as_ref())?;
+    let config = parse_config(&spec.config)?;
+    let program = config.command.as_deref().unwrap_or("pi");
+    let resolved = restricted::verify_pi_summary_version(program).await?;
+    let agent_dir = mcp_file::write_named(
+        "zerohead-pi-summary-",
+        None,
+        "mcp",
+        ".json",
+        &mcp_config(None),
+    )
+    .map_err(|error| {
+        RunnerError::InvalidConfig(format!(
+            "could not create the private Pi summary directory: {error}"
+        ))
+    })?;
+    std::fs::write(
+        agent_dir.dir().join("settings.json"),
+        restricted::pi_summary_settings().to_string(),
+    )
+    .map_err(|error| {
+        RunnerError::InvalidConfig(format!(
+            "could not write the private Pi summary settings: {error}"
+        ))
+    })?;
+    let work_dir = restricted::ensure_empty_summary_workdir(agent_dir.dir())?;
+    let args = summary_arguments(&spec, &config, agent_dir.dir());
+    let resolved_str = resolved.to_string_lossy();
+    restricted::ensure_command_line_fits(&spec, &resolved_str, &args)?;
+    let command = restricted::build_pi_summary_command(
+        &resolved,
+        &work_dir,
+        agent_dir.dir(),
+        &args,
+        &config.env,
+        &spec.env,
+    );
+    let secrets = for_run(&spec, &config.secrets);
+    // Summary runs pass the prompt after `--` (with stdin closed), never create a session file,
+    // and guard the stream against any tool event.
+    process::start_with_env(
+        &spec,
+        None,
+        command,
+        String::new(),
+        restricted::SummaryStreamGuard::new(AdapterKind::Pi, NoSession::default()),
+        secrets,
+        vec![agent_dir],
+    )
+}
+
 fn parse_config(config: &Value) -> Result<Config, RunnerError> {
     if config.is_null() {
         return Ok(Config::default());
@@ -184,6 +244,9 @@ fn parse_config(config: &Value) -> Result<Config, RunnerError> {
 }
 
 fn arguments(spec: &RunSpec, config: &Config, agent_dir: &Path) -> Vec<String> {
+    if spec.policy == RunPolicy::Summary {
+        return summary_arguments(spec, config, agent_dir);
+    }
     let mut args = vec!["--mode".to_owned(), "json".to_owned()];
     if let Some(provider) = &config.provider {
         args.extend(["--provider".to_owned(), provider.clone()]);
@@ -194,10 +257,21 @@ fn arguments(spec: &RunSpec, config: &Config, agent_dir: &Path) -> Vec<String> {
     if let Some(thinking) = config.effort.as_deref().or(config.thinking.as_deref()) {
         args.extend(["--thinking".to_owned(), thinking.to_owned()]);
     }
-    if let Some(tools) = &config.tools {
+    if spec.policy != RunPolicy::AnswerOnly
+        && let Some(tools) = &config.tools
+    {
         args.extend(["--tools".to_owned(), tools.clone()]);
     }
-    if let Some(exclude) = &config.exclude_tools {
+    if spec.policy == RunPolicy::AnswerOnly {
+        let excluded = match config.exclude_tools.as_deref() {
+            Some(existing) if existing == restricted::PI_ANSWER_ONLY_EXCLUDED_TOOLS => {
+                existing.to_owned()
+            }
+            Some(existing) => format!("{},{existing}", restricted::PI_ANSWER_ONLY_EXCLUDED_TOOLS),
+            None => restricted::PI_ANSWER_ONLY_EXCLUDED_TOOLS.to_owned(),
+        };
+        args.extend(["--exclude-tools".to_owned(), excluded]);
+    } else if let Some(exclude) = &config.exclude_tools {
         args.extend(["--exclude-tools".to_owned(), exclude.clone()]);
     }
     if let Some(system_append) = &spec.system_append {
@@ -211,12 +285,40 @@ fn arguments(spec: &RunSpec, config: &Config, agent_dir: &Path) -> Vec<String> {
         "--agent-dir".to_owned(),
         agent_dir.to_string_lossy().into_owned(),
     ]);
-    if spec.is_standalone_chat() {
+    if spec.policy == RunPolicy::AnswerOnly {
         args.extend(["--no-builtin-tools".into(), "--no-approve".into()]);
     }
     if spec.mcp.is_none() {
         args.push("--no-mcp".to_owned());
     }
+    args.push("--".to_owned());
+    args.push(spec.prompt.clone());
+    args
+}
+
+/// Strictly tool-free arguments for `RunPolicy::Summary`.
+/// Ignores `config.tools`, `config.exclude_tools`, `config.session_dir`, and `spec.resume_session`.
+fn summary_arguments(spec: &RunSpec, config: &Config, agent_dir: &Path) -> Vec<String> {
+    let mut args: Vec<String> = restricted::PI_SUMMARY_FLAGS
+        .iter()
+        .map(|flag| (*flag).to_owned())
+        .collect();
+    if let Some(provider) = &config.provider {
+        args.extend(["--provider".to_owned(), provider.clone()]);
+    }
+    if let Some(model) = &config.model {
+        args.extend(["--model".to_owned(), model.clone()]);
+    }
+    if let Some(thinking) = config.effort.as_deref().or(config.thinking.as_deref()) {
+        args.extend(["--thinking".to_owned(), thinking.to_owned()]);
+    }
+    if let Some(system_append) = &spec.system_append {
+        args.extend(["--append-system-prompt".to_owned(), system_append.clone()]);
+    }
+    args.extend([
+        "--agent-dir".to_owned(),
+        agent_dir.to_string_lossy().into_owned(),
+    ]);
     args.push("--".to_owned());
     args.push(spec.prompt.clone());
     args
@@ -238,6 +340,16 @@ pub(crate) fn mcp_config(mcp: Option<&McpEndpoint>) -> String {
         None => json!({}),
     };
     json!({ "mcpServers": servers }).to_string()
+}
+
+#[cfg(test)]
+pub(crate) fn parse_config_for_test(config: &Value) -> Config {
+    parse_config(config).unwrap()
+}
+
+#[cfg(test)]
+pub(crate) fn arguments_for_test(spec: &RunSpec, config: &Config, agent_dir: &Path) -> Vec<String> {
+    arguments(spec, config, agent_dir)
 }
 
 #[cfg(test)]
@@ -263,6 +375,7 @@ mod tests {
             env: Vec::new(),
             resume_session: None,
             timeout: Duration::from_secs(60),
+            policy: RunPolicy::Normal,
         }
     }
 
@@ -274,7 +387,7 @@ mod tests {
     #[test]
     fn chat_disables_builtin_tools_without_disabling_attached_memory() {
         let mut chat = spec();
-        chat.agent_id = "standalone-chat:example".into();
+        chat.policy = RunPolicy::AnswerOnly;
         chat.mcp = Some(McpEndpoint {
             url: "http://localhost/mcp".into(),
             token: "secret".into(),
@@ -284,9 +397,79 @@ mod tests {
             json!({"exclude_tools":"bash,read,write,edit"}),
             Path::new("private"),
         );
-        assert!(args.iter().any(|arg| arg == "--no-builtin-tools"));
-        assert!(args.iter().any(|arg| arg == "--no-approve"));
-        assert!(!args.iter().any(|arg| arg == "--no-mcp"));
+        assert_eq!(
+            args,
+            [
+                "--mode",
+                "json",
+                "--exclude-tools",
+                "bash,read,write,edit",
+                "--agent-dir",
+                "private",
+                "--no-builtin-tools",
+                "--no-approve",
+                "--",
+                "Do the thing",
+            ]
+        );
+
+        // Normal policy with synthetic standalone-chat: agent_id is NOT locked.
+        let mut normal_synthetic = spec();
+        normal_synthetic.agent_id = "standalone-chat:example".into();
+        let normal_args = line(&normal_synthetic, json!(null), Path::new("private"));
+        assert!(!normal_args.iter().any(|arg| arg == "--no-builtin-tools"));
+        assert!(!normal_args.iter().any(|arg| arg == "--no-approve"));
+    }
+
+    #[test]
+    fn summary_arguments_are_strictly_tool_free_and_drop_agent_tool_and_session_flags() {
+        let mut summary = spec();
+        summary.policy = RunPolicy::Summary;
+        summary.system_append = Some("Summarize cleanly.".into());
+        summary.resume_session = Some("sess-ignored".into());
+        let args = line(
+            &summary,
+            json!({
+                "provider": "openrouter",
+                "model": "openrouter/vendor/model",
+                "effort": "low",
+                "tools": "bash,read,write",
+                "exclude_tools": "edit",
+                "session_dir": "/owner/sessions",
+            }),
+            Path::new("/tmp/private-summary"),
+        );
+        assert_eq!(
+            args,
+            [
+                "--mode",
+                "json",
+                "--print",
+                "--offline",
+                "--no-session",
+                "--no-approve",
+                "--no-tools",
+                "--no-builtin-tools",
+                "--no-extensions",
+                "--no-mcp",
+                "--no-skills",
+                "--no-prompt-templates",
+                "--no-themes",
+                "--no-context-files",
+                "--provider",
+                "openrouter",
+                "--model",
+                "openrouter/vendor/model",
+                "--thinking",
+                "low",
+                "--append-system-prompt",
+                "Summarize cleanly.",
+                "--agent-dir",
+                "/tmp/private-summary",
+                "--",
+                "Do the thing",
+            ]
+        );
     }
 
     #[test]

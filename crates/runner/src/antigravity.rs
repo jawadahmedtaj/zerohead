@@ -16,7 +16,9 @@ use crate::antigravity_stream::Parser;
 use crate::codex::prompt_text;
 use crate::platform;
 use crate::redact::for_run;
-use crate::{AdapterKind, AgentAdapter, RunHandle, RunSpec, RunnerError, agent_session, process};
+use crate::{
+    AdapterKind, AgentAdapter, RunHandle, RunSpec, RunnerError, agent_session, process, restricted,
+};
 
 const HINT: &str = "Install Antigravity CLI so `agy` is on PATH, or set `command` in the adapter \
 config to the full path of the executable";
@@ -46,7 +48,7 @@ pub struct Antigravity;
 /// What `RunSpec::config` may hold for this adapter. Every field is optional.
 #[derive(Debug, Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
-struct Config {
+pub(crate) struct Config {
     /// The program to run instead of `agy`.
     command: Option<String>,
     /// Passed to `--model`.
@@ -82,6 +84,7 @@ impl AgentAdapter for Antigravity {
         spec: RunSpec,
         env: Option<crate::env::RunEnvironment>,
     ) -> Result<RunHandle, RunnerError> {
+        restricted::policy_support(AdapterKind::Antigravity, spec.policy)?;
         let config = parse_config(&spec.config)?;
         validate_resume_id(spec.resume_session.as_deref())?;
         let program = config.command.as_deref().unwrap_or("agy");
@@ -226,18 +229,23 @@ fn prompt_stdin(spec: &RunSpec) -> String {
 }
 
 fn arguments(spec: &RunSpec, config: &Config) -> Result<Vec<String>, RunnerError> {
+    let effective_mode = if spec.policy == crate::RunPolicy::AnswerOnly {
+        "plan"
+    } else {
+        mode(config)?
+    };
     let mut args = vec![
         "--input-format".to_owned(),
         "stream-json".to_owned(),
         "--output-format".to_owned(),
         "stream-json".to_owned(),
         "--mode".to_owned(),
-        mode(config)?.to_owned(),
+        effective_mode.to_owned(),
     ];
-    if config.skip_permissions.unwrap_or(true) {
+    if spec.policy != crate::RunPolicy::AnswerOnly && config.skip_permissions.unwrap_or(true) {
         args.push("--dangerously-skip-permissions".to_owned());
     }
-    if config.sandbox {
+    if spec.policy == crate::RunPolicy::AnswerOnly || config.sandbox {
         args.push("--sandbox".to_owned());
     }
     if config.disable_slash_commands {
@@ -288,6 +296,16 @@ fn key_is(key: &str, name: &str) -> bool {
 }
 
 #[cfg(test)]
+pub(crate) fn parse_config_for_test(config: &Value) -> Config {
+    parse_config(config).unwrap()
+}
+
+#[cfg(test)]
+pub(crate) fn arguments_for_test(spec: &RunSpec, config: &Config) -> Vec<String> {
+    arguments(spec, config).unwrap()
+}
+
+#[cfg(test)]
 mod tests {
     use std::path::PathBuf;
     use std::time::Duration;
@@ -310,6 +328,7 @@ mod tests {
             env: Vec::new(),
             resume_session: None,
             timeout: Duration::from_secs(30),
+            policy: crate::RunPolicy::Normal,
         }
     }
 
@@ -408,5 +427,29 @@ mod tests {
         assert!(!msg.contains("model model"), "{msg}");
         assert!(validate_resume_id(Some("-bad")).is_err());
         assert!(validate_resume_id(Some("bad id with space")).is_err());
+    }
+
+    #[test]
+    fn answer_only_matches_standalone_chat_arguments() {
+        let mut chat = spec();
+        chat.policy = crate::RunPolicy::AnswerOnly;
+        let cfg = parse_config(&json!({
+            "mode": "plan",
+            "sandbox": true,
+            "skip_permissions": false,
+        }))
+        .unwrap();
+        assert_eq!(
+            arguments(&chat, &cfg).unwrap(),
+            [
+                "--input-format",
+                "stream-json",
+                "--output-format",
+                "stream-json",
+                "--mode",
+                "plan",
+                "--sandbox",
+            ]
+        );
     }
 }

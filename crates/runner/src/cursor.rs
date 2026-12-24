@@ -22,7 +22,8 @@ use crate::platform;
 use crate::redact::{for_run, redact};
 use crate::summary::shorten;
 use crate::{
-    AdapterKind, AgentAdapter, McpEndpoint, RunHandle, RunSpec, RunnerError, agent_session, process,
+    AdapterKind, AgentAdapter, McpEndpoint, RunHandle, RunSpec, RunnerError, agent_session,
+    process, restricted,
 };
 
 const HINT: &str = "Install Cursor's command-line agent so `cursor-agent` is on PATH (see \
@@ -36,7 +37,7 @@ pub struct Cursor;
 /// What `RunSpec::config` may hold for this adapter. Every field is optional.
 #[derive(Debug, Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
-struct Config {
+pub(crate) struct Config {
     /// The program to run instead of `cursor-agent`.
     command: Option<String>,
     /// Passed to `--model` (or resolved via `resolved_model` when `effort` maps to a variant ID).
@@ -70,6 +71,7 @@ impl AgentAdapter for Cursor {
         spec: RunSpec,
         env: Option<crate::env::RunEnvironment>,
     ) -> Result<RunHandle, RunnerError> {
+        restricted::policy_support(AdapterKind::Cursor, spec.policy)?;
         let config = parse_config(&spec.config)?;
         resume_id(&spec)?;
         let program = config.command.as_deref().unwrap_or("cursor-agent");
@@ -344,14 +346,14 @@ fn arguments(spec: &RunSpec, config: &Config) -> Vec<String> {
     let mut args: Vec<String> = ["-p", "--output-format", "stream-json"]
         .map(str::to_owned)
         .to_vec();
-    if config.allow_force.unwrap_or(true) {
+    if spec.policy == crate::RunPolicy::AnswerOnly || !config.allow_force.unwrap_or(true) {
+        args.extend(["--mode".to_owned(), "ask".to_owned()]);
+    } else {
         // Nobody is there to answer a prompt. `--force` runs every action, MCP tools included,
         // without asking and with Cursor's sandbox off.
         args.push("--force".to_owned());
         // Trusting the workspace is asked in a prompt otherwise.
         args.push("--trust".to_owned());
-    } else {
-        args.extend(["--mode".to_owned(), "ask".to_owned()]);
     }
     // No `--approve-mcps`: that would start every MCP server there is, the project's included.
     // zerohead's own server is approved before the run with `mcp enable` (see `approve`).
@@ -395,6 +397,16 @@ fn key_is(key: &str, name: &str) -> bool {
 }
 
 #[cfg(test)]
+pub(crate) fn parse_config_for_test(config: &Value) -> Config {
+    parse_config(config).unwrap()
+}
+
+#[cfg(test)]
+pub(crate) fn arguments_for_test(spec: &RunSpec, config: &Config) -> Vec<String> {
+    arguments(spec, config)
+}
+
+#[cfg(test)]
 mod tests {
     use std::path::PathBuf;
     use std::time::Duration;
@@ -418,6 +430,7 @@ mod tests {
             env: Vec::new(),
             resume_session: None,
             timeout: Duration::from_secs(60),
+            policy: crate::RunPolicy::Normal,
         }
     }
 
@@ -583,5 +596,13 @@ mod tests {
             .position(|a| a == "--mode")
             .expect("--mode");
         assert_eq!(locked_args[pos + 1], "ask");
+
+        // AnswerOnly produces identical arguments to Standalone Chat.
+        let mut answer_only = spec();
+        answer_only.policy = crate::RunPolicy::AnswerOnly;
+        assert_eq!(
+            arguments(&answer_only, &locked),
+            ["-p", "--output-format", "stream-json", "--mode", "ask"]
+        );
     }
 }

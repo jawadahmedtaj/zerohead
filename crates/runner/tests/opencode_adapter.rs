@@ -30,6 +30,7 @@ fn spec(scenario: &str, timeout: Duration) -> RunSpec {
         env: Vec::new(),
         resume_session: None,
         timeout,
+        policy: zerohead_runner::RunPolicy::Normal,
     }
 }
 

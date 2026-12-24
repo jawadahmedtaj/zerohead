@@ -8,6 +8,7 @@ use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWriteExt, BufReader};
 use tokio::process::{ChildStdin, Command};
 use tokio::sync::mpsc::{self, Sender};
 use tokio::task::JoinHandle;
+use tokio_util::sync::CancellationToken;
 
 use crate::mcp_file::PrivateFile;
 use crate::platform::{self, Child};
@@ -45,12 +46,18 @@ pub(crate) trait StreamParser: Send + 'static {
     fn explain(&self, message: String) -> String {
         message
     }
+    /// Non-empty when the stream itself violated a run policy (for example a tool call during a
+    /// `Summary` run) and the supervisor must kill the process immediately and fail the run.
+    fn abort_reason(&self) -> Option<String> {
+        None
+    }
 }
 
 enum Ended {
     Exited(std::io::Result<ExitStatus>),
     Cancelled,
     TimedOut,
+    Aborted,
 }
 
 pub(crate) fn start_with_env<P: StreamParser + Default>(
@@ -151,13 +158,21 @@ async fn supervise<P: StreamParser + Default>(
     let _ = events.send(RunEvent::Started { pid }).await;
     let stdin = tree.child.stdin().take();
     let writer = tokio::spawn(write_prompt(stdin, prompt));
+    let abort = CancellationToken::new();
     let stdout = tree.child.stdout().take();
-    let stdout = tokio::spawn(read_stdout(stdout, events.clone(), parser, secrets.clone()));
+    let stdout = tokio::spawn(read_stdout(
+        stdout,
+        events.clone(),
+        parser,
+        secrets.clone(),
+        abort.clone(),
+    ));
     let stderr = tree.child.stderr().take();
     let stderr = tokio::spawn(read_stderr(stderr, events.clone(), secrets.clone()));
 
     let ended = tokio::select! {
         status = platform::wait(&mut tree.child) => Ended::Exited(status),
+        () = abort.cancelled() => Ended::Aborted,
         () = cancel.cancelled() => Ended::Cancelled,
         // nobody is listening any more
         () = events.closed() => Ended::Cancelled,
@@ -177,6 +192,15 @@ async fn supervise<P: StreamParser + Default>(
 
     let mut exit_code = None;
     let (outcome, error) = match ended {
+        Ended::Aborted => (
+            RunOutcome::Failed,
+            Some(
+                parser
+                    .abort_reason()
+                    .or_else(|| parser.failure_message())
+                    .unwrap_or_else(|| "stopped because the run broke its safety rules".to_owned()),
+            ),
+        ),
         Ended::Cancelled => (RunOutcome::Cancelled, Some("cancelled".to_owned())),
         Ended::TimedOut => {
             let error = format!("timed out after {} s", timeout.as_secs());
@@ -185,7 +209,9 @@ async fn supervise<P: StreamParser + Default>(
         Ended::Exited(Err(error)) => (RunOutcome::Failed, Some(error.to_string())),
         Ended::Exited(Ok(status)) => {
             exit_code = status.code();
-            if status.success() && parser.zero_exit_succeeds() {
+            if let Some(reason) = parser.abort_reason() {
+                (RunOutcome::Failed, Some(reason))
+            } else if status.success() && parser.zero_exit_succeeds() {
                 (RunOutcome::Succeeded, None)
             } else {
                 (
@@ -195,10 +221,17 @@ async fn supervise<P: StreamParser + Default>(
             }
         }
     };
+    let result_text = if outcome == RunOutcome::Succeeded {
+        parser.result_text()
+    } else if parser.abort_reason().is_some() {
+        None
+    } else {
+        parser.result_text()
+    };
     let mut finished = RunEvent::Finished {
         outcome,
         exit_code,
-        result_text: parser.result_text(),
+        result_text,
         error,
     };
     redact_event(&mut finished, &secrets);
@@ -273,6 +306,7 @@ async fn read_stdout<P: StreamParser>(
     events: Sender<RunEvent>,
     mut parser: P,
     secrets: Vec<String>,
+    abort: CancellationToken,
 ) -> P {
     let Some(stdout) = stdout else {
         return parser;
@@ -285,6 +319,10 @@ async fn read_stdout<P: StreamParser>(
         for mut event in parser.on_line(&line) {
             redact_event(&mut event, &secrets);
             let _ = events.send(event).await;
+        }
+        if parser.abort_reason().is_some() {
+            abort.cancel();
+            break;
         }
     }
     parser

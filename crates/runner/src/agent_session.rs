@@ -71,6 +71,7 @@ mod tests {
             env: Vec::new(),
             resume_session: None,
             timeout: Duration::from_secs(5),
+            policy: crate::RunPolicy::Normal,
         }
     }
 

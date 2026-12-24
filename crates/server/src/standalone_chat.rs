@@ -1767,6 +1767,7 @@ async fn run_turn(
         env,
         resume_session,
         timeout: state.standalone_chat.run_timeout,
+        policy: zerohead_runner::RunPolicy::AnswerOnly,
     };
 
     let adapter = match zerohead_runner::adapter(adapter_kind) {

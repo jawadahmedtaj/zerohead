@@ -13,6 +13,7 @@ use crate::process::truncate_to;
 use crate::redact::{for_run, redact, strip_partial_secret};
 use crate::{
     AdapterKind, AgentAdapter, CancelHandle, RunEvent, RunHandle, RunOutcome, RunSpec, RunnerError,
+    restricted,
 };
 
 /// Keep this in step with [`Config`]. Named in the error when a config sets `args`.
@@ -98,6 +99,7 @@ impl AgentAdapter for Http {
     }
 
     async fn start(&self, spec: RunSpec) -> Result<RunHandle, RunnerError> {
+        restricted::policy_support(AdapterKind::Http, spec.policy)?;
         let parsed = parse_config(&spec.config)?;
         let client = reqwest::Client::builder()
             // Never follow redirects: the request body carries the per-run MCP token.
@@ -533,6 +535,7 @@ mod tests {
             env: Vec::new(),
             resume_session: None,
             timeout: std::time::Duration::from_secs(30),
+            policy: crate::RunPolicy::Normal,
         };
         let remote_http = Url::parse("http://example.com/agent").unwrap();
         let (body, warning) = build_request_body(&spec, &remote_http).unwrap();
@@ -566,6 +569,7 @@ mod tests {
             env: Vec::new(),
             resume_session: None,
             timeout: std::time::Duration::from_secs(30),
+            policy: crate::RunPolicy::Normal,
         };
         let url = Url::parse("https://example.com/agent").unwrap();
         let (body, _) = build_request_body(&spec, &url).unwrap();

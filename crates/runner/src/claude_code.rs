@@ -11,8 +11,8 @@ use crate::claude_stream::Parser;
 use crate::platform;
 use crate::redact::for_run;
 use crate::{
-    AdapterKind, AgentAdapter, McpEndpoint, RunHandle, RunSpec, RunnerError, agent_session,
-    mcp_file, process,
+    AdapterKind, AgentAdapter, McpEndpoint, RunHandle, RunPolicy, RunSpec, RunnerError,
+    agent_session, mcp_file, process, restricted,
 };
 
 const HINT: &str = "Install Claude Code so `claude` is on PATH, or set `command` in the adapter \
@@ -37,7 +37,7 @@ pub struct ClaudeCode;
 /// What `RunSpec::config` may hold for this adapter. Every field is optional.
 #[derive(Debug, Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
-struct Config {
+pub(crate) struct Config {
     /// The program to run instead of `claude`.
     command: Option<String>,
     model: Option<String>,
@@ -70,6 +70,10 @@ impl AgentAdapter for ClaudeCode {
         spec: RunSpec,
         env: Option<crate::env::RunEnvironment>,
     ) -> Result<RunHandle, RunnerError> {
+        restricted::policy_support(AdapterKind::ClaudeCode, spec.policy)?;
+        if spec.policy == RunPolicy::Summary {
+            return start_summary(spec, env).await;
+        }
         let config = parse_config(&spec.config)?;
         let program = config.command.as_deref().unwrap_or("claude");
         // Reject the config and resolve the executable before creating the file, so a bad
@@ -84,8 +88,9 @@ impl AgentAdapter for ClaudeCode {
             None => None,
         };
         let mcp_path = mcp_file.as_ref().map(|file| file.path().to_path_buf());
+        let args = arguments(&spec, &config, mcp_path.as_deref())?;
         command
-            .args(arguments(&spec, &config, mcp_path.as_deref())?)
+            .args(&args)
             .current_dir(&spec.cwd)
             .envs(&config.env)
             .envs(spec.env.iter().map(|(name, value)| (name, value)));
@@ -103,6 +108,42 @@ impl AgentAdapter for ClaudeCode {
             mcp_file.into_iter().chain(session).collect(),
         )
     }
+}
+
+/// Strictly tool-free Claude Code summary run (`RunPolicy::Summary`).
+/// Uses `--safe-mode` (keeps sign-in, disables plugins/hooks/skills/CLAUDE.md/MCP), `--tools ""`,
+/// `--strict-mcp-config` without `--mcp-config`, `dontAsk` + `none` prompts, no session persistence,
+/// no slash commands, no agent CLI session/ZEROHEAD_BIN, a fresh empty working folder, and a
+/// stream guard that verifies `init` has `tools: []` and `mcp_servers: []` and aborts on any tool.
+async fn start_summary(
+    spec: RunSpec,
+    env: Option<crate::env::RunEnvironment>,
+) -> Result<RunHandle, RunnerError> {
+    restricted::validate_summary_spec(&spec, env.as_ref())?;
+    let config = parse_config(&spec.config)?;
+    let program = config.command.as_deref().unwrap_or("claude");
+    let mut command = platform::command_with_env(program, HINT, None)?;
+    let work_holder = restricted::create_empty_summary_workdir("zerohead-claude-summary-")?;
+    let work_dir = work_holder.dir().join("work");
+    let args = summary_arguments(&spec, &config);
+    restricted::ensure_command_line_fits(&spec, program, &args)?;
+    command
+        .args(&args)
+        .current_dir(&work_dir)
+        .envs(&config.env)
+        .envs(spec.env.iter().map(|(name, value)| (name, value)));
+    restricted::strip_zerohead_tool_envs(&mut command);
+    let secrets = for_run(&spec, &config.secrets);
+    let prompt = spec.prompt.clone();
+    process::start_with_env(
+        &spec,
+        None,
+        command,
+        prompt,
+        restricted::SummaryStreamGuard::new(AdapterKind::ClaudeCode, Parser::default()),
+        secrets,
+        vec![work_holder],
+    )
 }
 
 fn parse_config(config: &Value) -> Result<Config, RunnerError> {
@@ -147,13 +188,21 @@ fn arguments(
     config: &Config,
     mcp_path: Option<&Path>,
 ) -> Result<Vec<String>, RunnerError> {
+    if spec.policy == RunPolicy::Summary {
+        return Ok(summary_arguments(spec, config));
+    }
+    let effective_mode = if spec.policy == RunPolicy::AnswerOnly {
+        "plan"
+    } else {
+        permission_mode(config)?
+    };
     let mut args = vec![
         "-p".to_owned(),
         "--output-format".to_owned(),
         "stream-json".to_owned(),
         "--verbose".to_owned(),
         "--permission-mode".to_owned(),
-        permission_mode(config)?.to_owned(),
+        effective_mode.to_owned(),
     ];
     if let Some(model) = &config.model {
         args.extend(["--model".to_owned(), model.clone()]);
@@ -167,10 +216,31 @@ fn arguments(
     if let Some(session) = &spec.resume_session {
         args.extend(["--resume".to_owned(), session.clone()]);
     }
-    if let Some(tools) = &config.allowed_tools {
+    if spec.policy == RunPolicy::AnswerOnly {
+        // Nobody is there to allow the read-only memory tools of a connected company. The
+        // owner's own allowed tools never apply here.
+        if spec.mcp.is_some() {
+            let tools = crate::CHAT_MEMORY_TOOLS.map(|name| format!("mcp__zerohead__{name}"));
+            args.extend(["--allowedTools".to_owned(), tools.join(",")]);
+        }
+    } else if let Some(tools) = &config.allowed_tools {
         args.extend(["--allowedTools".to_owned(), tools.clone()]);
     }
-    if let Some(tools) = &config.disallowed_tools {
+    if spec.policy == RunPolicy::AnswerOnly {
+        let disallowed = match config.disallowed_tools.as_deref() {
+            Some(existing) if existing == restricted::CLAUDE_ANSWER_ONLY_DISALLOWED_TOOLS => {
+                existing.to_owned()
+            }
+            Some(existing) => {
+                format!(
+                    "{},{existing}",
+                    restricted::CLAUDE_ANSWER_ONLY_DISALLOWED_TOOLS
+                )
+            }
+            None => restricted::CLAUDE_ANSWER_ONLY_DISALLOWED_TOOLS.to_owned(),
+        };
+        args.extend(["--disallowedTools".to_owned(), disallowed]);
+    } else if let Some(tools) = &config.disallowed_tools {
         args.extend(["--disallowedTools".to_owned(), tools.clone()]);
     }
     if let Some(path) = mcp_path {
@@ -179,10 +249,27 @@ fn arguments(
             path.to_string_lossy().into_owned(),
         ]);
     }
-    if spec.is_standalone_chat() {
+    if spec.policy == RunPolicy::AnswerOnly {
         args.push("--strict-mcp-config".into());
     }
     Ok(args)
+}
+
+fn summary_arguments(spec: &RunSpec, config: &Config) -> Vec<String> {
+    let mut args: Vec<String> = restricted::CLAUDE_SUMMARY_FLAGS
+        .iter()
+        .map(|flag| (*flag).to_owned())
+        .collect();
+    if let Some(model) = &config.model {
+        args.extend(["--model".to_owned(), model.clone()]);
+    }
+    if let Some(effort) = &config.effort {
+        args.extend(["--effort".to_owned(), effort.clone()]);
+    }
+    if let Some(system_append) = &spec.system_append {
+        args.extend(["--append-system-prompt".to_owned(), system_append.clone()]);
+    }
+    args
 }
 
 fn mcp_config(mcp: &McpEndpoint) -> String {
@@ -196,6 +283,20 @@ fn mcp_config(mcp: &McpEndpoint) -> String {
         }
     })
     .to_string()
+}
+
+#[cfg(test)]
+pub(crate) fn parse_config_for_test(config: &Value) -> Config {
+    parse_config(config).unwrap()
+}
+
+#[cfg(test)]
+pub(crate) fn arguments_for_test(
+    spec: &RunSpec,
+    config: &Config,
+    mcp_path: Option<&Path>,
+) -> Vec<String> {
+    arguments(spec, config, mcp_path).unwrap()
 }
 
 #[cfg(test)]
@@ -222,6 +323,7 @@ mod tests {
             env: Vec::new(),
             resume_session: None,
             timeout: Duration::from_secs(60),
+            policy: RunPolicy::Normal,
         }
     }
 
@@ -403,5 +505,45 @@ mod tests {
         let args = arguments(&spec, &config, None).unwrap();
         let pos = args.iter().position(|a| a == "--effort").expect("--effort");
         assert_eq!(args[pos + 1], "xhigh");
+    }
+
+    #[test]
+    fn answer_only_adds_strict_mcp_config_independent_of_agent_id_and_normal_does_not() {
+        let chat_cfg = json!({
+            "permission_mode": "plan",
+            "disallowed_tools": crate::restricted::CLAUDE_ANSWER_ONLY_DISALLOWED_TOOLS,
+        });
+        let mut normal_with_synthetic_id = spec();
+        normal_with_synthetic_id.agent_id = "standalone-chat:chat-1".into();
+        let normal_args = line(&normal_with_synthetic_id, chat_cfg.clone());
+        assert!(!normal_args.iter().any(|a| a == "--strict-mcp-config"));
+
+        let mut answer_only = spec();
+        answer_only.agent_id = "agent-regular".into();
+        answer_only.policy = RunPolicy::AnswerOnly;
+        let expected_standalone_args = vec![
+            "-p",
+            "--output-format",
+            "stream-json",
+            "--verbose",
+            "--permission-mode",
+            "plan",
+            "--disallowedTools",
+            "Bash,Edit,Write,NotebookEdit,MultiEdit,Read,Glob,Grep",
+            "--strict-mcp-config",
+        ];
+        assert_eq!(line(&answer_only, chat_cfg), expected_standalone_args);
+
+        answer_only.mcp = Some(McpEndpoint {
+            url: "http://localhost/mcp".into(),
+            token: "secret".into(),
+        });
+        let args = line(&answer_only, json!({"allowed_tools": "Bash"}));
+        let at = args.iter().position(|a| a == "--allowedTools").unwrap();
+        assert_eq!(
+            args[at + 1],
+            "mcp__zerohead__memory_list,mcp__zerohead__memory_search,\
+             mcp__zerohead__memory_read,mcp__zerohead__people_resolve"
+        );
     }
 }

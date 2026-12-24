@@ -66,6 +66,7 @@ impl Place {
             env: Vec::new(),
             resume_session: None,
             timeout,
+            policy: zerohead_runner::RunPolicy::Normal,
         }
     }
 }

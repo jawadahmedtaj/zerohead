@@ -28,6 +28,7 @@ pub mod platform;
 mod process;
 mod process_adapter;
 mod redact;
+pub mod restricted;
 mod summary;
 
 use std::path::PathBuf;
@@ -48,6 +49,12 @@ pub use opencode::Opencode;
 pub use pi::Pi;
 pub use process_adapter::Process;
 pub use redact::redact as redact_text;
+pub use restricted::{
+    CLI_ARG_PROMPT_LIMIT_BYTES, PromptPlatform, PromptSizeCheck, RunPolicy,
+    WINDOWS_COMMAND_LINE_LIMIT_BYTES, adapter_label, check_prompt_size, check_spec_prompt_size,
+    pi_summary_version_supported, policy_support, prompt_payload_bytes,
+    serialized_command_line_bytes,
+};
 pub use zerohead_core::{AdapterKind, RunEvent, RunOutcome};
 
 /// The server enforces this allowlist and adapters use it for unattended read permissions.
@@ -77,12 +84,27 @@ pub struct RunSpec {
     pub env: Vec<(String, String)>,
     pub resume_session: Option<String>,
     pub timeout: Duration,
+    /// Explicit launch policy controlling tool, MCP, and environment isolation.
+    pub policy: RunPolicy,
 }
 
-impl RunSpec {
-    /// Standalone chats use a synthetic identity outside the company agent ID space.
-    fn is_standalone_chat(&self) -> bool {
-        self.agent_id.starts_with("standalone-chat:")
+impl Default for RunSpec {
+    fn default() -> Self {
+        Self {
+            run_id: String::new(),
+            agent_id: String::new(),
+            task_id: None,
+            adapter: AdapterKind::ClaudeCode,
+            config: serde_json::Value::Null,
+            cwd: PathBuf::new(),
+            prompt: String::new(),
+            system_append: None,
+            mcp: None,
+            env: Vec::new(),
+            resume_session: None,
+            timeout: Duration::from_secs(60),
+            policy: RunPolicy::Normal,
+        }
     }
 }
 
@@ -96,6 +118,14 @@ pub struct McpEndpoint {
 pub enum RunnerError {
     #[error("the {} adapter is not supported yet", zerohead_core::enum_str(.0))]
     Unsupported(AdapterKind),
+    /// The adapter (or its installed version) cannot enforce the requested launch policy without
+    /// falling back to a weaker boundary.
+    #[error("{reason}")]
+    PolicyUnsupported {
+        adapter: AdapterKind,
+        policy: RunPolicy,
+        reason: String,
+    },
     #[error("invalid adapter config: {0}")]
     InvalidConfig(String),
     /// The run was not started, for a reason the message says in full (what the adapter found in

@@ -109,6 +109,7 @@ async fn run_and_report(kind: AdapterKind, owner_env: Value) -> Value {
         env: Vec::new(),
         resume_session: None,
         timeout: Duration::from_secs(30),
+        policy: zerohead_runner::RunPolicy::Normal,
     };
     let mut run = adapter(kind).unwrap().start(spec).await.unwrap();
     while let Some(event) = tokio::time::timeout(Duration::from_secs(30), run.events.recv())

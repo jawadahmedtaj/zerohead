@@ -1093,6 +1093,7 @@ mod tests {
                 env: Vec::new(),
                 resume_session: None,
                 timeout: std::time::Duration::from_secs(10),
+                policy: zerohead_runner::RunPolicy::Normal,
             };
             async move { adapter(kind).unwrap().start(spec).await }
         };

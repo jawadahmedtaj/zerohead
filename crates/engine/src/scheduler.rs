@@ -1179,6 +1179,7 @@ impl Engine {
             env,
             resume_session: None,
             timeout: config.run_timeout,
+            policy: zerohead_runner::RunPolicy::Normal,
         };
         adapter
             .start_in_environment(spec, run_env)
