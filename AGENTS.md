@@ -25,7 +25,9 @@ stay inside budgets and human approval gates. It was designed after studying an
 existing open-source system of the same kind, called "the reference system" in
 this repository and described in `docs/`.
 
-First user: a solo technical founder. It's a general platform (any role) from
+First user: a solo technical founder. **Most users are not developers**
+(the owner, 2026-12-24): setup is a button and a browser sign-in. Never make an API key, token,
+webhook or command the main path or put those words on it. They belong under Advanced. It's a general platform (any role) from
 day one, and its main edge is living company memory (see `plan/02` §4).
 
 ## Status
@@ -296,6 +298,7 @@ new-task-dictation.spec.ts` (`web/e2e/mockVoice.ts` answers the voice calls).
 | `plan/48-site-nextjs-migration.md` | Milestones 1–5 complete on the migration branch. Next.js static export, Markdown/YAML content manifest, shared CSP and a clean copy staged for Wrangler. Production cutover and rollback checks are milestone 6. |
 | `plan/49-managed-browser.md` | All 3 PRs built (`crates/browser`, `crates/server/src/browser.rs`, 13 governed `browser_*` MCP tools, adaptive CDP screencast, human takeover/handback/stop, 13 `browser.*` RPCs, `API_LEVEL = 62`, Web Settings Browser card / per-agent toggle / collapsible `<canvas>` Live Browser Viewer & Takeover drawer, TUI Settings/agent/task parity, and `site/` docs `26.managed-browser.md`). |
 | `plan/51-bots-interface.md` | Approved 2026-12-24, being built. A second, chat-first view (Chats) of the same company: every agent is also a bot with a main chat, threads, its own `soul.md` and `memory.md`, and hand-offs. It also gives every dialog one new design (§11, item 12). `plan/51-build-plan.md` splits the work into packages (the spec wins where they differ), and `plan/51-mockups/` holds the approved mockups |
+| `plan/52-direct-connectors.md` | Requested 2026-12-24, after `plan/51`, not built: apps connected directly by signing in to their own MCP servers (proposed first: Linear, ClickUp, Notion, Google Calendar, Granola), and Composio as the second choice for the rest |
 | `plan/07-design-system-app-and-site.md` | The redesign: the agents' state, app structure and screens, the shared `design/` package, the website and its docs (implementation superseded by `plan/48`), and the order of work. `plan/07-mockups/` holds the approved pictures |
 | `plan/10-auto-update.md` | Approved 2026-12-07, built (milestones 1–7; 0.2.0, published 2026-12-07, is the first release with the updater, and the site's docs page "Updates" is live; no real release has updated a real computer yet): how an installed zerohead updates itself (finding a release, signed releases, swap and rollback through the service, holding runs so none is cut short, the owner's modes) and the owner's answers (§10) |
 | `plan/11-composio.md` | Approved 2026-12-07 (every recommendation of §9), milestones 1–7 built (API level 12; milestone 7, the terminal UI, on 2026-12-08): owner's own Composio project key sealed with `connector.key` (`instance/0010_composio.sql`), Connect Link and API-key sign-in with background polling, direct Composio tool execution behind zerohead's grants/approvals/call records (`company/0012_composio.sql`, pinned versions, monthly call count), web screens, retired Slack/Google MCP presets (GitHub too, 2026-12-09), and site docs page `9.composio.md`. Triggers (milestones 5–6, API level 12; company `0013_triggers.sql`, instance `0011_triggers.sql`, Connect `0005_hooks.sql`; their decisions in §8) are built; the terminal UI's screens (milestone 7, `crates/tui`: `composio.rs`, `composio_app.rs`, `composio_ui.rs`, `triggers.rs`; decisions in §8) are built |
