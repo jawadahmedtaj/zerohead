@@ -266,7 +266,12 @@ describe("One agent", () => {
   });
 
   it("puts its runs first, above its settings, the newest five with a link to the rest", async () => {
-    const many = Array.from({ length: 7 }, (_, i) => ({ ...RUNNING, id: `run-${i}` }));
+    const many = Array.from({ length: 7 }, (_, i) => ({
+      ...RUNNING,
+      id: `run-${i}`,
+      status: "succeeded" as const,
+      finished_at: Date.now(),
+    }));
     await renderInShell({
       entry: "/agents/agent-1",
       routes: ROUTES,

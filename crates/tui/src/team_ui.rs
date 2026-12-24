@@ -2,8 +2,6 @@
 //! pause/resume, Run now) and Projects (list, create/edit).
 //! Follows `DESIGN.md`: stone surfaces, water only for running dots, amber only for what needs you.
 
-use std::collections::HashMap;
-
 use jiff::tz::TimeZone;
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Direction, Layout, Rect};
@@ -12,8 +10,9 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Clear, Paragraph, Wrap};
 use serde_json::Value;
 use zerohead_core::governance::BudgetScope;
-use zerohead_core::{Actor, AdapterKind, Agent, AgentStatus, AgentTrust, Run, RunStatus};
+use zerohead_core::{Actor, AdapterKind, Agent, AgentStatus, AgentTrust, RunStatus};
 
+use crate::agent_runs;
 use crate::memory_ui::{clean, popup_block};
 
 use crate::state::{
@@ -86,7 +85,12 @@ pub fn keybar(app: &AppState) -> String {
             TeamOverlay::FolderPicker(_) => {
                 "↑/↓ Move  Enter Open  ← Up  h Hidden  r Root  n New  s Select  Esc Back".into()
             }
-            TeamOverlay::Lifecycle(_) => "Tab Move  Enter Confirm  Esc Go back".into(),
+            TeamOverlay::Stop(d) if d.confirm.is_none() => {
+                "j/k Pick  Enter Choose  Esc Close".into()
+            }
+            TeamOverlay::Stop(_) | TeamOverlay::Lifecycle(_) => {
+                "Tab Move  Enter Confirm  Esc Go back".into()
+            }
             TeamOverlay::Move(d) if d.confirm.is_some() => {
                 "Tab Move  Enter Confirm  Esc Go back".into()
             }
@@ -106,15 +110,30 @@ pub fn keybar(app: &AppState) -> String {
             .any(|a| a.id.as_str() == id)
         {
             "u Restore  d Delete now  Esc Back".into()
-        } else if app.api_level >= crate::fallback::FALLBACK_MODELS_API_LEVEL {
-            "e Edit  f Fallback  p Pause/Resume  R Run now  n New task  m Move  a Archive  Esc Back"
-                .into()
-        } else if app.api_level >= crate::teams::TEAMS_API_LEVEL {
-            "e Edit  p Pause/Resume  R Run now  n New task  m Move  a Archive  Esc Back".into()
-        } else if app.api_level >= team::ARCHIVE_API_LEVEL {
-            "e Edit  p Pause/Resume  R Run now  n New task  a Archive  Esc Back".into()
         } else {
-            "e Edit  p Pause/Resume  R Run now  n New task  Esc Back".into()
+            let stop = if app
+                .company_data
+                .runs
+                .iter()
+                .any(|run| run.agent_id.as_str() == id && run.status == RunStatus::Running)
+            {
+                "x Stop  "
+            } else {
+                ""
+            };
+            let more = if app.api_level >= crate::teams::TEAMS_API_LEVEL {
+                "m Move  a Archive  "
+            } else if app.api_level >= team::ARCHIVE_API_LEVEL {
+                "a Archive  "
+            } else {
+                ""
+            };
+            let fallback = if app.api_level >= crate::fallback::FALLBACK_MODELS_API_LEVEL {
+                "f Fallback  "
+            } else {
+                ""
+            };
+            format!("e Edit  {fallback}p Pause/Resume  R Run now  {stop}n New task  {more}Esc Back")
         }
     } else {
         "n New agent  R Run now  Enter Open  j/k Move".into()
@@ -181,19 +200,6 @@ fn render_team(frame: &mut Frame, area: Rect, app: &AppState, now_ms: i64, palet
         }
     }
 
-    let tasks_by_id: HashMap<&str, &str> = app
-        .company_data
-        .tasks
-        .iter()
-        .map(|t| (t.id.as_str(), t.title.as_str()))
-        .collect();
-    let mut running_by_agent: HashMap<&str, &Run> = HashMap::new();
-    for run in &app.company_data.runs {
-        if run.status == RunStatus::Running {
-            running_by_agent.entry(run.agent_id.as_str()).or_insert(run);
-        }
-    }
-
     let selected_index = app
         .team
         .agent_index
@@ -240,10 +246,6 @@ fn render_team(frame: &mut Frame, area: Rect, app: &AppState, now_ms: i64, palet
         if selected {
             selected_at = lines.len();
         }
-        let running_run = running_by_agent.get(agent.id.as_str()).copied();
-        let task_title = running_run
-            .and_then(|r| r.task_id.as_ref())
-            .and_then(|tid| tasks_by_id.get(tid.as_str()).copied());
         let waiting = if agent.status == AgentStatus::Active {
             waiting_for_harness(agent, app.harnesses.as_deref())
         } else {
@@ -252,8 +254,11 @@ fn render_team(frame: &mut Frame, area: Rect, app: &AppState, now_ms: i64, palet
         let state_line = agent_line(
             agent,
             &AgentLineContext {
-                running_run,
-                task_title,
+                doing: agent_runs::agent_doing(
+                    &agent.id,
+                    &app.company_data.runs,
+                    &app.company_data.tasks,
+                ),
                 pending_approvals: pending_by_agent(&app.company_data.approvals, agent.id.as_str()),
                 now_ms,
                 waiting_for: waiting,
@@ -440,15 +445,6 @@ fn render_agent_detail(
     now_ms: i64,
     palette: &Palette,
 ) {
-    let running_run = app
-        .company_data
-        .runs
-        .iter()
-        .find(|r| r.agent_id == agent.id && r.status == RunStatus::Running);
-    let task_title = running_run
-        .and_then(|r| r.task_id.as_ref())
-        .and_then(|tid| app.company_data.tasks.iter().find(|t| &t.id == tid))
-        .map(|t| t.title.as_str());
     let waiting = if agent.status == AgentStatus::Active {
         waiting_for_harness(agent, app.harnesses.as_deref())
     } else {
@@ -457,8 +453,11 @@ fn render_agent_detail(
     let state_line = agent_line(
         agent,
         &AgentLineContext {
-            running_run,
-            task_title,
+            doing: agent_runs::agent_doing(
+                &agent.id,
+                &app.company_data.runs,
+                &app.company_data.tasks,
+            ),
             pending_approvals: pending_by_agent(&app.company_data.approvals, agent.id.as_str()),
             now_ms,
             waiting_for: waiting,
@@ -808,23 +807,20 @@ fn render_agent_detail(
     // Recent runs (read-only; never marks runs seen)
     lines.push(Line::raw(""));
     lines.push(bold("Recent runs", palette));
-    let mut agent_runs: Vec<&Run> = app
-        .company_data
-        .runs
-        .iter()
-        .filter(|r| r.agent_id == agent.id)
-        .collect();
-    agent_runs.sort_by_key(|a| std::cmp::Reverse(a.created_at));
-    if agent_runs.is_empty() {
+    let run_rows = agent_runs::agent_run_rows(&agent.id, &app.company_data.runs, 10);
+    if run_rows.is_empty() {
         lines.push(muted_line("No runs yet.", palette));
     } else {
-        for run in agent_runs.into_iter().take(10) {
-            let task_words = run
-                .task_id
-                .as_ref()
-                .and_then(|tid| app.company_data.tasks.iter().find(|t| &t.id == tid))
-                .map(|t| format!("#{} {}", t.number, t.title))
-                .unwrap_or_else(|| "Heartbeat".into());
+        for run in run_rows {
+            let task = agent_runs::task_of(run, &app.company_data.tasks);
+            let task_words = match task {
+                Some(task) => format!("#{} {}", task.number, task.title),
+                None if agent_runs::run_is(run, None) == agent_runs::RunIs::Talk => {
+                    "A reply in a chat".into()
+                }
+                None if run.task_id.is_some() => "A task".into(),
+                None => "Heartbeat".into(),
+            };
             let ago = short_ago(run.finished_at.unwrap_or(run.created_at), now_ms);
             let mut spans = Vec::new();
             match run.status {
@@ -985,6 +981,7 @@ fn render_overlay(frame: &mut Frame, app: &AppState, overlay: &TeamOverlay, pale
         TeamOverlay::FolderPicker(p) => render_folder_picker(frame, p, palette),
         TeamOverlay::Lifecycle(c) => crate::confirm::render(frame, c, palette),
         TeamOverlay::Move(d) => render_move(frame, d, palette),
+        TeamOverlay::Stop(d) => render_stop(frame, d, palette),
         TeamOverlay::Fallback(d) => render_fallback_dialog(frame, d, palette),
     }
 }
@@ -1108,6 +1105,50 @@ fn render_move(frame: &mut Frame, d: &crate::teams::MoveDialog, palette: &Palett
         ]));
     }
     let at = 3 + d.index;
+    paint_on(
+        frame,
+        inner,
+        lines,
+        at.saturating_sub(inner.height as usize - 1) as u16,
+        palette.raised_bg,
+    );
+}
+
+/// Which run to stop, or the question about the one that was picked.
+fn render_stop(frame: &mut Frame, d: &agent_runs::StopDialog, palette: &Palette) {
+    if let Some(confirm) = d.confirm.as_ref() {
+        crate::confirm::render(frame, confirm, palette);
+        return;
+    }
+    let area = frame.area();
+    let w = area.width.saturating_sub(4).min(62);
+    let h = (d.choices.len() as u16 + 6).min(area.height);
+    let popup = centered(w, h, area);
+    frame.render_widget(Clear, popup);
+    let block = Block::default()
+        .title(format!(" Stop {} ", d.agent_name))
+        .borders(Borders::ALL)
+        .border_style(Style::default().fg(palette.line))
+        .style(Style::default().bg(palette.raised_bg).fg(palette.text));
+    let inner = inset(block.inner(popup));
+    frame.render_widget(block, popup);
+    if inner.width == 0 || inner.height == 0 {
+        return;
+    }
+    let mut lines = vec![
+        bold("Which one do you want to stop?", palette),
+        Line::raw(""),
+    ];
+    for (i, choice) in d.choices.iter().enumerate() {
+        let style = if i == d.index {
+            text_style(palette).add_modifier(Modifier::REVERSED)
+        } else {
+            text_style(palette)
+        };
+        let label = crate::ui::truncate(&choice.label, usize::from(inner.width.saturating_sub(2)));
+        lines.push(Line::from(Span::styled(format!(" {label} "), style)));
+    }
+    let at = 2 + d.index;
     paint_on(
         frame,
         inner,

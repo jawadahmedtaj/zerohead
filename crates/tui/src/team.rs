@@ -20,7 +20,8 @@ use zerohead_core::rpc::{
 };
 use zerohead_core::{
     AdapterKind, Agent, AgentId, AgentStatus, AgentTrust, CompanyId, FsCreateDirParams,
-    FsCreateDirResult, FsDirEntry, FsListDirsParams, FsListDirsResult, Project, ProjectId, Task,
+    FsCreateDirResult, FsDirEntry, FsListDirsParams, FsListDirsResult, Project, ProjectId, Run,
+    Task,
 };
 
 use crate::browse::Call;
@@ -1886,6 +1887,8 @@ pub enum TeamOverlay {
     Lifecycle(Confirm<LifecycleAsk>),
     /// `m`: move the agent into a team or out of one (plan/22).
     Move(Box<crate::teams::MoveDialog>),
+    /// `x`: stop one of the agent's running runs.
+    Stop(Box<crate::agent_runs::StopDialog>),
     /// `f`: edit an agent's fallback mode and chain (plan/32).
     Fallback(Box<crate::fallback::FallbackDialog>),
 }
@@ -1920,6 +1923,8 @@ pub struct TeamView<'a> {
     pub archived: &'a [Agent],
     /// Every task, to count an agent's open tasks in the archive question.
     pub tasks: &'a [Task],
+    /// The company's newest runs, for the ones `x` can stop.
+    pub runs: &'a [Run],
     /// The company's teams (`teams.list`), empty below `TEAMS_API_LEVEL` (plan/22).
     pub teams: &'a [zerohead_core::Team],
     /// The device's zone for the "deleted for good on" day. `None` is UTC.
@@ -2106,6 +2111,22 @@ fn agent_detail_key(team: &mut Team, key: KeyEvent, view: &TeamView<'_>) -> Opti
             Some(TeamEffect::Handled)
         }
         KeyCode::Char('R') => Some(begin_run_now(team, agent, view.harnesses)),
+        KeyCode::Char('x') => {
+            let dialog = crate::agent_runs::StopDialog::new(
+                agent,
+                view.runs,
+                view.tasks,
+                zerohead_core::now_ms(),
+                view.zone.unwrap_or(&TimeZone::UTC),
+            );
+            Some(match dialog {
+                Some(dialog) => {
+                    team.overlay = Some(TeamOverlay::Stop(Box::new(dialog)));
+                    TeamEffect::Handled
+                }
+                None => TeamEffect::Notice(format!("{} has no run to stop.", agent.name)),
+            })
+        }
         KeyCode::Char('n') => Some(TeamEffect::OpenCreateTaskFor(agent.id.clone())),
         KeyCode::Char('m') if view.api_level >= crate::teams::TEAMS_API_LEVEL => {
             if agent.independent {
@@ -2363,6 +2384,21 @@ pub fn lifecycle_finished(
     }
 }
 
+/// The answer to a stop asked on an agent's page: `false` when none was asked here.
+pub fn stop_finished(team: &mut Team, failed: Option<&str>) -> bool {
+    let Some(TeamOverlay::Stop(dialog)) = team.overlay.as_mut() else {
+        return false;
+    };
+    let Some(confirm) = dialog.confirm.as_mut().filter(|c| c.submitting) else {
+        return false;
+    };
+    match failed {
+        Some(message) => confirm.fail(message),
+        None => team.overlay = None,
+    }
+    true
+}
+
 fn open_new_agent(team: &mut Team, view: &TeamView<'_>) {
     if view.api_level >= ONBOARD_API_LEVEL {
         team.overlay = Some(TeamOverlay::Onboard(Box::new(AgentOnboardDialog::new(
@@ -2427,6 +2463,17 @@ fn overlay_key(team: &mut Team, key: KeyEvent, view: &TeamView<'_>) -> TeamEffec
                 }
             }
         }
+        TeamOverlay::Stop(mut dialog) => match dialog.key(key, view.company_id, view.runs) {
+            crate::agent_runs::StopKey::Close => TeamEffect::Handled,
+            crate::agent_runs::StopKey::Stay => {
+                team.overlay = Some(TeamOverlay::Stop(dialog));
+                TeamEffect::Handled
+            }
+            crate::agent_runs::StopKey::Send(call) => {
+                team.overlay = Some(TeamOverlay::Stop(dialog));
+                TeamEffect::Calls(vec![*call])
+            }
+        },
         TeamOverlay::Fallback(mut dialog) => {
             match crate::fallback::fallback_key(&mut dialog, key, view.company_id) {
                 crate::fallback::FallbackKey::Close => TeamEffect::Handled,
@@ -4295,6 +4342,7 @@ mod tests {
             archived: &[],
             teams: &[],
             tasks: &[],
+            runs: &[],
             zone: None,
             model_catalogs: None,
             full_subagent_control_company: None,
@@ -4368,6 +4416,7 @@ mod tests {
             archived: &[],
             teams: &[],
             tasks: &[],
+            runs: &[],
             zone: None,
             model_catalogs: None,
             full_subagent_control_company: None,
@@ -4403,6 +4452,7 @@ mod tests {
             archived: &[],
             teams: &[],
             tasks: &[],
+            runs: &[],
             zone: None,
             model_catalogs: None,
             full_subagent_control_company: None,
@@ -4434,6 +4484,7 @@ mod tests {
             archived: &[],
             teams: &[],
             tasks: &[],
+            runs: &[],
             zone: None,
             model_catalogs: None,
             full_subagent_control_company: None,
@@ -4492,6 +4543,7 @@ mod tests {
             archived: &[],
             teams: &[],
             tasks: &[],
+            runs: &[],
             zone: None,
             model_catalogs: None,
             full_subagent_control_company: None,
@@ -4572,6 +4624,7 @@ mod tests {
                 archived: &[],
                 teams: &[],
                 tasks: &[],
+                runs: &[],
                 zone: None,
                 model_catalogs: None,
                 full_subagent_control_company: None,
@@ -4693,6 +4746,7 @@ mod tests {
             archived: &[],
             teams: &[],
             tasks: &[],
+            runs: &[],
             zone: None,
             model_catalogs: None,
             full_subagent_control_company: None,
@@ -4767,6 +4821,7 @@ mod tests {
             archived: &[],
             teams: &[],
             tasks: &[],
+            runs: &[],
             zone: None,
             model_catalogs: None,
             full_subagent_control_company: None,
@@ -4883,6 +4938,7 @@ mod tests {
             archived: &[],
             teams: &[],
             tasks: &[],
+            runs: &[],
             zone: None,
             model_catalogs: None,
             full_subagent_control_company: None,
@@ -4959,6 +5015,7 @@ mod tests {
             archived: &[],
             teams: &[],
             tasks: &[],
+            runs: &[],
             zone: None,
             model_catalogs: None,
             full_subagent_control_company: None,
@@ -5036,6 +5093,7 @@ mod tests {
             archived: &[],
             teams: &[],
             tasks: &[],
+            runs: &[],
             zone: None,
             model_catalogs: None,
             full_subagent_control_company: None,
@@ -5112,6 +5170,7 @@ mod tests {
                 archived: &[],
                 teams: &[],
                 tasks: &[],
+                runs: &[],
                 zone: None,
                 model_catalogs: None,
                 full_subagent_control_company: None,
@@ -5166,6 +5225,7 @@ mod tests {
             archived: &[],
             teams: &[],
             tasks: &[],
+            runs: &[],
             zone: None,
             model_catalogs: None,
             full_subagent_control_company: None,
@@ -5210,6 +5270,7 @@ mod tests {
             archived: &[],
             teams: &[],
             tasks: &[],
+            runs: &[],
             zone: None,
             model_catalogs: None,
             full_subagent_control_company: None,
@@ -5294,6 +5355,7 @@ mod tests {
             archived: &[],
             teams: &[],
             tasks: &[],
+            runs: &[],
             zone: None,
             model_catalogs: None,
             full_subagent_control_company: None,
@@ -5358,6 +5420,7 @@ mod tests {
             archived: &[],
             teams: &[],
             tasks: &[],
+            runs: &[],
             zone: None,
             model_catalogs: None,
             full_subagent_control_company: None,
@@ -5531,6 +5594,7 @@ mod tests {
             archived: &archived,
             teams: &[],
             tasks: &[],
+            runs: &[],
             zone: None,
             model_catalogs: None,
             full_subagent_control_company: None,
@@ -5572,6 +5636,7 @@ mod tests {
             archived: &[],
             teams: &[],
             tasks: &tasks,
+            runs: &[],
             zone: None,
             model_catalogs: None,
             full_subagent_control_company: None,
@@ -5635,6 +5700,7 @@ mod tests {
             archived: &[],
             teams: &[],
             tasks: &[],
+            runs: &[],
             zone: None,
             model_catalogs: None,
             full_subagent_control_company: None,
@@ -5662,6 +5728,7 @@ mod tests {
             archived: &archived,
             teams: &[],
             tasks: &[],
+            runs: &[],
             zone: None,
             model_catalogs: None,
             full_subagent_control_company: None,
@@ -5836,6 +5903,7 @@ mod tests {
             archived: &[],
             teams: &[],
             tasks: &[],
+            runs: &[],
             zone: None,
             model_catalogs: Some(&catalogs),
             full_subagent_control_company: None,
@@ -5987,6 +6055,7 @@ mod tests {
                 archived: &[],
                 teams: &[],
                 tasks: &[],
+                runs: &[],
                 zone: None,
                 model_catalogs: None,
                 full_subagent_control_company: None,
@@ -6043,6 +6112,7 @@ mod tests {
             archived: &[],
             teams: &[],
             tasks: &[],
+            runs: &[],
             zone: None,
             model_catalogs: None,
             full_subagent_control_company: None,
@@ -6235,6 +6305,7 @@ mod tests {
             archived: &[],
             teams: &[],
             tasks: &[],
+            runs: &[],
             zone: None,
             model_catalogs: None,
             full_subagent_control_company: None,
@@ -6323,6 +6394,7 @@ mod tests {
             archived: &[],
             teams: &[],
             tasks: &[],
+            runs: &[],
             zone: None,
             model_catalogs: None,
             full_subagent_control_company: None,
@@ -6402,6 +6474,7 @@ mod tests {
             archived: &[],
             teams: &[],
             tasks: &[],
+            runs: &[],
             zone: None,
             model_catalogs: None,
             full_subagent_control_company: None,
@@ -6481,6 +6554,7 @@ mod tests {
             archived: &[],
             teams: &[],
             tasks: &[],
+            runs: &[],
             zone: None,
             model_catalogs: None,
             full_subagent_control_company: Some(false),
@@ -6612,6 +6686,7 @@ mod tests {
             archived: &[],
             teams: &[],
             tasks: &[],
+            runs: &[],
             zone: None,
             model_catalogs: None,
             full_subagent_control_company: None,

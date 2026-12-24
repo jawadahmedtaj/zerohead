@@ -175,13 +175,28 @@ pub enum FaceRing {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AgentLine {
     pub text: String,
+    /// The end of `text` that says the agent does more than what the line names; often empty.
+    pub more: String,
     pub needs_you: bool,
     pub ring: Option<FaceRing>,
 }
 
+impl AgentLine {
+    /// The line in `width` characters: the task's title is cut, not what the agent does beside it.
+    pub fn fit(&self, width: usize) -> String {
+        let more = self.more.chars().count();
+        // With hardly room for a title, the line is cut like any other.
+        if more == 0 || self.text.chars().count() <= width || width < more + 6 {
+            return crate::ui::truncate(&self.text, width);
+        }
+        let main = &self.text[..self.text.len() - self.more.len()];
+        format!("{}{}", crate::ui::truncate(main, width - more), self.more)
+    }
+}
+
 pub struct AgentLineContext<'a> {
-    pub running_run: Option<&'a Run>,
-    pub task_title: Option<&'a str>,
+    /// What the agent's running runs do (`agent_runs::agent_doing`).
+    pub doing: Option<crate::agent_runs::Doing>,
     pub pending_approvals: usize,
     pub now_ms: i64,
     pub waiting_for: Option<&'a HarnessInfo>,
@@ -1047,10 +1062,8 @@ pub fn compute_agents_state(input: &AgentsStateInput<'_>) -> AgentsStateResult {
         }
     }
 
-    let running: Vec<Run> = input
-        .runs
-        .iter()
-        .filter(|run| run.status == RunStatus::Running)
+    let running: Vec<Run> = crate::agent_runs::going_runs(input.runs)
+        .into_iter()
         .cloned()
         .collect();
     let mut running_agent_ids = Vec::new();
@@ -1244,11 +1257,13 @@ pub fn home_sentence(
 pub fn agent_line(agent: &Agent, ctx: &AgentLineContext<'_>) -> AgentLine {
     let you = |text: String| AgentLine {
         text,
+        more: String::new(),
         needs_you: true,
         ring: Some(FaceRing::You),
     };
     let plain = |text: String| AgentLine {
         text,
+        more: String::new(),
         needs_you: false,
         ring: None,
     };
@@ -1271,9 +1286,10 @@ pub fn agent_line(agent: &Agent, ctx: &AgentLineContext<'_>) -> AgentLine {
     if ctx.pending_approvals > 0 {
         return you("Waiting on you".into());
     }
-    if ctx.running_run.is_some() {
+    if let Some(doing) = &ctx.doing {
         return AgentLine {
-            text: ctx.task_title.unwrap_or("Working").to_owned(),
+            text: format!("{}{}", doing.main, doing.more),
+            more: doing.more.clone(),
             needs_you: false,
             ring: Some(FaceRing::Working),
         };
@@ -2423,12 +2439,17 @@ impl AppState {
             }
             ActionResult::CancelRun { company_id, result } => {
                 if self.same_company(&company_id) {
-                    match result {
-                        Ok(()) => {
-                            follow::cancel_finished(&mut self.follow, true, String::new());
-                            self.status_notice = Some("Cancelling this run.".into());
-                        }
-                        Err(message) => follow::cancel_finished(&mut self.follow, false, message),
+                    let failed = result.err();
+                    if failed.is_none() {
+                        self.status_notice = Some("Stopping this run.".into());
+                    }
+                    // Asked on an agent's page or on the run's own.
+                    if !crate::team::stop_finished(&mut self.team, failed.as_deref()) {
+                        follow::cancel_finished(
+                            &mut self.follow,
+                            failed.is_none(),
+                            failed.unwrap_or_default(),
+                        );
                     }
                 }
                 ActionPostEffect::None
@@ -4724,6 +4745,7 @@ impl AppState {
                 archived: &self.company_data.archived_agents,
                 teams: &self.company_data.teams,
                 tasks: &self.company_data.tasks,
+                runs: &self.company_data.runs,
                 zone: Some(&self.local_zone),
                 model_catalogs: Some(&self.model_catalogs),
                 full_subagent_control_company: self.company_data.full_subagent_control_company,
@@ -4751,6 +4773,7 @@ impl AppState {
                 archived: &self.company_data.archived_agents,
                 teams: &self.company_data.teams,
                 tasks: &self.company_data.tasks,
+                runs: &self.company_data.runs,
                 zone: Some(&self.local_zone),
                 model_catalogs: Some(&self.model_catalogs),
                 full_subagent_control_company: self.company_data.full_subagent_control_company,
@@ -7995,12 +8018,16 @@ mod tests {
                 scope: BudgetScope::Agent,
             }],
         );
-        let run = make_run("r1", "a1", RunStatus::Running);
+        let doing = || {
+            Some(crate::agent_runs::Doing {
+                main: "Fix login".into(),
+                more: String::new(),
+            })
+        };
         let line = agent_line(
             &held,
             &AgentLineContext {
-                running_run: Some(&run),
-                task_title: Some("Fix login"),
+                doing: doing(),
                 pending_approvals: 0,
                 now_ms: 100_000,
                 waiting_for: None,
@@ -8015,8 +8042,7 @@ mod tests {
         let line = agent_line(
             &working,
             &AgentLineContext {
-                running_run: Some(&run),
-                task_title: Some("Fix login"),
+                doing: doing(),
                 pending_approvals: 0,
                 now_ms: 100_000,
                 waiting_for: None,
@@ -8031,8 +8057,7 @@ mod tests {
         let line = agent_line(
             &idle,
             &AgentLineContext {
-                running_run: None,
-                task_title: None,
+                doing: None,
                 pending_approvals: 0,
                 now_ms: 100_000,
                 waiting_for: None,
@@ -8551,8 +8576,7 @@ mod tests {
         let line = agent_line(
             &ada,
             &AgentLineContext {
-                running_run: None,
-                task_title: None,
+                doing: None,
                 pending_approvals: 0,
                 now_ms: 100_000,
                 waiting_for: None,

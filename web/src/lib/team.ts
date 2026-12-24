@@ -1,5 +1,5 @@
 import type { Agent, Budget, CostSummaryRow, Run, Task } from "../api/types";
-import { agoWords, countWord, shortDuration, type AgentLine } from "./agentsState";
+import { agoWords, clockTime, countWord, goingRuns, runIs, shortDuration, type AgentLine } from "./agentsState";
 import { formatDuration } from "./format";
 import type { StateTone } from "./tasks";
 import { formatMoneyE7, sumE7 } from "./money";
@@ -237,6 +237,52 @@ export function runStateWords(run: Run, now: number, seenMark = true): RunState 
     case "succeeded":
       return { text: `Finished ${ago}`, tone: "plain" };
   }
+}
+
+/** What a run is on, as its row on the agent's page says it. */
+export function runTitle(run: Run, task: Pick<Task, "title" | "kind"> | null | undefined): string {
+  if (task) return task.title;
+  if (runIs(run, null) === "talk") return "A reply in a chat";
+  return run.task_id ? `Task ${run.task_id.slice(0, 8)}` : "A general wake-up";
+}
+
+/**
+ * The runs an agent's page lists: every one that is running (each has its own Stop), then the
+ * newest of the others, `max` rows in all. The company's newest runs are read too, because short
+ * replies can push a long run out of the agent's own list; where both have a run, `own` is right.
+ */
+export function agentRunRows(agentId: string, own: readonly Run[], company: readonly Run[], max: number): Run[] {
+  const known = new Set(own.map((run) => run.id));
+  const all = [...own, ...company.filter((run) => run.agent_id === agentId && !known.has(run.id))];
+  const going = goingRuns(all);
+  const rest = own.filter((run) => run.status !== "running");
+  return [...going, ...rest.slice(0, Math.max(0, max - going.length))];
+}
+
+/** The question before one run is stopped: which one ends, and that the agent's others go on. */
+export function stopQuestion(
+  agent: Pick<Agent, "name">,
+  run: Run,
+  task: Pick<Task, "title" | "kind"> | null | undefined,
+  others: number,
+  now: number,
+): { title: string; body: string; action: string; label: string } {
+  const talk = runIs(run, task) === "talk";
+  const since = clockTime(run.started_at ?? run.created_at, now);
+  // Several chats can answer at once and look alike, so a reply is told by when it started.
+  const which = !talk && task ? `run on ${task.title}` : `${talk ? "reply" : "run"} that started at ${since}`;
+  const rest =
+    others === 0
+      ? ""
+      : others === 1
+        ? ` ${agent.name}'s other run goes on.`
+        : ` ${agent.name}'s ${countWord(others)} other runs go on.`;
+  return {
+    title: talk ? `Stop ${agent.name}'s reply?` : `Stop ${agent.name}'s run?`,
+    body: `Its ${which} ends now. What it changed so far stays.${rest}`,
+    action: talk ? "Stop the reply" : "Stop the run",
+    label: `Stop the ${which}`,
+  };
 }
 
 /** How long a run took, for a row's second line; nothing when it took under a second. */

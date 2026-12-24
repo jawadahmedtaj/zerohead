@@ -97,9 +97,12 @@ export interface AgentsStateResult {
   stoppedBy: "spend_fault" | "company_budget" | null;
   /** What needs the owner, most urgent first. Its length is Home's count. */
   needs: NeedItem[];
-  /** Runs going now, newest first. A run waiting for room in the budget is not one. */
+  /**
+   * Runs going now, the last to start first; one agent can have several. A run waiting for room
+   * in the budget is not one.
+   */
   running: Run[];
-  /** The agents with a run going, in the order of `running`. */
+  /** The agents with a run going, each once, in the order of `running`. */
   runningAgentIds: string[];
 }
 
@@ -223,7 +226,7 @@ export function computeAgentsState(input: AgentsStateInput): AgentsStateResult {
     }
   }
 
-  const running = input.runs.filter((run) => run.status === "running");
+  const running = goingRuns(input.runs);
   const runningAgentIds: string[] = [];
   for (const run of running) {
     if (!runningAgentIds.includes(run.agent_id)) runningAgentIds.push(run.agent_id);
@@ -358,6 +361,11 @@ export type FaceRing = "working" | "you" | null;
 
 export interface AgentLine {
   text: string;
+  /**
+   * The end of `text` that says the agent does more than what the line names. Where the line is
+   * cut to fit, this part stays and the task's title gives way.
+   */
+  more?: string;
   /** Amber: the agent waits on the owner or is held by a budget. */
   needsYou: boolean;
   ring: FaceRing;
@@ -372,6 +380,56 @@ export function clockTime(ms: number, now: number): string {
     : `${date.toLocaleDateString("en-GB", { day: "numeric", month: "short" })} ${time}`;
 }
 
+/** Which run started last. The IDs settle a tie, so the same runs always come in the same order. */
+function lastStartedFirst(a: Run, b: Run): number {
+  return (
+    (b.started_at ?? b.created_at) - (a.started_at ?? a.created_at) || (a.id < b.id ? 1 : a.id > b.id ? -1 : 0)
+  );
+}
+
+/** The runs that are running, the last to start first, whatever order they are given in. */
+export function goingRuns(runs: readonly Run[]): Run[] {
+  return runs.filter((run) => run.status === "running").sort(lastStartedFirst);
+}
+
+/**
+ * What a run is, from its task and itself, never guessed: an answer in a chat, or work (a task, or
+ * a run with no task). The lists of tasks leave chats out, so a chat's task is usually not loaded
+ * and the run says it (`purpose`, API level 71). A computer below that says nothing, and its run
+ * counts as work with no name. A summary of older messages is neither.
+ */
+export function runIs(
+  run: Pick<Run, "purpose">,
+  task: Pick<Task, "kind"> | null | undefined,
+): "talk" | "work" | "summary" {
+  if (run.purpose === "summary") return "summary";
+  return (task ? task.kind === "chat" : run.purpose === "chat") ? "talk" : "work";
+}
+
+export type TaskOf = (id: string | null) => Pick<Task, "title" | "kind"> | null;
+
+/**
+ * What an agent with these runs going does, in a line: its work, named by the task that started
+ * last, how much more there is, and that it also answers. `null` when nothing is going.
+ */
+export function doingWords(runs: readonly Run[], taskOf: TaskOf): { main: string; more: string } | null {
+  const going = goingRuns(runs).map((run) => {
+    const task = taskOf(run.task_id);
+    return { is: runIs(run, task), title: task?.title ?? null };
+  });
+  if (going.length === 0) return null;
+  const talks = going.some((run) => run.is === "talk");
+  const work = going.filter((run) => run.is === "work");
+  if (work.length === 0) return { main: talks ? "Answering" : "Working", more: "" };
+  const also = talks ? " · also answering" : "";
+  const { title } = work[0]!;
+  // The last one has no name to say, so the others are not made to look like the newest.
+  if (title === null && work.length > 1) return { main: `Working on ${countWord(work.length)} things`, more: also };
+  const more = `${work.length > 1 ? ` and ${work.length - 1} more` : ""}${also}`;
+  const main = title ?? "Working";
+  return { main: more ? main.replace(/[.,;:\s]+$/, "") : main, more };
+}
+
 /**
  * The agent's line in the sidebar, worded as plan/07 §3. Held and waiting on the owner win over
  * running (a run in progress finishes while its agent is held); then running, then the pauses
@@ -380,8 +438,9 @@ export function clockTime(ms: number, now: number): string {
 export function agentLine(
   agent: Agent,
   context: {
-    runningRun: Run | null;
-    taskTitle: string | null;
+    /** The agent's own runs; the ones that are not running say nothing here. */
+    runs: readonly Run[];
+    taskOf: TaskOf;
     pendingApprovals: number;
     now: number;
     /** The agent's tool, when it is not connected. */
@@ -399,8 +458,10 @@ export function agentLine(
   if (heldByOwnBudget(agent)) return you("Held, budget used up");
   if (context.pendingApprovals > 0) return you("Waiting on you");
   if (context.fileQuestions?.length) return you(fileLineWords(context.fileQuestions));
-  if (context.runningRun) {
-    return { text: context.taskTitle ?? "Working", needsYou: false, ring: "working" };
+  const doing = doingWords(context.runs, context.taskOf);
+  if (doing) {
+    const { main, more } = doing;
+    return { text: main + more, ...(more ? { more } : {}), needsYou: false, ring: "working" };
   }
   const fallbackExhausted = holdsOf(agent).find(
     (h) => h.type === "fallback_exhausted" && h.earliest_retry_at > context.now,

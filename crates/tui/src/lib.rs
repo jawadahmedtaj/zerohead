@@ -2,6 +2,7 @@
 
 pub mod actions;
 pub mod activity;
+pub mod agent_runs;
 pub mod assistants;
 pub mod attachments;
 pub mod auth;

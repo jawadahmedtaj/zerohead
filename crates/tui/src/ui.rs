@@ -358,27 +358,11 @@ fn render_sidebar(
             Style::default().fg(palette.text_muted),
         )));
     } else {
-        let tasks_by_id: HashMap<&str, &str> = app
-            .company_data
-            .tasks
-            .iter()
-            .map(|t| (t.id.as_str(), t.title.as_str()))
-            .collect();
-        let mut running_by_agent: HashMap<&str, &Run> = HashMap::new();
-        if let Some(res) = result {
-            for run in &res.running {
-                running_by_agent.entry(run.agent_id.as_str()).or_insert(run);
-            }
-        }
         let avail_rows = chunks[2].height.saturating_sub(1) as usize;
         for agent in &app.company_data.agents {
             if agent_lines.len() > avail_rows {
                 break;
             }
-            let running_run = running_by_agent.get(agent.id.as_str()).copied();
-            let task_title = running_run
-                .and_then(|r| r.task_id.as_ref())
-                .and_then(|tid| tasks_by_id.get(tid.as_str()).copied());
             let waiting = if agent.status == zerohead_core::AgentStatus::Active {
                 waiting_for_harness(agent, app.harnesses.as_deref())
             } else {
@@ -387,8 +371,11 @@ fn render_sidebar(
             let line = agent_line(
                 agent,
                 &AgentLineContext {
-                    running_run,
-                    task_title,
+                    doing: crate::agent_runs::agent_doing(
+                        &agent.id,
+                        &app.company_data.runs,
+                        &app.company_data.tasks,
+                    ),
                     pending_approvals: pending_by_agent(
                         &app.company_data.approvals,
                         agent.id.as_str(),
@@ -419,7 +406,7 @@ fn render_sidebar(
                 agent_lines.push(Line::from(vec![
                     Span::raw("  "),
                     Span::styled(
-                        truncate(&line.text, (inner.width as usize).saturating_sub(2)),
+                        line.fit((inner.width as usize).saturating_sub(2)),
                         doing_style,
                     ),
                 ]));
@@ -792,12 +779,10 @@ fn render_home(
                 )));
                 for run in &res.running {
                     let name = name_of(&run.agent_id);
-                    let task_part = run
-                        .task_id
-                        .as_ref()
-                        .and_then(|tid| tasks_by_id.get(tid.as_str()))
-                        .map(|t| format!(" on {}", t.title))
-                        .unwrap_or_default();
+                    let doing = crate::agent_runs::working_words(
+                        run,
+                        crate::agent_runs::task_of(run, &app.company_data.tasks),
+                    );
                     let duration = short_duration(run.started_at.unwrap_or(run.created_at), now_ms);
                     let step = app
                         .company_data
@@ -813,10 +798,7 @@ fn render_home(
                                 .fg(palette.text)
                                 .add_modifier(Modifier::BOLD),
                         ),
-                        Span::styled(
-                            format!(" is working{task_part}"),
-                            Style::default().fg(palette.text),
-                        ),
+                        Span::styled(format!(" {doing}"), Style::default().fg(palette.text)),
                         Span::styled(
                             format!("  ({duration})"),
                             Style::default().fg(palette.text_muted),
@@ -3437,6 +3419,92 @@ mod tests {
     }
 
     #[test]
+    fn an_agent_with_two_runs_says_both_and_asks_which_to_stop() {
+        use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+
+        let mut app = sample_app();
+        app.company_data.loaded = true;
+        let work = app.company_data.runs[0].clone();
+        assert_eq!(work.status, RunStatus::Running);
+        let mut reply = work.clone();
+        reply.id = RunId::from("r-reply");
+        reply.task_id = Some(zerohead_core::TaskId::from("t-chat"));
+        reply.purpose = Some(zerohead_core::Purpose::Chat);
+        reply.started_at = Some(work.started_at.unwrap_or(work.created_at) + 1_000);
+        app.company_data.runs.insert(0, reply);
+        let agent = work.agent_id.to_string();
+
+        let home = render_text(&app, 120, 40, ColorMode::TrueColor);
+        maybe_write_snapshot("two-runs-home.txt", &home);
+        assert!(home.contains("Ada is answering"), "{home}");
+        assert!(home.contains("Ada is working"), "{home}");
+        // What needs the owner comes first, whatever runs.
+        assert!(home.contains("Waiting on you"), "{home}");
+        app.company_data.approvals.clear();
+
+        app.screen = Screen::Team;
+        app.team.open_agent = Some(agent);
+        for (w, h) in [(80, 24), (120, 40)] {
+            let text = render_text(&app, w, h, ColorMode::TrueColor);
+            maybe_write_snapshot(&format!("two-runs-agent-{w}x{h}.txt"), &text);
+            assert!(
+                text.contains("Working · also answering"),
+                "{w}x{h}:\n{text}"
+            );
+            assert!(text.contains("x Stop"), "{w}x{h}:\n{text}");
+            assert_water_is_not_text(&app, w, h);
+        }
+
+        app.handle_key(KeyEvent::new(KeyCode::Char('x'), KeyModifiers::NONE));
+        for (w, h) in [(80, 24), (120, 40)] {
+            let text = render_text(&app, w, h, ColorMode::TrueColor);
+            maybe_write_snapshot(&format!("two-runs-stop-{w}x{h}.txt"), &text);
+            assert!(
+                text.contains("Which one do you want to stop?"),
+                "{w}x{h}:\n{text}"
+            );
+            assert!(text.contains("The reply"), "{w}x{h}:\n{text}");
+            assert!(text.contains("The run that started at"), "{w}x{h}:\n{text}");
+        }
+        app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+        let text = render_text(&app, 80, 24, ColorMode::TrueColor);
+        assert!(text.contains("Stop Ada's reply?"), "{text}");
+        assert!(text.contains("other run goes on."), "{text}");
+
+        // Sent once for that run, said why when it fails, and closed when it worked.
+        app.handle_key(KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE));
+        app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+        let company_id = app.active_company_id.clone().unwrap();
+        let answer = |result| crate::state::ActionResult::CancelRun {
+            company_id: company_id.clone(),
+            result,
+        };
+        app.apply_action_result(answer(Err("The computer did not answer.".into())));
+        let text = render_text(&app, 80, 24, ColorMode::TrueColor);
+        assert!(text.contains("The computer did not answer."), "{text}");
+        app.handle_key(KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE));
+        app.handle_key(KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE));
+        app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+        app.apply_action_result(answer(Ok(())));
+        assert!(app.team.overlay.is_none());
+        assert_eq!(app.status_notice.as_deref(), Some("Stopping this run."));
+    }
+
+    #[test]
+    fn a_line_that_is_cut_keeps_what_the_agent_does_beside_its_task() {
+        let line = crate::state::AgentLine {
+            text: "Fix the login redirect · also answering".into(),
+            more: " · also answering".into(),
+            needs_you: false,
+            ring: Some(FaceRing::Working),
+        };
+        assert_eq!(line.fit(80), "Fix the login redirect · also answering");
+        assert_eq!(line.fit(26), "Fix the … · also answering");
+        // No room for both: cut like any other line.
+        assert_eq!(line.fit(12), "Fix the log…");
+    }
+
+    #[test]
     fn renders_runs_and_approvals_at_80x24_and_120x40() {
         use zerohead_core::connectors::ExternalAction;
         use zerohead_core::{Actor, ConnectorId, Task, TaskId, TaskKind, TaskPriority, TaskStatus};
@@ -3525,7 +3593,7 @@ mod tests {
                 "{w}x{h}:\n{text}"
             );
             assert!(text.contains("g Raw log"), "{w}x{h}:\n{text}");
-            assert!(!text.contains("x Cancel run"), "{w}x{h}:\n{text}");
+            assert!(!text.contains("x Stop"), "{w}x{h}:\n{text}");
             assert_water_is_not_text(&app, w, h);
         }
 
@@ -3540,13 +3608,10 @@ mod tests {
         for (w, h) in [(80, 24), (120, 40)] {
             let text = render_text(&app, w, h, ColorMode::TrueColor);
             maybe_write_snapshot(&format!("run-cancel-{w}x{h}.txt"), &text);
-            assert!(text.contains("Cancel this run?"), "{w}x{h}:\n{text}");
-            assert!(
-                text.contains("This stops the run. It will not start again on its own."),
-                "{w}x{h}:\n{text}"
-            );
+            assert!(text.contains("Stop Ada's run?"), "{w}x{h}:\n{text}");
+            assert!(text.contains("What it changed so"), "{w}x{h}:\n{text}");
             assert!(text.contains("[Go back]"), "{w}x{h}:\n{text}");
-            assert!(text.contains("Cancel run"), "{w}x{h}:\n{text}");
+            assert!(text.contains("Stop the run"), "{w}x{h}:\n{text}");
             assert_water_is_not_text(&app, w, h);
         }
 
@@ -4020,6 +4085,7 @@ mod tests {
                 archived: &app.company_data.archived_agents,
                 teams: &app.company_data.teams,
                 tasks: &app.company_data.tasks,
+                runs: &[],
                 zone: None,
                 model_catalogs: None,
                 full_subagent_control_company: None,

@@ -8,6 +8,7 @@ import {
   useApprovals,
   useArchiveAgent,
   useBudgets,
+  useCancelRun,
   useClearFallbackCooldown,
   useDeleteAgent,
   useFallbackCooldowns,
@@ -36,6 +37,7 @@ import {
 } from "../api/hooks";
 import { useBotFiles, useSaveBotNotes, useSetBotAccess } from "../api/botFiles";
 import { useApi } from "../api/provider";
+import type { Run } from "../api/types";
 import {
   hasAgentProjects,
   hasAllConnectors,
@@ -85,6 +87,7 @@ import { agentHolds, isWindowExhausted, pendingByAgent, runNowErrorMessage } fro
 import {
   agentBudget,
   agentDisplayName,
+  agentRunRows,
   archiveQuestion,
   archivedDeletedOn,
   deleteQuestion,
@@ -92,8 +95,10 @@ import {
   introductionWaits,
   runDurationWords,
   runStateWords,
+  runTitle,
   spendWords,
   spentByAgent,
+  stopQuestion,
 } from "../lib/team";
 import { useAgentLines } from "../lib/useAgentRows";
 import { useThisMonth } from "../lib/useNow";
@@ -199,6 +204,9 @@ export function AgentDetailPage() {
   const deleteAgent = useDeleteAgent();
   const navigate = useNavigate();
   const [asking, setAsking] = useState<"archive" | "delete" | null>(null);
+  const cancelRun = useCancelRun();
+  // The run whose Stop was pressed: only that one is ever stopped.
+  const [stopping, setStopping] = useState<Run | null>(null);
   // Restore is sent once per press: a second press before the page draws again sends nothing.
   const restoring = useRef(false);
 
@@ -215,6 +223,7 @@ export function AgentDetailPage() {
     setTaskTitle(null);
     setCreatedTask(null);
     setDeciding(null);
+    setStopping(null);
   }, [agentId]);
 
   const agents = agentsQuery.data ?? [];
@@ -273,6 +282,16 @@ export function AgentDetailPage() {
   const manager = agent.reports_to ? (known.find((a) => a.id === agent.reports_to) ?? null) : null;
   const directReports = agents.filter((a) => a.reports_to === agent.id);
   const runs = runsQuery.data ?? [];
+  const runRows = agentRunRows(agent.id, runs, state.runs, RUNS_SHOWN);
+  const askStop = (run: Run) =>
+    stopQuestion(
+      agent,
+      run,
+      run.task_id ? tasksById.get(run.task_id) : null,
+      runRows.filter((r) => r.status === "running" && r.id !== run.id).length,
+      now,
+    );
+  const stopAsk = stopping ? askStop(stopping) : null;
   const itsTasks = agentTaskList(tasksQuery.data ?? [], rowFacts.waiting, rowFacts.runningIds);
   const pending = pendingApprovalsQuery.data ?? [];
   const holds = agentHolds(agent, now, pendingByAgent(pending).get(agent.id) ?? 0);
@@ -614,21 +633,19 @@ export function AgentDetailPage() {
             </h2>
             {runsQuery.isLoading ? (
               <p className="home-note">Loading its runs.</p>
-            ) : runs.length === 0 ? (
+            ) : runRows.length === 0 ? (
               <p className="home-note">{agent.name} has not run yet.</p>
             ) : (
               <ul className="task-list agent-runs" aria-label="Recent runs">
-                {runs.slice(0, RUNS_SHOWN).map((run) => {
+                {runRows.map((run) => {
                   const task = run.task_id ? tasksById.get(run.task_id) : null;
                   const stateOf = runStateWords(run, now, seenMark);
                   const cost = formatCostE7(run.cost_e7) ?? (run.estimated_cost_e7 ? `${formatCostE7(run.estimated_cost_e7)} (estimate)` : null);
-                  const title = task
-                    ? task.title
-                    : run.task_id
-                      ? `Task ${run.task_id.slice(0, 8)}`
-                      : "A general wake-up";
+                  const title = runTitle(run, task);
+                  // The computer stops a run that is running, not one that has not started.
+                  const canStop = run.status === "running" && !retired;
                   return (
-                    <li key={run.id}>
+                    <li key={run.id} className={canStop ? "run-stop" : undefined}>
                       <Link to={`/runs/${run.id}`} className="task-row">
                         <span className="task-main">
                           <span className="task-title">{title}</span>
@@ -650,16 +667,28 @@ export function AgentDetailPage() {
                           )}
                           {stateOf.text}
                         </span>
-                        <span className="task-cost" aria-hidden={cost ? undefined : true}>
-                          {cost ?? ""}
-                        </span>
+                        {canStop ? null : (
+                          <span className="task-cost" aria-hidden={cost ? undefined : true}>
+                            {cost ?? ""}
+                          </span>
+                        )}
                       </Link>
+                      {canStop ? (
+                        <button
+                          type="button"
+                          className="btn btn-plain"
+                          aria-label={askStop(run).label}
+                          onClick={() => setStopping(run)}
+                        >
+                          Stop
+                        </button>
+                      ) : null}
                     </li>
                   );
                 })}
               </ul>
             )}
-            {runs.length > RUNS_SHOWN ? (
+            {runs.some((run) => !runRows.includes(run)) ? (
               <p className="home-note">
                 <Link to={`/runs?agent=${agent.id}`} className="inline-link">
                   All its runs
@@ -998,6 +1027,20 @@ export function AgentDetailPage() {
           await deleteAgent.mutateAsync({ company_id: activeCompanyId, agent_id: agent.id });
           setAsking(null);
           void navigate("/agents");
+        }}
+      />
+
+      <ConfirmSheet
+        open={stopAsk !== null}
+        title={stopAsk?.title ?? ""}
+        body={stopAsk?.body ?? ""}
+        action={stopAsk?.action ?? "Stop the run"}
+        calm
+        onClose={() => setStopping(null)}
+        onConfirm={async () => {
+          if (!stopping) return;
+          await cancelRun.mutateAsync({ company_id: activeCompanyId, run_id: stopping.id });
+          setStopping(null);
         }}
       />
 

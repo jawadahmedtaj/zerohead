@@ -47,6 +47,7 @@ import {
   NEEDS_SHOWN,
   clockTime,
   proposalTitle,
+  runIs,
   shortDuration,
   visibleNeeds,
   type NeedItem,
@@ -840,7 +841,8 @@ function RunningRow({
         <AgentFace name={name} ring="working" small />
         <div className="run-body">
           <p className="run-title">
-            <b>{name}</b> is working{task ? ` on ${task.title}` : ""}
+            <b>{name}</b>{" "}
+            {runIs(run, task) === "talk" ? "is answering" : `is working${task ? ` on ${task.title}` : ""}`}
           </p>
           <p className="run-last">{step}</p>
         </div>

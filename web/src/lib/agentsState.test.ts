@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { Agent, AgentHold, Approval, Budget, Connector, MemoryProposal, Run, Trigger } from "../api/types";
+import type { Agent, AgentHold, Approval, Budget, Connector, MemoryProposal, Run, Task, Trigger } from "../api/types";
 import {
   agentLine,
   computeAgentsState,
@@ -322,17 +322,109 @@ describe("Home's sentence", () => {
   });
 });
 
+const TASKS: Record<string, { title: string; kind: Task["kind"] }> = {
+  login: { title: "Fix the login redirect", kind: "work" },
+  prices: { title: "Check the prices.", kind: "routine_run" },
+  chat: { title: "Main chat", kind: "chat" },
+};
+const taskOf = (id: string | null) => (id ? (TASKS[id] ?? null) : null);
+
+/** Every order of a short list. */
+function orders<T>(items: T[]): T[][] {
+  if (items.length < 2) return [items];
+  return items.flatMap((item, i) => orders([...items.slice(0, i), ...items.slice(i + 1)]).map((rest) => [item, ...rest]));
+}
+
+describe("what an agent does with several runs", () => {
+  const going = (id: string, extra: Partial<Run> = {}, startedAgo = 60_000) =>
+    run(id, "a", "running", { started_at: NOW - startedAgo, ...extra });
+  const say = (...runs: Run[]) => {
+    const words = new Set(
+      orders(runs).map((list) => {
+        const line = agentLine(agent("a"), { runs: list, taskOf, pendingApprovals: 0, now: NOW });
+        expect(line).toMatchObject({ needsYou: false, ring: "working" });
+        if (line.more) expect(line.text.endsWith(line.more)).toBe(true);
+        return line.text;
+      }),
+    );
+    // The same runs in any order give the same words.
+    expect(words.size).toBe(1);
+    return [...words][0];
+  };
+  const login = going("r1", { task_id: "login" }, 300_000);
+  const prices = going("r2", { task_id: "prices" }, 200_000);
+  const talk = going("r3", { task_id: "not-loaded", purpose: "chat" }, 1_000);
+
+  it("names its work and says shortly that it also answers", () => {
+    expect(say(login)).toBe("Fix the login redirect");
+    expect(say(login, talk)).toBe("Fix the login redirect · also answering");
+    expect(say(going("r4"), talk)).toBe("Working · also answering");
+  });
+
+  it("says that it answers when it does nothing else, once for several chats", () => {
+    expect(say(talk)).toBe("Answering");
+    expect(say(going("r5", { task_id: "chat" }))).toBe("Answering");
+    expect(say(talk, going("r6", { task_id: "chat" }))).toBe("Answering");
+  });
+
+  it("names the work that started last and how much more there is", () => {
+    // The full stop of the title gives way to what follows it.
+    expect(say(login, prices)).toBe("Check the prices and 1 more");
+    expect(say(login, prices, talk, going("r0", {}, 400_000))).toBe("Check the prices and 2 more · also answering");
+    // Started at the same moment: the IDs decide.
+    expect(say(login, going("r9", { task_id: "prices" }, 300_000))).toBe("Check the prices and 1 more");
+  });
+
+  it("says less, and nothing wrong, about a task that is not loaded", () => {
+    expect(say(going("r7", { task_id: "not-loaded" }))).toBe("Working");
+    expect(say(login, going("r7", { task_id: "not-loaded" }, 1_000))).toBe("Working on two things");
+    expect(say(login, prices, talk, going("r7", { task_id: "not-loaded" }, 500))).toBe(
+      "Working on three things · also answering",
+    );
+  });
+
+  it("does not call a summary of older messages an answer, nor work", () => {
+    const summary = going("r8", { task_id: "chat", purpose: "summary" }, 100);
+    expect(say(summary)).toBe("Working");
+    expect(say(summary, login)).toBe("Fix the login redirect");
+  });
+
+  it("says what needs the owner first, whatever runs", () => {
+    const both = { runs: [login, talk], taskOf, now: NOW };
+    expect(agentLine(agent("a", [OWN_HOLD]), { ...both, pendingApprovals: 0 })).toEqual({
+      text: "Held, budget used up",
+      needsYou: true,
+      ring: "you",
+    });
+    expect(agentLine(agent("a"), { ...both, pendingApprovals: 1 }).text).toBe("Waiting on you");
+    // Room in the budget is missing for the next run only: what goes on is said.
+    expect(agentLine(agent("a", [RESERVED]), { ...both, pendingApprovals: 0 }).text).toBe(
+      "Fix the login redirect · also answering",
+    );
+  });
+
+  it("counts the agent once on Home and in the tab, with its runs in a steady order", () => {
+    for (const runs of orders([login, prices, talk, run("r0", "a", "succeeded")])) {
+      const result = computeAgentsState(input({ runs }));
+      expect(result.running.map((r) => r.id)).toEqual(["r3", "r2", "r1"]);
+      expect(result.runningAgentIds).toEqual(["a"]);
+      expect(homeSentence(result, () => "Ada", { now: NOW, formatMoney: formatMoneyE7 }).before).toBe("One agent is at work.");
+      expect(tabTitle(result)).toBe("One agent is at work · zerohead");
+    }
+  });
+});
+
 describe("an agent's line", () => {
-  const ctx = { runningRun: null, taskTitle: null, pendingApprovals: 0, now: NOW };
+  const ctx = { runs: [], taskOf: () => null, pendingApprovals: 0, now: NOW };
 
   it("follows plan/07 §3", () => {
-    const working = run("r1", "a", "running");
-    expect(agentLine(agent("a"), { ...ctx, runningRun: working, taskTitle: "Fix the login redirect" })).toEqual({
+    const working = run("r1", "a", "running", { task_id: "login" });
+    expect(agentLine(agent("a"), { ...ctx, runs: [working], taskOf })).toEqual({
       text: "Fix the login redirect",
       needsYou: false,
       ring: "working",
     });
-    expect(agentLine(agent("a"), { ...ctx, runningRun: working }).text).toBe("Working");
+    expect(agentLine(agent("a"), { ...ctx, runs: [working] }).text).toBe("Working");
     expect(agentLine(agent("a"), { ...ctx, pendingApprovals: 2 })).toEqual({
       text: "Waiting on you",
       needsYou: true,
@@ -365,8 +457,8 @@ describe("an agent's line", () => {
 
   it("puts being held or waiting on the owner before running", () => {
     const working = run("r1", "a", "running");
-    expect(agentLine(agent("a", [OWN_HOLD]), { ...ctx, runningRun: working }).ring).toBe("you");
-    expect(agentLine(agent("a"), { ...ctx, runningRun: working, pendingApprovals: 1 }).text).toBe(
+    expect(agentLine(agent("a", [OWN_HOLD]), { ...ctx, runs: [working] }).ring).toBe("you");
+    expect(agentLine(agent("a"), { ...ctx, runs: [working], pendingApprovals: 1 }).text).toBe(
       "Waiting on you",
     );
   });
@@ -450,8 +542,8 @@ describe("an agent tool that is not connected", () => {
 
   it("is the first thing an agent's line says, in amber", () => {
     const line = agentLine(agent("ada"), {
-      runningRun: null,
-      taskTitle: null,
+      runs: [],
+      taskOf: () => null,
       pendingApprovals: 0,
       now: NOW,
       waitingFor: tools[0]!,
