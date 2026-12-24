@@ -912,11 +912,7 @@ impl CompanyDb {
     /// Whether chats are switched on in this company. Until then an assistant's chats are all
     /// alike, and none of them is a thread to its runs.
     pub fn bot_chats_on(&self) -> Result<bool> {
-        Ok(self.conn().query_row(
-            "SELECT bot_chats_on FROM company_settings WHERE id = 1",
-            [],
-            |row| row.get(0),
-        )?)
+        super::run_lanes::chats_on(&self.conn())
     }
 
     /// Adds every chat and entry that is missing, and until chats are switched on also chooses
@@ -1586,9 +1582,9 @@ impl CompanyDb {
     pub fn update_bot(&self, agent: &AgentId, patch: &BotPatch) -> Result<Bot> {
         self.chat_tx(|tx, _| {
             super::get_working_agent_in(tx, agent)?;
-            if patch.owner_per_hour.is_some_and(|limit| limit < 1) {
+            if patch.owner_per_hour.is_some_and(|limit| limit < 0) {
                 return Err(StoreError::Invalid(
-                    "A bot answers at least one message an hour.".into(),
+                    "A limit of messages an hour is 0 or more.".into(),
                 ));
             }
             if patch.lead == Some(true) {

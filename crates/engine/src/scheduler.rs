@@ -3,21 +3,23 @@
 
 use std::collections::HashMap;
 use std::path::PathBuf;
+use std::time::Duration;
 
 use serde_json::json;
 use tokio::sync::mpsc::{self, Receiver};
+use tokio_util::sync::CancellationToken;
 use zerohead_core::{
     Actor, Agent, AgentId, AgentStatus, AgentTrust, Approval, CompanyId, Event, Project, Run,
-    RunEvent, RunId, RunOutcome, RunStatus, SandboxMode, SkillScope, Task, WorkspaceMode, now_ms,
+    RunEvent, RunId, RunOutcome, RunStatus, SandboxMode, SkillScope, Task, now_ms,
 };
 use zerohead_runner::{CancelHandle, McpEndpoint, RunHandle, RunSpec};
-use zerohead_store::{CompanyDb, RunFinish, RunTargetInfo, new_token};
+use zerohead_store::{Admission, CompanyDb, RunFinish, RunTargetInfo, new_token};
 
 use crate::agent_config;
-use crate::budgets::StartCheck;
 use crate::fallback::{Resolution, ResolvedTarget};
 use crate::memory::truncate_chars;
 use crate::prompt::{self, LastRun, PROMPT_LAST_RUN_MAX_CHARS, TaskBrief};
+use crate::run_lanes::{RunWait, Slot, StartCheck, has_own_copy};
 use crate::run_log::RunLog;
 use crate::{ActiveRun, Engine, EngineError, Result, RunContext, lock};
 
@@ -26,6 +28,10 @@ pub(crate) const HOUR_MS: i64 = 60 * 60 * 1000;
 /// A run that has been claimed and is ready to start.
 struct Planned {
     context: RunContext,
+    token: String,
+    cancel: CancelHandle,
+    /// How long the agent may take.
+    time_limit: Duration,
     agent: Agent,
     target: ResolvedTarget,
     prompt: String,
@@ -39,8 +45,6 @@ struct Planned {
     /// The task's project, if any, used to select `DockerDriver` / `SshDriver` and enforce
     /// `low_trust_requires_sandbox` (`plan/34` §4).
     sandbox_project: Option<Project>,
-    /// The scheduler clock when this run was planned.
-    clock: i64,
     /// Disable native slash command parsing on Antigravity when a skill or command was expanded
     /// server-side.
     disable_slash_commands: bool,
@@ -58,18 +62,104 @@ impl Engine {
     /// Deterministic scheduler pass used by tests and administrative tooling that advances a
     /// virtual clock. Production callers should use [`Engine::tick`].
     pub async fn tick_at(&self, now: i64) -> Result<()> {
+        let (launches, result) = self.pass(now).await;
+        for launch in launches {
+            launch.cancelled().await;
+        }
+        result
+    }
+
+    /// One scheduler pass without waiting for the launches it began. Each is over when its token
+    /// is cancelled. Preparing a copy of a project or a container can take minutes, and the
+    /// owner's next message must not wait for that. The claimed runs are in `active` before the
+    /// lock is free, so whoever has it next counts them.
+    pub(crate) async fn pass(&self, now: i64) -> (Vec<CancellationToken>, Result<()>) {
         let _one_at_a_time = self.inner.tick_lock.lock().await;
         let engine = self.clone();
-        let (planned, error) = tokio::task::spawn_blocking(move || engine.plan(now))
-            .await
-            .map_err(|error| EngineError::Internal(error.to_string()))?;
-        for run in planned {
-            self.launch(run).await;
+        match tokio::task::spawn_blocking(move || engine.plan(now)).await {
+            Ok((planned, error)) => (
+                planned
+                    .into_iter()
+                    .map(|run| self.spawn_launch(run))
+                    .collect(),
+                error.map_or(Ok(()), Err),
+            ),
+            Err(error) => {
+                self.abandon_unlaunched().await;
+                (Vec::new(), Err(EngineError::Internal(error.to_string())))
+            }
         }
-        match error {
-            Some(error) => Err(error),
-            None => Ok(()),
+    }
+
+    /// Waits for the launches that are going on now.
+    pub(crate) async fn launched(&self) {
+        let launches = lock(&self.inner.launches).clone();
+        for launch in launches {
+            launch.cancelled().await;
         }
+    }
+
+    /// Launches a claimed run beside the scheduler. Whatever goes wrong in there, the run ends.
+    fn spawn_launch(&self, planned: Planned) -> CancellationToken {
+        let over = CancellationToken::new();
+        {
+            let mut launches = lock(&self.inner.launches);
+            launches.retain(|launch| !launch.is_cancelled());
+            launches.push(over.clone());
+        }
+        if let Some(active) = lock(&self.inner.active).get_mut(&planned.context.run_id) {
+            active.launching = true;
+        }
+        let ends = over.clone().drop_guard();
+        let engine = self.clone();
+        tokio::spawn(async move {
+            let _ends = ends;
+            let (context, target) = (planned.context.clone(), planned.target.clone());
+            let launch = engine.clone();
+            let launched = tokio::spawn(async move { launch.launch(planned).await }).await;
+            if let Err(error) = launched {
+                let _ = tokio::task::spawn_blocking(move || {
+                    let error = failed(format!("the launch broke off: {error}"));
+                    let ended = (|| {
+                        let db = engine.inner.store.company(&context.company_id)?;
+                        engine.finish(&context, &target, &db, error, false, false)
+                    })();
+                    if let Err(error) = ended {
+                        tracing::error!(run = %context.run_id, %error, "could not finish run");
+                        lock(&engine.inner.active).remove(&context.run_id);
+                    }
+                })
+                .await;
+            }
+        });
+        over
+    }
+
+    /// A pass that broke off leaves the runs it claimed. They would hold their places and an
+    /// update until the next start, so they end here. None of them started an agent.
+    async fn abandon_unlaunched(&self) {
+        let engine = self.clone();
+        let _ = tokio::task::spawn_blocking(move || {
+            let left: Vec<ActiveRun> = lock(&engine.inner.active)
+                .extract_if(|_, run| !run.launching)
+                .map(|(_, run)| run)
+                .collect();
+            for run in left {
+                let RunContext {
+                    company_id, run_id, ..
+                } = &run.context;
+                let ended = (|| {
+                    let db = engine.inner.store.company(company_id)?;
+                    let why = failed("the scheduler broke off".into());
+                    let (run, _) = db.finish_and_settle(run_id, why, false)?;
+                    engine.after_run(company_id, &db, &run, false)
+                })();
+                if let Err(error) = ended {
+                    tracing::error!(run = %run_id, %error, "could not finish run");
+                }
+            }
+        })
+        .await;
     }
 
     /// Restart recovery. Call once before `start`. A run the previous server left `queued` or
@@ -226,12 +316,6 @@ impl Engine {
         // makes a wakeup, which the pass below plans under every rule.
         self.run_routines(now, false);
         self.detect_spend_anomalies(now);
-        let active = lock(&self.inner.active).len()
-            + self
-                .inner
-                .operators
-                .load(std::sync::atomic::Ordering::Acquire);
-        let mut free = self.max_runs().saturating_sub(active);
         let mut planned = Vec::new();
         let companies = match self.inner.store.list_companies() {
             Ok(companies) => companies,
@@ -242,11 +326,22 @@ impl Engine {
                 Ok(db) => db,
                 Err(error) => return (planned, Some(error.into())),
             };
-            if free > 0
-                && let Err(error) =
-                    self.plan_company(&company.id, &db, now, &mut free, &mut planned)
-            {
-                return (planned, Some(error));
+            match db.bot_chats_on() {
+                // With no place left the pass still looks for a message of the owner, whichever
+                // company it is in.
+                Ok(chats_on) if self.slot(chats_on).is_some() => {
+                    if let Err(error) =
+                        self.plan_company(&company.id, &db, now, chats_on, &mut planned)
+                    {
+                        return (planned, Some(error));
+                    }
+                }
+                Ok(_) => {}
+                Err(error) => tracing::error!(
+                    company = %company.id,
+                    %error,
+                    "could not read whether chats are on; no runs will start for this company"
+                ),
             }
             self.publish_root_updates(&company.id, &db);
         }
@@ -290,7 +385,7 @@ impl Engine {
         company_id: &CompanyId,
         db: &CompanyDb,
         now: i64,
-        free: &mut usize,
+        chats_on: bool,
         planned: &mut Vec<Planned>,
     ) -> Result<()> {
         let mut agents: HashMap<AgentId, Agent> = HashMap::new();
@@ -302,7 +397,7 @@ impl Engine {
                 // A limit of zero counts no runs, so there is no oldest run to pin `until` to.
                 // Keep a stamp that is still in the future; otherwise every tick would write a
                 // new `agent.rate_limited` row. When that stamp passes, one new hour is recorded.
-                let until = match db.oldest_run_since(&agent.id, since)? {
+                let until = match db.nth_run_since(&agent.id, since, 0)? {
                     Some(oldest) => oldest + HOUR_MS,
                     None => match agent.limited_until {
                         Some(existing) if existing > now => existing,
@@ -328,10 +423,19 @@ impl Engine {
                 );
             }
             // Never during a run: a run longer than the interval must not queue the next one.
-            let last = db.last_run_at(&agent.id)?;
+            // Where chats are on, only ordinary work counts: talking does not put a check-in off.
+            let last = match agent.heartbeat_interval_s {
+                Some(_) if chats_on => db.last_worked_at(&agent.id)?,
+                Some(_) => db.last_run_at(&agent.id)?,
+                None => None,
+            };
             let version = db.heartbeat_set_at(&agent.id)?;
             if heartbeat_due(&agent, last, version, now)
-                && !db.has_active_run(&agent.id)?
+                && !if chats_on {
+                    db.is_working(&agent.id)?
+                } else {
+                    db.has_active_run(&agent.id)?
+                }
                 && let Some(interval) = agent.heartbeat_interval_s
             {
                 db.heartbeat(
@@ -368,22 +472,23 @@ impl Engine {
             }
         }
 
-        self.plan_wakeups(company_id, db, now, free, planned, &agents)
+        self.plan_wakeups(company_id, db, now, chats_on, planned, &agents)
     }
 
-    /// One run per wakeup, oldest first. An agent's other wakeups wait for its next run.
-    /// `agents` is the list read at the start of this pass; the wakeups are read now.
+    /// One run per wakeup, oldest first. An agent's other wakeups wait for its next run, or where
+    /// chats are on for the next run in their lane. `agents` is the list read at the start of this
+    /// pass; the wakeups are read now.
     fn plan_wakeups(
         &self,
         company_id: &CompanyId,
         db: &CompanyDb,
         now: i64,
-        free: &mut usize,
+        chats_on: bool,
         planned: &mut Vec<Planned>,
         agents: &HashMap<AgentId, Agent>,
     ) -> Result<()> {
         for wakeup in db.ready_wakeups()? {
-            if *free == 0 {
+            if self.slot(chats_on).is_none() {
                 break;
             }
             let Some(agent) = agents.get(&wakeup.agent_id).cloned() else {
@@ -432,74 +537,21 @@ impl Engine {
                 db.drop_wakeup(&wakeup.id)?;
                 continue;
             }
-            if agent.status != AgentStatus::Active || db.has_active_run(&agent.id)? {
+            let Some(input) = db.waiting_input(&wakeup.id)? else {
                 continue;
-            }
-            if agent.limited_until.is_some_and(|until| now < until) {
+            };
+            let Some(slot) = self.slot(input.owner_message) else {
                 continue;
-            }
-            if agent.budget_blocked {
-                if let Err(error) = self.note_budget_blocks(company_id, db, &agent, now) {
-                    tracing::error!(%error, agent = %agent.id, "could not record a budget block");
-                }
-                continue;
-            }
-            // Hard budgets ALWAYS run before fallback resolution so fallback never bypasses a
-            // monthly budget or reservation (`plan/32` §4).
-            match self.start_check(db, &agent.id, now) {
-                Ok(StartCheck::Go) => {}
-                Ok(StartCheck::Deferred) => {
-                    if let Err(error) = self.apply_holds(company_id, db, &agent, now) {
-                        tracing::error!(
-                            %error,
-                            agent = %agent.id,
-                            "could not record a budget reservation wait"
-                        );
-                    }
+            };
+            let check =
+                self.check_start(company_id, db, &agent, task.as_ref(), &wakeup, &input, now);
+            let (target, folder) = match check {
+                Ok(StartCheck::Go { target, folder }) => (*target, folder),
+                Ok(StartCheck::Wait(why)) => {
+                    self.note_wait(company_id, db, &agent, &why, now);
                     continue;
                 }
-                Ok(StartCheck::Blocked) => {
-                    if let Err(error) = self.apply_holds(company_id, db, &agent, now) {
-                        tracing::error!(
-                            %error,
-                            agent = %agent.id,
-                            "could not mark the agent budget-blocked"
-                        );
-                    }
-                    if let Err(error) = self.note_budget_blocks(company_id, db, &agent, now) {
-                        tracing::error!(%error, agent = %agent.id, "could not record a budget block");
-                    }
-                    continue;
-                }
-                Err(error) => {
-                    tracing::error!(
-                        %error,
-                        agent = %agent.id,
-                        "could not check budgets; the run does not start"
-                    );
-                    continue;
-                }
-            }
-            // Optional low-trust sandbox policy (`plan/34` §4.2): fail-closed on DB read error.
-            // When enabled, low-trust agents assigned to a local project (or no project) stay held
-            // until moved to a Docker or SSH project.
-            if self.sandbox_required_for_task(db, &agent, task.as_ref()) {
-                let _ = self.apply_holds(company_id, db, &agent, now);
-                continue;
-            }
-            // Pre-start target resolution (`plan/32` §2): walks [primary, fallback_1..N], skipping
-            // targets whose usage window is full or on cooldown, while never routing around a
-            // deliberately disconnected primary harness or missing primary OpenRouter key.
-            let target = match self.resolve_target(
-                db,
-                &agent,
-                task.as_ref(),
-                &wakeup.attempted_fallbacks,
-                now,
-            ) {
-                Ok(Resolution::Use(target)) => target,
-                Ok(Resolution::PrimaryBlocked) | Ok(Resolution::HoldUntil { .. }) => continue,
-                Ok(Resolution::Exhausted) => {
+                Ok(StartCheck::Exhausted) => {
                     if !wakeup.attempted_fallbacks.is_empty() {
                         let last_run = db.finalize_exhausted_wakeup(&wakeup)?;
                         if last_run.is_none() {
@@ -527,7 +579,7 @@ impl Engine {
                     tracing::error!(
                         %error,
                         agent = %agent.id,
-                        "could not resolve target for wakeup; the run does not start"
+                        "could not check whether a run may start; it does not start"
                     );
                     continue;
                 }
@@ -541,10 +593,30 @@ impl Engine {
                 fallback_index: target.fallback_index,
                 model_source: Some(target.model_source),
             };
-            // Checks the task out. `None` means another run still holds it: try again later.
-            let Some(run) = db.claim_wakeup_with_target(&wakeup, Some(&target_info))? else {
+            let (_, from, to) = crate::budgets::month_bounds(now);
+            let admission = Admission {
+                now,
+                month: (from, to),
+                runs_per_hour: i64::from(self.runs_per_hour()),
+                run_timeout_ms: i64::try_from(self.inner.config.run_timeout.as_millis())
+                    .unwrap_or(i64::MAX),
+                owner_slot: slot == Slot::Owner,
+                shared_folder: folder.as_deref(),
+            };
+            // Checks everything once more and the task out. `None` means that something changed or
+            // another run still holds the task: try again later.
+            let admitted = {
+                // Held meanwhile, so a fault that only memory knows cannot come in between.
+                let faults = lock(&self.inner.spend_faults);
+                if faults.contains_key(company_id) {
+                    return Ok(());
+                }
+                db.admit_run(&wakeup, &target_info, &admission)?
+            };
+            let Some(admitted) = admitted else {
                 continue;
             };
+            let run = admitted.run;
             if target.fallback_index.is_some() {
                 let _ = db.add_activity(
                     &Actor::System,
@@ -563,10 +635,17 @@ impl Engine {
                     }),
                 );
             }
-            *free -= 1;
+            let cause = match db.run_cause(&run.id) {
+                Ok(cause) => cause.into(),
+                Err(error) => {
+                    // Claimed and not in `active` yet, so nobody else would ever end it.
+                    db.finish_run(&run.id, failed(error.to_string()))?;
+                    return Err(error.into());
+                }
+            };
             let mut context = RunContext {
                 thread: None,
-                cause: db.run_cause(&run.id)?.into(),
+                cause,
                 company_id: company_id.clone(),
                 run_id: run.id,
                 agent_id: agent.id.clone(),
@@ -574,6 +653,20 @@ impl Engine {
                 source_note_path: None,
                 cwd: None,
             };
+            // From here it has its place, can be stopped, and holds an update.
+            let (token, cancel) = (new_token(), CancelHandle::new());
+            lock(&self.inner.active).insert(
+                context.run_id.clone(),
+                ActiveRun {
+                    context: context.clone(),
+                    token: token.clone(),
+                    cancel: cancel.clone(),
+                    started: false,
+                    clock: now,
+                    owner_slot: slot == Slot::Owner,
+                    launching: false,
+                },
+            );
             // Without an answer the run could write a thread's words where the whole bot reads them.
             let known =
                 crate::bot_files::RunThread::of_run(db, &context.run_id).and_then(|thread| {
@@ -603,8 +696,17 @@ impl Engine {
                     disable_slash_commands,
                     invoked_skill_ref,
                 )) => {
+                    // What the run is, for its tools. It has its folder once that is ready.
+                    if let Some(active) = lock(&self.inner.active).get_mut(&context.run_id) {
+                        active.context = context.clone();
+                    }
                     planned.push(Planned {
                         context,
+                        token,
+                        cancel,
+                        time_limit: Duration::from_millis(
+                            u64::try_from(admitted.time_limit_ms).unwrap_or_default(),
+                        ),
                         agent,
                         target,
                         prompt,
@@ -612,7 +714,6 @@ impl Engine {
                         cwd,
                         worktree_target,
                         sandbox_project,
-                        clock: now,
                         disable_slash_commands,
                         invoked_skill_ref,
                     });
@@ -629,6 +730,29 @@ impl Engine {
             }
         }
         Ok(())
+    }
+
+    /// Shows on the agent what a pass found in the way of its next run.
+    fn note_wait(
+        &self,
+        company_id: &CompanyId,
+        db: &CompanyDb,
+        agent: &Agent,
+        why: &RunWait,
+        now: i64,
+    ) {
+        let stopped = matches!(why, RunWait::BudgetReached { .. });
+        let shown = match why {
+            RunWait::BudgetReached { .. } => agent.budget_blocked,
+            RunWait::BudgetReserved { .. } | RunWait::SandboxRequired => false,
+            _ => true,
+        };
+        if !shown && let Err(error) = self.apply_holds(company_id, db, agent, now) {
+            tracing::error!(%error, agent = %agent.id, "could not show why an agent waits");
+        }
+        if stopped && let Err(error) = self.note_budget_blocks(company_id, db, agent, now) {
+            tracing::error!(%error, agent = %agent.id, "could not record a budget block");
+        }
     }
 
     /// The prompt, working folder, optional worktree target, and invoked-skill metadata for a run.
@@ -656,11 +780,7 @@ impl Engine {
             None => None,
         };
         let worktree_target = match (&project, &task) {
-            (Some(project), Some(task))
-                if task.kind != zerohead_core::TaskKind::Chat
-                    && crate::worktrees::resolve_workspace_mode(task, agent, project)
-                        == WorkspaceMode::Worktree =>
-            {
+            (Some(project), Some(task)) if has_own_copy(task, agent, project) => {
                 Some((project.clone(), task.clone()))
             }
             _ => None,
@@ -684,10 +804,16 @@ impl Engine {
                     }
                 }
             }
-            // Without a project the agent works in its own folder.
+            // Without a project the agent works in its own folder, and each of its threads in one
+            // under it. The name is the thread's ID from the database.
             None => {
                 let company_dir = self.inner.store.company_dir(company_id);
-                let folder = company_dir.join("agents").join(agent.id.as_str());
+                let mut folder = company_dir.join("agents").join(agent.id.as_str());
+                if let Some(thread) = &context.thread {
+                    folder = folder
+                        .join("threads")
+                        .join(zerohead_memory::ThreadIdentity::thread_id(thread));
+                }
                 match std::fs::create_dir_all(&folder) {
                     Ok(()) => Ok(folder),
                     Err(error) => Err(format!("could not create {}: {error}", folder.display())),
@@ -808,6 +934,9 @@ impl Engine {
     async fn launch(&self, planned: Planned) {
         let Planned {
             context,
+            token,
+            cancel,
+            time_limit,
             agent,
             target,
             mut prompt,
@@ -815,7 +944,6 @@ impl Engine {
             mut cwd,
             worktree_target,
             sandbox_project,
-            clock,
             disable_slash_commands,
             invoked_skill_ref,
         } = planned;
@@ -881,6 +1009,7 @@ impl Engine {
         if let (Ok(host_workspace), Some(project)) =
             (cwd.as_ref().cloned(), sandbox_project.as_ref())
             && project.sandbox_mode != SandboxMode::Local
+            && !cancel.is_cancelled()
         {
             match zerohead_runner::env::driver_for(
                 project.sandbox_mode,
@@ -895,6 +1024,8 @@ impl Engine {
                         None => Ok(None),
                     };
                     match bridge_res {
+                        // Stopped while the bridge was made: nothing more is prepared.
+                        Ok(_) if cancel.is_cancelled() => {}
                         Ok(bridge) => {
                             let mcp_local_port = bridge.as_ref().map(|b| b.local_port);
                             if let Some(ep) = bridge {
@@ -951,29 +1082,32 @@ impl Engine {
                 }
             }
         }
-        // The token must work before the agent's first tool call, so the run is registered
-        // before the process starts.
+        // The run's tools and files go by this folder, before its first tool call.
         let mut context = context;
         if let Ok(ref dir) = cwd {
             context.cwd = Some(dir.clone());
+            if let Some(active) = lock(&self.inner.active).get_mut(&context.run_id) {
+                active.context.cwd = Some(dir.clone());
+            }
         }
-        let token = new_token();
-        let cancel = CancelHandle::new();
-        lock(&self.inner.active).insert(
-            context.run_id.clone(),
-            ActiveRun {
-                context: context.clone(),
-                token: token.clone(),
-                cancel: cancel.clone(),
-                started: false,
-                clock,
-            },
-        );
         let sync_env = run_env
             .as_ref()
             .map(|e| (e.driver.clone(), e.workspace.clone()));
+        let _one_cursor = match target.adapter {
+            zerohead_core::AdapterKind::Cursor => Some(self.inner.cursor_start.lock().await),
+            _ => None,
+        };
         let started = match cwd {
-            Ok(_) if cancel.is_cancelled() => Err("run was cancelled before starting".to_owned()),
+            // Stopped while it was only launching. No agent saw the copy made for a container.
+            _ if cancel.is_cancelled() => {
+                if let Some(copy) = sync_env
+                    .as_ref()
+                    .and_then(|(_, workspace)| workspace.isolated_clone_path.clone())
+                {
+                    let _ = tokio::fs::remove_dir_all(copy).await;
+                }
+                Err((RunOutcome::Cancelled, "cancelled".to_owned()))
+            }
             Ok(cwd) => {
                 let engine = self.clone();
                 let run_id = context.run_id.clone();
@@ -1001,22 +1135,26 @@ impl Engine {
                             token,
                             mcp_url_override,
                             run_env,
+                            time_limit,
                         )
                         .await
                 })
                 .await;
                 match start {
-                    Ok(result) => result,
+                    Ok(result) => result.map_err(|error| (RunOutcome::Failed, error)),
                     Err(error) => {
                         // A panicking adapter may have partially started work. Revoke the token
                         // and run the normal durable failure path; the run's cancel handle is
                         // also signalled below before the pump records completion.
                         cancel.cancel();
-                        Err(format!("adapter panicked while starting: {error}"))
+                        Err((
+                            RunOutcome::Failed,
+                            format!("adapter panicked while starting: {error}"),
+                        ))
                     }
                 }
             }
-            Err(error) => Err(error),
+            Err(error) => Err((RunOutcome::Failed, error)),
         };
         let run_did_start = started.is_ok();
         let events = match started {
@@ -1037,10 +1175,10 @@ impl Engine {
                 run.events
             }
             // The run never started: report that as its only event.
-            Err(error) => {
+            Err((outcome, error)) => {
                 let (sender, events) = mpsc::channel(1);
                 let _ = sender.try_send(RunEvent::Finished {
-                    outcome: RunOutcome::Failed,
+                    outcome,
                     exit_code: None,
                     result_text: None,
                     error: Some(error),
@@ -1129,6 +1267,7 @@ impl Engine {
         token: String,
         mcp_url_override: Option<String>,
         run_env: Option<zerohead_runner::env::RunEnvironment>,
+        timeout: Duration,
     ) -> std::result::Result<RunHandle, String> {
         let config = &self.inner.config;
         let saved = &target.config;
@@ -1225,7 +1364,7 @@ impl Engine {
                 .map(|url| McpEndpoint { url, token }),
             env,
             resume_session: None,
-            timeout: config.run_timeout,
+            timeout,
             policy: zerohead_runner::RunPolicy::Normal,
         };
         adapter
@@ -1963,9 +2102,9 @@ mod tests {
         let late = db.create_agent(new_agent("Late")).unwrap();
         db.add_wakeup(&late.id, None, WakeReason::Manual).unwrap();
 
-        let (mut free, mut planned) = (4, Vec::new());
+        let mut planned = Vec::new();
         engine
-            .plan_wakeups(&company.id, &db, 0, &mut free, &mut planned, &listed)
+            .plan_wakeups(&company.id, &db, 0, false, &mut planned, &listed)
             .unwrap();
         assert_eq!(db.pending_wakeups().unwrap().len(), 1, "it waits");
         assert!(planned.is_empty());
@@ -1973,7 +2112,7 @@ mod tests {
         // The next pass lists it and starts a run for it.
         let listed = HashMap::from([(late.id.clone(), late.clone())]);
         engine
-            .plan_wakeups(&company.id, &db, 0, &mut free, &mut planned, &listed)
+            .plan_wakeups(&company.id, &db, 0, false, &mut planned, &listed)
             .unwrap();
         assert_eq!(planned.len(), 1);
         assert_eq!(planned[0].agent.id, late.id);
@@ -2132,9 +2271,9 @@ mod tests {
             .iter()
             .map(|agent| (agent.id.clone(), (*agent).clone()))
             .collect();
-        let (mut free, mut planned) = (4, Vec::new());
+        let mut planned = Vec::new();
         engine
-            .plan_wakeups(company_id, db, 0, &mut free, &mut planned, &listed)
+            .plan_wakeups(company_id, db, 0, false, &mut planned, &listed)
             .unwrap();
         planned.into_iter().map(|p| p.agent.id).collect()
     }
@@ -2218,9 +2357,9 @@ mod tests {
         let authored = db.create_task_with_side_effects(authored).unwrap();
 
         let listed = HashMap::from([(lead.id.clone(), lead), (worker.id.clone(), worker)]);
-        let (mut free, mut planned) = (2, Vec::new());
+        let mut planned = Vec::new();
         engine
-            .plan_wakeups(&company_id, &db, 0, &mut free, &mut planned, &listed)
+            .plan_wakeups(&company_id, &db, 0, false, &mut planned, &listed)
             .unwrap();
         assert_eq!(planned.len(), 2);
         for task in [&routed, &authored] {
@@ -2368,6 +2507,7 @@ mod tests {
                 "token-0123456789".to_owned(),
                 None,
                 None,
+                Duration::from_secs(60),
             )
             .await
             .err()
@@ -2470,7 +2610,7 @@ mod tests {
             .create_project_with_options(
                 "Sand",
                 project_dir.path().to_str().unwrap(),
-                WorkspaceMode::InPlace,
+                zerohead_core::WorkspaceMode::InPlace,
                 None,
                 SandboxMode::Docker,
                 None,
@@ -2509,9 +2649,9 @@ mod tests {
             (local_agent.id.clone(), local_agent.clone()),
             (sandbox_agent.id.clone(), sandbox_agent.clone()),
         ]);
-        let (mut free, mut planned) = (4, Vec::new());
+        let mut planned = Vec::new();
         engine
-            .plan_wakeups(&company.id, &db, now_ms(), &mut free, &mut planned, &listed)
+            .plan_wakeups(&company.id, &db, now_ms(), false, &mut planned, &listed)
             .unwrap();
         assert_eq!(planned.len(), 2, "both agents start");
         let local_prompt = planned

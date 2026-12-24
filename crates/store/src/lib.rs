@@ -35,6 +35,10 @@ pub use chat::{
     generate_chat_pair_code,
 };
 pub use company::{
+    Admission, Admitted, BudgetRoom, LaneBlock, MAX_THREADS_AT_ONCE, OwnerLimit, RunLane,
+    TALK_LIMIT_MS, WaitingInput,
+};
+pub use company::{
     AgentNoticeParams, ApprovalRequest, Archived, BudgetPosition, CompanyDb, CompanyLibraryRow,
     ComposioConnectorPatch, ConnectorPatch, Decided, Deleted, EntityCostTotals, ExternalRequest,
     HireDecision, MAX_FEEDBACK_NOTE_CHARS, MAX_OPEN_SKILL_PROPOSALS_PER_AGENT, NewAgent,

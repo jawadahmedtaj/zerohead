@@ -1073,11 +1073,11 @@ fn a_company_has_one_lead() {
         .unwrap();
     assert!(changed.lead && changed.owner_per_hour == 5);
     assert!(!db.bot(&bo).unwrap().lead);
-    let none = BotPatch {
-        owner_per_hour: Some(0),
+    let below = BotPatch {
+        owner_per_hour: Some(-1),
         ..Default::default()
     };
-    assert!(db.update_bot(&bo, &none).is_err());
+    assert!(db.update_bot(&bo, &below).is_err());
     db.archive_agent(&cy).unwrap();
     db.delete_agent(&cy).unwrap();
     assert!(!db.bot(&cy).unwrap().lead);

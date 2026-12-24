@@ -20,6 +20,7 @@ pub mod operator;
 mod prompt;
 pub use prompt::SKILLS_NOTICE;
 mod routines;
+mod run_lanes;
 mod run_log;
 mod scheduler;
 pub mod skills;
@@ -39,6 +40,7 @@ pub use hiring::{HireAsk, Hired};
 pub use managers::{AgentUpdate, DeleteAsk, DeleteOutcome};
 pub use prompt::quote_memory;
 pub use routines::{ROUTINE_LATE_MS, next_due, task_title, zone_of};
+pub use run_lanes::RunWait;
 pub use triggers::{OWN_ACTION_WINDOW_MS, TriggerDelivery};
 pub use update::{UPDATING, UpdateHold};
 
@@ -105,7 +107,9 @@ pub struct EngineConfig {
     /// A run is killed after this long.
     pub run_timeout: Duration,
     /// How many runs an agent may start in a rolling hour. At the limit it stays active and no
-    /// further run starts until the window opens. `0` starts no runs.
+    /// further run starts until the window opens. `0` starts no runs. In a company with chats
+    /// switched on, answers to the owner's own messages have a limit of their own
+    /// (`CompanyDb::owner_limit`) and start also at `0`, because then nothing starts by itself.
     pub runs_per_hour: u32,
     /// The tool endpoint agents are given, such as `http://127.0.0.1:4747/mcp`.
     pub mcp_url: Option<String>,
@@ -200,6 +204,11 @@ struct ActiveRun {
     started: bool,
     /// The scheduler clock when the run was planned, so virtual-clock runs stay in their month.
     clock: i64,
+    /// It has the one place that is kept for the owner's messages (`run_lanes.rs`).
+    owner_slot: bool,
+    /// Its launch began, and ends it if anything goes wrong. A run without one was left behind by
+    /// a pass that broke off.
+    launching: bool,
 }
 
 #[derive(Clone)]
@@ -230,6 +239,11 @@ struct Inner {
     /// update counts them as going (`update.rs`).
     ending: std::sync::atomic::AtomicUsize,
     operators: AtomicUsize,
+    /// One for each launch, cancelled when that launch is over. A launch can take long (a copy of
+    /// a project, a container), so it runs outside `tick_lock`.
+    launches: Mutex<Vec<CancellationToken>>,
+    /// One start of Cursor at a time: each has Cursor's own program change its settings.
+    cursor_start: tokio::sync::Mutex<()>,
     /// The threads pumping events of active runs.
     pumps: Mutex<Vec<JoinHandle<()>>>,
     /// One scheduler pass at a time. An update's hold is taken under it (`update.rs`).
@@ -286,6 +300,8 @@ impl Engine {
                 active: Mutex::default(),
                 ending: std::sync::atomic::AtomicUsize::new(0),
                 operators: AtomicUsize::new(0),
+                launches: Mutex::default(),
+                cursor_start: tokio::sync::Mutex::default(),
                 pumps: Mutex::default(),
                 tick_lock: tokio::sync::Mutex::default(),
                 gate: Mutex::default(),
@@ -328,10 +344,10 @@ impl Engine {
         self.inner.runs_per_hour.load(Ordering::Acquire)
     }
 
-    /// How much of the hourly run limit each agent has used at `now`, across all companies. Only
+    /// How much of the hourly run limit each agent has used at `now`, across all companies. Where
+    /// chats are on, answers to the owner's messages are not in it: they have another limit. Only
     /// agents with a run in the last hour, the most used first.
     pub fn run_usage(&self, now: i64) -> Result<Vec<zerohead_core::AgentRunUsage>> {
-        let limit = i64::from(self.runs_per_hour());
         let since = now - scheduler::HOUR_MS;
         let mut usage = Vec::new();
         for company in self.inner.store.list_companies()? {
@@ -341,13 +357,7 @@ impl Engine {
                 if runs == 0 {
                     continue;
                 }
-                // Below the limit again once all but `limit - 1` of these runs left the window.
-                let next_start_at = if limit > 0 && runs >= limit {
-                    db.nth_run_since(&agent.id, since, runs - limit)?
-                        .map(|created_at| created_at + scheduler::HOUR_MS)
-                } else {
-                    None
-                };
+                let next_start_at = self.below_limit_at(&db, &agent, runs, now)?;
                 usage.push(zerohead_core::AgentRunUsage {
                     company_id: company.id.clone(),
                     company_name: company.name.clone(),
@@ -491,7 +501,9 @@ impl Engine {
                     _ = interval.tick() => {}
                     () = engine.inner.wake_scheduler.notified() => {}
                 }
-                if let Err(error) = engine.tick().await {
+                // Its launches go on beside the next pass.
+                let (_, error) = engine.pass(zerohead_core::now_ms()).await;
+                if let Err(error) = error {
                     tracing::error!(%error, "scheduler tick failed");
                 }
             }
@@ -501,6 +513,7 @@ impl Engine {
 
     /// Waits until every run that has started so far has finished and been recorded.
     pub async fn idle(&self) {
+        self.launched().await;
         let pumps = std::mem::take(&mut *lock(&self.inner.pumps));
         for pump in pumps {
             let _ = pump.await;

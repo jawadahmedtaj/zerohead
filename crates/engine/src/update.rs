@@ -3,8 +3,9 @@
 //!
 //! "No run is going" is only true at one moment unless nothing can start a run after it is read,
 //! so the hold is part of the engine and is taken under the lock the scheduler holds for a whole
-//! pass (`Inner::tick_lock`: plan, claim and launch). Once [`Engine::hold_for_update`] returns, no
-//! pass is in the middle of claiming a wakeup, and every later pass claims nothing.
+//! pass (`Inner::tick_lock`: plan and claim). Once [`Engine::hold_for_update`] returns, no pass is
+//! in the middle of claiming a wakeup or launching what it claimed, and every later pass claims
+//! nothing.
 //!
 //! While held or on trial the scheduler leaves the database alone: it claims no wakeup, makes no
 //! heartbeat wakeup, drops none and changes none. A held wakeup stays pending, exactly as for a
@@ -59,11 +60,15 @@ impl Engine {
     /// runs it claimed, which then count in [`UpdateHold::runs_going`]), then every later pass
     /// claims nothing until the returned hold is dropped.
     pub async fn hold_for_update(&self) -> UpdateHold {
-        let _between_passes = self.inner.tick_lock.lock().await;
-        lock(&self.inner.gate).holds += 1;
-        UpdateHold {
-            engine: self.clone(),
-        }
+        let hold = {
+            let _between_passes = self.inner.tick_lock.lock().await;
+            lock(&self.inner.gate).holds += 1;
+            UpdateHold {
+                engine: self.clone(),
+            }
+        };
+        self.launched().await;
+        hold
     }
 
     /// How many runs are going, from the moment they are claimed until their end is recorded.
