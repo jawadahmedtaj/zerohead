@@ -12,6 +12,8 @@ The first user is a solo technical founder who runs a small company of AI agents
 
 zerohead is a general platform: an agent can hold any role (engineer, designer, researcher, support), so later users are anyone who wants agents to work as a team under their control.
 
+**Most users are not developers** (the owner, 2026-12-24). They do not know what an API key, a token, a webhook or a terminal is. The main way to set anything up is a button and a sign-in in the browser. Anything that needs a key or a command is under Advanced, and never the only way when a sign-in exists.
+
 ## Product Purpose
 
 zerohead is a control plane for a company of AI agents. Agents work as employees in an org tree. Each has a role, a manager and instructions. They pick up tasks, work in short runs that always end, write what they learn into a shared company memory, and stay inside the budgets and approvals the owner sets. The owner watches and steers from a web app.
