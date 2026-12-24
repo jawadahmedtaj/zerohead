@@ -7,6 +7,12 @@ mod assistants;
 mod attachments;
 mod automation;
 pub use automation::{AutomationEdit, Provision, Provisioned};
+mod bot_chats;
+pub use bot_chats::{
+    Bot, BotChat, BotChatEntry, BotChatHit, BotChatPage, BotChatPlace, BotEntryKind, BotEntryRef,
+    BotPatch, ChatCursor, ChatSearch, ChatSend, ContextSource, EndedWork, NewThread, Reconciled,
+    Sight, ThreadStart, ThreadsReturn, TitleSource,
+};
 mod bot_files;
 pub use bot_files::{BotFileReview, BotFileRow, BotReviewSource, BotReviewState, BotText};
 mod browser;
@@ -113,6 +119,7 @@ pub(crate) const MIGRATIONS: &[&str] = &[
     include_str!("../../migrations/company/0043_run_roots.sql"),
     include_str!("../../migrations/company/0044_automation_authority.sql"),
     include_str!("../../migrations/company/0045_bot_files.sql"),
+    bot_chats::MIGRATION,
 ];
 
 pub struct CompanyDb {

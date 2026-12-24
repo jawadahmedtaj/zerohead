@@ -46,7 +46,7 @@ use zerohead_runner::{AgentAdapter, RunHandle, RunSpec, RunnerError};
 use zerohead_server::{
     Config, PushMessage, PushTransport, RunsPerHourOverride, Server, harness::HarnessOptions,
 };
-use zerohead_store::{RunFilter, Store, TaskFilter};
+use zerohead_store::{BotEntryKind, BotEntryRef, ChatCursor, RunFilter, Store, TaskFilter};
 
 use crate::common::{Client, post};
 
@@ -594,6 +594,7 @@ pub async fn ws_client_with_seeded_device(server: &Server) -> Client {
 pub fn assert_all_store_invariants(store: &Store, home: &BaselineHome) {
     check_company_and_agents(store);
     check_assistants_and_320_messages(store);
+    check_chat_timeline(store);
     check_work_tasks_and_relations(store);
     check_waiting_items_and_recovery(store);
     check_automations(store);
@@ -816,6 +817,64 @@ pub fn check_assistants_and_320_messages(store: &Store) {
     assert!(open_block.resolution.is_none());
     assert_eq!(answered_block.status, UiBlockStatus::Resolved);
     assert!(answered_block.resolution.is_some());
+}
+
+/// Invariant 2b (`0046`): one main chat, the other chats as threads, an entry for each of the 320
+/// messages in today's order, all of it read, and nothing made for a bot that never chatted.
+pub fn check_chat_timeline(store: &Store) {
+    let db = store
+        .company(&CompanyId::from(COMPANY_ID))
+        .expect("company db");
+    assert!(!db.bot_chats_on().unwrap(), "an update switches nothing on");
+    let dora = db.bot_chats(&AgentId::from(AGENT_DORA_ID)).unwrap();
+    assert_eq!(dora.len(), 5);
+    assert!(dora[0].is_main);
+    assert_eq!(dora[0].task_id.as_str(), CHAT_DORA_NEWEST_ID);
+    for thread in &dora[1..] {
+        assert!(!thread.is_main);
+        assert_eq!(thread.main_task_id.as_ref(), Some(&dora[0].task_id));
+        assert!(thread.context_text.is_none(), "no starting summary");
+        assert_eq!(
+            thread.archived_at.is_some(),
+            thread.task_id.as_str() == CHAT_DORA_CLOSED_ID
+        );
+        assert_eq!(thread.last_read_seq, thread.last_seq);
+        assert_eq!(thread.delivered_seq, thread.last_seq);
+    }
+    assert!(
+        db.bot_chats(&AgentId::from(AGENT_ELI_ID))
+            .unwrap()
+            .is_empty()
+    );
+
+    let long = TaskId::from(CHAT_DORA_320_ID);
+    let page = db.chat_entries(&long, ChatCursor::Newest, 1_000).unwrap();
+    let listed: Vec<_> = page
+        .entries
+        .iter()
+        .filter_map(|e| match &e.points_to {
+            Some(BotEntryRef::Comment(id)) => Some(id.clone()),
+            _ => None,
+        })
+        .collect();
+    let today: Vec<_> = db
+        .list_comments(&long)
+        .unwrap()
+        .into_iter()
+        .map(|c| c.id)
+        .collect();
+    assert_eq!(listed, today);
+
+    let ivy = db
+        .chat_entries(
+            &TaskId::from(CHAT_IVY_LOW_TRUST_ID),
+            ChatCursor::Newest,
+            100,
+        )
+        .unwrap();
+    for entry in &ivy.entries {
+        assert_eq!(entry.low_trust, entry.kind == BotEntryKind::Reply);
+    }
 }
 
 /// Invariant 3: work tasks (statuses, parent/children, blockers, team ask, intro, personal, model override).

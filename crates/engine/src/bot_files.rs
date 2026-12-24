@@ -12,7 +12,7 @@ use std::sync::{Arc, Mutex};
 
 use zerohead_core::{
     Actor, Agent, AgentId, BotFileDecision, BotFileInfo, BotFileProposal, BotFileReviewId,
-    BotFileState, BotFilesResolveParams, BotFilesView, CompanyId, Event, RunId, Task, TaskId,
+    BotFileState, BotFilesResolveParams, BotFilesView, CompanyId, Event, RunId, TaskId,
 };
 use zerohead_memory::{
     Author, BotFile, BotFileView, Found, MAX_PAGE_BYTES, MemoryError, MemoryRepo, Standing,
@@ -44,15 +44,18 @@ fn text_of(file: BotFile) -> BotText {
     }
 }
 
-/// The thread a run is in. Only the server makes one, from the run itself, so the notes of a
-/// thread are never reached through an ID or a path a bot gives.
+/// The thread a run is in: its own talk, or work of the same bot that came from there. Only the
+/// server makes one, from the run itself, so the notes of a thread are never reached through an ID
+/// or a path a bot gives.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RunThread(TaskId);
 
 impl RunThread {
-    /// No task is a thread yet. The package that makes the chats' tables answers here.
-    pub(crate) fn of_task(_task: Option<&Task>) -> Option<Self> {
-        None
+    /// A main chat is no thread. Until chats are switched on, no assistant's chat is one either,
+    /// so its runs keep writing where they do today. An answer that cannot be read is an error,
+    /// and the run must not start.
+    pub(crate) fn of_run(db: &CompanyDb, run: &RunId) -> Result<Option<Self>> {
+        Ok(db.thread_of_run(run)?.map(Self))
     }
 }
 
@@ -738,5 +741,58 @@ mod tests {
         assert!(repo.search("Zebrafish", 10).unwrap().is_empty());
         assert!(repo.changes(50, None).unwrap().is_empty());
         assert_eq!(repo.summary_for("Zebrafish printer", 4_000).unwrap(), "");
+    }
+
+    /// F1 refuses what a thread may not write. Before chats are switched on that must not reach
+    /// an assistant's second chat, which writes its memory today.
+    #[test]
+    fn a_second_chat_becomes_a_thread_only_when_chats_are_switched_on() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = zerohead_store::Store::open(dir.path()).unwrap();
+        let company = store.create_company("Acme").unwrap().id;
+        let db = store.company(&company).unwrap();
+        let bo = db
+            .create_agent(zerohead_store::NewAgent {
+                name: "Bo".into(),
+                title: String::new(),
+                reports_to: None,
+                adapter: zerohead_core::AdapterKind::ClaudeCode,
+                adapter_config: serde_json::json!({}),
+                trust: zerohead_core::AgentTrust::Trusted,
+                heartbeat_interval_s: None,
+                instructions: String::new(),
+                independent: true,
+                paused: false,
+                project_ids: Vec::new(),
+                default_project_id: None,
+                fallback_chain: Vec::new(),
+                fallback_mode: None,
+                workspace_mode: None,
+                full_subagent_control: None,
+            })
+            .unwrap();
+        let run_in = |chat: &TaskId| {
+            db.send_chat_message(chat, "Hello").unwrap();
+            let wakeup = db.pending_wakeups().unwrap().remove(0);
+            let run = db.claim_wakeup(&wakeup).unwrap().unwrap().id;
+            let thread = RunThread::of_run(&db, &run).unwrap();
+            let end = zerohead_store::RunFinish {
+                status: zerohead_core::RunStatus::Succeeded,
+                exit_code: None,
+                error: None,
+                result_text: Some("Hi".into()),
+            };
+            db.finish_run(&run, end).unwrap();
+            thread
+        };
+        let first = db.create_empty_chat_thread(&bo.id).unwrap().id;
+        let second = db.create_empty_chat_thread(&bo.id).unwrap().id;
+        assert_eq!(run_in(&first), None);
+        assert_eq!(run_in(&second), None);
+        // The second one was used last, so it becomes the main chat.
+        db.reconcile_bot_chats(true).unwrap();
+        assert_eq!(run_in(&second), None);
+        assert_eq!(run_in(&first), Some(RunThread(first.clone())));
+        assert!(RunThread::of_run(&db, &RunId::new()).unwrap().is_none());
     }
 }

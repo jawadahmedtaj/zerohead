@@ -464,6 +464,7 @@ impl CompanyDb {
         hire: Option<&HireRequest>,
         delete: Option<(&AgentId, i64)>,
     ) -> Result<(Approval, bool)> {
+        super::bot_chats::refuse_ended(tx, &request.run_id)?;
         let now = now_ms();
         let id = ApprovalId::new();
         if let Some(external) = external {
@@ -1034,6 +1035,76 @@ impl CompanyDb {
         tx.commit()?;
         Ok(())
     }
+}
+
+/// Answers pending requests as rejected by zerohead, which wakes nobody. A task one of them
+/// blocked goes back to `todo`, as a decision would have put it. Returns the requests as they are
+/// now, and those tasks.
+pub(super) fn retire_in(
+    tx: &rusqlite::Transaction<'_>,
+    pending: &[Approval],
+    because: &str,
+    now: i64,
+) -> Result<(Vec<Approval>, Vec<TaskId>)> {
+    let mut unblocked: Vec<TaskId> = Vec::new();
+    for approval in pending {
+        let hire_json = approval
+            .hire
+            .as_ref()
+            .map(scrub_hire_secrets)
+            .map(|h| serde_json::to_string(&h))
+            .transpose()
+            .map_err(|error| StoreError::Conflict(error.to_string()))?;
+        tx.execute(
+            "UPDATE approvals SET status = 'rejected', decided_by = ?2, decided_at = ?3,
+                     reason = ?4, updated_at = ?3, hire = COALESCE(?5, hire)
+                 WHERE id = ?1 AND status = 'pending'",
+            params![
+                approval.id.as_str(),
+                Actor::System.to_string(),
+                now,
+                because,
+                hire_json,
+            ],
+        )?;
+        super::inbox::close_approval_inbox(tx, &approval.id, now)?;
+        if approval.blocked_task
+            && let Some(task_id) = &approval.task_id
+        {
+            let changed = tx.execute(
+                "UPDATE tasks SET status = 'todo',
+                         status_version = status_version + 1, updated_at = ?2
+                     WHERE id = ?1 AND status = 'blocked'",
+                params![task_id.as_str(), now],
+            )?;
+            if changed > 0 && !unblocked.contains(task_id) {
+                unblocked.push(task_id.clone());
+            }
+        }
+        super::tasks::insert_activity(
+            tx,
+            &Actor::System,
+            "approval.decided",
+            "approval",
+            approval.id.as_str(),
+            serde_json::json!({
+                "decision": "rejected",
+                "reason": because,
+                "agent_id": approval.agent_id,
+                "task_id": approval.task_id,
+            }),
+            now,
+        )?;
+    }
+    let mut approvals = Vec::with_capacity(pending.len());
+    for approval in pending {
+        approvals.push(tx.query_row(
+            "SELECT * FROM approvals WHERE id = ?1",
+            [approval.id.as_str()],
+            approval_from_row,
+        )?);
+    }
+    Ok((approvals, unblocked))
 }
 
 pub(super) fn approval_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Approval> {

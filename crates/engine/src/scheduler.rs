@@ -565,7 +565,7 @@ impl Engine {
             }
             *free -= 1;
             let mut context = RunContext {
-                thread: crate::bot_files::RunThread::of_task(task.as_ref()),
+                thread: None,
                 cause: db.run_cause(&run.id)?.into(),
                 company_id: company_id.clone(),
                 run_id: run.id,
@@ -574,7 +574,13 @@ impl Engine {
                 source_note_path: None,
                 cwd: None,
             };
-            let notes = match db.claimed_approval_notes(&context.run_id) {
+            // Without an answer the run could write a thread's words where the whole bot reads them.
+            let known =
+                crate::bot_files::RunThread::of_run(db, &context.run_id).and_then(|thread| {
+                    context.thread = thread;
+                    Ok(db.claimed_approval_notes(&context.run_id)?)
+                });
+            let notes = match known {
                 Ok(notes) => notes,
                 Err(error) => {
                     self.finish(
@@ -1552,6 +1558,9 @@ impl Engine {
             RunStatus::TimedOut => "timed out",
             _ => return Ok(()),
         };
+        if db.outlived_its_chat(&run.id)? {
+            return Ok(());
+        }
         if let Some(task_id) = &run.task_id {
             let error = run.error.as_deref().unwrap_or("no error was reported");
             let body = format!("Run {how}: {error}. It will not be retried automatically.");

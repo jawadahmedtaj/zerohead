@@ -158,6 +158,8 @@ impl CompanyDb {
              FROM tasks t
              JOIN agents a ON a.id = t.assignee_agent_id
              WHERE t.kind = 'chat'
+               AND NOT EXISTS (SELECT 1 FROM bot_chats c
+                   WHERE c.task_id = t.id AND c.deleted_at IS NOT NULL)
                AND a.independent = 1
                AND a.deleted_at IS NULL
                AND (?1 IS NULL OR t.assignee_agent_id = ?1)
@@ -346,6 +348,9 @@ impl CompanyDb {
             json!({"comment_id": comment.id}),
             now,
         )?;
+        if title.is_some_and(|t| !t.trim().is_empty()) {
+            super::bot_chats::named_by_owner(&tx, &task_id)?;
+        }
         super::roots::record_task(
             &tx,
             &task_id,
@@ -392,81 +397,14 @@ impl CompanyDb {
         invocation: Option<&SlashInvocation>,
         block: Option<&zerohead_core::UiBlockRecord>,
     ) -> Result<(Task, TaskComment)> {
-        let invocation_json = serialize_invocation(invocation)?;
-        let now = now_ms();
         let mut conn = self.conn();
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         if let Some(block) = block {
             super::ui_blocks::finish(&tx, block)?;
         }
-        let thread = get_task(&tx, thread_id)?;
-        if thread.kind != TaskKind::Chat {
-            return Err(StoreError::Invalid(
-                "That task is not a chat thread.".into(),
-            ));
-        }
-        let Some(agent_id) = &thread.assignee_agent_id else {
-            return Err(StoreError::Invalid(
-                "This chat thread has no assistant.".into(),
-            ));
-        };
-        ensure_active_independent_agent(&tx, agent_id)?;
-        if thread.status.is_closed() {
-            return Err(StoreError::Invalid(
-                "This chat is archived. Reopen it to continue chatting.".into(),
-            ));
-        }
-        let comment = TaskComment {
-            id: CommentId::new(),
-            task_id: thread_id.clone(),
-            author: Actor::User,
-            body: body.to_owned(),
-            invocation: invocation.cloned(),
-            created_at: now,
-        };
-        tx.execute(
-            "INSERT INTO task_comments (id, task_id, author, body, created_at, invocation_json)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-            params![
-                comment.id.as_str(),
-                thread_id.as_str(),
-                Actor::User.to_string(),
-                comment.body,
-                now,
-                invocation_json,
-            ],
-        )?;
-        tx.execute(
-            "UPDATE tasks SET last_message_at = ?2, updated_at = ?2 WHERE id = ?1",
-            params![thread_id.as_str(), now],
-        )?;
-        insert_activity(
-            &tx,
-            &Actor::User,
-            "comment.created",
-            "task",
-            thread_id.as_str(),
-            json!({"comment_id": comment.id}),
-            now,
-        )?;
-        let mut request = None;
-        let start = if let Some(block) = block {
-            super::roots::Start::Request(&block.run_id)
-        } else {
-            super::roots::owner_comment(&tx, thread_id, &comment.id, &mut request)?
-        };
-        insert_wakeup(
-            &tx,
-            agent_id,
-            Some(thread_id),
-            WakeReason::Comment,
-            now,
-            super::wakeups::Input::new(start, "comment", comment.id.as_str()),
-        )?;
-        super::inbox::close_open_questions_for_task(&tx, thread_id, now)?;
-        let updated = get_task(&tx, thread_id)?;
+        let sent = owner_message_in(&tx, thread_id, body, invocation, block, now_ms())?;
         tx.commit()?;
-        Ok((updated, comment))
+        Ok(sent)
     }
 
     /// Renames or archives/reopens a chat thread. Reopening sets status back to `in_progress`
@@ -503,6 +441,9 @@ impl CompanyDb {
              WHERE id = ?1",
             params![thread_id.as_str(), next_title, enum_str(&next_status), now,],
         )?;
+        if next_title != before.title {
+            super::bot_chats::named_by_owner(&tx, thread_id)?;
+        }
         if next_status == TaskStatus::Done {
             tx.execute(
                 "UPDATE wakeups SET status = 'done', updated_at = ?2
@@ -556,10 +497,90 @@ impl CompanyDb {
             "UPDATE tasks SET promoted_from_task_id = ?2 WHERE id = ?1",
             params![id.as_str(), thread_id.as_str()],
         )?;
+        super::bot_chats::adopt_task(&tx, thread_id, &id)?;
         let task = get_task(&tx, &id)?;
         tx.commit()?;
         Ok(task)
     }
+}
+
+/// The one place that writes an owner's message into a chat, inside the caller's transaction.
+pub(super) fn owner_message_in(
+    tx: &rusqlite::Transaction<'_>,
+    thread_id: &TaskId,
+    body: &str,
+    invocation: Option<&SlashInvocation>,
+    block: Option<&zerohead_core::UiBlockRecord>,
+    now: i64,
+) -> Result<(Task, TaskComment)> {
+    let invocation_json = serialize_invocation(invocation)?;
+    let thread = get_task(tx, thread_id)?;
+    if thread.kind != TaskKind::Chat {
+        return Err(StoreError::Invalid(
+            "That task is not a chat thread.".into(),
+        ));
+    }
+    let Some(agent_id) = &thread.assignee_agent_id else {
+        return Err(StoreError::Invalid(
+            "This chat thread has no assistant.".into(),
+        ));
+    };
+    ensure_active_independent_agent(tx, agent_id)?;
+    if thread.status.is_closed() {
+        return Err(StoreError::Invalid(
+            "This chat is archived. Reopen it to continue chatting.".into(),
+        ));
+    }
+    let comment = TaskComment {
+        id: CommentId::new(),
+        task_id: thread_id.clone(),
+        author: Actor::User,
+        body: body.to_owned(),
+        invocation: invocation.cloned(),
+        created_at: now,
+    };
+    tx.execute(
+        "INSERT INTO task_comments (id, task_id, author, body, created_at, invocation_json)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+        params![
+            comment.id.as_str(),
+            thread_id.as_str(),
+            Actor::User.to_string(),
+            comment.body,
+            now,
+            invocation_json,
+        ],
+    )?;
+    tx.execute(
+        "UPDATE tasks SET last_message_at = ?2, updated_at = ?2 WHERE id = ?1",
+        params![thread_id.as_str(), now],
+    )?;
+    insert_activity(
+        tx,
+        &Actor::User,
+        "comment.created",
+        "task",
+        thread_id.as_str(),
+        json!({"comment_id": comment.id}),
+        now,
+    )?;
+    let mut request = None;
+    let start = if let Some(block) = block {
+        super::roots::Start::Request(&block.run_id)
+    } else {
+        super::roots::owner_comment(tx, thread_id, &comment.id, &mut request)?
+    };
+    insert_wakeup(
+        tx,
+        agent_id,
+        Some(thread_id),
+        WakeReason::Comment,
+        now,
+        super::wakeups::Input::new(start, "comment", comment.id.as_str()),
+    )?;
+    super::inbox::close_open_questions_for_task(tx, thread_id, now)?;
+    let updated = get_task(tx, thread_id)?;
+    Ok((updated, comment))
 }
 
 fn latest_thread_preview(conn: &Connection, thread_id: &TaskId) -> Result<String> {

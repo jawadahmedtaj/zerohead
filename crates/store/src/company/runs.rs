@@ -412,9 +412,10 @@ impl CompanyDb {
                  id, agent_id, task_id, status,
                  effective_adapter, effective_model, effective_effort,
                  fallback_reason, fallback_index, model_source,
-                 created_at, updated_at,root_id,origin,purpose,rate_class,parent_run_id,chain_id,origin_chat_id,origin_chat_generation,final_answer
+                 created_at, updated_at,root_id,origin,purpose,rate_class,parent_run_id,chain_id,origin_chat_id,origin_chat_generation,final_answer,origin_chat_epoch
              ) SELECT ?1, ?2, ?3, 'queued', ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?10,
-                ?13,origin,purpose,rate_class,parent_run_id,chain_id,origin_chat_id,origin_chat_generation,?11
+                ?13,origin,purpose,rate_class,parent_run_id,chain_id,origin_chat_id,origin_chat_generation,?11,
+                (SELECT epoch FROM bot_chats WHERE task_id=origin_chat_id)
                 FROM wake_causes WHERE id=(SELECT cause_id FROM wakeups WHERE id=?12)",
             params![
                 run_id.as_str(),
@@ -452,6 +453,7 @@ impl CompanyDb {
              AND c.state='claimed' AND c.origin IN ('fallback','retry')",
             params![run_id.as_str(), attempted_json, wid],
         )?;
+        super::bot_chats::claim_inputs(&tx, &run_id)?;
         // A failed launch can leave an unshown decision with no waiting input.
         // A pending decision (including one in a retry) still belongs to its partition.
         tx.execute(
@@ -853,6 +855,15 @@ impl CompanyDb {
             params![id.as_str(), now],
         )?;
         let run = get_run(&tx, id)?;
+        if super::bot_chats::was_ended(&tx, id)? {
+            // Its conversation was stopped meanwhile. What it cost is recorded, and nothing else
+            // comes from it. A team's task must not go on saying that somebody was asked.
+            if let Some(task_id) = &run.task_id {
+                Self::release_ask(&tx, task_id, &run.agent_id, now)?;
+            }
+            tx.commit()?;
+            return Ok((run, None));
+        }
         if !requeue_wakeup {
             if let Some(task_id) = &run.task_id {
                 if settle {
@@ -1018,7 +1029,9 @@ impl CompanyDb {
         let mut failed_runs = Vec::with_capacity(orphans.len());
         for id in orphans {
             let run = get_run(&tx, &RunId::from(id))?;
-            super::inbox::record_failed_run_inbox(&tx, &run, now)?;
+            if !super::bot_chats::was_ended(&tx, &run.id)? {
+                super::inbox::record_failed_run_inbox(&tx, &run, now)?;
+            }
             failed_runs.push(run);
         }
         for tid in released_team_tasks {
