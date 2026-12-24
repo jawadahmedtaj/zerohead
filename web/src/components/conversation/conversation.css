@@ -1,0 +1,172 @@
+/* The parts every conversation shares (components/conversation). A page sets its own padding, type
+   and space between messages, so a value that differs between conversations is never set here. */
+
+.chat-transcript {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+}
+.chat-transcript-column {
+  max-width: var(--column-width);
+  margin-inline: auto;
+}
+
+/* Alpine puts the owner's words on pine, in both themes. */
+[data-design="alpine"] .chat-message[data-from="owner"] {
+  padding: 12px 16px;
+  border-radius: var(--rounded-card);
+  background: var(--pine);
+  color: var(--pine-text);
+}
+
+.chat-work {
+  margin-top: 4px;
+}
+.chat-work summary {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  list-style: none;
+  font-size: 13px;
+  color: var(--text-muted);
+  cursor: pointer;
+}
+.chat-work-body {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 8px;
+  padding: 10px 12px;
+  border-left: 2px solid var(--line);
+  font-size: 13px;
+  color: var(--text-secondary);
+}
+.chat-work-steps {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin: 0;
+  padding-left: 18px;
+}
+
+.chat-composer {
+  flex-shrink: 0;
+  border-top: 1px solid var(--line);
+  background: var(--page);
+}
+.chat-composer-above,
+.chat-composer-row {
+  width: 100%;
+  max-width: var(--column-width);
+  margin-inline: auto;
+}
+.chat-composer-row {
+  display: flex;
+  align-items: flex-end;
+  gap: 8px;
+}
+
+.chat-restore {
+  display: none;
+}
+
+@media (max-width: 599.98px) {
+  /* Attach, the message and Send share a row. Files, errors and notices go above it. */
+  .chat-composer[data-compact="true"] {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: flex-end;
+    gap: 8px;
+    padding-block: 8px;
+  }
+  .chat-composer[data-compact="true"] :is(.chat-composer-above, .chat-composer-row, .media-uploads) {
+    display: contents;
+  }
+  .chat-composer[data-compact="true"] .chat-composer-above > :not(.media-uploads),
+  .chat-composer[data-compact="true"] .media-uploads > .media-chip,
+  .chat-composer[data-compact="true"] .media-queue {
+    flex: 1 0 100%;
+  }
+  .chat-composer[data-compact="true"] .media-queue {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    max-height: 20dvh;
+    overflow-y: auto;
+    font-size: 13px;
+    color: var(--text-secondary);
+  }
+  .chat-composer[data-compact="true"] .media-uploads > .btn {
+    order: 1;
+    flex: none;
+    width: 44px;
+    padding: 0;
+  }
+  .chat-composer[data-compact="true"] .chat-composer-row > * {
+    order: 2;
+  }
+  .chat-composer[data-compact="true"] .chat-composer-row > button {
+    flex: none;
+    width: 44px;
+    padding: 0;
+  }
+  .chat-composer[data-compact="true"] .media-hint {
+    display: none;
+  }
+  .chat-composer[data-compact="true"] :is(.media-attach-label, .chat-send-label) {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+  .chat-composer[data-compact="true"] textarea {
+    field-sizing: content;
+    min-height: 44px;
+    max-height: 7.5rem;
+  }
+
+  .chat-composer[data-reading="true"] {
+    display: none;
+  }
+  .chat-restore {
+    display: flex;
+    flex: none;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    min-height: 44px;
+    padding: 0 16px;
+    border-top: 1px solid var(--line);
+    background: var(--page);
+    color: var(--text);
+    font-size: 14px;
+    font-weight: 500;
+    cursor: pointer;
+  }
+  .chat-restore:hover {
+    background: var(--hover);
+  }
+  .chat-restore:focus-visible {
+    outline: 2px solid var(--text);
+    outline-offset: -3px;
+  }
+  /* The microphone stays on behind the hidden composer, so the button says so. */
+  .chat-restore-voice {
+    display: none;
+    align-items: center;
+    gap: 6px;
+  }
+  .chat-composer:has(.voice-dictate[data-state="recording"]) + .chat-restore [data-voice="recording"],
+  .chat-composer:has(.voice-dictate[data-state="transcribing"]) + .chat-restore [data-voice="transcribing"],
+  .chat-composer:has(.voice-dictate[data-state="error"]) + .chat-restore [data-voice="error"] {
+    display: inline-flex;
+  }
+  .chat-restore-dot {
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    background: var(--water);
+  }
+}

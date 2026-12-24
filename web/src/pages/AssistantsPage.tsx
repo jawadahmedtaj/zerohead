@@ -1,14 +1,12 @@
 import { SlashComposer } from "../components/slash/SlashComposer";
 import { VoiceDictateButton } from "../components/voice/VoiceDictateButton";
 import { useSlashActions } from "../components/slash/useSlashActions";
-import { InvocationText } from "../components/slash/SlashInvocationChip";
 import {
   Archive,
   ArchiveRestore,
   ArrowLeft,
   ArrowUpRight,
   BookOpen,
-  ChevronRight,
   MessageSquarePlus,
   Plus,
   Send,
@@ -55,6 +53,10 @@ import type {
 import { AgentFace } from "../components/AgentFace";
 import { ApproveSheet } from "../components/ApproveSheet";
 import { ConfirmSheet } from "../components/ConfirmSheet";
+import { Composer, sendOnEnter } from "../components/conversation/Composer";
+import { Message } from "../components/conversation/Message";
+import { Transcript } from "../components/conversation/Transcript";
+import { WorkFold } from "../components/conversation/WorkFold";
 import { SafeMarkdown } from "../components/memory/SafeMarkdown";
 import { AttachmentGallery } from "../components/attachments/AttachmentGallery";
 import { UiBlockStream } from "../components/ui-blocks";
@@ -78,12 +80,6 @@ function suggestTaskTitle(text: string): string {
       .map((l) => l.trim().replace(/^#+\s*/, ""))
       .find((l) => l.length > 0) ?? "Follow up from chat";
   return firstLine.length > 80 ? `${firstLine.slice(0, 79)}…` : firstLine;
-}
-
-function isCoarsePointer(): boolean {
-  return typeof window !== "undefined" && typeof window.matchMedia === "function"
-    ? window.matchMedia("(pointer: coarse)").matches
-    : false;
 }
 
 function AssistantRunTurn({
@@ -138,49 +134,49 @@ function AssistantRunTurn({
   const replyText = run.result_text?.trim() ?? "";
 
   return (
-    <div className="assistants-turn" data-role="assistant">
-      <div className="assistants-turn-meta">
-        <span>
-          <span className="assistants-turn-who">{agent.name}</span>{" "}
-          {agoWords(run.finished_at ?? run.created_at, now)}
-        </span>
-        {replyText ? (
-          <button
-            type="button"
-            className="btn-plain"
-            onClick={() => onPromote(replyText)}
-            aria-label="Turn into task"
-          >
-            Turn into task
-          </button>
-        ) : null}
-      </div>
+    <Message
+      from="reply"
+      text={replyText}
+      className="assistants-turn"
+      textClassName="assistants-turn-markdown"
+      head={
+        <>
+          <div className="assistants-turn-meta">
+            <span>
+              <span className="assistants-turn-who">{agent.name}</span>{" "}
+              {agoWords(run.finished_at ?? run.created_at, now)}
+            </span>
+            {replyText ? (
+              <button
+                type="button"
+                className="btn-plain"
+                onClick={() => onPromote(replyText)}
+                aria-label="Turn into task"
+              >
+                Turn into task
+              </button>
+            ) : null}
+          </div>
 
-      {active ? (
-        <div className="assistants-live-step" role="status" aria-live="polite">
-          <span className="assistants-dot animate-pulse-dot" data-tone="water" aria-hidden="true" />
-          <span>{liveLine ?? "Working"}</span>
-        </div>
-      ) : null}
-
-      {replyText ? (
-        <div className="assistants-turn-markdown">
-          <SafeMarkdown content={replyText} />
-        </div>
-      ) : null}
-
-      {uiBlocks.length > 0 ? (
-        <UiBlockStream
-          blocks={uiBlocks}
-          scope={{ kind: "company", companyId }}
-          now={now}
-        />
-      ) : null}
-
-      {attachments.length > 0 ? (
-        <AttachmentGallery attachments={attachments} scope={{ companyId }} />
-      ) : null}
-
+          {active ? (
+            <div className="assistants-live-step" role="status" aria-live="polite">
+              <span className="assistants-dot animate-pulse-dot" data-tone="water" aria-hidden="true" />
+              <span>{liveLine ?? "Working"}</span>
+            </div>
+          ) : null}
+        </>
+      }
+      cards={
+        uiBlocks.length > 0 ? (
+          <UiBlockStream blocks={uiBlocks} scope={{ kind: "company", companyId }} now={now} />
+        ) : null
+      }
+      files={
+        attachments.length > 0 ? (
+          <AttachmentGallery attachments={attachments} scope={{ companyId }} />
+        ) : null
+      }
+    >
       {run.status === "failed" || run.status === "timed_out" ? (
         <div
           className="assistants-failed-note"
@@ -200,28 +196,13 @@ function AssistantRunTurn({
       ) : null}
 
       {!active && (described.steps.length > 0 || duration || cost) ? (
-        <details className="assistants-did-fold">
-          <summary>
-            <ChevronRight className="h-3.5 w-3.5" aria-hidden="true" />
-            <span>{summaryBits}</span>
-          </summary>
-          <div className="assistants-did-body">
-            {described.steps.length > 0 ? (
-              <ul className="assistants-did-steps">
-                {described.steps.map((step, idx) => (
-                  <li key={idx}>{stepText(step)}</li>
-                ))}
-              </ul>
-            ) : (
-              <span>No tool calls recorded.</span>
-            )}
-            <Link to={`/runs/${run.id}`} className="foot-link">
-              Show the raw log <ArrowUpRight className="inline h-3.5 w-3.5" aria-hidden="true" />
-            </Link>
-          </div>
-        </details>
+        <WorkFold summary={summaryBits} steps={described.steps.map(stepText)}>
+          <Link to={`/runs/${run.id}`} className="foot-link">
+            Show the raw log <ArrowUpRight className="inline h-3.5 w-3.5" aria-hidden="true" />
+          </Link>
+        </WorkFold>
       ) : null}
-    </div>
+    </Message>
   );
 }
 
@@ -521,15 +502,6 @@ export function AssistantsPage() {
     } finally {
       sendingRef.current = false;
     }
-  }
-
-  function handleComposerKeyDown(e: React.KeyboardEvent<HTMLTextAreaElement>) {
-    if (e.key !== "Enter") return;
-    if (e.shiftKey || e.nativeEvent.isComposing || e.keyCode === 229 || isCoarsePointer()) {
-      return;
-    }
-    e.preventDefault();
-    void handleSend();
   }
 
   async function saveTitle() {
@@ -876,39 +848,45 @@ export function AssistantsPage() {
               </div>
             </header>
 
-            <div className="assistants-stream">
-              <div className="assistants-stream-inner">
-                {promotedTask ? (
-                  <div className="assistants-promoted-banner" role="status">
-                    <span>
-                      Created{" "}
-                      <Link to={`/tasks/${promotedTask.id}`} className="underline">
-                        task #{promotedTask.number}: {promotedTask.title}
-                      </Link>
-                    </span>
-                    <button
-                      type="button"
-                      className="btn-plain"
-                      onClick={() => setPromotedTask(null)}
-                    >
-                      Dismiss
-                    </button>
-                  </div>
-                ) : null}
+            <Transcript className="assistants-stream">
+              {promotedTask ? (
+                <div className="assistants-promoted-banner" role="status">
+                  <span>
+                    Created{" "}
+                    <Link to={`/tasks/${promotedTask.id}`} className="underline">
+                      task #{promotedTask.number}: {promotedTask.title}
+                    </Link>
+                  </span>
+                  <button
+                    type="button"
+                    className="btn-plain"
+                    onClick={() => setPromotedTask(null)}
+                  >
+                    Dismiss
+                  </button>
+                </div>
+              ) : null}
 
-                {!selectedThreadId ? (
-                  <div className="assistants-empty">
-                    <p className="text-secondary">
-                      Start a conversation with {selectedAgent.name}. {selectedAgent.name} keeps
-                      its own private memory across chats.
-                    </p>
-                  </div>
-                ) : streamEntries.length === 0 ? (
-                  <p className="text-secondary">No messages yet.</p>
-                ) : (
-                  streamEntries.map((entry) =>
-                    entry.kind === "owner" ? (
-                      <div key={entry.id} className="assistants-turn" data-role="owner">
+              {!selectedThreadId ? (
+                <div className="assistants-empty">
+                  <p className="text-secondary">
+                    Start a conversation with {selectedAgent.name}. {selectedAgent.name} keeps
+                    its own private memory across chats.
+                  </p>
+                </div>
+              ) : streamEntries.length === 0 ? (
+                <p className="text-secondary">No messages yet.</p>
+              ) : (
+                streamEntries.map((entry) =>
+                  entry.kind === "owner" ? (
+                    <Message
+                      key={entry.id}
+                      from="owner"
+                      text={entry.comment.body}
+                      invocation={entry.comment.invocation}
+                      className="assistants-turn"
+                      textClassName="assistants-turn-body"
+                      head={
                         <div className="assistants-turn-meta">
                           <span>
                             <span className="assistants-turn-who">You</span>{" "}
@@ -923,140 +901,146 @@ export function AssistantsPage() {
                             Turn into task
                           </button>
                         </div>
-                        <div className="assistants-turn-body"><InvocationText invocation={entry.comment.invocation} text={entry.comment.body} /></div>
+                      }
+                      files={
                         <AttachmentGallery
                           attachments={threadAttachments.filter(
                             (a) => a.comment_id === entry.comment.id,
                           )}
                           scope={{ companyId: activeCompanyId }}
                         />
-                      </div>
-                    ) : (
-                      <AssistantRunTurn
-                        key={entry.id}
-                        companyId={activeCompanyId}
-                        agent={selectedAgent}
-                        run={entry.run}
-                        attachments={threadAttachments.filter(
-                          (a) => a.run_id === entry.run.id && !a.comment_id,
-                        )}
-                        uiBlocks={threadUiBlocks.filter((b) => b.run_id === entry.run.id)}
-                        now={now}
-                        onPromote={openPromote}
-                      />
-                    ),
-                  )
-                )}
+                      }
+                    />
+                  ) : (
+                    <AssistantRunTurn
+                      key={entry.id}
+                      companyId={activeCompanyId}
+                      agent={selectedAgent}
+                      run={entry.run}
+                      attachments={threadAttachments.filter(
+                        (a) => a.run_id === entry.run.id && !a.comment_id,
+                      )}
+                      uiBlocks={threadUiBlocks.filter((b) => b.run_id === entry.run.id)}
+                      now={now}
+                      onPromote={openPromote}
+                    />
+                  ),
+                )
+              )}
 
-                {selectedThreadId &&
-                threadUiBlocks.some((b) => !threadRuns.some((r) => r.id === b.run_id)) ? (
-                  <UiBlockStream
-                    blocks={threadUiBlocks.filter(
-                      (b) => !threadRuns.some((r) => r.id === b.run_id),
-                    )}
-                    scope={{ kind: "company", companyId: activeCompanyId }}
-                    now={now}
-                  />
-                ) : null}
+              {selectedThreadId &&
+              threadUiBlocks.some((b) => !threadRuns.some((r) => r.id === b.run_id)) ? (
+                <UiBlockStream
+                  blocks={threadUiBlocks.filter(
+                    (b) => !threadRuns.some((r) => r.id === b.run_id),
+                  )}
+                  scope={{ kind: "company", companyId: activeCompanyId }}
+                  now={now}
+                />
+              ) : null}
 
-                {selectedThreadId && unattachedThreadMedia.length > 0 ? (
-                  <AttachmentGallery
-                    attachments={unattachedThreadMedia}
-                    scope={{ companyId: activeCompanyId }}
-                  />
-                ) : null}
+              {selectedThreadId && unattachedThreadMedia.length > 0 ? (
+                <AttachmentGallery
+                  attachments={unattachedThreadMedia}
+                  scope={{ companyId: activeCompanyId }}
+                />
+              ) : null}
 
-                {threadApprovals.map((approval) => (
-                  <div key={approval.id} className="assistants-approval-card">
-                    <p className="assistants-approval-title">
-                      Waiting for approval: {approval.title}
-                    </p>
-                    {approval.details ? (
-                      <div className="assistants-turn-markdown">
-                        <SafeMarkdown content={approval.details} />
-                      </div>
-                    ) : null}
-                    <div className="assistants-approval-actions">
-                      <Button size="sm" onClick={() => setApproving(approval)}>
-                        Approve
-                      </Button>
-                      <Link
-                        to={`/approvals/${approval.id}`}
-                        className="btn-outline inline-flex items-center"
-                      >
-                        Look first
-                      </Link>
+              {threadApprovals.map((approval) => (
+                <div key={approval.id} className="assistants-approval-card">
+                  <p className="assistants-approval-title">
+                    Waiting for approval: {approval.title}
+                  </p>
+                  {approval.details ? (
+                    <div className="assistants-turn-markdown">
+                      <SafeMarkdown content={approval.details} />
                     </div>
-                  </div>
-                ))}
-              </div>
-            </div>
-
-            <div className="assistants-composer-dock">
-              <div className="assistants-composer-inner">
-                {sendError ? <InlineAlert tone="error">{sendError}</InlineAlert> : null}
-                <div
-                  className="assistants-composer-note"
-                  data-you={composerHoldMessage ? "true" : undefined}
-                >
-                  <span>
-                    {composerHoldMessage
-                      ? composerHoldMessage
-                      : runningRun
-                        ? `${selectedAgent.name} is replying. Sending queues a follow-up.`
-                        : `Sending this wakes ${selectedAgent.name}.`}
-                  </span>
-                  {runningRun ? (
-                    <button
-                      type="button"
-                      className="btn-outline inline-flex items-center gap-1"
-                      onClick={() => setConfirmStopRun(runningRun)}
-                    >
-                      <Square className="h-3 w-3" aria-hidden="true" />
-                      Stop
-                    </button>
                   ) : null}
+                  <div className="assistants-approval-actions">
+                    <Button size="sm" onClick={() => setApproving(approval)}>
+                      Approve
+                    </Button>
+                    <Link
+                      to={`/approvals/${approval.id}`}
+                      className="btn-outline inline-flex items-center"
+                    >
+                      Look first
+                    </Link>
+                  </div>
                 </div>
+              ))}
+            </Transcript>
 
-                {slash.feedback}
-                <div className="assistants-composer-row">
-                  <SlashComposer
-                    context={{ surface: "assistants", agent_id: selectedAgent.id, company_id: activeCompanyId }}
-                    agent={selectedAgent}
-                    onRun={text => void handleSend(text)}
-                    className="assistants-composer-input"
-                    rows={1}
-                    placeholder={
-                      isArchivedAgent
-                        ? `${selectedAgent.name} is archived.`
-                        : isArchivedThread
-                          ? "Reopen this chat to send a message."
-                          : `Message ${selectedAgent.name}…`
-                    }
-                    aria-label={`Message ${selectedAgent.name}`}
-                    disabled={isArchivedAgent || isArchivedThread}
-                    value={draft}
-                    onValueChange={setDraft}
-                    onKeyDown={handleComposerKeyDown}
-                  />
-                  <Button
-                    size="sm"
-                    disabled={
-                      isArchivedAgent ||
-                      isArchivedThread ||
-                      !draft.trim() ||
-                      createThread.isPending ||
-                      sendMessage.isPending
-                    }
-                    onClick={() => void handleSend()}
-                    aria-label="Send message"
+            <Composer
+              className="assistants-composer"
+              above={
+                <>
+                  {sendError ? <InlineAlert tone="error">{sendError}</InlineAlert> : null}
+                  <div
+                    className="assistants-composer-note"
+                    data-you={composerHoldMessage ? "true" : undefined}
                   >
-                    <Send className="h-3.5 w-3.5" aria-hidden="true" />
-                    Send
-                  </Button>
-                </div>
-              </div>
-            </div>
+                    <span>
+                      {composerHoldMessage
+                        ? composerHoldMessage
+                        : runningRun
+                          ? `${selectedAgent.name} is replying. Sending queues a follow-up.`
+                          : `Sending this wakes ${selectedAgent.name}.`}
+                    </span>
+                    {runningRun ? (
+                      <button
+                        type="button"
+                        className="btn-outline inline-flex items-center gap-1"
+                        onClick={() => setConfirmStopRun(runningRun)}
+                      >
+                        <Square className="h-3 w-3" aria-hidden="true" />
+                        Stop
+                      </button>
+                    ) : null}
+                  </div>
+
+                  {slash.feedback}
+                </>
+              }
+              field={
+                <SlashComposer
+                  context={{ surface: "assistants", agent_id: selectedAgent.id, company_id: activeCompanyId }}
+                  agent={selectedAgent}
+                  onRun={text => void handleSend(text)}
+                  className="assistants-composer-input"
+                  rows={1}
+                  placeholder={
+                    isArchivedAgent
+                      ? `${selectedAgent.name} is archived.`
+                      : isArchivedThread
+                        ? "Reopen this chat to send a message."
+                        : `Message ${selectedAgent.name}…`
+                  }
+                  aria-label={`Message ${selectedAgent.name}`}
+                  disabled={isArchivedAgent || isArchivedThread}
+                  value={draft}
+                  onValueChange={setDraft}
+                  onKeyDown={(e) => sendOnEnter(e, () => void handleSend())}
+                />
+              }
+              action={
+                <Button
+                  size="sm"
+                  disabled={
+                    isArchivedAgent ||
+                    isArchivedThread ||
+                    !draft.trim() ||
+                    createThread.isPending ||
+                    sendMessage.isPending
+                  }
+                  onClick={() => void handleSend()}
+                  aria-label="Send message"
+                >
+                  <Send className="h-3.5 w-3.5" aria-hidden="true" />
+                  Send
+                </Button>
+              }
+            />
           </>
         ) : null}
       </section>
