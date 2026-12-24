@@ -262,6 +262,95 @@ pub enum BotWait {
     Unknown,
 }
 
+impl BotWait {
+    /// Only the owner can end it, by allowing more or by acknowledging something.
+    pub fn needs_owner(&self) -> bool {
+        matches!(
+            self,
+            Self::RunLimit { .. }
+                | Self::UnknownStart
+                | Self::SpendFault
+                | Self::BudgetReached { .. }
+        )
+    }
+
+    /// A budget or a limit stops the bot, and not its turn, room, or its tool.
+    pub fn holds(&self) -> bool {
+        self.needs_owner()
+            || matches!(
+                self,
+                Self::OwnerLimit { .. } | Self::AutomaticLimit { .. } | Self::UsageFull { .. }
+            )
+    }
+}
+
+/// What the state of a conversation follows from.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct ThreadFacts<'a> {
+    /// Something waits for the owner's answer.
+    pub asks: bool,
+    pub running: bool,
+    /// An input waits, and why it does when that is known.
+    pub waits: bool,
+    pub wait: Option<&'a BotWait>,
+    /// How its last run ended, since the bot was last told to start fresh.
+    pub last: Option<RunStatus>,
+    /// Something was written in it.
+    pub written: bool,
+}
+
+impl ThreadState {
+    pub fn of(facts: ThreadFacts<'_>) -> Self {
+        match facts {
+            ThreadFacts { asks: true, .. } => Self::Needs,
+            ThreadFacts { running: true, .. } => Self::Working,
+            ThreadFacts {
+                wait: Some(wait), ..
+            } if wait.needs_owner() => Self::Needs,
+            ThreadFacts { waits: true, .. } => Self::Waiting,
+            ThreadFacts {
+                last: Some(RunStatus::Failed | RunStatus::TimedOut),
+                ..
+            } => Self::Failed,
+            ThreadFacts {
+                last: Some(RunStatus::Cancelled),
+                ..
+            } => Self::Stopped,
+            ThreadFacts {
+                last: None,
+                written: false,
+                ..
+            } => Self::NotSent,
+            _ => Self::Done,
+        }
+    }
+}
+
+/// What the state of a bot follows from.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct BotFacts {
+    pub archived: bool,
+    /// Something waits for the owner's answer, a change to one of its files included.
+    pub asks: bool,
+    pub running: bool,
+    pub paused: bool,
+    /// A budget or a limit stops it.
+    pub held: bool,
+}
+
+impl BotState {
+    pub fn of(facts: BotFacts) -> Self {
+        match facts {
+            BotFacts { archived: true, .. } => Self::Archived,
+            BotFacts { asks: true, .. } => Self::Needs,
+            BotFacts { running: true, .. } => Self::Working,
+            BotFacts { paused: true, .. } => Self::Paused,
+            BotFacts { held: true, .. } => Self::Held,
+            _ => Self::Idle,
+        }
+    }
+}
+
 /// Why nothing can be written in a conversation. It can still be read.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "snake_case")]
@@ -461,6 +550,10 @@ pub struct BotConversation {
     pub reply: Option<BotRun>,
     /// Open questions and requests of this conversation and of the work from it, oldest first.
     pub asks: Vec<InboxItem>,
+    /// The place of the last reply, when it failed or was stopped and `bot_chats.retry` can run it
+    /// again now.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retry_seq: Option<i64>,
     /// Only in a thread.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub start: Option<BotStart>,
@@ -1030,6 +1123,18 @@ pub struct BotChatsStopResult {
     pub chat: BotConversation,
 }
 
+/// Runs once more for the messages a failed or stopped reply was for. `seq` is that reply, and only
+/// `BotConversation.retry_seq` is accepted. It counts as a message of the owner.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct BotChatsRetryParams {
+    pub company_id: CompanyId,
+    pub task_id: TaskId,
+    pub seq: i64,
+    /// Made once for each press. The same key again starts nothing.
+    pub key: String,
+}
+
 /// Takes back a message of the owner that no run has yet.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[ts(export)]
@@ -1045,4 +1150,102 @@ pub struct BotChatsTakeBackResult {
     /// Its words, for the message box.
     pub body: String,
     pub chat: BotConversation,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_state_of_a_conversation_is_the_first_that_matches() {
+        let budget = BotWait::BudgetReached {
+            budget_id: None,
+            scope: None,
+        };
+        let turn = BotWait::LaneBusy { run_id: "r".into() };
+        let quiet = ThreadFacts::default();
+        let done = ThreadFacts {
+            written: true,
+            last: Some(RunStatus::Succeeded),
+            ..quiet
+        };
+        let failed = ThreadFacts {
+            last: Some(RunStatus::Failed),
+            ..done
+        };
+        let waits = |wait| ThreadFacts {
+            waits: true,
+            wait,
+            ..failed
+        };
+        for (facts, state) in [
+            (quiet, ThreadState::NotSent),
+            (
+                ThreadFacts {
+                    written: true,
+                    ..quiet
+                },
+                ThreadState::Done,
+            ),
+            (done, ThreadState::Done),
+            (failed, ThreadState::Failed),
+            (
+                ThreadFacts {
+                    last: Some(RunStatus::TimedOut),
+                    ..done
+                },
+                ThreadState::Failed,
+            ),
+            (
+                ThreadFacts {
+                    last: Some(RunStatus::Cancelled),
+                    ..done
+                },
+                ThreadState::Stopped,
+            ),
+            (waits(None), ThreadState::Waiting),
+            (waits(Some(&turn)), ThreadState::Waiting),
+            (waits(Some(&BotWait::Paused)), ThreadState::Waiting),
+            (waits(Some(&budget)), ThreadState::Needs),
+            (
+                ThreadFacts {
+                    running: true,
+                    ..waits(Some(&budget))
+                },
+                ThreadState::Working,
+            ),
+            (
+                ThreadFacts {
+                    asks: true,
+                    running: true,
+                    ..waits(None)
+                },
+                ThreadState::Needs,
+            ),
+        ] {
+            assert_eq!(ThreadState::of(facts), state, "{facts:?}");
+        }
+    }
+
+    #[test]
+    fn the_state_of_a_bot_is_the_first_that_matches() {
+        let mut facts = BotFacts {
+            archived: true,
+            asks: true,
+            running: true,
+            paused: true,
+            held: true,
+        };
+        assert_eq!(BotState::of(facts), BotState::Archived);
+        facts.archived = false;
+        assert_eq!(BotState::of(facts), BotState::Needs);
+        facts.asks = false;
+        assert_eq!(BotState::of(facts), BotState::Working);
+        facts.running = false;
+        assert_eq!(BotState::of(facts), BotState::Paused);
+        facts.paused = false;
+        assert_eq!(BotState::of(facts), BotState::Held);
+        facts.held = false;
+        assert_eq!(BotState::of(facts), BotState::Idle);
+    }
 }

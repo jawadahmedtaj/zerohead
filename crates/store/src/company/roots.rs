@@ -60,6 +60,8 @@ pub(super) enum Start<'a> {
     TaskEdge(&'a TaskId),
     /// A start that exists already, by its ID.
     Root(&'a str),
+    /// The owner asks for the messages of this run once more, with the key of his press.
+    Again(&'a RunId, &'a str),
     Unknown,
 }
 
@@ -125,6 +127,7 @@ impl Start<'_> {
                 });
             }
             Self::Unknown => return Ok(Lineage::default()),
+            Self::Again(run, key) => ("owner_instruction", format!("again:{run}:{key}")),
             Self::OwnerTask => (
                 "owner_task",
                 task.ok_or_else(|| StoreError::Invalid("Missing task.".into()))?
@@ -140,21 +143,67 @@ impl Start<'_> {
                 ("heartbeat", format!("{agent}:{version}:{due}"))
             }
         };
+        // What the owner writes or asks for in a bot's chat may start 12 runs, counted from the
+        // first (`plan/51` appendix B). It is bounded when it is made, so no run of it was free.
+        let bounded: bool = matches!(self, Self::Message(_) | Self::Instruction | Self::Again(..))
+            && db.query_row(
+                "SELECT EXISTS (SELECT 1 FROM tasks t JOIN company_settings s ON s.id=1
+                     WHERE t.id=? AND t.kind='chat' AND s.bot_chats_on=1)",
+                [task],
+                |r| r.get(0),
+            )?;
         db.execute(
-            "INSERT INTO roots(id,kind,source_key,owner_agent_id,return_task_id,created_at)
-             VALUES(?,?,?,?,?,?) ON CONFLICT(kind,source_key) DO NOTHING",
-            params![WakeupId::new().as_str(), kind, key, agent, task, now],
+            "INSERT INTO roots(id,kind,source_key,owner_agent_id,return_task_id,created_at,bounded)
+             VALUES(?,?,?,?,?,?,?) ON CONFLICT(kind,source_key) DO NOTHING",
+            params![
+                WakeupId::new().as_str(),
+                kind,
+                key,
+                agent,
+                task,
+                now,
+                bounded
+            ],
         )?;
         let id = db.query_row(
             "SELECT id FROM roots WHERE kind=? AND source_key=?",
             params![kind, key],
             |r| r.get(0),
         )?;
+        if let Self::Again(run, _) = self {
+            // Its parent is the run that failed, so it takes the same messages.
+            return Ok(db.query_row(
+                "SELECT ?2,id,chain_id,origin_chat_id,origin_chat_generation FROM runs WHERE id=?1",
+                params![run.as_str(), id],
+                read,
+            )?);
+        }
         Ok(Lineage {
             root: Some(id),
             ..Default::default()
         })
     }
+}
+
+/// Whether something new can still be started from here: the run was not a final answer, its
+/// conversation was not stopped, and there are runs left.
+pub(super) fn can_go_on(db: &Connection, start: Start<'_>) -> Result<bool> {
+    if !matches!(
+        start,
+        Start::Run(_) | Start::Request(_) | Start::TaskEdge(_)
+    ) {
+        return Ok(true);
+    }
+    let line = match start.resolve(db, None, None, 0) {
+        Ok(line) => line,
+        Err(StoreError::Conflict(_)) => return Ok(false),
+        Err(error) => return Err(error),
+    };
+    let Some(root) = line.root else {
+        return Ok(false);
+    };
+    let root = root_view(db, &root)?;
+    Ok(!root.held && (!root.bounded || root.used < root.allowed - 1))
 }
 
 pub(super) fn record_task(
@@ -205,7 +254,7 @@ pub(super) fn owner_comment<'a>(
     })
 }
 
-fn root(db: &Connection, id: &str) -> Result<RunRoot> {
+fn root_view(db: &Connection, id: &str) -> Result<RunRoot> {
     db.query_row("SELECT * FROM roots WHERE id=?", [id], |r| {
         Ok(RunRoot {
             id: r.get("id")?,
@@ -244,7 +293,7 @@ pub(super) fn hold(db: &Connection, root_id: Option<&str>, wake: &str) -> Result
         if changed {
             refresh_markers(db, id)?;
         }
-        let view = root(db, id)?;
+        let view = root_view(db, id)?;
         let title = if view.used == view.allowed - 1 {
             format!(
                 "{} of {} runs used. One is saved for the final answer.",
@@ -303,7 +352,7 @@ impl CompanyDb {
     }
 
     pub fn run_root(&self, id: &str) -> Result<RunRoot> {
-        root(&self.conn(), id)
+        root_view(&self.conn(), id)
     }
 
     pub fn take_root_updates(
@@ -324,7 +373,7 @@ impl CompanyDb {
         let mut updates = Vec::new();
         for id in ids {
             updates.push((
-                root(&tx, &id)?.view()?,
+                root_view(&tx, &id)?.view()?,
                 tx.query_row(
                     "SELECT * FROM inbox_items WHERE cause_key=?",
                     [format!("run_limit:{id}")],
@@ -359,7 +408,7 @@ pub(super) fn bound_in(
              WHERE id=? AND bounded=0",
         [id],
     )?;
-    let view = root(tx, id)?;
+    let view = root_view(tx, id)?;
     if view.held || view.used >= view.allowed - 1 {
         // A bound may be applied during a run, before its next input exists.
         let wake: Option<String> = tx
@@ -371,7 +420,7 @@ pub(super) fn bound_in(
             )
             .optional()?;
         hold(tx, Some(id), wake.as_deref().unwrap_or_default())?;
-        return Ok(Err(root(tx, id)?));
+        return Ok(Err(root_view(tx, id)?));
     } else if changed == 1 {
         refresh_markers(tx, id)?;
     }
@@ -398,7 +447,7 @@ impl CompanyDb {
                     Some(response)=>serde_json::from_str(&response).map_err(|_| {
                         StoreError::Conflict("Could not read the previous answer.".into())
                     }),
-                    None=>root(&tx,id)
+                    None=>root_view(&tx,id)
                 };
             }
             return Err(StoreError::Conflict("Request already used.".into()));
@@ -413,7 +462,7 @@ impl CompanyDb {
                 "The run limit changed or is not on hold.".into(),
             ));
         }
-        let view = root(&tx, id)?;
+        let view = root_view(&tx, id)?;
         tx.execute(
             "INSERT INTO root_extensions VALUES(?,?,?,?)",
             params![id, request, revision, serde_json::json!(view).to_string()],

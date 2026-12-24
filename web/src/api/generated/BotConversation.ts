@@ -35,6 +35,11 @@ reply?: BotRun,
  */
 asks: Array<InboxItem>, 
 /**
+ * The place of the last reply, when it failed or was stopped and `bot_chats.retry` can run it
+ * again now.
+ */
+retry_seq?: number, 
+/**
  * Only in a thread.
  */
 start?: BotStart, 

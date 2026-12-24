@@ -11,10 +11,12 @@ mod bot_chats;
 pub use bot_chats::{
     Bot, BotChat, BotChatEntry, BotChatHit, BotChatPage, BotChatPlace, BotEntryKind, BotEntryRef,
     BotPatch, ChatCursor, ChatSearch, ChatSend, ContextSource, EndedWork, NewThread, Reconciled,
-    Sight, ThreadStart, ThreadsReturn, TitleSource,
+    SentToChat, Sight, ThreadStart, ThreadsReturn, TitleSource,
 };
 mod bot_files;
+mod bot_views;
 pub use bot_files::{BotFileReview, BotFileRow, BotReviewSource, BotReviewState, BotText};
+pub use bot_views::{BotView, ChatView, EntryView};
 mod browser;
 mod budgets;
 mod chat_context;
@@ -632,8 +634,20 @@ impl CompanyDb {
             }
             // A "Meet <Name>" chat stays open indefinitely; allow initial self-authored
             // instructions only while the assistant has none yet.
+            // Where every agent has its introduction in its chat, a first draft by the agent that
+            // hired it is still replaced once, by the introduction itself.
             if kind == "chat" && !existing_instructions.trim().is_empty() && author.is_some() {
-                return Ok(None);
+                let first_words = author.as_deref() != Some(actor.to_string().as_str())
+                    && run_lanes::chats_on(&tx)?
+                    && !tx.query_row(
+                        "SELECT EXISTS (SELECT 1 FROM runs WHERE agent_id = ?1 AND id != ?2
+                             AND purpose IS NOT 'summary' AND status = 'succeeded')",
+                        params![agent_id.as_str(), run_id.as_str()],
+                        |row| row.get::<_, bool>(0),
+                    )?;
+                if !first_words {
+                    return Ok(None);
+                }
             }
         }
         tx.execute(
@@ -1266,7 +1280,13 @@ fn insert_agent_with_introduction(
         serde_json::json!({}),
         now,
     )?;
-    let (intro_status, intro_kind) = if new.independent {
+    // An agent that can talk introduces itself in its main chat, which this makes.
+    let in_chat = if run_lanes::chats_on(conn)? {
+        !bot_chats::is_program(new.adapter)
+    } else {
+        new.independent
+    };
+    let (intro_status, intro_kind) = if in_chat {
         (TaskStatus::InProgress, TaskKind::Chat)
     } else {
         (TaskStatus::Todo, TaskKind::Work)

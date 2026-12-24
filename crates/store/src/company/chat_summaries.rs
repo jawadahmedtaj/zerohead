@@ -244,6 +244,59 @@ pub(super) fn after_reply(tx: &Transaction<'_>, run: &Run, now: i64) -> Result<(
     )
 }
 
+/// The owner asks for a summary of everything since the last one. `false`: there is nothing. It is
+/// an instruction of his, so it has a start of its own.
+pub(super) fn ask_now(tx: &Transaction<'_>, chat: &BotChat, now: i64) -> Result<bool> {
+    if has_open(tx, &chat.task_id)? {
+        return Err(StoreError::Conflict(
+            "A summary of this chat is being made already.".into(),
+        ));
+    }
+    let after = chat.summary_through_seq.max(chat.context_from_seq);
+    let newest = lengths(
+        tx,
+        Stretch {
+            chat: &chat.task_id,
+            generation: chat.generation,
+            after,
+            through: chat.last_seq,
+            shared: false,
+        },
+    )?
+    .into_iter()
+    .find(|(_, chars, low_trust)| *chars > 0 && !low_trust);
+    let Some((through, ..)) = newest else {
+        return Ok(false);
+    };
+    // The same range may have failed before. This is the owner asking again.
+    tx.execute(
+        "DELETE FROM chat_summaries WHERE chat_task_id = ?1 AND source_chat_id = ?1
+             AND generation = ?2 AND from_seq = ?3 AND through_seq = ?4
+             AND state IN ('failed', 'stopped')",
+        params![chat.task_id.as_str(), chat.generation, after + 1, through],
+    )?;
+    ask(
+        tx,
+        &Wanted {
+            chat,
+            kind: SummaryKind::Older,
+            source: &chat.task_id,
+            generation: chat.generation,
+            from_seq: after + 1,
+            through_seq: through,
+        },
+        Start::Instruction,
+        now,
+    )?;
+    if has_open(tx, &chat.task_id)? {
+        Ok(true)
+    } else {
+        Err(StoreError::Conflict(
+            "This bot cannot make a summary now.".into(),
+        ))
+    }
+}
+
 /// The newest summary of the main chat that holds nothing said after the fixed place.
 fn earlier_summary(
     conn: &Connection,

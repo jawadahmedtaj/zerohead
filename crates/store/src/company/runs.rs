@@ -564,6 +564,28 @@ impl CompanyDb {
         Ok(runs.collect::<rusqlite::Result<_>>()?)
     }
 
+    /// As [`Self::list_runs`], and every run that is queued or running besides, however many
+    /// short replies came after it.
+    pub fn list_runs_and_going(&self, filter: &RunFilter, limit: u32) -> Result<Vec<Run>> {
+        let mut runs = self.list_runs(filter, limit)?;
+        for status in [RunStatus::Queued, RunStatus::Running] {
+            if filter.unseen_failed || filter.status.is_some() {
+                break;
+            }
+            let going = self.list_runs(
+                &RunFilter {
+                    status: Some(status),
+                    ..filter.clone()
+                },
+                u32::MAX,
+            )?;
+            runs.extend(going);
+        }
+        runs.sort_by(|a, b| b.id.cmp(&a.id));
+        runs.dedup_by(|a, b| a.id == b.id);
+        Ok(runs)
+    }
+
     /// The newest `limit` runs for agents in `agent_ids`, newest first.
     /// Filtering happens in SQL before `LIMIT` so runs outside `agent_ids` never crowd out
     /// in-scope runs.

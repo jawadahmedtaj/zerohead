@@ -142,7 +142,7 @@ impl RpcError {
 }
 
 /// Every method name, in the order of the design's table.
-pub const METHODS: [&str; 257] = [
+pub const METHODS: [&str; 258] = [
     "auth.login",
     "events.subscribe",
     "events.unsubscribe",
@@ -324,6 +324,7 @@ pub const METHODS: [&str; 257] = [
     "bot_chats.star",
     "bot_chats.settings",
     "bot_chats.stop",
+    "bot_chats.retry",
     "bot_chats.start_fresh",
     "bot_chats.create_thread",
     "bot_chats.set_start",
@@ -1980,6 +1981,8 @@ pub struct Methods {
     pub bot_chats_settings: MethodDef<crate::BotChatsSettingsParams, crate::BotResult>,
     #[ts(rename = "bot_chats.stop")]
     pub bot_chats_stop: MethodDef<crate::BotChatParams, crate::BotChatsStopResult>,
+    #[ts(rename = "bot_chats.retry")]
+    pub bot_chats_retry: MethodDef<crate::BotChatsRetryParams, crate::BotChatResult>,
     #[ts(rename = "bot_chats.start_fresh")]
     pub bot_chats_start_fresh:
         MethodDef<crate::BotChatsStartFreshParams, crate::BotChatsStartFreshResult>,

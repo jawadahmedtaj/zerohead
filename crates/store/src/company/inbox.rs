@@ -633,7 +633,7 @@ fn clean_inbox_line(line: &str, lookup: &EntityLookup, escape_md: bool) -> Strin
     out
 }
 
-fn sanitize_inbox_items(conn: &Connection, items: &mut [InboxItem]) -> Result<()> {
+pub(super) fn sanitize_inbox_items(conn: &Connection, items: &mut [InboxItem]) -> Result<()> {
     let mut candidates = HashSet::new();
     for item in items.iter() {
         collect_candidate_uuids(&item.title, &mut candidates);

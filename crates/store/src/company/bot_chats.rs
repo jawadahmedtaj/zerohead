@@ -10,17 +10,24 @@ use rusqlite::{Connection, OptionalExtension, Row, Transaction, TransactionBehav
 use serde_json::json;
 use sha2::{Digest, Sha256};
 use zerohead_core::{
-    Actor, AgentId, Approval, CommentId, InboxItem, RunId, SlashInvocation, Task, TaskComment,
-    TaskId, TaskKind, TaskPriority, TaskStatus, UiBlockId, enum_str, now_ms,
+    Actor, AgentId, Approval, Attachment, BRING_CHARS, BotOpenWork, CHAT_MESSAGE_CHARS, ChatClosed,
+    CommentId, InboxItem, RunId, SlashInvocation, StartChange, THREAD_START_CHARS,
+    THREAD_TITLE_CHARS, Task, TaskComment, TaskId, TaskKind, TaskPriority, TaskStatus, UiBlockId,
+    enum_str, now_ms,
 };
 pub use zerohead_core::{BotEntryKind, ContextSource, ThreadsReturn, TitleSource};
 
 use super::CompanyDb;
 use super::approvals::{approval_from_row, retire_in};
+use super::attachments::{
+    OwnerUpload, StoredAttachment, insert_owner_uploads, read_stored_attachment,
+};
 use super::tasks::{get_task, insert_activity};
 use crate::db::{get_enum, get_id, get_opt_id};
 use crate::{Result, StoreError};
 
+#[cfg(test)]
+mod on_tests;
 #[cfg(test)]
 mod tests;
 
@@ -36,7 +43,7 @@ fn fill() -> &'static str {
 }
 
 const MAX_KEY_BYTES: usize = 128;
-const MAX_TITLE_CHARS: usize = 60;
+const MAX_TITLE_CHARS: usize = THREAD_TITLE_CHARS;
 /// How much of a message a search result shows before the match, and in all.
 const SNIPPET_BEFORE: usize = 40;
 const SNIPPET_CHARS: usize = 160;
@@ -186,7 +193,7 @@ pub struct NewThread<'a> {
 }
 
 /// One message of the owner.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct ChatSend<'a> {
     pub chat: &'a TaskId,
     /// What the sender's screen showed. A chat that started fresh since then refuses it.
@@ -195,6 +202,52 @@ pub struct ChatSend<'a> {
     pub body: &'a str,
     pub reply_to_seq: Option<i64>,
     pub invocation: Option<&'a SlashInvocation>,
+    /// The uploads the client named. They are part of what the key stands for.
+    pub upload_ids: &'a [String],
+    /// The same files, placed.
+    pub uploads: &'a [OwnerUpload],
+}
+
+impl ChatSend<'_> {
+    fn payload(&self) -> String {
+        digest(&[
+            "send",
+            self.chat.as_str(),
+            self.body,
+            &format!("{:?}", self.reply_to_seq),
+            &self.upload_ids.join(" "),
+        ])
+    }
+}
+
+/// What a send did.
+#[derive(Debug, Clone)]
+pub struct SentToChat {
+    pub seq: i64,
+    /// It was there already, and nothing else is in here.
+    pub duplicate: bool,
+    pub task: Option<Task>,
+    pub comment: Option<TaskComment>,
+    pub attachments: Vec<Attachment>,
+}
+
+impl SentToChat {
+    fn line(seq: i64) -> Self {
+        Self {
+            seq,
+            duplicate: false,
+            task: None,
+            comment: None,
+            attachments: Vec::new(),
+        }
+    }
+
+    fn before(seq: i64) -> Self {
+        Self {
+            duplicate: true,
+            ..Self::line(seq)
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -246,6 +299,16 @@ pub struct EndedWork {
     pub tasks: Vec<Task>,
 }
 
+impl EndedWork {
+    pub(super) fn add(&mut self, other: Self) {
+        self.runs.extend(other.runs);
+        self.approvals.extend(other.approvals);
+        self.inbox.extend(other.inbox);
+        self.cards.extend(other.cards);
+        self.tasks.extend(other.tasks);
+    }
+}
+
 /// What a run may be told about a task.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Sight {
@@ -260,7 +323,7 @@ pub struct Reconciled {
     pub entries: usize,
 }
 
-fn chat_from_row(row: &Row<'_>) -> rusqlite::Result<BotChat> {
+pub(super) fn chat_from_row(row: &Row<'_>) -> rusqlite::Result<BotChat> {
     let source: Option<TaskId> = get_opt_id(row, "source_chat_id")?;
     Ok(BotChat {
         task_id: get_id(row, "task_id")?,
@@ -349,14 +412,37 @@ fn main_in(conn: &Connection, agent: &AgentId) -> Result<Option<BotChat>> {
         .optional()?)
 }
 
+/// The owner's own script or web service. It takes tasks and does not talk.
+pub(super) fn is_program(adapter: zerohead_core::AdapterKind) -> bool {
+    matches!(
+        adapter,
+        zerohead_core::AdapterKind::Http | zerohead_core::AdapterKind::Process
+    )
+}
+
+/// Why nothing can be written to an agent's chats. They can still be read.
+pub(super) fn closed_for(conn: &Connection, agent: &AgentId) -> Result<Option<ChatClosed>> {
+    let agent = super::teams::read_agent(conn, agent)?;
+    Ok(
+        if agent.archived_at.is_some() || agent.deleted_at.is_some() {
+            Some(ChatClosed::Archived)
+        } else if is_program(agent.adapter) {
+            Some(ChatClosed::Program)
+        } else if agent.trust == zerohead_core::AgentTrust::Low
+            && super::company_settings(conn)?.low_trust_requires_sandbox
+        {
+            Some(ChatClosed::Sandbox)
+        } else {
+            None
+        },
+    )
+}
+
 /// A bot that can hold a conversation: it exists, is not archived, and is not the owner's own
 /// script or web service.
-fn talking_agent(conn: &Connection, agent: &AgentId) -> Result<()> {
+pub(super) fn talking_agent(conn: &Connection, agent: &AgentId) -> Result<()> {
     let agent = super::get_working_agent_in(conn, agent)?;
-    if matches!(
-        agent.adapter,
-        zerohead_core::AdapterKind::Http | zerohead_core::AdapterKind::Process
-    ) {
+    if is_program(agent.adapter) {
         return Err(StoreError::Invalid(format!(
             "{} is a program. It takes tasks and does not chat.",
             agent.name
@@ -408,6 +494,48 @@ fn open_main_in(tx: &Transaction<'_>, agent: &AgentId, now: i64) -> Result<BotCh
     )?;
     let id = insert_chat(tx, agent, &name, now)?;
     chat_in(tx, &id)
+}
+
+/// An empty thread that starts from nothing. It wakes nobody.
+pub(super) fn empty_thread_in(
+    tx: &Transaction<'_>,
+    agent: &AgentId,
+    title: Option<&str>,
+    now: i64,
+) -> Result<TaskId> {
+    talking_agent(tx, agent)?;
+    open_main_in(tx, agent, now)?;
+    let title = title.map(str::trim).filter(|title| !title.is_empty());
+    let shown: String = title
+        .unwrap_or(super::assistants::NEW_THREAD)
+        .chars()
+        .take(MAX_TITLE_CHARS)
+        .collect();
+    let thread = insert_chat(tx, agent, &shown, now)?;
+    if title.is_some() {
+        named_by_owner(tx, &thread)?;
+    }
+    Ok(thread)
+}
+
+/// Names a thread that has no name yet after the first message of the owner.
+pub(super) fn name_after_first(
+    tx: &Transaction<'_>,
+    chat: &BotChat,
+    body: &str,
+    now: i64,
+) -> Result<()> {
+    tx.execute(
+        "UPDATE tasks SET title = ?2, updated_at = ?3 WHERE id = ?1 AND EXISTS
+             (SELECT 1 FROM bot_chats WHERE task_id = ?1 AND is_main = 0 AND title_source = 'auto')
+         AND NOT EXISTS (SELECT 1 FROM bot_chat_entries WHERE chat_task_id = ?1 AND kind = 'owner')",
+        params![
+            chat.task_id.as_str(),
+            super::assistants::derive_chat_title(body),
+            now
+        ],
+    )?;
+    Ok(())
 }
 
 /// Adds an entry that no other row makes by itself. Its number is taken in the same transaction.
@@ -606,6 +734,234 @@ fn check_generation(chat: &BotChat, expected: i64) -> Result<()> {
     Ok(())
 }
 
+/// A chat whose send could be written, or the place an earlier send with the same key has.
+fn check_send_in(conn: &Connection, send: &ChatSend<'_>) -> Result<(BotChat, Option<i64>)> {
+    let chat = chat_in(conn, send.chat)?;
+    if let Some((_, seq)) = sent_before(conn, &chat.agent_id, send.key, &send.payload())? {
+        let kind: String = conn.query_row(
+            "SELECT kind FROM bot_chat_entries WHERE chat_task_id = ?1 AND seq = ?2",
+            params![send.chat.as_str(), seq],
+            |row| row.get(0),
+        )?;
+        if kind == enum_str(&BotEntryKind::TakenBack) {
+            return Err(StoreError::Conflict("This message was taken back.".into()));
+        }
+        return Ok((chat, Some(seq)));
+    }
+    check_generation(&chat, send.generation)?;
+    if send.body.trim().is_empty() && send.upload_ids.is_empty() {
+        return Err(StoreError::Invalid(
+            "A message needs some text or a file.".into(),
+        ));
+    }
+    let chars = send.body.chars().count();
+    if chars > CHAT_MESSAGE_CHARS {
+        return Err(StoreError::Invalid(format!(
+            "A message has at most {CHAT_MESSAGE_CHARS} characters. This one has {chars}."
+        )));
+    }
+    if let Some(quoted) = send.reply_to_seq {
+        let known: bool = conn.query_row(
+            "SELECT EXISTS (SELECT 1 FROM bot_chat_entries
+                 WHERE chat_task_id = ?1 AND seq = ?2 AND generation = ?3)",
+            params![send.chat.as_str(), quoted, chat.generation],
+            |row| row.get(0),
+        )?;
+        if !known {
+            return Err(StoreError::Invalid(
+                "The message you reply to is not part of this chat any more.".into(),
+            ));
+        }
+    }
+    super::assistants::ensure_can_chat(conn, &chat.agent_id)?;
+    Ok((chat, None))
+}
+
+/// Ends a marker nothing waits behind any more, or points it at the next input.
+fn settle_marker(tx: &Transaction<'_>, marker: &str, now: i64) -> Result<()> {
+    let empty = tx.execute(
+        "UPDATE wakeups SET status = 'done', updated_at = ?2 WHERE id = ?1
+         AND status = 'pending' AND NOT EXISTS (SELECT 1 FROM wake_causes
+             WHERE wakeup_id = ?1 AND state = 'pending')",
+        params![marker, now],
+    )?;
+    if empty == 0 {
+        super::wakeups::project(tx, marker)?;
+    }
+    Ok(())
+}
+
+/// Closes the input that asks for a thread's starting summary while no run has it, and forgets
+/// that it was asked for. The next message can ask for it again.
+fn withdraw_start_summary(tx: &Transaction<'_>, thread: &TaskId) -> Result<()> {
+    let waiting: Vec<(i64, String)> = {
+        let mut statement = tx.prepare(
+            "SELECT i.id, i.wakeup_id FROM wake_causes i JOIN wakeups w ON w.id = i.wakeup_id
+             WHERE w.task_id = ?1 AND i.state = 'pending' AND i.source_kind = 'starting_summary'",
+        )?;
+        let rows = statement.query_map([thread.as_str()], |row| Ok((row.get(0)?, row.get(1)?)))?;
+        rows.collect::<rusqlite::Result<_>>()?
+    };
+    for (cause, marker) in waiting {
+        tx.execute(
+            "UPDATE wake_causes SET state = 'cancelled' WHERE id = ?1",
+            [cause],
+        )?;
+        settle_marker(tx, &marker, now_ms())?;
+        tx.execute(
+            "DELETE FROM chat_summaries WHERE id =
+                 (SELECT CAST(source_id AS INTEGER) FROM wake_causes WHERE id = ?1)",
+            [cause],
+        )?;
+    }
+    Ok(())
+}
+
+/// What a thread whose start is turned off would go back to.
+pub(super) fn turned_off_start(conn: &Connection, chat: &BotChat) -> Result<Option<ContextSource>> {
+    if chat.is_main || chat.context_source != ContextSource::None {
+        return Ok(None);
+    }
+    let Some(text) = &chat.context_text else {
+        return Ok(chat.source.is_some().then_some(ContextSource::Summary));
+    };
+    if chat.brief.as_ref() == Some(text) {
+        return Ok(Some(ContextSource::Brief));
+    }
+    let summary: bool = conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM chat_summaries WHERE state = 'done' AND text = ?2
+             AND (chat_task_id = ?1 OR source_chat_id = ?3))",
+        params![
+            chat.task_id.as_str(),
+            text,
+            chat.source.as_ref().map(|place| place.chat.as_str())
+        ],
+        |row| row.get(0),
+    )?;
+    Ok(Some(if summary {
+        ContextSource::Summary
+    } else {
+        ContextSource::Owner
+    }))
+}
+
+/// The failed or stopped reply the owner can ask for again: the newest one since Start fresh, with
+/// no reply after it and nothing going or waiting in its chat.
+pub(super) fn retry_seq(conn: &Connection, chat: &BotChat) -> Result<Option<i64>> {
+    let last: Option<(i64, String)> = conn
+        .query_row(
+            "SELECT seq, kind FROM bot_chat_entries WHERE chat_task_id = ?1 AND generation = ?2
+                 AND ref_type = 'run' ORDER BY seq DESC LIMIT 1",
+            params![chat.task_id.as_str(), chat.generation],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()?;
+    let Some((seq, _)) = last.filter(|(_, kind)| kind == "failure") else {
+        return Ok(None);
+    };
+    let busy: bool = conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM runs WHERE task_id = ?1 AND status IN ('queued', 'running'))
+             OR EXISTS (SELECT 1 FROM wakeups WHERE task_id = ?1 AND status = 'pending')",
+        [chat.task_id.as_str()],
+        |row| row.get(0),
+    )?;
+    Ok((!busy).then_some(seq))
+}
+
+fn start_fresh_in(
+    tx: &Transaction<'_>,
+    chat: &TaskId,
+    expected_generation: i64,
+    key: &str,
+    payload: &str,
+    now: i64,
+) -> Result<(BotChat, i64, EndedWork)> {
+    let view = chat_in(tx, chat)?;
+    if let Some((_, seq)) = sent_before(tx, &view.agent_id, key, payload)? {
+        return Ok((view, seq, EndedWork::default()));
+    }
+    check_generation(&view, expected_generation)?;
+    let ended = close_waiting(tx, chat, Reach::Talk, "This chat started fresh.", now)?;
+    tx.execute(
+        "UPDATE bot_chats SET generation = generation + 1, context_source = 'none',
+                     context_text = NULL, summary = NULL WHERE task_id = ?1",
+        [chat.as_str()],
+    )?;
+    tx.execute(
+        "UPDATE tasks SET origin_chat_generation =
+                     (SELECT generation FROM bot_chats WHERE task_id = ?1) WHERE id = ?1",
+        [chat.as_str()],
+    )?;
+    let seq = append_in(
+        tx,
+        chat,
+        &NewEntry {
+            kind: BotEntryKind::Reset,
+            points_to: None,
+            text: None,
+            source_chat: None,
+            run_id: None,
+            low_trust: false,
+        },
+        now,
+    )?;
+    tx.execute(
+        "UPDATE bot_chats SET context_from_seq = ?2, summary_through_seq = ?2,
+                     delivered_seq = ?2, last_read_seq = ?2 WHERE task_id = ?1",
+        params![chat.as_str(), seq],
+    )?;
+    remember_send(tx, &view.agent_id, key, payload, (chat, seq), now)?;
+    Ok((chat_in(tx, chat)?, seq, ended))
+}
+
+/// Writes what a `/` command answered as a line of the chat, under the key it was sent with.
+fn answer_in(
+    tx: &Transaction<'_>,
+    chat: &BotChat,
+    send: &ChatSend<'_>,
+    notice: &str,
+    now: i64,
+) -> Result<SentToChat> {
+    let comment = TaskComment {
+        id: CommentId::new(),
+        task_id: send.chat.clone(),
+        author: Actor::System,
+        body: notice.to_owned(),
+        invocation: send.invocation.cloned(),
+        created_at: now,
+    };
+    tx.execute(
+        "INSERT INTO task_comments (id, task_id, author, body, created_at, invocation_json)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+        params![
+            comment.id.as_str(),
+            send.chat.as_str(),
+            comment.author.to_string(),
+            comment.body,
+            now,
+            super::tasks::serialize_invocation(send.invocation)?,
+        ],
+    )?;
+    let seq: i64 = tx.query_row(
+        "SELECT seq FROM bot_chat_entries
+                 WHERE chat_task_id = ?1 AND ref_type = 'comment' AND ref_id = ?2",
+        params![send.chat.as_str(), comment.id.as_str()],
+        |row| row.get(0),
+    )?;
+    remember_send(
+        tx,
+        &chat.agent_id,
+        send.key,
+        &send.payload(),
+        (send.chat, seq),
+        now,
+    )?;
+    Ok(SentToChat {
+        comment: Some(comment),
+        ..SentToChat::line(seq)
+    })
+}
+
 /// What ending work covers.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Reach {
@@ -653,15 +1009,7 @@ fn close_waiting(
     )?;
     for marker in markers {
         // Another conversation's input can share the marker, and it still waits.
-        let empty = tx.execute(
-            "UPDATE wakeups SET status = 'done', updated_at = ?2 WHERE id = ?1
-             AND status = 'pending' AND NOT EXISTS (SELECT 1 FROM wake_causes
-                 WHERE wakeup_id = ?1 AND state = 'pending')",
-            params![marker, now],
-        )?;
-        if empty == 0 {
-            super::wakeups::project(tx, &marker)?;
-        }
+        settle_marker(tx, &marker, now)?;
     }
     let mut ended = EndedWork::default();
     for root in roots {
@@ -725,6 +1073,13 @@ fn close_waiting(
         rows.collect::<rusqlite::Result<_>>()?
     };
     let (retired, unblocked) = retire_in(tx, &pending, because, now)?;
+    for approval in &retired {
+        let mut items = tx.prepare_cached("SELECT * FROM inbox_items WHERE approval_id = ?1")?;
+        let items = items.query_map([approval.id.as_str()], super::inbox::inbox_item_from_row)?;
+        ended
+            .inbox
+            .extend(items.collect::<rusqlite::Result<Vec<_>>>()?);
+    }
     ended.approvals.extend(retired);
     for task in unblocked {
         ended.tasks.push(get_task(tx, &task)?);
@@ -773,7 +1128,12 @@ fn close_waiting(
 
 /// Ends the current epoch: nothing that came from this conversation goes on by itself, and a run
 /// that is still going leaves only its cost.
-fn end_epoch_in(tx: &Transaction<'_>, chat: &TaskId, because: &str, now: i64) -> Result<EndedWork> {
+pub(super) fn end_epoch_in(
+    tx: &Transaction<'_>,
+    chat: &TaskId,
+    because: &str,
+    now: i64,
+) -> Result<EndedWork> {
     let ended = close_waiting(tx, chat, Reach::Everything, because, now)?;
     tx.execute(
         "UPDATE bot_chats SET epoch = epoch + 1 WHERE task_id = ?1",
@@ -788,7 +1148,32 @@ fn end_epoch_in(tx: &Transaction<'_>, chat: &TaskId, because: &str, now: i64) ->
     Ok(ended)
 }
 
-fn set_thread_status(
+/// Ends every conversation of an agent that is archived.
+pub(super) fn end_all_of(
+    tx: &Transaction<'_>,
+    agent: &AgentId,
+    because: &str,
+    now: i64,
+) -> Result<EndedWork> {
+    let mut ended = EndedWork::default();
+    if !super::run_lanes::chats_on(tx)? {
+        return Ok(ended);
+    }
+    let chats: Vec<TaskId> = {
+        let mut statement = tx.prepare(
+            "SELECT task_id FROM bot_chats WHERE agent_id = ?1 AND deleted_at IS NULL
+             ORDER BY task_id",
+        )?;
+        let rows = statement.query_map([agent.as_str()], |row| get_id(row, "task_id"))?;
+        rows.collect::<rusqlite::Result<_>>()?
+    };
+    for chat in chats {
+        ended.add(end_epoch_in(tx, &chat, because, now)?);
+    }
+    Ok(ended)
+}
+
+pub(super) fn set_thread_status(
     tx: &Transaction<'_>,
     thread: &TaskId,
     status: TaskStatus,
@@ -1034,46 +1419,21 @@ impl CompanyDb {
         })
     }
 
-    /// Writes the owner's message and wakes the bot, once for each key. Returns the message, its
-    /// place, and whether it was there already. Writing in an archived thread restores it.
-    pub fn send_to_chat(&self, send: &ChatSend<'_>) -> Result<(TaskComment, i64, bool)> {
+    /// What a send with this key did before, or `None` when it is new and could be written now.
+    /// Ask before anything else has an effect: uploads that are placed, or a `/` command.
+    pub fn check_send(&self, send: &ChatSend<'_>) -> Result<Option<i64>> {
+        check_send_in(&self.conn(), send).map(|(_, before)| before)
+    }
+
+    /// Writes the owner's message with its files and wakes the bot, once for each key. Writing in
+    /// an archived thread restores it.
+    pub fn send_to_chat(&self, send: &ChatSend<'_>) -> Result<SentToChat> {
         self.chat_tx(|tx, now| {
-            let chat = chat_in(tx, send.chat)?;
-            let invocation = super::tasks::serialize_invocation(send.invocation)?;
-            let payload = digest(&[
-                "send",
-                send.chat.as_str(),
-                send.body,
-                &format!("{:?}", send.reply_to_seq),
-                invocation.as_deref().unwrap_or(""),
-            ]);
-            if let Some((_, seq)) = sent_before(tx, &chat.agent_id, send.key, &payload)? {
-                let comment = tx.query_row(
-                    "SELECT m.* FROM bot_chat_entries e JOIN task_comments m ON m.id = e.ref_id
-                     WHERE e.chat_task_id = ?1 AND e.seq = ?2 AND e.ref_type = 'comment'",
-                    params![send.chat.as_str(), seq],
-                    super::tasks::comment_from_row,
-                )?;
-                return Ok((comment, seq, true));
+            let (chat, before) = check_send_in(tx, send)?;
+            if let Some(seq) = before {
+                return Ok(SentToChat::before(seq));
             }
-            check_generation(&chat, send.generation)?;
-            if let Some(quoted) = send.reply_to_seq {
-                let known: bool = tx.query_row(
-                    "SELECT EXISTS (SELECT 1 FROM bot_chat_entries
-                         WHERE chat_task_id = ?1 AND seq = ?2 AND generation = ?3)",
-                    params![send.chat.as_str(), quoted, chat.generation],
-                    |row| row.get(0),
-                )?;
-                if !known {
-                    return Err(StoreError::Invalid(
-                        "The message you reply to is not part of this chat any more.".into(),
-                    ));
-                }
-            }
-            if chat.archived_at.is_some() && !chat.is_main {
-                set_thread_status(tx, send.chat, TaskStatus::InProgress, now)?;
-            }
-            let (_, comment) = super::assistants::owner_message_in(
+            let (task, comment) = super::assistants::owner_message_in(
                 tx,
                 send.chat,
                 send.body,
@@ -1081,6 +1441,7 @@ impl CompanyDb {
                 None,
                 now,
             )?;
+            let attachments = insert_owner_uploads(tx, send.uploads, send.chat, Some(&comment.id))?;
             let seq: i64 = tx.query_row(
                 "UPDATE bot_chat_entries SET reply_to_seq = ?3 WHERE chat_task_id = ?1
                  AND ref_type = 'comment' AND ref_id = ?2 RETURNING seq",
@@ -1091,11 +1452,256 @@ impl CompanyDb {
                 tx,
                 &chat.agent_id,
                 send.key,
-                &payload,
+                &send.payload(),
                 (send.chat, seq),
                 now,
             )?;
-            Ok((comment, seq, false))
+            Ok(SentToChat {
+                seq,
+                duplicate: false,
+                task: Some(task),
+                comment: Some(comment),
+                attachments,
+            })
+        })
+    }
+
+    /// Writes what a `/` command answered as a line of the chat, under the key it was sent with.
+    /// It wakes nobody. A command whose answer is there already is a duplicate.
+    pub fn answer_command(&self, send: &ChatSend<'_>, notice: &str) -> Result<SentToChat> {
+        self.chat_tx(|tx, now| {
+            let chat = chat_in(tx, send.chat)?;
+            if let Some((_, seq)) = sent_before(tx, &chat.agent_id, send.key, &send.payload())? {
+                return Ok(SentToChat::before(seq));
+            }
+            answer_in(tx, &chat, send, notice, now)
+        })
+    }
+
+    /// Takes back a message of the owner that no run has yet: its words and files are gone, and
+    /// its place stays empty. Returns the words and the files, whose bytes the caller removes.
+    pub fn take_back(&self, chat: &TaskId, seq: i64) -> Result<(String, Vec<StoredAttachment>)> {
+        self.chat_tx(|tx, now| {
+            let view = chat_in(tx, chat)?;
+            let message: Option<(String, String)> = tx
+                .query_row(
+                    "SELECT m.id, m.body FROM bot_chat_entries e
+                     JOIN task_comments m ON e.ref_type = 'comment' AND m.id = e.ref_id
+                     WHERE e.chat_task_id = ?1 AND e.seq = ?2 AND e.kind = 'owner'",
+                    params![chat.as_str(), seq],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )
+                .optional()?;
+            let Some((comment, body)) = message else {
+                return Err(StoreError::NotFound(format!("message {seq}")));
+            };
+            let waits: Option<(i64, String)> = tx
+                .query_row(
+                    "SELECT id, wakeup_id FROM wake_causes WHERE source_kind = 'comment'
+                         AND source_id = ?1 AND state = 'pending'",
+                    [&comment],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )
+                .optional()?;
+            let Some((cause, marker)) = waits else {
+                return Err(StoreError::Conflict(
+                    "The bot has this message already, so it cannot be taken back.".into(),
+                ));
+            };
+            tx.execute("DELETE FROM wake_causes WHERE id = ?1", [cause])?;
+            let others: bool = tx.query_row(
+                "SELECT EXISTS (SELECT 1 FROM wake_causes WHERE wakeup_id = ?1
+                     AND state = 'pending' AND source_kind != 'starting_summary')",
+                [&marker],
+                |row| row.get(0),
+            )?;
+            if !others {
+                // Nothing is left that the summary of a thread's start would be for. The next
+                // first message asks for it again.
+                withdraw_start_summary(tx, chat)?;
+            }
+            settle_marker(tx, &marker, now)?;
+
+            let mut files = tx.prepare("SELECT * FROM attachments WHERE comment_id = ?1")?;
+            let files = files
+                .query_map([&comment], read_stored_attachment)?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            tx.execute("DELETE FROM attachments WHERE comment_id = ?1", [&comment])?;
+            tx.execute(
+                "UPDATE bot_chat_entries SET kind = 'taken_back', ref_type = NULL, ref_id = NULL,
+                     reply_to_seq = NULL WHERE chat_task_id = ?1 AND seq = ?2",
+                params![chat.as_str(), seq],
+            )?;
+            tx.execute(
+                "DELETE FROM bot_chat_stars WHERE chat_task_id = ?1 AND seq = ?2",
+                params![chat.as_str(), seq],
+            )?;
+            tx.execute("DELETE FROM task_comments WHERE id = ?1", [&comment])?;
+            // A thread that got its name from these words has none again.
+            tx.execute(
+                "UPDATE tasks SET title = ?2 WHERE id = ?1 AND ?3 = 0
+                     AND EXISTS (SELECT 1 FROM bot_chats WHERE task_id = ?1
+                         AND title_source = 'auto')
+                     AND NOT EXISTS (SELECT 1 FROM bot_chat_entries
+                         WHERE chat_task_id = ?1 AND kind = 'owner')",
+                params![chat.as_str(), super::assistants::NEW_THREAD, view.is_main],
+            )?;
+            Ok((body, files))
+        })
+    }
+
+    /// Runs once more for the messages a failed or stopped reply was for. Only the newest reply
+    /// of what the bot still knows, and only while nothing goes or waits here. It is the owner's
+    /// press, so it has a start of its own. The same key does it once.
+    pub fn retry_reply(&self, chat: &TaskId, seq: i64, key: &str) -> Result<bool> {
+        self.chat_tx(|tx, now| {
+            let view = chat_in(tx, chat)?;
+            let payload = digest(&["retry", chat.as_str(), &seq.to_string()]);
+            if sent_before(tx, &view.agent_id, key, &payload)?.is_some() {
+                return Ok(false);
+            }
+            super::assistants::ensure_can_chat(tx, &view.agent_id)?;
+            let last = retry_seq(tx, &view)?;
+            if last != Some(seq) || view.archived_at.is_some() {
+                return Err(StoreError::Conflict(
+                    "This reply cannot be tried again now. Look at the chat again.".into(),
+                ));
+            }
+            let run: RunId = tx.query_row(
+                "SELECT ref_id FROM bot_chat_entries WHERE chat_task_id = ?1 AND seq = ?2",
+                params![chat.as_str(), seq],
+                |row| get_id(row, "ref_id"),
+            )?;
+            super::tasks::insert_wakeup(
+                tx,
+                &view.agent_id,
+                Some(chat),
+                zerohead_core::WakeReason::Comment,
+                now,
+                super::wakeups::Input::new(
+                    super::roots::Start::Again(&run, key),
+                    "retry",
+                    &format!("{run}:{key}"),
+                ),
+            )?;
+            remember_send(tx, &view.agent_id, key, &payload, (chat, seq), now)?;
+            Ok(true)
+        })
+    }
+
+    /// Changes what a thread starts from. It counts from the next message. Returns the runs that
+    /// are making a summary nobody will use: the caller cancels them.
+    pub fn set_thread_start(&self, thread: &TaskId, change: &StartChange) -> Result<Vec<RunId>> {
+        self.chat_tx(|tx, _| {
+            let chat = thread_in(tx, thread)?;
+            let set = |source: ContextSource, text: Option<&str>| -> Result<()> {
+                tx.execute(
+                    "UPDATE bot_chats SET context_source = ?2, context_text = ?3 WHERE task_id = ?1",
+                    params![thread.as_str(), enum_str(&source), text],
+                )?;
+                Ok(())
+            };
+            match change {
+                StartChange::Text { text } => {
+                    let text = text.trim();
+                    if text.is_empty() || text.chars().count() > THREAD_START_CHARS {
+                        return Err(StoreError::Invalid(format!(
+                            "The start of a thread has 1 to {THREAD_START_CHARS} characters."
+                        )));
+                    }
+                    set(ContextSource::Owner, Some(text))?;
+                }
+                // The text is kept beside it, so the owner can go back. Nothing reads it.
+                StartChange::Without => set(ContextSource::None, chat.context_text.as_deref())?,
+                StartChange::With => {
+                    if chat.context_source != ContextSource::None {
+                        return Ok(Vec::new());
+                    }
+                    let source = turned_off_start(tx, &chat)?.ok_or_else(|| {
+                        StoreError::Conflict("This thread has no start to go back to.".into())
+                    })?;
+                    set(source, chat.context_text.as_deref())?;
+                    return Ok(Vec::new());
+                }
+            }
+            withdraw_start_summary(tx, thread)?;
+            let mut going = tx.prepare(
+                "SELECT run_id FROM chat_summaries
+                 WHERE chat_task_id = ?1 AND kind = 'start' AND state = 'running'",
+            )?;
+            let going = going.query_map([thread.as_str()], |row| get_id(row, "run_id"))?;
+            Ok(going.collect::<rusqlite::Result<_>>()?)
+        })
+    }
+
+    /// Writes a text of a thread into the bot's main chat as one entry, and a line about it into
+    /// the thread. It wakes nobody: the bot reads it with the owner's next message. Returns the
+    /// main chat, the entry's place, and whether it was there already.
+    pub fn bring_over(
+        &self,
+        thread: &TaskId,
+        text: &str,
+        to_memory: bool,
+        expected_last_seq: Option<i64>,
+        key: &str,
+    ) -> Result<(TaskId, i64, bool)> {
+        self.chat_tx(|tx, now| {
+            let chat = thread_in(tx, thread)?;
+            let text = text.trim();
+            let payload = digest(&["bring", thread.as_str(), text, &to_memory.to_string()]);
+            if let Some((main, seq)) = sent_before(tx, &chat.agent_id, key, &payload)? {
+                return Ok((main, seq, true));
+            }
+            if text.is_empty() || text.chars().count() > BRING_CHARS {
+                return Err(StoreError::Invalid(format!(
+                    "What goes to the main chat has 1 to {BRING_CHARS} characters."
+                )));
+            }
+            if expected_last_seq.is_some_and(|seen| seen < chat.last_seq) {
+                return Err(StoreError::Conflict(
+                    "Something new was said in this thread. Look at it again.".into(),
+                ));
+            }
+            talking_agent(tx, &chat.agent_id)?;
+            let main = open_main_in(tx, &chat.agent_id, now)?;
+            let entry = |kind, text, about| NewEntry {
+                kind,
+                points_to: None,
+                text,
+                source_chat: Some(about),
+                run_id: None,
+                low_trust: false,
+            };
+            let seq = append_in(
+                tx,
+                &main.task_id,
+                &entry(BotEntryKind::Brought, Some(text), thread),
+                now,
+            )?;
+            append_in(
+                tx,
+                thread,
+                &entry(
+                    BotEntryKind::Note,
+                    Some("Brought over to the main chat."),
+                    &main.task_id,
+                ),
+                now,
+            )?;
+            // He did both himself, so neither is new to him.
+            for (chat, before) in [(&main.task_id, main.last_seq), (thread, chat.last_seq)] {
+                tx.execute(
+                    "UPDATE bot_chats SET last_read_seq = last_seq
+                     WHERE task_id = ?1 AND last_read_seq >= ?2",
+                    params![chat.as_str(), before],
+                )?;
+            }
+            tx.execute(
+                "UPDATE tasks SET last_message_at = ?2, updated_at = ?2 WHERE id = ?1",
+                params![main.task_id.as_str(), now],
+            )?;
+            remember_send(tx, &chat.agent_id, key, &payload, (&main.task_id, seq), now)?;
+            Ok((main.task_id, seq, false))
         })
     }
 
@@ -1271,43 +1877,43 @@ impl CompanyDb {
         key: &str,
     ) -> Result<(BotChat, i64, EndedWork)> {
         self.chat_tx(|tx, now| {
-            let view = chat_in(tx, chat)?;
             let payload = digest(&["fresh", chat.as_str(), &expected_generation.to_string()]);
-            if let Some((_, seq)) = sent_before(tx, &view.agent_id, key, &payload)? {
-                return Ok((view, seq, EndedWork::default()));
+            start_fresh_in(tx, chat, expected_generation, key, &payload, now)
+        })
+    }
+
+    /// `/new`: starts the chat fresh. The line it leaves is the answer, under the key of the
+    /// message, so a repeated one starts nothing twice.
+    pub fn send_start_fresh(&self, send: &ChatSend<'_>) -> Result<(SentToChat, EndedWork)> {
+        self.chat_tx(|tx, now| {
+            if let (_, Some(seq)) = check_send_in(tx, send)? {
+                return Ok((SentToChat::before(seq), EndedWork::default()));
             }
-            check_generation(&view, expected_generation)?;
-            let ended = close_waiting(tx, chat, Reach::Talk, "This chat started fresh.", now)?;
-            tx.execute(
-                "UPDATE bot_chats SET generation = generation + 1, context_source = 'none',
-                     context_text = NULL, summary = NULL WHERE task_id = ?1",
-                [chat.as_str()],
-            )?;
-            tx.execute(
-                "UPDATE tasks SET origin_chat_generation =
-                     (SELECT generation FROM bot_chats WHERE task_id = ?1) WHERE id = ?1",
-                [chat.as_str()],
-            )?;
-            let seq = append_in(
+            let (_, seq, ended) = start_fresh_in(
                 tx,
-                chat,
-                &NewEntry {
-                    kind: BotEntryKind::Reset,
-                    points_to: None,
-                    text: None,
-                    source_chat: None,
-                    run_id: None,
-                    low_trust: false,
-                },
+                send.chat,
+                send.generation,
+                send.key,
+                &send.payload(),
                 now,
             )?;
-            tx.execute(
-                "UPDATE bot_chats SET context_from_seq = ?2, summary_through_seq = ?2,
-                     delivered_seq = ?2, last_read_seq = ?2 WHERE task_id = ?1",
-                params![chat.as_str(), seq],
-            )?;
-            remember_send(tx, &view.agent_id, key, &payload, (chat, seq), now)?;
-            Ok((chat_in(tx, chat)?, seq, ended))
+            Ok((SentToChat::line(seq), ended))
+        })
+    }
+
+    /// `/compact`: asks for a summary of what the last one does not have, and says so in the chat.
+    pub fn send_compact(&self, send: &ChatSend<'_>) -> Result<SentToChat> {
+        self.chat_tx(|tx, now| {
+            let (chat, before) = check_send_in(tx, send)?;
+            if let Some(seq) = before {
+                return Ok(SentToChat::before(seq));
+            }
+            let notice = if super::chat_summaries::ask_now(tx, &chat, now)? {
+                "Making a summary of the older messages. The bot goes on from it."
+            } else {
+                "There is nothing new to summarise."
+            };
+            answer_in(tx, &chat, send, notice, now)
         })
     }
 
@@ -1315,7 +1921,32 @@ impl CompanyDb {
     pub fn end_chat_work(&self, chat: &TaskId) -> Result<EndedWork> {
         self.chat_tx(|tx, now| {
             chat_in(tx, chat)?;
-            end_epoch_in(tx, chat, "This conversation was stopped.", now)
+            let ended = end_epoch_in(tx, chat, "This conversation was stopped.", now)?;
+            // The reply that is cut off leaves a line, which its late end does not make any more.
+            for run in &ended.runs {
+                let reply: bool = tx.query_row(
+                    "SELECT EXISTS (SELECT 1 FROM runs WHERE id = ?1 AND task_id = ?2
+                         AND purpose IS NOT 'summary')",
+                    params![run.as_str(), chat.as_str()],
+                    |row| row.get(0),
+                )?;
+                if reply {
+                    append_in(
+                        tx,
+                        chat,
+                        &NewEntry {
+                            kind: BotEntryKind::Failure,
+                            points_to: Some(BotEntryRef::Run(run.clone())),
+                            text: None,
+                            source_chat: None,
+                            run_id: Some(run),
+                            low_trust: false,
+                        },
+                        now,
+                    )?;
+                }
+            }
+            Ok(ended)
         })
     }
 
@@ -1325,6 +1956,27 @@ impl CompanyDb {
             thread_in(tx, thread)?;
             let ended = end_epoch_in(tx, thread, "This thread was archived.", now)?;
             Ok((set_thread_status(tx, thread, TaskStatus::Done, now)?, ended))
+        })
+    }
+
+    /// As [`Self::archive_thread`], but a thread that still has something going stays as it is
+    /// unless the owner knows (`confirm`). Then what is open is the answer.
+    pub fn archive_thread_unless_open(
+        &self,
+        thread: &TaskId,
+        confirm: bool,
+    ) -> Result<std::result::Result<(Task, EndedWork), BotOpenWork>> {
+        self.chat_tx(|tx, now| {
+            thread_in(tx, thread)?;
+            let open = super::bot_views::open_in(tx, thread)?;
+            if !confirm && open != BotOpenWork::default() {
+                return Ok(Err(open));
+            }
+            let ended = end_epoch_in(tx, thread, "This thread was archived.", now)?;
+            Ok(Ok((
+                set_thread_status(tx, thread, TaskStatus::Done, now)?,
+                ended,
+            )))
         })
     }
 
@@ -1447,11 +2099,18 @@ impl CompanyDb {
         note: &str,
     ) -> Result<(Task, TaskComment)> {
         self.chat_tx(|tx, now| {
-            let (task, comment) = match chat {
+            let on = super::run_lanes::chats_on(tx)?;
+            // Where chats are on a note goes to the bot's main chat, whatever was named.
+            let main = if on {
+                Some(open_main_in(tx, agent, now)?.task_id)
+            } else {
+                None
+            };
+            let (task, comment) = match main.as_ref().or(chat) {
                 Some(chat) => super::assistants::owner_message_in(tx, chat, body, None, None, now)?,
                 None => super::assistants::new_chat_in(tx, agent, body, Some(title), None, now)?,
             };
-            if super::run_lanes::chats_on(tx)? {
+            if on {
                 record_capture_in(tx, &task.id, &comment.id, note, now)?;
             }
             Ok((task, comment))
@@ -1595,7 +2254,7 @@ impl CompanyDb {
     }
 }
 
-fn read_bot(conn: &Connection, agent: &AgentId) -> Result<Bot> {
+pub(super) fn read_bot(conn: &Connection, agent: &AgentId) -> Result<Bot> {
     let found = conn
         .query_row(
             "SELECT * FROM bots WHERE agent_id = ?1",

@@ -3,8 +3,8 @@
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use serde_json::json;
 use zerohead_core::{
-    Actor, AgentId, ChatThreadSummary, CommentId, SlashInvocation, Task, TaskComment, TaskId,
-    TaskKind, TaskPriority, TaskStatus, WakeReason, enum_str, now_ms,
+    Actor, AgentId, ChatClosed, ChatThreadSummary, CommentId, SlashInvocation, Task, TaskComment,
+    TaskId, TaskKind, TaskPriority, TaskStatus, WakeReason, enum_str, now_ms,
 };
 
 use super::CompanyDb;
@@ -18,6 +18,9 @@ use crate::{Result, StoreError};
 const AUTO_TITLE_MAX_CHARS: usize = 60;
 /// Max characters in a thread list preview snippet.
 const PREVIEW_MAX_CHARS: usize = 120;
+
+/// What a thread is called until its first message.
+pub(super) const NEW_THREAD: &str = "New thread";
 
 /// Derives a one-line title from the first non-empty line of a chat message.
 pub fn derive_chat_title(message: &str) -> String {
@@ -50,7 +53,24 @@ fn truncate_one_line(text: &str, max_chars: usize) -> String {
     }
 }
 
-fn ensure_active_independent_agent(conn: &Connection, agent_id: &AgentId) -> Result<String> {
+/// Whether the owner can write to this agent now. Every agent can chat once chats are on, except
+/// the owner's own scripts and web services, and an agent that would need a sandbox to talk.
+pub(super) fn ensure_can_chat(conn: &Connection, agent_id: &AgentId) -> Result<()> {
+    if super::run_lanes::chats_on(conn)? {
+        super::bot_chats::talking_agent(conn, agent_id)?;
+        return match super::bot_chats::closed_for(conn, agent_id)? {
+            Some(ChatClosed::Sandbox) => Err(StoreError::Conflict(
+                "This bot has low trust, and this company runs such agents only in a sandbox. A \
+                 chat has none. Change its trust, or turn the rule off in Settings."
+                    .into(),
+            )),
+            _ => Ok(()),
+        };
+    }
+    ensure_active_independent_agent(conn, agent_id)
+}
+
+fn ensure_active_independent_agent(conn: &Connection, agent_id: &AgentId) -> Result<()> {
     let row: Option<(String, bool, Option<i64>, Option<i64>)> = conn
         .query_row(
             "SELECT name, independent, archived_at, deleted_at FROM agents WHERE id = ?1",
@@ -74,7 +94,7 @@ fn ensure_active_independent_agent(conn: &Connection, agent_id: &AgentId) -> Res
             "{name} is archived. Restore {name} to continue chatting."
         )));
     }
-    Ok(name)
+    Ok(())
 }
 
 pub(super) fn validate_chat_invariant(conn: &Connection, task: &Task) -> Result<()> {
@@ -111,7 +131,8 @@ pub(super) fn validate_chat_invariant(conn: &Connection, task: &Task) -> Result<
     let Some((name, independent, deleted_at)) = row else {
         return Err(StoreError::NotFound(format!("agent {agent_id}")));
     };
-    if deleted_at.is_some() || !independent {
+    let every_agent = super::run_lanes::chats_on(conn)?;
+    if deleted_at.is_some() || !(independent || every_agent) {
         return Err(StoreError::Invalid(format!(
             "{name} is not an independent assistant."
         )));
@@ -160,7 +181,7 @@ impl CompanyDb {
              WHERE t.kind = 'chat'
                AND NOT EXISTS (SELECT 1 FROM bot_chats c
                    WHERE c.task_id = t.id AND c.deleted_at IS NOT NULL)
-               AND a.independent = 1
+               AND (a.independent = 1 OR (SELECT bot_chats_on FROM company_settings WHERE id = 1))
                AND a.deleted_at IS NULL
                AND (?1 IS NULL OR t.assignee_agent_id = ?1)
                AND (?2 = 1 OR t.status NOT IN ('done', 'cancelled'))
@@ -226,12 +247,12 @@ impl CompanyDb {
     }
 
     /// Creates a new empty chat thread for an active/paused independent agent with no opening
-    /// message and no wakeup (used by `/new`).
+    /// message and no wakeup (used by `/new` where chats are off).
     pub fn create_empty_chat_thread(&self, agent_id: &AgentId) -> Result<Task> {
         let now = now_ms();
         let mut conn = self.conn();
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        ensure_active_independent_agent(&tx, agent_id)?;
+        ensure_can_chat(&tx, agent_id)?;
         let task_id = TaskId::new();
         tx.execute(
             "INSERT INTO tasks (id, number, title, description, status, kind, priority,
@@ -339,6 +360,14 @@ impl CompanyDb {
                 "That task is not a chat thread.".into(),
             ));
         }
+        if archived == Some(true)
+            && super::run_lanes::chats_on(&tx)?
+            && super::bot_chats::chat_in(&tx, thread_id)?.is_main
+        {
+            return Err(StoreError::Conflict(
+                "A bot's main chat is permanent and cannot be archived.".into(),
+            ));
+        }
         let next_title = title
             .map(ToOwned::to_owned)
             .unwrap_or_else(|| before.title.clone());
@@ -429,6 +458,11 @@ pub(super) fn new_chat_in(
     invocation: Option<&SlashInvocation>,
     now: i64,
 ) -> Result<(Task, TaskComment)> {
+    if super::run_lanes::chats_on(tx)? {
+        // An older app cannot show a starting summary or turn it off, so its thread has none.
+        let thread = super::bot_chats::empty_thread_in(tx, agent_id, title, now)?;
+        return owner_message_in(tx, &thread, message, invocation, None, now);
+    }
     let invocation_json = serialize_invocation(invocation)?;
     ensure_active_independent_agent(tx, agent_id)?;
     let resolved_title = title
@@ -521,18 +555,30 @@ pub(super) fn owner_message_in(
     now: i64,
 ) -> Result<(Task, TaskComment)> {
     let invocation_json = serialize_invocation(invocation)?;
-    let thread = get_task(tx, thread_id)?;
+    let mut thread = get_task(tx, thread_id)?;
     if thread.kind != TaskKind::Chat {
         return Err(StoreError::Invalid(
             "That task is not a chat thread.".into(),
         ));
     }
-    let Some(agent_id) = &thread.assignee_agent_id else {
+    let Some(agent_id) = &thread.assignee_agent_id.clone() else {
         return Err(StoreError::Invalid(
             "This chat thread has no assistant.".into(),
         ));
     };
-    ensure_active_independent_agent(tx, agent_id)?;
+    ensure_can_chat(tx, agent_id)?;
+    let chats_on = super::run_lanes::chats_on(tx)?;
+    if chats_on {
+        let chat = super::bot_chats::chat_in(tx, thread_id)?;
+        // Writing in an archived thread restores it.
+        if thread.status.is_closed() {
+            thread =
+                super::bot_chats::set_thread_status(tx, thread_id, TaskStatus::InProgress, now)?;
+        }
+        if !chat.is_main {
+            super::bot_chats::name_after_first(tx, &chat, body, now)?;
+        }
+    }
     if thread.status.is_closed() {
         return Err(StoreError::Invalid(
             "This chat is archived. Reopen it to continue chatting.".into(),
@@ -576,6 +622,13 @@ pub(super) fn owner_message_in(
         super::roots::Start::Request(&block.run_id)
     } else {
         super::roots::owner_comment(tx, thread_id, &comment.id, &mut request)?
+    };
+    // An answer belongs to the start of its question. When that one can start nothing any more,
+    // the owner's words are a start of their own, and never an error.
+    let start = if chats_on && block.is_none() && !super::roots::can_go_on(tx, start)? {
+        super::roots::Start::Message(&comment.id)
+    } else {
+        start
     };
     insert_wakeup(
         tx,

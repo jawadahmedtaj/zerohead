@@ -53,9 +53,10 @@ pub use company::{AutomationEdit, Provision, Provisioned, RunCause, RunRoot};
 pub use company::{
     Bot, BotChat, BotChatEntry, BotChatHit, BotChatPage, BotChatPlace, BotEntryKind, BotEntryRef,
     BotPatch, ChatCursor, ChatSearch, ChatSend, ContextSource, EndedWork, NewThread, Reconciled,
-    Sight, ThreadStart, ThreadsReturn, TitleSource,
+    SentToChat, Sight, ThreadStart, ThreadsReturn, TitleSource,
 };
 pub use company::{BotFileReview, BotFileRow, BotReviewSource, BotReviewState, BotText};
+pub use company::{BotView, ChatView, EntryView};
 pub use company::{
     ChatForRun, ChatLine, ChatStart, ChatSummary, OpenWork, RunRefusal, START_MAX_CHARS,
     SUMMARY_MAX_CHARS, SummaryKind, SummaryProblem, SummaryState, SummaryWork, ThreadStatus,

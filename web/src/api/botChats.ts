@@ -382,6 +382,14 @@ export function useStopBotChat() {
   return useChatCall((client, params: Chat) => client.rpc("bot_chats.stop", params), (r) => r.chat);
 }
 
+/** Runs once more for the messages the last reply was for. `seq` is `chat.retry_seq`. */
+export function useRetryReply() {
+  return useChatCall(
+    (client, params: Chat & { seq: number; key: string }) => client.rpc("bot_chats.retry", params),
+    (r) => r.chat,
+  );
+}
+
 /** Takes back a message no run has yet. The answer has its words for the message box. */
 export function useTakeBack() {
   return useChatCall(

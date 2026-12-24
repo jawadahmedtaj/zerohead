@@ -109,7 +109,7 @@ pub struct ThreadView {
 const SAID: &str = "('owner', 'reply', 'message', 'brought', 'result')";
 
 /// Everything a model may be given of a conversation as `e`, with its words. Another agent's words
-/// from a time of low trust are never in it. An owner's message that still waits, also in a retry,
+/// from a time of low trust are never in it. A message of the owner can be only its files. An owner's message that still waits, also in a retry,
 /// belongs to a later run.
 fn said_sql(columns: &str) -> String {
     format!(
@@ -117,7 +117,8 @@ fn said_sql(columns: &str) -> String {
          JOIN bot_chats c ON c.task_id = e.chat_task_id
          LEFT JOIN task_comments m ON e.ref_type = 'comment' AND m.id = e.ref_id
          LEFT JOIN runs r ON e.ref_type = 'run' AND r.id = e.ref_id
-         WHERE e.kind IN {SAID} AND trim({WORDS}, ' ' || char(9, 10, 13)) <> ''
+         WHERE e.kind IN {SAID}
+           AND (e.kind = 'owner' OR trim({WORDS}, ' ' || char(9, 10, 13)) <> '')
            AND (e.low_trust = 0 OR (e.kind = 'reply' AND {AGENT} IS c.agent_id))
            AND NOT EXISTS (SELECT 1 FROM wake_causes w
                WHERE w.source_kind IN ('comment', 'report') AND w.source_id = m.id
