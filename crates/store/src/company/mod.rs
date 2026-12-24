@@ -21,6 +21,7 @@ mod trackers;
 pub use trackers::*;
 mod triggers;
 mod ui_blocks;
+mod wakeups;
 mod worktrees;
 
 use std::path::Path;

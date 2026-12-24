@@ -10,10 +10,11 @@ use serde_json::json;
 use zerohead_core::{
     ActivityId, Actor, AgentId, Attachment, CommentId, ProjectId, Run, RunId, SlashInvocation,
     Task, TaskComment, TaskId, TaskKind, TaskPriority, TaskStatus, TaskWorktree, TeamId,
-    WakeReason, WakeupId, WorkspaceMode, enum_str, now_ms, parse_enum,
+    WakeReason, WorkspaceMode, enum_str, now_ms, parse_enum,
 };
 
 use super::attachments::insert_owner_uploads;
+use super::wakeups::{self, Eligibility};
 use super::{CompanyDb, OwnerUpload, get_actor};
 use crate::db::{bad_value, get_enum, get_id, get_opt_id};
 use crate::{Result, StoreError};
@@ -1402,16 +1403,6 @@ pub(super) fn insert_activity(
     Ok(())
 }
 
-/// Adds a pending wakeup unless one for the same agent and task is pending already, or the
-/// agent is archived or deleted: nothing ever wakes one of those.
-pub(super) const INSERT_WAKEUP: &str =
-    "INSERT INTO wakeups (id, agent_id, task_id, reason, created_at, updated_at)
-     SELECT ?1, ?2, ?3, ?4, ?5, ?5
-     WHERE EXISTS (SELECT 1 FROM agents
-                   WHERE id = ?2 AND archived_at IS NULL AND deleted_at IS NULL)
-       AND NOT EXISTS (SELECT 1 FROM tasks WHERE id = ?3 AND kind = 'personal')
-     ON CONFLICT DO NOTHING";
-
 pub(super) fn insert_wakeup(
     conn: &Connection,
     agent_id: &AgentId,
@@ -1419,16 +1410,7 @@ pub(super) fn insert_wakeup(
     reason: WakeReason,
     now: i64,
 ) -> rusqlite::Result<()> {
-    conn.execute(
-        INSERT_WAKEUP,
-        params![
-            WakeupId::new().as_str(),
-            agent_id.as_str(),
-            task_id.map(TaskId::as_str),
-            enum_str(&reason),
-            now
-        ],
-    )?;
+    wakeups::insert(conn, agent_id, task_id, reason, now, Eligibility::Live)?;
     Ok(())
 }
 
@@ -1486,40 +1468,6 @@ fn select_tasks(conn: &Connection, tail: &str, params: &[&dyn ToSql]) -> Result<
         task.worktree = worktrees.remove(&task.id);
     }
     Ok(tasks)
-}
-
-/// Adds a pending wakeup unless one for the same agent and task is pending already, or the
-/// agent is paused, archived, or deleted. Used for transactional closure wakeups (`Unblocked` and
-/// `ChildrenDone`) so paused/archived agents are never woken.
-const INSERT_ACTIVE_WAKEUP: &str =
-    "INSERT INTO wakeups (id, agent_id, task_id, reason, created_at, updated_at)
-     SELECT ?1, ?2, ?3, ?4, ?5, ?5
-     WHERE EXISTS (SELECT 1 FROM agents
-                   WHERE id = ?2
-                     AND status = 'active'
-                     AND archived_at IS NULL
-                     AND deleted_at IS NULL)
-       AND NOT EXISTS (SELECT 1 FROM tasks WHERE id = ?3 AND kind = 'personal')
-     ON CONFLICT DO NOTHING";
-
-fn insert_active_wakeup(
-    conn: &Connection,
-    agent_id: &AgentId,
-    task_id: Option<&TaskId>,
-    reason: WakeReason,
-    now: i64,
-) -> rusqlite::Result<()> {
-    conn.execute(
-        INSERT_ACTIVE_WAKEUP,
-        params![
-            WakeupId::new().as_str(),
-            agent_id.as_str(),
-            task_id.map(TaskId::as_str),
-            enum_str(&reason),
-            now
-        ],
-    )?;
-    Ok(())
 }
 
 struct WakeTargetRow {
@@ -1620,7 +1568,14 @@ fn emit_closure_wakeups_batch(
                 && woken_dependents.insert(dep_id.clone())
                 && actor.agent_id() != Some(&target_agent)
             {
-                insert_active_wakeup(tx, &target_agent, Some(&dep_id), WakeReason::Unblocked, now)?;
+                wakeups::insert(
+                    tx,
+                    &target_agent,
+                    Some(&dep_id),
+                    WakeReason::Unblocked,
+                    now,
+                    Eligibility::ActiveOnly,
+                )?;
             }
         }
     }
@@ -1654,12 +1609,13 @@ fn emit_closure_wakeups_batch(
             && let Some((p_id, target_agent)) = row.target_agent()
             && actor.agent_id() != Some(&target_agent)
         {
-            insert_active_wakeup(
+            wakeups::insert(
                 tx,
                 &target_agent,
                 Some(&p_id),
                 WakeReason::ChildrenDone,
                 now,
+                Eligibility::ActiveOnly,
             )?;
         }
     }
