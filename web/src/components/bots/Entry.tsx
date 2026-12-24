@@ -232,7 +232,21 @@ function Owner({ entry, tools }: { entry: EntryOf<"owner">; tools: EntryTools })
         files={tools.files?.(entry)}
       >
         {delivery ? (
-          <span className="chat-time">{DELIVERY[delivery.state]}</span>
+          <span className="chat-time">
+            {DELIVERY[delivery.state]}
+            {delivery.state === "sending" && delivery.percent !== undefined ? (
+              <>
+                <span>{delivery.percent}%</span>
+                <button
+                  type="button"
+                  className="btn btn-plain"
+                  onClick={() => tools.onAct({ do: "cancel_upload", key: delivery.key })}
+                >
+                  Cancel
+                </button>
+              </>
+            ) : null}
+          </span>
         ) : (
           <Time entry={entry}>{entry.waiting ? "Waiting · " : ""}</Time>
         )}

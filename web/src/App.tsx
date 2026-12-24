@@ -26,6 +26,9 @@ const InboxPage = lazy(() =>
 const StandaloneChatPage = lazy(() =>
   import("./pages/StandaloneChatPage").then((m) => ({ default: m.StandaloneChatPage })),
 );
+const BotChatsPage = lazy(() =>
+  import("./pages/BotChatsPage").then((m) => ({ default: m.BotChatsPage })),
+);
 const AssistantsPage = lazy(() =>
   import("./pages/AssistantsPage").then((m) => ({ default: m.AssistantsPage })),
 );
@@ -429,6 +432,15 @@ export const appRoutes: RouteObject[] = [
         element: (
           <Suspense fallback={<RouteFallback />}>
             <StandaloneChatPage />
+          </Suspense>
+        ),
+      },
+      {
+        // One element for all three, so the list and what is on its way stay when a chat is opened.
+        path: "chats/:agentId?/:taskId?",
+        element: (
+          <Suspense fallback={<RouteFallback />}>
+            <BotChatsPage />
           </Suspense>
         ),
       },

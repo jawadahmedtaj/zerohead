@@ -28,6 +28,17 @@
   min-height: 0;
 }
 
+/* Chats fills the window. The bar stays only for Ctrl/Cmd+K, which opens over the page. */
+.shell-bots {
+  grid-template: minmax(0, 1fr) / minmax(0, 1fr);
+}
+.shell-bots :is(.main, .main-area) {
+  min-height: 0;
+}
+.shell-bots .workspace-bar {
+  display: none;
+}
+
 .shell ::selection {
   background: color-mix(in srgb, var(--light) 34%, transparent);
   color: var(--text);
@@ -1296,6 +1307,10 @@
     /* The strip keeps its own height; the working area takes the rest. */
     grid-template-rows: auto minmax(0, 1fr);
     padding-bottom: calc(54px + env(safe-area-inset-bottom));
+  }
+  .shell-bots {
+    grid-template-rows: minmax(0, 1fr);
+    padding-bottom: env(safe-area-inset-bottom);
   }
   .side {
     position: relative;

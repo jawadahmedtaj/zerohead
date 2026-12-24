@@ -57,6 +57,7 @@ import { UnsavedGuardProvider } from "./UnsavedGuard";
 import { UpdateNotice } from "./UpdateNotice";
 import { Button } from "./ui";
 import { memoryScreenPath } from "../lib/memoryScope";
+import { isChatsPath } from "../lib/botChats/address";
 
 /** The mark: two peaks holding a dot. The dot is water while any agent runs. */
 export function Mark({ running }: { running: boolean }) {
@@ -259,6 +260,8 @@ export function AppShell({ companies }: { companies: Company[] }) {
   const isHome = location.pathname === "/";
   const isStandaloneChat =
     location.pathname === "/chat" || location.pathname.startsWith("/chat/");
+  // Chats has its own list, menu and way back (`plan/51` §3): no sidebar and no bar at the bottom.
+  const isChats = isChatsPath(location.pathname);
   const isSettingsGridRoute =
     /^\/settings(?:\/(?:general|company|tools|notifications|devices))?\/?$/.test(location.pathname);
   const inboxOn = hasInbox(connection.server);
@@ -291,6 +294,7 @@ export function AppShell({ companies }: { companies: Company[] }) {
   const drawn =
     isHome ||
     isStandaloneChat ||
+    isChats ||
     location.pathname === "/media" ||
     location.pathname === "/graph" ||
     location.pathname === "/views" ||
@@ -387,12 +391,12 @@ export function AppShell({ companies }: { companies: Company[] }) {
   return (
     <UnsavedGuardProvider>
       <CommandBarProvider value={commandBarValue}>
-      <div className={isStandaloneChat ? "shell shell-chat" : "shell"}>
+      <div className={isChats ? "shell shell-bots" : isStandaloneChat ? "shell shell-chat" : "shell"}>
         <a href="#content" className="skip-link">
           Skip to content
         </a>
 
-        <aside className="side" aria-label="Sidebar">
+        {isChats ? null : <aside className="side" aria-label="Sidebar">
           <div
             className="runline"
             aria-hidden="true"
@@ -565,7 +569,7 @@ export function AppShell({ companies }: { companies: Company[] }) {
             ) : null}
             <MoreMenu variant="side" hasCompanies={hasCompanies} />
           </div>
-        </aside>
+        </aside>}
 
         <div className="main">
           {showConnectionBanner ? (
@@ -677,7 +681,7 @@ export function AppShell({ companies }: { companies: Company[] }) {
             ref={workspacePaneRef}
             tabIndex={-1}
             className={
-              isStandaloneChat
+              isStandaloneChat || isChats
                 ? "main-area main-area-chat"
                 : isSettingsGridRoute
                   ? "main-area main-area-settings"
@@ -695,7 +699,7 @@ export function AppShell({ companies }: { companies: Company[] }) {
           </main>
         </div>
 
-        <nav className="tabs" aria-label="Primary navigation">
+        {isChats ? null : <nav className="tabs" aria-label="Primary navigation">
           {tabItems.map(({ to, label, icon: Icon, end, count }) => (
             <NavLink key={to} to={to} end={end} className="tab">
               <Icon className="icon" aria-hidden="true" />
@@ -716,7 +720,7 @@ export function AppShell({ companies }: { companies: Company[] }) {
             onOpenSetup={() => setSetupOpen(true)}
             onAddComputer={() => setAddComputerOpen(true)}
           />
-        </nav>
+        </nav>}
 
         {setup.steps ? (
           <SetupSheet

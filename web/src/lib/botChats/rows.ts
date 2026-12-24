@@ -87,13 +87,15 @@ export function botRow(bot: WireBot, drafts: ReadonlySet<string>, now: number, o
   };
 }
 
-/** A thread as a line on the live card of the main chat. */
+/**
+ * A thread as a line on the live card of the main chat. It leaves out who started it: only then the
+ * card offers Dismiss, and the computer cannot do that yet.
+ */
 export function threadWork(thread: BotThread, bot: string, now: number): WorkRow {
   return {
     task_id: thread.task_id,
     title: thread.title,
     state: thread.state,
-    by_bot: thread.by_bot,
     ...(thread.wait && thread.state !== "working" ? { hold: waitHold(thread.wait, bot, now) } : {}),
     ...(thread.cost_e7 > 0 || thread.unpriced ? { cost_e7: thread.cost_e7, unpriced: thread.unpriced } : {}),
   };

@@ -34,14 +34,16 @@ export type ChatAct =
   | { do: "accept" | "ignore"; id: string }
   /** Work or a thread, by the ID of its task. */
   | { do: "stop" | "retry" | "dismiss"; task_id: string }
-  /** Twelve more runs. Without an ID: the reason above the message box. */
-  | { do: "continue"; id?: string }
+  /** Twelve more runs. With the ID of a card, or of a thread on one. Else: the reason above the message box. */
+  | { do: "continue"; id?: string; task_id?: string }
   /** The reply being written. */
   | { do: "stop_reply" }
   /** A reply or a summary that failed. Without `seq`: the last one. */
   | { do: "retry_reply"; seq?: number }
   /** A message of the owner that did not get out: send it again, or put it back in the box. */
   | { do: "send_again" | "take_out"; key: string }
+  /** Its files are on their way, and it is stopped. */
+  | { do: "cancel_upload"; key: string }
   /** A reply that ran out of time goes on as a task. */
   | { do: "continue_as_work"; seq: number }
   /** Opens the sheet. With `seq`: that message, else the last finished reply of the thread. */
@@ -111,6 +113,8 @@ export interface Delivery {
   key: string;
   /** `offline`: it goes out by itself when the connection is back. */
   state: "sending" | "offline" | "failed";
+  /** How much of its files is there. */
+  percent?: number;
   error?: string;
 }
 
