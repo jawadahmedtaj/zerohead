@@ -94,6 +94,9 @@ jobs:
       - name: The release notes extraction
         run: scripts/test-release-notes.sh
 
+      - name: The release on GitHub, and running a release again
+        run: scripts/test-release-github.sh && scripts/test-release-retry.sh
+
       - name: The release features check
         run: scripts/test-release-features.sh
 

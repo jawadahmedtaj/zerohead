@@ -20,7 +20,8 @@ service, and the same signed updates.
 > for the `.zip`, `+crt-static` checked in the import table), a reusable `release-build.yml` that is
 > also the dry run (Actions, "Release build": builds and checks all three, keeps them a week,
 > publishes nothing), `release.yml` signing and uploading the three all or nothing (one `.signed`
-> each; every `latest/<platform>` only after every archive), the download Worker's `.zip`,
+> each; every `latest/<platform>` only after every archive; changed 2026-12-24, `plan/06` decision
+> 98: each platform is now signed and uploaded on its own), the download Worker's `.zip`,
 > `install.sh`'s macOS branch (an Intel Mac under Rosetta gets the Apple Silicon program, a plain
 > Intel Mac one sentence), `install.ps1` (no `param` block, so a download cut short runs nothing;
 > `-Uninstall` read from the arguments; the exit code in `$LASTEXITCODE`, never `exit`, so `iex`
