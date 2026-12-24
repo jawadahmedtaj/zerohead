@@ -105,7 +105,7 @@ export function BotFileSheet({
     </Button>
   );
   const button = (label: string, decision: BotFileDecision, main = true) => (
-    <Button variant={main ? "primary" : "secondary"} disabled={busy} onClick={() => void decide(decision)}>
+    <Button variant={main ? "primary" : "ghost"} disabled={busy} onClick={() => void decide(decision)}>
       {label}
     </Button>
   );

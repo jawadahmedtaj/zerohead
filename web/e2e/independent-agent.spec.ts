@@ -76,7 +76,11 @@ for (const size of SIZES) {
             name,
             title,
             adapter: "claude_code",
-            adapter_config: { command: FAKE_AGENT_BIN, env: { ZEROHEAD_FAKE_SCENARIO: scenario } },
+            adapter_config: {
+              command: FAKE_AGENT_BIN,
+              // Sol has one memory, so it names none.
+              env: { ZEROHEAD_FAKE_SCENARIO: scenario, ZEROHEAD_FAKE_MEMORY_SCOPE: "none" },
+            },
             ...extra,
           })
         ).agent.id;
