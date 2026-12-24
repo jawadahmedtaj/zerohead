@@ -425,6 +425,8 @@ export function applyEventToQueryCache(
       void queryClient.invalidateQueries({
         queryKey: queryKeys.memoryPagesAll(companyId, agent.id),
       });
+      // New instructions are its approved `soul.md`, and joining the team ends its company access.
+      void queryClient.invalidateQueries({ queryKey: queryKeys.botFiles(companyId, agent.id) });
       return;
     }
 
