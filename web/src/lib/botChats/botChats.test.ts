@@ -220,6 +220,9 @@ describe("entries", () => {
     const done = map(wire, { ...facts, threads: new Map([["t1", thread({ state: "done" })]]) });
     expect(done[0]).toBe(first[0]);
     expect(done[1]).toMatchObject({ rows: [{ state: "done" }] });
+    // Its result came over, so the card says so.
+    const both = [...wire, botEntry(4, "brought", { text: "Friday", source })];
+    expect(map(both, { ...facts, threads: new Map([["t1", thread()]]) })[1]).toMatchObject({ rows: [{ answer: "brought" }] });
     expect(map(wire, { ...facts, whole: new Map([[3, "b and more"]]) })[2]).toMatchObject({ body: "b and more" });
   });
 

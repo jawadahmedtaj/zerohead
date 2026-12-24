@@ -101,18 +101,18 @@ export function Panel({
 
   const view = files.data ?? undefined;
   const questions = fileQuestions(view);
-  const fileRow = (path: string, note: string): PanelFile => {
+  const fileRow = (path: string): PanelFile => {
     const own = questions.filter((question) => question.path === path);
     const first = own[0];
     // With a question open, the press answers it. Else it opens the file where it is edited.
     return first
       ? { id: path, title: path, note: fileLineWords(own), onPress: () => setSheet({ what: "file", question: first }) }
-      : { id: path, title: path, note, ...linkTo(go, `/agents/${agentId}`) };
+      : { id: path, title: path, ...linkTo(go, `/agents/${agentId}`) };
   };
   const fileRows: Loadable<PanelFile> = loadable(files, () => [
-    fileRow(SOUL_FILE, "Who it is and its rules"),
-    fileRow(NOTES_FILE, "What it always remembers"),
-    { id: "pages", title: "Its other pages", folder: true, ...linkTo(go, agentMemoryBase(agentId)) },
+    fileRow(SOUL_FILE),
+    fileRow(NOTES_FILE),
+    { id: "pages", title: "Notes, people, skills", folder: true, ...linkTo(go, agentMemoryBase(agentId)) },
   ]);
 
   const spent = useMemo(() => {

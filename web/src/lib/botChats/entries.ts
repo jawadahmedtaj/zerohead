@@ -23,6 +23,8 @@ export interface EntryFacts {
   threads: ReadonlyMap<string, BotThread>;
   /** The whole words of long entries that were loaded, by `seq`. */
   whole: ReadonlyMap<number, string>;
+  /** The threads something was brought over from, among the entries that are here. */
+  brought?: ReadonlySet<string>;
   /** The one failed or stopped reply that can be tried again. */
   retry?: number;
 }
@@ -173,7 +175,7 @@ export function chatEntry(entry: BotEntry, facts: EntryFacts): ChatEntry | null 
     case "work": {
       const thread = source && threads.get(source.task_id);
       const row: WorkRow | null = thread
-        ? threadWork(thread, bot, facts.now)
+        ? { ...threadWork(thread, bot, facts.now), ...(facts.brought?.has(thread.task_id) ? { answer: "brought" as const } : {}) }
         : source
           ? // Not in the list any more, so it was archived.
             { task_id: source.task_id, title: source.title, state: "done", archived: true }
@@ -237,6 +239,7 @@ export function entryMapper(): (entries: readonly BotEntry[], facts: EntryFacts)
   return (entries, facts) => {
     const next: typeof known = new Map();
     const out: ChatEntry[] = [];
+    const brought = new Set(entries.flatMap((e) => (e.kind === "brought" && e.source ? [e.source.task_id] : [])));
     for (const wire of entries) {
       const deps = [
         wire,
@@ -245,10 +248,11 @@ export function entryMapper(): (entries: readonly BotEntry[], facts: EntryFacts)
         facts.retry === wire.seq,
         wire.from_agent_id && facts.names.get(wire.from_agent_id),
         wire.kind === "work" && wire.source ? facts.threads.get(wire.source.task_id) : null,
+        wire.kind === "work" && wire.source ? brought.has(wire.source.task_id) : null,
       ];
       const old = known.get(wire.seq);
       const made =
-        old && old.deps.every((dep, i) => dep === deps[i]) ? old : { deps, entry: chatEntry(wire, facts) };
+        old && old.deps.every((dep, i) => dep === deps[i]) ? old : { deps, entry: chatEntry(wire, { ...facts, brought }) };
       next.set(wire.seq, made);
       if (made.entry) out.push(made.entry);
     }
