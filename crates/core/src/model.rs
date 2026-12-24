@@ -545,6 +545,18 @@ pub struct Wakeup {
 #[ts(export)]
 pub struct Run {
     pub id: RunId,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub root_id: Option<RootId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub origin: Option<crate::Origin>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub purpose: Option<crate::Purpose>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub rate_class: Option<crate::RateClass>,
     pub agent_id: AgentId,
     pub task_id: Option<TaskId>,
     pub status: RunStatus,

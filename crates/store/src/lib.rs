@@ -45,11 +45,11 @@ pub use company::{
     RunTargetInfo, StoredAttachment, StoredConnector, TaskFilter, TaskPatch, TaskUpdateOutcome,
     TeamsChanged, UpsertTaskWorktree, normalize_agent_projects,
 };
+pub use company::{AutomationEdit, Provision, Provisioned, RunCause, RunRoot};
 pub use company::{
     IncomingTriggerEvent, NewTrigger, TRIGGER_EVENTS_KEPT_MS, TRIGGER_NOTES_PER_TASK, TriggerPatch,
     TriggerRecord, TriggerWords,
 };
-pub use company::{RunCause, RunRoot};
 pub use company::{StoredTracker, TrackerEdit, TrackerImport, TrackerImportResult};
 pub use composio::StoredComposioConfig;
 pub use connect::{StoredConnectDevice, UNNAMED_CONNECT_DEVICE};

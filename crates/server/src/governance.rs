@@ -122,16 +122,44 @@ pub(crate) fn approvals_get(
     })
 }
 
-pub(crate) fn approvals_decide(
+pub(crate) async fn approvals_decide(
     state: &AppState,
     params: ApprovalsDecideParams,
 ) -> rpc::Outcome<ApprovalResult> {
-    Ok(ApprovalResult {
-        approval: state.engine.decide_approval(
-            &params.company_id,
-            &params.approval_id,
-            params.decision,
-            params.reason.as_deref(),
-        )?,
+    use crate::composio::blocking;
+    if params
+        .reason
+        .as_deref()
+        .is_some_and(|s| s.trim().chars().count() > 2000)
+    {
+        return Err(zerohead_core::RpcError::invalid("a reason is at most 2000 characters").into());
+    }
+    let mut provision = None;
+    if params.decision == zerohead_core::ApprovalDecision::Approved {
+        let (store, c, id) = (
+            state.store.clone(),
+            params.company_id.clone(),
+            params.approval_id.clone(),
+        );
+        if let Some(work) = blocking(move || Ok(store.company(&c)?.claim_provision(&id)?)).await? {
+            provision = Some(
+                crate::triggers::provision(state, work)
+                    .await
+                    .unwrap_or(zerohead_store::Provisioned::Interrupted),
+            );
+        }
+    }
+    let engine = state.engine.clone();
+    blocking(move || {
+        Ok(ApprovalResult {
+            approval: engine.finish_approval(
+                &params.company_id,
+                &params.approval_id,
+                params.decision,
+                params.reason.as_deref(),
+                provision,
+            )?,
+        })
     })
+    .await
 }

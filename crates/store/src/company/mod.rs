@@ -5,6 +5,8 @@ mod approvals;
 mod archive;
 mod assistants;
 mod attachments;
+mod automation;
+pub use automation::{AutomationEdit, Provision, Provisioned};
 mod browser;
 mod budgets;
 mod connectors;
@@ -107,6 +109,7 @@ pub(crate) const MIGRATIONS: &[&str] = &[
     include_str!("../../migrations/company/0041_project_trackers.sql"),
     include_str!("../../migrations/company/0042_audio_attachments.sql"),
     include_str!("../../migrations/company/0043_run_roots.sql"),
+    include_str!("../../migrations/company/0044_automation_authority.sql"),
 ];
 
 pub struct CompanyDb {
@@ -880,7 +883,14 @@ impl CompanyDb {
             }
             agent.reports_to = Some(new_boss.clone());
         }
+        let previous = agent.heartbeat_interval_s;
         apply(&reach.caller, &mut agent)?;
+        let requested = agent
+            .heartbeat_interval_s
+            .filter(|_| agent.heartbeat_interval_s != previous);
+        if requested.is_some() {
+            agent.heartbeat_interval_s = previous;
+        }
         if let Some(team) = team_id {
             teams::set_team(&tx, &Actor::Agent(caller.clone()), target, team, now)?;
         }
@@ -904,6 +914,14 @@ impl CompanyDb {
         } else {
             agents.remove(0)
         };
+        if let Some(seconds) = requested {
+            automation::request_in(
+                &tx,
+                caller,
+                run_id,
+                AutomationEdit::Heartbeat(target.clone(), seconds),
+            )?;
+        }
         tx.commit().map_err(StoreError::from)?;
         Ok((
             saved,

@@ -358,13 +358,20 @@ async fn each_short_form_calls_its_tool() {
     )
     .await;
     assert!(said.ok, "{}", said.err);
-    let created_routine: Value = serde_json::from_str(&said.out).unwrap();
-    let routine_id = created_routine["routine"]["id"]
-        .as_str()
-        .unwrap()
-        .to_owned();
-    assert_eq!(created_routine["routine"]["title"], "Morning check");
-    assert_eq!(created_routine["routine"]["notify"], "only_when_needed");
+    let ask: Value = serde_json::from_str(&said.out).unwrap();
+    assert!(ask["routine"].is_null());
+    assert!(
+        !agent(session, &["routines"], "")
+            .await
+            .out
+            .contains("Morning check")
+    );
+    held.client.approve_automation(&held.company_id, &ask).await;
+    let saved: Value = serde_json::from_str(&agent(session, &["routines"], "").await.out).unwrap();
+    let created_routine = &saved["routines"][0];
+    let routine_id = created_routine["id"].as_str().unwrap().to_owned();
+    assert_eq!(created_routine["title"], "Morning check");
+    assert_eq!(created_routine["notify"], "only_when_needed");
 
     let said = agent(session, &["routines"], "").await;
     assert!(
@@ -389,10 +396,22 @@ async fn each_short_form_calls_its_tool() {
         "",
     )
     .await;
+    assert!(said.ok, "{}", said.err);
+    let edit: Value = serde_json::from_str(&said.out).unwrap();
     assert!(
-        said.ok && said.out.contains("Weekday check"),
-        "{}",
-        said.err
+        agent(session, &["routines"], "")
+            .await
+            .out
+            .contains("Morning check")
+    );
+    held.client
+        .approve_automation(&held.company_id, &edit)
+        .await;
+    assert!(
+        agent(session, &["routines"], "")
+            .await
+            .out
+            .contains("Weekday check")
     );
     let said = agent(session, &["routine", "pause", &routine_id], "").await;
     assert!(

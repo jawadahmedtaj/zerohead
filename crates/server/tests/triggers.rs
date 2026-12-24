@@ -639,6 +639,13 @@ async fn mcp_tool(
 
 #[tokio::test]
 async fn agent_trigger_tools_enforce_grants_subtree_caps_and_rollback() {
+    async fn approve(client: &mut Client, company: &str, ask: Value, label: &str) -> Value {
+        client.approve_automation(company, &ask).await;
+        let triggers = client
+            .ok("triggers.list", json!({"company_id":company}))
+            .await;
+        json!({"trigger":triggers["triggers"].as_array().unwrap().iter().rev().find(|t|t["config"]["labelIds"]==label).unwrap()})
+    }
     let api_key = made_up_key();
     let standin = ComposioStandin::start(&api_key).await;
     let service = FakeService::start().await;
@@ -947,6 +954,7 @@ async fn agent_trigger_tools_enforce_grants_subtree_caps_and_rollback() {
         .await
         .is_err()
     );
+    let before = standin.trigger_instances().len();
     let record_trigger: Value = serde_json::from_str(
         &mcp_tool(
             &server,
@@ -963,6 +971,8 @@ async fn agent_trigger_tools_enforce_grants_subtree_caps_and_rollback() {
         .unwrap(),
     )
     .unwrap();
+    assert_eq!(standin.trigger_instances().len(), before);
+    let record_trigger = approve(&mut client, &company, record_trigger, "STARRED").await;
     let record_trigger_id = record_trigger["trigger"]["id"].as_str().unwrap().to_owned();
     assert_eq!(record_trigger["trigger"]["rule"], "record");
     assert!(record_trigger["trigger"]["agent_id"].is_null());
@@ -988,6 +998,7 @@ async fn agent_trigger_tools_enforce_grants_subtree_caps_and_rollback() {
         .unwrap(),
     )
     .unwrap();
+    let self_trigger = approve(&mut client, &company, self_trigger, "INBOX").await;
     let self_trigger_id = self_trigger["trigger"]["id"].as_str().unwrap().to_owned();
     assert_eq!(self_trigger["trigger"]["agent_id"], boss_id);
     let self_composio_id = composio_id_of(&self_trigger_id);
@@ -1010,6 +1021,7 @@ async fn agent_trigger_tools_enforce_grants_subtree_caps_and_rollback() {
         .unwrap(),
     )
     .unwrap();
+    let junior_trigger = approve(&mut client, &company, junior_trigger, "UPDATES").await;
     let junior_trigger_id = junior_trigger["trigger"]["id"].as_str().unwrap().to_owned();
     assert_eq!(junior_trigger["trigger"]["agent_id"], junior_id);
     assert_eq!(junior_trigger["trigger"]["per_hour"], 6);
@@ -1047,7 +1059,7 @@ async fn agent_trigger_tools_enforce_grants_subtree_caps_and_rollback() {
         "auth refusals must not leave trigger instances at Composio"
     );
 
-    //    - Local validation failure (per_day > 60) rolls back at Composio!
+    // Invalid limits are refused before any outside call.
     let cap_err = mcp_tool(
         &server,
         &boss_token,
@@ -1172,6 +1184,7 @@ async fn agent_trigger_tools_enforce_grants_subtree_caps_and_rollback() {
         .unwrap(),
     )
     .unwrap();
+    let switched = approve(&mut client, &company, switched, "STARRED").await;
     assert_eq!(switched["trigger"]["rule"], "create_task");
     assert_eq!(switched["trigger"]["agent_id"], boss_id);
     let back_to_record: Value = serde_json::from_str(
@@ -1185,6 +1198,7 @@ async fn agent_trigger_tools_enforce_grants_subtree_caps_and_rollback() {
         .unwrap(),
     )
     .unwrap();
+    let back_to_record = approve(&mut client, &company, back_to_record, "STARRED").await;
     assert_eq!(back_to_record["trigger"]["rule"], "record");
     assert!(back_to_record["trigger"]["agent_id"].is_null());
 

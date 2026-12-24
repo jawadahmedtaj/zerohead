@@ -351,7 +351,14 @@ pub(super) fn apply(
                         step.message = Some(format!("Saved “{title}” in Views."));
                     }
                     if step.approval_id.is_some() {
-                        step.message = Some("Hire requested. Separate approval required.".into());
+                        step.message = Some(
+                            if matches!(op, CreateAgent { .. }) {
+                                "Hire requested. Separate approval required."
+                            } else {
+                                "Review the routine in Approvals."
+                            }
+                            .into(),
+                        );
                     }
                     let details = json!({
                         "index": index, "op": json!(op)["op"],
@@ -537,11 +544,46 @@ fn execute(
                 paused: None,
                 notify: *notify,
             };
+            if let Some(run) = proposal {
+                let a = state.engine.request_automation(
+                    c,
+                    &b.agent_id,
+                    run,
+                    zerohead_store::AutomationEdit::Routine(params),
+                )?;
+                return Ok((None, Some(a.id)));
+            }
             EntityRef::Routine {
                 id: rpc::routines_create(state, params)?.routine.id,
             }
         }
         ToggleRoutine { routine_id, paused } => {
+            if let Some(run) = proposal {
+                let actor = Actor::Agent(b.agent_id.clone());
+                if *paused {
+                    state
+                        .engine
+                        .pause_routine_by(&actor, c, routine_id, now_ms())?;
+                } else if db.authorized_schedule(routine_id.as_str(), false)? {
+                    state
+                        .engine
+                        .resume_routine_by(&actor, c, routine_id, now_ms())?;
+                } else {
+                    let a = state.engine.request_automation(
+                        c,
+                        &b.agent_id,
+                        run,
+                        zerohead_store::AutomationEdit::Resume(routine_id.clone()),
+                    )?;
+                    return Ok((None, Some(a.id)));
+                }
+                return Ok((
+                    Some(EntityRef::Routine {
+                        id: routine_id.clone(),
+                    }),
+                    None,
+                ));
+            }
             let params = RoutineParams {
                 company_id: c.clone(),
                 routine_id: routine_id.clone(),

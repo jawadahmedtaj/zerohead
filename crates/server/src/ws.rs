@@ -1413,9 +1413,7 @@ async fn handle(
             if method == "approvals.decide" {
                 let p: zerohead_core::ApprovalsDecideParams = params(raw)?;
                 let company = p.company_id.clone();
-                let checked = state.clone();
-                let result =
-                    blocking(move || crate::governance::approvals_decide(&checked, p)).await?;
+                let result = crate::governance::approvals_decide(&state, p).await?;
                 crate::trackers::after_decision(&state, &company, &result.approval).await?;
                 return rpc::result(result);
             }

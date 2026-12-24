@@ -122,6 +122,14 @@ impl CompanyDb {
     pub fn heartbeat(&self, agent: &AgentId, version: i64, due: i64) -> Result<()> {
         let mut conn = self.conn();
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        if !tx
+            .prepare(
+                "SELECT 1 FROM agents WHERE id=? AND heartbeat_interval_s>0 AND heartbeat_set_at=?",
+            )?
+            .exists(params![agent.as_str(), version])?
+        {
+            return Ok(());
+        }
         // A delayed heartbeat is one occurrence, however often the scheduler checks it. One
         // that was dropped before it ran (its agent tool was connected late, say) is asked
         // again: nothing else would ever move its due time.
@@ -1049,6 +1057,14 @@ pub(super) fn wakeup_from_row(row: &Row<'_>) -> rusqlite::Result<Wakeup> {
 }
 
 fn run_from_row(row: &Row<'_>) -> rusqlite::Result<Run> {
+    fn optional<T: serde::de::DeserializeOwned>(
+        row: &Row<'_>,
+        column: &str,
+    ) -> rusqlite::Result<Option<T>> {
+        row.get::<_, Option<String>>(column)?
+            .map(|s| parse_enum(&s).ok_or_else(|| bad_value(column, &s)))
+            .transpose()
+    }
     let eff_adapter_raw: Option<String> = row.get("effective_adapter")?;
     let effective_adapter = match eff_adapter_raw {
         Some(raw) => Some(parse_enum(&raw).ok_or_else(|| bad_value("effective_adapter", &raw))?),
@@ -1065,6 +1081,10 @@ fn run_from_row(row: &Row<'_>) -> rusqlite::Result<Run> {
         None => None,
     };
     Ok(Run {
+        root_id: get_opt_id(row, "root_id")?,
+        origin: optional(row, "origin")?,
+        purpose: optional(row, "purpose")?,
+        rate_class: optional(row, "rate_class")?,
         id: get_id(row, "id")?,
         agent_id: get_id(row, "agent_id")?,
         task_id: get_opt_id(row, "task_id")?,

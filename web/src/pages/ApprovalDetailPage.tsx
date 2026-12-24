@@ -19,6 +19,7 @@ import {
 } from "../api/hooks";
 import { agentDisplayName } from "../lib/team";
 import { useApi } from "../api/provider";
+import { hasRunLimits } from "../api/serverInfo";
 import type { Actor } from "../api/types";
 import { ApprovalDecision } from "../components/ApprovalDecision";
 import { ExternalActionCard } from "../components/connectors/ExternalActionCard";
@@ -210,7 +211,9 @@ function ApprovalDetailView({ approvalId }: { approvalId: string | undefined }) 
             <h2 className="mb-1 text-xs font-semibold tracking-wide text-[var(--text-muted)] uppercase">
               Details written by the agent
             </h2>
-            {approval.details.trim() ? (
+            {hasRunLimits(connection.server) && approval.kind === "automation_change" ? (
+              <p className="whitespace-pre-wrap [overflow-wrap:anywhere]">{approval.details}</p>
+            ) : approval.details.trim() ? (
               <SafeMarkdown content={approval.details} />
             ) : (
               <p className="text-sm text-[var(--text-muted)]">The agent gave no details.</p>

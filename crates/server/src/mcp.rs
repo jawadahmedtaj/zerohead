@@ -730,7 +730,7 @@ const TOOLS: [Tool; 50] = [
     },
     Tool {
         name: "routine_create",
-        description: "Create a scheduled routine for yourself (the default) or a live subordinate agent \
+        description: "Ask the owner to create a routine for yourself (the default) or a live subordinate agent \
                       below you. Schedule is one of daily ({kind: 'daily', at: 'HH:MM'}), weekdays \
                       ({kind: 'weekdays', days: ['mon',...], at: 'HH:MM'}), or every_hours \
                       ({kind: 'every_hours', hours: 1..24}) in an IANA time_zone (e.g. 'UTC' or \
@@ -740,7 +740,7 @@ const TOOLS: [Tool; 50] = [
     },
     Tool {
         name: "routine_update",
-        description: "Update a routine owned by you or a live subordinate below you. If changing agent_id, \
+        description: "Ask the owner to update a routine owned by you or a live subordinate below you. If changing agent_id, \
                       the new agent must also be you or a live subordinate below you.",
         properties: r#"{"routine_id": {"type": "string"}, "title": {"type": "string"}, "instructions": {"type": "string"}, "agent_id": {"type": "string"}, "schedule": {"type": "object"}, "time_zone": {"type": "string"}, "notify": {"type": "string", "enum": ["each_time", "only_when_needed", "never"]}}"#,
         required: &["routine_id"],
@@ -797,7 +797,7 @@ const TOOLS: [Tool; 50] = [
     },
     Tool {
         name: "trigger_create",
-        description: "Create a Composio trigger on an accessible, enabled, non-CLI Composio connector. \
+        description: "Ask the owner to create a trigger on an accessible, enabled, non-CLI Composio connector. \
                       Defaults to rule 'record' (no agent_id); when rule is 'create_task', defaults \
                       agent_id to yourself or targets a live subordinate below you. Defaults to \
                       6/hr and 30/day (hard ceiling 60/day).",
@@ -807,7 +807,8 @@ const TOOLS: [Tool; 50] = [
     Tool {
         name: "trigger_update",
         description: "Update an in-scope Composio trigger (pause/resume, rule, target agent, template, \
-                      hourly/daily caps, or resume mode). Agents cannot release trigger cap holds.",
+                      hourly/daily caps, or resume mode). Changes need owner approval except pause and \
+                      resume of an approved rule. Agents cannot release trigger cap holds.",
         properties: r#"{"trigger_id": {"type": "string"}, "paused": {"type": "boolean"}, "rule": {"type": "string", "enum": ["record", "create_task"]}, "agent_id": {"type": ["string", "null"]}, "template": {"type": ["string", "null"]}, "per_hour": {"type": "integer", "minimum": 0, "maximum": 60}, "per_day": {"type": "integer", "minimum": 0, "maximum": 60}, "resume": {"type": "string", "enum": ["owner", "auto"]}}"#,
         required: &["trigger_id"],
     },
@@ -2151,7 +2152,13 @@ impl Caller<'_> {
             .map_err(|error| error.to_string())?;
         Ok(match hired {
             zerohead_engine::Hired::Now(agent) => {
-                zerohead_engine::Engine::hired_message(&self.context.agent_id, &agent)
+                let mut answer =
+                    zerohead_engine::Engine::hired_message(&self.context.agent_id, &agent);
+                if args.heartbeat_interval_s.is_some() {
+                    answer
+                        .push_str(" Check-ins are waiting for the owner. Continue with your work.");
+                }
+                answer
             }
             zerohead_engine::Hired::Asked(approval) => {
                 zerohead_engine::Engine::hire_wait_message(&approval)
@@ -2220,6 +2227,16 @@ impl Caller<'_> {
                 },
             )
             .map_err(|error| error.to_string())?;
+        if args
+            .heartbeat_interval_s
+            .flatten()
+            .is_some_and(|s| Some(s) != updated.heartbeat_interval_s)
+        {
+            return Ok(format!(
+                "Check-ins for {} are waiting for the owner. Continue with your work.",
+                updated.name
+            ));
+        }
         Ok(format!("Updated {}.", updated.name))
     }
 
@@ -3013,25 +3030,20 @@ impl Caller<'_> {
             .agent_id
             .unwrap_or_else(|| self.context.agent_id.clone());
         require_working_agent_in_scope(self.db, &self.context.agent_id, &agent_id)?;
-        let routine = self
-            .state
-            .engine
-            .create_routine_by(
-                &self.actor(),
-                RoutinesCreateParams {
-                    company_id: self.context.company_id.clone(),
-                    title: args.title,
-                    instructions: args.instructions,
-                    agent_id,
-                    schedule: args.schedule,
-                    time_zone: args.time_zone,
-                    paused: args.paused,
-                    notify: args.notify,
-                },
-                now_ms(),
-            )
-            .map_err(|error| error.to_string())?;
-        Ok(json!({"routine": routine}).to_string())
+        ask_automation(
+            self.state,
+            self.context,
+            zerohead_store::AutomationEdit::Routine(RoutinesCreateParams {
+                company_id: self.context.company_id.clone(),
+                title: args.title,
+                instructions: args.instructions,
+                agent_id,
+                schedule: args.schedule,
+                time_zone: args.time_zone,
+                paused: args.paused,
+                notify: args.notify,
+            }),
+        )
     }
 
     fn routine_update(&self, args: RoutineUpdateArgs) -> ToolOutcome {
@@ -3039,25 +3051,20 @@ impl Caller<'_> {
         if let Some(ref agent_id) = args.agent_id {
             require_working_agent_in_scope(self.db, &self.context.agent_id, agent_id)?;
         }
-        let routine = self
-            .state
-            .engine
-            .update_routine_by(
-                &self.actor(),
-                RoutinesUpdateParams {
-                    company_id: self.context.company_id.clone(),
-                    routine_id: args.routine_id,
-                    title: args.title,
-                    instructions: args.instructions,
-                    agent_id: args.agent_id,
-                    schedule: args.schedule,
-                    time_zone: args.time_zone,
-                    notify: args.notify,
-                },
-                now_ms(),
-            )
-            .map_err(|error| error.to_string())?;
-        Ok(json!({"routine": routine}).to_string())
+        ask_automation(
+            self.state,
+            self.context,
+            zerohead_store::AutomationEdit::ChangeRoutine(RoutinesUpdateParams {
+                company_id: self.context.company_id.clone(),
+                routine_id: args.routine_id,
+                title: args.title,
+                instructions: args.instructions,
+                agent_id: args.agent_id,
+                schedule: args.schedule,
+                time_zone: args.time_zone,
+                notify: args.notify,
+            }),
+        )
     }
 
     fn routine_pause(&self, args: RoutineIdArgs) -> ToolOutcome {
@@ -3077,6 +3084,17 @@ impl Caller<'_> {
 
     fn routine_resume(&self, args: RoutineIdArgs) -> ToolOutcome {
         self.routine_in_scope(&args.routine_id)?;
+        if !self
+            .db
+            .authorized_schedule(args.routine_id.as_str(), false)
+            .map_err(|e| e.to_string())?
+        {
+            return ask_automation(
+                self.state,
+                self.context,
+                zerohead_store::AutomationEdit::Resume(args.routine_id),
+            );
+        }
         let routine = self
             .state
             .engine
@@ -4626,6 +4644,23 @@ async fn async_trigger_types(
     Ok(json!({"types": result.types}).to_string())
 }
 
+fn ask_automation(
+    state: &AppState,
+    context: &RunContext,
+    edit: zerohead_store::AutomationEdit,
+) -> ToolOutcome {
+    let a = state
+        .engine
+        .request_automation(
+            &context.company_id,
+            &context.agent_id,
+            &context.run_id,
+            edit,
+        )
+        .map_err(|e| e.to_string())?;
+    Ok(json!({"approval_id":a.id,"message":"Waiting for the owner to approve this change. Continue with your work."}).to_string())
+}
+
 async fn async_trigger_create(
     state: &AppState,
     context: &RunContext,
@@ -4633,6 +4668,9 @@ async fn async_trigger_create(
     cancel: &tokio_util::sync::CancellationToken,
 ) -> ToolOutcome {
     let args: TriggerCreateArgs = parse(arguments)?;
+    if cancel.is_cancelled() {
+        return Err("The run ended.".into());
+    }
     let (store, company_id, caller, connector_id, rule, requested_agent) = (
         state.store.clone(),
         context.company_id.clone(),
@@ -4643,7 +4681,10 @@ async fn async_trigger_create(
     );
     let resolved_agent = tokio::task::spawn_blocking(move || -> Result<Option<AgentId>, String> {
         let db = store.company(&company_id).map_err(|e| e.to_string())?;
-        require_accessible_connector(&db, &caller, &connector_id)?;
+        let app = require_accessible_connector(&db, &caller, &connector_id)?;
+        if crate::composio_cli::is_cli_connector(&app) {
+            return Err("This app does not support triggers.".into());
+        }
         match rule {
             TriggerRule::Record => {
                 if requested_agent.is_some() {
@@ -4661,11 +4702,10 @@ async fn async_trigger_create(
     .await
     .map_err(|_| "internal error".to_owned())??;
 
-    let actor = Actor::Agent(context.agent_id.clone());
-    let result = crate::triggers::create(
+    ask_automation(
         state,
-        &actor,
-        TriggersCreateParams {
+        context,
+        zerohead_store::AutomationEdit::Trigger(TriggersCreateParams {
             company_id: context.company_id.clone(),
             connector_id: args.connector_id,
             slug: args.slug,
@@ -4676,12 +4716,8 @@ async fn async_trigger_create(
             per_hour: args.per_hour,
             per_day: args.per_day,
             resume: args.resume,
-        },
-        cancel,
+        }),
     )
-    .await
-    .map_err(|failure| failure.0.message)?;
-    Ok(json!({"trigger": result.trigger}).to_string())
 }
 
 async fn async_trigger_update(
@@ -4739,25 +4775,42 @@ async fn async_trigger_update(
         .map_err(|_| "internal error".to_owned())??;
 
     let actor = Actor::Agent(context.agent_id.clone());
-    let result = crate::triggers::update(
-        state,
-        &actor,
-        TriggersUpdateParams {
-            company_id: context.company_id.clone(),
-            trigger_id: args.trigger_id,
-            paused: args.paused,
-            rule: args.rule,
-            agent_id: resolved_agent_patch,
-            template: args.template,
-            per_hour: args.per_hour,
-            per_day: args.per_day,
-            resume: args.resume,
-            release: None,
-        },
-        cancel,
-    )
-    .await
-    .map_err(|failure| failure.0.message)?;
+    let p = TriggersUpdateParams {
+        company_id: context.company_id.clone(),
+        trigger_id: args.trigger_id,
+        paused: args.paused,
+        rule: args.rule,
+        agent_id: resolved_agent_patch,
+        template: args.template,
+        per_hour: args.per_hour,
+        per_day: args.per_day,
+        resume: args.resume,
+        release: None,
+    };
+    let toggle = p.paused.is_some()
+        && p.rule.is_none()
+        && p.agent_id.is_none()
+        && p.template.is_none()
+        && p.per_hour.is_none()
+        && p.per_day.is_none()
+        && p.resume.is_none();
+    if !toggle
+        || (p.paused == Some(false)
+            && !state
+                .store
+                .company(&p.company_id)
+                .and_then(|db| db.authorized_schedule(p.trigger_id.as_str(), true))
+                .map_err(|e| e.to_string())?)
+    {
+        return ask_automation(
+            state,
+            context,
+            zerohead_store::AutomationEdit::ChangeTrigger(p),
+        );
+    }
+    let result = crate::triggers::update(state, &actor, p, cancel)
+        .await
+        .map_err(|failure| failure.0.message)?;
     Ok(json!({"trigger": result.trigger}).to_string())
 }
 

@@ -511,6 +511,43 @@ async fn telegram_pairing_stranger_drop_mirror_buttons_delete_guard_reply_and_ra
             .contains("High-risk action")
     );
 
+    let automation = server
+        .server
+        .engine()
+        .request_automation(
+            &company_id,
+            &ada.id,
+            &run.id,
+            zerohead_store::AutomationEdit::Routine(zerohead_core::RoutinesCreateParams {
+                company_id: company_id.clone(),
+                agent_id: ada.id.clone(),
+                title: "Morning check".into(),
+                instructions: "Check mail".into(),
+                schedule: zerohead_core::RoutineSchedule::Daily { at: "09:00".into() },
+                time_zone: "UTC".into(),
+                notify: None,
+                paused: None,
+            }),
+        )
+        .unwrap();
+    let mirrored = || {
+        standin.sent().into_iter().find(|m| {
+            m["text"]
+                .as_str()
+                .unwrap_or_default()
+                .contains(&automation.title)
+        })
+    };
+    wait_for(|| mirrored().is_some()).await;
+    let message = mirrored().unwrap();
+    assert!(message.get("reply_markup").is_none());
+    assert!(
+        message["text"]
+            .as_str()
+            .unwrap()
+            .contains("Review this change in zerohead")
+    );
+
     // 3. Swipe-reply to a Question Inbox item answers it and edits the message in place.
     let task = db
         .create_task(NewTask {

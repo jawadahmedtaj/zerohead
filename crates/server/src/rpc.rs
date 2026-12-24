@@ -192,6 +192,14 @@ pub(crate) fn dispatch(
         "tasks.comments" => call(raw, |p| tasks_comments(state, p)),
         "runs.list" => call(raw, |p| runs_list(state, p)),
         "runs.get" => call(raw, |p| runs_get(state, p)),
+        "roots.get" => call(raw, |p: zerohead_core::RootsGetParams| {
+            Ok(state
+                .store
+                .company(&p.company_id)?
+                .run_root(p.root_id.as_str())?
+                .view()?)
+        }),
+        "roots.continue" => call(raw, |p| Ok(state.engine.continue_root(p)?)),
         "runs.log" => call(raw, |p| runs_log(state, p)),
         "runs.cancel" => call(raw, |p| runs_cancel(state, p)),
         "runs.mark_seen" => call(raw, |p| runs_mark_seen(state, p)),

@@ -323,7 +323,14 @@ fn render_approval(
     let mut lines = vec![
         bold("Approvals", palette),
         Line::raw(""),
-        text_line(approval.kind.clone(), palette),
+        text_line(
+            if approval.kind == zerohead_core::AUTOMATION_CHANGE_KIND {
+                "Automatic work".into()
+            } else {
+                approval.kind.clone()
+            },
+            palette,
+        ),
         approval_status_line(app, approval, palette),
         bold(&approval.title, palette),
         text_line(name, palette),
@@ -370,7 +377,9 @@ fn render_approval(
         lines.push(muted_line("The agent gave no details.", palette));
     } else {
         lines.push(text_line("Details written by the agent", palette));
-        lines.push(text_line(approval.details.clone(), palette));
+        for line in approval.details.lines() {
+            lines.push(text_line(line.to_owned(), palette));
+        }
     }
     if approval.status != ApprovalStatus::Pending {
         if let Some(reason) = approval
@@ -444,7 +453,11 @@ fn approval_line(
         if let Some(req) = crate::trackers::tracker_write_from_approval(approval) {
             format!(
                 "{name}  {}  {} · {}",
-                approval.kind,
+                if approval.kind == zerohead_core::AUTOMATION_CHANGE_KIND {
+                    "Automatic work"
+                } else {
+                    approval.kind.as_str()
+                },
                 approval.title,
                 crate::trackers::tracker_write_summary(&req)
             )

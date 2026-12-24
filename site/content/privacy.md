@@ -3,13 +3,15 @@ title: Privacy policy
 description: What zerohead, this website and zerohead Connect keep about you, and why.
 ---
 
-Effective 14 December 2026.
+Effective 24 December 2026.
 
 zerohead runs on your own computer. Your companies, agents, tasks, memory and keys stay there, and we cannot see them. This page says what reaches us and what you can do about it.
 
 Questions or requests: [support@zerohead.app](mailto:support@zerohead.app).
 
 ## zerohead on your computer
+
+Your computer keeps a record of which runs belong to the same request, when you allow more runs, and changes agents propose to routines, triggers and check-ins. It keeps your decisions with those requests.
 
 Everything zerohead keeps is in its data folder on your computer: your companies, tasks, runs, company memory, budgets and the keys you enter. Keys and connector credentials are sealed with a key that never leaves your computer.
 

@@ -5,11 +5,12 @@ import type { ConnectorId } from "./ConnectorId";
 import type { InboxItemId } from "./InboxItemId";
 import type { InboxItemKind } from "./InboxItemKind";
 import type { InboxItemSource } from "./InboxItemSource";
+import type { RootId } from "./RootId";
 import type { RoutineId } from "./RoutineId";
 import type { RunId } from "./RunId";
 import type { TaskId } from "./TaskId";
 
-export type InboxItem = { id: InboxItemId, kind: InboxItemKind, source: InboxItemSource, title: string, body: string, 
+export type InboxItem = { root_id?: RootId, root_revision?: number, id: InboxItemId, kind: InboxItemKind, source: InboxItemSource, title: string, body: string, 
 /**
  * Choices for a `decision` item (2 to 4). Omitted when empty.
  */

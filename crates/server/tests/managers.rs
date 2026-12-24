@@ -763,7 +763,13 @@ async fn a_manager_updates_an_agent_two_layers_below_and_refuses_others_itself_a
         dee["adapter_config"]["env"]["MGR_SECRET"],
         json!({"set": true})
     );
-    assert_eq!(dee["heartbeat_interval_s"], 900);
+    assert!(dee["heartbeat_interval_s"].is_null());
+    assert!(updated.contains("waiting for the owner"));
+    o.client.approve_check_in(&c, 900).await;
+    assert_eq!(
+        get(&mut o.client, &c, &o.dee.clone()).await["heartbeat_interval_s"],
+        900
+    );
     assert_eq!(dee["trust"], "low");
     assert_eq!(dee["can_edit_own_instructions"], true);
     assert_eq!(dee["use_all_connectors"], false);

@@ -31,9 +31,10 @@ export function HireCard({
 }) {
   const inSheet = useInSheet();
   const instructionsTitle = `First instructions, as ${askedBy} wrote them`;
-  const note = hire.team_id
+  const note = (hire.team_id
     ? `Approving makes ${hire.name} paused, in ${hire.team_name ?? hire.team_id}. Its introduction starts when you resume it.`
-    : `Approving makes ${hire.name} paused, reporting to ${askedBy}. Its introduction starts when you resume it.`;
+    : `Approving makes ${hire.name} paused, reporting to ${askedBy}. Its introduction starts when you resume it.`)
+    + (hire.heartbeat_interval_s ? " Approving this hire also approves these check-ins." : "");
   if (inSheet) {
     return (
       <div data-testid="hire-request">

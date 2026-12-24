@@ -834,7 +834,7 @@ async fn hire_preserves_delegated_settings_for_approved_and_automatic_hires() {
     let bo_run = next_run(&mut held.specs).await;
     assert_eq!(bo_run.config["effort"], "high");
 
-    // 2. Without approval: immediate hire makes the agent with all settings too.
+    // 2. The hire is immediate, but the owner still decides the check-in interval.
     held.client
         .ok(
             "companies.update_settings",
@@ -867,7 +867,13 @@ async fn hire_preserves_delegated_settings_for_approved_and_automatic_hires() {
     let cora = all_agents.iter().find(|a| a["name"] == "Cora").unwrap();
     assert_eq!(cora["adapter_config"]["model"], "haiku");
     assert_eq!(cora["adapter_config"]["effort"], "low");
-    assert_eq!(cora["heartbeat_interval_s"], 600);
+    assert!(cora["heartbeat_interval_s"].is_null());
+    held.client.approve_check_in(&company_id, 600).await;
+    let saved = agents(&mut held.client, &company_id).await;
+    assert_eq!(
+        saved.iter().find(|a| a["name"] == "Cora").unwrap()["heartbeat_interval_s"],
+        600
+    );
     assert_eq!(cora["trust"], "low");
     assert_eq!(cora["can_edit_own_instructions"], false);
     assert_eq!(cora["use_all_connectors"], false);

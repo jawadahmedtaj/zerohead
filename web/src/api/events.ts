@@ -808,6 +808,7 @@ export function applyEventToQueryCache(
       return;
     }
 
+    case "root.updated":
     case "inbox.updated":
     case "inbox.bulk_read": {
       void queryClient.invalidateQueries({ queryKey: queryKeys.inbox(companyId) });

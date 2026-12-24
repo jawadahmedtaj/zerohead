@@ -57,6 +57,7 @@ pub enum InboxItemKind {
     SkillProposal,
     /// One agent's spend jumped far above its own recent daily average.
     SpendAnomaly,
+    RunLimit,
 }
 
 impl InboxItemKind {
@@ -71,6 +72,7 @@ impl InboxItemKind {
                 | Self::Approval
                 | Self::TeamTask
                 | Self::SkillProposal
+                | Self::RunLimit
         )
     }
 }
@@ -113,6 +115,10 @@ impl From<AgentFlagKind> for InboxItemKind {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[ts(export, optional_fields)]
 pub struct InboxItem {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub root_id: Option<crate::RootId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub root_revision: Option<i64>,
     pub id: InboxItemId,
     pub kind: InboxItemKind,
     pub source: InboxItemSource,

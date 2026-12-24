@@ -1616,6 +1616,20 @@ async fn task_create_extended_and_task_update_enforce_scope_exclusivity_and_bloc
 
 #[tokio::test]
 async fn agent_routines_and_connector_discovery_enforce_tree_and_grant_boundaries() {
+    async fn approve(org: &mut Org, ask: Value, title: &str) -> Value {
+        let params = json!({"company_id":org.company_id});
+        let prior = org.client.ok("routines.list", params.clone()).await;
+        assert!(
+            prior["routines"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|r| r["title"] != title)
+        );
+        org.client.approve_automation(&org.company_id, &ask).await;
+        let saved = org.client.ok("routines.list", params).await;
+        json!({"routine":saved["routines"].as_array().unwrap().iter().find(|r|r["title"]==title).unwrap()})
+    }
     let mut org = org().await;
     let c = org.company_id.clone();
     let boss_id = org.member("Boss").id.as_str().unwrap().to_owned();
@@ -1686,6 +1700,16 @@ async fn agent_routines_and_connector_discovery_enforce_tree_and_grant_boundarie
         .to_owned();
 
     // 1. routine_create: default self, direct subordinate, deep (2-level) subordinate.
+    assert!(
+        org.tool(
+            "Boss",
+            "approval_request",
+            json!({"title":"Edit","kind":" AUTOMATION_CHANGE ","details":"Go"})
+        )
+        .await
+        .unwrap_err()
+        .contains("reserved")
+    );
     let boss_self: Value = serde_json::from_str(
         &org.tool(
             "Boss",
@@ -1702,10 +1726,45 @@ async fn agent_routines_and_connector_discovery_enforce_tree_and_grant_boundarie
         .unwrap(),
     )
     .unwrap();
+    let boss_self = approve(&mut org, boss_self, "Morning brief").await;
     let boss_routine_id = boss_self["routine"]["id"].as_str().unwrap().to_owned();
     assert_eq!(boss_self["routine"]["agent_id"], boss_id);
     assert_eq!(boss_self["routine"]["notify"], "only_when_needed");
     assert_eq!(boss_self["routine"]["paused"], false);
+    let change = |zone: &str| json!({"routine_id":boss_routine_id,"time_zone":zone});
+    let first: Value = serde_json::from_str(
+        &org.tool("Boss", "routine_update", change("Asia/Tokyo"))
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    let second: Value = serde_json::from_str(
+        &org.tool("Boss", "routine_update", change("Europe/Paris"))
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    let live = org
+        .client
+        .ok("routines.list", json!({"company_id":c}))
+        .await;
+    assert!(
+        live["routines"]
+            .as_array()
+            .unwrap()
+            .contains(&boss_self["routine"])
+    );
+    let approved = org.client.approve_automation(&c, &first).await;
+    let words = approved["approval"]["details"].as_str().unwrap();
+    assert!(words.contains("Asia/Tokyo") && words.contains("UTC"));
+    let stale = org
+        .client
+        .ok(
+            "approvals.decide",
+            json!({"company_id":c,"approval_id":second["approval_id"],"decision":"approved"}),
+        )
+        .await;
+    assert_eq!(stale["approval"]["status"], "rejected");
 
     let worker_routine: Value = serde_json::from_str(
         &org.tool(
@@ -1724,6 +1783,7 @@ async fn agent_routines_and_connector_discovery_enforce_tree_and_grant_boundarie
         .unwrap(),
     )
     .unwrap();
+    let worker_routine = approve(&mut org, worker_routine, "Worker sync").await;
     let worker_routine_id = worker_routine["routine"]["id"].as_str().unwrap().to_owned();
     assert_eq!(worker_routine["routine"]["agent_id"], worker_id);
     assert_eq!(worker_routine["routine"]["paused"], true);
@@ -1744,6 +1804,7 @@ async fn agent_routines_and_connector_discovery_enforce_tree_and_grant_boundarie
         .unwrap(),
     )
     .unwrap();
+    let junior_routine = approve(&mut org, junior_routine, "Junior poll").await;
     let junior_routine_id = junior_routine["routine"]["id"].as_str().unwrap().to_owned();
     assert_eq!(junior_routine["routine"]["agent_id"], junior_id);
 
@@ -1849,6 +1910,7 @@ async fn agent_routines_and_connector_discovery_enforce_tree_and_grant_boundarie
         .unwrap(),
     )
     .unwrap();
+    let updated = approve(&mut org, updated, "Worker sync v2").await;
     assert_eq!(updated["routine"]["title"], "Worker sync v2");
     assert_eq!(updated["routine"]["agent_id"], junior_id);
     assert_eq!(updated["routine"]["notify"], "never");

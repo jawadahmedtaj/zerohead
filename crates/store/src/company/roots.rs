@@ -6,7 +6,7 @@ use zerohead_core::{AgentId, CommentId, InboxItemId, RunId, TaskId, WakeupId, no
 use super::CompanyDb;
 use crate::{Result, StoreError, db::get_opt_id};
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct RunRoot {
     pub id: String,
     pub kind: String,
@@ -16,6 +16,22 @@ pub struct RunRoot {
     pub held: bool,
     pub revision: i64,
     pub return_task_id: Option<TaskId>,
+}
+
+impl RunRoot {
+    pub fn view(self) -> Result<zerohead_core::RootView> {
+        Ok(zerohead_core::RootView {
+            id: self.id.into(),
+            kind: zerohead_core::parse_enum(&self.kind)
+                .ok_or_else(|| StoreError::Conflict("The start of this work is unknown.".into()))?,
+            used: self.used,
+            allowed: self.allowed,
+            bounded: self.bounded,
+            held: self.held,
+            revision: self.revision,
+            return_task_id: self.return_task_id,
+        })
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -205,7 +221,7 @@ fn refresh_markers(db: &Connection, id: &str) -> Result<()> {
 }
 
 pub(super) fn hold(db: &Connection, root_id: Option<&str>, wake: &str) -> Result<()> {
-    let (key, title, reopen) = if let Some(id) = root_id {
+    if let Some(id) = root_id {
         let changed = db.execute(
             "UPDATE roots SET held=1,revision=revision+1 WHERE id=? AND held=0",
             [id],
@@ -213,31 +229,41 @@ pub(super) fn hold(db: &Connection, root_id: Option<&str>, wake: &str) -> Result
         if changed {
             refresh_markers(db, id)?;
         }
-        (
-            format!("run_limit:{id}"),
-            "Work paused at the run limit.",
-            changed,
-        )
-    } else {
-        let cause:Option<i64>=db.query_row(
-            "SELECT coalesce((SELECT min(id) FROM wake_causes WHERE wakeup_id=?1 AND state='pending'
-             AND root_id IS NULL),cause_id) FROM wakeups WHERE id=?1",[wake],|r|r.get(0),
-        )?;
-        (
+        let view = root(db, id)?;
+        let title = if view.used == view.allowed - 1 {
             format!(
-                "unknown_start:{}",
-                cause.map_or_else(|| wake.to_owned(), |id| id.to_string())
-            ),
-            "Work paused because its start could not be verified.",
-            false,
-        )
-    };
+                "{} of {} runs used. One is saved for the final answer.",
+                view.used, view.allowed
+            )
+        } else {
+            format!("Work paused after {} runs.", view.used)
+        };
+        db.execute("INSERT INTO inbox_items(id,cause_key,kind,source,title,body,agent_id,task_id,created_at,updated_at,root_id,root_revision)
+          SELECT ?1,'run_limit:'||r.id,'run_limit','system',?2,
+              coalesce((SELECT 'Task '||number||': '||title||char(10) FROM tasks WHERE id=coalesce(w.task_id,r.return_task_id)),'')||'Continue allows 12 more runs.',
+              coalesce(w.agent_id,r.owner_agent_id),coalesce(w.task_id,r.return_task_id),?3,?3,r.id,r.revision
+          FROM roots r LEFT JOIN wakeups w ON w.id=?4 WHERE r.id=?5
+          ON CONFLICT(cause_key) DO UPDATE SET done_at=NULL,read_at=NULL,updated_at=excluded.updated_at,title=excluded.title,
+          body=excluded.body,agent_id=excluded.agent_id,task_id=excluded.task_id,root_revision=excluded.root_revision
+          WHERE inbox_items.root_revision IS NOT excluded.root_revision",
+          params![InboxItemId::new().as_str(),title,now_ms(),wake,id])?;
+        return Ok(());
+    }
+    let cause: Option<i64> = db.query_row(
+        "SELECT coalesce((SELECT min(id) FROM wake_causes WHERE wakeup_id=?1 AND state='pending'
+             AND root_id IS NULL),cause_id) FROM wakeups WHERE id=?1",
+        [wake],
+        |r| r.get(0),
+    )?;
+    let key = format!(
+        "unknown_start:{}",
+        cause.map_or_else(|| wake.to_owned(), |id| id.to_string())
+    );
     db.execute(
         "INSERT INTO inbox_items(id,cause_key,kind,source,title,agent_id,task_id,created_at,updated_at)
         SELECT ?1,?2,'note','system',?3,agent_id,task_id,?4,?4 FROM wakeups WHERE id=?5
-        ON CONFLICT(cause_key) DO UPDATE SET done_at=NULL,read_at=NULL,updated_at=excluded.updated_at
-         WHERE ?6 AND inbox_items.done_at IS NOT NULL",
-        params![InboxItemId::new().as_str(),key,title,now_ms(),wake,reopen],
+        ON CONFLICT(cause_key) DO NOTHING",
+        params![InboxItemId::new().as_str(),key,"Work paused because its start could not be verified.",now_ms(),wake],
     )?;
     Ok(())
 }
@@ -265,49 +291,100 @@ impl CompanyDb {
         root(&self.conn(), id)
     }
 
-    /// Future work tools must use this same update inside the transaction accepting work.
+    pub fn take_root_updates(
+        &self,
+    ) -> Result<Vec<(zerohead_core::RootView, Option<zerohead_core::InboxItem>)>> {
+        let mut conn = self.conn();
+        if !conn
+            .prepare_cached("SELECT 1 FROM changed_roots LIMIT 1")?
+            .exists([])?
+        {
+            return Ok(vec![]);
+        }
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let ids = tx
+            .prepare("DELETE FROM changed_roots RETURNING id")?
+            .query_map([], |r| r.get::<_, String>(0))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        let mut updates = Vec::new();
+        for id in ids {
+            updates.push((
+                root(&tx, &id)?.view()?,
+                tx.query_row(
+                    "SELECT * FROM inbox_items WHERE cause_key=?",
+                    [format!("run_limit:{id}")],
+                    super::inbox::inbox_item_from_row,
+                )
+                .optional()?,
+            ));
+        }
+        tx.commit()?;
+        Ok(updates)
+    }
+
     pub fn bound_run_root(&self, id: &str) -> Result<RunRoot> {
         let mut conn = self.conn();
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let changed = tx.execute(
-            "UPDATE roots SET bounded=1,revision=revision+1
-             WHERE id=? AND bounded=0",
-            [id],
-        )?;
-        if changed == 1 {
-            let view = root(&tx, id)?;
-            if view.used >= view.allowed - 1 {
-                // A bound may be applied during a run, before its next input exists.
-                let wake:Option<String>=tx.query_row(
-                    "SELECT id FROM wakeups WHERE root_id=? ORDER BY status='pending' DESC,id LIMIT 1",
-                    [id],|r|r.get(0),
-                ).optional()?;
-                hold(&tx, Some(id), wake.as_deref().unwrap_or_default())?;
-            } else {
-                refresh_markers(&tx, id)?;
-            }
-        }
-        let view = root(&tx, id)?;
+        let view = match bound_in(&tx, id)? {
+            Ok(view) | Err(view) => view,
+        };
         tx.commit()?;
         Ok(view)
     }
+}
 
+/// Call before writing any work. On an inner Err commit only the hold and
+/// refuse the work. An outer Err rolls back the entire transaction.
+pub(super) fn bound_in(
+    tx: &rusqlite::Transaction<'_>,
+    id: &str,
+) -> Result<std::result::Result<RunRoot, RunRoot>> {
+    let changed = tx.execute(
+        "UPDATE roots SET bounded=1,revision=revision+1
+             WHERE id=? AND bounded=0",
+        [id],
+    )?;
+    let view = root(tx, id)?;
+    if view.held || view.used >= view.allowed - 1 {
+        // A bound may be applied during a run, before its next input exists.
+        let wake: Option<String> = tx
+            .query_row(
+                "SELECT wakeup_id FROM wake_causes WHERE root_id=?
+             ORDER BY state='pending' DESC,id DESC LIMIT 1",
+                [id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        hold(tx, Some(id), wake.as_deref().unwrap_or_default())?;
+        return Ok(Err(root(tx, id)?));
+    } else if changed == 1 {
+        refresh_markers(tx, id)?;
+    }
+    Ok(Ok(view))
+}
+
+impl CompanyDb {
     pub fn extend_run_root(&self, id: &str, revision: i64, request: &str) -> Result<RunRoot> {
-        if request.trim().is_empty() {
+        if request.trim().is_empty() || request.len() > 128 {
             return Err(StoreError::Invalid("Missing request ID.".into()));
         }
         let mut conn = self.conn();
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         if let Some(prior) = tx
             .query_row(
-                "SELECT from_revision FROM root_extensions WHERE root_id=? AND request_id=?",
+                "SELECT from_revision,response FROM root_extensions WHERE root_id=? AND request_id=?",
                 params![id, request],
-                |r| r.get::<_, i64>(0),
+                |r| Ok((r.get::<_, i64>(0)?,r.get::<_,Option<String>>(1)?)),
             )
             .optional()?
         {
-            if prior == revision {
-                return root(&tx, id);
+            if prior.0 == revision {
+                return match prior.1 {
+                    Some(response)=>serde_json::from_str(&response).map_err(|_| {
+                        StoreError::Conflict("Could not read the previous answer.".into())
+                    }),
+                    None=>root(&tx,id)
+                };
             }
             return Err(StoreError::Conflict("Request already used.".into()));
         }
@@ -321,17 +398,53 @@ impl CompanyDb {
                 "The run limit changed or is not on hold.".into(),
             ));
         }
+        let view = root(&tx, id)?;
         tx.execute(
-            "INSERT INTO root_extensions VALUES(?,?,?)",
-            params![id, request, revision],
+            "INSERT INTO root_extensions VALUES(?,?,?,?)",
+            params![id, request, revision, serde_json::json!(view).to_string()],
         )?;
         tx.execute(
             "UPDATE inbox_items SET done_at=?1,read_at=?1,updated_at=?1 WHERE cause_key=?2",
             params![now_ms(), format!("run_limit:{id}")],
         )?;
         refresh_markers(&tx, id)?;
-        let view = root(&tx, id)?;
         tx.commit()?;
         Ok(view)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::company::tests::{company_db, new_agent};
+
+    #[test]
+    fn a_hold_and_its_receipt_survive_reopening_without_creating_work() {
+        let (dir, db) = company_db();
+        let agent = db.create_agent(new_agent("Ada", None)).unwrap();
+        db.request_owner_run(&agent.id, None).unwrap();
+        let root: String = db
+            .conn()
+            .query_row("SELECT id FROM roots", [], |r| r.get(0))
+            .unwrap();
+        db.conn().execute("UPDATE roots SET used=12", []).unwrap();
+        let held = db.bound_run_root(&root).unwrap();
+        drop(db);
+        let db = CompanyDb::open(dir.path()).unwrap();
+        assert!(db.ready_wakeups().unwrap().is_empty());
+        assert!(
+            db.extend_run_root(&root, held.revision - 1, "stale")
+                .is_err()
+        );
+        let receipt = db.extend_run_root(&root, held.revision, "ok").unwrap();
+        assert_eq!(receipt.allowed, 24);
+        drop(db);
+        let db = CompanyDb::open(dir.path()).unwrap();
+        assert_eq!(
+            db.extend_run_root(&root, held.revision, "ok").unwrap(),
+            receipt
+        );
+        assert_eq!(db.ready_wakeups().unwrap().len(), 1);
+        assert_eq!(db.list_inbox_items(false, now_ms()).unwrap().needs_count, 0);
     }
 }

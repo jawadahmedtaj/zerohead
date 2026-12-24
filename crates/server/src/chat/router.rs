@@ -117,6 +117,7 @@ fn kind_label(kind: InboxItemKind) -> &'static str {
         InboxItemKind::Note => "Note",
         InboxItemKind::SkillProposal => "Skill proposal",
         InboxItemKind::SpendAnomaly => "Spend spike",
+        InboxItemKind::RunLimit => "Run limit",
     }
 }
 
@@ -161,6 +162,7 @@ pub(crate) fn should_mirror_inbox_item(
         | InboxItemKind::FailedRun
         | InboxItemKind::ExpiredAccount
         | InboxItemKind::SkillProposal
+        | InboxItemKind::RunLimit
         | InboxItemKind::SpendAnomaly => true,
     }
 }
@@ -243,6 +245,7 @@ pub(crate) fn format_inbox_outbound(
     };
 
     match item.kind {
+        InboxItemKind::RunLimit => text.push_str("\n\nOpen Inbox in zerohead to continue."),
         InboxItemKind::Approval => {
             let approval = item
                 .approval_id
@@ -252,7 +255,9 @@ pub(crate) fn format_inbox_outbound(
                 .as_ref()
                 .is_some_and(|a| a.kind.eq_ignore_ascii_case(DELETE_AGENT_KIND));
 
-            if approval
+            if approval.as_ref().is_none_or(changes_automation) {
+                text.push_str("\n\nReview this change in zerohead.");
+            } else if approval
                 .as_ref()
                 .is_some_and(|a| a.kind == zerohead_core::TRACKER_WRITE_KIND)
             {
@@ -382,6 +387,14 @@ pub(crate) fn format_inbox_outbound(
     };
 
     (final_text, buttons)
+}
+
+fn changes_automation(approval: &Approval) -> bool {
+    approval.kind == zerohead_core::AUTOMATION_CHANGE_KIND
+        || approval
+            .hire
+            .as_ref()
+            .is_some_and(|hire| hire.heartbeat_interval_s.is_some())
 }
 
 fn approval_target_agent_name(approval: &Approval) -> Option<String> {
@@ -608,13 +621,12 @@ pub(crate) fn handle_inbound_callback(
             } else {
                 ApprovalDecision::Rejected
             };
-            if state
-                .engine
-                .get_approval(&stored.company_id, &approval_id)
-                .is_ok_and(|a| a.kind == zerohead_core::TRACKER_WRITE_KIND)
-            {
+            let current = state.engine.get_approval(&stored.company_id, &approval_id);
+            if current.as_ref().map_or(true, |a| {
+                changes_automation(a) || a.kind == zerohead_core::TRACKER_WRITE_KIND
+            }) {
                 return Ok(Some(CallbackOutcome {
-                    toast: "Review the tracker write in zerohead.".into(),
+                    toast: "Review this change in zerohead.".into(),
                     edit_text: None,
                     follow_up: None,
                     follow_up_link_task: None,
@@ -622,7 +634,7 @@ pub(crate) fn handle_inbound_callback(
             }
             // Defense-in-depth: never allow one-tap callback to approve delete_agent.
             if decision == ApprovalDecision::Approved
-                && let Ok(ap) = state.engine.get_approval(&stored.company_id, &approval_id)
+                && let Ok(ap) = current
                 && ap.kind.eq_ignore_ascii_case(DELETE_AGENT_KIND)
             {
                 return Ok(Some(CallbackOutcome {
@@ -1245,6 +1257,12 @@ pub(crate) fn handle_reply_to_delivery(
             return Ok(plain_reply(
                 "Voice replies cannot confirm approvals. Type the confirmation or tap the button instead."
                     .into(),
+                Some(reply_msg_id.to_owned()),
+            ));
+        }
+        if changes_automation(&ap) {
+            return Ok(plain_reply(
+                "Review this change in zerohead.".into(),
                 Some(reply_msg_id.to_owned()),
             ));
         }

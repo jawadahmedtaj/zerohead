@@ -98,10 +98,24 @@ impl CompanyDb {
 
     /// Like [`Self::create_trigger`], recording `actor` in the activity log.
     pub fn create_trigger_by(&self, actor: &Actor, new: NewTrigger, now: i64) -> Result<Trigger> {
-        check_caps(new.per_hour, new.per_day)?;
-        let id = TriggerId::new();
+        if matches!(actor, Actor::Agent(_)) {
+            return Err(super::automation::needs_owner());
+        }
         let mut conn = self.conn();
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let result = Self::create_trigger_in(&tx, actor, new, now)?;
+        tx.commit()?;
+        Ok(result)
+    }
+
+    pub(super) fn create_trigger_in(
+        tx: &Transaction<'_>,
+        actor: &Actor,
+        new: NewTrigger,
+        now: i64,
+    ) -> Result<Trigger> {
+        check_caps(new.per_hour, new.per_day)?;
+        let id = TriggerId::new();
         tx.execute(
             "INSERT INTO triggers (id, connector_id, slug, name, composio_trigger_id, config, rule,
                  agent_id, template, per_hour, per_day, resume, created_at, updated_at)
@@ -123,7 +137,7 @@ impl CompanyDb {
             ],
         )?;
         insert_activity(
-            &tx,
+            tx,
             actor,
             "trigger.created",
             "trigger",
@@ -131,9 +145,7 @@ impl CompanyDb {
             serde_json::json!({"slug": new.slug, "rule": new.rule}),
             now,
         )?;
-        let trigger = view(&tx, &id, now)?;
-        tx.commit()?;
-        Ok(trigger)
+        view(tx, &id, now)
     }
 
     /// Triggers, the first made first; only one connector's when `connector_id` is given.
@@ -184,7 +196,38 @@ impl CompanyDb {
     ) -> Result<Trigger> {
         let mut conn = self.conn();
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let row = stored(&tx, id)?;
+        if let Actor::Agent(caller) = actor {
+            if patch.paused.is_none()
+                || patch.release
+                || patch.rule.is_some()
+                || patch.agent_id.is_some()
+                || patch.template.is_some()
+                || patch.per_hour.is_some()
+                || patch.per_day.is_some()
+                || patch.resume.is_some()
+            {
+                return Err(super::automation::needs_owner());
+            }
+            super::automation::check_trigger(&tx, caller, &view(&tx, id, now)?)?;
+            if patch.paused == Some(false)
+                && !super::automation::authorized(&tx, id.as_str(), true)?
+            {
+                return Err(super::automation::needs_owner());
+            }
+        }
+        let result = Self::update_trigger_in(&tx, actor, id, patch, now)?;
+        tx.commit()?;
+        Ok(result)
+    }
+
+    pub(super) fn update_trigger_in(
+        tx: &Transaction<'_>,
+        actor: &Actor,
+        id: &TriggerId,
+        patch: TriggerPatch,
+        now: i64,
+    ) -> Result<Trigger> {
+        let row = stored(tx, id)?;
         let per_hour = patch.per_hour.unwrap_or(row.per_hour);
         let per_day = patch.per_day.unwrap_or(row.per_day);
         check_caps(per_hour, per_day)?;
@@ -221,8 +264,11 @@ impl CompanyDb {
                 now,
             ],
         )?;
+        if !paused || !matches!(actor, Actor::Agent(_)) {
+            tx.execute("UPDATE triggers SET authorized=1 WHERE id=?", [id.as_str()])?;
+        }
         insert_activity(
-            &tx,
+            tx,
             actor,
             if patch.release {
                 "trigger.released"
@@ -234,9 +280,7 @@ impl CompanyDb {
             serde_json::json!({"paused": paused, "rule": rule, "per_hour": per_hour, "per_day": per_day}),
             now,
         )?;
-        let trigger = view(&tx, id, now)?;
-        tx.commit()?;
-        Ok(trigger)
+        view(tx, id, now)
     }
 
     pub fn delete_trigger(&self, id: &TriggerId, now: i64) -> Result<()> {
@@ -247,6 +291,9 @@ impl CompanyDb {
     pub fn delete_trigger_by(&self, actor: &Actor, id: &TriggerId, now: i64) -> Result<()> {
         let mut conn = self.conn();
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        if let Actor::Agent(caller) = actor {
+            super::automation::check_trigger(&tx, caller, &view(&tx, id, now)?)?;
+        }
         let removed = tx.execute("DELETE FROM triggers WHERE id = ?1", [id.as_str()])?;
         if removed == 0 {
             return Err(StoreError::NotFound(format!("trigger {id}")));
@@ -393,7 +440,7 @@ impl CompanyDb {
         };
 
         let row = stored(&tx, &trigger_id)?;
-        if row.paused {
+        if row.paused || !super::automation::authorized(&tx, trigger_id.as_str(), true)? {
             tx.commit()?;
             return Ok(TriggerRecord::Paused);
         }
@@ -772,7 +819,7 @@ fn insert_event(
     Ok(event)
 }
 
-fn check_caps(per_hour: u32, per_day: u32) -> Result<()> {
+pub(super) fn check_caps(per_hour: u32, per_day: u32) -> Result<()> {
     let max = zerohead_core::TRIGGER_MAX_PER_DAY;
     if per_day > max || per_hour > max {
         return Err(StoreError::Conflict(format!(
@@ -828,7 +875,7 @@ fn stored(conn: &Connection, id: &TriggerId) -> Result<StoredRow> {
 
 /// The trigger as clients see it at `now`: a hold that resumes by itself is shown only while its
 /// window is still full, and the open task only while it is open.
-fn view(conn: &Connection, id: &TriggerId, now: i64) -> Result<Trigger> {
+pub(super) fn view(conn: &Connection, id: &TriggerId, now: i64) -> Result<Trigger> {
     let row = stored(conn, id)?;
     let (hour, day, whole_day) = counts(conn, &row, now)?;
     let ceiling = zerohead_core::TRIGGER_MAX_PER_DAY;

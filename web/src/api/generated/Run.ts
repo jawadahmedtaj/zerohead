@@ -2,12 +2,16 @@
 import type { AdapterKind } from "./AdapterKind";
 import type { AgentId } from "./AgentId";
 import type { FallbackReason } from "./FallbackReason";
+import type { Origin } from "./Origin";
+import type { Purpose } from "./Purpose";
+import type { RateClass } from "./RateClass";
+import type { RootId } from "./RootId";
 import type { RunId } from "./RunId";
 import type { RunModelSource } from "./RunModelSource";
 import type { RunStatus } from "./RunStatus";
 import type { TaskId } from "./TaskId";
 
-export type Run = { id: RunId, agent_id: AgentId, task_id: TaskId | null, status: RunStatus, started_at: number | null, finished_at: number | null, exit_code: number | null, error: string | null, session_id: string | null, result_text: string | null, input_tokens: number | null, output_tokens: number | null, 
+export type Run = { id: RunId, root_id?: RootId, origin?: Origin, purpose?: Purpose, rate_class?: RateClass, agent_id: AgentId, task_id: TaskId | null, status: RunStatus, started_at: number | null, finished_at: number | null, exit_code: number | null, error: string | null, session_id: string | null, result_text: string | null, input_tokens: number | null, output_tokens: number | null, 
 /**
  * Cost in units of $0.0000001. `null` when the price is unknown.
  */

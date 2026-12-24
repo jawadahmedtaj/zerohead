@@ -915,6 +915,16 @@ fn inbox_summary(
             (_, InboxItemKind::InReview) if item.read_at.is_none() => {
                 to_read += 1;
             }
+            (_, InboxItemKind::RunLimit) => {
+                alerts.push(Alert {
+                    id: format!("limit:{}:{}", item.id, item.updated_at),
+                    notice: Notice {
+                        title: "Run limit reached".into(),
+                        body: clip(&format!("{agent_name}: {}", item.title), 200),
+                        navigate: "/inbox".into(),
+                    },
+                });
+            }
             (_, InboxItemKind::SpendAnomaly) => {
                 if item.read_at.is_none() {
                     to_read += 1;

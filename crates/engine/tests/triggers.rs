@@ -873,7 +873,7 @@ async fn trigger_mutations_record_actor_and_scoped_event_queries_filter_strictly
     let agent_trigger = rig
         .engine
         .create_trigger_by(
-            &actor,
+            &zerohead_core::Actor::User,
             &rig.company.id,
             NewTrigger {
                 connector_id: rig.connector.clone(),
@@ -962,7 +962,11 @@ async fn trigger_mutations_record_actor_and_scoped_event_queries_filter_strictly
         find("trigger.created", owner_trigger.id.as_str()).actor,
         zerohead_core::Actor::User
     );
-    for action in ["trigger.created", "trigger.updated", "trigger.deleted"] {
+    assert_eq!(
+        find("trigger.created", agent_trigger.id.as_str()).actor,
+        zerohead_core::Actor::User
+    );
+    for action in ["trigger.updated", "trigger.deleted"] {
         assert_eq!(
             find(action, agent_trigger.id.as_str()).actor,
             actor,

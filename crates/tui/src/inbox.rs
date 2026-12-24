@@ -72,6 +72,11 @@ pub struct InboxState {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum InboxCall {
+    Continue {
+        company_id: CompanyId,
+        root_id: zerohead_core::RootId,
+        revision: i64,
+    },
     List {
         company_id: CompanyId,
     },
@@ -99,6 +104,7 @@ pub enum InboxCall {
 
 #[derive(Debug, Clone)]
 pub enum InboxResult {
+    Continued(Result<zerohead_core::RootView, String>),
     Listed(Result<InboxListResult, String>),
     MarkedRead(Result<InboxMarkReadResult, String>),
     MarkedAllRead(Result<InboxMarkAllReadResult, String>),
@@ -114,6 +120,24 @@ pub enum InboxEffect {
 
 pub async fn execute(client: &RpcClient, call: InboxCall) -> InboxResult {
     match call {
+        InboxCall::Continue {
+            company_id,
+            root_id,
+            revision,
+        } => InboxResult::Continued(
+            client
+                .call(
+                    "roots.continue",
+                    &zerohead_core::RootsContinueParams {
+                        company_id,
+                        request_id: format!("continue:{revision}"),
+                        root_id,
+                        expected_revision: revision,
+                    },
+                )
+                .await
+                .map_err(crate::format_tui_error),
+        ),
         InboxCall::List { company_id } => InboxResult::Listed(
             client
                 .call::<_, InboxListResult>(
@@ -235,6 +259,7 @@ pub fn kind_label(kind: InboxItemKind) -> &'static str {
         InboxItemKind::ExpiredAccount => "Account expired",
         InboxItemKind::SkillProposal => "Skill proposal",
         InboxItemKind::SpendAnomaly => "Spend spike",
+        InboxItemKind::RunLimit => "Run limit",
     }
 }
 
@@ -267,12 +292,26 @@ impl InboxState {
 
     pub fn apply(&mut self, result: InboxResult, company_id: Option<&CompanyId>) -> Vec<InboxCall> {
         match result {
+            InboxResult::Continued(result) => {
+                self.busy = false;
+                self.notice = Some(match result {
+                    Ok(_) => "Allowed 12 more runs.".into(),
+                    Err(message) => message,
+                });
+                company_id
+                    .map(|c| self.request_or_queue_list(c))
+                    .unwrap_or_default()
+            }
             InboxResult::Listed(res) => {
                 self.loading = false;
                 let need_follow_up = std::mem::take(&mut self.pending_refresh);
                 match res {
                     Ok(list) => {
-                        self.items = list.items;
+                        self.items = list
+                            .items
+                            .into_iter()
+                            .filter(|i| i.kind != InboxItemKind::RunLimit || i.done_at.is_none())
+                            .collect();
                         self.unread_count = list.unread_count;
                         self.needs_count = list.needs_count;
                         self.loaded = true;
@@ -553,6 +592,25 @@ impl InboxState {
                 self.detail_scroll = self.detail_scroll.saturating_sub(6);
                 Some(InboxEffect::Handled)
             }
+            KeyCode::Char('c') if api_level >= zerohead_core::RUN_LIMIT_API_LEVEL => {
+                if !self.busy
+                    && let Some(item) = ordered.get(self.index)
+                    && item.kind == InboxItemKind::RunLimit
+                    && item.done_at.is_none()
+                    && let (Some(root_id), Some(revision)) =
+                        (item.root_id.clone(), item.root_revision)
+                {
+                    self.latch = Some(key.code);
+                    self.busy = true;
+                    self.error = None;
+                    return Some(InboxEffect::Calls(vec![InboxCall::Continue {
+                        company_id: company_id.clone(),
+                        root_id,
+                        revision,
+                    }]));
+                }
+                Some(InboxEffect::Handled)
+            }
             KeyCode::Char('r') => {
                 if self.busy {
                     return Some(InboxEffect::Handled);
@@ -701,6 +759,11 @@ fn resolve_inbox_body(app: &AppState, item: &InboxItem) -> ResolvedInboxBody {
         return ResolvedInboxBody::Ordinary(item.body.clone());
     }
     if let Some(approval) = lookup_authoritative_approval(app, item) {
+        if app.api_level >= zerohead_core::RUN_LIMIT_API_LEVEL
+            && approval.kind == zerohead_core::AUTOMATION_CHANGE_KIND
+        {
+            return ResolvedInboxBody::Ordinary(approval.details.clone());
+        }
         if approval.kind == zerohead_core::TRACKER_WRITE_KIND {
             if let Some(req) = crate::trackers::tracker_write_from_approval(approval) {
                 let known = app.company_data.known_agents();
@@ -739,6 +802,11 @@ pub fn keybar(app: &AppState) -> String {
     }
     let ordered = ordered_items(&app.inbox.items);
     let selected = ordered.get(app.inbox.index.min(ordered.len().saturating_sub(1)));
+    if app.api_level >= zerohead_core::RUN_LIMIT_API_LEVEL
+        && selected.is_some_and(|i| i.kind == InboxItemKind::RunLimit && i.done_at.is_none())
+    {
+        return "j/k Move  c Continue (12 more runs)  f Refresh".into();
+    }
     let (selected_truncated, selected_expanded) = match selected {
         Some(item) => {
             let names = entity_names_from_app(app);
@@ -927,6 +995,11 @@ pub fn render(frame: &mut Frame, area: Rect, app: &AppState, now_ms: i64, palett
             ago_words(item.updated_at, now_ms)
         );
         right.push(muted_line(&meta, palette));
+        if item.kind == InboxItemKind::RunLimit
+            && app.api_level >= zerohead_core::RUN_LIMIT_API_LEVEL
+        {
+            right.push(bold("[c] Continue for 12 more runs", palette));
+        }
         right.push(Line::raw(""));
         if !display_body.trim().is_empty() {
             let expanded = app.inbox.expanded_id.as_ref() == Some(&item.id);
@@ -1494,6 +1567,8 @@ mod tests {
         done_at: Option<i64>,
     ) -> InboxItem {
         InboxItem {
+            root_id: None,
+            root_revision: None,
             id: InboxItemId::from(id),
             kind,
             source: InboxItemSource::Agent,
@@ -1564,6 +1639,33 @@ mod tests {
                 company_id: c,
                 item_id: InboxItemId::from("note-1"),
             }]))
+        );
+    }
+
+    #[test]
+    fn continue_releases_only_the_selected_hold_on_supported_servers() {
+        let mut st = InboxState::default();
+        let c = CompanyId::from("company");
+        let mut limit = item("limit", InboxItemKind::RunLimit, None, None);
+        limit.root_id = Some(zerohead_core::RootId::from("start"));
+        limit.root_revision = Some(12);
+        st.items.push(limit);
+        assert!(!matches!(
+            st.on_key(key(KeyCode::Char('c')), &c, 70),
+            Some(InboxEffect::Calls(_))
+        ));
+        let action = st.on_key(key(KeyCode::Char('c')), &c, 71);
+        assert_eq!(
+            action,
+            Some(InboxEffect::Calls(vec![InboxCall::Continue {
+                company_id: c.clone(),
+                root_id: zerohead_core::RootId::from("start"),
+                revision: 12
+            }]))
+        );
+        assert_eq!(
+            st.on_key(key(KeyCode::Char('c')), &c, 71),
+            Some(InboxEffect::Handled)
         );
     }
 

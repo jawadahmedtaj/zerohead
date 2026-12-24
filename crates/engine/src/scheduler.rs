@@ -82,6 +82,15 @@ impl Engine {
         self.routines_after_start(now_ms())?;
         for company in self.inner.store.list_companies()? {
             let db = self.inner.store.company(&company.id)?;
+            for id in db.interrupted_automations()? {
+                self.finish_approval(
+                    &company.id,
+                    &id,
+                    zerohead_core::ApprovalDecision::Approved,
+                    None,
+                    Some(zerohead_store::Provisioned::Interrupted),
+                )?;
+            }
             self.kill_orphaned_processes(&db);
             self.kill_orphaned_runtimes(&db);
             // A run lost in a crash may have spent money without reporting it. It is charged
@@ -229,18 +238,51 @@ impl Engine {
             Err(error) => return (planned, Some(error.into())),
         };
         for company in companies {
-            if free == 0 {
-                break;
-            }
             let db = match self.inner.store.company(&company.id) {
                 Ok(db) => db,
                 Err(error) => return (planned, Some(error.into())),
             };
-            if let Err(error) = self.plan_company(&company.id, &db, now, &mut free, &mut planned) {
+            if free > 0
+                && let Err(error) =
+                    self.plan_company(&company.id, &db, now, &mut free, &mut planned)
+            {
                 return (planned, Some(error));
             }
+            self.publish_root_updates(&company.id, &db);
         }
         (planned, None)
+    }
+
+    fn publish_root_updates(&self, company: &CompanyId, db: &CompanyDb) {
+        match db.take_root_updates() {
+            Ok(updates) => {
+                for (root, item) in updates {
+                    self.publish(company, Event::RootUpdated { root });
+                    if let Some(item) = item {
+                        self.publish(
+                            company,
+                            Event::InboxUpdated {
+                                item: Box::new(item),
+                            },
+                        );
+                    }
+                }
+            }
+            Err(error) => tracing::warn!(%error,"Could not announce a run limit"),
+        }
+    }
+
+    pub fn continue_root(
+        &self,
+        p: zerohead_core::RootsContinueParams,
+    ) -> Result<zerohead_core::RootView> {
+        let db = self.inner.store.company(&p.company_id)?;
+        let view = db
+            .extend_run_root(p.root_id.as_str(), p.expected_revision, &p.request_id)?
+            .view()?;
+        self.publish_root_updates(&p.company_id, &db);
+        self.inner.wake_scheduler.notify_one();
+        Ok(view)
     }
 
     fn plan_company(

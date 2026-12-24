@@ -2283,6 +2283,10 @@ mod tests {
             fallback_reason: None,
             fallback_index: None,
             worktree_branch: None,
+            root_id: None,
+            origin: None,
+            purpose: None,
+            rate_class: None,
             created_at: BASE,
             updated_at: BASE + MIN,
         }
