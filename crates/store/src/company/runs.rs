@@ -9,6 +9,7 @@ use zerohead_core::{
 
 use super::CompanyDb;
 use super::tasks::checkout;
+use super::wakeups::{self, Eligibility};
 use crate::db::{bad_value, get_enum, get_id, get_opt_id};
 use crate::{Result, StoreError};
 
@@ -76,17 +77,14 @@ impl CompanyDb {
         task_id: Option<&TaskId>,
         reason: WakeReason,
     ) -> Result<bool> {
-        let added = self.conn().execute(
-            super::tasks::INSERT_WAKEUP,
-            params![
-                WakeupId::new().as_str(),
-                agent_id.as_str(),
-                task_id.map(TaskId::as_str),
-                enum_str(&reason),
-                now_ms(),
-            ],
-        )?;
-        Ok(added == 1)
+        Ok(wakeups::insert(
+            &self.conn(),
+            agent_id,
+            task_id,
+            reason,
+            now_ms(),
+            Eligibility::Live,
+        )?)
     }
 
     pub fn request_run_by(
@@ -978,19 +976,47 @@ mod tests {
     }
 
     #[test]
-    fn a_claimed_wakeup_no_longer_collapses_new_ones() {
+    fn a_claimed_wakeup_and_a_pending_one_are_cancelled_separately() {
         let (_dir, db) = company_db();
         let agent = db.create_agent(new_agent("A", None)).unwrap();
         let task = db.create_task(new_task("t", Some(&agent.id))).unwrap();
         db.add_wakeup(&agent.id, Some(&task.id), WakeReason::Assignment)
             .unwrap();
         let wakeup = db.pending_wakeups().unwrap().remove(0);
-        db.claim_wakeup(&wakeup).unwrap().unwrap();
+        let run = db.claim_wakeup(&wakeup).unwrap().unwrap();
         assert!(
             db.add_wakeup(&agent.id, Some(&task.id), WakeReason::Comment)
                 .unwrap()
         );
-        assert_eq!(db.pending_wakeups().unwrap().len(), 1);
+        let pending = db.pending_wakeups().unwrap();
+        assert_eq!(pending.len(), 1);
+        assert_ne!(pending[0].id, wakeup.id);
+        assert_eq!(
+            db.get_wakeup(&wakeup.id).unwrap().status,
+            WakeupStatus::Claimed
+        );
+        db.finish_run(&run.id, finish(RunStatus::Cancelled))
+            .unwrap();
+        assert_eq!(
+            db.get_wakeup(&wakeup.id).unwrap().status,
+            WakeupStatus::Done
+        );
+        assert_eq!(db.pending_wakeups().unwrap(), pending);
+
+        db.update_task_with_side_effects(
+            &task.id,
+            crate::TaskPatch {
+                status: Some(TaskStatus::Cancelled),
+                ..Default::default()
+            },
+            &zerohead_core::Actor::User,
+        )
+        .unwrap();
+        assert_eq!(
+            db.get_wakeup(&pending[0].id).unwrap().status,
+            WakeupStatus::Done
+        );
+        assert!(db.pending_wakeups().unwrap().is_empty());
     }
 
     #[test]
