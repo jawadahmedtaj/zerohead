@@ -9,7 +9,16 @@ import { defineConfig } from "vite";
  */
 export default defineConfig({
   root: fileURLToPath(new URL("../..", import.meta.url)),
-  plugins: [react(), tailwindcss()],
+  plugins: [
+    react(),
+    tailwindcss(),
+    {
+      // Vite puts the styles in the page while it serves, which the hosted policy forbids.
+      name: "no-policy-by-hand",
+      apply: "serve",
+      transformIndexHtml: (html) => html.replace(/<meta http-equiv="Content-Security-Policy"[^>]*>/, ""),
+    },
+  ],
   define: { __ZEROHEAD_HOSTED__: "true" },
   build: { rollupOptions: { input: fileURLToPath(new URL("index.html", import.meta.url)) } },
   server: { fs: { allow: [fileURLToPath(new URL("../../..", import.meta.url))] } },
