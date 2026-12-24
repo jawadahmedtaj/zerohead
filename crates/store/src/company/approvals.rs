@@ -54,6 +54,7 @@ pub struct HireDecision<'a> {
 
 /// What deciding an approval did besides the decision.
 pub struct Decided {
+    pub automation: Option<zerohead_core::Event>,
     pub approval: Approval,
     /// A hire approved: the agent made and its introduction task.
     pub hired: Option<(Agent, Task)>,
@@ -291,6 +292,13 @@ impl CompanyDb {
     /// Inserts a pending approval. At most five may wait per agent. When `task_id` names this
     /// run's task and that task is open and not already blocked, the task becomes `blocked`.
     pub fn request_approval(&self, request: &ApprovalRequest) -> Result<Approval> {
+        if request
+            .kind
+            .trim()
+            .eq_ignore_ascii_case(zerohead_core::AUTOMATION_CHANGE_KIND)
+        {
+            return Err(super::automation::needs_owner());
+        }
         Ok(self.insert_approval(request, None, None)?.0)
     }
 
@@ -320,15 +328,25 @@ impl CompanyDb {
         // `paused: true` on the request starts the hire paused even under hire-without-approval
         // (`plan/49`, API level 51); without it the hire is made active.
         let paused = hire.paused.unwrap_or(false);
+        let mut hire = hire.clone();
+        let interval = hire.heartbeat_interval_s.take();
         let made = insert_hire(
             &tx,
             asker,
             run,
-            hire,
+            &hire,
             intro_title,
             intro_description,
             paused,
         )?;
+        if let Some(seconds) = interval {
+            super::automation::request_in(
+                &tx,
+                asker,
+                run,
+                super::AutomationEdit::Heartbeat(made.0.id.clone(), seconds),
+            )?;
+        }
         super::tasks::insert_activity(
             &tx,
             &Actor::Agent(asker.clone()),
@@ -432,10 +450,22 @@ impl CompanyDb {
         hire: Option<&HireRequest>,
         delete: Option<(&AgentId, i64)>,
     ) -> Result<(Approval, bool)> {
-        let now = now_ms();
-        let id = ApprovalId::new();
         let mut conn = self.conn();
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let inserted = Self::insert_approval_in(&tx, request, external, hire, delete)?;
+        tx.commit()?;
+        Ok(inserted)
+    }
+
+    pub(super) fn insert_approval_in(
+        tx: &rusqlite::Transaction<'_>,
+        request: &ApprovalRequest,
+        external: Option<&ExternalRequest>,
+        hire: Option<&HireRequest>,
+        delete: Option<(&AgentId, i64)>,
+    ) -> Result<(Approval, bool)> {
+        let now = now_ms();
+        let id = ApprovalId::new();
         if let Some(external) = external {
             let existing = tx
                 .query_row(
@@ -467,10 +497,10 @@ impl CompanyDb {
             }
         }
         if let Some(hire) = hire {
-            if let Some(refusal) = hirer_refusal(&tx, &request.agent_id)? {
+            if let Some(refusal) = hirer_refusal(tx, &request.agent_id)? {
                 return Err(StoreError::Conflict(refusal));
             }
-            if let Some(invalid) = hire_setting_error(&tx, &request.agent_id, hire)? {
+            if let Some(invalid) = hire_setting_error(tx, &request.agent_id, hire)? {
                 return Err(StoreError::Invalid(invalid));
             }
         }
@@ -481,12 +511,12 @@ impl CompanyDb {
                     "You cannot ask to delete yourself.".into(),
                 ));
             }
-            let reach = reach(&tx, &request.agent_id)?;
-            let agent = super::read_agent_with_projects(&tx, target)?.filter(|a| reach.covers(a));
+            let reach = reach(tx, &request.agent_id)?;
+            let agent = super::read_agent_with_projects(tx, target)?.filter(|a| reach.covers(a));
             let Some(agent) = agent else {
                 return Err(StoreError::Invalid(format!(
                     "{} is not below you. {}",
-                    name_or_id(&tx, target),
+                    name_or_id(tx, target),
                     reach.agent_words()
                 )));
             };
@@ -612,8 +642,7 @@ impl CompanyDb {
             [id.as_str()],
             approval_from_row,
         )?;
-        super::inbox::record_approval_inbox(&tx, &approval, now)?;
-        tx.commit()?;
+        super::inbox::record_approval_inbox(tx, &approval, now)?;
         Ok((approval, true))
     }
 
@@ -742,6 +771,18 @@ impl CompanyDb {
         decided_by: &str,
         hire: Option<&HireDecision<'_>>,
     ) -> Result<Decided> {
+        self.decide_with_automation(id, decision, reason, decided_by, hire, None)
+    }
+
+    pub fn decide_with_automation(
+        &self,
+        id: &ApprovalId,
+        decision: ApprovalDecision,
+        reason: Option<&str>,
+        decided_by: &str,
+        hire: Option<&HireDecision<'_>>,
+        automation: Option<(super::routines::NextDue<'_>, Option<super::Provisioned>)>,
+    ) -> Result<Decided> {
         let now = now_ms();
         let mut conn = self.conn();
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -761,6 +802,17 @@ impl CompanyDb {
         }
         let mut status = decision.status();
         let mut reason = reason.map(str::to_owned);
+        let mut effect = None;
+        if current.kind == zerohead_core::AUTOMATION_CHANGE_KIND {
+            let (due, provision) = automation.ok_or_else(super::automation::needs_owner)?;
+            match super::automation::settle(&tx, &current, status, due, provision, now)? {
+                Ok(event) => effect = event,
+                Err(words) => {
+                    status = ApprovalStatus::Rejected;
+                    reason = Some(words);
+                }
+            }
+        }
         let mut hired = None;
         let mut hire_json = None;
         if let (Some(request), ApprovalStatus::Approved) = (&current.hire, status) {
@@ -920,6 +972,7 @@ impl CompanyDb {
         tx.commit()?;
         drop(conn);
         Ok(Decided {
+            automation: effect,
             approval: self.get_approval(id)?,
             hired,
             deleted,

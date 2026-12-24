@@ -637,7 +637,14 @@ impl CompanyDb {
     ) -> Result<Vec<ConnectorGrant>> {
         let mut conn = self.conn();
         let tx = conn.transaction()?;
-        let settings = super::company_settings(&tx)?;
+        Self::effective_grants_in(&tx, agent_id)
+    }
+
+    pub(super) fn effective_grants_in(
+        tx: &rusqlite::Transaction<'_>,
+        agent_id: Option<&AgentId>,
+    ) -> Result<Vec<ConnectorGrant>> {
+        let settings = super::company_settings(tx)?;
         let agents: Vec<(AgentId, Option<bool>)> = {
             let mut stmt = tx.prepare(
                 "SELECT id, use_all_connectors FROM agents

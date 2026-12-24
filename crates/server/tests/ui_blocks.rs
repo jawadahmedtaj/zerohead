@@ -396,6 +396,15 @@ async fn proposals_check_company_drift_and_claim_before_concurrent_apply() {
         assert_eq!(steps[i]["status"], "succeeded", "{steps}");
     }
     assert!(steps[5]["approval_id"].is_string(), "{steps}");
+    assert!(steps[2]["approval_id"].is_string(), "{steps}");
+    // The role edit in the same proposal leaves what this request shows as it was.
+    let result = client
+        .ok(
+            "approvals.decide",
+            json!({"company_id":c,"approval_id":steps[2]["approval_id"],"decision":"approved"}),
+        )
+        .await;
+    assert_eq!(result["approval"]["status"], "approved");
     assert_eq!(steps[6]["status"], "skipped");
     assert_eq!(steps[7]["status"], "failed");
     for (method, field, n) in [
@@ -692,7 +701,7 @@ async fn apply_all_preserves_existing_connector_and_budget_rules() {
 #[tokio::test]
 async fn saved_views_are_scoped_bounded_and_transient() {
     const {
-        assert!(API_LEVEL == 70 && zerohead_core::LENSES_API_LEVEL == 66);
+        assert!(API_LEVEL == 71 && zerohead_core::LENSES_API_LEVEL == 66);
     }
     let server = TestServer::start().await;
     let mut client = server.client().await;

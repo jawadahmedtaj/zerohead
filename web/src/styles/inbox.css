@@ -191,6 +191,33 @@
   -webkit-line-clamp: 2;
 }
 
+.inbox-limit {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 12px;
+}
+
+.inbox-limit p {
+  color: var(--text-secondary);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font-size: 13px;
+  line-height: 1.45;
+}
+
+/* Keep the waiting task and its action together above the phone bar. */
+@media (max-width: 599px) {
+  .top[data-run-limit] .inbox-filters {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .top[data-run-limit] .inbox-filter-select {
+    min-width: 0;
+  }
+}
+
 .inbox-item-actions {
   display: flex;
   flex-wrap: wrap;

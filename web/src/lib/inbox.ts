@@ -8,6 +8,7 @@ export function needsAnswer(kind: InboxItemKind): boolean {
     kind === "action_needed" ||
     kind === "decision" ||
     kind === "approval" ||
+    kind === "run_limit" ||
     kind === "team_task" ||
     kind === "skill_proposal"
   );
@@ -28,6 +29,7 @@ export const INBOX_KIND_LABEL: Record<InboxItemKind, string> = {
   expired_account: "Account expired",
   skill_proposal: "Skill proposal",
   spend_anomaly: "Spend spike",
+  run_limit: "Run limit",
 };
 
 export const INBOX_KIND_FILTER_OPTIONS = Object.entries(INBOX_KIND_LABEL) as [InboxItemKind, string][];

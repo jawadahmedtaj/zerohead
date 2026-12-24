@@ -186,6 +186,7 @@ fn hire_details(hire: &HireRequest) -> String {
     }
     if let Some(seconds) = hire.heartbeat_interval_s {
         lines.push(format!("Wakes: {}", format_interval(seconds)));
+        lines.push("Approving this hire also approves these check-ins.".into());
     }
     if let Some(trust) = hire.trust {
         let word = match trust {
@@ -410,6 +411,11 @@ impl Engine {
                 },
             );
             self.publish(company_id, Event::TaskCreated { task });
+            if hire.heartbeat_interval_s.is_some()
+                && let Some(a) = db.heartbeat_request(&ask.run_id, &agent.id)?
+            {
+                self.announce_requested(company_id, &db, &a);
+            }
             if has_team {
                 self.refresh_team_holds(company_id);
             }

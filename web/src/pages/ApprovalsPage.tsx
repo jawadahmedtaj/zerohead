@@ -3,6 +3,7 @@ import { Link } from "react-router";
 import { CheckCircle2, ClipboardCheck, FileText, XCircle } from "lucide-react";
 import { useKnownAgents, useApprovals, useMemoryPages, useTasks } from "../api/hooks";
 import { useApi } from "../api/provider";
+import { hasRunLimits } from "../api/serverInfo";
 import { hasTrackers } from "../api/serverInfo";
 import type { Actor, Agent, AgentId, Approval, Task, TaskId } from "../api/types";
 import { TrackerWriteCard, TrackerWriteSummary } from "../components/TrackerWriteCard";
@@ -201,6 +202,8 @@ export function ApprovalsPage() {
                         </div>
                       ) : null}
                     </>
+                  ) : hasRunLimits(connection.server) && approval.kind === "automation_change" ? (
+                    <p className="text-sm whitespace-pre-wrap [overflow-wrap:anywhere] text-[var(--text-secondary)]">{approval.details}</p>
                   ) : approval.external ? (
                     <p
                       data-testid="external-line"

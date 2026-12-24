@@ -205,6 +205,39 @@ pub struct Client {
 }
 
 impl Client {
+    pub async fn approve_automation(&mut self, company: &str, ask: &Value) -> Value {
+        let id = &ask["approval_id"];
+        assert!(id.is_string(), "{ask}");
+        let params = json!({"company_id":company,"approval_id":id,"decision":"approved"});
+        let decision = self.ok("approvals.decide", params.clone()).await;
+        assert_eq!(decision["approval"]["kind"], "automation_change");
+        assert_eq!(decision["approval"]["status"], "approved", "{decision}");
+        assert!(self.call("approvals.decide", params).await.is_err());
+        decision
+    }
+
+    pub async fn approve_check_in(&mut self, company: &str, seconds: i64) {
+        let a = self
+            .ok(
+                "approvals.list",
+                json!({"company_id":company,"status":"pending"}),
+            )
+            .await;
+        let a = a["approvals"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|a| a["kind"] == "automation_change")
+            .unwrap();
+        assert!(
+            a["details"]
+                .as_str()
+                .unwrap()
+                .contains(&format!("every {} minutes", seconds / 60))
+        );
+        self.approve_automation(company, &json!({"approval_id":a["id"]}))
+            .await;
+    }
     /// A client of a socket already open.
     #[allow(dead_code)]
     pub fn from_socket(socket: WebSocketStream<MaybeTlsStream<TcpStream>>) -> Self {

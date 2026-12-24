@@ -19,7 +19,7 @@ use zerohead_store::{CompanyDb, NewRoutine, RoutineFire, RoutineFired, RoutinePa
 
 /// `next_due` for the store, which calls it inside its transaction: `None` for a zone this build
 /// does not know.
-fn due_after(now: i64) -> impl Fn(&RoutineSchedule, &str, i64) -> Option<i64> {
+pub(crate) fn due_after(now: i64) -> impl Fn(&RoutineSchedule, &str, i64) -> Option<i64> {
     move |schedule, zone, anchor| {
         TimeZone::get(zone)
             .ok()
@@ -87,7 +87,7 @@ pub fn zone_of(name: &str) -> Result<TimeZone> {
 
 /// A zone a routine may be saved with: one `jiff` knows, except `Factory`, a placeholder in the
 /// time-zone database that names no place and that browsers do not know.
-fn check_zone(name: &str) -> Result<()> {
+pub(crate) fn check_zone(name: &str) -> Result<()> {
     zone_of(name)?;
     if name == "Factory" {
         return Err(EngineError::Invalid(format!(
@@ -108,7 +108,7 @@ pub fn task_title(title: &str, zone: &TimeZone, at: i64) -> String {
     }
 }
 
-fn check_schedule(schedule: &RoutineSchedule) -> Result<()> {
+pub(crate) fn check_schedule(schedule: &RoutineSchedule) -> Result<()> {
     let clock = |at: &str| {
         parse_clock(at)
             .map(|_| ())
@@ -133,7 +133,7 @@ fn check_schedule(schedule: &RoutineSchedule) -> Result<()> {
     }
 }
 
-fn check_title(title: &str) -> Result<String> {
+pub(crate) fn check_title(title: &str) -> Result<String> {
     let title = title.trim();
     if title.is_empty() {
         return Err(EngineError::Invalid("Give the routine a title.".into()));
@@ -146,7 +146,7 @@ fn check_title(title: &str) -> Result<String> {
     Ok(title.to_owned())
 }
 
-fn check_instructions(text: &str) -> Result<()> {
+pub(crate) fn check_instructions(text: &str) -> Result<()> {
     if text.chars().count() > ROUTINE_INSTRUCTIONS_CHARS {
         return Err(EngineError::Invalid(format!(
             "What it does is at most {ROUTINE_INSTRUCTIONS_CHARS} characters."

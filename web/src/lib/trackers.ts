@@ -18,6 +18,7 @@ import { formatActor, TASK_STATUS_LABELS } from "./format";
 export const TRACKER_WRITE_KIND = "tracker_write";
 
 export function approvalKindLabel(kind: string): string {
+  if (kind === "automation_change") return "Automatic work";
   return kind === TRACKER_WRITE_KIND ? "Tracker update" : kind;
 }
 

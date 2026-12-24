@@ -260,7 +260,12 @@ impl Engine {
     }
 }
 
-fn check_settings(rule: TriggerRule, has_agent: bool, per_hour: u32, per_day: u32) -> Result<()> {
+pub(crate) fn check_settings(
+    rule: TriggerRule,
+    has_agent: bool,
+    per_hour: u32,
+    per_day: u32,
+) -> Result<()> {
     let max = zerohead_core::TRIGGER_MAX_PER_DAY;
     if per_day > max || per_hour > max {
         return Err(EngineError::Invalid(format!(
@@ -275,7 +280,7 @@ fn check_settings(rule: TriggerRule, has_agent: bool, per_hour: u32, per_day: u3
     Ok(())
 }
 
-fn check_template(template: &str) -> Result<()> {
+pub(crate) fn check_template(template: &str) -> Result<()> {
     if template.chars().count() > TITLE_CHARS {
         return Err(EngineError::Invalid(format!(
             "A task title is at most {TITLE_CHARS} characters."

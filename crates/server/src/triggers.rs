@@ -266,6 +266,59 @@ pub(crate) async fn create(
     p: TriggersCreateParams,
     cancel: &CancellationToken,
 ) -> Outcome<TriggerResult> {
+    let new = provision_create(state, &p, None, cancel).await?;
+    let composio_trigger_id = new.composio_trigger_id.clone();
+    let (engine, company, actor) = (state.engine.clone(), p.company_id.clone(), actor.clone());
+    match blocking(move || Ok(engine.create_trigger_by(&actor, &company, new)?)).await {
+        Ok(trigger) => Ok(TriggerResult { trigger }),
+        Err(error) => {
+            if let Ok(api_key) = require_key(state).await {
+                let _ = state
+                    .connectors
+                    .gateway
+                    .composio_client()
+                    .delete_trigger_instance(&api_key, &composio_trigger_id, cancel)
+                    .await;
+            }
+            Err(error)
+        }
+    }
+}
+
+pub(crate) async fn provision(
+    state: &AppState,
+    work: zerohead_store::Provision,
+) -> Outcome<zerohead_store::Provisioned> {
+    use zerohead_store::{Provision, Provisioned};
+    let cancel = state.shutdown.child_token();
+    match work {
+        Provision::Create(p, account) => {
+            let new = provision_create(state, &p, Some(&account), &cancel).await?;
+            Ok(Provisioned::Created {
+                name: new.name,
+                instance: new.composio_trigger_id,
+            })
+        }
+        Provision::Toggle(id, enabled) => {
+            let api_key = require_key(state).await?;
+            state
+                .connectors
+                .gateway
+                .composio_client()
+                .set_trigger_instance_enabled(&api_key, &id, enabled, &cancel)
+                .await
+                .map_err(|failure| RpcError::conflict(composio_words(&failure)))?;
+            Ok(Provisioned::Toggled)
+        }
+    }
+}
+
+async fn provision_create(
+    state: &AppState,
+    p: &TriggersCreateParams,
+    expected: Option<&str>,
+    cancel: &CancellationToken,
+) -> Outcome<NewTrigger> {
     let store = state.store.clone();
     let config = blocking(move || Ok(store.get_composio_config()?)).await?;
     if !config.triggers_on {
@@ -284,6 +337,9 @@ pub(crate) async fn create(
             return Err(RpcError::conflict(format!("Sign in to {} first.", connector.name)).into());
         }
     };
+    if expected.is_some_and(|id| id != account) {
+        return Err(RpcError::conflict("The connected account changed.").into());
+    }
     if !p.config.is_object() && !p.config.is_null() {
         return Err(RpcError::invalid("the trigger's settings must be an object").into());
     }
@@ -344,17 +400,7 @@ pub(crate) async fn create(
         per_day: p.per_day.unwrap_or(TRIGGER_DEFAULT_PER_DAY),
         resume: p.resume.unwrap_or_default(),
     };
-    let (engine, company, actor) = (state.engine.clone(), p.company_id.clone(), actor.clone());
-    match blocking(move || Ok(engine.create_trigger_by(&actor, &company, new)?)).await {
-        Ok(trigger) => Ok(TriggerResult { trigger }),
-        Err(error) => {
-            // Nothing is left at Composio for a trigger zerohead refused.
-            let _ = client
-                .delete_trigger_instance(&api_key, &composio_trigger_id, cancel)
-                .await;
-            Err(error)
-        }
-    }
+    Ok(new)
 }
 
 pub(crate) async fn update(

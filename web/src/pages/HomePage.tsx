@@ -17,7 +17,7 @@ import {
   useTaskTeams,
 } from "../api/hooks";
 import { useApi } from "../api/provider";
-import { hasAgentProjects, hasOperator, hasSlashDispatch, hasPersonalTodos } from "../api/serverInfo";
+import { hasAgentProjects, hasOperator, hasSlashDispatch, hasPersonalTodos, hasRunLimits } from "../api/serverInfo";
 import {
   isApiError,
   type AdapterKind,
@@ -261,7 +261,9 @@ export function HomePage() {
         const { approval } = item;
         const task = approval.task_id ? tasksById.get(approval.task_id) : undefined;
         const trackerWrite = trackerWriteFromApproval(approval);
-        const where = trackerWrite
+        const where = hasRunLimits(connection.server) && approval.kind === "automation_change"
+          ? `${approval.details.split("\n").slice(1, 3).join(" · ")}. `
+          : trackerWrite
           ? `${trackerWriteSummary(trackerWrite)} `
           : approval.external
           ? `Calls ${approval.external.tool} on ${approval.external.connector_name}. `

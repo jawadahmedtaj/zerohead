@@ -1,6 +1,8 @@
 import { useState } from "react";
 import { Link } from "react-router";
 import { useApproval } from "../api/hooks";
+import { useApi } from "../api/provider";
+import { hasRunLimits } from "../api/serverInfo";
 import { ApiError } from "../api/types";
 import type { Agent, AgentId, Approval, CompanyId, Task } from "../api/types";
 import { agoWords } from "../lib/agentsState";
@@ -46,6 +48,7 @@ export function ApproveSheet({
 }) {
   const [stale, setStale] = useState<string | null>(null);
   const isTrackerWrite = approval.kind === TRACKER_WRITE_KIND;
+  const automatic = hasRunLimits(useApi().connection.server) && approval.kind === "automation_change";
   const liveQuery = useApproval(
     isTrackerWrite ? companyId : null,
     isTrackerWrite ? approval.id : null,
@@ -89,9 +92,16 @@ export function ApproveSheet({
   const asked: Fact = { label: "Asked by", value: `${agentName}, ${agoWords(activeApproval.created_at, now)}` };
   const about = taskLabel(task);
   const lead = about ? [asked, { label: "Task", value: about }] : [asked];
+  const [proposed, before, extra] = activeApproval.details.split("\n\nBefore\n");
+  const change: Fact[] = before != null && extra == null && proposed?.startsWith("Proposed\n")
+    ? [
+        { label: "Proposed", long: true, value: proposed.slice("Proposed\n".length) },
+        { label: "Before", long: before.includes("\n"), value: before },
+      ]
+    : [{ label: "Automatic work", long: true, value: activeApproval.details }];
 
   // The agent wrote the title, so what kind of request it is stays said under it, by the app.
-  const kindLine = trackerWrite
+  const kindLine = automatic ? "This changes what runs automatically" : trackerWrite
     ? trackerWriteHeading(trackerWrite, activeApproval.status)
     : isTrackerWrite
       ? "This will update an outside tracker"
@@ -118,7 +128,9 @@ export function ApproveSheet({
       }
       tone={activeApproval.delete ? "calm" : "normal"}
     >
-      {trackerWrite ? (
+      {automatic ? (
+        <Facts facts={[...lead, ...change]} />
+      ) : trackerWrite ? (
         <TrackerWriteCard
           request={trackerWrite}
           status={activeApproval.status}

@@ -711,6 +711,7 @@ follow the same grants and approvals.
 introduction, and at any time when the owner lets you change them).
 - Use routine_list, routine_create, routine_update, routine_pause, routine_resume, routine_delete, \
 and routine_run_now to manage your own scheduled routines.
+- New or changed routines, triggers and check-ins wait for owner approval. Continue your other work without repeating the request.
 - Use connector_list to inspect connectors you can access, and trigger_types, trigger_list, \
 trigger_create, trigger_update, trigger_delete, and trigger_events to manage Composio triggers on \
 accessible non-CLI Composio connectors (trigger cap holds can only be released by the owner).
@@ -1004,6 +1005,7 @@ override).
 - routine_list / routine_create / routine_update / routine_pause / routine_resume / routine_delete / \
 routine_run_now: manage scheduled routines for yourself (the default) or live subordinates below you \
 (daily, weekdays, or every_hours in an IANA time_zone; all rate and open-task limits apply).
+- New or changed routines, triggers and check-ins wait for owner approval. Continue your other work without repeating the request.
 - connector_list: list enabled connectors you can access (safe metadata only, including whether each \
 Composio connector supports triggers and whether triggers are enabled on this install).
 - trigger_types / trigger_list / trigger_create / trigger_update / trigger_delete / trigger_events: \

@@ -21,6 +21,7 @@ use crate::lenses::*;
 use crate::model::*;
 use crate::openrouter::*;
 use crate::operator::*;
+use crate::roots::*;
 use crate::run_event::RunLogEntry;
 use crate::slash::*;
 use crate::standalone_chat::*;
@@ -141,7 +142,7 @@ impl RpcError {
 }
 
 /// Every method name, in the order of the design's table.
-pub const METHODS: [&str; 230] = [
+pub const METHODS: [&str; 232] = [
     "auth.login",
     "events.subscribe",
     "events.unsubscribe",
@@ -179,6 +180,8 @@ pub const METHODS: [&str; 230] = [
     "tasks.comments",
     "runs.list",
     "runs.get",
+    "roots.get",
+    "roots.continue",
     "runs.log",
     "runs.cancel",
     "runs.mark_seen",
@@ -1599,6 +1602,10 @@ pub struct Methods {
     pub runs_list: MethodDef<RunsListParams, RunsListResult>,
     #[ts(rename = "runs.get")]
     pub runs_get: MethodDef<RunsGetParams, RunResult>,
+    #[ts(rename = "roots.get")]
+    pub roots_get: MethodDef<RootsGetParams, RootView>,
+    #[ts(rename = "roots.continue")]
+    pub roots_continue: MethodDef<RootsContinueParams, RootView>,
     #[ts(rename = "runs.log")]
     pub runs_log: MethodDef<RunsLogParams, RunsLogResult>,
     #[ts(rename = "runs.cancel")]

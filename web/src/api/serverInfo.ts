@@ -695,3 +695,9 @@ export const RUN_USAGE_API_LEVEL = 70;
 export function hasRunUsage(server: ServerInfo | null): boolean {
   return (server?.apiLevel ?? 0) >= RUN_USAGE_API_LEVEL;
 }
+
+export const RUN_LIMIT_API_LEVEL = 71;
+
+export function hasRunLimits(server: ServerInfo | null): boolean {
+  return (server?.apiLevel ?? 0) >= RUN_LIMIT_API_LEVEL;
+}

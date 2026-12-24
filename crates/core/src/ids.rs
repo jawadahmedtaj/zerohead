@@ -52,6 +52,7 @@ id!(
     CommentId,
     WakeupId,
     RunId,
+    RootId,
     ActivityId,
     CostId,
     BudgetId,

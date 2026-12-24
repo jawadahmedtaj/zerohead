@@ -332,6 +332,7 @@ pub fn hire_approval_words(hire: &zerohead_core::governance::HireRequest) -> Str
             "Wakes: {}",
             crate::team::format_heartbeat(Some(seconds))
         ));
+        lines.push("Approving this hire also approves these check-ins.".into());
     }
     if let Some(trust) = hire.trust {
         let word = match trust {
@@ -742,6 +743,15 @@ impl ApproveDialog {
     /// What the owner is told once the decision is saved. Approving a hire can come back
     /// rejected with the computer's words why (`plan/21`): said as it is, with nothing made.
     pub fn decided_message(&self, saved: &Approval) -> String {
+        if saved.kind == zerohead_core::AUTOMATION_CHANGE_KIND
+            && self.decision == ApprovalDecision::Approved
+            && saved.status != ApprovalStatus::Approved
+        {
+            return saved
+                .reason
+                .clone()
+                .unwrap_or_else(|| "The change was not made.".into());
+        }
         if saved.kind == zerohead_core::TRACKER_WRITE_KIND
             || self.approval.kind == zerohead_core::TRACKER_WRITE_KIND
         {

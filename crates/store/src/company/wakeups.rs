@@ -472,8 +472,12 @@ mod tests {
         assert_eq!(db.run_root(&root).unwrap(), held);
         assert!(db.ready_wakeups().unwrap().is_empty());
         assert_eq!(head_root(&db), root);
-        db.extend_run_root(&root, held.revision, "go").unwrap();
+        let extended = db.extend_run_root(&root, held.revision, "go").unwrap();
         let resumed = claim(&db);
+        assert_eq!(
+            db.extend_run_root(&root, held.revision, "go").unwrap(),
+            extended
+        );
         assert_eq!(
             db.claimed_approval_notes(&resumed.id).unwrap()[0].id,
             decision.id
@@ -516,6 +520,12 @@ mod tests {
         let (_dir, db) = company_db();
         let ada = db.create_agent(new_agent("Ada", None)).unwrap();
         let bo = db.create_agent(new_agent("Bo", Some(&ada.id))).unwrap();
+        db.conn()
+            .execute(
+                "UPDATE agents SET heartbeat_interval_s=60,heartbeat_set_at=10 WHERE id=?",
+                [ada.id.as_str()],
+            )
+            .unwrap();
         db.heartbeat(&ada.id, 10, 70).unwrap();
         db.heartbeat(&ada.id, 10, 70).unwrap();
         let first = db
@@ -567,6 +577,14 @@ mod tests {
     fn a_heartbeat_dropped_before_it_ran_is_asked_again() {
         let (_dir, db) = company_db();
         let ada = db.create_agent(new_agent("Ada", None)).unwrap();
+        db.heartbeat(&ada.id, 10, 70).unwrap();
+        assert!(db.pending_wakeups().unwrap().is_empty());
+        db.conn()
+            .execute(
+                "UPDATE agents SET heartbeat_interval_s=60,heartbeat_set_at=10 WHERE id=?",
+                [ada.id.as_str()],
+            )
+            .unwrap();
         db.heartbeat(&ada.id, 10, 70).unwrap();
         let root = head_root(&db);
         db.drop_wakeup(&db.pending_wakeups().unwrap()[0].id)

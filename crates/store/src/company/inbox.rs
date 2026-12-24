@@ -106,11 +106,13 @@ fn first_non_empty_line(text: &str) -> Option<&str> {
     text.lines().map(str::trim).find(|line| !line.is_empty())
 }
 
-fn inbox_item_from_row(row: &Row<'_>) -> rusqlite::Result<InboxItem> {
+pub(super) fn inbox_item_from_row(row: &Row<'_>) -> rusqlite::Result<InboxItem> {
     let options_raw: String = row.get("options_json")?;
     let options: Vec<String> =
         serde_json::from_str(&options_raw).map_err(|_| bad_value("options_json", &options_raw))?;
     Ok(InboxItem {
+        root_id: get_opt_id(row, "root_id")?,
+        root_revision: row.get("root_revision")?,
         id: get_id(row, "id")?,
         kind: get_enum(row, "kind")?,
         source: get_enum(row, "source")?,
@@ -1846,7 +1848,7 @@ impl CompanyDb {
         )?;
         let needs_count: u32 = conn.query_row(
             "SELECT COUNT(*) FROM inbox_items
-             WHERE done_at IS NULL AND kind IN ('question', 'action_needed', 'decision', 'approval', 'team_task', 'skill_proposal')",
+             WHERE done_at IS NULL AND kind IN ('question', 'action_needed', 'decision', 'approval', 'team_task', 'skill_proposal','run_limit')",
             [],
             |row| row.get(0),
         )?;
@@ -1992,14 +1994,14 @@ impl CompanyDb {
         } else if let Some(tid) = task_id {
             let mut stmt = tx.prepare(
                 "SELECT * FROM inbox_items
-                 WHERE task_id = ?1 AND (read_at IS NULL OR (done_at IS NULL AND kind NOT IN ('question', 'action_needed', 'decision', 'approval', 'team_task', 'skill_proposal')))",
+                  WHERE task_id = ?1 AND (read_at IS NULL OR (done_at IS NULL AND kind NOT IN ('question', 'action_needed', 'decision', 'approval', 'team_task', 'skill_proposal','run_limit')))",
             )?;
             let rows = stmt.query_map([tid.as_str()], inbox_item_from_row)?;
             rows.collect::<rusqlite::Result<_>>()?
         } else if let Some(rid) = run_id {
             let mut stmt = tx.prepare(
                 "SELECT * FROM inbox_items
-                 WHERE run_id = ?1 AND (read_at IS NULL OR (done_at IS NULL AND kind NOT IN ('question', 'action_needed', 'decision', 'approval', 'team_task', 'skill_proposal')))",
+                  WHERE run_id = ?1 AND (read_at IS NULL OR (done_at IS NULL AND kind NOT IN ('question', 'action_needed', 'decision', 'approval', 'team_task', 'skill_proposal','run_limit')))",
             )?;
             let rows = stmt.query_map([rid.as_str()], inbox_item_from_row)?;
             rows.collect::<rusqlite::Result<_>>()?
@@ -2072,14 +2074,14 @@ impl CompanyDb {
              SET read_at = COALESCE(read_at, ?1),
                  done_at = COALESCE(done_at, ?1),
                  updated_at = ?1
-             WHERE kind NOT IN ('question', 'action_needed', 'decision', 'approval', 'team_task', 'skill_proposal')
+              WHERE kind NOT IN ('question', 'action_needed', 'decision', 'approval', 'team_task', 'skill_proposal','run_limit')
                AND (read_at IS NULL OR done_at IS NULL)",
             [now],
         )?;
         let needs = tx.execute(
             "UPDATE inbox_items
              SET read_at = ?1, updated_at = ?1
-             WHERE kind IN ('question', 'action_needed', 'decision', 'approval', 'team_task', 'skill_proposal')
+              WHERE kind IN ('question', 'action_needed', 'decision', 'approval', 'team_task', 'skill_proposal','run_limit')
                AND read_at IS NULL AND done_at IS NULL",
             [now],
         )?;
@@ -3123,6 +3125,10 @@ mod tests {
 
             // 6. record_failed_run_inbox handles error: None and error matching title.
             let mut failed_none = Run {
+                root_id: None,
+                origin: None,
+                purpose: None,
+                rate_class: None,
                 id: RunId::new(),
                 agent_id: agent.id.clone(),
                 task_id: None,

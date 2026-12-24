@@ -28,7 +28,7 @@ const MINUTE_MS: i64 = 60 * 1000;
 /// transaction, on the row as read there, so a change made meanwhile is never undone.
 pub type NextDue<'a> = &'a dyn Fn(&RoutineSchedule, &str, i64) -> Option<i64>;
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct NewRoutine {
     pub title: String,
     pub instructions: String,
@@ -112,11 +112,26 @@ impl CompanyDb {
         now: i64,
         next_due: NextDue<'_>,
     ) -> Result<Routine> {
-        let id = RoutineId::new();
-        let parts = Parts::of(&new.schedule)?;
+        if matches!(actor, Actor::Agent(_)) {
+            return Err(super::automation::needs_owner());
+        }
         let mut conn = self.conn();
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        working_agent(&tx, &new.agent_id)?;
+        let routine = Self::create_routine_in(&tx, actor, new, now, next_due)?;
+        tx.commit()?;
+        Ok(routine)
+    }
+
+    pub(super) fn create_routine_in(
+        tx: &Transaction<'_>,
+        actor: &Actor,
+        new: NewRoutine,
+        now: i64,
+        next_due: NextDue<'_>,
+    ) -> Result<Routine> {
+        let id = RoutineId::new();
+        let parts = Parts::of(&new.schedule)?;
+        working_agent(tx, &new.agent_id)?;
         let next_due_at = if new.paused {
             None
         } else {
@@ -143,8 +158,12 @@ impl CompanyDb {
                 now,
             ],
         )?;
+        tx.execute(
+            "UPDATE routines SET authorized=?1 WHERE id=?2",
+            params![!new.paused, id.as_str()],
+        )?;
         insert_activity(
-            &tx,
+            tx,
             actor,
             "routine.created",
             "routine",
@@ -152,9 +171,7 @@ impl CompanyDb {
             json!({"title": new.title, "agent_id": new.agent_id}),
             now,
         )?;
-        let routine = view(&tx, &id)?;
-        tx.commit()?;
-        Ok(routine)
+        view(tx, &id)
     }
 
     /// Routines, the first made first; only one agent's when `agent_id` is given.
@@ -244,12 +261,44 @@ impl CompanyDb {
     ) -> Result<Routine> {
         let mut conn = self.conn();
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let before = view(&tx, id)?;
-        let row = stored(&tx, id)?;
+        if let Actor::Agent(caller) = actor {
+            if patch.paused.is_none()
+                || patch.title.is_some()
+                || patch.instructions.is_some()
+                || patch.agent_id.is_some()
+                || patch.schedule.is_some()
+                || patch.time_zone.is_some()
+                || patch.notify.is_some()
+            {
+                return Err(super::automation::needs_owner());
+            }
+            super::automation::check_target(&tx, caller, &view(&tx, id)?.agent_id)?;
+            if patch.paused == Some(false)
+                && !super::automation::authorized(&tx, id.as_str(), false)?
+            {
+                return Err(super::automation::needs_owner());
+            }
+        }
+        let result = Self::update_routine_in(&tx, actor, id, patch, action, now, next_due)?;
+        tx.commit()?;
+        Ok(result)
+    }
+
+    pub(super) fn update_routine_in(
+        tx: &Transaction<'_>,
+        actor: &Actor,
+        id: &RoutineId,
+        patch: RoutinePatch,
+        action: &str,
+        now: i64,
+        next_due: NextDue<'_>,
+    ) -> Result<Routine> {
+        let before = view(tx, id)?;
+        let row = stored(tx, id)?;
         let agent_id = patch.agent_id.unwrap_or_else(|| before.agent_id.clone());
         let paused = patch.paused.unwrap_or(before.paused);
         if agent_id != before.agent_id || (before.paused && !paused) {
-            working_agent(&tx, &agent_id)?;
+            working_agent(tx, &agent_id)?;
         }
         let schedule = patch.schedule.unwrap_or_else(|| before.schedule.clone());
         let time_zone = patch.time_zone.unwrap_or_else(|| before.time_zone.clone());
@@ -291,10 +340,18 @@ impl CompanyDb {
             ],
         )?;
         if !paused {
-            super::inbox::close_routine_paused_inbox(&tx, id, now)?;
+            super::inbox::close_routine_paused_inbox(tx, id, now)?;
         }
+        super::automation::set_authorized(
+            tx,
+            "routines",
+            id.as_str(),
+            actor,
+            patch.paused,
+            paused,
+        )?;
         insert_activity(
-            &tx,
+            tx,
             actor,
             action,
             "routine",
@@ -302,9 +359,7 @@ impl CompanyDb {
             json!({"paused": paused}),
             now,
         )?;
-        let routine = view(&tx, id)?;
-        tx.commit()?;
-        Ok(routine)
+        view(tx, id)
     }
 
     /// Deletes the routine. Its tasks stay; they no longer name it.
@@ -316,6 +371,9 @@ impl CompanyDb {
     pub fn delete_routine_by(&self, actor: &Actor, id: &RoutineId, now: i64) -> Result<()> {
         let mut conn = self.conn();
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        if let Actor::Agent(caller) = actor {
+            super::automation::check_target(&tx, caller, &view(&tx, id)?.agent_id)?;
+        }
         let removed = tx.execute("DELETE FROM routines WHERE id = ?1", [id.as_str()])?;
         if removed == 0 {
             return Err(StoreError::NotFound(format!("routine {id}")));
@@ -347,7 +405,11 @@ impl CompanyDb {
         };
         // Changed since the engine read it (another pass, or the owner): the next pass decides
         // again on what is stored then.
-        if row.paused || fire.due_at.is_none() || row.next_due_at != fire.due_at || !row.fits(fire)
+        if row.paused
+            || !super::automation::authorized(&tx, id.as_str(), false)?
+            || fire.due_at.is_none()
+            || row.next_due_at != fire.due_at
+            || !row.fits(fire)
         {
             return Ok(RoutineFired::Stale);
         }
@@ -865,7 +927,7 @@ fn stored(conn: &Connection, id: &RoutineId) -> Result<StoredRow> {
     .ok_or_else(|| StoreError::NotFound(format!("routine {id}")))
 }
 
-fn view(conn: &Connection, id: &RoutineId) -> Result<Routine> {
+pub(super) fn view(conn: &Connection, id: &RoutineId) -> Result<Routine> {
     let open_task_id = open_task(conn, id)?;
     conn.query_row(
         "SELECT * FROM routines WHERE id = ?1",
@@ -1295,10 +1357,11 @@ mod tests {
 
         // Owner create -> Actor::User
         let owner_routine = routine_for(&db, &ada.id, false);
-        // Agent create -> Actor::Agent
+        // Owner settings, then immediate agent run and deletion. Agent-authored
+        // schedule changes go through the approval transaction (server MCP test).
         let agent_routine = db
             .create_routine_by(
-                &agent_actor,
+                &Actor::User,
                 NewRoutine {
                     title: "Agent check".into(),
                     instructions: "Check queue.".into(),
@@ -1314,7 +1377,7 @@ mod tests {
             )
             .unwrap();
         db.update_routine_by(
-            &agent_actor,
+            &Actor::User,
             &agent_routine.id,
             RoutinePatch {
                 title: Some("Agent check v2".into()),
@@ -1370,12 +1433,10 @@ mod tests {
             find("routine.created", owner_routine.id.as_str()).actor,
             Actor::User
         );
-        for action in [
-            "routine.created",
-            "routine.updated",
-            "routine.task_created",
-            "routine.deleted",
-        ] {
+        for action in ["routine.created", "routine.updated"] {
+            assert_eq!(find(action, agent_routine.id.as_str()).actor, Actor::User);
+        }
+        for action in ["routine.task_created", "routine.deleted"] {
             assert_eq!(
                 find(action, agent_routine.id.as_str()).actor,
                 agent_actor,

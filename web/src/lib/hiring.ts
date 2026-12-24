@@ -154,6 +154,9 @@ export function decidedWords(
     return `Rejected. Nothing was sent to ${provider}${key}.`;
   }
   const again = `${agentName} will run again once${withReason ? ", and is shown your reason" : ""}.`;
+  if (saved.kind === "automation_change" && choice === "approved" && saved.status !== "approved") {
+    return saved.reason?.trim() || "The change was not made.";
+  }
   if (saved.hire && choice === "approved") {
     if (saved.status === "approved") {
       return `Approved. ${saved.hire.name} is in the team, paused: resume it to start its introduction. ${again}`;

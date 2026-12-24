@@ -191,7 +191,7 @@ fn main() -> ExitCode {
         "introduce" => introduce(format, &args, &prompt),
         "write_memory" => write_memory(format, &args, &prompt),
         "spend" => spend(format),
-        "ask_approval" => ask_approval(format, &args, &prompt),
+        "ask_approval" | "ask_routine" => ask_approval(format, &args, &prompt),
         "hire" => hire(format, &args, &prompt),
         "move_team" => move_team(format, &args),
         "use_connector" => use_connector(format, &args, &prompt),
@@ -723,6 +723,10 @@ fn ask_approval(format: Format, args: &[String], prompt: &str) -> ExitCode {
 }
 
 fn try_ask_approval(format: Format, args: &[String], prompt: &str) -> Result<(), String> {
+    let automation = std::env::var(SCENARIO).as_deref() == Ok("ask_routine");
+    if automation && task_id_from_prompt(prompt).is_err() {
+        return Ok(());
+    }
     let task_id = task_id_from_prompt(prompt)?;
     let title = std::env::var("ZEROHEAD_FAKE_APPROVAL_TITLE")
         .ok()
@@ -738,6 +742,10 @@ fn try_ask_approval(format: Format, args: &[String], prompt: &str) -> Result<(),
         }),
     )?;
     mcp.notify("notifications/initialized")?;
+    if automation {
+        mcp.tool(format,"routine_create",json!({"title":"Morning briefing","instructions":"Summarise the support queue.","schedule":{"kind":"daily","at":"09:00"},"time_zone":"UTC"}))?;
+        return Ok(());
+    }
     speak(format, "I will ask the owner to approve this task.");
     mcp.tool(
         format,

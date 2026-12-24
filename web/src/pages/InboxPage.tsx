@@ -15,7 +15,7 @@ import {
   useUiBlocks,
 } from "../api/hooks";
 import { useApi } from "../api/provider";
-import { hasInbox, hasManagedBrowser, hasSkills, hasTrackers } from "../api/serverInfo";
+import { hasInbox, hasManagedBrowser, hasRunLimits, hasSkills, hasTrackers } from "../api/serverInfo";
 import type {
   Agent,
   AgentId,
@@ -60,7 +60,10 @@ import { agentNameOf } from "./RoutinesPage";
  * Earlier (read/done items kept for 30 days).
  */
 export function InboxPage() {
-  const { activeCompanyId, connection, reconnectNow } = useApi();
+  const { activeCompanyId, connection, reconnectNow, client } = useApi();
+  const canContinue = hasRunLimits(connection.server);
+  const [continuing, setContinuing] = useState<string | null>(null);
+  const [continued, setContinued] = useState<CompanyId | null>(null);
   const now = useNow(true, 30_000);
   const inbox = useInbox(activeCompanyId);
   const uiBlocksQuery = useUiBlocks(activeCompanyId);
@@ -194,20 +197,21 @@ export function InboxPage() {
     const title = cleanInboxText(item.title, entityNames, { fallbackIfEmpty: true });
     return normalizeInboxSearchText([title, who, plainBody].filter(Boolean).join(" "));
   };
-  const allSections = partitionInbox(inbox.data.items);
+  const items = inbox.data.items.filter((i) => i.kind !== "run_limit" || (canContinue && i.done_at == null));
+  const allSections = partitionInbox(items);
   const filteredItems = filtering
-    ? inbox.data.items.filter((item) => {
+    ? items.filter((item) => {
         if (kindFilter !== "all" && item.kind !== kindFilter) return false;
         if (!query) return true;
         return searchableText(item).includes(query);
       })
-    : inbox.data.items;
+    : items;
   const { needsYou, toRead, earlier } = partitionInbox(filteredItems);
   const visibleItemIds = new Set(filteredItems.map((item) => item.id));
   const visibleNeedsCount = allSections.needsYou.filter((item) => visibleItemIds.has(item.id)).length;
   const visibleToReadCount = allSections.toRead.filter((item) => visibleItemIds.has(item.id)).length;
   const visibleEarlierCount = allSections.earlier.filter((item) => visibleItemIds.has(item.id)).length;
-  const totalItems = inbox.data.items.length;
+  const totalItems = items.length;
   const shownItems = filteredItems.length;
   const noMatches = filtering && shownItems === 0;
   const subtitle = filtering
@@ -215,6 +219,29 @@ export function InboxPage() {
     : inboxSubtitle(allSections.needsYou.length, allSections.toRead.length);
   const unreadCount = inbox.data.unread_count;
   const firstSkillProposalId = needsYou.find((i) => i.kind === "skill_proposal" && i.proposal_id)?.id;
+
+  async function onContinue(item: InboxItem) {
+    if (!canContinue || !item.root_id || item.root_revision == null || busyItems.current.has(item.id)) return;
+    busyItems.current.add(item.id);
+    setContinuing(item.id);
+    setContinued(null);
+    setError(null);
+    try {
+      await client.rpc("roots.continue", {
+        company_id: companyId,
+        root_id: item.root_id,
+        expected_revision: item.root_revision,
+        request_id: `continue:${item.root_revision}`,
+      });
+      setContinued(companyId);
+    } catch (err) {
+      setError(formatErrorMessage(err, "Could not continue. Check the Inbox and try again."));
+    } finally {
+      await inbox.refetch();
+      busyItems.current.delete(item.id);
+      setContinuing(null);
+    }
+  }
 
   async function onMarkAllRead() {
     if (busyAll.current || unreadCount === 0) return;
@@ -288,6 +315,8 @@ export function InboxPage() {
         ? approvalsById.get(item.approval_id)
         : undefined;
     const isVerifiedTrackerApproval = matchedApproval?.kind === TRACKER_WRITE_KIND;
+    const automatic = canContinue && matchedApproval?.kind === "automation_change";
+    const limit = isNeeds && item.kind === "run_limit" && canContinue;
     const trackerWrite = isVerifiedTrackerApproval
       ? trackerWriteFromApproval(matchedApproval)
       : null;
@@ -368,7 +397,7 @@ export function InboxPage() {
             {who ? <span>· {who}</span> : null}
             {when ? <span>· {when}</span> : null}
           </div>
-          {isUnread ? (
+          {isUnread && !limit ? (
             <button
               type="button"
               className="btn btn-plain"
@@ -386,7 +415,14 @@ export function InboxPage() {
           <TrackerWriteSummary request={trackerWrite} agentsById={agentsById} />
         ) : null}
 
-        {!isExpanded ? (
+        {limit ? (
+          <div className="inbox-limit">
+            <p>{item.body}</p>
+            <button type="button" className={needsYou[0]?.id === item.id ? "btn btn-main" : "btn"} disabled={continuing !== null || !item.root_id || item.root_revision == null} onClick={() => void onContinue(item)}>
+              {continuing === item.id ? "Continuing…" : "Continue"}
+            </button>
+          </div>
+        ) : !isExpanded ? (
           unresolvedSerializedTracker || malformedVerifiedTracker ? (
             <p
               className="inbox-item-preview"
@@ -404,7 +440,9 @@ export function InboxPage() {
           ) : null
         ) : hasDetails ? (
           <div id={`inbox-details-${item.id}`} className="inbox-item-expanded">
-            {trackerWrite && matchedApproval ? (
+            {automatic ? (
+              <p className="whitespace-pre-wrap [overflow-wrap:anywhere]">{matchedApproval.details}</p>
+            ) : trackerWrite && matchedApproval ? (
               <TrackerWriteCard
                 request={trackerWrite}
                 status={matchedApproval.status}
@@ -515,7 +553,7 @@ export function InboxPage() {
           </div>
         ) : null}
 
-        {hasDetails || target ? (
+        {!limit && (hasDetails || target) ? (
           <div className="inbox-item-actions">
             {hasDetails ? (
               <button
@@ -558,7 +596,7 @@ export function InboxPage() {
     <div className="home inbox-page">
       <div className="home-body">
         <div className="col">
-          <header className="top">
+          <header className="top" data-run-limit={needsYou.some((i) => i.kind === "run_limit") || undefined}>
             <div className="top-text">
               <h1 className="say">Inbox</h1>
               <p className="sub">{subtitle}</p>
@@ -586,7 +624,7 @@ export function InboxPage() {
                     aria-label="Filter inbox by kind"
                   >
                     <option value="all">All kinds</option>
-                    {INBOX_KIND_FILTER_OPTIONS.map(([kind, label]) => (
+                    {INBOX_KIND_FILTER_OPTIONS.filter(([kind]) => kind !== "run_limit" || canContinue).map(([kind, label]) => (
                       <option key={kind} value={kind}>
                         {label}
                       </option>
@@ -621,6 +659,7 @@ export function InboxPage() {
           </header>
 
           {error ? <InlineAlert className="mt-4">{error}</InlineAlert> : null}
+          {continued === companyId ? <p role="status" className="mt-4">Allowed 12 more runs.</p> : null}
 
           {allSections.needsYou.length > 0 ? (
             <section

@@ -43,6 +43,32 @@ afterEach(() => {
 });
 
 describe("Inbox screen and routine Tell me", () => {
+  it.each([70, 71])("gates Run limit and retries a lost Continue reply at level %i", async (serverApiLevel) => {
+    const user = userEvent.setup();
+    const press = vi.fn().mockRejectedValueOnce(new Error("Lost reply")).mockResolvedValue({ allowed: 24 });
+    const limit = inboxItem({ kind: "run_limit", source: "system", root_id: "start", root_revision: 14, title: "Paused after 12 runs", read_at: 10 });
+    await renderInShell({
+      entry: "/inbox", routes: [{ path: "inbox", element: <InboxPage /> }], serverApiLevel,
+      handlers: {
+        "inbox.list": () => ({ items: [limit], unread_count: 0, needs_count: 1 }),
+        "roots.continue": press,
+      },
+    });
+    await screen.findByLabelText("Filter inbox by kind");
+    if (serverApiLevel === 70) {
+      expect(screen.queryByRole("option", { name: "Run limit" })).toBeNull();
+      expect(screen.queryByRole("button", { name: "Continue" })).toBeNull();
+      return;
+    }
+    const button = within(await screen.findByTestId("inbox-needs-list")).getByRole("button", { name: "Continue" });
+    await user.click(button);
+    await waitFor(() => expect(button).toBeEnabled());
+    await user.click(button);
+    expect(press).toHaveBeenCalledTimes(2);
+    expect(press.mock.calls[0]![0]).toMatchObject({ company_id: COMPANY.id, root_id: "start", expected_revision: 14 });
+    expect(press.mock.calls[1]![0]).toEqual(press.mock.calls[0]![0]);
+  });
+
   it("asks nothing of a computer below INBOX_API_LEVEL", async () => {
     const calls: string[] = [];
     await renderInShell({

@@ -64,6 +64,79 @@ pub struct ApprovalAsk {
 }
 
 impl Engine {
+    pub fn request_automation(
+        &self,
+        company: &CompanyId,
+        caller: &AgentId,
+        run: &RunId,
+        mut edit: zerohead_store::AutomationEdit,
+    ) -> Result<Approval> {
+        use crate::routines::{check_instructions, check_schedule, check_title, check_zone};
+        use zerohead_store::AutomationEdit::*;
+        let db = self.inner.store.company(company)?;
+        match &mut edit {
+            Routine(p) => {
+                p.title = check_title(&p.title)?;
+                check_instructions(&p.instructions)?;
+                check_schedule(&p.schedule)?;
+                check_zone(&p.time_zone)?;
+            }
+            ChangeRoutine(p) => {
+                p.title = p.title.as_deref().map(check_title).transpose()?;
+                if let Some(v) = &p.instructions {
+                    check_instructions(v)?;
+                }
+                if let Some(v) = &p.schedule {
+                    check_schedule(v)?;
+                }
+                if let Some(v) = &p.time_zone {
+                    check_zone(v)?;
+                }
+            }
+            Trigger(p) => {
+                if &p.company_id != company || !p.config.is_object() && !p.config.is_null() {
+                    return Err(EngineError::Invalid("Check the trigger settings.".into()));
+                }
+                if p.config.is_null() {
+                    p.config = serde_json::json!({});
+                }
+                crate::triggers::check_settings(
+                    p.rule,
+                    p.agent_id.is_some(),
+                    p.per_hour
+                        .unwrap_or(zerohead_core::TRIGGER_DEFAULT_PER_HOUR),
+                    p.per_day.unwrap_or(zerohead_core::TRIGGER_DEFAULT_PER_DAY),
+                )?;
+                if let Some(v) = &p.template {
+                    crate::triggers::check_template(v)?;
+                }
+            }
+            ChangeTrigger(p) => {
+                self.check_trigger_patch(
+                    company,
+                    &p.trigger_id,
+                    &zerohead_store::TriggerPatch {
+                        rule: p.rule,
+                        agent_id: p.agent_id.clone(),
+                        template: p.template.clone(),
+                        per_hour: p.per_hour,
+                        per_day: p.per_day,
+                        resume: p.resume,
+                        paused: p.paused,
+                        release: false,
+                    },
+                    zerohead_core::now_ms(),
+                )?;
+            }
+            Resume(_) | Heartbeat(..) => {}
+        }
+        let (a, added) = db.request_automation(caller, run, edit)?;
+        if added {
+            self.announce_requested(company, &db, &a);
+        }
+        Ok(a)
+    }
+
     pub fn list_approvals(
         &self,
         company_id: &CompanyId,
@@ -91,6 +164,14 @@ impl Engine {
     /// ask for it: the owner reads that kind as "this exact call will run".
     pub fn request_approval(&self, company_id: &CompanyId, ask: ApprovalAsk) -> Result<Approval> {
         let request = checked_request(ask)?;
+        if request
+            .kind
+            .eq_ignore_ascii_case(zerohead_core::AUTOMATION_CHANGE_KIND)
+        {
+            return Err(EngineError::Invalid(
+                "automation_change is reserved for changes to automatic work.".into(),
+            ));
+        }
         if request
             .kind
             .eq_ignore_ascii_case(zerohead_core::TRACKER_WRITE_KIND)
@@ -152,6 +233,16 @@ impl Engine {
         db: &CompanyDb,
         approval: &Approval,
     ) {
+        if approval.kind == zerohead_core::AUTOMATION_CHANGE_KIND
+            && let Ok(item) = db.automation_inbox(&approval.id)
+        {
+            self.publish(
+                company_id,
+                Event::InboxUpdated {
+                    item: Box::new(item),
+                },
+            );
+        }
         self.publish(
             company_id,
             Event::ApprovalRequested {
@@ -221,6 +312,17 @@ impl Engine {
         decision: ApprovalDecision,
         reason: Option<&str>,
     ) -> Result<Approval> {
+        self.finish_approval(company_id, id, decision, reason, None)
+    }
+
+    pub fn finish_approval(
+        &self,
+        company_id: &CompanyId,
+        id: &ApprovalId,
+        decision: ApprovalDecision,
+        reason: Option<&str>,
+        provision: Option<zerohead_store::Provisioned>,
+    ) -> Result<Approval> {
         let reason = reason.map(str::trim).filter(|reason| !reason.is_empty());
         if reason.is_some_and(|reason| reason.chars().count() > MAX_REASON_CHARS) {
             return Err(EngineError::Invalid(format!(
@@ -251,14 +353,31 @@ impl Engine {
             }
             _ => None,
         };
-        let decided = db.decide_approval(
+        let decided = db.decide_with_automation(
             id,
             decision,
             reason,
             &Actor::User.to_string(),
             rules.as_ref(),
+            Some((
+                &crate::routines::due_after(zerohead_core::now_ms()),
+                provision,
+            )),
         )?;
+        if let Some(event) = decided.automation {
+            self.publish(company_id, event);
+        }
         let approval = decided.approval;
+        if approval.kind == zerohead_core::AUTOMATION_CHANGE_KIND
+            && let Ok(item) = db.automation_inbox(&approval.id)
+        {
+            self.publish(
+                company_id,
+                Event::InboxUpdated {
+                    item: Box::new(item),
+                },
+            );
+        }
         if let Some((archived, deleted)) = decided.deleted {
             if let Some(archived) = archived {
                 self.announce_archived(company_id, &db, archived);

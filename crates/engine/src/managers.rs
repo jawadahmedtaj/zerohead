@@ -287,6 +287,11 @@ impl Engine {
                 Ok(())
             },
         )?;
+        if ask.heartbeat_interval_s.flatten().is_some()
+            && let Some(a) = db.heartbeat_request(&ask.run_id, &ask.target)?
+        {
+            self.announce_requested(company_id, &db, &a);
+        }
         Ok(self.announce_agent_updated(company_id, updated, others))
     }
 
