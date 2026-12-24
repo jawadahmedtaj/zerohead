@@ -64,6 +64,10 @@ pub enum Event {
     RunEvent { run_id: RunId, entry: RunLogEntry },
     #[serde(rename = "run.finished")]
     RunFinished { run: Run },
+    /// A bot's `soul.md` or `memory.md`, a question about one of them, or its access to company
+    /// memory changed. Ask `bot_files.get` again.
+    #[serde(rename = "bot_files.changed")]
+    BotFilesChanged { agent_id: AgentId, revision: i64 },
     /// `agent_id` is set when the change is in that agent's own memory (an agent that works on
     /// its own), and left out for company memory. The same holds for the two events below.
     #[serde(rename = "memory.changed")]

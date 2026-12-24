@@ -7,4 +7,12 @@ import type { TaskId } from "./TaskId";
 /**
  * Record of an agent reading a skill during a run (`skill_uses`).
  */
-export type SkillUse = { id: SkillUseId, skill_path: string, run_id: RunId, task_id?: TaskId, agent_id: AgentId, created_at: number, };
+export type SkillUse = { id: SkillUseId, skill_path: string, run_id: RunId, task_id?: TaskId, agent_id: AgentId, 
+/**
+ * Whose own memory the skill is in; left out for company memory (API level 72).
+ */
+memory_agent_id?: AgentId, 
+/**
+ * An old use that cannot say which memory it was in. Not a use of a company skill.
+ */
+legacy?: boolean, created_at: number, };

@@ -978,6 +978,7 @@ fn search_input_key(mem: &mut Memory, key: KeyEvent, view: &MemoryView<'_>) -> M
             mem.search_error = None;
             mem.search_index = 0;
             MemoryEffect::Calls(vec![Call::SearchMemory(MemorySearchParams {
+                both: None,
                 company_id: view.company_id.clone(),
                 query,
                 limit: Some(50),

@@ -549,6 +549,11 @@ pub(super) fn delete_in_with_reason(
              WHERE id = ?1",
         params![id.as_str(), now],
     )?;
+    tx.execute(
+        "DELETE FROM bot_file_reviews WHERE agent_id = ?1",
+        [id.as_str()],
+    )?;
+    tx.execute("DELETE FROM bot_files WHERE agent_id = ?1", [id.as_str()])?;
     let grants: Vec<String> = {
         let mut statement = tx.prepare(
             "SELECT connector_id FROM connector_grants WHERE agent_id = ?1 ORDER BY connector_id",

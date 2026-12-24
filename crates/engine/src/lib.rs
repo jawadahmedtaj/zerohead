@@ -8,6 +8,7 @@ pub mod agent_config;
 mod anomaly;
 mod approvals;
 mod archive;
+pub mod bot_files;
 mod budgets;
 pub mod fallback;
 mod harness;
@@ -184,6 +185,8 @@ pub struct RunContext {
     pub task_id: Option<TaskId>,
     /// Untrusted capture marker from this run’s task or chat turn. Validate before use.
     pub source_note_path: Option<String>,
+    /// The thread this run is in. Its notes are reached only through this.
+    pub thread: Option<bot_files::RunThread>,
     /// Resolved working directory of the run (agent home, project path, or per-task worktree).
     pub cwd: Option<std::path::PathBuf>,
 }
@@ -216,9 +219,11 @@ struct Inner {
     /// Wakes the scheduler loop early when a run limit is raised so waiting work starts right away.
     wake_scheduler: Notify,
     events: broadcast::Sender<Published>,
-    /// Memory repositories, opened lazily on first use: each company's, and the own memory of
-    /// each agent that works on its own (`None` is the company's).
+    /// Memory repositories, opened lazily on first use: each company's (`None`), and each
+    /// agent's own.
     memory: Mutex<HashMap<(CompanyId, Option<AgentId>), memory::MemorySlot>>,
+    /// One comparison, save or decision about a bot's own files at a time (`bot_files.rs`).
+    bot_locks: Mutex<HashMap<(CompanyId, AgentId), bot_files::BotLock>>,
     /// Runs from the moment they are claimed until they finish.
     active: Mutex<HashMap<RunId, ActiveRun>>,
     /// Runs that left `active` and whose end is not yet recorded (`scheduler.rs` `finish`). An
@@ -277,6 +282,7 @@ impl Engine {
                 wake_scheduler: Notify::new(),
                 events,
                 memory: Mutex::default(),
+                bot_locks: Mutex::default(),
                 active: Mutex::default(),
                 ending: std::sync::atomic::AtomicUsize::new(0),
                 operators: AtomicUsize::new(0),

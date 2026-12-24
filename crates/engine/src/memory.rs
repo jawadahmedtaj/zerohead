@@ -37,7 +37,7 @@ pub(crate) struct MemorySlotState {
 /// other companies, and a failed open (e.g. missing `git`) can be retried later.
 pub(crate) type MemorySlot = Arc<Mutex<MemorySlotState>>;
 
-/// Whose memory: the company's, or the own memory of one agent that works on its own.
+/// Whose memory: the company's, or one agent's own (`plan/51` §6). Every agent has its own.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum MemoryScope {
     Company,
@@ -45,13 +45,26 @@ pub enum MemoryScope {
 }
 
 impl MemoryScope {
-    /// The memory an agent's runs use: its own when it works on its own, else the company's.
-    /// Read from the agent as it is now, so switching takes effect from the next call.
+    /// The memory an agent works in when nothing says which: its own when it works on its own,
+    /// else the company's. Read from the agent as it is now, so switching takes effect from the
+    /// next call. [`MemoryScope::readable`] is everything it may read.
     pub fn for_agent(agent: &Agent) -> Self {
         if agent.independent {
             Self::Agent(agent.id.clone())
         } else {
             Self::Company
+        }
+    }
+
+    /// Every memory an agent may read now, its own first. An agent in the team reads the
+    /// company's too. One that works on its own does only when the owner allowed it, and even
+    /// then never writes there. Ask again for each call, so taking it back works at once.
+    pub fn readable(db: &CompanyDb, agent: &Agent) -> Result<Vec<Self>> {
+        let own = Self::Agent(agent.id.clone());
+        if !agent.independent || db.bot_file_access(&agent.id)?.1 {
+            Ok(vec![own, Self::Company])
+        } else {
+            Ok(vec![own])
         }
     }
 
@@ -195,6 +208,7 @@ impl Engine {
         }
         let repo = match guard.git_program.as_deref() {
             Some(git) => MemoryRepo::open_with_git(&dir, git)?,
+            None if scope.agent_id().is_some() => MemoryRepo::open_bot(&dir)?,
             None => MemoryRepo::open(&dir)?,
         };
         let repo = Arc::new(repo);
@@ -202,12 +216,12 @@ impl Engine {
         Ok(repo)
     }
 
-    /// Whether the agent has a memory of its own on disk, without creating one.
     /// Forgets an agent's open memory, so nothing is served from it once its folder is gone.
     pub(crate) fn forget_agent_memory(&self, company_id: &CompanyId, agent_id: &AgentId) {
         lock(&self.inner.memory).remove(&(company_id.clone(), Some(agent_id.clone())));
     }
 
+    /// Whether the agent has a memory of its own on disk, without creating one.
     pub fn has_agent_memory(&self, company_id: &CompanyId, agent_id: &AgentId) -> bool {
         let company_dir = self.inner.store.company_dir(company_id);
         agent_memory_dir(&company_dir, agent_id)
@@ -277,8 +291,9 @@ impl Engine {
         }
     }
 
-    /// Reads the relevant summary for a run's prompt, from the memory the agent uses. Any memory
-    /// failure is logged and treated as empty so it never prevents a run.
+    /// What a run's prompt says from memory: the bot's `memory.md`, and the relevant pages of each
+    /// memory it may read. Any memory failure is logged and leaves that part out, so it never
+    /// prevents a run.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn memory_brief(
         &self,
@@ -291,20 +306,32 @@ impl Engine {
         team_memory: Option<&TeamMemory>,
         last_consumed_run_at: Option<i64>,
     ) -> Option<MemoryBrief> {
-        let scope = MemoryScope::for_agent(agent);
-        let repo = match self.memory_in(company_id, &scope) {
-            Ok(repo) => repo,
+        let warn = |what: &str, error: &dyn std::fmt::Display| {
+            tracing::warn!(company = %company_id, agent = %agent.id, %error, "could not {what} for a prompt");
+        };
+        // The approved text from the database, so it is there without the folder.
+        let (notes, notes_cut) = match db.bot_notes(&agent.id) {
+            Ok(notes) => crate::bot_files::notes_for_prompt(&notes),
             Err(error) => {
-                tracing::warn!(
-                    company = %company_id,
-                    ?scope,
-                    %error,
-                    "could not open memory while building prompt"
-                );
-                return None;
+                warn("read a bot's notes", &error);
+                (String::new(), false)
             }
         };
-        let mut query = match task {
+        let readable = MemoryScope::readable(db, agent).unwrap_or_else(|error| {
+            warn("tell which memory a bot may read", &error);
+            vec![MemoryScope::Agent(agent.id.clone())]
+        });
+        let open = |scope: &MemoryScope| {
+            readable
+                .contains(scope)
+                .then(|| self.memory_in(company_id, scope))?
+                .inspect_err(|error| warn("open memory", error))
+                .ok()
+        };
+        let own = open(&MemoryScope::Agent(agent.id.clone()));
+        let company = open(&MemoryScope::Company);
+
+        let query = match task {
             Some(task) if !task.description.trim().is_empty() => {
                 format!("{}\n{}", task.title, task.description)
             }
@@ -328,25 +355,27 @@ impl Engine {
             Some(team_memory) => team_memory.reaches(path),
             None => team_folder_of(path).is_none(),
         };
-        if query.trim().is_empty() {
-            query = String::new();
-        }
-        let summary = match repo.summary_for_paths(&query, PROMPT_SUMMARY_MAX_CHARS, &shown) {
-            Ok(summary) => summary,
-            Err(error) => {
-                tracing::warn!(
-                    company = %company_id,
-                    ?scope,
-                    %error,
-                    "could not build memory summary for prompt"
-                );
-                String::new()
-            }
+        // A bot's own memory has no team in it.
+        let own_shown = |path: &str| team_folder_of(path).is_none();
+        let query = if query.trim().is_empty() {
+            ""
+        } else {
+            query.as_str()
         };
-        let team_pages = match (team_memory, &scope) {
-            (Some(team_memory), MemoryScope::Company) if !team_memory.teams.is_empty() => {
+        let summarize = |repo: Option<&Arc<MemoryRepo>>, shown: &dyn Fn(&str) -> bool| {
+            repo.and_then(|repo| {
+                repo.summary_for_paths(query, PROMPT_SUMMARY_MAX_CHARS, shown)
+                    .inspect_err(|error| warn("summarize memory", error))
+                    .ok()
+            })
+            .unwrap_or_default()
+        };
+        let own_summary = summarize(own.as_ref(), &own_shown);
+        let summary = summarize(company.as_ref(), &shown);
+        let team_pages = match (team_memory, &company) {
+            (Some(team_memory), Some(repo)) if !team_memory.teams.is_empty() => {
                 let listed = repo.list(Some("teams")).unwrap_or_else(|error| {
-                    tracing::warn!(company = %company_id, %error, "could not list team memory");
+                    warn("list team memory", &error);
                     Vec::new()
                 });
                 team_memory
@@ -367,29 +396,48 @@ impl Engine {
             _ => Vec::new(),
         };
 
-        // Progressive disclosure of applicable skills (`plan/33` §3).
+        // Progressive disclosure of applicable skills (`plan/33` §3). Reading company memory gives
+        // a bot on its own the pages, not the team's playbooks.
         let team_ids: HashSet<String> = team_memory
             .map(|tm| tm.teams.iter().map(|t| t.id.to_string()).collect())
             .unwrap_or_default();
-        let mut candidates: Vec<crate::skills::PromptSkillCandidate> = repo
-            .list_skills_meta()
-            .unwrap_or_else(|error| {
-                tracing::warn!(company = %company_id, ?scope, %error, "could not list skills_meta");
+        let team_company = company.as_ref().filter(|_| !agent.independent);
+        let mut candidates: Vec<crate::skills::PromptSkillCandidate> = Vec::new();
+        let mut add = |repo: &MemoryRepo, label: bool, shown: &dyn Fn(&str) -> bool| {
+            let scores: HashMap<String, f64> = if skill_query.trim().is_empty() {
+                HashMap::new()
+            } else {
+                repo.search_skills(&skill_query, 40)
+                    .unwrap_or_default()
+                    .into_iter()
+                    .collect()
+            };
+            let metas = repo.list_skills_meta().unwrap_or_else(|error| {
+                warn("list skills", &error);
                 Vec::new()
-            })
-            .into_iter()
-            .filter(|meta| shown(&meta.path))
-            .map(|meta| {
-                let is_team_scoped = zerohead_memory::skill_team_id(&meta.path).is_some();
-                crate::skills::PromptSkillCandidate {
-                    path: meta.path.clone(),
-                    meta,
-                    is_team_scoped,
-                }
-            })
-            .collect();
+            });
+            candidates.extend(
+                metas
+                    .into_iter()
+                    .filter(|meta| shown(&meta.path))
+                    .map(|meta| crate::skills::PromptSkillCandidate {
+                        path: meta.path.clone(),
+                        is_team_scoped: zerohead_memory::skill_team_id(&meta.path).is_some(),
+                        bm25: scores.get(&meta.path).copied(),
+                        mine: label,
+                        meta,
+                    }),
+            );
+        };
+        if let Some(repo) = &own {
+            // Said only where a path alone could mean the company's page.
+            add(repo, !agent.independent, &own_shown);
+        }
+        if let Some(repo) = team_company {
+            add(repo, false, &shown);
+        }
 
-        if scope == MemoryScope::Company
+        if team_company.is_some()
             && let Ok(sources) = db.list_skill_sources()
         {
             for source in sources {
@@ -408,6 +456,8 @@ impl Engine {
                                 path: ext_path,
                                 meta,
                                 is_team_scoped: source.team_id.is_some(),
+                                bm25: None,
+                                mine: false,
                             });
                         }
                     }
@@ -423,28 +473,15 @@ impl Engine {
             }
         }
 
-        let fts_scores: HashMap<String, f64> = if skill_query.trim().is_empty() {
-            HashMap::new()
-        } else {
-            repo.search_skills(&skill_query, 40)
-                .unwrap_or_default()
-                .into_iter()
-                .collect()
-        };
-        let skills = crate::skills::select_prompt_skills(
-            candidates,
-            agent,
-            &team_ids,
-            &skill_query,
-            &fts_scores,
-        );
+        let skills =
+            crate::skills::select_prompt_skills(candidates, agent, &team_ids, &skill_query);
 
         let (invoked_skill, invoked_skill_ref) = match task {
             Some(task) => {
                 match self.resolve_invoked_skill(
                     db,
-                    &repo,
-                    &scope,
+                    own.as_deref(),
+                    team_company.map(Arc::as_ref),
                     agent,
                     effective_adapter,
                     team_memory,
@@ -460,15 +497,23 @@ impl Engine {
             None => (None, None),
         };
 
+        let company_read = agent.independent && readable.contains(&MemoryScope::Company);
         if summary.trim().is_empty()
+            && own_summary.trim().is_empty()
+            && notes.trim().is_empty()
             && team_pages.is_empty()
             && skills.is_empty()
             && invoked_skill.is_none()
+            && !company_read
         {
             None
         } else {
             Some(MemoryBrief {
+                notes,
+                notes_cut,
+                own_summary,
                 summary,
+                company_read,
                 team_pages,
                 skills,
                 invoked_skill,
@@ -484,8 +529,8 @@ impl Engine {
     fn resolve_invoked_skill(
         &self,
         db: &CompanyDb,
-        repo: &MemoryRepo,
-        scope: &MemoryScope,
+        own: Option<&MemoryRepo>,
+        company: Option<&MemoryRepo>,
         agent: &Agent,
         effective_adapter: AdapterKind,
         team_memory: Option<&TeamMemory>,
@@ -530,34 +575,28 @@ impl Engine {
                 file.parsed
             }
             SkillScope::Company => {
-                if *scope != MemoryScope::Company || team_folder_of(skill_path).is_some() {
+                if team_folder_of(skill_path).is_some() {
                     return None;
                 }
-                let page = repo.read(skill_path).ok()?;
+                let page = company?.read(skill_path).ok()?;
                 zerohead_memory::parse_skill_document(skill_path, &page.content)
             }
             SkillScope::Team => {
-                if *scope != MemoryScope::Company
-                    || !team_memory.is_some_and(|tm| tm.reaches(skill_path))
-                {
+                if !team_memory.is_some_and(|tm| tm.reaches(skill_path)) {
                     return None;
                 }
-                let page = repo.read(skill_path).ok()?;
+                let page = company?.read(skill_path).ok()?;
                 zerohead_memory::parse_skill_document(skill_path, &page.content)
             }
             SkillScope::Agent => {
-                if !matches!(scope, MemoryScope::Agent(id) if id == &agent.id)
-                    || invocation.scope_agent_id.as_ref() != Some(&agent.id)
-                {
+                if invocation.scope_agent_id.as_ref() != Some(&agent.id) {
                     return None;
                 }
-                let page = repo.read(skill_path).ok()?;
+                let page = own?.read(skill_path).ok()?;
                 zerohead_memory::parse_skill_document(skill_path, &page.content)
             }
             SkillScope::External => {
-                if *scope != MemoryScope::Company {
-                    return None;
-                }
+                company?;
                 let (source_slug, slug) = crate::skills::parse_external_skill_path(skill_path)?;
                 let source = db
                     .list_skill_sources()
@@ -839,6 +878,7 @@ pub fn to_core_search_hit(hit: SearchHit) -> MemorySearchHit {
         score: hit.score,
         captured_at: hit.captured_at,
         people: hit.people,
+        scope: None,
     }
 }
 

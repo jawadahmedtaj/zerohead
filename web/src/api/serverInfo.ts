@@ -696,6 +696,17 @@ export function hasRunUsage(server: ServerInfo | null): boolean {
   return (server?.apiLevel ?? 0) >= RUN_USAGE_API_LEVEL;
 }
 
+/**
+ * From this level every agent has its own `soul.md`, `memory.md` and memory
+ * (`bot_files.{get,resolve,set_access}`, `bot_files.changed`), `memory.search` takes `both`, and
+ * a used skill says whose memory it is in (`plan/51` §6).
+ */
+export const BOT_FILES_API_LEVEL = 72;
+
+export function hasBotFiles(server: ServerInfo | null): boolean {
+  return (server?.apiLevel ?? 0) >= BOT_FILES_API_LEVEL;
+}
+
 export const RUN_LIMIT_API_LEVEL = 71;
 
 export function hasRunLimits(server: ServerInfo | null): boolean {

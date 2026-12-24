@@ -438,6 +438,7 @@ pub(crate) fn skills_feedback(
         rating: p.rating,
         note: p.note.unwrap_or_default(),
         skill_path: p.skill_path,
+        skill_memory: p.skill_memory,
         inbox_item_id: p.inbox_item_id,
     })?;
     state.engine.publish(

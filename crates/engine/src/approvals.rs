@@ -411,12 +411,30 @@ impl Engine {
     }
 
     fn write_decision_page(&self, company_id: &CompanyId, db: &CompanyDb, approval: &Approval) {
-        // The page goes to the memory the asking agent uses: an agent that works on its own
-        // keeps its requests out of company memory (`plan/14`). When the agent cannot be read,
+        // The page goes to the memory the asking agent works in: an agent that works on its own
+        // keeps its requests out of company memory (`plan/14`), and what the owner decides in a
+        // chat stays with the bot of that chat (`plan/51` §6). When the agent cannot be read,
         // which memory it uses cannot be told either, so no page is written anywhere.
         let (agent_name, scope) = match db.get_agent(&approval.agent_id) {
             Ok(agent) => {
-                let scope = crate::memory::MemoryScope::for_agent(&agent);
+                let in_chat = match approval.task_id.as_ref().map(|id| db.get_task(id)) {
+                    None => false,
+                    Some(Ok(task)) => task.kind == zerohead_core::TaskKind::Chat,
+                    Some(Err(error)) => {
+                        tracing::warn!(
+                            company = %company_id,
+                            approval = %approval.id,
+                            %error,
+                            "could not read the task of an approval; no decision page written"
+                        );
+                        return;
+                    }
+                };
+                let scope = if in_chat {
+                    crate::memory::MemoryScope::Agent(agent.id.clone())
+                } else {
+                    crate::memory::MemoryScope::for_agent(&agent)
+                };
                 (agent.name, scope)
             }
             Err(error) => {

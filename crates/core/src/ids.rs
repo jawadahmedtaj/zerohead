@@ -68,6 +68,7 @@ id!(
     InboxItemId,
     SkillSourceId,
     SkillUseId,
+    BotFileReviewId,
     RunFeedbackId,
     StandaloneChatId,
     StandaloneChatMessageId,

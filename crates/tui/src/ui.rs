@@ -4861,6 +4861,7 @@ mod tests {
         app.memory.search_query = "stack".into();
         app.memory.search_hits = vec![
             MemorySearchHit {
+                scope: None,
                 path: "decisions/stack.md".into(),
                 title: "Stack choices".into(),
                 snippet: vec![
@@ -4882,6 +4883,7 @@ mod tests {
                 people: None,
             },
             MemorySearchHit {
+                scope: None,
                 path: "knowledge/architecture.md".into(),
                 title: "Architecture".into(),
                 snippet: vec![],

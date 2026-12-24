@@ -142,7 +142,7 @@ impl RpcError {
 }
 
 /// Every method name, in the order of the design's table.
-pub const METHODS: [&str; 232] = [
+pub const METHODS: [&str; 235] = [
     "auth.login",
     "events.subscribe",
     "events.unsubscribe",
@@ -308,6 +308,9 @@ pub const METHODS: [&str; 232] = [
     "skills.save",
     "skills.feedback",
     "skills.run_context",
+    "bot_files.get",
+    "bot_files.resolve",
+    "bot_files.set_access",
     "skills.scan",
     "skills.import",
     "skills.sources.list",
@@ -1199,6 +1202,11 @@ pub struct MemorySearchParams {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub agent_id: Option<AgentId>,
+    /// With `agent_id`: search every memory that agent can read, and label each hit with its
+    /// `scope` (API level 72).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub both: Option<bool>,
     pub query: String,
     /// Defaults to 50, at most 500.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1916,6 +1924,12 @@ pub struct Methods {
     #[ts(rename = "skills.feedback")]
     pub skills_feedback:
         MethodDef<crate::skills::SkillsFeedbackParams, crate::skills::SkillsFeedbackResult>,
+    #[ts(rename = "bot_files.get")]
+    pub bot_files_get: MethodDef<crate::BotFilesGetParams, crate::BotFilesView>,
+    #[ts(rename = "bot_files.resolve")]
+    pub bot_files_resolve: MethodDef<crate::BotFilesResolveParams, crate::BotFilesView>,
+    #[ts(rename = "bot_files.set_access")]
+    pub bot_files_set_access: MethodDef<crate::BotFilesSetAccessParams, crate::BotFilesView>,
     #[ts(rename = "skills.run_context")]
     pub skills_run_context:
         MethodDef<crate::skills::SkillsRunContextParams, crate::skills::SkillsRunContextResult>,

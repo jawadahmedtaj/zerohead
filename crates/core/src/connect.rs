@@ -176,7 +176,12 @@ use crate::ids::{AttachmentId, DeviceId, RemoteId, StandaloneChatId, StandaloneC
 /// 69: the hourly run limit (`runs_per_hour`) in the install-wide settings.
 /// 70: each agent's use of the hourly run limit (`instance.run_usage`).
 /// 71: run limits, Continue and owner decisions on agent automation changes.
-pub const API_LEVEL: u32 = 71;
+/// 72: a bot's own files (`bot_files.{get,resolve,set_access}`, `bot_files.changed`), its own
+/// memory beside the company's (`both` on `memory.search`, `scope` on a hit), and skills told
+/// apart by memory and path (`memory_agent_id` and `legacy` on `SkillUse` and `RunFeedback`,
+/// `skill_memory` on `skills.feedback`; `plan/51` §6).
+pub const API_LEVEL: u32 = 72;
+pub const BOT_FILES_API_LEVEL: u32 = 72;
 pub const RUN_LIMIT_API_LEVEL: u32 = 71;
 /// First level with `instance.run_usage`.
 pub const RUN_USAGE_API_LEVEL: u32 = 70;

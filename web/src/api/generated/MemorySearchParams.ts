@@ -6,7 +6,12 @@ export type MemorySearchParams = { company_id: CompanyId,
 /**
  * Work on this agent's own memory instead of the company's (`plan/14`).
  */
-agent_id?: AgentId, query: string, 
+agent_id?: AgentId, 
+/**
+ * With `agent_id`: search every memory that agent can read, and label each hit with its
+ * `scope` (API level 72).
+ */
+both?: boolean, query: string, 
 /**
  * Defaults to 50, at most 500.
  */

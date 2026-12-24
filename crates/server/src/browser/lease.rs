@@ -165,6 +165,7 @@ mod tests {
 
     fn run() -> RunContext {
         RunContext {
+            thread: None,
             cause: Arc::new(zerohead_store::RunCause {
                 root_id: "root".into(),
                 origin: "assignment".into(),
@@ -190,6 +191,7 @@ mod tests {
         let mut st = CompanyBrowserState::default();
         let a = run();
         let b = RunContext {
+            thread: None,
             run_id: RunId::new(),
             ..a.clone()
         };
@@ -230,6 +232,7 @@ mod tests {
         let mut st = CompanyBrowserState::default();
         let a = run();
         let b = RunContext {
+            thread: None,
             run_id: RunId::new(),
             ..a.clone()
         };

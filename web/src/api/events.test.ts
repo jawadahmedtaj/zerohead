@@ -381,6 +381,22 @@ describe("applyEventToQueryCache", () => {
     expect(merged[merged.length - 1]?.seq).toBe(total);
   });
 
+  it("bot_files.changed asks again for that agent's files only", () => {
+    const qc = new QueryClient();
+    const ada = queryKeys.botFiles("c1", "a1");
+    const bo = queryKeys.botFiles("c1", "b1");
+    qc.setQueryData(ada, {});
+    qc.setQueryData(bo, {});
+    applyEventToQueryCache(qc, {
+      company_id: "c1",
+      seq: 1,
+      event: "bot_files.changed",
+      data: { agent_id: "a1", revision: 3 },
+    });
+    expect(qc.getQueryState(ada)?.isInvalidated).toBe(true);
+    expect(qc.getQueryState(bo)?.isInvalidated).toBe(false);
+  });
+
   it("handles memory.changed and memory.proposal_created for unloaded vs loaded lists", () => {
     const qc = new QueryClient();
     const invalidateSpy = vi.spyOn(qc, "invalidateQueries");

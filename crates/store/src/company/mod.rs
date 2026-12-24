@@ -7,6 +7,8 @@ mod assistants;
 mod attachments;
 mod automation;
 pub use automation::{AutomationEdit, Provision, Provisioned};
+mod bot_files;
+pub use bot_files::{BotFileReview, BotFileRow, BotReviewSource, BotReviewState, BotText};
 mod browser;
 mod budgets;
 mod connectors;
@@ -110,6 +112,7 @@ pub(crate) const MIGRATIONS: &[&str] = &[
     include_str!("../../migrations/company/0042_audio_attachments.sql"),
     include_str!("../../migrations/company/0043_run_roots.sql"),
     include_str!("../../migrations/company/0044_automation_authority.sql"),
+    include_str!("../../migrations/company/0045_bot_files.sql"),
 ];
 
 pub struct CompanyDb {
@@ -290,6 +293,7 @@ fn new_status(paused: bool) -> AgentStatus {
 impl CompanyDb {
     pub(crate) fn open(dir: &Path) -> Result<Self> {
         let conn = db::open(&dir.join("company.sqlite"), MIGRATIONS)?;
+        skills::settle_skill_memories(&conn, dir)?;
         Ok(Self::from_conn(conn))
     }
 

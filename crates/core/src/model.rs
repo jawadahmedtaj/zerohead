@@ -705,6 +705,10 @@ pub struct MemorySearchHit {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub people: Option<Vec<String>>,
+    /// Which memory the page is in, when a search covers more than one (API level 72).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub scope: Option<crate::MemoryPlace>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]

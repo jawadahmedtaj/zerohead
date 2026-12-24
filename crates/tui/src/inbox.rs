@@ -206,6 +206,7 @@ pub async fn execute(client: &RpcClient, call: InboxCall) -> InboxResult {
                 .call::<_, SkillsFeedbackResult>(
                     "skills.feedback",
                     &SkillsFeedbackParams {
+                        skill_memory: None,
                         company_id,
                         run_id,
                         rating,
