@@ -114,7 +114,7 @@ fn agent_above(
     }
 }
 
-/// The team and every team inside it, at any depth.
+/// See [`CompanyDb::team_people`].
 pub(super) fn team_people(conn: &Connection, team: &TeamId) -> Result<Vec<AgentId>> {
     let inside = team_and_inside(&load_teams(conn)?, team);
     Ok(live_agents(conn)?
@@ -124,6 +124,7 @@ pub(super) fn team_people(conn: &Connection, team: &TeamId) -> Result<Vec<AgentI
         .collect())
 }
 
+/// See [`CompanyDb::teams_of`].
 pub(super) fn teams_of(conn: &Connection, agent: &Agent) -> Result<Vec<TeamId>> {
     let Some(first) = &agent.team_id else {
         return Ok(Vec::new());
@@ -143,6 +144,7 @@ pub(super) fn teams_of(conn: &Connection, agent: &Agent) -> Result<Vec<TeamId>> 
     Ok(chain)
 }
 
+/// The team and every team inside it, at any depth.
 fn team_and_inside(teams: &[Team], root: &TeamId) -> HashSet<TeamId> {
     let mut found = HashSet::from([root.clone()]);
     loop {
