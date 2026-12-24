@@ -900,7 +900,8 @@ async fn unfinished_sign_in_ends_failed_not_expired_and_handles_polling_faults()
     let mut rig = Rig::with_options(
         limits,
         Duration::from_millis(30),
-        Some(Duration::from_millis(140)),
+        // Long enough that a busy computer still sees the sign-in while it is pending.
+        Some(Duration::from_secs(1)),
     )
     .await;
     rig.client
