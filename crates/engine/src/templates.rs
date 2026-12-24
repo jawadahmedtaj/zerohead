@@ -693,6 +693,9 @@ fn apply_import_in_staging(
     now: i64,
     counts: &mut ImportCounts,
 ) -> Result<()> {
+    // Chats are on from the beginning, so an introduction happens in the agent's main chat.
+    db.reconcile_bot_chats(true)?;
+
     // 1. Company settings
     let s = &parsed.manifest.settings;
     db.update_company_settings_ext(
@@ -745,17 +748,13 @@ fn apply_import_in_staging(
             full_subagent_control: None,
         };
         let agent = if introduce_on_resume {
-            let (intro_title, intro_desc) = if spec.independent {
-                (
-                    format!("Meet {}", spec.name),
-                    intro_task_description_on_its_own(&spec.title),
-                )
-            } else {
-                (
-                    crate::hiring::INTRO_TASK_TITLE.to_owned(),
-                    crate::hiring::intro_task_description(&spec.title),
-                )
-            };
+            let (intro_title, intro_desc) = crate::hiring::introduction(
+                db.bot_chats_on()?,
+                resolved.mapping.target_adapter,
+                spec.independent,
+                &spec.name,
+                &spec.title,
+            );
             db.create_agent_with_introduction(new, &intro_title, &intro_desc)?
                 .0
         } else {
@@ -2787,19 +2786,6 @@ fn resolve_local_zone() -> String {
         return name.to_owned();
     }
     "UTC".to_owned()
-}
-
-fn intro_task_description_on_its_own(title: &str) -> String {
-    format!(
-        "You have just started working directly for the owner as \"{title}\". You work on your \
-         own: you have a memory of your own, which only you can read.\n\
-         \n\
-         1. Check your own memory using memory_list, memory_search and memory_read.\n\
-         2. Call set_my_instructions with clear, concise starting instructions for your future \
-         runs (and an updated title if helpful).\n\
-         3. Greet the owner in your reply and ask what you should know: what they want from you, \
-         how they like to work, and anything you should remember."
-    )
 }
 
 fn normalize_lf(s: &str) -> String {

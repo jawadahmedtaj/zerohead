@@ -238,8 +238,10 @@ impl Fixture {
             body: text,
             reply_to_seq: to,
             invocation: None,
+            upload_ids: &[],
+            uploads: &[],
         };
-        self.db.send_to_chat(&send).unwrap().1
+        self.db.send_to_chat(&send).unwrap().seq
     }
 
     async fn tick(&self) {
@@ -1263,9 +1265,13 @@ async fn a_thread_starts_from_a_summary_that_its_first_message_pays_for() {
     assert!(new.contains("Plan the party") && new.contains("With music"));
     let first = f.db.chat_summaries(&thread).unwrap().remove(0);
     assert_eq!(first.kind, SummaryKind::Start);
-    // The two messages have a start each. The summary is on the first one's, and so is the reply.
+    // The two messages have a start each. The first pays for the summary, and the newest for the
+    // reply to both.
     let paid = f.db.run_root(&first.root_id.unwrap()).unwrap();
-    assert_eq!((paid.kind.as_str(), paid.used), ("owner_message", 2));
+    assert_eq!((paid.kind.as_str(), paid.used), ("owner_message", 1));
+    let newest = f.db.run_cause(&reply.id).unwrap().root_id;
+    assert_ne!(newest, paid.id);
+    assert_eq!(f.db.run_root(&newest).unwrap().used, 1);
     f.end(&reply.id, RunOutcome::Succeeded, "A plan").await;
     let prompt = f.turn(&thread, "Good", "Thanks").await;
     assert!(prompt.contains("> Launch on MAYDAY."), "it stays");

@@ -48,6 +48,59 @@ pub fn intro_task_description(title: &str) -> String {
     )
 }
 
+/// The introduction of an agent that works on its own (`plan/14` §3, `plan/31` §10 Q5): it greets
+/// the owner in its chat and asks what to remember.
+fn intro_on_its_own(title: &str) -> String {
+    format!(
+        "You have just started working directly for the owner as \"{title}\". You work on your \
+         own: you have a memory of your own, which only you can read.\n\
+         \n\
+         1. Check your own memory using memory_list, memory_search and memory_read. It is empty \
+         at first.\n\
+         2. Call set_my_instructions with clear, concise starting instructions for your future \
+         runs (and an updated title if helpful).\n\
+         3. Greet the owner in your reply and ask what you should know: what they want from you, \
+         how they like to work, and anything you should remember. When the owner replies, save \
+         what they tell you with memory_write and update your instructions if needed."
+    )
+}
+
+/// The introduction of an agent in the team, in its main chat.
+fn intro_in_chat(title: &str) -> String {
+    format!(
+        "You have just joined this company as \"{title}\". This is your main chat with the \
+         owner.\n\
+         \n\
+         1. Read company memory using memory_list, memory_search and memory_read to learn what the \
+         company is working on, its decisions, and its conventions.\n\
+         2. Work out how you should work here in your role.\n\
+         3. Call set_my_instructions with clear, concise instructions for your future runs (and an \
+         updated title if helpful).\n\
+         4. Greet the owner in your reply, in a few sentences: what you will do here, and what you \
+         still need to know from them.\n\
+         \n\
+         If company memory is empty, write sensible starting instructions for your role."
+    )
+}
+
+/// The title and the words of a new agent's introduction. Where chats are on it happens in the
+/// main chat of every agent that can talk, which this makes and names after the agent.
+pub fn introduction(
+    chats_on: bool,
+    adapter: AdapterKind,
+    independent: bool,
+    name: &str,
+    title: &str,
+) -> (String, String) {
+    let program = matches!(adapter, AdapterKind::Http | AdapterKind::Process);
+    match (chats_on, independent) {
+        (true, true) if !program => (name.to_owned(), intro_on_its_own(title)),
+        (true, false) if !program => (name.to_owned(), intro_in_chat(title)),
+        (_, true) => (format!("Meet {name}"), intro_on_its_own(title)),
+        (_, false) => (INTRO_TASK_TITLE.to_owned(), intro_task_description(title)),
+    }
+}
+
 /// What an agent asks for with `hire_agent`.
 pub struct HireAsk {
     pub agent_id: AgentId,
@@ -399,9 +452,15 @@ impl Engine {
             workspace_mode: ask.workspace_mode,
             paused: ask.paused,
         };
-        let intro = intro_task_description(&hire.title);
+        let (intro_title, intro) = introduction(
+            db.bot_chats_on()?,
+            hire.adapter,
+            false,
+            &hire.name,
+            &hire.title,
+        );
         if let Some((agent, task)) =
-            db.hire_at_once(&ask.agent_id, &ask.run_id, &hire, INTRO_TASK_TITLE, &intro)?
+            db.hire_at_once(&ask.agent_id, &ask.run_id, &hire, &intro_title, &intro)?
         {
             let has_team = agent.team_id.is_some();
             self.publish(

@@ -497,7 +497,7 @@ pub(crate) fn one_line(text: &str) -> String {
 
 /// The teams below the agent and the tools it manages its part of the tree with (`plan/23`,
 /// build 120). Names are made one line.
-fn teams_section(prompt: &mut String, teams: &[TeamBrief], has_reports: bool) {
+pub(crate) fn teams_section(prompt: &mut String, teams: &[TeamBrief], has_reports: bool) {
     if teams.is_empty() {
         if has_reports {
             prompt.push_str(
@@ -546,7 +546,7 @@ fn teams_section(prompt: &mut String, teams: &[TeamBrief], has_reports: bool) {
 
 /// The full sub-agent control tools a managing agent gains with the owner's setting or the
 /// agent's own override (`plan/49`). Only listed when the agent has them.
-fn full_subagent_control_section(prompt: &mut String) {
+pub(crate) fn full_subagent_control_section(prompt: &mut String) {
     prompt.push_str(
         "\n## Full sub-agent control\n\nThe owner has given you full control of the agents \
          strictly below you in the org tree (never yourself, your manager, or your peers): \

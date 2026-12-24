@@ -683,6 +683,35 @@ impl CompanyDb {
         Ok(views)
     }
 
+    /// The conversation something belongs to, for the apps that show it. `None` while chats are
+    /// off, and for what comes from no conversation.
+    pub fn conversation_of(
+        &self,
+        task: Option<&TaskId>,
+        run: Option<&RunId>,
+        approval: Option<&zerohead_core::ApprovalId>,
+    ) -> Result<Option<BotChat>> {
+        Ok(self
+            .conn()
+            .prepare_cached(
+                "SELECT c.* FROM bot_chats c JOIN company_settings s ON s.id = 1 AND s.bot_chats_on
+                 WHERE c.deleted_at IS NULL AND c.task_id = coalesce(
+                     (SELECT task_id FROM bot_chats WHERE task_id = ?1),
+                     (SELECT origin_chat_id FROM runs WHERE id = ?2),
+                     (SELECT origin_chat_id FROM approvals WHERE id = ?3),
+                     (SELECT origin_chat_id FROM tasks WHERE id = ?1))",
+            )?
+            .query_row(
+                params![
+                    task.map(TaskId::as_str),
+                    run.map(RunId::as_str),
+                    approval.map(zerohead_core::ApprovalId::as_str)
+                ],
+                chat_from_row,
+            )
+            .optional()?)
+    }
+
     /// Why nothing can be written to this agent's chats.
     pub fn chat_closed(&self, agent: &AgentId) -> Result<Option<ChatClosed>> {
         bot_chats::closed_for(&self.conn(), agent)

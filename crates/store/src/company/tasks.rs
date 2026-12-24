@@ -973,6 +973,24 @@ impl CompanyDb {
                 "Personal todo comments are owner-only.".into(),
             ));
         }
+        if task.kind == TaskKind::Chat
+            && actor == &Actor::User
+            && tool_run.is_none()
+            && super::run_lanes::chats_on(&tx)?
+        {
+            // Whichever way the owner writes in a chat, it is the same message.
+            let (_, comment) = super::assistants::owner_message_in(
+                &tx,
+                task_id,
+                body,
+                invocation,
+                block,
+                now_ms(),
+            )?;
+            let attachments = insert_owner_uploads(&tx, uploads, task_id, Some(&comment.id))?;
+            tx.commit()?;
+            return Ok((comment, None, attachments));
+        }
         let comment = TaskComment {
             id: CommentId::new(),
             task_id: task_id.clone(),

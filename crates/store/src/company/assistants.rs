@@ -625,7 +625,7 @@ pub(super) fn owner_message_in(
     };
     // An answer belongs to the start of its question. When that one can start nothing any more,
     // the owner's words are a start of their own, and never an error.
-    let start = if chats_on && block.is_none() && !super::roots::can_go_on(tx, start)? {
+    let start = if chats_on && !super::roots::can_go_on(tx, start)? {
         super::roots::Start::Message(&comment.id)
     } else {
         start

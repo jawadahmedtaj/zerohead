@@ -341,15 +341,20 @@ impl Engine {
         // The stored hire never changes, so its tool can be checked before the decision's
         // transaction, which checks the rest again.
         let pending = db.get_approval(id)?;
-        let intro_description = pending
-            .hire
-            .as_ref()
-            .map(|hire| crate::hiring::intro_task_description(&hire.title))
-            .unwrap_or_default();
+        let (intro_title, intro_description) = match &pending.hire {
+            Some(hire) => crate::hiring::introduction(
+                db.bot_chats_on()?,
+                hire.adapter,
+                false,
+                &hire.name,
+                &hire.title,
+            ),
+            None => Default::default(),
+        };
         let rules = match &pending.hire {
             Some(hire) if decision == ApprovalDecision::Approved => Some(HireDecision {
                 harness_block: self.hire_tool_block(hire.adapter)?,
-                intro_title: crate::hiring::INTRO_TASK_TITLE,
+                intro_title: &intro_title,
                 intro_description: &intro_description,
             }),
             _ => None,

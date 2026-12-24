@@ -14,7 +14,7 @@ use zerohead_store::{
 };
 
 use crate::memory::truncate_chars;
-use crate::prompt::{self, MemoryBrief, PromptAttachment, one_line, quote_memory};
+use crate::prompt::{self, MemoryBrief, PromptAttachment, TeamBrief, one_line, quote_memory};
 use crate::run_lanes::RunWait;
 use crate::{AdapterKind, Engine, Result};
 
@@ -65,6 +65,10 @@ pub(crate) struct Conversation<'a> {
     pub files: &'a [PromptAttachment],
     pub work: &'a [OpenWork],
     pub threads: &'a [(ThreadView, Option<RunWait>)],
+    /// The teams it leads and whether anybody reports to it, so it knows whom it can give work.
+    pub teams: &'a [TeamBrief],
+    pub has_reports: bool,
+    pub full_subagent_control: bool,
 }
 
 /// What gives way when a tool takes less, in this order.
@@ -124,7 +128,9 @@ fn speaker(db: &CompanyDb, line: &ChatLine) -> String {
 /// One message. The owner's words stand as they are, everything else is quoted.
 fn message(db: &CompanyDb, line: &ChatLine, max_chars: usize) -> String {
     let text = shorten(&line.text, max_chars);
-    let text = if line.entry.kind == BotEntryKind::Owner {
+    let text = if text.trim().is_empty() {
+        "(No words, only the files above.)".to_owned()
+    } else if line.entry.kind == BotEntryKind::Owner {
         text
     } else {
         quote_memory(&text)
@@ -225,7 +231,12 @@ impl Conversation<'_> {
                 kept.summary = false;
             } else if kept.memory && self.memory.is_some() {
                 kept.memory = false;
-            } else if kept.lists && !(self.work.is_empty() && self.threads.is_empty()) {
+            } else if kept.lists
+                && !(self.work.is_empty()
+                    && self.threads.is_empty()
+                    && self.teams.is_empty()
+                    && !self.has_reports)
+            {
                 kept.lists = false;
             } else {
                 return None;
@@ -336,6 +347,15 @@ impl Conversation<'_> {
     }
 
     fn lists(&self, prompt: &mut String) {
+        if !self.agent.independent {
+            prompt::teams_section(prompt, self.teams, self.has_reports);
+            if self.has_reports {
+                prompt.push_str("\nGive one of them work with task_create and their ID.\n");
+            }
+            if self.full_subagent_control {
+                prompt::full_subagent_control_section(prompt);
+            }
+        }
         if !self.threads.is_empty() {
             prompt.push_str("\n## Your threads\n\n");
             for (thread, wait) in self.threads.iter().take(LISTED) {

@@ -8,6 +8,7 @@ pub mod agent_config;
 mod anomaly;
 mod approvals;
 mod archive;
+mod bot_chats;
 pub mod bot_files;
 mod budgets;
 mod chat_context;
@@ -253,6 +254,8 @@ struct Inner {
     gate: Mutex<update::Gate>,
     ticker: Mutex<Option<JoinHandle<()>>>,
     trackers: trackers::TrackerRuntime,
+    /// The number of the last `bot_chat.changed`.
+    chat_revision: std::sync::atomic::AtomicI64,
     stop: CancellationToken,
     /// Spend faults that could not be stored in their company's database. Each one still holds
     /// its company, and is stored as soon as that database accepts a write.
@@ -308,6 +311,7 @@ impl Engine {
                 gate: Mutex::default(),
                 ticker: Mutex::default(),
                 trackers: trackers::TrackerRuntime::default(),
+                chat_revision: std::sync::atomic::AtomicI64::new(0),
                 stop: CancellationToken::new(),
                 spend_faults: Mutex::default(),
                 announced_faults: Mutex::default(),
@@ -390,7 +394,17 @@ impl Engine {
         self.inner.events.subscribe()
     }
 
+    /// Sends an event, and after it that the conversation it belongs to changed. It is done here,
+    /// so no way into a chat can forget it. Call it after the change is stored.
     pub fn publish(&self, company_id: &CompanyId, event: Event) {
+        let place = bot_chats::Place::of(&event);
+        self.send_event(company_id, event);
+        if let Some(place) = place {
+            self.publish_chat_of(company_id, &place);
+        }
+    }
+
+    fn send_event(&self, company_id: &CompanyId, event: Event) {
         // An error only means nobody is subscribed.
         let _ = self.inner.events.send(Published {
             company_id: company_id.clone(),

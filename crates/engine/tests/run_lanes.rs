@@ -188,6 +188,8 @@ fn say_in(db: &CompanyDb, chat: &BotChat, key: u32) {
         body: "How is it going?",
         reply_to_seq: None,
         invocation: None,
+        upload_ids: &[],
+        uploads: &[],
     };
     db.send_to_chat(&send).unwrap();
 }
