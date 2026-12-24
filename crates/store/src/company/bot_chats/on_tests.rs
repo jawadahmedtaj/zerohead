@@ -660,5 +660,10 @@ fn an_introduction_happens_once_and_in_the_main_chat() {
             .is_some()
     };
     assert!(set(&run, "I help."));
-    assert!(!set(&run, "I help more."));
+    assert!(set(&run, "I help more."));
+    db.finish_run(&run, finish(RunStatus::Succeeded, "Hello"))
+        .unwrap();
+    db.send_chat_message(&intro.id, "Hi").unwrap();
+    let later = start(&db, &intro.id);
+    assert!(!set(&later, "I do as I like."));
 }

@@ -634,11 +634,10 @@ impl CompanyDb {
             }
             // A "Meet <Name>" chat stays open indefinitely; allow initial self-authored
             // instructions only while the assistant has none yet.
-            // Where every agent has its introduction in its chat, a first draft by the agent that
-            // hired it is still replaced once, by the introduction itself.
+            // Where every agent has its introduction in its chat, its first run there may still
+            // replace the draft of the agent that hired it, and its own first words.
             if kind == "chat" && !existing_instructions.trim().is_empty() && author.is_some() {
-                let first_words = author.as_deref() != Some(actor.to_string().as_str())
-                    && run_lanes::chats_on(&tx)?
+                let first_words = run_lanes::chats_on(&tx)?
                     && !tx.query_row(
                         "SELECT EXISTS (SELECT 1 FROM runs WHERE agent_id = ?1 AND id != ?2
                              AND purpose IS NOT 'summary' AND status = 'succeeded')",

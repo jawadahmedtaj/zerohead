@@ -313,6 +313,29 @@ pub(crate) fn dispatch(
         "skills.save" => call(raw, |p| crate::skills::skills_save(state, p)),
         "skills.feedback" => call(raw, |p| crate::skills::skills_feedback(state, p)),
         "skills.run_context" => call(raw, |p| crate::skills::skills_run_context(state, p)),
+        "bot_chats.list" => call(raw, |p| crate::bot_chats::list(state, p)),
+        "bot_chats.open" => call(raw, |p| crate::bot_chats::open(state, p)),
+        "bot_chats.archived_threads" => call(raw, |p| crate::bot_chats::archived_threads(state, p)),
+        "bot_chats.entries" => call(raw, |p| crate::bot_chats::entries(state, p, remote)),
+        "bot_chats.content" => call(raw, |p| crate::bot_chats::content(state, p)),
+        "bot_chats.search" => call(raw, |p| crate::bot_chats::search(state, p)),
+        "bot_chats.results" => call(raw, |p| crate::bot_chats::results(state, p, remote)),
+        "bot_chats.send" => call(raw, |p| crate::bot_chats::send(state, p, remote)),
+        "bot_chats.take_back" => call(raw, |p| crate::bot_chats::take_back(state, p)),
+        "bot_chats.read" => call(raw, |p| crate::bot_chats::read(state, p)),
+        "bot_chats.star" => call(raw, |p| crate::bot_chats::star(state, p)),
+        "bot_chats.settings" => call(raw, |p| crate::bot_chats::settings(state, p)),
+        "bot_chats.stop" => call(raw, |p| crate::bot_chats::stop(state, p)),
+        "bot_chats.retry" => call(raw, |p| crate::bot_chats::retry(state, p)),
+        "bot_chats.start_fresh" => call(raw, |p| crate::bot_chats::start_fresh(state, p)),
+        "bot_chats.create_thread" => call(raw, |p| crate::bot_chats::create_thread(state, p)),
+        "bot_chats.set_start" => call(raw, |p| crate::bot_chats::set_start(state, p)),
+        "bot_chats.ask_summary" => call(raw, |p| crate::bot_chats::ask_summary(state, p)),
+        "bot_chats.rename" => call(raw, |p| crate::bot_chats::rename(state, p)),
+        "bot_chats.archive" => call(raw, |p| crate::bot_chats::archive(state, p)),
+        "bot_chats.restore" => call(raw, |p| crate::bot_chats::restore(state, p)),
+        "bot_chats.delete" => call(raw, |p| crate::bot_chats::delete(state, p)),
+        "bot_chats.bring" => call(raw, |p| crate::bot_chats::bring(state, p, remote)),
         "bot_files.get" => call(raw, |p| crate::bot_files::get(state, p)),
         "bot_files.resolve" => call(raw, |p| crate::bot_files::resolve(state, p)),
         "bot_files.set_access" => call(raw, |p| crate::bot_files::set_access(state, p)),
@@ -472,6 +495,10 @@ fn companies_list(state: &AppState) -> Outcome<CompaniesListResult> {
 fn companies_create(state: &AppState, p: CompaniesCreateParams) -> Outcome<CompanyResult> {
     let company = state.store.create_company(&required(&p.name, "name")?)?;
     let db = state.store.company(&company.id)?;
+    if let Err(error) = state.engine.prepare_chats_of(&company.id) {
+        // The company works without them, and the next start tries again.
+        tracing::error!(company = %company.id, %error, "could not switch on chats for a new company");
+    }
     log(&db, "company.created", "company", company.id.as_str())?;
     let event = Event::CompanyCreated {
         company: company.clone(),
@@ -710,23 +737,6 @@ fn check_agent_title(text: &str) -> Outcome<String> {
     Ok(title)
 }
 
-/// The introduction of an agent that works on its own (`plan/14` §3, `plan/31` §10 Q5):
-/// an opening chat thread where it greets the owner and asks what to remember.
-fn intro_task_description_on_its_own(title: &str) -> String {
-    format!(
-        "You have just started working directly for the owner as \"{title}\". You work on your \
-         own: you have a memory of your own, which only you can read.\n\
-         \n\
-         1. Check your own memory using memory_list, memory_search and memory_read. It is empty \
-         at first.\n\
-         2. Call set_my_instructions with clear, concise starting instructions for your future \
-         runs (and an updated title if helpful).\n\
-         3. Greet the owner in your reply and ask what you should know: what they want from you, \
-         how they like to work, and anything you should remember. When the owner replies, save \
-         what they tell you with memory_write and update your instructions if needed."
-    )
-}
-
 fn check_heartbeat(interval_s: Option<i64>) -> Outcome<()> {
     match interval_s {
         Some(seconds) if seconds <= 0 => {
@@ -911,17 +921,13 @@ fn agents_create(state: &AppState, p: AgentsCreateParams) -> Outcome<AgentResult
         full_subagent_control: p.full_subagent_control,
     };
     let agent = if p.introduce == Some(true) {
-        let (intro_title, description) = if independent {
-            (
-                format!("Meet {}", new.name),
-                intro_task_description_on_its_own(&title),
-            )
-        } else {
-            (
-                zerohead_engine::hiring::INTRO_TASK_TITLE.to_owned(),
-                zerohead_engine::hiring::intro_task_description(&title),
-            )
-        };
+        let (intro_title, description) = zerohead_engine::hiring::introduction(
+            db.bot_chats_on()?,
+            new.adapter,
+            independent,
+            &new.name,
+            &title,
+        );
         let (mut agent, task) =
             db.create_agent_with_introduction(new, &intro_title, &description)?;
         if p.browser_enabled == Some(true) {
@@ -1278,7 +1284,7 @@ fn assistants_list_threads(
     Ok(AssistantsListThreadsResult { threads })
 }
 
-enum CommentSlash {
+pub(crate) enum CommentSlash {
     Send(Option<SlashInvocation>),
     ControlNotice { notice: String },
 }
@@ -1296,7 +1302,7 @@ fn reject_native_passthrough(inv: Option<SlashInvocation>) -> Outcome<Option<Sla
     Ok(inv)
 }
 
-fn resolve_comment_slash(
+pub(crate) fn resolve_comment_slash(
     state: &AppState,
     surface: SlashSurface,
     company_id: &CompanyId,
@@ -1393,6 +1399,17 @@ fn assistants_send_message(
     if p.body.trim().is_empty() {
         return Err(RpcError::invalid("body cannot be empty").into());
     }
+    if state.store.company(&p.company_id)?.bot_chats_on()? {
+        let comment = say_in_chat(
+            state,
+            &p.company_id,
+            &p.thread_id,
+            &p.body,
+            Vec::new(),
+            remote,
+        )?;
+        return Ok(AssistantsSendMessageResult { comment });
+    }
     let invocation = match resolve_comment_slash(
         state,
         SlashSurface::Assistants,
@@ -1426,6 +1443,32 @@ fn assistants_send_message(
     Ok(AssistantsSendMessageResult { comment })
 }
 
+/// A message of an app that knows no keys and no generations. It goes the way of
+/// `bot_chats.send`.
+fn say_in_chat(
+    state: &AppState,
+    company_id: &CompanyId,
+    chat: &TaskId,
+    body: &str,
+    uploads: Vec<String>,
+    remote: bool,
+) -> Outcome<zerohead_core::TaskComment> {
+    let sent = crate::bot_chats::say(
+        state,
+        crate::bot_chats::Said {
+            company_id,
+            chat,
+            generation: None,
+            key: zerohead_core::CommentId::new().as_str(),
+            body,
+            reply_to_seq: None,
+            uploads,
+            remote,
+        },
+    )?;
+    Ok(crate::bot_chats::comment_of(sent, chat))
+}
+
 fn assistants_update_thread(
     state: &AppState,
     p: AssistantsUpdateThreadParams,
@@ -1435,6 +1478,16 @@ fn assistants_update_thread(
         None => None,
     };
     let db = state.store.company(&p.company_id)?;
+    if db.bot_chats_on()? {
+        let thread = crate::bot_chats::update_thread(
+            state,
+            &p.company_id,
+            &p.thread_id,
+            title.as_deref(),
+            p.archived,
+        )?;
+        return Ok(AssistantsUpdateThreadResult { thread });
+    }
     let (_before, thread) = db.update_chat_thread(&p.thread_id, title.as_deref(), p.archived)?;
     state.engine.publish(
         &p.company_id,
@@ -1607,6 +1660,13 @@ pub(crate) fn tasks_update(
 }
 
 fn tasks_comment(state: &AppState, p: TasksCommentParams, remote: bool) -> Outcome<CommentResult> {
+    let db = state.store.company(&p.company_id)?;
+    if db.bot_chats_on()? && db.get_task(&p.task_id)?.kind == TaskKind::Chat {
+        let uploads = p.staged_upload_ids.unwrap_or_default();
+        return Ok(CommentResult {
+            comment: say_in_chat(state, &p.company_id, &p.task_id, &p.body, uploads, remote)?,
+        });
+    }
     let invocation = if p.body.starts_with('/')
         && let task = state.store.company(&p.company_id)?.get_task(&p.task_id)?
         && task.kind != TaskKind::Personal
@@ -1672,7 +1732,7 @@ fn runs_list(state: &AppState, p: RunsListParams) -> Outcome<RunsListResult> {
         runs: state
             .store
             .company(&p.company_id)?
-            .list_runs(&filter, limit(p.limit))?,
+            .list_runs_and_going(&filter, limit(p.limit))?,
     })
 }
 

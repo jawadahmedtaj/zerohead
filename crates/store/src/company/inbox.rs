@@ -2233,6 +2233,15 @@ impl CompanyDb {
                     super::roots::Start::TaskEdge(task_id),
                     super::roots::Start::Request,
                 );
+                // In a chat an answer always reaches the bot (`assistants::owner_message_in`).
+                let start = if updated.kind == zerohead_core::TaskKind::Chat
+                    && super::run_lanes::chats_on(&tx)?
+                    && !super::roots::can_go_on(&tx, start)?
+                {
+                    super::roots::Start::Message(&created.id)
+                } else {
+                    start
+                };
                 insert_wakeup(
                     &tx,
                     agent,

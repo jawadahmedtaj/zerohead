@@ -1,6 +1,7 @@
 //! Resolve names against current server-side visibility on every invocation. A dispatch
 //! describes one requested action. It never starts a run or grants a caller new tools.
 mod controls;
+pub(crate) use controls::{ChatCommand, chat_command};
 
 use std::collections::HashSet;
 use std::path::Path;

@@ -918,11 +918,23 @@ fn run_handoff(
     body: &str,
     note_path: &str,
 ) -> Result<TaskId, String> {
+    let db = state.store.company(company_id).map_err(|e| e.to_string())?;
+    let chats_on = db.bot_chats_on().map_err(|e| e.to_string())?;
+    // Where chats are on every agent that talks has a main chat, and a note goes there.
+    let talks = |agent: &zerohead_core::Agent| {
+        if chats_on {
+            !matches!(
+                agent.adapter,
+                zerohead_core::AdapterKind::Http | zerohead_core::AdapterKind::Process
+            )
+        } else {
+            agent.independent
+        }
+    };
     if let Some(agent) = agent
-        && agent.independent
+        && talks(agent)
         && handoff_mode == CaptureHandoffMode::AssistantThread
     {
-        let db = state.store.company(company_id).map_err(|e| e.to_string())?;
         let existing = db
             .list_chat_threads(Some(&agent.id), false)
             .map_err(|e| e.to_string())?;

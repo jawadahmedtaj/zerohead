@@ -135,26 +135,25 @@ async fn create_with_introduce_creates_task_wakes_once_and_runs_fake_agent() {
         .await;
     let agent_id = created["agent"]["id"].as_str().unwrap().to_owned();
 
-    // The introduction task exists and is assigned to Ada.
+    // The introduction is in Ada's main chat.
     let tasks = client
-        .ok("tasks.list", json!({"company_id": company_id}))
+        .ok(
+            "tasks.list",
+            json!({"company_id": company_id, "kind": "chat"}),
+        )
         .await["tasks"]
         .as_array()
         .unwrap()
         .clone();
-    assert_eq!(tasks.len(), 1);
+    assert_eq!(tasks.len(), 1, "its main chat");
     let intro_task = &tasks[0];
-    assert_eq!(
-        intro_task["title"],
-        "Get to know the company and write your instructions"
-    );
+    assert_eq!(intro_task["title"], "Ada");
     assert_eq!(intro_task["assignee_agent_id"], agent_id);
     let body = intro_task["description"].as_str().unwrap();
     for required_tool in [
         "memory_search",
         "memory_list",
         "memory_read",
-        "task_comment",
         "set_my_instructions",
     ] {
         assert!(
@@ -196,7 +195,7 @@ async fn create_with_introduce_creates_task_wakes_once_and_runs_fake_agent() {
     assert_eq!(agent["instructions_author"], format!("agent:{agent_id}"));
     assert!(agent["instructions_updated_at"].as_i64().is_some());
 
-    // Task was marked done by the fake agent.
+    // Its main chat stays open.
     let task_after = client
         .ok(
             "tasks.get",
@@ -204,7 +203,7 @@ async fn create_with_introduce_creates_task_wakes_once_and_runs_fake_agent() {
         )
         .await["task"]
         .clone();
-    assert_eq!(task_after["status"], "done");
+    assert_eq!(task_after["status"], "in_progress");
 
     // Updating another field on the agent without touching instructions preserves the agent author.
     let unchanged_author = client
@@ -582,7 +581,7 @@ async fn set_my_instructions_is_refused_for_invalid_inputs_other_tasks_and_other
         .is_err()
     );
 
-    // Agent 4: Dan, given Ada's introduction task by reassignment -> STILL refused (not Dan's intro task).
+    // Agent 4: Dan. Ada's introduction is her main chat, and nobody else can be given it.
     let dan = client
         .ok(
             "agents.create",
@@ -596,42 +595,12 @@ async fn set_my_instructions_is_refused_for_invalid_inputs_other_tasks_and_other
         .await["agent"]
         .clone();
     let dan_id = dan["id"].as_str().unwrap().to_owned();
-    let ada_intro_task_id = ada_intro_spec.task_id.unwrap();
-    // Cancel Ada's run so the task checkout is released, then reassign to Dan.
-    client
-        .ok(
-            "runs.cancel",
-            json!({"company_id": company_id, "run_id": ada_intro_spec.run_id}),
-        )
-        .await;
-    client.event_named("run.finished").await;
-    client
-        .ok(
-            "tasks.update",
-            json!({
-                "company_id": company_id,
-                "task_id": ada_intro_task_id,
-                "assignee_agent_id": dan_id,
-            }),
-        )
-        .await;
-    let dan_spec = next_run(&mut specs).await;
-    assert_eq!(dan_spec.agent_id, dan_id);
-    assert_eq!(
-        dan_spec.task_id.as_deref(),
-        Some(ada_intro_task_id.as_str())
-    );
-    let dan_token = dan_spec.mcp.unwrap().token;
-    assert!(
-        mcp_call(
-            &server.url("/mcp"),
-            &dan_token,
-            "set_my_instructions",
-            json!({"instructions": "Dan hijacking Ada's intro task."})
-        )
-        .await
-        .is_err()
-    );
+    let give = json!({
+        "company_id": company_id,
+        "task_id": ada_intro_spec.task_id.unwrap(),
+        "assignee_agent_id": dan_id,
+    });
+    assert_eq!(client.fails("tasks.update", give).await, "conflict");
 
     // Bo, Cy, Dan all still have empty instructions.
     for id in [&bo_id, &cy_id, &dan_id] {
@@ -835,7 +804,7 @@ async fn an_agent_on_its_own_runs_its_introduction_once_and_writes_its_instructi
         .clone();
     assert_eq!(tasks.len(), 1);
     let intro_task = &tasks[0];
-    assert_eq!(intro_task["title"], "Meet Bo");
+    assert_eq!(intro_task["title"], "Bo");
     assert_eq!(intro_task["kind"], "chat");
     assert_eq!(intro_task["assignee_agent_id"], agent_id);
     // The app finds the introduction by this (`introductionUnderway` in `web/src/lib/team.ts`).
@@ -949,14 +918,16 @@ async fn a_paused_agent_with_an_introduction_runs_only_after_resume_and_once() {
 
     // The introduction task is there, assigned to Ada and still to do.
     let tasks = client
-        .ok("tasks.list", json!({"company_id": company_id}))
+        .ok(
+            "tasks.list",
+            json!({"company_id": company_id, "kind": "chat"}),
+        )
         .await["tasks"]
         .as_array()
         .unwrap()
         .clone();
     assert_eq!(tasks.len(), 1);
     assert_eq!(tasks[0]["assignee_agent_id"], agent_id);
-    assert_eq!(tasks[0]["status"], "todo");
 
     // Many scheduler ticks later nothing has run, and Run now is refused for a paused agent.
     let run_now = json!({"company_id": company_id, "agent_id": agent_id});

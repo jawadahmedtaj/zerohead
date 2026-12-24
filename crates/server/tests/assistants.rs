@@ -88,15 +88,24 @@ async fn assistants_rpc_lifecycle_and_promotion() {
         .clone();
     let team_agent_id = team_agent["id"].as_str().unwrap().to_owned();
 
-    // Team agent cannot have assistant chat threads.
+    // The owner's own script takes tasks and does not chat.
+    let script = client
+        .ok(
+            "agents.create",
+            json!({
+                "company_id": company_id,
+                "name": "Script",
+                "title": "Backup",
+                "adapter": "process",
+                "adapter_config": {"command": "true"},
+            }),
+        )
+        .await["agent"]["id"]
+        .clone();
     let err = client
         .call(
             "assistants.create_thread",
-            json!({
-                "company_id": company_id,
-                "agent_id": team_agent_id,
-                "message": "Hi Ada",
-            }),
+            json!({"company_id": company_id, "agent_id": script, "message": "Hi"}),
         )
         .await
         .unwrap_err();
@@ -154,8 +163,9 @@ async fn assistants_rpc_lifecycle_and_promotion() {
         .as_array()
         .unwrap()
         .clone();
-    assert_eq!(chat_tasks.len(), 1);
-    assert_eq!(chat_tasks[0]["id"], thread_id);
+    // The thread, and the main chat it is under.
+    assert_eq!(chat_tasks.len(), 2);
+    assert!(chat_tasks.iter().any(|task| task["id"] == thread_id));
 
     // assistants.list_threads returns the summary.
     let listed = client
@@ -167,7 +177,7 @@ async fn assistants_rpc_lifecycle_and_promotion() {
         .as_array()
         .unwrap()
         .clone();
-    assert_eq!(listed.len(), 1);
+    assert_eq!(listed.len(), 2);
     assert_eq!(listed[0]["id"], thread_id);
     assert_eq!(listed[0]["agent_id"], assistant_id);
     assert!(!listed[0]["last_preview"].as_str().unwrap().is_empty());
@@ -241,7 +251,13 @@ async fn assistants_rpc_lifecycle_and_promotion() {
         .as_array()
         .unwrap()
         .clone();
-    assert!(open_threads.is_empty());
+    assert_eq!(open_threads.len(), 1, "only the main chat");
+    let main = open_threads[0]["id"].clone();
+    let archive_main = json!({"company_id": company_id, "thread_id": main, "archived": true});
+    assert_eq!(
+        client.fails("assistants.update_thread", archive_main).await,
+        "invalid"
+    );
 
     let all_threads = client
         .ok(
@@ -256,7 +272,7 @@ async fn assistants_rpc_lifecycle_and_promotion() {
         .as_array()
         .unwrap()
         .clone();
-    assert_eq!(all_threads.len(), 1);
+    assert_eq!(all_threads.len(), 2);
 
     let reopened = client
         .ok(
@@ -316,12 +332,11 @@ async fn mcp_refuses_task_set_status_on_chat_and_task_list_mine_excludes_chats()
     let spec = next_run(&mut specs).await;
     assert!(
         spec.prompt
-            .contains("This is an ongoing 1-on-1 conversation with the owner."),
+            .contains("This is a thread, one of your chats with the owner."),
         "{}",
         spec.prompt
     );
     assert!(spec.prompt.contains("Check my tasks"), "{}", spec.prompt);
-    assert!(!spec.prompt.contains("task_set_status"), "{}", spec.prompt);
 
     let token = spec.mcp.unwrap().token;
 
@@ -365,8 +380,7 @@ async fn tasks_create_refuses_chat_kind_and_chat_preserves_indentation() {
                 "company_id": company_id,
                 "name": "Bo",
                 "title": "Assistant",
-                "adapter": "process",
-                "adapter_config": {"command": "echo ok"},
+                "adapter": "claude_code",
                 "independent": true,
                 "paused": true,
             }),

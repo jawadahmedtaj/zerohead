@@ -77,6 +77,9 @@ pub struct EntryView {
     pub files: Vec<StoredAttachment>,
 }
 
+/// A main chat has the name of its bot, whatever its task was called when it was made.
+const NAME: &str = "iif(c.is_main, (SELECT name FROM agents WHERE id = c.agent_id), t.title)";
+
 struct Going {
     run: RunId,
     agent: AgentId,
@@ -191,7 +194,7 @@ fn chat_views(
     // A run that only a fallback model made good again is not news, and neither is what the owner
     // stopped himself.
     let mut statement = conn.prepare_cached(&format!(
-        "SELECT c.*, t.number, t.title,
+        "SELECT c.*, t.number, {NAME} AS title,
              coalesce((SELECT created_at FROM bot_chat_entries WHERE chat_task_id = c.task_id
                  ORDER BY seq DESC LIMIT 1), c.created_at) AS last_at,
              (SELECT count(*) FROM bot_chat_entries e
@@ -385,7 +388,8 @@ const WORDS_FROM: &str = "bot_chat_entries e
 fn source_view(conn: &Connection, chat: &TaskId) -> Result<Option<BotSourceChat>> {
     Ok(conn
         .prepare_cached(
-            "SELECT t.id AS task_id, t.number, t.title, coalesce(c.is_main, 0) AS is_main
+            "SELECT t.id AS task_id, t.number, coalesce(c.is_main, 0) AS is_main,
+                 iif(c.is_main, (SELECT name FROM agents WHERE id = c.agent_id), t.title) AS title
              FROM tasks t LEFT JOIN bot_chats c ON c.task_id = t.id WHERE t.id = ?1",
         )?
         .query_row([chat.as_str()], |row| {
@@ -483,13 +487,7 @@ fn entry_view(conn: &Connection, bot: &AgentId, entry: BotChatEntry) -> Result<E
                 .prepare_cached("SELECT * FROM approvals WHERE id = ?1")?
                 .query_row([id.as_str()], super::approvals::approval_from_row)
                 .optional()?
-                .map(|mut approval| {
-                    approval.hire = approval
-                        .hire
-                        .as_ref()
-                        .map(super::approvals::scrub_hire_secrets);
-                    Box::new(approval)
-                });
+                .map(Box::new);
         }
         Some(BotEntryRef::UiBlock(id)) => {
             out.card = conn
@@ -756,6 +754,34 @@ impl CompanyDb {
     /// When an entry was written.
     pub fn entry_time(&self, chat: &TaskId, seq: i64) -> Result<Option<i64>> {
         super::chat_context::said_at(&self.conn(), chat, seq)
+    }
+
+    /// The failed replies of a chat after one entry and up to another.
+    pub fn failed_replies_between(
+        &self,
+        chat: &TaskId,
+        after: i64,
+        through: i64,
+    ) -> Result<Vec<RunId>> {
+        let conn = self.conn();
+        let mut statement = conn.prepare(
+            "SELECT ref_id FROM bot_chat_entries WHERE chat_task_id = ?1 AND seq > ?2 AND seq <= ?3
+                 AND kind = 'failure' AND ref_type = 'run'",
+        )?;
+        let runs = statement.query_map(params![chat.as_str(), after, through], |row| {
+            get_id(row, "ref_id")
+        })?;
+        Ok(runs.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// The bot that is the company's lead.
+    pub fn lead_bot(&self) -> Result<Option<AgentId>> {
+        Ok(self
+            .conn()
+            .query_row("SELECT agent_id FROM bots WHERE lead = 1", [], |row| {
+                get_id(row, "agent_id")
+            })
+            .optional()?)
     }
 
     /// Entries with everything their screen draws, in the order given.

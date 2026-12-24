@@ -249,6 +249,17 @@ impl Engine {
         );
     }
 
+    /// Why this message cannot reach the bot's tool at all, however little is sent with it.
+    pub fn too_long_for(&self, agent: &zerohead_core::Agent, message: &str) -> Option<String> {
+        (!crate::chat_context::fits(agent.adapter, message)).then(|| {
+            format!(
+                "This message is too long for {}. Choose another tool for this bot, or send it in \
+                 parts.",
+                zerohead_runner::adapter_label(agent.adapter)
+            )
+        })
+    }
+
     /// Writes the owner's message, once for each key, and wakes the bot.
     pub fn send_to_chat(&self, company_id: &CompanyId, send: &ChatSend<'_>) -> Result<SentToChat> {
         let db = self.inner.store.company(company_id)?;

@@ -463,7 +463,7 @@ fn start_section(prompt: &mut String, db: &CompanyDb, start: &ChatStart) {
     );
 }
 
-fn fits(adapter: AdapterKind, prompt: &str) -> bool {
+pub(crate) fn fits(adapter: AdapterKind, prompt: &str) -> bool {
     check_prompt_size(adapter, PromptPlatform::current(), prompt, None, None).fits
 }
 

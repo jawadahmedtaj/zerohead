@@ -461,6 +461,21 @@ impl CompanyDb {
             check_tool_task_patch(&tx, caller, &before_root, &patch)?;
         }
 
+        if before_root.kind == TaskKind::Chat
+            && (patch
+                .status
+                .is_some_and(|status| status != before_root.status)
+                || patch
+                    .assignee_agent_id
+                    .as_ref()
+                    .is_some_and(|agent| *agent != before_root.assignee_agent_id))
+            && super::run_lanes::chats_on(&tx)?
+        {
+            return Err(StoreError::Conflict(
+                "A chat is not closed or given away like a task. Archive its thread instead."
+                    .into(),
+            ));
+        }
         if patch.include_subtasks && before_root.kind == TaskKind::Chat {
             return Err(StoreError::Invalid(
                 "chat threads cannot cascade subtasks".into(),

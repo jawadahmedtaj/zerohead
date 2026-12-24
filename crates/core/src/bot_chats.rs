@@ -475,7 +475,16 @@ pub struct BotRow {
     pub closed: Option<ChatClosed>,
     /// Without the archived ones, the newest first.
     pub threads: Vec<BotThread>,
+    /// Older threads, over and read, that did not fit into the answer. Ask for this bot alone to
+    /// get more of them.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    #[ts(as = "Option<i64>")]
+    pub more_threads: i64,
     pub archived_threads: i64,
+}
+
+fn is_zero(value: &i64) -> bool {
+    *value == 0
 }
 
 /// A summary, or that there is none.

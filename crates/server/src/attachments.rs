@@ -451,7 +451,7 @@ fn ensure_media_dir(dir: &Path, kind: AttachmentKind) -> std::io::Result<()> {
 }
 
 // Older rows have a single filename. New rows have exactly one kind-specific prefix.
-fn stored_path(dir: &Path, kind: AttachmentKind, name: &str) -> Option<PathBuf> {
+pub(crate) fn stored_path(dir: &Path, kind: AttachmentKind, name: &str) -> Option<PathBuf> {
     let leaf = match name.split_once('/') {
         Some((folder, leaf)) if folder == media_folder(kind) => leaf,
         Some(_) => return None,

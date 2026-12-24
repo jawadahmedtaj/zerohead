@@ -526,7 +526,7 @@ fn try_introduce(format: Format, args: &[String], prompt: &str) -> Result<(), St
         "task_comment",
         json!({"task_id": task_id, "body": "Read company memory and wrote my instructions."}),
     )?;
-    if !prompt.contains("ongoing 1-on-1 conversation") {
+    if !in_chat(prompt) {
         mcp.tool(
             format,
             "task_set_status",
@@ -1054,6 +1054,17 @@ fn try_use_connector(format: Format, args: &[String], prompt: &str) -> Result<St
         json!({"task_id": task_id, "body": body}),
     )?;
     Ok("Connector call finished.".into())
+}
+
+/// Whether this run talks with the owner. A chat has no status an agent could change.
+fn in_chat(prompt: &str) -> bool {
+    [
+        "This is an ongoing 1-on-1 conversation",
+        "This is your main chat with the owner.",
+        "This is a thread, one of your chats with the owner.",
+    ]
+    .iter()
+    .any(|words| prompt.contains(words))
 }
 
 fn task_id_from_prompt(prompt: &str) -> Result<&str, String> {

@@ -2,6 +2,7 @@
 //! plain HTTP, the agent tool endpoint at `/mcp`, and the web app at everything else.
 
 mod attachments;
+mod bot_chats;
 mod bot_files;
 mod browser;
 mod capture;
@@ -436,6 +437,8 @@ impl Server {
         let engine = Engine::new(store.clone(), engine_config);
         store.recover_orphaned_operators()?;
         engine.recover()?;
+        // Orphaned runs are failed by now, and nothing runs yet.
+        engine.prepare_bot_chats()?;
         store.recover_orphaned_standalone_chats()?;
         let events = engine.subscribe();
         let live_events = engine.subscribe();

@@ -680,7 +680,7 @@ async fn the_introduction_of_an_agent_on_its_own_points_at_its_own_memory() {
         )
         .await;
     let title = tasks["tasks"][0]["title"].as_str().unwrap();
-    assert_eq!(title, "Meet Bo");
+    assert_eq!(title, "Bo");
     assert_eq!(tasks["tasks"][0]["kind"], "chat");
     s.server.stop().await;
 }

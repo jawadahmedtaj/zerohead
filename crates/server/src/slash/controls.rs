@@ -44,7 +44,7 @@ pub(super) fn entries(surface: SlashSurface) -> Vec<SlashEntry> {
         let supported = match surface {
             SlashSurface::Chat => true,
             SlashSurface::Bridge => cmd == "skills",
-            SlashSurface::Assistants => !matches!(cmd, "harness" | "compact" | "company"),
+            SlashSurface::Assistants => !matches!(cmd, "harness" | "company"),
             SlashSurface::Tasks | SlashSurface::HomeDock => {
                 !matches!(cmd, "harness" | "compact" | "company" | "new")
             }
@@ -314,6 +314,65 @@ fn format_skills_list(state: &AppState, ctx: &Context, filter: &str) -> Outcome<
     }
 }
 
+/// What a chat with a bot does itself, and no agent tool.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ChatCommand {
+    New,
+    Compact,
+    Stop,
+}
+
+/// The command a message to a bot is, when it is one of its own.
+pub(crate) fn chat_command(body: &str) -> Option<ChatCommand> {
+    match canonical(body.trim().strip_prefix('/')?) {
+        "new" => Some(ChatCommand::New),
+        "compact" => Some(ChatCommand::Compact),
+        "stop" => Some(ChatCommand::Stop),
+        _ => None,
+    }
+}
+
+/// Does it in the chat on the screen, or in the bot's main chat when there is none.
+fn in_bot_chat(state: &AppState, ctx: &Context, command: ChatCommand) -> Outcome<ControlStep> {
+    let company = ctx
+        .company
+        .as_ref()
+        .ok_or_else(|| RpcError::invalid("Choose a company first."))?;
+    let db = state.store.company(company)?;
+    if !db.bot_chats_on()? {
+        return Err(RpcError::invalid("This command is unavailable here.").into());
+    }
+    let chat = match (&ctx.task, &ctx.agent) {
+        (Some(task), _) => task.id.clone(),
+        (None, Some(agent)) => db.open_main_chat(&agent.id)?.task_id,
+        _ => return Err(RpcError::invalid("Choose a bot first.").into()),
+    };
+    let body = match command {
+        ChatCommand::New => "/new",
+        ChatCommand::Compact => "/compact",
+        ChatCommand::Stop => "/stop",
+    };
+    let sent = crate::bot_chats::say(
+        state,
+        crate::bot_chats::Said {
+            company_id: company,
+            chat: &chat,
+            generation: None,
+            key: zerohead_core::CommentId::new().as_str(),
+            body,
+            reply_to_seq: None,
+            uploads: Vec::new(),
+            remote: false,
+        },
+    )?;
+    Ok(ControlStep::Done(SlashOutcome::ControlNotice {
+        notice: crate::bot_chats::comment_of(sent, &chat).body,
+        updated_chat: None,
+        message: None,
+        created_thread_id: (command == ChatCommand::New).then_some(chat),
+    }))
+}
+
 pub(super) fn resolve(
     state: &AppState,
     ctx: &Context,
@@ -336,6 +395,9 @@ pub(super) fn resolve(
         "skills" => {
             let text = format_skills_list(state, ctx, args)?;
             return finish_notice(state, ctx, text, invocation);
+        }
+        "compact" if ctx.surface == SlashSurface::Assistants => {
+            return in_bot_chat(state, ctx, ChatCommand::Compact);
         }
         "compact" => {
             let Some(chat) = &ctx.chat else {
@@ -374,6 +436,9 @@ pub(super) fn resolve(
                     .as_ref()
                     .ok_or_else(|| RpcError::invalid("Choose an assistant first."))?;
                 let db = state.store.company(company_id)?;
+                if db.bot_chats_on()? {
+                    return in_bot_chat(state, ctx, ChatCommand::New);
+                }
                 let thread = db.create_empty_chat_thread(&agent.id).map_err(map_store)?;
                 state.engine.publish(
                     company_id,
@@ -435,6 +500,12 @@ pub(super) fn resolve(
             )));
         }
         "stop" => {
+            if ctx.surface == SlashSurface::Assistants
+                && let Some(company) = &ctx.company
+                && state.store.company(company)?.bot_chats_on()?
+            {
+                return in_bot_chat(state, ctx, ChatCommand::Stop);
+            }
             if ctx.surface == SlashSurface::Chat {
                 let Some(chat) = &ctx.chat else {
                     return Err(RpcError::invalid("Choose a chat first.").into());

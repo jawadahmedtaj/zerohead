@@ -180,7 +180,11 @@ use crate::ids::{AttachmentId, DeviceId, RemoteId, StandaloneChatId, StandaloneC
 /// memory beside the company's (`both` on `memory.search`, `scope` on a hit), and skills told
 /// apart by memory and path (`memory_agent_id` and `legacy` on `SkillUse` and `RunFeedback`,
 /// `skill_memory` on `skills.feedback`; `plan/51` §6).
-pub const API_LEVEL: u32 = 72;
+/// 73: chats with bots (`bot_chats.*`, `bot_chat.changed`; `plan/51` §4). Every agent that talks has
+/// a main chat and threads, `assistants.*` shows the same ones, and `runs.list` always holds the
+/// runs that are going.
+pub const API_LEVEL: u32 = 73;
+pub const BOT_CHATS_API_LEVEL: u32 = 73;
 pub const BOT_FILES_API_LEVEL: u32 = 72;
 pub const RUN_LIMIT_API_LEVEL: u32 = 71;
 /// First level with `instance.run_usage`.
