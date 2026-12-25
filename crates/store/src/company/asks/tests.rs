@@ -1289,11 +1289,14 @@ fn a_result_that_was_not_given_back_is_only_its_state() {
 fn a_task_that_wanted_no_answer_ends_with_the_owners_answer() {
     for (decision, sent) in [(AskDecision::Once, true), (AskDecision::No, false)] {
         let c = company();
-        let (above, run) = c.work("Launch");
+        // Bo's task waits for this part. An agent is never woken by what it closed itself.
+        let above = new_task("Launch", Some(&c.bo));
+        let above = c.db.create_task_with_side_effects(above).unwrap().id;
+        let bos = start(&c.db, &above);
         let mut part = new_task("Tidy up", Some(&c.ada));
         part.parent_task_id = Some(above.clone());
         let part = c.db.create_task_with_side_effects(part).unwrap().id;
-        c.end(&run, DONE, "Later.");
+        c.end(&bos, DONE, "Later.");
         let run = start(&c.db, &part);
         let quiet = NewAsk {
             reply: HandoffReply::None,
@@ -1308,7 +1311,7 @@ fn a_task_that_wanted_no_answer_ends_with_the_owners_answer() {
         assert_eq!(done.unwrap().0.id, part);
         assert_eq!(c.db.get_task(&part).unwrap().status, TaskStatus::Done);
         // Whoever waits for it goes on.
-        assert!(c.waiting().contains(&(c.ada.clone(), Some(above))));
+        assert!(c.waiting().contains(&(c.bo.clone(), Some(above))));
     }
 }
 
