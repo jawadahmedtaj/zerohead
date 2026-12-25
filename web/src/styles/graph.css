@@ -1,6 +1,7 @@
 /*
- * Graph: the company as a map. Tokens only (design/tokens.css), flat, with hairlines. The drawing is
- * SVG with presentation attributes, styled here, so it needs no inline style.
+ * Graph: the company and its memory as an Obsidian / Graphify-style interactive constellation.
+ * Tokens only (design/tokens.css), flat, with hairlines. Pure SVG + CSS classes so no inline
+ * `style=` attribute is ever needed.
  */
 
 /* The map fills what the window has left, and scrolls inside itself. A short window scrolls. */
@@ -14,6 +15,7 @@
   }
 }
 .graph-page {
+  --graph-spot: var(--water);
   flex: 1;
   display: flex;
   flex-direction: column;
@@ -103,7 +105,7 @@
   color: var(--text-secondary);
 }
 
-/* ---------- the map ---------- */
+/* ---------- the constellation canvas ---------- */
 .graph-body {
   flex: 1;
   display: flex;
@@ -120,6 +122,7 @@
   flex: 1;
   min-width: 0;
   overflow: hidden;
+  background: var(--side);
 }
 .graph-svg {
   position: absolute;
@@ -131,168 +134,232 @@
   user-select: none;
   -webkit-user-select: none;
 }
-/* The reduced-motion rule gives everything a very short transition, which would hold each pan back a frame. */
+/* Keep pan, pinch and drag instant with zero transform lag. */
 .graph-svg * {
   transition-property: none;
 }
 .graph-svg[data-panning="true"] {
   cursor: grabbing;
 }
-.graph-node {
-  cursor: pointer;
-  outline: none;
-}
-.graph-box {
-  fill: var(--raised);
-  stroke: var(--line);
-}
-.graph-node[data-kind="team"] .graph-box {
-  fill: var(--side);
-}
-.graph-node[data-kind="task"] .graph-box,
-.graph-node[data-kind="project"] .graph-box {
-  fill: var(--page);
-}
-.graph-node:hover .graph-box,
-.graph-node[data-near="true"] .graph-box {
-  stroke: var(--field-line);
-}
-.graph-node[aria-pressed="true"] .graph-box {
-  stroke: var(--text);
-  stroke-width: 2;
-}
-/* The box shows the focus. The app's own outline would draw a second ring. */
-.graph-svg .graph-node:focus-visible {
-  outline: none;
-}
-.graph-node:focus-visible .graph-box {
-  stroke: var(--text);
-  stroke-width: 3;
-}
-.graph-node text {
-  pointer-events: none;
-}
-.graph-name {
-  fill: var(--text);
-  font-size: 14px;
-  font-weight: 650;
-}
-.graph-second {
-  fill: var(--text-secondary);
-  font-size: 12.5px;
-}
-.graph-second[data-tone="you"] {
-  fill: var(--light);
-}
-.graph-badge {
-  fill: var(--text-secondary);
-  font-size: 12.5px;
-  font-weight: 600;
-}
-.graph-initial {
-  fill: var(--text-secondary);
-  font-size: 12px;
-  font-weight: 700;
-}
-.graph-face-disc {
-  fill: var(--current);
-}
-.graph-ring {
-  fill: none;
-  stroke-width: 1.75;
-}
-.graph-face[data-tone="alive"] .graph-ring {
-  stroke: var(--water);
-  animation: pulse-dot 2.4s ease-in-out infinite;
-}
-.graph-face[data-tone="you"] .graph-ring {
-  stroke: var(--light);
-}
-.graph-dot[data-tone="alive"] {
-  fill: var(--water);
-}
-.graph-dot[data-tone="you"] {
-  fill: var(--light);
-}
-.graph-team-mark {
-  fill: none;
-  stroke: var(--field-line);
-  stroke-dasharray: 3 2.5;
-}
-.graph-icon {
-  color: var(--text-muted);
-}
-.graph-peaks path {
-  fill: none;
-  stroke: var(--text);
-  stroke-width: 2;
-  stroke-linejoin: round;
-  stroke-linecap: round;
-}
-.graph-label path {
-  stroke: var(--line);
-}
-.graph-label text {
-  fill: var(--text-muted);
-  font-size: 13px;
-  font-weight: 600;
-}
 
-/* ---------- the lines: told apart by dash, weight and end, never by colour ---------- */
+/* ---------- links: delicate hairline web at rest, bright spotlighted spokes on hover/pick ---------- */
 .graph-link {
   --graph-line: var(--field-line);
   pointer-events: none;
 }
+.graph-link[data-state="rest"] {
+  opacity: 0.34;
+}
 .graph-link[data-state="near"] {
-  --graph-line: var(--text);
+  --graph-line: var(--graph-spot);
+  opacity: 0.92;
 }
 .graph-link[data-state="far"] {
-  opacity: 0.45;
+  opacity: 0.08;
 }
 .graph-line {
   fill: none;
   stroke: var(--graph-line);
-  stroke-width: 1.25;
-  stroke-linejoin: round;
+  stroke-width: 1;
+  stroke-linecap: round;
+}
+.graph-link[data-state="near"] .graph-line {
+  stroke-width: 1.6;
 }
 .graph-end {
-  fill: var(--page);
+  fill: none;
   stroke: var(--graph-line);
-  stroke-width: 1.25;
+  stroke-width: 1.4;
+  stroke-linecap: round;
   stroke-linejoin: round;
 }
-.graph-end[data-filled="true"] {
-  fill: var(--graph-line);
-}
+
+/* Subtle dash patterns tell relation families apart in both the map and Filters key. */
 .graph-link[data-kind="member"] .graph-line {
   stroke-dasharray: 2 3;
 }
 .graph-link[data-kind="team_under"] .graph-line,
-.graph-link[data-kind="team_inside"] .graph-line {
-  stroke-dasharray: 7 3;
+.graph-link[data-kind="team_inside"] .graph-line,
+.graph-link[data-kind="team_memory"] .graph-line {
+  stroke-dasharray: 6 3;
 }
-.graph-link[data-kind="attached"]:not([data-state]) {
-  opacity: 0.7;
-}
-.graph-link[data-kind="attached"] .graph-line {
-  stroke-dasharray: 9 3 2 3;
-}
-.graph-link[data-kind="in_project"] .graph-line {
-  stroke-width: 1;
+.graph-link[data-kind="attached"] .graph-line,
+.graph-link[data-kind="authored"] .graph-line {
+  stroke-dasharray: 8 3 2 3;
 }
 .graph-link[data-kind="subtask"] .graph-line {
-  stroke-dasharray: 4 2;
+  stroke-dasharray: 4 2.5;
 }
-.graph-link[data-kind="blocks"] :is(.graph-line, .graph-end) {
-  stroke-width: 2;
+.graph-link[data-kind="blocks"] .graph-line {
+  stroke-width: 1.7;
 }
-.graph-link:is([data-kind="assigned"], [data-kind="subtask"]) .graph-end {
-  fill: none;
-}
-.graph-link[data-kind="assigned"] .graph-line {
-  stroke-width: 1.5;
+.graph-link[data-kind="mentions"] .graph-line {
+  stroke-dasharray: 3 2;
 }
 
+/* ---------- circular nodes ---------- */
+.graph-node {
+  cursor: pointer;
+  outline: none;
+}
+.graph-svg .graph-node:focus-visible {
+  outline: none;
+}
+.graph-hit {
+  fill: transparent;
+}
+.graph-circle {
+  fill: var(--page);
+  stroke: var(--field-line);
+  stroke-width: 1.25;
+}
+.graph-node[data-kind="company"] .graph-circle {
+  fill: var(--raised);
+  stroke: var(--text);
+  stroke-width: 1.6;
+}
+.graph-node[data-kind="agent"] .graph-circle {
+  fill: var(--raised);
+  stroke: var(--text-secondary);
+}
+.graph-node[data-kind="team"] .graph-circle {
+  fill: var(--page);
+  stroke: var(--text-secondary);
+}
+.graph-node[data-kind="project"] .graph-circle {
+  fill: var(--raised);
+  stroke: var(--field-line);
+}
+.graph-node[data-kind="task"] .graph-circle {
+  fill: var(--field-line);
+  stroke: var(--field-line);
+}
+.graph-node[data-kind="task"][data-tone="alive"] .graph-circle {
+  fill: var(--water);
+  stroke: var(--water);
+}
+.graph-node[data-kind="task"][data-tone="you"] .graph-circle {
+  fill: var(--light);
+  stroke: var(--light);
+}
+.graph-node[data-kind="memory"] .graph-circle {
+  fill: var(--page);
+  stroke: var(--field-line);
+}
+.graph-node[data-kind="memory"][data-folder="people"] .graph-circle {
+  fill: var(--raised);
+  stroke: var(--text-secondary);
+}
+
+/* Outer rings */
+.graph-root-ring {
+  fill: none;
+  stroke: var(--line);
+  stroke-width: 1;
+}
+.graph-team-ring {
+  fill: none;
+  stroke: var(--field-line);
+  stroke-width: 1;
+  stroke-dasharray: 3 2.5;
+}
+.graph-status-ring {
+  fill: none;
+  stroke-width: 1.6;
+}
+.graph-status-ring[data-tone="alive"] {
+  stroke: var(--water);
+  animation: pulse-dot 2.4s ease-in-out infinite;
+}
+.graph-status-ring[data-tone="you"] {
+  stroke: var(--light);
+}
+.graph-spot-ring {
+  fill: none;
+  stroke: var(--graph-spot);
+  stroke-width: 2;
+  opacity: 0.42;
+}
+
+/* Subtle interior glyphs */
+.graph-node-glyph {
+  fill: var(--text-secondary);
+  font-size: 9.5px;
+  font-weight: 700;
+  pointer-events: none;
+}
+.graph-inner-mark {
+  fill: var(--text-muted);
+  pointer-events: none;
+}
+.graph-peaks path {
+  fill: none;
+  stroke: var(--text);
+  stroke-width: 2.1;
+  stroke-linejoin: round;
+  stroke-linecap: round;
+}
+
+/* Labels beside each circle */
+.graph-node-label {
+  fill: var(--text-secondary);
+  font-size: 12px;
+  font-weight: 500;
+  pointer-events: none;
+}
+.graph-node[data-kind="company"] .graph-node-label,
+.graph-node[data-kind="team"] .graph-node-label {
+  fill: var(--text);
+  font-weight: 600;
+}
+
+/* ---------- blown-up link spotlight states ---------- */
+.graph-node[data-state="spot"] .graph-circle {
+  fill: var(--graph-spot);
+  stroke: var(--graph-spot);
+  stroke-width: 2;
+}
+.graph-node[data-state="spot"] .graph-node-glyph,
+.graph-node[data-state="spot"] .graph-inner-mark {
+  fill: var(--page);
+}
+.graph-node[data-state="spot"] .graph-peaks path {
+  stroke: var(--page);
+}
+.graph-node[data-state="spot"] .graph-node-label {
+  fill: var(--text);
+  font-size: 12.5px;
+  font-weight: 700;
+}
+
+.graph-node[data-state="near"] .graph-circle {
+  fill: var(--page);
+  stroke: var(--text);
+  stroke-width: 1.65;
+}
+.graph-node[data-state="near"] .graph-node-glyph {
+  fill: var(--text);
+}
+.graph-node[data-state="near"] .graph-inner-mark {
+  fill: var(--text);
+}
+.graph-node[data-state="near"] .graph-node-label {
+  fill: var(--text);
+  font-size: 12.5px;
+  font-weight: 600;
+}
+
+.graph-node[data-state="far"] {
+  opacity: 0.16;
+}
+
+/* Keyboard focus ring on the circle itself */
+.graph-node:focus-visible .graph-circle {
+  stroke: var(--text);
+  stroke-width: 3;
+}
+
+/* ---------- zoom bar ---------- */
 .graph-zoom {
   position: absolute;
   right: 14px;
@@ -332,6 +399,7 @@
   overflow-y: auto;
   padding: 16px 18px 24px;
   border-left: 1px solid var(--line);
+  background: var(--page);
 }
 .graph-details-head {
   display: flex;
@@ -392,6 +460,30 @@
 .graph-details-acts .btn {
   gap: 7px;
 }
+.graph-depth {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 14px;
+}
+.graph-depth-label {
+  margin-right: 2px;
+  font-size: 13px;
+  color: var(--text-muted);
+}
+.graph-depth-btn {
+  height: 30px;
+  padding: 0 10px;
+  border: 1px solid var(--line);
+  font-size: 13px;
+  cursor: pointer;
+}
+.graph-depth-btn[aria-pressed="true"] {
+  border-color: var(--field-line);
+  background: var(--current);
+  color: var(--text);
+  font-weight: 600;
+}
 .graph-neighbours {
   margin-top: 18px;
 }
@@ -449,6 +541,9 @@
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 10px;
   margin-top: 12px;
+}
+.graph-select-wide {
+  grid-column: 1 / -1;
 }
 .graph-selects label {
   display: grid;
@@ -517,7 +612,7 @@
     flex-direction: column;
   }
   .graph-canvas {
-    min-height: 180px;
+    min-height: 220px;
   }
   .graph-details,
   .graph-filter-panel {
@@ -570,6 +665,7 @@
     padding-bottom: 2px;
   }
   .graph-kind,
+  .graph-depth-btn,
   .graph-foot .btn,
   .graph-failed .btn,
   .graph-details-acts .btn {

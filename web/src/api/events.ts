@@ -118,6 +118,7 @@ export const queryKeys = {
     ["memory-pages", companyId, agentId ?? "company"] as const,
   memoryPages: (companyId: CompanyId, folder?: string, agentId?: AgentId | null) =>
     ["memory-pages", companyId, agentId ?? "company", folder ?? "all"] as const,
+  memoryGraph: (companyId: CompanyId) => ["memory-graph", companyId] as const,
   memoryPageAll: (companyId: CompanyId, agentId?: AgentId | null) =>
     ["memory-page", companyId, agentId ?? "company"] as const,
   memoryPage: (companyId: CompanyId, path: string, agentId?: AgentId | null) =>
@@ -720,6 +721,11 @@ export function applyEventToQueryCache(
       void queryClient.invalidateQueries({
         queryKey: queryKeys.memoryPagesAll(companyId, agentId),
       });
+      if (!agentId) {
+        void queryClient.invalidateQueries({
+          queryKey: queryKeys.memoryGraph(companyId),
+        });
+      }
 
       for (const touched of change.paths) {
         void queryClient.invalidateQueries({

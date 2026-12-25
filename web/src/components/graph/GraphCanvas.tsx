@@ -1,32 +1,39 @@
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { KeyboardEvent, PointerEvent as ReactPointerEvent, ReactNode } from "react";
 import { Maximize, Minus, Plus, RotateCcw } from "lucide-react";
-import { KIND_WORDS, type CompanyGraph, type GraphNode, type GraphView } from "../../lib/companyGraph";
+import { nodeKindWords, type CompanyGraph, type GraphNode, type GraphView } from "../../lib/companyGraph";
 import {
   ZOOM_STEP,
   bringIn,
-  cutText,
   fitWhole,
   layoutGraph,
   nextNode,
+  routeLinks,
   startView,
+  wrapLabel,
   zoomAt,
   type Arrow,
   type Box,
   type GraphLayout,
   type Placed,
+  type PlacedLink,
   type Viewport,
 } from "../../lib/companyGraphLayout";
-import { LinkEnd, NodeMark } from "./GraphMarks";
+import { agentInitial } from "../AgentFace";
+import { LinkArrow } from "./GraphMarks";
 
-/** Below this width the graph is one indented column. */
+/** Below this width the canvas treats labels slightly more compactly. */
 export const NARROW_BELOW = 640;
 const PAN_STEP = 60;
-/** A press that moves less than this is a tap, not a pan. */
+/** A press that moves less than this is a tap/click, not a pan or node drag. */
 const TAP_SLOP = 5;
 
-/** The second line of a node: for a task, whose it is comes first when no line shows it. */
-function secondLine(graph: CompanyGraph, view: GraphView, node: GraphNode): string {
+export function nodeTitle(node: GraphNode): string {
+  return node.number === null ? node.name : `#${node.number} ${node.name}`;
+}
+
+/** Accessible second-line description of a node (used for screen readers and hover tooltips). */
+function nodeSummary(graph: CompanyGraph, view: GraphView, node: GraphNode): string {
   if (node.kind !== "task") return node.status;
   if (node.assignment === "none") return node.open ? `Unassigned · ${node.status}` : node.status;
   if (node.assignment === "missing" || node.assignment === "unknown") return `Assignee not available · ${node.status}`;
@@ -36,38 +43,47 @@ function secondLine(graph: CompanyGraph, view: GraphView, node: GraphNode): stri
   return name ? `${name} · ${node.status}` : node.status;
 }
 
-export function nodeTitle(node: GraphNode): string {
-  return node.number === null ? node.name : `#${node.number} ${node.name}`;
-}
+type NodeVisualState = "spot" | "near" | "far" | "rest";
 
-const NodeShape = memo(function NodeShape({
+const NodeDot = memo(function NodeDot({
   node,
   placed,
-  second,
+  summary,
   folded,
   selected,
-  near,
+  state,
+  showLabel,
   tabStop,
+  onHover,
 }: {
   node: GraphNode;
   placed: Placed;
-  second: string;
+  summary: string;
   folded: number;
   selected: boolean;
-  near: boolean;
+  state: NodeVisualState;
+  showLabel: boolean;
   tabStop: boolean;
+  onHover: (id: string | null) => void;
 }) {
-  const badge = folded > 0 ? `+${folded}` : "";
-  const room = placed.w - 46 - (badge ? 40 : 10);
+  const title = nodeTitle(node);
+  const badge = folded > 0 ? ` +${folded}` : "";
+  const lines = useMemo(() => wrapLabel(`${title}${badge}`, 18, 3), [title, badge]);
   const said = [
-    `${KIND_WORDS[node.kind]} ${nodeTitle(node)}`,
-    node.role && !second.endsWith(node.role) ? node.role : "",
-    second,
+    `${nodeKindWords(node)} ${title}`,
+    node.role && !summary.endsWith(node.role) ? node.role : "",
+    summary,
     folded > 0 ? `${folded} folded below it` : "",
   ]
     .filter(Boolean)
     .map((part) => part.replace(/\.$/, ""))
     .join(". ");
+
+  const r = placed.r;
+  const labelX = r + 7;
+  const lineHeight = 14;
+  const firstDy = -((lines.length - 1) * lineHeight) / 2 + 4;
+
   return (
     <g
       role="button"
@@ -78,25 +94,65 @@ const NodeShape = memo(function NodeShape({
       aria-label={said}
       data-node={node.id}
       data-kind={node.kind}
-      data-near={near ? "true" : undefined}
+      data-folder={node.memoryFolder ?? undefined}
+      data-tone={node.tone !== "plain" ? node.tone : undefined}
+      data-state={state}
+      onPointerEnter={(e) => {
+        if (e.pointerType !== "touch") onHover(node.id);
+      }}
+      onPointerLeave={(e) => {
+        if (e.pointerType !== "touch") onHover(null);
+      }}
     >
-      <title>{nodeTitle(node)}</title>
-      <rect className="graph-box" width={placed.w} height={placed.h} rx={node.kind === "agent" ? 24 : 7} />
-      <g transform={`translate(${node.kind === "agent" ? 25 : 23} ${placed.h / 2})`}>
-        <NodeMark node={node} />
-      </g>
-      <text className="graph-name" x={46} y={placed.h / 2 - 4}>
-        {cutText(nodeTitle(node), room, 14)}
-      </text>
-      <text className="graph-second" data-tone={node.tone} x={46} y={placed.h / 2 + 13}>
-        {cutText(node.alert ? `! ${second}` : second, room - (node.kind === "task" && node.tone !== "plain" ? 13 : 0), 12.5)}
-      </text>
-      {node.kind === "task" && node.tone !== "plain" ? (
-        <circle className="graph-dot" data-tone={node.tone} cx={placed.w - 14} cy={placed.h / 2} r={4} />
+      <title>{summary ? `${title} — ${summary}` : title}</title>
+      {/* Generous invisible hit ring so small dots are effortless to hover, click or drag. */}
+      <circle className="graph-hit" r={Math.max(r + 8, 16)} />
+
+      {/* Outer halo for active spotlight, working/needs-you status, teams, or company root. */}
+      {state === "spot" ? <circle className="graph-spot-ring" r={r + 5} /> : null}
+      {node.kind === "agent" && node.tone !== "plain" ? (
+        <circle className="graph-status-ring" data-tone={node.tone} r={r + 3.5} />
       ) : null}
-      {badge ? (
-        <text className="graph-badge" x={placed.w - 14} y={placed.h / 2 + 4.5} textAnchor="end">
-          {badge}
+      {node.kind === "team" ? <circle className="graph-team-ring" r={r + 3.5} /> : null}
+      {node.kind === "company" ? <circle className="graph-root-ring" r={r + 4} /> : null}
+
+      {/* Core constellation circle */}
+      <circle className="graph-circle" r={r} />
+
+      {/* Subtle center cues so kinds read at a glance without turning circles into boxes. */}
+      {node.kind === "agent" && r >= 8 ? (
+        <text className="graph-node-glyph" y={3.5} textAnchor="middle" aria-hidden="true">
+          {agentInitial(node.name)}
+        </text>
+      ) : null}
+      {node.kind === "company" ? (
+        <g className="graph-peaks" transform="scale(0.68) translate(-11 -12)" aria-hidden="true">
+          <path d="M1 18 7.5 6.5l3.5 6L14.5 5 21 18" />
+        </g>
+      ) : null}
+      {node.kind === "project" ? (
+        <rect
+          className="graph-inner-mark"
+          x={-2.5}
+          y={-2.5}
+          width={5}
+          height={5}
+          transform="rotate(45)"
+          aria-hidden="true"
+        />
+      ) : null}
+      {node.kind === "memory" && node.memoryFolder === "people" ? (
+        <circle className="graph-inner-mark" r={Math.max(2, r * 0.28)} aria-hidden="true" />
+      ) : null}
+
+      {/* Multi-line label tucked cleanly to the right of the circle, Obsidian style. */}
+      {showLabel ? (
+        <text className="graph-node-label" x={labelX} y={firstDy}>
+          {lines.map((line, i) => (
+            <tspan key={i} x={labelX} dy={i === 0 ? 0 : lineHeight}>
+              {line}
+            </tspan>
+          ))}
         </text>
       ) : null}
     </g>
@@ -106,77 +162,121 @@ const NodeShape = memo(function NodeShape({
 const Scene = memo(function Scene({
   graph,
   view,
-  layout,
-  narrow,
+  nodes,
+  links,
   selected,
+  spotlight,
+  zoom,
   tabStop,
+  onHover,
 }: {
   graph: CompanyGraph;
   view: GraphView;
-  layout: GraphLayout;
-  narrow: boolean;
+  nodes: readonly Placed[];
+  links: readonly PlacedLink[];
   selected: string | null;
+  spotlight: string | null;
+  zoom: number;
   tabStop: string;
+  onHover: (id: string | null) => void;
 }) {
   const near = useMemo(() => {
     const ids = new Set<string>();
-    if (selected) {
-      for (const { link } of layout.links) {
-        if (link.from === selected) ids.add(link.to);
-        else if (link.to === selected) ids.add(link.from);
+    if (spotlight) {
+      for (const { link } of links) {
+        if (link.from === spotlight) ids.add(link.to);
+        else if (link.to === spotlight) ids.add(link.from);
       }
     }
     return ids;
-  }, [layout, selected]);
-  // On a phone every project line shares a few lanes, so they are drawn for the picked node alone.
-  const drawn = layout.links.filter(
-    ({ link }) =>
-      !narrow ||
-      (link.kind !== "attached" && link.kind !== "in_project") ||
-      link.from === selected ||
-      link.to === selected,
-  );
-  const touches = (l: (typeof drawn)[number]) => l.link.from === selected || l.link.to === selected;
-  const ordered = selected ? [...drawn].sort((a, b) => Number(touches(a)) - Number(touches(b))) : drawn;
+  }, [links, spotlight]);
+
+  const touches = (l: PlacedLink) => l.link.from === spotlight || l.link.to === spotlight;
+
+  // Partition links & nodes so spotlighted edges and nodes always render crisp on top.
+  const { farLinks, nearLinks } = useMemo(() => {
+    if (!spotlight) return { farLinks: links, nearLinks: [] as PlacedLink[] };
+    const far: PlacedLink[] = [];
+    const active: PlacedLink[] = [];
+    for (const l of links) {
+      if (touches(l)) active.push(l);
+      else far.push(l);
+    }
+    return { farLinks: far, nearLinks: active };
+  }, [links, spotlight]);
+
+  const orderedNodes = useMemo(() => {
+    if (!spotlight) return nodes;
+    const rank = (id: string) => (id === spotlight ? 2 : near.has(id) ? 1 : 0);
+    return [...nodes].sort((a, b) => rank(a.id) - rank(b.id));
+  }, [nodes, spotlight, near]);
+
+  // At very wide zoom-out on huge graphs, keep hub + spotlight labels crisp and hide tiny distant leaf labels.
+  const dense = nodes.length > 60;
+  const shouldShowLabel = (placed: Placed, node: GraphNode, state: NodeVisualState): boolean => {
+    if (state === "spot" || state === "near") return true;
+    if (!dense || zoom >= 0.55) return true;
+    if (node.kind === "company" || node.kind === "team") return true;
+    return placed.degree >= 3 || zoom >= 0.4;
+  };
+
   return (
     <>
-      {layout.labels.map((label) => (
-        <g key={label.text} className="graph-label" aria-hidden="true">
-          <path d={`M${label.x} ${label.y + 7}h${label.w}`} />
-          <text x={label.x} y={label.y}>
-            {label.text}
-          </text>
-        </g>
-      ))}
-      <g aria-hidden="true">
-        {ordered.map((placed) => (
+      <g className="graph-links-far" aria-hidden="true">
+        {farLinks.map((placed) => (
           <g
             key={placed.link.id}
             className="graph-link"
             data-kind={placed.link.kind}
             data-link={placed.link.id}
-            data-state={selected ? (touches(placed) ? "near" : "far") : undefined}
+            data-state={spotlight ? "far" : "rest"}
           >
             <path className="graph-line" d={placed.d} />
-            <LinkEnd kind={placed.link.kind} {...placed.end} />
           </g>
         ))}
       </g>
-      {layout.nodes.map((placed) => {
-        const node = graph.nodes.get(placed.id)!;
-        return (
-          <NodeShape
-            key={placed.id}
-            node={node}
-            placed={placed}
-            second={secondLine(graph, view, node)}
-            folded={view.foldedCount.get(placed.id) ?? 0}
-            selected={placed.id === selected}
-            near={near.has(placed.id)}
-            tabStop={placed.id === tabStop}
-          />
-        );
-      })}
+
+      <g className="graph-links-near" aria-hidden="true">
+        {nearLinks.map((placed) => (
+          <g
+            key={placed.link.id}
+            className="graph-link"
+            data-kind={placed.link.kind}
+            data-link={placed.link.id}
+            data-state="near"
+          >
+            <path className="graph-line" d={placed.d} />
+            <LinkArrow {...placed.end} />
+          </g>
+        ))}
+      </g>
+
+      <g className="graph-nodes">
+        {orderedNodes.map((placed) => {
+          const node = graph.nodes.get(placed.id)!;
+          const state: NodeVisualState = !spotlight
+            ? "rest"
+            : placed.id === spotlight
+              ? "spot"
+              : near.has(placed.id)
+                ? "near"
+                : "far";
+          return (
+            <NodeDot
+              key={placed.id}
+              node={node}
+              placed={placed}
+              summary={nodeSummary(graph, view, node)}
+              folded={view.foldedCount.get(placed.id) ?? 0}
+              selected={placed.id === selected}
+              state={state}
+              showLabel={shouldShowLabel(placed, node, state)}
+              tabStop={placed.id === tabStop}
+              onHover={onHover}
+            />
+          );
+        })}
+      </g>
     </>
   );
 });
@@ -229,7 +329,7 @@ export interface GraphCanvasProps {
   view: GraphView;
   selected: string | null;
   onSelect: (id: string | null) => void;
-  /** Back to how the graph opened: the filters, the picked node and the place. */
+  /** Back to how the graph opened: the filters, the picked node, dragged nodes and the place. */
   onReset: () => void;
   /** Goes up when the owner changes what is shown, so the drawing is placed again. */
   placeKey: number;
@@ -240,16 +340,41 @@ export function GraphCanvas({ graph, view, selected, onSelect, onReset, placeKey
   const svgRef = useRef<SVGSVGElement | null>(null);
   const [box, setBox] = useState<Box>({ width: 960, height: 600 });
   const narrow = box.width < NARROW_BELOW;
-  const layout = useMemo(() => layoutGraph(graph, view, narrow), [graph, view, narrow]);
-  const [viewport, setViewport] = useState<Viewport>(() => startView(layout, box, graph.root, narrow));
+  const baseLayout = useMemo(() => layoutGraph(graph, view, narrow), [graph, view, narrow]);
+
+  // Manual node positions from dragging; reset whenever the owner changes filters or clicks Reset.
+  const [draggedPos, setDraggedPos] = useState<ReadonlyMap<string, { x: number; y: number }>>(() => new Map());
+  useEffect(() => {
+    setDraggedPos(new Map());
+  }, [placeKey]);
+
+  const layout = useMemo<GraphLayout>(() => {
+    if (draggedPos.size === 0) return baseLayout;
+    const at = new Map<string, Placed>();
+    const nodes = baseLayout.nodes.map((p) => {
+      const moved = draggedPos.get(p.id);
+      const next = moved ? { ...p, x: moved.x, y: moved.y } : p;
+      at.set(next.id, next);
+      return next;
+    });
+    const links = routeLinks(view.links, at);
+    return { ...baseLayout, nodes, at, links };
+  }, [baseLayout, draggedPos, view.links]);
+
+  const [viewport, setViewport] = useState<Viewport>(() => startView(baseLayout, box, graph.root, narrow));
   const [active, setActive] = useState(graph.root);
-  const tabStop = layout.at.has(active) ? active : graph.root;
+  const [hovered, setHovered] = useState<string | null>(null);
+  const tabStop = layout.at.has(active) ? active : (layout.nodes[0]?.id ?? graph.root);
+
+  // Clear hover if that node disappears from the live view.
+  const liveHover = hovered && layout.at.has(hovered) ? hovered : null;
+  const spotlight = liveHover ?? (selected && layout.at.has(selected) ? selected : null);
 
   useEffect(() => {
     if (selected) setActive(selected);
   }, [selected]);
 
-  // ---- The box ----
+  // ---- Measure box ----
   useLayoutEffect(() => {
     const el = boxRef.current;
     if (!el) return;
@@ -267,27 +392,28 @@ export function GraphCanvas({ graph, view, selected, onSelect, onReset, placeKey
     return () => observer.disconnect();
   }, []);
 
-  // ---- The place: set again when the owner changes what is shown, kept when the data changes ----
-  const last = useRef<{ layout: GraphLayout; placeKey: number; narrow: boolean; box: Box; selected: string | null } | null>(null);
+  // ---- Framing: reset on placeKey, stay steady on live updates ----
+  const last = useRef<{ layout: GraphLayout; placeKey: number; box: Box; selected: string | null } | null>(null);
   const moved = useRef(false);
   useLayoutEffect(() => {
     const before = last.current;
-    last.current = { layout, placeKey, narrow, box, selected };
-    if (!before || before.placeKey !== placeKey || before.narrow !== narrow || (before.box !== box && !moved.current && !selected)) {
+    last.current = { layout: baseLayout, placeKey, box, selected };
+    if (!before || before.placeKey !== placeKey || (before.box !== box && !moved.current && !selected)) {
       moved.current = false;
-      const start = startView(layout, box, graph.root, narrow);
-      const node = selected ? layout.at.get(selected) : undefined;
+      const start = startView(baseLayout, box, graph.root, narrow);
+      const node = selected ? baseLayout.at.get(selected) : undefined;
       setViewport(node ? bringIn(start, node, box) : start);
       return;
     }
     setViewport((prev) => {
       let next = prev;
-      if (before.layout !== layout) {
-        // A live change: what the owner looks at stays where it is on the screen.
-        const anchor = [selected, active, graph.root].find((id) => id && before.layout.at.has(id) && layout.at.has(id));
+      if (before.layout !== baseLayout) {
+        const anchor = [selected, active, graph.root].find(
+          (id) => id && before.layout.at.has(id) && baseLayout.at.has(id),
+        );
         if (anchor) {
           const was = before.layout.at.get(anchor)!;
-          const is = layout.at.get(anchor)!;
+          const is = baseLayout.at.get(anchor)!;
           if (was.x !== is.x || was.y !== is.y) {
             next = { ...prev, x: prev.x + (was.x - is.x) * prev.k, y: prev.y + (was.y - is.y) * prev.k };
           }
@@ -299,7 +425,7 @@ export function GraphCanvas({ graph, view, selected, onSelect, onReset, placeKey
       }
       return next;
     });
-  }, [layout, placeKey, narrow, box, selected, active, graph.root]);
+  }, [baseLayout, layout, placeKey, narrow, box, selected, active, graph.root]);
 
   const move = useCallback((change: (view: Viewport) => Viewport) => {
     moved.current = true;
@@ -309,7 +435,6 @@ export function GraphCanvas({ graph, view, selected, onSelect, onReset, placeKey
     (factor: number) =>
       move((v) => {
         const next = zoomAt(v, factor, { x: box.width / 2, y: box.height / 2 });
-        // The picked node stays in sight, clear of these buttons.
         const node = selected ? layout.at.get(selected) : undefined;
         return node ? bringIn(next, node, box) : next;
       }),
@@ -317,11 +442,10 @@ export function GraphCanvas({ graph, view, selected, onSelect, onReset, placeKey
   );
   const fit = useCallback(() => move(() => fitWhole(layout, box)), [move, layout, box]);
 
-  // ---- Wheel: pan, or zoom with Ctrl or a pinch on a trackpad ----
+  // ---- Wheel: zoom directly with Ctrl/pinch or scroll-zoom, pan with two-finger trackpad scroll ----
   useEffect(() => {
     const svg = svgRef.current;
     if (!svg) return;
-    // React listens passively, and a passive listener cannot keep the page from zooming.
     const onWheel = (event: WheelEvent) => {
       event.preventDefault();
       const unit = event.deltaMode === 1 ? 16 : 1;
@@ -340,18 +464,44 @@ export function GraphCanvas({ graph, view, selected, onSelect, onReset, placeKey
     return () => svg.removeEventListener("wheel", onWheel);
   }, [move]);
 
-  // ---- Pointers: one pans, two pinch, and one that stays put picks ----
+  // ---- Pointers: drag empty space to pan, drag a node to reposition it, pinch to zoom, still press to pick ----
   const pointers = useRef(new Map<number, { x: number; y: number }>());
-  const press = useRef<{ x: number; y: number; dragged: boolean; tapped: boolean } | null>(null);
+  const press = useRef<{
+    x: number;
+    y: number;
+    dragged: boolean;
+    tapped: boolean;
+    nodeId: string | null;
+    nodeStartX: number;
+    nodeStartY: number;
+  } | null>(null);
   const [panning, setPanning] = useState(false);
+  const [draggingNode, setDraggingNode] = useState(false);
 
   function onPointerDown(event: ReactPointerEvent<SVGSVGElement>) {
     if (event.pointerType === "mouse" && event.button !== 0) return;
     const at = { x: event.clientX, y: event.clientY };
-    if (pointers.current.size === 0) press.current = { ...at, dragged: false, tapped: false };
-    else if (press.current) press.current.dragged = true;
+    if (pointers.current.size === 0) {
+      const nodeEl = (event.target as Element).closest<SVGGElement>("[data-node]");
+      // Drag nodes with mouse/pen (touch single-finger always pans so scrolling/panning on phones never snags).
+      const dragId = event.pointerType !== "touch" ? (nodeEl?.dataset.node ?? null) : null;
+      const placed = dragId ? layout.at.get(dragId) : undefined;
+      press.current = {
+        ...at,
+        dragged: false,
+        tapped: false,
+        nodeId: placed ? dragId : null,
+        nodeStartX: placed?.x ?? 0,
+        nodeStartY: placed?.y ?? 0,
+      };
+    } else if (press.current) {
+      press.current.dragged = true;
+      press.current.nodeId = null;
+      setDraggingNode(false);
+    }
     pointers.current.set(event.pointerId, at);
   }
+
   function onPointerMove(event: ReactPointerEvent<SVGSVGElement>) {
     const before = pointers.current.get(event.pointerId);
     const from = press.current;
@@ -360,31 +510,50 @@ export function GraphCanvas({ graph, view, selected, onSelect, onReset, placeKey
     if (!from.dragged) {
       if (Math.hypot(now.x - from.x, now.y - from.y) < TAP_SLOP) return;
       from.dragged = true;
-      setPanning(true);
+      if (from.nodeId) setDraggingNode(true);
+      else setPanning(true);
     }
-    // Keeps the drag when it leaves the box. Taken only now, so a tap still lands on its node.
     if (!event.currentTarget.hasPointerCapture?.(event.pointerId)) {
       event.currentTarget.setPointerCapture?.(event.pointerId);
     }
     const other = [...pointers.current].find(([id]) => id !== event.pointerId)?.[1];
     pointers.current.set(event.pointerId, now);
+
+    if (!other && from.nodeId) {
+      const nx = Math.round((from.nodeStartX + (now.x - from.x) / viewport.k) * 10) / 10;
+      const ny = Math.round((from.nodeStartY + (now.y - from.y) / viewport.k) * 10) / 10;
+      const id = from.nodeId;
+      setDraggedPos((prev) => {
+        const next = new Map(prev);
+        next.set(id, { x: nx, y: ny });
+        return next;
+      });
+      return;
+    }
+
     if (!other) {
       move((v) => ({ ...v, x: v.x + now.x - before.x, y: v.y + now.y - before.y }));
       return;
     }
     const rect = event.currentTarget.getBoundingClientRect();
-    const middle = (p: { x: number; y: number }) => ({ x: (p.x + other.x) / 2 - rect.left, y: (p.y + other.y) / 2 - rect.top });
+    const middle = (p: { x: number; y: number }) => ({
+      x: (p.x + other.x) / 2 - rect.left,
+      y: (p.y + other.y) / 2 - rect.top,
+    });
     const apart = (p: { x: number; y: number }) => Math.max(1, Math.hypot(p.x - other.x, p.y - other.y));
     const a = middle(before);
     const b = middle(now);
     move((v) => zoomAt({ ...v, x: v.x + b.x - a.x, y: v.y + b.y - a.y }, apart(now) / apart(before), b));
   }
+
   function onPointerEnd(event: ReactPointerEvent<SVGSVGElement>) {
     pointers.current.delete(event.pointerId);
-    if (pointers.current.size === 0) setPanning(false);
+    if (pointers.current.size === 0) {
+      setPanning(false);
+      setDraggingNode(false);
+    }
   }
 
-  /** A touch that stayed put picks when it lifts: a browser may send no click for one that closely follows a pinch. */
   function onPointerUp(event: ReactPointerEvent<SVGSVGElement>) {
     const from = press.current;
     const tapped = event.pointerType === "touch" && from && !from.dragged && pointers.current.has(event.pointerId);
@@ -392,11 +561,11 @@ export function GraphCanvas({ graph, view, selected, onSelect, onReset, placeKey
     if (!tapped) return;
     from.tapped = true;
     const el = (event.target as Element).closest<SVGGElement>("[data-node]");
-    // What the click would have done to the focus.
     if (el) el.focus({ preventScroll: true });
     else if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
     pick(el);
   }
+
   function pick(el: SVGGElement | null) {
     const id = el?.dataset.node ?? null;
     if (id) setActive(id);
@@ -436,7 +605,7 @@ export function GraphCanvas({ graph, view, selected, onSelect, onReset, placeKey
       }
       case "Home":
         event.preventDefault();
-        focusNode(graph.root);
+        if (layout.at.has(graph.root)) focusNode(graph.root);
         return;
       case "Enter":
       case " ":
@@ -473,7 +642,8 @@ export function GraphCanvas({ graph, view, selected, onSelect, onReset, placeKey
         role="group"
         aria-label={`Graph of ${graph.nodes.get(graph.root)?.name ?? "the company"}`}
         aria-describedby="graph-help"
-        data-panning={panning ? "true" : undefined}
+        data-panning={panning || draggingNode ? "true" : undefined}
+        data-spotlight={spotlight ? "true" : undefined}
         onPointerDown={onPointerDown}
         onPointerMove={onPointerMove}
         onPointerUp={onPointerUp}
@@ -482,16 +652,14 @@ export function GraphCanvas({ graph, view, selected, onSelect, onReset, placeKey
           onPointerEnd(event);
         }}
         onTouchEnd={(event) => {
-          // The tap has picked already. Its click would land on whatever has opened under the finger.
           if (press.current?.tapped && event.cancelable) event.preventDefault();
         }}
         onPointerLeave={(event) => {
-          // A press let go of outside, before it became a pan, never says so here.
+          setHovered(null);
           if (!event.currentTarget.hasPointerCapture?.(event.pointerId)) onPointerEnd(event);
         }}
         onKeyDown={onKeyDown}
         onClick={(event) => {
-          // The click that ends a pan or a tap. One from assistive technology has no detail and always picks.
           if (event.detail > 0 && (press.current?.dragged || press.current?.tapped)) return;
           pick((event.target as Element).closest<SVGGElement>("[data-node]"));
         }}
@@ -501,11 +669,22 @@ export function GraphCanvas({ graph, view, selected, onSelect, onReset, placeKey
         }}
       >
         <g transform={`translate(${viewport.x} ${viewport.y}) scale(${viewport.k})`} data-testid="graph-scene">
-          <Scene graph={graph} view={view} layout={layout} narrow={narrow} selected={selected} tabStop={tabStop} />
+          <Scene
+            graph={graph}
+            view={view}
+            nodes={layout.nodes}
+            links={layout.links}
+            selected={selected}
+            spotlight={spotlight}
+            zoom={viewport.k}
+            tabStop={tabStop}
+            onHover={setHovered}
+          />
         </g>
       </svg>
       <p id="graph-help" className="sr-only">
-        Arrow keys move between items. Enter shows an item's details. Shift and an arrow key pans. Plus and minus zoom,
+        Hover or pick an item to highlight its links. Drag any item to reposition it, or drag empty space to pan.
+        Arrow keys move between items. Enter shows details. Shift and an arrow key pans. Plus and minus zoom,
         zero fits everything, Escape clears the choice.
       </p>
       <div className="graph-zoom" role="group" aria-label="Zoom">

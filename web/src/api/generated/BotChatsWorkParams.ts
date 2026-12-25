@@ -2,7 +2,7 @@
 import type { CompanyId } from "./CompanyId";
 
 /**
- * `bot_chats.stop_work` and `bot_chats.dismiss_result` (API level 74). `work_id` is `BotWork.id`.
+ * `bot_chats.stop_work` and `bot_chats.dismiss_result` (API level 75). `work_id` is `BotWork.id`.
  * Stopping ends the work and everything it started. Dismissing ends only the bot's waiting.
  */
 export type BotChatsWorkParams = { company_id: CompanyId, work_id: string, };

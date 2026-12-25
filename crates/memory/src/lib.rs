@@ -18,6 +18,7 @@ use thiserror::Error;
 
 pub mod bot_files;
 pub mod frontmatter;
+pub mod graph;
 pub mod notes;
 mod owner_chat;
 pub mod people;
@@ -31,6 +32,7 @@ pub use bot_files::{
     Unusable, content_hash,
 };
 pub use frontmatter::{slugify, split_frontmatter, validate_handle_key};
+pub use graph::{MemoryGraphData, MemoryGraphLink, MemoryGraphLinkKind, MemoryGraphPage};
 pub use notes::{
     NoteFrontmatter, NoteMeta, ParsedNote, derive_note_title, format_utc_date, format_utc_iso,
     is_note_path, parse_note_document, parse_utc_iso_ms, render_note_document,
@@ -64,10 +66,10 @@ const MAX_SNIPPET_PIECE_CHARS: usize = 2_000;
 const MAX_SNIPPET_CHARS: usize = 4_000;
 /// Matches the names `atomic_write_page` gives its temporary files.
 const PAGE_TEMP_EXCLUDE: &str = ".*.zerohead-*.tmp\n";
-const INDEX_VERSION: &str = "6";
+const INDEX_VERSION: &str = "7";
 /// Bot memories have their own version, so opening one always builds the index again under the
 /// rules for bot files, whatever an older zerohead put in it.
-const BOT_INDEX_VERSION: &str = "7";
+const BOT_INDEX_VERSION: &str = "8";
 /// The top folders of a memory. `teams/<team id>/` holds each team's pages (`plan/22` §6).
 pub const TOP_FOLDERS: [&str; 7] = [
     "decisions",
@@ -386,6 +388,82 @@ impl MemoryRepo {
         }
         pages.sort_by(|a, b| a.path.cmp(&b.path));
         Ok(pages)
+    }
+
+    /// Read-only company memory graph: safe page metadata and resolved links between pages,
+    /// notes and people (no page bodies, emails, phones or handles).
+    pub fn graph(&self) -> Result<MemoryGraphData, MemoryError> {
+        let _guard = self.lock()?;
+        ensure_repo_root(&self.repo)?;
+        self.reindex_if_stale()?;
+
+        let mut pages = Vec::new();
+        for folder in self.folders {
+            collect_pages(&self.repo, &self.repo.join(folder), &mut pages)?;
+        }
+        let meta = self.all_page_meta()?;
+        for page in &mut pages {
+            if let Some((changed_at, author)) = meta.get(&page.path) {
+                page.changed_at = Some(*changed_at);
+                page.changed_by = Some(author.clone());
+            }
+        }
+        pages.sort_by(|a, b| a.path.cmp(&b.path));
+
+        let conn = Connection::open(&self.index)?;
+        let notes = {
+            let mut stmt = conn.prepare(
+                "SELECT path, captured_at, source, people_json, tags_json, audio_duration_s, \
+                 disambiguation_pending \
+                 FROM notes_meta ORDER BY captured_at DESC, path",
+            )?;
+            let rows = stmt.query_map([], |r| {
+                let people_raw: String = r.get(3)?;
+                let tags_raw: String = r.get(4)?;
+                let dur: Option<i64> = r.get(5)?;
+                let pending: i64 = r.get(6)?;
+                Ok(NoteMeta {
+                    path: r.get(0)?,
+                    captured_at: r.get(1)?,
+                    source: r.get(2)?,
+                    people: serde_json::from_str(&people_raw).unwrap_or_default(),
+                    tags: serde_json::from_str(&tags_raw).unwrap_or_default(),
+                    audio_duration_s: dur.and_then(|d| u32::try_from(d).ok()),
+                    disambiguation_pending: pending != 0,
+                })
+            })?;
+            rows.collect::<rusqlite::Result<Vec<_>>>()?
+        };
+        let people = {
+            let mut stmt = conn.prepare(
+                "SELECT path, slug, name, aliases_json, email, phone, role, handles_json \
+                 FROM people_meta ORDER BY slug, path",
+            )?;
+            let rows = stmt.query_map([], |r| {
+                let aliases_raw: String = r.get(3)?;
+                let handles_raw: String = r.get(7)?;
+                Ok(PersonMeta {
+                    path: r.get(0)?,
+                    slug: r.get(1)?,
+                    name: r.get(2)?,
+                    aliases: serde_json::from_str(&aliases_raw).unwrap_or_default(),
+                    email: r.get(4)?,
+                    phone: r.get(5)?,
+                    role: r.get(6)?,
+                    handles: serde_json::from_str(&handles_raw).unwrap_or_default(),
+                })
+            })?;
+            rows.collect::<rusqlite::Result<Vec<_>>>()?
+        };
+        let raw_links = {
+            let mut stmt = conn
+                .prepare("SELECT from_path, target FROM page_links ORDER BY from_path, target")?;
+            let rows =
+                stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
+            rows.collect::<rusqlite::Result<Vec<_>>>()?
+        };
+
+        Ok(graph::build_memory_graph(pages, notes, people, raw_links))
     }
 
     pub fn write(
@@ -1376,6 +1454,7 @@ impl MemoryRepo {
         transaction.execute_batch(SKILLS_META_DDL)?;
         transaction.execute("DELETE FROM notes_meta", [])?;
         transaction.execute("DELETE FROM people_meta", [])?;
+        transaction.execute("DELETE FROM page_links", [])?;
         let now_fallback = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default()
@@ -1391,6 +1470,7 @@ impl MemoryRepo {
                 .map(|(ts, _, _)| *ts)
                 .unwrap_or(now_fallback);
             upsert_typed_meta(&transaction, &p.path, &content, fallback_ts)?;
+            upsert_page_links(&transaction, &p.path, &content)?;
             if let Some((changed_at, author_name, author_id)) = last_changes.get(&p.path) {
                 transaction.execute(
                     "INSERT INTO page_meta(path,changed_at,author_name,author_id) VALUES(?1,?2,?3,?4)",
@@ -1479,6 +1559,10 @@ impl MemoryRepo {
             transaction.execute("DELETE FROM skills_meta WHERE path = ?1", [&touched.path])?;
             transaction.execute("DELETE FROM notes_meta WHERE path = ?1", [&touched.path])?;
             transaction.execute("DELETE FROM people_meta WHERE path = ?1", [&touched.path])?;
+            transaction.execute(
+                "DELETE FROM page_links WHERE from_path = ?1",
+                [&touched.path],
+            )?;
             if touched.action == PathAction::Deleted || validate_path(&touched.path).is_err() {
                 transaction.execute("DELETE FROM page_meta WHERE path = ?1", [&touched.path])?;
                 continue;
@@ -1495,6 +1579,7 @@ impl MemoryRepo {
                     params![touched.path, title, content],
                 )?;
                 upsert_typed_meta(&transaction, &touched.path, &content, change.changed_at)?;
+                upsert_page_links(&transaction, &touched.path, &content)?;
                 transaction.execute(
                     "INSERT OR REPLACE INTO page_meta(path,changed_at,author_name,author_id) VALUES(?1,?2,?3,?4)",
                     params![
@@ -2366,9 +2451,29 @@ fn init_index_conn(conn: &Connection) -> Result<(), MemoryError> {
              phone TEXT, \
              role TEXT, \
              handles_json TEXT NOT NULL\
+         ); \
+         CREATE TABLE IF NOT EXISTS page_links(\
+             from_path TEXT NOT NULL, \
+             target TEXT NOT NULL, \
+             kind TEXT NOT NULL, \
+             PRIMARY KEY (from_path, target, kind)\
          );",
     )?;
     conn.execute_batch(SKILLS_META_DDL)?;
+    Ok(())
+}
+
+fn upsert_page_links(
+    tx: &rusqlite::Transaction<'_>,
+    path: &str,
+    content: &str,
+) -> Result<(), MemoryError> {
+    for (target, kind) in graph::extract_page_links(path, content) {
+        tx.execute(
+            "INSERT OR IGNORE INTO page_links(from_path, target, kind) VALUES(?1, ?2, ?3)",
+            params![path, target, kind],
+        )?;
+    }
     Ok(())
 }
 

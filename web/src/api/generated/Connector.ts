@@ -40,6 +40,6 @@ credential_set: boolean,
  */
 composio?: ConnectorComposio, 
 /**
- * Present when the owner signed in to the app instead of pasting a key (API level 75).
+ * Present when the owner signed in to the app instead of pasting a key (API level 76).
  */
 sign_in?: ConnectorSignIn, created_at: number, updated_at: number, };
