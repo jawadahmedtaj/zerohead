@@ -1,6 +1,6 @@
 import http from "node:http";
 import { expect, test, type Browser, type Page, type WebSocketRoute } from "@playwright/test";
-import { FakeAppSignIn, isFailure, signedInConnector } from "../src/test/appSignIn";
+import { FakeAppSignIn, isFailure, SAID, signedInConnector } from "../src/test/appSignIn";
 import { ADA, COMPANY, serveApp } from "./chatsSite";
 import { installLoopbackConnectCspSimulation } from "./connectCsp";
 import { APPEARANCES, assertScreenLayout, ensureScreenshotDirs, saveScreenshot, setAppearance, VIEWPORTS, watchPage, type Viewport } from "./helpers";
@@ -204,7 +204,7 @@ const SCREENS: { name: string; path: string; fake?: () => FakeAppSignIn; then?: 
   }, plain: true },
   { name: "unavailable", path: "/connectors?app=linear", fake: () => {
     const fake = new FakeAppSignIn();
-    fake.unavailable = "To sign in from here, turn on Remote access in Settings first, or do this on the computer that runs zerohead.";
+    fake.unavailable = SAID.notHere;
     return fake;
   }, then: (page) => expect(sheet(page).getByText(/turn on Remote access/)).toBeVisible(), plain: true },
   { name: "through-composio", path: "/connectors?app=composio:gmail", then: (page) => expect(sheet(page).getByRole("button", { name: "Install it" })).toBeVisible(), plain: true },

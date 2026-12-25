@@ -6,7 +6,7 @@ import type { ComposioCliStatus, ComposioToolkit, Connector } from "../api/types
 import { ComposioCard } from "../components/ComposioCard";
 import { SignInAgain } from "../components/connectors/signIn/SignInAgain";
 import { connectorsToSignIn } from "../lib/appSignIn";
-import { FakeAppSignIn, isFailure, signedInConnector } from "../test/appSignIn";
+import { FakeAppSignIn, isFailure, SAID, signedInConnector } from "../test/appSignIn";
 import { ADA, NEVER_ANSWERED, renderInShell, RpcFailure, type RpcHandlers } from "../test/harness";
 import { ConnectorDetailPage } from "./ConnectorDetailPage";
 import { ConnectorsPage } from "./ConnectorsPage";
@@ -168,7 +168,7 @@ describe("the dialog of an app", () => {
     const logs = [vi.spyOn(console, "log"), vi.spyOn(console, "warn"), vi.spyOn(console, "error")];
     const { user, box, router } = await start();
     expect(box).toHaveTextContent("What your bots will be able to do");
-    expect(box).toHaveTextContent("Make issues, change them and comment on them.");
+    expect(box).toHaveTextContent("Create and change issues, after asking you.");
     const go = await link();
     expect(go).toHaveAttribute("href", fake.waiting.url);
     expect(go).toHaveAttribute("target", "_blank");
@@ -250,11 +250,11 @@ describe("the dialog of an app", () => {
   });
 
   it.each([
-    ["refuse", undefined, "You said no on Linear's page. Nothing changed."],
-    ["refuse", "You said no in Linear.", "You said no in Linear."],
-    ["end", "The ten minutes are over.", "The ten minutes are over."],
-    ["fail", "Linear did not answer.", "Linear did not answer."],
-    ["fail", undefined, "The sign-in did not work. Try again."],
+    ["refuse", undefined, "Nothing was changed, because access was not allowed in Linear."],
+    ["refuse", "", "You said no on Linear's page. Nothing changed."],
+    ["end", undefined, SAID.timedOut],
+    ["fail", undefined, "Linear did not accept the sign-in. Start it again."],
+    ["fail", "", "The sign-in did not work. Try again."],
   ] as const)("says that it did not work (%s, %s) and starts again on a press", async (how, reason, words) => {
     const { user, box } = await start();
     await press(user, await link());
@@ -282,7 +282,7 @@ describe("the dialog of an app", () => {
   });
 
   it("says when this device cannot start one, and starts nothing", async () => {
-    fake.unavailable = "Turn on remote access first, or do this on the computer itself.";
+    fake.unavailable = SAID.notHere;
     const { box } = await start();
     expect(await within(box).findByText(fake.unavailable)).toBeInTheDocument();
     expect(within(box).queryByRole("link")).toBeNull();
@@ -354,6 +354,18 @@ describe("the dialog of an app", () => {
       fake.finish();
     });
     expect(await screen.findByRole("heading", { name: "Linear is connected" })).toBeInTheDocument();
+  });
+});
+
+describe("a sign-in the computer does not know any more", () => {
+  it("is over after a restart, and starts again on a press", async () => {
+    sessionStorage.setItem("zerohead.app_sign_in", JSON.stringify({ key: "comp-1:linear", id: "before-the-restart" }));
+    const { user } = await open(fake, "/connectors?app=linear");
+    const box = await dialog();
+    await waitFor(() => expect(within(box).getByRole("status")).toHaveTextContent(SAID.gone));
+    expect(fake.asked("app_sign_in.start")).toHaveLength(0);
+    await user.click(within(box).getByRole("button", { name: "Try again" }));
+    expect(await link()).toBeInTheDocument();
   });
 });
 

@@ -36,6 +36,7 @@ case ",${cli_line##*|}," in
 esac
 case ",${cli_line##*|}," in
   *,test-openrouter,*) echo "the release program would be built with its test-openrouter feature: $cli_line" >&2; exit 1 ;;
+  *,test-app-sign-in,*) echo "the release program would be built with its test-app-sign-in feature: $cli_line" >&2; exit 1 ;;
 esac
 case ",${update_line##*|}," in
   *,test-support,*) echo "the release program would be built with zerohead-update's test-support: $update_line" >&2; exit 1 ;;
