@@ -87,8 +87,8 @@ async function start(browser: Browser, { width, height }: { width: number; heigh
   Object.assign(computer.rest, {
     "companies.settings": () => ({ settings: { outside_calls_need_approval: true } }),
     "attachments.list": () => ({ attachments: [] }),
-    "lenses.list": () => ({ lenses: [] }),
-    "ui_blocks.list": () => ({ blocks: [] }),
+    "lenses.list": () => [],
+    "ui_blocks.list": () => [],
     "browser.sessions": () => ({ sessions: [] }),
     "tasks.get": () => ({ task: { ...wireAsk("h1").task, description: "", priority: "medium", project_id: null, assignee_agent_id: "bo", parent_task_id: null, created_by: "agent:ada", checkout_run_id: null, blocked_by: [], status_version: 1, created_at: 1, updated_at: 1 } }),
     "tasks.comments": () => ({ comments: [] }),
@@ -180,6 +180,7 @@ for (const vp of [DESKTOP, PHONE]) {
         await saveScreenshot(page, `${full}.png`);
       }
     }
+    csp.restore();
     watch.assertClean();
     await context.close();
   });

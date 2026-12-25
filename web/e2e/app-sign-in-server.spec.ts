@@ -1,7 +1,7 @@
 import { execFileSync, spawn } from "node:child_process";
 import path from "node:path";
 import { expect, test, type Page } from "@playwright/test";
-import { APPEARANCES, assertScreenLayout, ensureScreenshotDirs, saveScreenshot, setAppearance, VIEWPORTS, watchPage } from "./helpers";
+import { APPEARANCES, assertScreenLayout, ensureScreenshotDirs, onlyCompany, saveScreenshot, setAppearance, VIEWPORTS, watchPage } from "./helpers";
 import { REPO_ROOT, startZeroheadServer, type RunningServer } from "./server";
 
 /**
@@ -81,6 +81,7 @@ test("an app is signed in to, used, signed out, signed in to again and removed, 
     };
 
     await page.goto(`${server.baseUrl}/pair#code=${server.pairingCode}`);
+    await onlyCompany(page);
     await page.getByLabel("Company name").fill("Fieldnotes");
     await page.getByRole("button", { name: "Create company" }).click();
     await expect(page.getByRole("heading", { name: "All quiet." })).toBeVisible();

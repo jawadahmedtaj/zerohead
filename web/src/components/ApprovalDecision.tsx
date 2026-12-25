@@ -48,6 +48,8 @@ export function ApprovalDecision({
   const [reason, setReason] = useState("");
   const [choice, setChoice] = useState<Decision | null>(initialChoice);
   const [error, setError] = useState<string | null>(null);
+  // `isPending` arrives a render late, and a double click sends one answer.
+  const going = useRef(false);
 
   const trackerWrite = trackerWriteFromApproval(approval);
   const isTrackerWrite = approval.kind === TRACKER_WRITE_KIND;
@@ -62,7 +64,8 @@ export function ApprovalDecision({
   }, [reason, setUnsavedGuard]);
 
   async function submit() {
-    if (!choice || (choice === "approved" && unread)) return;
+    if (going.current || !choice || (choice === "approved" && unread)) return;
+    going.current = true;
     setError(null);
     const trimmed = reason.trim();
     try {
@@ -84,6 +87,8 @@ export function ApprovalDecision({
       } else {
         setError(described.message);
       }
+    } finally {
+      going.current = false;
     }
   }
 

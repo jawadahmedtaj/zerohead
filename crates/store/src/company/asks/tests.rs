@@ -1430,7 +1430,11 @@ fn low_trust_words_are_kept_from_everybody_who_asked_for_them() {
     }
     // Lou herself sees her work.
     assert!(c.db.hidden_tasks(&lous, &ids[..2]).unwrap().is_empty());
-    assert!(c.db.hidden_runs(&lous, std::slice::from_ref(&lous)).unwrap().is_empty());
+    assert!(
+        c.db.hidden_runs(&lous, std::slice::from_ref(&lous))
+            .unwrap()
+            .is_empty()
+    );
 }
 
 #[test]

@@ -74,6 +74,8 @@ export async function installLoopbackConnectCspSimulation(page: Page, webDir: st
   }, nonce);
 
   return {
+    /** For a site that later tests use too: their pages do not carry the nonce. */
+    restore: () => fs.writeFileSync(indexPath, original, "utf8"),
     async assertNoCspViolations(surface: string) {
       const hasMeta = await page.evaluate(() =>
         Boolean(document.querySelector('meta[http-equiv="Content-Security-Policy"]')),

@@ -164,9 +164,12 @@ export async function openSection(page: Page, isPhone: boolean, name: string): P
     await page.getByRole("dialog").getByRole("link", { name: "Runs", exact: true }).click();
     return;
   }
-  if (isPhone ? ["Home", "Tasks"].includes(label) : MAIN_SECTIONS.includes(label)) {
-    const nav = page.locator(`nav[aria-label="${isPhone ? "Primary navigation" : "Main navigation"}"]`);
-    await nav.getByRole("link", { name: new RegExp(`^${label}`) }).click();
+  const nav = page.locator(`nav[aria-label="${isPhone ? "Primary navigation" : "Main navigation"}"]`);
+  const link = nav.getByRole("link", { name: new RegExp(`^${label}`) });
+  // Which ones the bar of a phone has depends on what the computer can do.
+  if (isPhone) await expect(nav.getByRole("link", { name: /^Home/ })).toBeVisible();
+  if (isPhone ? (await link.count()) > 0 : MAIN_SECTIONS.includes(label)) {
+    await link.click();
     return;
   }
   await page.getByRole("button", { name: "More", exact: true }).filter({ visible: true }).click();
@@ -203,7 +206,9 @@ export function watchPage(page: Page) {
     }
   });
   page.on("requestfailed", (req) => {
-    if (!state.paused) {
+    // A page that is left while a font is on its way ends the request itself.
+    const left = req.resourceType() === "font" && req.failure()?.errorText === "net::ERR_ABORTED";
+    if (!state.paused && !left) {
       failedRequests.push(`${req.method()} ${req.url()} (${req.failure()?.errorText ?? "failed"})`);
     }
   });
