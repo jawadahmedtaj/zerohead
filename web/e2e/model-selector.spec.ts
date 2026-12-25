@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { expect, test, type Page } from "@playwright/test";
+import { box } from "./chatChecks";
 import { FAKE_AGENT_BIN, startZeroheadServer, type RunningServer } from "./server";
 import { createAgent, rpc, watchPage, onlyCompany } from "./helpers";
 
@@ -10,6 +11,34 @@ async function pairAndCreateCompany(page: Page, server: RunningServer, name: str
   await page.getByLabel("Company name").fill(name);
   await page.getByRole("button", { name: "Create company" }).click();
   await expect(page.getByRole("heading", { level: 1, name: "All quiet." })).toBeVisible();
+}
+
+/** The chat of a new bot, Ada, on Claude Code. Its top row has the choice of tool, model and level. */
+async function openAdasChat(page: Page, server: RunningServer): Promise<string> {
+  await pairAndCreateCompany(page, server, "Acme");
+  const agentId = await createAgent(page, { name: "Ada", title: "Engineer", command: FAKE_AGENT_BIN });
+  await page.goto(`${server.baseUrl}/chats/${agentId}`);
+  await expect(box(page)).toBeEnabled();
+  return agentId;
+}
+
+/** On a phone the top row has no room for it, and it opens from the menu. */
+const chatMenu = (page: Page) => page.locator(".chat-top").getByRole("button", { name: "More for Ada" });
+async function openModelFromMenu(page: Page, said: RegExp = /^Model: /) {
+  await chatMenu(page).click();
+  await page.getByRole("menuitem", { name: said }).click();
+}
+
+/** What the computer kept: the choice of this chat, and that the bot itself was not changed. */
+async function savedChoice(page: Page, agent_id: string) {
+  const company_id = (await rpc<{ companies: { id: string }[] }>(page, "companies.list")).companies[0]!.id;
+  const { chat } = await rpc<{ chat: { adapter_override?: string; model: { model?: string; effort?: string; effort_from?: string } } }>(
+    page, "bot_chats.open", { company_id, agent_id },
+  );
+  const { agent } = await rpc<{ agent: { adapter: string; adapter_config: Record<string, unknown> } }>(page, "agents.get", { company_id, agent_id });
+  expect(agent, "a choice in a chat changes nothing of the bot").toMatchObject({ adapter: "claude_code" });
+  expect(Object.keys(agent.adapter_config), "a choice in a chat changes nothing of the bot").toEqual(["command"]);
+  return { tool: chat.adapter_override ?? agent.adapter, model: chat.model.model, effort: chat.model.effort_from === "chat" ? chat.model.effort : undefined };
 }
 
 async function assertElementInsideViewport(page: Page, selector: string, label: string) {
@@ -148,20 +177,18 @@ test.describe("Editorial Instrument Sheet model and effort selector", () => {
     watcher.assertClean();
   });
 
-  test("supports Split-Cap Trigger, grouped cross-tool search, and Compact -> Full mode expansion in Standalone Chat", async ({
+  test("supports Split-Cap Trigger, grouped cross-tool search, and Compact -> Full mode expansion in a bot's chat", async ({
     page,
   }) => {
     const watcher = watchPage(page);
     watcher.setAllowedHost(new URL(server.baseUrl).host);
     await page.setViewportSize({ width: 1280, height: 800 });
 
-    await page.goto(`${server.baseUrl}/pair#code=${server.pairingCode}`);
-    await onlyCompany(page);
-    await page.goto(`${server.baseUrl}/chat`);
+    const agentId = await openAdasChat(page, server);
 
     // Split-Cap Trigger left segment opens Full Model Sheet with readable named tabs.
-    const leftCap = page.locator(".ems-split-left");
-    const rightCap = page.locator(".ems-split-right");
+    const leftCap = page.locator(".chat-top .ems-split-left");
+    const rightCap = page.locator(".chat-top .ems-split-right");
     await expect(leftCap).toBeVisible();
     await expect(rightCap).toBeVisible();
 
@@ -272,8 +299,9 @@ test.describe("Editorial Instrument Sheet model and effort selector", () => {
     await expect(consoleRegion).toContainText("Opus");
     await consoleHigh.click();
     await expect(popover).toBeHidden();
-    await expect(leftCap).toContainText("Claude Opus");
+    await expect(leftCap).toContainText("Opus");
     await expect(rightCap).toContainText("High");
+    await expect.poll(() => savedChoice(page, agentId)).toMatchObject({ tool: "claude_code", model: expect.stringContaining("opus"), effort: "high" });
 
     watcher.assertClean();
   });
@@ -285,13 +313,7 @@ test.describe("Editorial Instrument Sheet model and effort selector", () => {
     watcher.setAllowedHost(new URL(server.baseUrl).host);
     await page.setViewportSize({ width: 390, height: 844 });
 
-    await page.goto(`${server.baseUrl}/pair#code=${server.pairingCode}`);
-    await onlyCompany(page);
-    await page.goto(`${server.baseUrl}/chat`);
-
-    const newChatBtn = page.getByRole("button", { name: /New chat/i });
-    await expect(newChatBtn).toBeVisible();
-    await newChatBtn.click();
+    const agentId = await openAdasChat(page, server);
 
     async function auditInteractiveControls(sheetLocator: ReturnType<Page["getByRole"]>, label: string) {
       const result = await sheetLocator.evaluate((sheetEl) => {
@@ -339,7 +361,7 @@ test.describe("Editorial Instrument Sheet model and effort selector", () => {
     }
 
     // Open Full Model Sheet on mobile and audit every visible interactive control (default view + Clear filter).
-    await page.locator(".ems-split-left").click();
+    await openModelFromMenu(page);
     const modelSheet = page.getByRole("dialog", { name: "Select model" });
     await expect(modelSheet).toBeVisible();
     await auditInteractiveControls(modelSheet, "Full mobile sheet (default)");
@@ -352,45 +374,70 @@ test.describe("Editorial Instrument Sheet model and effort selector", () => {
     await auditInteractiveControls(modelSheet, "Full mobile sheet (filtered)");
     await clearFilterBtn.click();
 
-    // Switch to Pi and pick its default model (7 effort stops).
+    // Switch to Pi and pick a model of it (7 effort stops). The focus goes back to the menu.
     await modelSheet.getByRole("tab", { name: "Pi", exact: true }).click();
     await modelSheet.getByRole("option").nth(1).click();
     await expect(modelSheet).toBeHidden();
+    await expect(chatMenu(page)).toBeFocused();
+    await expect.poll(async () => (await savedChoice(page, agentId)).tool).toBe("pi");
 
-    // Open Compact Tuning Mode bottom sheet via right Split-Cap segment and audit ALL interactive controls.
-    await page.locator(".ems-split-right").click();
+    // 2D drag across wrapped rows on a 390px phone: drag from "Off" (row 1) down to "Max" (row 2).
+    async function dragOffToMax(sheet: ReturnType<Page["getByRole"]>) {
+      const offBox = (await sheet.getByRole("button", { name: "Off" }).boundingBox())!;
+      const maxBox = (await sheet.getByRole("button", { name: "Max" }).boundingBox())!;
+      await page.mouse.move(offBox.x + offBox.width / 2, offBox.y + offBox.height / 2);
+      await page.mouse.down();
+      await page.mouse.move(maxBox.x + maxBox.width / 2, maxBox.y + maxBox.height / 2, { steps: 4 });
+      await expect(sheet.getByTestId("effort-console-active-label")).toHaveText("Max");
+      await page.mouse.up();
+      return { offBox, maxBox };
+    }
+    await openModelFromMenu(page, /^Model: Pi · /);
+    await expect(modelSheet).toBeVisible();
+    expect(await modelSheet.locator(".ems-seg").count()).toBeGreaterThanOrEqual(5);
+    await auditInteractiveControls(modelSheet, "Full mobile sheet (Pi 7 stops)");
+    const { offBox, maxBox } = await dragOffToMax(modelSheet);
+    expect(maxBox.y, "Pi 7 stops wrap to a second row on 390px mobile").toBeGreaterThan(offBox.y + 10);
+    await expect(modelSheet).toBeHidden();
+    await expect.poll(() => savedChoice(page, agentId)).toMatchObject({ tool: "pi", effort: "max" });
+    await chatMenu(page).click();
+    await expect(page.getByRole("menuitem", { name: /^Model: Pi · .* · Max/ })).toBeVisible();
+    await page.keyboard.press("Escape");
+
+    // From 600 to 640px the split trigger has room and its choices still open as bottom sheets.
+    // Compact Tuning Mode via the right Split-Cap segment: audit ALL interactive controls.
+    await page.setViewportSize({ width: 620, height: 844 });
+    const leftCap = page.locator(".chat-top .ems-split-left");
+    const rightCap = page.locator(".chat-top .ems-split-right");
+    await expect(rightCap).toContainText("Max");
+    await rightCap.click();
     const effortSheet = page.getByRole("dialog", { name: "Reasoning effort" });
     await expect(effortSheet).toBeVisible();
     await auditInteractiveControls(effortSheet, "Compact mobile effort sheet (Pi 7 stops)");
-
-    const stopCount = await effortSheet.locator(".ems-seg").count();
-    expect(stopCount).toBeGreaterThanOrEqual(5);
-
-    // 2D drag across wrapped rows on 390px mobile: drag from "Off" (row 1) down to "Max" (row 2).
-    const offBox = (await effortSheet.getByRole("button", { name: "Off" }).boundingBox())!;
-    const maxBox = (await effortSheet.getByRole("button", { name: "Max" }).boundingBox())!;
-    expect(maxBox.y, "Pi 7 stops wrap to a second row on 390px mobile").toBeGreaterThan(offBox.y + 10);
-    await page.mouse.move(offBox.x + offBox.width / 2, offBox.y + offBox.height / 2);
-    await page.mouse.down();
-    await page.mouse.move(maxBox.x + maxBox.width / 2, maxBox.y + maxBox.height / 2, { steps: 4 });
-    await expect(effortSheet.getByTestId("effort-console-active-label")).toHaveText("Max");
-    await page.mouse.up();
+    expect(await effortSheet.locator(".ems-seg").count()).toBeGreaterThanOrEqual(5);
+    // It stays open while a level is saved, so the next one is a press away.
+    await effortSheet.getByRole("button", { name: "Low", exact: true }).click();
+    await expect.poll(async () => (await savedChoice(page, agentId)).effort).toBe("low");
+    await expect(effortSheet).toBeVisible();
+    await dragOffToMax(effortSheet);
+    await expect.poll(async () => (await savedChoice(page, agentId)).effort).toBe("max");
+    await expect(effortSheet).toBeVisible();
     await page.keyboard.press("Escape");
-    await expect(page.locator(".ems-split-right")).toContainText("Max");
+    await expect(rightCap).toContainText("Max");
+    await expect(rightCap).toBeFocused();
 
     // Detached-trigger transition: open right Split-Cap effort sheet -> Switch model -> pick
     // Claude Haiku (no effort levels -> right segment unmounts) -> focus must fall back to left cap!
-    await page.locator(".ems-split-right").click();
-    const effortForSwitch = page.getByRole("dialog", { name: "Reasoning effort" });
-    await expect(effortForSwitch).toBeVisible();
-    await effortForSwitch.getByRole("button", { name: /Switch model/ }).click();
-    const switchedFull = page.getByRole("dialog", { name: "Select model" });
-    await expect(switchedFull).toBeVisible();
-    await switchedFull.getByRole("tab", { name: "Claude", exact: true }).click();
-    await switchedFull.getByRole("option", { name: /^Claude Haiku/ }).click();
-    await expect(switchedFull).toBeHidden();
-    await expect(page.locator(".ems-split-right")).toHaveCount(0);
-    await expect(page.locator(".ems-split-left")).toBeFocused();
+    await rightCap.click();
+    await expect(effortSheet).toBeVisible();
+    await effortSheet.getByRole("button", { name: /Switch model/ }).click();
+    await expect(modelSheet).toBeVisible();
+    await modelSheet.getByRole("tab", { name: "Claude", exact: true }).click();
+    await modelSheet.getByRole("option", { name: /^Claude Haiku/ }).click();
+    await expect(modelSheet).toBeHidden();
+    await expect(rightCap).toHaveCount(0);
+    await expect(leftCap).toContainText("Haiku");
+    await expect(leftCap).toBeFocused();
 
     watcher.assertClean();
   });
@@ -466,6 +513,7 @@ test.describe("Editorial Instrument Sheet model and effort selector", () => {
       cls: string;
       value: string | null;
       isEms: boolean;
+      isMenu: boolean;
     }
     interface InjectedStyleTag {
       phase: string;
@@ -511,6 +559,7 @@ test.describe("Editorial Instrument Sheet model and effort selector", () => {
           cls: cls.slice(0, 80),
           value: val,
           isEms: cls.includes("ems-") || el.hasAttribute("data-ums-popover"),
+          isMenu: el.hasAttribute("data-radix-focus-guard") || el.closest("[data-radix-popper-content-wrapper]") !== null,
         });
       };
 
@@ -559,35 +608,63 @@ test.describe("Editorial Instrument Sheet model and effort selector", () => {
       }, phase);
     };
 
-    // 1. Mobile 390x844 lifecycle under enforced Connect CSP: open -> interact -> close -> reopen
+    // 1. Mobile lifecycle under enforced Connect CSP: open -> interact -> close -> reopen
     //    for BOTH Full Model Sheet and Compact Tuning Sheet.
     await page.setViewportSize({ width: 390, height: 844 });
-    await page.goto(`${server.baseUrl}/pair#code=${server.pairingCode}`);
-    await onlyCompany(page);
-
-    await page.goto(`${server.baseUrl}/chat`);
-    const newChatBtn = page.getByRole("button", { name: /New chat/i });
-    await expect(newChatBtn).toBeVisible();
-    await newChatBtn.click();
+    await openAdasChat(page, server);
 
     // Reset audit buffers right before exercising the selector so any baseline page boot is separated.
-    await page.evaluate(() => {
-      const w = window as unknown as {
-        __zhStyleMutations: StyleMutation[];
-        __zhInjectedStyles: InjectedStyleTag[];
-      };
-      w.__zhStyleMutations = [];
-      w.__zhInjectedStyles = [];
-    });
+    const resetAudit = () =>
+      page.evaluate(() => {
+        const w = window as unknown as {
+          __zhStyleMutations: StyleMutation[];
+          __zhInjectedStyles: InjectedStyleTag[];
+        };
+        w.__zhStyleMutations = [];
+        w.__zhInjectedStyles = [];
+      });
+    await resetAudit();
 
-    const leftCap = page.locator(".ems-split-left");
-    const rightCap = page.locator(".ems-split-right");
+    // On a phone: from the menu of the chat, pick, reopen, and close with Escape. The menu places
+    // itself with inline styles, so here only what it does not draw is held to none.
+    const fullSheet = page.getByRole("dialog", { name: "Select model" });
+    await setPhase("phone-open-1");
+    await openModelFromMenu(page);
+    await expect(fullSheet).toBeVisible();
+    await expect(page.getByRole("menu")).toHaveCount(0);
+    expect(
+      await page.evaluate(() => [document.body.getAttribute("style"), getComputedStyle(document.body).overflow]),
+      "scroll lock uses static CSS, never body.style",
+    ).toEqual([null, "hidden"]);
+    await fullSheet.getByLabel("Filter models").fill("sonnet");
+    await fullSheet.getByRole("option", { name: /^Claude Sonnet/ }).first().click();
+    await expect(fullSheet).toBeHidden();
+    await expect(chatMenu(page)).toBeFocused();
+    await setPhase("phone-reopen-2");
+    await openModelFromMenu(page, /^Model: .*Sonnet/);
+    await expect(fullSheet).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(fullSheet).toBeHidden();
+    await expect(chatMenu(page)).toBeFocused();
+    expect(
+      await page.evaluate(() => [document.body.getAttribute("style"), getComputedStyle(document.body).pointerEvents]),
+    ).toEqual([null, "auto"]);
+    const phoneAudit = await page.evaluate(() => {
+      const w = window as unknown as { __zhStyleMutations: StyleMutation[]; __zhInjectedStyles: InjectedStyleTag[] };
+      return [...w.__zhStyleMutations.filter((one) => !one.isMenu), ...w.__zhInjectedStyles];
+    });
+    expect(phoneAudit, "the sheets of a phone set no style of their own").toEqual([]);
+
+    // Between a phone and a desktop both sheets open from the split trigger, with no menu before them.
+    await page.setViewportSize({ width: 620, height: 844 });
+    const leftCap = page.locator(".chat-top .ems-split-left");
+    const rightCap = page.locator(".chat-top .ems-split-right");
     await expect(leftCap).toBeVisible();
+    await resetAudit();
 
     // Full Mobile Sheet cycle 1: open -> verify static CSS :modal scroll lock -> interact -> close
     await setPhase("full-open-1");
     await leftCap.click();
-    const fullSheet = page.getByRole("dialog", { name: "Select model" });
     await expect(fullSheet).toBeVisible();
     const bodyWhileFullOpen = await page.evaluate(() => ({
       styleAttr: document.body.getAttribute("style"),
@@ -602,7 +679,7 @@ test.describe("Editorial Instrument Sheet model and effort selector", () => {
     await fullSheet.getByRole("button", { name: "Clear filter" }).click();
     await fullSheet.getByRole("option", { name: /^Claude Opus/ }).click();
     await expect(fullSheet).toBeHidden();
-    await expect(leftCap).toContainText("Claude Opus");
+    await expect(leftCap).toContainText("Opus");
     await expect(leftCap).toBeFocused();
 
     // Body scroll/pointer restoration check after Full Sheet close
@@ -709,7 +786,8 @@ test.describe("Editorial Instrument Sheet model and effort selector", () => {
       { name: "mobile", width: 390, height: 844 },
     ] as const) {
       await page.setViewportSize({ width: vp.width, height: vp.height });
-      await page.locator(".ems-split-left").click();
+      if (vp.name === "desktop") await leftCap.click();
+      else await openModelFromMenu(page);
       const surface =
         vp.name === "desktop"
           ? page.locator('[data-ums-popover="true"]')
