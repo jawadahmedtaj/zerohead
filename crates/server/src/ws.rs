@@ -353,6 +353,7 @@ async fn serve_inner<T: Transport>(
                     && (matches!(
                         request.method.as_str(),
                         "connectors.test"
+                            | "connectors.delete"
                             | "app_sign_in.start"
                             | "harness.check"
                             | "harness.connect"
@@ -766,6 +767,18 @@ async fn run_slow(
             }
         }
         "connectors.test" => run_test(state, device, request, cancel).await,
+        // It waits for a renewal of the connector's sign-in that is on its way.
+        "connectors.delete" => {
+            let raw = request.params.unwrap_or_default();
+            let removed = async {
+                still_known(state, device).await?;
+                rpc::result(crate::app_sign_in::remove(state, params(raw)?).await?)
+            };
+            match removed.await {
+                Ok(result) => zerohead_core::Response::success(request.id, result),
+                Err(Failure(error)) => zerohead_core::Response::failure(request.id, error),
+            }
+        }
         "update.check" => run_update_check(state, device, request, cancel).await,
         m if m.starts_with("composio.")
             || m.starts_with("triggers.")
@@ -781,13 +794,8 @@ async fn run_slow(
     }
 }
 
-async fn app_sign_in(
-    state: &AppState,
-    device: &DeviceId,
-    method: &str,
-    raw: Value,
-    here: Option<&'static str>,
-) -> Result<Value, Failure> {
+/// A device revoked a moment ago may still have its connection open.
+async fn still_known(state: &AppState, device: &DeviceId) -> Result<(), Failure> {
     let (checked, device) = (state.clone(), device.clone());
     blocking(move || {
         if !checked.store.device_exists(&device)? {
@@ -795,7 +803,17 @@ async fn app_sign_in(
         }
         Ok(())
     })
-    .await?;
+    .await
+}
+
+async fn app_sign_in(
+    state: &AppState,
+    device: &DeviceId,
+    method: &str,
+    raw: Value,
+    here: Option<&'static str>,
+) -> Result<Value, Failure> {
+    still_known(state, device).await?;
     crate::app_sign_in::dispatch(state, method, raw, here).await
 }
 

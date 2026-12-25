@@ -359,7 +359,7 @@ async fn a_sign_in_that_does_not_finish_says_why_in_plain_words_and_connects_not
         refused["reason"]
             .as_str()
             .unwrap()
-            .starts_with("Notion was not connected")
+            .contains("access was not allowed in Notion")
     );
 
     // Each fault ends it as failed, and none of them quotes the app.
@@ -716,13 +716,8 @@ async fn a_refused_renewal_signs_out_once_and_signing_in_again_brings_everything
     assert!(rig.inbox().await.is_empty());
     rig.apps.fault(|f| {
         f.token_status = None;
-        f.token_delay_ms = 3000;
+        f.refuse_renewal = true;
     });
-    assert!(rig.call(&token, "x_linear_list_issues").await.is_err());
-    assert!(rig.inbox().await.is_empty());
-    rig.apps.fault(|f| f.token_delay_ms = 0);
-    // The stand-in used the refresh token up while zerohead stopped waiting, as a real app may.
-    // It is refused now, and that is the end of the sign-in.
     let error = rig.call(&token, "x_linear_list_issues").await.unwrap_err();
     assert!(error.contains("signed out"), "{error}");
     let out = rig.connector(&connector["id"]).await;

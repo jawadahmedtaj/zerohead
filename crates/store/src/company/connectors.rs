@@ -104,6 +104,8 @@ pub struct NewConnectorCall {
     pub arguments_summary: String,
     pub result_summary: Option<String>,
     pub result_bytes: Option<i64>,
+    /// The tool call itself went out to the server.
+    pub sent: bool,
 }
 
 /// Reads connectors with their sign-in, when they have one. The calls are counted only for an
@@ -116,7 +118,7 @@ fn select(rest: &str) -> String {
              CASE WHEN s.free_calls_per_day IS NOT NULL THEN (
                  SELECT COUNT(*) FROM connector_calls k
                  WHERE k.connector_id = c.id AND k.started_at > (unixepoch() - 86400) * 1000
-                   AND k.status IN ('ok', 'tool_error', 'failed', 'timed_out', 'cancelled')
+                   AND k.sent = 1
              ) END AS calls_last_day
          FROM connectors c LEFT JOIN connector_sign_ins s ON s.connector_id = c.id {rest}"
     )
@@ -729,8 +731,10 @@ impl CompanyDb {
         tx.execute(
             "INSERT INTO connector_calls (id, run_id, agent_id, exposed_name, connector_id, tool,
                  started_at, duration_ms, status, detail, approved, approval_id,
-                 arguments_digest, arguments_summary, result_summary, result_bytes, created_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)",
+                 arguments_digest, arguments_summary, result_summary, result_bytes, created_at,
+                 sent)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17,
+                 ?18)",
             params![
                 id.as_str(),
                 new.run_id.as_ref().map(RunId::as_str),
@@ -749,6 +753,7 @@ impl CompanyDb {
                 new.result_summary,
                 new.result_bytes,
                 now,
+                i64::from(new.sent),
             ],
         )?;
         let activity = match activity {
@@ -826,6 +831,14 @@ impl CompanyDb {
         )?;
         Ok(calls.collect::<rusqlite::Result<_>>()?)
     }
+}
+
+/// The connector as a transaction sees it, so that nothing can fail once it is committed.
+pub(super) fn connector_in(tx: &Transaction<'_>, id: &ConnectorId) -> Result<Connector> {
+    tx.query_row(&select("WHERE id = ?1"), [id.as_str()], stored_from_row)
+        .optional()?
+        .map(|stored| stored.connector)
+        .ok_or_else(|| StoreError::NotFound(format!("connector {id}")))
 }
 
 pub(super) fn insert_connector(tx: &Transaction<'_>, new: &NewConnector, now: i64) -> Result<()> {
@@ -1135,6 +1148,7 @@ mod tests {
                     arguments_summary: "s".into(),
                     result_summary: Some("r".into()),
                     result_bytes: Some(1),
+                    sent: true,
                 },
                 None,
             )
@@ -1217,6 +1231,7 @@ mod tests {
                         arguments_summary: String::new(),
                         result_summary: None,
                         result_bytes: None,
+                        sent: true,
                     },
                     Some((
                         &Actor::Agent(agent.id.clone()),

@@ -181,6 +181,8 @@ pub struct Connector {
     signed_in: bool,
     /// Why it cannot be used right now.
     unavailable: Option<Failure>,
+    /// It cannot be called right now, and its tools are shown all the same.
+    resting: bool,
     /// What an app that counts calls offered when it was last asked. It is not asked again to
     /// list tools for an agent.
     stored_catalog: Option<Arc<Catalog>>,
@@ -240,6 +242,7 @@ impl Connector {
             composio: None,
             signed_in: false,
             unavailable: None,
+            resting: false,
             stored_catalog: None,
         })
     }
@@ -274,6 +277,7 @@ impl Connector {
             composio: Some(target),
             signed_in: false,
             unavailable: None,
+            resting: false,
             stored_catalog: None,
         })
     }
@@ -306,6 +310,7 @@ impl Connector {
             composio: Some(target),
             signed_in: false,
             unavailable: None,
+            resting: false,
             stored_catalog: None,
         })
     }
@@ -329,12 +334,25 @@ impl Connector {
         self
     }
 
+    /// As [`Connector::out_of_use`], for one that a call may bring back: its stored tools stay
+    /// listed, or no agent would ever make that call.
+    pub fn resting(mut self, failure: Failure) -> Self {
+        self.resting = true;
+        self.out_of_use(failure)
+    }
+
     pub fn is_signed_in(&self) -> bool {
         self.signed_in
     }
 
     pub(crate) fn unavailable(&self) -> Option<&Failure> {
         self.unavailable.as_ref()
+    }
+
+    /// Why its tools cannot be listed.
+    pub(crate) fn unlisted(&self) -> Option<&Failure> {
+        let stored = self.resting && self.stored_catalog.is_some();
+        self.unavailable.as_ref().filter(|_| !stored)
     }
 
     pub(crate) fn stored_catalog(&self) -> Option<&Arc<Catalog>> {

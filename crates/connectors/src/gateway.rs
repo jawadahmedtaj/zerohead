@@ -187,6 +187,9 @@ pub struct CallRecord {
     /// The start of the result. Unset when the tool did not run.
     pub result_summary: Option<String>,
     pub result_bytes: Option<u64>,
+    /// The call itself was sent. False when it ended before, whatever the reason.
+    #[serde(default)]
+    pub sent: bool,
 }
 
 /// The answer to a call: what happened, and the record of it.
@@ -323,7 +326,7 @@ impl Gateway {
             };
             let redactor = &redactor;
             async move {
-                match (connector.unavailable(), connector.stored_catalog()) {
+                match (connector.unlisted(), connector.stored_catalog()) {
                     (Some(failure), _) => Err(failure.clone()),
                     (None, Some(stored)) => Ok(stored.as_ref().clone()),
                     (None, None) => {
@@ -590,6 +593,10 @@ impl Gateway {
                 cancel,
             )
             .await;
+        attempt.record.sent = match &called {
+            Ok(answer) => answer.is_some(),
+            Err(failure) => failure.stage == Stage::Call,
+        };
         match called {
             Ok(Some(raw)) => {
                 let out = output(slug, &raw, &self.limits, &attempt.redactor);
@@ -677,6 +684,7 @@ impl Attempt {
             arguments_summary: summary,
             result_summary: None,
             result_bytes: None,
+            sent: false,
         };
         Self {
             record,

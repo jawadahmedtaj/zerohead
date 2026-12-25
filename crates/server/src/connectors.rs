@@ -740,6 +740,7 @@ pub(crate) fn set_credential(
     Ok(ConnectorResult { connector })
 }
 
+/// Only through [`crate::app_sign_in::remove`], which holds the connector's lock.
 pub(crate) fn delete(state: &AppState, p: ConnectorsDeleteParams) -> Outcome<Empty> {
     let db = require_company(state, &p.company_id)?;
     let stored = db.get_stored_connector(&p.connector_id)?;
@@ -950,25 +951,26 @@ fn turned_away(failure: Option<&zc::Failure>) -> bool {
     failure.is_some_and(|failure| failure.http_status == Some(401))
 }
 
-/// The connector as it is now, and whether its app counts calls.
+/// The connector as it is now, and for a signed-in one when the owner signed in and whether its
+/// app counts calls.
 async fn open_for_test(
     state: &AppState,
     p: &ConnectorsTestParams,
-) -> Outcome<(zc::Connector, bool)> {
+) -> Outcome<(zc::Connector, Option<(i64, bool)>)> {
     let state = state.clone();
     let (company_id, connector_id) = (p.company_id.clone(), p.connector_id.clone());
-    tokio::task::spawn_blocking(move || -> Outcome<(zc::Connector, bool)> {
+    tokio::task::spawn_blocking(move || -> Outcome<(zc::Connector, Option<(i64, bool)>)> {
         let db = require_company(&state, &company_id)?;
         let stored = db.get_stored_connector(&connector_id)?;
-        let counts = stored
+        let signed_in = stored
             .connector
             .sign_in
             .as_ref()
-            .is_some_and(|sign_in| sign_in.free_calls_per_day.is_some());
+            .map(|sign_in| (sign_in.signed_in_at, sign_in.free_calls_per_day.is_some()));
         state
             .connectors
             .open(&state.store, &company_id, &stored)
-            .map(|connector| (connector, counts))
+            .map(|connector| (connector, signed_in))
             .map_err(|error| invalid(format!("this connector cannot be used: {error}")))
     })
     .await
@@ -986,7 +988,7 @@ pub(crate) async fn test(
     cancel: &CancellationToken,
 ) -> Outcome<ConnectorTestResult> {
     crate::app_sign_in::keep_signed_in(state, &p.company_id, &p.connector_id, None).await;
-    let (mut built, counts) = open_for_test(state, &p).await?;
+    let (mut built, mut sign_in) = open_for_test(state, &p).await?;
     // Cancelled when the socket closes or the server stops; the gateway's own time limits end
     // it otherwise.
     let mut inspected = state.connectors.gateway.inspect(&built, cancel).await;
@@ -994,13 +996,11 @@ pub(crate) async fn test(
         // Listing twice does nothing twice, so the owner is not asked to try again.
         crate::app_sign_in::keep_signed_in(state, &p.company_id, &p.connector_id, Some(built))
             .await;
-        built = open_for_test(state, &p).await?.0;
+        (built, sign_in) = open_for_test(state, &p).await?;
         inspected = state.connectors.gateway.inspect(&built, cancel).await;
     }
-    if built.is_signed_in()
-        && let Ok(catalog) = &inspected
-    {
-        crate::app_sign_in::learn(state, &p.company_id, &p.connector_id, counts, catalog)
+    if let (Some((signed_in_at, counts)), Ok(catalog)) = (sign_in, &inspected) {
+        crate::app_sign_in::learn(state, &p.company_id, &built, signed_in_at, counts, catalog)
             .await
             .map_err(|error| {
                 tracing::error!(%error, "an app's tools could not be stored");
@@ -1061,20 +1061,25 @@ pub(crate) async fn agent_tools(state: &AppState, context: &RunContext) -> Vec<V
     let apps = {
         let state = state.clone();
         let context = context.clone();
-        // Not an app whose tools are stored: it is not contacted, so its token may rest.
         tokio::task::spawn_blocking(move || {
-            signed_in_connectors(&state, &context, |id, stored, granted| {
-                granted.contains(id) && stored.sign_in.as_ref().is_some_and(|s| s.catalog.is_none())
-            })
+            // An app whose tools are stored is not contacted, so its token may rest.
+            let of = |rests: bool| {
+                signed_in_connectors(&state, &context, |id, stored, granted| {
+                    let sign_in = stored.sign_in.as_ref();
+                    granted.contains(id) && sign_in.is_some_and(|s| s.catalog.is_some() == rests)
+                })
+            };
+            (of(false), of(true))
         })
         .await
         .unwrap_or_default()
     };
-    if !apps.is_empty() {
-        crate::app_sign_in::keep_all_signed_in(
+    if !(apps.0.is_empty() && apps.1.is_empty()) {
+        crate::app_sign_in::keep_listed(
             state,
             &context.company_id,
-            apps,
+            &apps.0,
+            &apps.1,
             LISTING_BUDGET / 2,
             &cancel,
         )
@@ -1438,11 +1443,10 @@ async fn run_call(
                 turned_back = true;
             }
             zc::CallOutcome::Completed(_) => {
-                let (store, company_id) = (state.store.clone(), context.company_id.clone());
-                let _ = tokio::task::spawn_blocking(move || {
-                    store.company(&company_id)?.prove_sign_in(&id)
-                })
-                .await;
+                let proved = crate::app_sign_in::prove(state, &context.company_id, &used).await;
+                if let Err(error) = proved {
+                    tracing::error!(%error, "a sign-in that works could not be noted");
+                }
             }
             _ => {}
         }
@@ -1945,6 +1949,7 @@ fn record_call(
                 result_bytes: record
                     .result_bytes
                     .map(|bytes| i64::try_from(bytes).unwrap_or(i64::MAX)),
+                sent: record.sent,
             },
             Some((&actor, &format!("tool.{}", record.exposed_name), details)),
         )

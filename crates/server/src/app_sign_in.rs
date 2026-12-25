@@ -19,10 +19,12 @@ use axum::response::{IntoResponse, Response};
 use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;
 use zerohead_connectors as zc;
+use zerohead_core::rpc::Empty;
 use zerohead_core::{
     APP_SIGN_IN_TTL_MS, Actor, AppSignIn, AppSignInAppsParams, AppSignInAppsResult, AppSignInId,
     AppSignInParams, AppSignInResult, AppSignInStartParams, AppSignInState, CompanyId, Connector,
-    ConnectorApproval, ConnectorAuth, ConnectorId, Event, RpcError, SignInApp, now_ms,
+    ConnectorApproval, ConnectorAuth, ConnectorId, ConnectorsDeleteParams, Event, RpcError,
+    SignInApp, now_ms,
 };
 use zerohead_engine::action_policy::is_read_only;
 use zerohead_store::{NewConnector, NewSignIn, Store, StoredConnector};
@@ -69,11 +71,30 @@ struct Kept {
     company_id: CompanyId,
     shown: AppSignIn,
     pending: Option<Pending>,
+    /// It is being stored. Nothing but the outcome of that ends it now.
+    committing: bool,
+}
+
+impl Kept {
+    fn waits(&self) -> bool {
+        self.shown.state == AppSignInState::Waiting
+    }
+
+    fn over(&mut self, state: AppSignInState, reason: Option<String>) -> (CompanyId, AppSignIn) {
+        self.pending = None;
+        self.committing = false;
+        self.shown.state = state;
+        self.shown.url = None;
+        self.shown.reason = reason;
+        (self.company_id.clone(), self.shown.clone())
+    }
 }
 
 pub(crate) struct AppSignIns {
     kept: Mutex<Vec<Kept>>,
-    /// One at a time per connector: a renewal, or taking in a new sign-in.
+    /// Told whenever one that was being stored is over.
+    settled: tokio::sync::Notify,
+    /// One at a time per connector: a renewal, taking in a new sign-in, or its removal.
     locks: Mutex<HashMap<ConnectorId, Arc<tokio::sync::Mutex<()>>>>,
     /// One introduction at a time, so an app gets one client.
     introducing: tokio::sync::Mutex<()>,
@@ -84,6 +105,7 @@ impl AppSignIns {
     pub(crate) fn new() -> Self {
         Self {
             kept: Mutex::new(Vec::new()),
+            settled: tokio::sync::Notify::new(),
             locks: Mutex::new(HashMap::new()),
             introducing: tokio::sync::Mutex::new(()),
             ttl_ms: APP_SIGN_IN_TTL_MS.into(),
@@ -128,33 +150,89 @@ impl AppSignIns {
             .map(|kept| kept.shown.clone())
     }
 
-    /// Ends one that waits. `None` when it does not wait any more: the first end is the one that
-    /// counts.
-    fn end(
-        &self,
-        id: &AppSignInId,
-        state: AppSignInState,
-        connector_id: Option<ConnectorId>,
-        reason: Option<String>,
-    ) -> Option<(CompanyId, AppSignIn)> {
+    /// Adds a sign-in that waits, and ends the one it takes the place of, in one step: of two
+    /// starts at once, one is left. What ended is answered. `false` when too many wait.
+    fn begin(&self, new: Kept) -> (bool, Vec<(CompanyId, AppSignIn)>) {
         let mut kept = self.kept();
-        let found = kept
+        let ended = kept
             .iter_mut()
-            .find(|kept| kept.shown.id == *id && kept.shown.state == AppSignInState::Waiting)?;
-        found.pending = None;
-        found.shown.state = state;
-        found.shown.url = None;
-        found.shown.reason = reason;
-        if connector_id.is_some() {
-            found.shown.connector_id = connector_id;
+            .filter(|kept| {
+                kept.waits()
+                    && !kept.committing
+                    && kept.company_id == new.company_id
+                    && kept.shown.app_id == new.shown.app_id
+                    && kept.shown.connector_id == new.shown.connector_id
+            })
+            .map(|kept| kept.over(AppSignInState::Ended, Some(REPLACED.to_owned())))
+            .collect();
+        // The oldest go first, and only ones that are over.
+        while kept.len() >= MAX_KEPT {
+            let Some(at) = kept.iter().position(|kept| !kept.waits()) else {
+                return (false, ended);
+            };
+            kept.remove(at);
         }
-        Some((found.company_id.clone(), found.shown.clone()))
+        kept.push(new);
+        (true, ended)
     }
 
-    fn is_waiting(&self, id: &AppSignInId) -> bool {
+    /// Ends one that waits, for a cancel or because its time is up. `None` when it is over, or
+    /// is being stored: the first to end it is the one that counts.
+    fn end(&self, id: &AppSignInId, reason: &str) -> Option<(CompanyId, AppSignIn)> {
+        self.kept()
+            .iter_mut()
+            .find(|kept| kept.shown.id == *id && kept.waits() && !kept.committing)
+            .map(|kept| kept.over(AppSignInState::Ended, Some(reason.to_owned())))
+    }
+
+    /// Takes one that waits for storing. `false` when it is over: then nothing may be stored.
+    fn claim(&self, id: &AppSignInId) -> bool {
+        self.kept()
+            .iter_mut()
+            .find(|kept| kept.shown.id == *id && kept.waits() && !kept.committing)
+            .map(|kept| kept.committing = true)
+            .is_some()
+    }
+
+    /// What became of one whose answer came. `None` when it was ended before.
+    fn conclude(
+        &self,
+        id: &AppSignInId,
+        outcome: Result<ConnectorId, NotFinished>,
+    ) -> Option<(CompanyId, AppSignIn)> {
+        let concluded = self
+            .kept()
+            .iter_mut()
+            .find(|kept| kept.shown.id == *id && kept.waits())
+            .map(|kept| match outcome {
+                Ok(connector) => {
+                    kept.shown.connector_id = Some(connector);
+                    kept.over(AppSignInState::Connected, None)
+                }
+                Err((state, reason)) => kept.over(state, Some(reason)),
+            });
+        self.settled.notify_waiters();
+        concluded
+    }
+
+    fn is_committing(&self, id: &AppSignInId) -> bool {
         self.kept()
             .iter()
-            .any(|kept| kept.shown.id == *id && kept.shown.state == AppSignInState::Waiting)
+            .any(|kept| kept.shown.id == *id && kept.committing)
+    }
+
+    /// Ends one that waits, or lets it finish when it is being stored already.
+    async fn cancel(&self, id: &AppSignInId) -> Option<(CompanyId, AppSignIn)> {
+        loop {
+            let settled = self.settled.notified();
+            tokio::pin!(settled);
+            settled.as_mut().enable();
+            let ended = self.end(id, CANCELLED);
+            if ended.is_some() || !self.is_committing(id) {
+                return ended;
+            }
+            settled.await;
+        }
     }
 }
 
@@ -200,13 +278,7 @@ pub(crate) async fn dispatch(
         "app_sign_in.cancel" => {
             let p: AppSignInParams = params(raw)?;
             if let Some(found) = state.app_sign_ins.get(&p.company_id, &p.sign_in_id) {
-                let ended = state.app_sign_ins.end(
-                    &found.id,
-                    AppSignInState::Ended,
-                    None,
-                    Some(CANCELLED.to_owned()),
-                );
-                publish(state, ended);
+                publish(state, state.app_sign_ins.cancel(&found.id).await);
             }
             let sign_in = state
                 .app_sign_ins
@@ -333,51 +405,24 @@ async fn start(
         ends_at: now_ms() + ttl_ms,
         reason: None,
     };
-    let replaced: Vec<AppSignInId> = state
-        .app_sign_ins
-        .kept()
-        .iter()
-        .filter(|kept| {
-            kept.company_id == p.company_id
-                && kept.shown.app_id == app.id
-                && kept.shown.connector_id == again
-                && kept.shown.state == AppSignInState::Waiting
-        })
-        .map(|kept| kept.shown.id.clone())
-        .collect();
-    for id in replaced {
-        let reason = Some(REPLACED.to_owned());
-        publish(
-            state,
-            state
-                .app_sign_ins
-                .end(&id, AppSignInState::Ended, None, reason),
-        );
+    let (added, ended) = state.app_sign_ins.begin(Kept {
+        company_id: p.company_id.clone(),
+        shown: shown.clone(),
+        pending: Some(Pending {
+            server,
+            client,
+            secrets,
+            return_url,
+            way,
+            again,
+        }),
+        committing: false,
+    });
+    for one in ended {
+        publish(state, Some(one));
     }
-    {
-        let mut kept = state.app_sign_ins.kept();
-        // The oldest go first, and only ones that are over.
-        while kept.len() >= MAX_KEPT {
-            let Some(at) = kept
-                .iter()
-                .position(|kept| kept.shown.state != AppSignInState::Waiting)
-            else {
-                return Err(RpcError::conflict("too many sign-ins are waiting").into());
-            };
-            kept.remove(at);
-        }
-        kept.push(Kept {
-            company_id: p.company_id.clone(),
-            shown: shown.clone(),
-            pending: Some(Pending {
-                server,
-                client,
-                secrets,
-                return_url,
-                way,
-                again,
-            }),
-        });
+    if !added {
+        return Err(RpcError::conflict("Too many sign-ins are waiting. Finish one first.").into());
     }
     publish(state, Some((p.company_id, shown.clone())));
     let (timed, id) = (state.clone(), shown.id.clone());
@@ -385,9 +430,7 @@ async fn start(
         tokio::select! {
             () = timed.shutdown.cancelled() => {}
             () = tokio::time::sleep(Duration::from_millis(ttl_ms.max(0) as u64)) => {
-                let reason = Some(TIMED_OUT.to_owned());
-                let ended = timed.app_sign_ins.end(&id, AppSignInState::Ended, None, reason);
-                publish(&timed, ended);
+                publish(&timed, timed.app_sign_ins.end(&id, TIMED_OUT));
             }
         }
     });
@@ -565,15 +608,19 @@ pub(crate) fn answer(state: &AppState, query: &str, way: Way) -> bool {
         let Some(app) = zc::app(&shown.app_id) else {
             return;
         };
-        let ended = match finish(&state, &company_id, &shown.id, app, pending, answer).await {
-            Ok(connector) => {
-                state
-                    .app_sign_ins
-                    .end(&shown.id, AppSignInState::Connected, Some(connector), None)
-            }
-            Err((how, reason)) => state.app_sign_ins.end(&shown.id, how, None, Some(reason)),
-        };
-        publish(&state, ended);
+        let id = shown.id.clone();
+        let work = state.clone();
+        // On a task of its own, so that a panic in it is an outcome too and no cancel waits for
+        // one that will never come.
+        let outcome = tokio::spawn(async move {
+            finish(&work, &company_id, &shown.id, app, pending, answer).await
+        })
+        .await
+        .unwrap_or_else(|error| {
+            tracing::error!(app = app.id, %error, "finishing a sign-in panicked");
+            Err((AppSignInState::Failed, FAILED_HERE.to_owned()))
+        });
+        publish(&state, state.app_sign_ins.conclude(&id, outcome));
     });
     true
 }
@@ -602,7 +649,7 @@ async fn finish(
         return Err((
             AppSignInState::Refused,
             format!(
-                "{} was not connected, because access was not allowed there.",
+                "Nothing was changed, because access was not allowed in {}.",
                 app.name
             ),
         ));
@@ -645,14 +692,15 @@ async fn finish(
             ));
         }
     };
-    // Cancelled or timed out meanwhile: nothing is connected behind the owner's back.
-    if !state.app_sign_ins.is_waiting(id) {
+    // The lock first: a renewal may hold it for a while, and the owner may still cancel then.
+    let lock = state.app_sign_ins.lock_of(&connector_id);
+    let _one = lock.lock().await;
+    // From here on it is stored or it fails. One that was ended meanwhile connects nothing behind
+    // the owner's back.
+    if !state.app_sign_ins.claim(id) {
         undo(tokens);
         return Err((AppSignInState::Ended, CANCELLED.to_owned()));
     }
-
-    let lock = state.app_sign_ins.lock_of(&connector_id);
-    let _one = lock.lock().await;
     let (saving, company, again) = (state.clone(), company_id.clone(), pending.again.is_some());
     let (kept, server, new_id) = (tokens.clone(), pending.server.clone(), connector_id.clone());
     let saved = tokio::task::spawn_blocking(move || {
@@ -660,15 +708,16 @@ async fn finish(
             &saving, &company, &new_id, app, &address, again, &kept, &server, account, catalog,
         )
     })
-    .await
-    .map_err(|error| error.to_string())
-    .and_then(|saved| saved);
+    .await;
     let connector = match saved {
-        Ok(connector) => connector,
-        Err(error) => {
+        Ok(Ok(connector)) => connector,
+        // `save` fails only when nothing was stored, so nobody uses these.
+        Ok(Err(error)) => {
             undo(tokens);
             return Err(here("a sign-in could not be stored")(error));
         }
+        // It may have been stored before it panicked, so the tokens are left alone.
+        Err(error) => return Err(here("storing a sign-in panicked")(error.to_string())),
     };
     let event = if again {
         Event::ConnectorUpdated { connector }
@@ -706,6 +755,7 @@ pub(crate) fn reads(tool: &zc::CatalogTool) -> bool {
     tool.read_hint.unwrap_or_else(|| is_read_only(&tool.name))
 }
 
+/// Stores the connector and its sign-in together. An error means that nothing was stored.
 #[allow(clippy::too_many_arguments)]
 fn save(
     state: &AppState,
@@ -733,14 +783,10 @@ fn save(
     };
     let (tools, stored) = offered(catalog.as_ref(), app.free_calls_per_day.is_some());
     let connector = if again {
-        let connector = db.sign_in_again(id, &new).map_err(words)?;
-        match catalog {
-            Some(_) => db
-                .learn_tools(id, &tools, stored.as_deref())
-                .map_err(words)?
-                .unwrap_or(connector),
-            None => connector,
-        }
+        // What the app did not say changes nothing about its tools.
+        let tools = catalog.is_some().then_some(&tools);
+        db.sign_in_again(id, &new, tools, stored.as_deref())
+            .map_err(words)?
     } else {
         let taken = db.list_connectors().map_err(words)?;
         let slugs: Vec<String> = taken.iter().map(|c| c.slug.clone()).collect();
@@ -846,7 +892,8 @@ pub(crate) fn open(
         )));
     }
     if tokens.ends_within(Duration::ZERO, now_ms()) {
-        return Ok(connector.out_of_use(zc::Failure::unavailable(
+        // A call renews it. An app that counts calls is not asked for its tools before that.
+        return Ok(connector.resting(zc::Failure::unavailable(
             zc::FailureKind::Unreachable,
             format!("{name} could not be reached to renew the sign-in. Try again in a few minutes"),
         )));
@@ -854,22 +901,42 @@ pub(crate) fn open(
     Ok(connector)
 }
 
+/// Why a sign-in is looked after.
+enum Look {
+    /// It is about to be used.
+    Use,
+    /// The app just turned this connector's token away.
+    Refused(zc::Connector),
+    /// Its stored tools are about to be listed. The app is not asked for anything, and a sign-in
+    /// that no call could bring back is over: no agent would see it to find that out.
+    Listed,
+}
+
 /// Makes sure the connector's access token lasts, before it is used. With `refused`, the app
 /// just turned that connector's token away. Does nothing for one with a pasted key.
-///
-/// The work is on a task of its own: a caller that gives up does not leave a renewal half done.
 pub(crate) async fn keep_signed_in(
     state: &AppState,
     company_id: &CompanyId,
     id: &ConnectorId,
     refused: Option<zc::Connector>,
 ) {
+    look_after(
+        state,
+        company_id,
+        id,
+        refused.map_or(Look::Use, Look::Refused),
+    )
+    .await;
+}
+
+/// The work is on a task of its own: a caller that gives up does not leave a renewal half done.
+async fn look_after(state: &AppState, company_id: &CompanyId, id: &ConnectorId, why: Look) {
     let (state, company_id, id) = (state.clone(), company_id.clone(), id.clone());
     let done = tokio::spawn(async move {
         let lock = state.app_sign_ins.lock_of(&id);
         // Whoever comes second finds the new token stored and has nothing to do.
         let _one = lock.lock().await;
-        if let Err(error) = renew(&state, &company_id, &id, refused).await {
+        if let Err(error) = renew(&state, &company_id, &id, why).await {
             tracing::error!(connector = %id, %error, "a sign-in could not be looked after");
         }
     })
@@ -900,7 +967,7 @@ async fn renew(
     state: &AppState,
     company_id: &CompanyId,
     id: &ConnectorId,
-    refused: Option<zc::Connector>,
+    why: Look,
 ) -> Result<(), String> {
     let wanted = id.clone();
     let found = stored(&state.store, company_id, move |db| {
@@ -917,11 +984,11 @@ async fn renew(
     let context = [company_id.as_str(), id.as_str()];
     let tokens = zc::SignedIn::open(&key, &context, &kept.sealed)
         .map_err(|_| "its sign-in cannot be opened".to_owned())?;
-    let was_refused = match &refused {
+    let was_refused = match &why {
         // Another run renewed it in between.
-        Some(used) if !used.carries(&tokens.access()) => return Ok(()),
-        Some(_) => true,
-        None => false,
+        Look::Refused(used) if !used.carries(&tokens.access()) => return Ok(()),
+        Look::Refused(_) => true,
+        Look::Use | Look::Listed => false,
     };
     if !was_refused && !tokens.ends_within(RENEW_BEFORE, now_ms()) {
         return Ok(());
@@ -938,6 +1005,9 @@ async fn renew(
         if was_refused || tokens.ends_within(Duration::ZERO, now_ms()) {
             return end(state, company_id, id).await;
         }
+        return Ok(());
+    }
+    if matches!(why, Look::Listed) {
         return Ok(());
     }
     let server: zc::SignInServer =
@@ -966,11 +1036,21 @@ async fn renew(
                 .seal(&key, &context)
                 .map_err(|error| error.to_string())?;
             let saving = id.clone();
-            stored(&state.store, company_id, move |db| {
+            let kept = stored(&state.store, company_id, move |db| {
                 db.store_renewal(&saving, &sealed, was_refused)
             })
             .await?;
+            if !kept {
+                // The connector is gone, so nobody will ever use or end these.
+                client.revoke(&server, &new).await;
+            }
             Ok(())
+        }
+        // The app may have used the refresh token up. Sending it again could be taken for theft,
+        // so this is as good as a lost one.
+        Err(problem) if problem.may_have_arrived() => {
+            tracing::warn!(connector = %id, %problem, "the answer to a renewal was lost");
+            end(state, company_id, id).await
         }
         Err(problem) if problem.is_temporary() => {
             tracing::warn!(connector = %id, %problem, "a sign-in was not renewed");
@@ -1021,32 +1101,67 @@ async fn end(state: &AppState, company_id: &CompanyId, id: &ConnectorId) -> Resu
     Ok(())
 }
 
-/// Takes in what a connector's app offers now, and tells the app when a tool is new.
+/// The tokens `used` carries worked. Says nothing of newer ones, which may be another account's.
+pub(crate) async fn prove(
+    state: &AppState,
+    company_id: &CompanyId,
+    used: &zc::Connector,
+) -> Result<(), String> {
+    let key = state.connectors.key().map_err(|error| error.message)?;
+    let (company, used) = (company_id.clone(), used.clone());
+    stored(&state.store, company_id, move |db| {
+        let id = ConnectorId::from(used.config().id.clone());
+        let Some(kept) = db.get_stored_connector(&id)?.sign_in else {
+            return Ok(());
+        };
+        let context = [company.as_str(), id.as_str()];
+        let worked = kept.unproven
+            && zc::SignedIn::open(&key, &context, &kept.sealed)
+                .is_ok_and(|tokens| used.carries(&tokens.access()));
+        if worked {
+            db.prove_sign_in(&id, &kept.sealed)?;
+        }
+        Ok(())
+    })
+    .await
+}
+
+/// Takes in what a connector's app offered under the sign-in of `signed_in_at`, and tells the
+/// owner's screens when a tool is new.
 pub(crate) async fn learn(
     state: &AppState,
     company_id: &CompanyId,
-    id: &ConnectorId,
+    used: &zc::Connector,
+    signed_in_at: i64,
     counts: bool,
     catalog: &zc::Catalog,
-) -> Result<Option<Connector>, String> {
+) -> Result<(), String> {
+    prove(state, company_id, used).await?;
     let (tools, whole) = offered(Some(catalog), counts);
-    let learning = id.clone();
+    let id = ConnectorId::from(used.config().id.clone());
     let changed = stored(&state.store, company_id, move |db| {
-        db.prove_sign_in(&learning)?;
-        db.learn_tools(&learning, &tools, whole.as_deref())
+        db.learn_tools(&id, signed_in_at, &tools, whole.as_deref())
     })
     .await?;
-    if let Some(connector) = &changed {
-        let connector = connector.clone();
+    if let Some(connector) = changed {
         state
             .engine
             .publish(company_id, Event::ConnectorUpdated { connector });
     }
-    Ok(changed)
+    Ok(())
 }
 
-/// The connector is being removed: its waiting sign-ins end, and the app is told that the tokens
-/// are not needed any more. Best effort, on a task of its own.
+/// Removes a connector. Under its lock, so that no renewal and no new sign-in is on its way: the
+/// tokens that are given back are the last ones there are.
+pub(crate) async fn remove(state: &AppState, p: ConnectorsDeleteParams) -> Outcome<Empty> {
+    let lock = state.app_sign_ins.lock_of(&p.connector_id);
+    let _one = lock.lock().await;
+    let removing = state.clone();
+    crate::composio::blocking(move || crate::connectors::delete(&removing, p)).await
+}
+
+/// The connector is gone: its waiting sign-ins end, and the app is told that the tokens are not
+/// needed any more. Best effort, on a task of its own.
 pub(crate) fn forget(state: &AppState, company_id: &CompanyId, stored: &StoredConnector) {
     let id = &stored.connector.id;
     let waiting: Vec<AppSignInId> = state
@@ -1057,13 +1172,7 @@ pub(crate) fn forget(state: &AppState, company_id: &CompanyId, stored: &StoredCo
         .map(|kept| kept.shown.id.clone())
         .collect();
     for waiting in waiting {
-        let reason = Some(CANCELLED.to_owned());
-        publish(
-            state,
-            state
-                .app_sign_ins
-                .end(&waiting, AppSignInState::Ended, None, reason),
-        );
+        publish(state, state.app_sign_ins.end(&waiting, CANCELLED));
     }
     let (Some(sign_in), Ok(key)) = (&stored.sign_in, state.connectors.key()) else {
         return;
@@ -1079,21 +1188,96 @@ pub(crate) fn forget(state: &AppState, company_id: &CompanyId, stored: &StoredCo
     tokio::spawn(async move { client.revoke(&server, &tokens).await });
 }
 
-/// The tokens of every connector among `ids` that was signed in to, kept fresh at the same time.
-/// Gives up waiting (not renewing) at the end of `budget`.
-pub(crate) async fn keep_all_signed_in(
+/// The sign-ins behind an agent's tool list, looked after at the same time. `ids` are asked for
+/// their tools, `rest` show what was stored. Gives up waiting (not renewing) at the end of
+/// `budget`.
+pub(crate) async fn keep_listed(
     state: &AppState,
     company_id: &CompanyId,
-    ids: Vec<ConnectorId>,
+    ids: &[ConnectorId],
+    rest: &[ConnectorId],
     budget: Duration,
     cancel: &CancellationToken,
 ) {
+    let used = ids.iter().map(|id| (id, Look::Use));
+    let listed = rest.iter().map(|id| (id, Look::Listed));
     let all = futures_util::future::join_all(
-        ids.iter()
-            .map(|id| keep_signed_in(state, company_id, id, None)),
+        used.chain(listed)
+            .map(|(id, why)| look_after(state, company_id, id, why)),
     );
     tokio::select! {
         () = cancel.cancelled() => {}
         _ = tokio::time::timeout(budget, all) => {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn waiting(company_id: &CompanyId, app: &str) -> Kept {
+        Kept {
+            company_id: company_id.clone(),
+            shown: AppSignIn {
+                id: AppSignInId::new(),
+                app_id: app.to_owned(),
+                connector_id: None,
+                state: AppSignInState::Waiting,
+                url: None,
+                only_on_computer: true,
+                ends_at: i64::MAX,
+                reason: None,
+            },
+            pending: None,
+            committing: false,
+        }
+    }
+
+    #[test]
+    fn of_many_starts_at_once_one_is_left() {
+        let (all, company) = (AppSignIns::new(), CompanyId::new());
+        let other = waiting(&company, "notion");
+        assert!(all.begin(other).0);
+        let gate = std::sync::Barrier::new(8);
+        let ended: usize = std::thread::scope(|scope| {
+            let starts: Vec<_> = (0..8)
+                .map(|_| {
+                    scope.spawn(|| {
+                        gate.wait();
+                        (0..200)
+                            .map(|_| all.begin(waiting(&company, "linear")).1.len())
+                            .sum::<usize>()
+                    })
+                })
+                .collect();
+            starts.into_iter().map(|start| start.join().unwrap()).sum()
+        });
+        assert_eq!(ended, 8 * 200 - 1);
+        let left = all.kept().iter().filter(|kept| kept.waits()).count();
+        assert_eq!(left, 2, "the newest of each app");
+        assert!(all.kept().len() <= MAX_KEPT);
+    }
+
+    #[test]
+    fn what_is_being_stored_is_ended_by_its_outcome_alone() {
+        let (all, company) = (AppSignIns::new(), CompanyId::new());
+        let first = waiting(&company, "linear");
+        let id = first.shown.id.clone();
+        all.begin(first);
+        assert!(all.claim(&id) && !all.claim(&id));
+        assert!(all.end(&id, TIMED_OUT).is_none());
+        assert!(all.begin(waiting(&company, "linear")).1.is_empty());
+        let connector = ConnectorId::new();
+        let (_, over) = all.conclude(&id, Ok(connector.clone())).unwrap();
+        assert_eq!(over.state, AppSignInState::Connected);
+        assert_eq!(over.connector_id, Some(connector));
+
+        // Ended first, so nothing may be stored and no outcome is told.
+        let second = waiting(&company, "granola");
+        let id = second.shown.id.clone();
+        all.begin(second);
+        assert!(all.end(&id, CANCELLED).is_some());
+        assert!(!all.claim(&id));
+        assert!(all.conclude(&id, Ok(ConnectorId::new())).is_none());
     }
 }

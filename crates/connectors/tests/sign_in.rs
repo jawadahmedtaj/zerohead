@@ -393,17 +393,45 @@ async fn renewed_tokens_replace_the_old_ones_and_a_fault_is_told_from_a_refusal(
     });
     let kept = rig.client.renew(&server, &third).await.unwrap();
     assert!(kept.can_renew());
+}
 
-    // An answer that comes too late is a fault, though the app used the refresh token up. It
-    // refuses that one from then on.
-    rig.standin.fault(|f| *f = Faults::default());
-    let (server, slow, _) = rig.sign_in().await;
-    rig.standin.fault(|f| f.token_delay_ms = 4000);
-    let problem = rig.client.renew(&server, &slow).await.unwrap_err();
-    assert!(problem.is_temporary(), "{problem:?}");
+#[tokio::test]
+async fn a_renewal_that_may_have_arrived_is_told_from_one_that_did_not() {
+    let rig = rig().await;
+    let (server, tokens, _) = rig.sign_in().await;
+    // An answer, whatever it is, says that the refresh token was not changed.
+    for status in [500, 503, 429, 403, 302] {
+        rig.standin.fault(|f| f.token_status = Some(status));
+        let problem = rig.client.renew(&server, &tokens).await.unwrap_err();
+        assert!(problem.is_temporary(), "{status} {problem:?}");
+        assert!(!problem.may_have_arrived(), "{status} {problem:?}");
+    }
+    // A gateway that says that the app did not answer says nothing of the kind.
+    for status in [502, 504, 520, 524] {
+        rig.standin.fault(|f| f.token_status = Some(status));
+        let problem = rig.client.renew(&server, &tokens).await.unwrap_err();
+        assert!(problem.may_have_arrived(), "{status} {problem:?}");
+    }
+    // Nobody is there: the token never left this computer.
+    let mut away = serde_json::to_value(&server).unwrap();
+    away["token_endpoint"] = json!("http://127.0.0.1:9/token");
+    let away: SignInServer = serde_json::from_value(away).unwrap();
+    let problem = rig.client.renew(&away, &tokens).await.unwrap_err();
+    assert!(
+        problem.is_temporary() && !problem.may_have_arrived(),
+        "{problem:?}"
+    );
+
+    // The answer comes too late, and the app used the token up.
+    rig.standin.fault(|f| {
+        f.token_status = None;
+        f.token_delay_ms = 4000;
+    });
+    let problem = rig.client.renew(&server, &tokens).await.unwrap_err();
+    assert!(problem.may_have_arrived(), "{problem:?}");
     rig.standin.fault(|f| f.token_delay_ms = 0);
     assert_eq!(
-        rig.client.renew(&server, &slow).await.unwrap_err(),
+        rig.client.renew(&server, &tokens).await.unwrap_err(),
         SignInProblem::Refused
     );
 }

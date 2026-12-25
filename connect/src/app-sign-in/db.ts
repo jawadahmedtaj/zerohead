@@ -29,6 +29,11 @@ export async function openAppSignIn(
   return expiresAt;
 }
 
+/** Every sign-in whose time is up, whoever's it was. */
+export async function dropOldAppSignIns(db: D1Database, now: number): Promise<void> {
+  await db.prepare(`DELETE FROM app_sign_ins WHERE expires_at <= ?`).bind(now).run();
+}
+
 /** Uses a waiting sign-in up, in one statement, and answers whose it was. */
 export async function takeAppSignIn(
   db: D1Database,

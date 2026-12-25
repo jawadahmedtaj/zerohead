@@ -43,6 +43,9 @@ const MAX_LIFETIME_S: i64 = 366 * 24 * 60 * 60;
 pub enum SignInProblem {
     /// Nobody answered, or the app has a fault right now. Nothing changed; trying later may work.
     Unreachable(&'static str),
+    /// The request went out, and nobody knows whether the app acted on it. Harmless for a
+    /// question, not for a renewal: see [`SignInProblem::may_have_arrived`].
+    NoAnswer(&'static str),
     /// A document that has to be there is not, or cannot be read.
     Missing(&'static str),
     /// The app's sign-in is not one zerohead can use safely.
@@ -57,7 +60,7 @@ impl SignInProblem {
     /// For the owner, in plain words.
     pub fn words(&self, app: &str) -> String {
         match self {
-            Self::Unreachable(_) => {
+            Self::Unreachable(_) | Self::NoAnswer(_) => {
                 format!("{app} could not be reached. Try again in a few minutes.")
             }
             Self::Missing(_) | Self::Unusable(_) => format!(
@@ -71,8 +74,15 @@ impl SignInProblem {
         }
     }
 
+    /// The app may have acted on the request although no answer came. A refresh token that was
+    /// in it must not be sent again: an app that has already changed it takes the second use for
+    /// theft and ends the whole sign-in, some with everything that belongs to it.
+    pub fn may_have_arrived(&self) -> bool {
+        matches!(self, Self::NoAnswer(_))
+    }
+
     pub fn is_temporary(&self) -> bool {
-        matches!(self, Self::Unreachable(_))
+        matches!(self, Self::Unreachable(_) | Self::NoAnswer(_))
     }
 }
 
@@ -80,6 +90,7 @@ impl fmt::Display for SignInProblem {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
             Self::Unreachable(detail)
+            | Self::NoAnswer(detail)
             | Self::Missing(detail)
             | Self::Unusable(detail)
             | Self::Changed(detail) => detail,
@@ -370,7 +381,7 @@ impl SignInClient {
         self.upstream
             .silently(work)
             .await
-            .unwrap_or(Err(SignInProblem::Unreachable(
+            .unwrap_or(Err(SignInProblem::NoAnswer(
                 "the client stopped unexpectedly",
             )))
     }
@@ -539,16 +550,19 @@ impl Web {
     /// Sends a request and reads at most [`MAX_ANSWER`] of the answer.
     async fn ask(&self, request: RequestBuilder) -> Step<(StatusCode, HeaderMap, Vec<u8>)> {
         let answered = tokio::time::timeout(self.limit, async {
-            let mut response = request
-                .send()
-                .await
-                .map_err(|_| SignInProblem::Unreachable("no answer"))?;
+            let mut response = request.send().await.map_err(|error| {
+                if error.is_connect() {
+                    SignInProblem::Unreachable("no connection")
+                } else {
+                    SignInProblem::NoAnswer("no answer")
+                }
+            })?;
             let (status, headers) = (response.status(), response.headers().clone());
             let mut body = Vec::new();
             while let Some(chunk) = response
                 .chunk()
                 .await
-                .map_err(|_| SignInProblem::Unreachable("the connection broke"))?
+                .map_err(|_| SignInProblem::NoAnswer("the connection broke"))?
             {
                 if body.len() + chunk.len() > MAX_ANSWER {
                     return Err(SignInProblem::Missing("an answer is too large"));
@@ -558,7 +572,10 @@ impl Web {
             Ok((status, headers, body))
         })
         .await
-        .map_err(|_| SignInProblem::Unreachable("no answer in time"))??;
+        .map_err(|_| SignInProblem::NoAnswer("no answer in time"))??;
+        if is_silence(answered.0) {
+            return Err(SignInProblem::NoAnswer("something in between gave up"));
+        }
         if is_fault(answered.0) {
             return Err(SignInProblem::Unreachable("the server has a fault"));
         }
@@ -863,6 +880,12 @@ impl Web {
 }
 
 const NO_METADATA: &str = "it does not say where its sign-in is";
+
+/// Something in front of the server says that the server itself did not answer: a bad gateway, a
+/// gateway's time limit, and Cloudflare's words for the same (520 and 524).
+fn is_silence(status: StatusCode) -> bool {
+    matches!(status.as_u16(), 502 | 504 | 520 | 524)
+}
 
 /// The server cannot answer now, whatever was asked.
 fn is_fault(status: StatusCode) -> bool {

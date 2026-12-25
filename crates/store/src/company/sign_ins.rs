@@ -13,7 +13,7 @@ use zerohead_core::{Connector, ConnectorId, ConnectorSignIn, now_ms};
 
 use super::CompanyDb;
 use super::connectors::{
-    NewConnector, insert_connector, json_column, json_error, retire_approvals,
+    NewConnector, connector_in, insert_connector, json_column, json_error, retire_approvals,
 };
 use crate::{Result, StoreError};
 
@@ -73,7 +73,8 @@ fn write(tx: &Transaction<'_>, id: &ConnectorId, new: &NewSignIn, now: i64) -> R
          ON CONFLICT (connector_id) DO UPDATE SET
              account = excluded.account, server = excluded.server, sealed = excluded.sealed,
              free_calls_per_day = excluded.free_calls_per_day, needs_sign_in = 0, renewing = 0,
-             unproven = 0, signed_in_at = excluded.signed_in_at, updated_at = excluded.updated_at",
+             unproven = 0, signed_in_at = MAX(excluded.signed_in_at, signed_in_at + 1),
+             updated_at = excluded.updated_at",
         params![
             id.as_str(),
             new.app_id,
@@ -110,14 +111,21 @@ impl CompanyDb {
                 catalog
             ],
         )?;
+        let connector = connector_in(&tx, &new.id)?;
         tx.commit()?;
-        drop(conn);
-        self.get_connector(&new.id)
+        Ok(connector)
     }
 
     /// The owner signed in to the same app again. It may be another account, so approvals given
-    /// for the old one are spent.
-    pub fn sign_in_again(&self, id: &ConnectorId, sign_in: &NewSignIn) -> Result<Connector> {
+    /// for the old one are spent. `tools` and `catalog` are what the app offers now, as for
+    /// [`CompanyDb::learn_tools`], and nothing when it did not say. All of it is stored or none.
+    pub fn sign_in_again(
+        &self,
+        id: &ConnectorId,
+        sign_in: &NewSignIn,
+        tools: Option<&BTreeSet<String>>,
+        catalog: Option<&str>,
+    ) -> Result<Connector> {
         let now = now_ms();
         let mut conn = self.conn();
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -138,9 +146,12 @@ impl CompanyDb {
             "UPDATE connectors SET updated_at = ?2 WHERE id = ?1",
             params![id.as_str(), now],
         )?;
+        if let Some(tools) = tools {
+            learn(&tx, id, None, tools, catalog, now)?;
+        }
+        let connector = connector_in(&tx, id)?;
         tx.commit()?;
-        drop(conn);
-        self.get_connector(id)
+        Ok(connector)
     }
 
     /// Marks that a renewal is about to be sent. `false` when one is marked already or the
@@ -164,7 +175,7 @@ impl CompanyDb {
         )? == 1)
     }
 
-    /// The app could not answer. Everything stays as it was.
+    /// The renewal did not reach the app, or the app said that it was not done.
     pub fn drop_renewal(&self, id: &ConnectorId) -> Result<()> {
         self.conn().execute(
             "UPDATE connector_sign_ins SET renewing = 0, updated_at = ?2 WHERE connector_id = ?1",
@@ -173,11 +184,12 @@ impl CompanyDb {
         Ok(())
     }
 
-    /// The tokens worked.
-    pub fn prove_sign_in(&self, id: &ConnectorId) -> Result<()> {
+    /// The tokens in `sealed` worked. Says nothing of the ones that took their place since.
+    pub fn prove_sign_in(&self, id: &ConnectorId, sealed: &str) -> Result<()> {
         self.conn().execute(
-            "UPDATE connector_sign_ins SET unproven = 0 WHERE connector_id = ?1 AND unproven = 1",
-            [id.as_str()],
+            "UPDATE connector_sign_ins SET unproven = 0
+             WHERE connector_id = ?1 AND sealed = ?2 AND unproven = 1",
+            [id.as_str(), sealed],
         )?;
         Ok(())
     }
@@ -207,70 +219,80 @@ impl CompanyDb {
         self.get_connector(id).map(Some)
     }
 
-    /// Takes in what the app offers now. A tool the owner has not seen becomes known and
-    /// disabled in one step, so it is shown as off and used by nobody. The connector when a tool
-    /// was new.
+    /// Takes in what the app offers under the sign-in of `signed_in_at`. A tool the owner has not
+    /// seen becomes known and disabled in one step, so it is shown as off and used by nobody. The
+    /// connector when a tool was new. Nothing is taken in when the owner has signed in since:
+    /// that may be another account.
     pub fn learn_tools(
         &self,
         id: &ConnectorId,
+        signed_in_at: i64,
         offered: &BTreeSet<String>,
         catalog: Option<&str>,
     ) -> Result<Option<Connector>> {
-        let now = now_ms();
         let mut conn = self.conn();
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let Some((mut known, mut disabled)) = tx
-            .query_row(
-                "SELECT s.known_tools, c.disabled_tools_json FROM connector_sign_ins s
-                 JOIN connectors c ON c.id = s.connector_id WHERE c.id = ?1",
-                [id.as_str()],
-                |row| {
-                    Ok((
-                        json_column::<BTreeSet<String>>(row, "known_tools")?,
-                        json_column::<BTreeSet<String>>(row, "disabled_tools_json")?,
-                    ))
-                },
-            )
-            .optional()?
-        else {
-            return Ok(None);
-        };
-        let new: Vec<String> = offered.difference(&known).cloned().collect();
-        if catalog.is_some() {
-            tx.execute(
-                "UPDATE connector_sign_ins SET catalog = ?2, updated_at = ?3
-                 WHERE connector_id = ?1",
-                params![id.as_str(), catalog, now],
-            )?;
-        }
-        let changed = !new.is_empty();
-        if changed {
-            known.extend(new.iter().cloned());
-            disabled.extend(new);
-            tx.execute(
-                "UPDATE connector_sign_ins SET known_tools = ?2 WHERE connector_id = ?1",
-                params![
-                    id.as_str(),
-                    serde_json::to_string(&known).map_err(json_error)?
-                ],
-            )?;
-            tx.execute(
-                "UPDATE connectors SET disabled_tools_json = ?2, updated_at = ?3 WHERE id = ?1",
-                params![
-                    id.as_str(),
-                    serde_json::to_string(&disabled).map_err(json_error)?,
-                    now
-                ],
-            )?;
-        }
+        let changed = learn(&tx, id, Some(signed_in_at), offered, catalog, now_ms())?;
+        let connector = changed.then(|| connector_in(&tx, id)).transpose()?;
         tx.commit()?;
-        drop(conn);
-        if changed {
-            self.get_connector(id).map(Some)
-        } else {
-            Ok(None)
-        }
+        Ok(connector)
     }
+}
+
+/// See [`CompanyDb::learn_tools`]. Whether a tool was new.
+fn learn(
+    tx: &Transaction<'_>,
+    id: &ConnectorId,
+    signed_in_at: Option<i64>,
+    offered: &BTreeSet<String>,
+    catalog: Option<&str>,
+    now: i64,
+) -> Result<bool> {
+    let Some((mut known, mut disabled)) = tx
+        .query_row(
+            "SELECT s.known_tools, c.disabled_tools_json FROM connector_sign_ins s
+             JOIN connectors c ON c.id = s.connector_id
+             WHERE c.id = ?1 AND (?2 IS NULL OR s.signed_in_at = ?2)",
+            params![id.as_str(), signed_in_at],
+            |row| {
+                Ok((
+                    json_column::<BTreeSet<String>>(row, "known_tools")?,
+                    json_column::<BTreeSet<String>>(row, "disabled_tools_json")?,
+                ))
+            },
+        )
+        .optional()?
+    else {
+        return Ok(false);
+    };
+    if catalog.is_some() {
+        tx.execute(
+            "UPDATE connector_sign_ins SET catalog = ?2, updated_at = ?3 WHERE connector_id = ?1",
+            params![id.as_str(), catalog, now],
+        )?;
+    }
+    let new: Vec<String> = offered.difference(&known).cloned().collect();
+    if new.is_empty() {
+        return Ok(false);
+    }
+    known.extend(new.iter().cloned());
+    disabled.extend(new);
+    tx.execute(
+        "UPDATE connector_sign_ins SET known_tools = ?2 WHERE connector_id = ?1",
+        params![
+            id.as_str(),
+            serde_json::to_string(&known).map_err(json_error)?
+        ],
+    )?;
+    tx.execute(
+        "UPDATE connectors SET disabled_tools_json = ?2, updated_at = ?3 WHERE id = ?1",
+        params![
+            id.as_str(),
+            serde_json::to_string(&disabled).map_err(json_error)?,
+            now
+        ],
+    )?;
+    Ok(true)
 }
 
 #[cfg(test)]
@@ -358,7 +380,15 @@ mod tests {
             (stored.sealed.as_str(), stored.renewing, stored.unproven),
             ("v1.second", false, true)
         );
-        db.prove_sign_in(&id).unwrap();
+        // A call with the tokens before says nothing of these.
+        db.prove_sign_in(&id, "v1.first").unwrap();
+        let unproven = || {
+            let stored = db.get_stored_connector(&id).unwrap();
+            stored.sign_in.unwrap().unproven
+        };
+        assert!(unproven());
+        db.prove_sign_in(&id, "v1.second").unwrap();
+        assert!(!unproven());
         // Nothing is stored that was not marked first.
         assert!(!db.store_renewal(&id, "v1.third", false).unwrap());
 
@@ -373,12 +403,14 @@ mod tests {
         assert!(db.end_sign_in(&id).unwrap().is_none());
         assert_eq!(open_items(&db), ["Sign in to ClickUp again"]);
 
-        let again = db.sign_in_again(&id, &sign_in("v1.fourth")).unwrap();
+        let again = db
+            .sign_in_again(&id, &sign_in("v1.fourth"), None, None)
+            .unwrap();
         assert!(!again.sign_in.unwrap().needs_sign_in);
         assert!(open_items(&db).is_empty());
         let mut other = sign_in("v1.fifth");
         other.app_id = "linear".into();
-        assert!(db.sign_in_again(&id, &other).is_err());
+        assert!(db.sign_in_again(&id, &other, None, None).is_err());
         // A fault of the app leaves everything as it was.
         assert!(db.begin_renewal(&id).unwrap());
         db.drop_renewal(&id).unwrap();
@@ -388,15 +420,18 @@ mod tests {
     #[test]
     fn a_tool_the_owner_has_not_seen_arrives_switched_off() {
         let (_dir, db) = company_db();
-        let id = connected(&db).id;
-        let same = db.learn_tools(&id, &names(&["read"]), Some("[1]")).unwrap();
+        let connector = connected(&db);
+        let (id, at) = (connector.id, connector.sign_in.unwrap().signed_in_at);
+        let same = db
+            .learn_tools(&id, at, &names(&["read"]), Some("[1]"))
+            .unwrap();
         assert!(same.is_none());
         let stored = db.get_stored_connector(&id).unwrap().sign_in.unwrap();
         assert_eq!(stored.catalog.as_deref(), Some("[1]"));
         assert_eq!(stored.known_tools, names(&["read", "write"]));
 
         let changed = db
-            .learn_tools(&id, &names(&["read", "wipe"]), None)
+            .learn_tools(&id, at, &names(&["read", "wipe"]), None)
             .unwrap()
             .unwrap();
         assert_eq!(changed.disabled_tools, names(&["wipe"]));
@@ -407,26 +442,67 @@ mod tests {
         };
         db.update_connector(&id, on).unwrap();
         assert!(
-            db.learn_tools(&id, &names(&["wipe"]), None)
+            db.learn_tools(&id, at, &names(&["wipe"]), None)
                 .unwrap()
                 .is_none()
         );
         assert!(db.get_connector(&id).unwrap().disabled_tools.is_empty());
+
+        // Another account offers one more, which is off too, and what is heard of the account
+        // before is not taken in any more.
+        let again = db
+            .sign_in_again(
+                &id,
+                &sign_in("v1.other"),
+                Some(&names(&["read", "pay"])),
+                Some("[2]"),
+            )
+            .unwrap();
+        assert_eq!(again.disabled_tools, names(&["pay"]));
+        assert!(again.sign_in.unwrap().signed_in_at > at);
+        let late = db.learn_tools(&id, at, &names(&["old"]), Some("[1]"));
+        assert!(late.unwrap().is_none());
+        let stored = db.get_stored_connector(&id).unwrap();
+        assert_eq!(stored.connector.disabled_tools, names(&["pay"]));
+        assert_eq!(stored.sign_in.unwrap().catalog.as_deref(), Some("[2]"));
     }
 
     #[test]
-    fn only_calls_of_the_last_day_that_reached_the_app_are_counted() {
+    fn a_sign_in_that_cannot_be_stored_whole_is_not_stored_at_all() {
+        let (_dir, db) = company_db();
+        let before = connected(&db);
+        db.conn()
+            .execute_batch(
+                "CREATE TRIGGER full BEFORE UPDATE OF disabled_tools_json ON connectors
+                 BEGIN SELECT RAISE(ABORT, 'no space'); END",
+            )
+            .unwrap();
+        let failed = db.sign_in_again(
+            &before.id,
+            &sign_in("v1.second"),
+            Some(&names(&["pay"])),
+            None,
+        );
+        assert!(failed.is_err());
+        let after = db.get_stored_connector(&before.id).unwrap();
+        assert_eq!(after.connector, before);
+        assert_eq!(after.sign_in.unwrap().sealed, "v1.first");
+    }
+
+    #[test]
+    fn only_calls_of_the_last_day_that_were_sent_are_counted() {
         let (_dir, db) = company_db();
         let id = connected(&db).id;
         let agent = db
             .create_agent(crate::company::tests::new_agent("Ada", None))
             .unwrap();
-        for (age_h, status) in [
-            (1, ConnectorCallStatus::Ok),
-            (23, ConnectorCallStatus::TimedOut),
-            (25, ConnectorCallStatus::Ok),
-            (1, ConnectorCallStatus::Denied),
-            (1, ConnectorCallStatus::NeedsApproval),
+        for (age_h, status, sent) in [
+            (1, ConnectorCallStatus::Ok, true),
+            (23, ConnectorCallStatus::TimedOut, true),
+            (25, ConnectorCallStatus::Ok, true),
+            (1, ConnectorCallStatus::Failed, false),
+            (1, ConnectorCallStatus::Cancelled, false),
+            (1, ConnectorCallStatus::NeedsApproval, false),
         ] {
             db.record_connector_call(
                 crate::NewConnectorCall {
@@ -445,6 +521,7 @@ mod tests {
                     arguments_summary: String::new(),
                     result_summary: None,
                     result_bytes: None,
+                    sent,
                 },
                 None,
             )

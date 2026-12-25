@@ -99,7 +99,9 @@ pub(crate) fn public_client(limits: &Limits, loopback: bool) -> Result<Client, r
     let builder = Client::builder()
         .redirect(reqwest::redirect::Policy::none())
         .no_proxy()
-        .connect_timeout(limits.connect_timeout)
+        // Shorter than the whole step, so that a connection that was never made is told from an
+        // answer that never came.
+        .connect_timeout(limits.connect_timeout * 2 / 3)
         .user_agent(concat!("zerohead/", env!("CARGO_PKG_VERSION")));
     if loopback {
         builder.build()

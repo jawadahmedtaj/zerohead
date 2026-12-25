@@ -21,6 +21,10 @@ CREATE TABLE connector_sign_ins (
     renewing           INTEGER NOT NULL DEFAULT 0 CHECK (renewing IN (0, 1)),
     -- The tokens were renewed because the app refused the ones before, and have not worked yet.
     unproven           INTEGER NOT NULL DEFAULT 0 CHECK (unproven IN (0, 1)),
+    -- Later with every sign-in, so what was learned under an older one is told apart.
     signed_in_at       INTEGER NOT NULL,
     updated_at         INTEGER NOT NULL
 );
+
+-- Whether the tool call itself went out to the server: what an app that counts calls counts.
+ALTER TABLE connector_calls ADD COLUMN sent INTEGER NOT NULL DEFAULT 0 CHECK (sent IN (0, 1));
