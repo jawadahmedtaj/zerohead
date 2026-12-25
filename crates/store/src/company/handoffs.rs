@@ -474,7 +474,20 @@ fn checked<'a>(work: &NewWork<'a>, title_chars: usize) -> Result<(&'a str, &'a s
     Ok((title, brief))
 }
 
-/// Refuses more than one reply may start, and the same request twice.
+/// Whether a run started or wrote to something that goes on without it. Its message is not given to
+/// another tool then, also when the tool failed before it reported the call.
+pub(super) fn has_handed_off(conn: &Connection, run: &RunId) -> Result<bool> {
+    Ok(conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM handoffs WHERE asking_run_id = ?1)
+             OR EXISTS (SELECT 1 FROM wake_causes WHERE source_kind = 'entry'
+                 AND parent_run_id = ?1)",
+        [run.as_str()],
+        |row| row.get(0),
+    )?)
+}
+
+/// Refuses more than one reply may start, and the same request twice. A reply that is tried again
+/// also counts what the tries before it started, unless that failed or was stopped.
 fn check_more(
     conn: &Connection,
     run: &RunId,
@@ -483,25 +496,30 @@ fn check_more(
     most: usize,
     what: &str,
 ) -> Result<()> {
-    let mut statement = conn.prepare(
-        "SELECT t.number, t.title, t.description FROM handoffs h JOIN tasks t ON t.id = h.task_id
-         WHERE h.asking_run_id = ?1 AND h.generation = 1",
-    )?;
-    let started = statement
-        .query_map([run.as_str()], |row| {
-            Ok((
-                row.get::<_, i64>(0)?,
-                row.get::<_, String>(1)?,
-                row.get::<_, String>(2)?,
-            ))
-        })?
-        .collect::<rusqlite::Result<Vec<_>>>()?;
-    if let Some((number, ..)) = started.iter().find(|(_, t, b)| t == title && b == brief) {
+    let same: Option<i64> = conn
+        .query_row(
+            "WITH RECURSIVE tries(id) AS (SELECT ?1 UNION
+                 SELECT b.id FROM tries JOIN runs r ON r.id = tries.id
+                 JOIN runs b ON b.id = r.parent_run_id AND b.task_id = r.task_id)
+             SELECT t.number FROM tries JOIN handoffs h ON h.asking_run_id = tries.id
+             JOIN tasks t ON t.id = h.task_id
+             WHERE t.title = ?2 AND t.description = ?3 AND h.state != 'replaced'
+               AND (h.asking_run_id = ?1 OR coalesce(h.ended, 'done') = 'done') LIMIT 1",
+            params![run.as_str(), title, brief],
+            |row| row.get(0),
+        )
+        .optional()?;
+    if let Some(number) = same {
         return Err(StoreError::Conflict(format!(
             "You started exactly this already, as task #{number}."
         )));
     }
-    if started.len() >= most {
+    let started: i64 = conn.query_row(
+        "SELECT count(*) FROM handoffs WHERE asking_run_id = ?1 AND generation = 1",
+        [run.as_str()],
+        |row| row.get(0),
+    )?;
+    if usize::try_from(started).unwrap_or(most) >= most {
         return Err(StoreError::Conflict(format!(
             "One reply starts at most {most} {what}. Tell the owner what is left."
         )));
@@ -1036,6 +1054,14 @@ pub(super) fn bring_in(
     Ok(seq)
 }
 
+/// Whether this is work whose result went back, or that nobody waits for any more. Opening it again
+/// leaves a line and wakes nobody (`plan/51` §5). The owner can write to the task, or try it again
+/// from its card.
+pub(super) fn is_settled(conn: &Connection, task: &TaskId) -> Result<bool> {
+    Ok(of_task(conn, task)?
+        .is_some_and(|work| matches!(work.state, State::Released | State::Dismissed)))
+}
+
 /// A task was opened again after it was closed. While its result is still here, a new try begins
 /// and the bot waits for that one's result. One that went back stays there, and only a line says so.
 pub(super) fn opened_again(tx: &Transaction<'_>, task: &TaskId, now: i64) -> Result<()> {
@@ -1252,7 +1278,8 @@ pub(super) fn of_thread(conn: &Connection, thread: &TaskId) -> Result<Option<Wor
     .transpose()
 }
 
-/// Whether the reply of this run ran out of its ten minutes and can go on as a task.
+/// Whether the reply of this run ran out of its ten minutes and can go on as a task. One the owner
+/// already tried again cannot: a retry has the source `<run>:<key>`.
 pub(super) fn can_go_on_as_work(conn: &Connection, run: &RunId) -> Result<bool> {
     Ok(conn
         .prepare_cached(
@@ -1260,7 +1287,10 @@ pub(super) fn can_go_on_as_work(conn: &Connection, run: &RunId) -> Result<bool> 
                  WHERE r.id = ?1 AND r.status = 'timed_out' AND r.time_limit_ms = ?2
                    AND r.purpose = ?3 AND r.origin_chat_generation = c.generation
                    AND c.archived_at IS NULL AND c.deleted_at IS NULL)
-                 AND NOT EXISTS (SELECT 1 FROM handoffs WHERE id = ?1)",
+                 AND NOT EXISTS (SELECT 1 FROM handoffs WHERE id = ?1)
+                 AND NOT EXISTS (SELECT 1 FROM wake_causes WHERE source_kind = 'retry'
+                     AND source_id >= ?1 || ':' AND source_id < ?1 || ';'
+                     AND state != 'cancelled')",
         )?
         .query_row(
             params![run.as_str(), TALK_LIMIT_MS, enum_str(&Purpose::Chat)],
@@ -1764,6 +1794,12 @@ impl CompanyDb {
             })
         })?;
         Ok(alerts.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Whether a run started something that goes on without it, so it is not run once more by
+    /// itself.
+    pub fn has_handed_off(&self, run: &RunId) -> Result<bool> {
+        has_handed_off(&self.conn(), run)
     }
 
     /// Whether a run belongs to work a bot handed off, whose end is told as that.

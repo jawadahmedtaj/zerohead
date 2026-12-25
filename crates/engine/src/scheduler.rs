@@ -1871,8 +1871,10 @@ impl Engine {
                     }
                 }
                 // Same-wakeup handoff ONLY when 0 tool calls succeeded and another untried target is
-                // available right now (`plan/32` §2).
+                // available right now (`plan/32` §2). A thread it started is there also when the
+                // tool failed before it could say so.
                 if !had_successful_tool
+                    && !db.has_handed_off(&context.run_id).unwrap_or(true)
                     && let Ok(agent) = db.get_agent(&context.agent_id)
                     && let Ok(attempted) = db.wakeup_attempted_for_run(&context.run_id)
                     && matches!(

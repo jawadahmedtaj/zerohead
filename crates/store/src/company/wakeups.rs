@@ -291,7 +291,7 @@ pub(super) fn split(db: &Connection, w: &zerohead_core::Wakeup, now: i64) -> Res
 }
 
 pub(super) fn retry(db: &Connection, run: &RunId, now: i64) -> Result<bool> {
-    if super::bot_chats::was_left_behind(db, run)? {
+    if super::bot_chats::was_left_behind(db, run)? || super::handoffs::has_handed_off(db, run)? {
         return Ok(false);
     }
     let Some(w) = db

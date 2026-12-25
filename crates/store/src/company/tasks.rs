@@ -708,6 +708,7 @@ impl CompanyDb {
                 && before_root.status.is_closed()
                 && !after_root.status.is_closed()
                 && let Some(agent) = &after_root.assignee_agent_id
+                && !super::handoffs::is_settled(&tx, id)?
             {
                 insert_wakeup(
                     &tx,

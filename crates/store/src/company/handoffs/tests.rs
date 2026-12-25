@@ -439,6 +439,8 @@ fn the_owner_can_end_reassign_and_open_the_work_again() {
     let last = c.entries(&c.main).pop().unwrap();
     assert_eq!(last.kind, BotEntryKind::Note);
     assert!(last.text.unwrap().ends_with("was opened again."));
+    let again = Some(made[1].task.id.clone());
+    assert!(!c.waiting().contains(&again), "a line, and nobody is woken");
     set(&made[1].task.id, status(TaskStatus::Done));
     assert!(!c.waiting().contains(&Some(c.main.clone())));
 }
@@ -895,4 +897,91 @@ fn a_pass_reads_only_work_that_is_over_and_not_all_of_it_at_once() {
     assert_eq!((found(2), found(-1)), (2, 3));
     c.db.sweep_work(now_ms()).unwrap();
     assert_eq!(found(-1), 0);
+}
+
+#[test]
+fn stopped_work_also_closes_what_its_runs_asked_for_without_a_task() {
+    let c = company();
+    let made = c.threads(&["Party", "Print"]);
+    let run = start(&c.db, &made[0].task.id);
+    // As a request to hire: it names no task, and its decision wakes the bot itself.
+    let open = ask(&c.db, &run, &c.ada, None);
+    let given = ask(&c.db, &run, &c.ada, None);
+    c.db.decide_approval(&given.id, ApprovalDecision::Approved, None, "user", None)
+        .unwrap();
+    assert!(c.waiting().contains(&None));
+    let other = start(&c.db, &made[1].task.id);
+    let kept = ask(&c.db, &other, &c.ada, None);
+
+    let ended = c.db.stop_work(&c.work(&made[0]).id.unwrap()).unwrap();
+    assert!(ended.approvals.iter().any(|a| a.id == open.id));
+    let status = |id| c.db.get_approval(id).unwrap().status;
+    assert_eq!(status(&open.id), zerohead_core::ApprovalStatus::Rejected);
+    assert_eq!(status(&kept.id), zerohead_core::ApprovalStatus::Pending);
+    assert!(!c.waiting().contains(&None), "nothing of it goes on");
+}
+
+fn out_of_time(c: &Company) -> (RunId, i64) {
+    c.say(&c.main, "Read all of it");
+    let run = start(&c.db, &c.main);
+    c.sql(&format!("UPDATE runs SET time_limit_ms = {TALK_LIMIT_MS}"));
+    c.end(&run, RunStatus::TimedOut, "");
+    let seq = c.db.retry_seq(&c.main).unwrap().unwrap();
+    (run, seq)
+}
+
+#[test]
+fn a_reply_is_tried_again_or_goes_on_as_work_and_never_both() {
+    let c = company();
+    let (run, seq) = out_of_time(&c);
+    assert!(c.db.retry_reply(&c.main, seq, "press").unwrap());
+    conflict(c.db.continue_as_work(&run, "Go on", "Brief"));
+    assert_eq!(c.db.reply_out_of_time(&c.main, seq).unwrap(), None);
+    assert_eq!(c.waiting(), [Some(c.main.clone())]);
+
+    let c = company();
+    let (run, seq) = out_of_time(&c);
+    let task = c.db.continue_as_work(&run, "Go on", "Brief").unwrap();
+    conflict(c.db.retry_reply(&c.main, seq, "press"));
+    assert_eq!(c.waiting(), [Some(task.unwrap().task.id)]);
+}
+
+#[test]
+fn a_reply_that_started_something_is_not_given_to_another_tool() {
+    let c = company();
+    c.say(&c.main, "Plan the party");
+    let run = start(&c.db, &c.main);
+    // The call is stored, and the tool fails before it says that it made one.
+    let party = c.db.start_thread(&run, &work("Party", "Book a room."));
+    let party = party.unwrap().unwrap();
+    assert!(c.db.has_handed_off(&run).unwrap());
+    c.db.finish_run_with_requeue(&run, finish(FAILED, ""), true)
+        .unwrap();
+    assert_eq!(c.waiting(), [Some(party.task.id.clone())]);
+
+    // The owner can ask for it again. What is on its way is not started a second time.
+    let seq = c.db.retry_seq(&c.main).unwrap().unwrap();
+    c.db.retry_reply(&c.main, seq, "press").unwrap();
+    let again = start(&c.db, &c.main);
+    conflict(c.db.start_thread(&again, &work("Party", "Book a room.")));
+    c.db.start_thread(&again, &work("Cake", "Order one."))
+        .unwrap()
+        .unwrap();
+    c.end(&again, DONE, "Both are on their way");
+
+    // A message to a thread counts too, and a reply that did nothing is tried elsewhere.
+    c.say(&c.main, "Tell it to hurry");
+    let run = start(&c.db, &c.main);
+    assert!(!c.db.has_handed_off(&run).unwrap());
+    let number = party.thread.as_ref().unwrap().number;
+    c.db.control_thread(&run, number, &ThreadControl::Send("Hurry."))
+        .unwrap()
+        .unwrap();
+    assert!(c.db.has_handed_off(&run).unwrap());
+    c.end(&run, DONE, "Told");
+    c.say(&c.main, "Thanks");
+    let run = start(&c.db, &c.main);
+    c.db.finish_run_with_requeue(&run, finish(FAILED, ""), true)
+        .unwrap();
+    assert!(c.waiting().contains(&Some(c.main.clone())));
 }
