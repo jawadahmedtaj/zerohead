@@ -1,17 +1,58 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
 import { installLoopbackConnectCspSimulation } from "./connectCsp";
-import { rpc, VIEWPORTS, onlyCompany } from "./helpers";
-import { HARNESS_NAMES, startZeroheadServer } from "./server";
+import { VIEWPORTS } from "./helpers";
+import { answer, company, COMPANY, serveApp } from "./chatsSite";
+
+// Level 76 no longer accepts standalone writes. Exercise the hosted app with a level 75 computer.
+async function olderComputer(page: Page, long = false) {
+  const computer = await answer(page, company());
+  computer.level = 75;
+  const chat = {
+    id: "trip", title: "Itinerary", adapter: "claude_code", model: null, effort: null,
+    company_id: null, company_name: null, is_running: false, last_message_at: Date.now(), archived_at: null,
+  };
+  const messages = long ? [{
+    id: "one", chat_id: chat.id, role: "user", status: "complete", created_at: Date.now(),
+    content: "A day in the mountains.\n".repeat(100),
+  }] : [];
+  const others = Array.from({ length: 20 }, (_, i) => ({ ...chat, id: `notes-${i}`, title: `Notes ${i}` }));
+  computer.rest["companies.list"] = () => ({ companies: [{ ...COMPANY, name: "North" }] });
+  computer.rest["standalone_chat.list"] = () => ({ chats: [chat, ...others] });
+  computer.rest["standalone_chat.get"] = () => ({ chat, messages, has_more: false });
+  computer.rest["standalone_chat.attachments"] = () => ({ attachments: [] });
+  computer.rest["standalone_chat.ui_blocks"] = () => [];
+  computer.rest["standalone_chat.update"] = ({ company_id }) => ({
+    chat: Object.assign(chat, { company_id, company_name: company_id ? "North" : null }),
+  });
+  computer.rest["instance.settings"] = () => ({ settings: { max_runs: 2, runs_per_hour: 12 } });
+  return { chat, computer };
+}
+
+test("an upgrade leaves the old window's draft for its owner to copy", async ({ page }) => {
+  const server = await serveApp();
+  try {
+    const { chat, computer } = await olderComputer(page);
+    await page.goto(`${server.baseUrl}/chat/${chat.id}`);
+    await page.getByLabel("Chat message").fill("Still deciding what to share.");
+    await computer.cut();
+    computer.level = 76;
+    computer.back();
+    await expect(page.getByText("Still deciding what to share.")).toBeVisible({ timeout: 15_000 });
+    await expect(page.getByLabel("Chat message")).toHaveCount(0);
+    await page.getByRole("link", { name: "Open Chats" }).click();
+    await expect(page).toHaveURL(/\/chats$/);
+    expect(computer.asked).not.toContain("standalone_chat.send");
+    expect(computer.asked).not.toContain("bot_chats.create_thread");
+    expect(computer.asked).not.toContain("bot_chats.send");
+  } finally {
+    server.close();
+  }
+});
 
 test("Chat shows read-only memory until the owner disconnects", async ({ page }) => {
-  const server = await startZeroheadServer();
+  const server = await serveApp();
   try {
-    await page.goto(`${server.baseUrl}/pair#code=${server.pairingCode}`);
-    await onlyCompany(page);
-    await rpc(page, "companies.create", { name: "North" });
-    const { chat } = await rpc<{ chat: { id: string } }>(page, "standalone_chat.create", {
-      adapter: "claude_code",
-    });
+    const { chat } = await olderComputer(page);
     await page.goto(`${server.baseUrl}/chat/${chat.id}`);
     const pill = page.getByTestId("company-context-pill");
     for (const { width, height } of VIEWPORTS) {
@@ -29,8 +70,7 @@ test("Chat shows read-only memory until the owner disconnects", async ({ page })
       await expect(page.getByTestId("context-notice")).toContainText("fresh independent session");
     }
   } finally {
-    await server.stop();
-    server.cleanup();
+    server.close();
   }
 });
 
@@ -115,23 +155,11 @@ async function checkChatPanes(page: Page, isPhone: boolean) {
 }
 
 test("Chat scrolls messages and chat cards independently", async ({ page }) => {
-  const server = await startZeroheadServer({ fakeScenario: "text_only" });
+  const server = await serveApp();
   try {
-    const csp = await installLoopbackConnectCspSimulation(page, server.webDir, server.baseUrl);
-    await page.goto(`${server.baseUrl}/pair#code=${server.pairingCode}`);
-    await onlyCompany(page);
-    const adapter = HARNESS_NAMES[0];
-    for (let i = 0; i < 20; i++) {
-      await rpc(page, "standalone_chat.create", { adapter, title: `Notes ${i}` });
-    }
-    const { chat } = await rpc<{ chat: { id: string } }>(page, "standalone_chat.create", {
-      adapter, title: "Itinerary", initial_message: "A day in the mountains.\n".repeat(100),
-    });
-    await expect.poll(async () => {
-      const result = await rpc<{ chat: { is_running: boolean } }>(page, "standalone_chat.get", { chat_id: chat.id });
-      return result.chat.is_running;
-    }).toBe(false);
-
+    const csp = await installLoopbackConnectCspSimulation(page, server.dir, server.baseUrl);
+    const { chat } = await olderComputer(page, true);
+    await page.goto(`${server.baseUrl}/chat`);
     for (const design of ["classic", "alpine"]) {
       for (const theme of ["light", "dark"]) {
         await page.evaluate(({ design, theme }) => {
@@ -167,7 +195,6 @@ test("Chat scrolls messages and chat cards independently", async ({ page }) => {
     expect(await side.boundingBox()).toEqual(sideBefore);
     expect(await pane.boundingBox()).toEqual(paneBefore);
   } finally {
-    await server.stop();
-    server.cleanup();
+    server.close();
   }
 });

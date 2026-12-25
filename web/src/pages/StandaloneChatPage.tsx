@@ -124,7 +124,10 @@ export function StandaloneChatPage({ onDraft }: { onDraft?: (text: string) => vo
   const [showArchived, setShowArchived] = useState(false);
   const [search, setSearch] = useState("");
   const [draft, setDraft] = useState("");
-  useEffect(() => onDraft?.(draft), [draft, onDraft]);
+  // The box clears optimistically. Keep a copy until the computer accepts the message,
+  // in case reconnecting replaces this screen with Old chats during the send.
+  const [pendingDraft, setPendingDraft] = useState("");
+  useLayoutEffect(() => onDraft?.(draft || pendingDraft), [draft, pendingDraft, onDraft]);
   const draftRevRef = useRef(0);
   const updateDraft = useCallback((next: string) => {
     draftRevRef.current += 1;
@@ -370,6 +373,7 @@ export function StandaloneChatPage({ onDraft }: { onDraft?: (text: string) => vo
   useLayoutEffect(() => {
     preparedChat.current = null;
     sendingRef.current = false;
+    setPendingDraft("");
     setSendingMedia(false);
     updateDraft("");
     setContextNotice(null);
@@ -480,6 +484,7 @@ export function StandaloneChatPage({ onDraft }: { onDraft?: (text: string) => vo
     let clearedDraftRev: number | null = null;
     const clearSubmittedDraftIfUnchanged = () => {
       if (!retry && chatGenRef.current === gen && draftRevRef.current === submittedDraftRev) {
+        setPendingDraft(overrideContent ?? draft);
         updateDraft("");
         clearedDraftRev = draftRevRef.current;
       }
@@ -572,6 +577,7 @@ export function StandaloneChatPage({ onDraft }: { onDraft?: (text: string) => vo
     } finally {
       if (chatGenRef.current === gen) {
         sendingRef.current = false;
+        setPendingDraft("");
         setSendingMedia(false);
       }
     }

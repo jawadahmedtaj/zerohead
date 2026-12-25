@@ -126,10 +126,12 @@ function OldChat({ chat, now }: { chat: StandaloneChatSummary; now: number }) {
   return (
     <section className="flex min-w-0 flex-1 flex-col" aria-label="Conversation">
       <header className="flex flex-wrap items-center gap-2 border-b border-[var(--line)] p-3">
-        <Link to="/chat" className="btn btn-plain md:hidden" aria-label="Back to old chats">
-          <ArrowLeft className="icon" aria-hidden="true" />
-        </Link>
-        <h2 className="min-w-0 flex-1 truncate font-semibold" dir="auto">{chat.title}</h2>
+        <div className="flex min-w-0 grow basis-full items-center gap-2 md:basis-28">
+          <Link to="/chat" className="btn btn-plain md:hidden" aria-label="Back to old chats">
+            <ArrowLeft className="icon" aria-hidden="true" />
+          </Link>
+          <h2 className="min-w-0 truncate font-semibold" dir="auto">{chat.title}</h2>
+        </div>
         <Button variant="secondary" onClick={() => setDialog("delete")}>
           <Trash2 className="icon" aria-hidden="true" />Delete chat
         </Button>
@@ -216,6 +218,7 @@ function ContinueChat({ chat, company, close }: { chat: StandaloneChatSummary; c
               {bots.map((bot) => <option key={bot.agent_id} value={bot.agent_id}>{bot.name}</option>)}
             </PickRow>
             <p className="tk-say">
+              {!chat.company_id && "This chat was independent. "}
               {chosen?.name ?? "The bot"} will see a summary of this chat in a new thread.
               Nothing runs until you send a message.
             </p>
