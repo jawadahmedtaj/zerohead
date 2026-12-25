@@ -186,7 +186,9 @@ use crate::ids::{AttachmentId, DeviceId, RemoteId, StandaloneChatId, StandaloneC
 /// 74: a bot starts threads and work from a chat (`plan/51` §4.2). `BotEntry.work`,
 /// `BotThread.work`, `bot_chats.stop_work`, `retry_work`, `dismiss_result`, `continue_as_work` and
 /// `looking`, and `result_id` of `bot_chats.bring`.
-pub const API_LEVEL: u32 = 74;
+/// 76: per-chat tools, Answer only, live text, clear, make_task and old chat starts.
+pub const API_LEVEL: u32 = 76;
+pub const CHAT_PARITY_API_LEVEL: u32 = 76;
 pub const CHAT_WORK_API_LEVEL: u32 = 74;
 pub const BOT_CHATS_API_LEVEL: u32 = 73;
 pub const BOT_FILES_API_LEVEL: u32 = 72;

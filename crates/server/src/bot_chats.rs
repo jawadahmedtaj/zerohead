@@ -367,6 +367,8 @@ fn conversation(
         })
     };
     Ok(BotConversation {
+        adapter_override: None,
+        answer_only: false,
         state: state_of(&view, wait.as_ref()),
         wait,
         reply: match &view.reply {
@@ -989,6 +991,9 @@ pub(crate) fn create_thread(
             ThreadFrom::Entry { seq } => ThreadStart::Summary {
                 through_seq: Some(seq),
             },
+            ThreadFrom::OldChat { .. } => {
+                return Err(RpcError::invalid("Not yet available.").into());
+            }
             ThreadFrom::Nothing => ThreadStart::Without,
         },
         key: Some(&p.key),

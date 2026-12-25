@@ -118,6 +118,9 @@ export const MUTATING_METHODS: ReadonlySet<string> = new Set([
   "bot_chats.send",
   "bot_chats.take_back",
   "bot_chats.read",
+  "bot_chats.options",
+  "bot_chats.make_task",
+  "bot_chats.clear",
   "bot_chats.star",
   "bot_chats.settings",
   "bot_chats.stop",
@@ -280,6 +283,7 @@ export const READING_METHODS: ReadonlySet<string> = new Set([
   "bot_chats.search",
   "bot_chats.results",
   // Says which chat is on the screen now. It is stored nowhere, and is said again soon.
+  "bot_chats.live",
   "bot_chats.looking",
   "skills.scan",
   "skills.sources.list",

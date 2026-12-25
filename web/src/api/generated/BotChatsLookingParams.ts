@@ -7,4 +7,8 @@ import type { TaskId } from "./TaskId";
  * (API level 74). Send it when it opens, about every 25 seconds while it is in front, and without
  * `task_id` when it is not any more. It is kept for a minute and stored nowhere.
  */
-export type BotChatsLookingParams = { company_id: CompanyId, task_id?: TaskId, };
+export type BotChatsLookingParams = { 
+/**
+ * Subscribe this connection to bot_chat.delta while looking (level 76).
+ */
+live?: boolean, company_id: CompanyId, task_id?: TaskId, };

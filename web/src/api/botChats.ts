@@ -1,12 +1,16 @@
-import { useCallback, useEffect } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import type { QueryClient } from "@tanstack/react-query";
 import { queryKeys, takeStaleBots } from "./events";
 import { useApi } from "./provider";
-import { hasBotChats, hasChatWork } from "./serverInfo";
+import { hasBotChats, hasChatWork, hasChatParity } from "./serverInfo";
 import type {
   AgentId,
   BotChatsBringParams,
+  BotChatsClearParams,
+  BotChatsMakeTaskParams,
+  BotChatsOptionsParams,
+  RunId,
   BotChatsContinueAsWorkParams,
   BotChatsCreateThreadParams,
   BotChatsListResult,
@@ -518,6 +522,7 @@ const LOOKING_MS = 25_000;
  */
 export function useLooking(companyId: CompanyId, taskId: TaskId, looking: boolean) {
   const { client, connection } = useApi();
+  const live = hasChatParity(connection.server);
   const can = connection.state === "connected" && hasChatWork(connection.server);
   useEffect(() => {
     if (!can || !looking) return;
@@ -526,7 +531,7 @@ export function useLooking(companyId: CompanyId, taskId: TaskId, looking: boolea
       if (!here && !told) return;
       told = here;
       // Without an answer he gets a notification too many, and that is all.
-      client.rpc("bot_chats.looking", { company_id: companyId, ...(here ? { task_id: taskId } : {}) }).catch(() => {});
+      client.rpc("bot_chats.looking", { company_id: companyId, ...(here ? { task_id: taskId, ...(live ? { live } : {}) } : {}) }).catch(() => {});
     };
     const look = () => tell(document.visibilityState === "visible");
     look();
@@ -537,7 +542,7 @@ export function useLooking(companyId: CompanyId, taskId: TaskId, looking: boolea
       document.removeEventListener("visibilitychange", look);
       tell(false);
     };
-  }, [can, client, companyId, looking, taskId]);
+  }, [can, client, companyId, looking, taskId, live]);
 }
 
 /**
@@ -554,4 +559,86 @@ export function useBringOver() {
       reload(queryClient, company_id, entry.task_id);
     },
   });
+}
+
+/** Change tool or Answer only here. Show a notice when model_cleared is true. */
+export function useChatOptions() {
+  return useChatCall(
+    (client, params: BotChatsOptionsParams) => client.rpc("bot_chats.options", params),
+    (r) => r.chat,
+  );
+}
+
+export function useClearChat() {
+  const { client } = useApi();
+  const cache = useQueryClient();
+  return useMutation({
+    mutationFn: (params: BotChatsClearParams) => client.rpc("bot_chats.clear", params),
+    onSuccess: (_, { company_id, task_id }) => {
+      cache.setQueryData<BotEntriesPage>(queryKeys.botChat(company_id, task_id), (page) =>
+        page && { ...page, entries: [], has_before: false, has_after: false },
+      );
+      void cache.invalidateQueries({ queryKey: queryKeys.botResultsAll(company_id) });
+      void cache.invalidateQueries({ queryKey: ["bot-search", company_id] });
+      reload(cache, company_id, task_id);
+    },
+  });
+}
+
+export function useMakeChatTask() {
+  const { client } = useApi();
+  return useMutation({
+    mutationFn: (params: BotChatsMakeTaskParams) => client.rpc("bot_chats.make_task", params),
+  });
+}
+
+/** Pair with useLooking. On opening, reconnect or a gap, read from the last known byte. */
+export function useLiveReply(companyId: CompanyId, taskId: TaskId, runId?: RunId) {
+  const { client, connection } = useApi();
+  const [reply, show] = useState<{ runId: RunId; text: string }>();
+  const can = connection.state === "connected" && hasChatParity(connection.server);
+  useEffect(() => {
+    if (!can || !runId) return;
+    let closed = false;
+    let text = "";
+    let offset = 0;
+    let reading = false;
+    let wanted = 0;
+    async function read(id: RunId) {
+      if (reading) return;
+      reading = true;
+      try {
+        while (!closed) {
+          const part = await client.rpc("bot_chats.live", {
+            company_id: companyId, task_id: taskId, run_id: id, offset,
+          });
+          if (closed || part.seq <= offset) break;
+          offset = part.seq;
+          text += part.text;
+          show({ runId: id, text });
+          if (!part.more && offset >= wanted) break;
+        }
+      } catch {
+        // The finished entry replaces the stream when the run ends.
+      } finally {
+        reading = false;
+      }
+    }
+    const off = client.onEvent((frame) => {
+      if (frame.company_id !== companyId || frame.event !== "bot_chat.delta") return;
+      const d = frame.data;
+      if (d.task_id !== taskId || d.run_id !== runId || d.seq <= offset) return;
+      wanted = d.seq;
+      if (reading || offset + new TextEncoder().encode(d.text).length !== d.seq) {
+        void read(runId);
+        return;
+      }
+      offset = d.seq;
+      text += d.text;
+      show({ runId, text });
+    });
+    void read(runId);
+    return () => { closed = true; off(); };
+  }, [can, client, companyId, taskId, runId]);
+  return runId && reply?.runId === runId ? reply.text : "";
 }

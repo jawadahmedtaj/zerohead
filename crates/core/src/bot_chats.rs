@@ -659,6 +659,13 @@ pub struct BotConversation {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub closed: Option<ChatClosed>,
     pub model: BotChatModel,
+    /// The tool chosen just for this chat. Otherwise use the bot's tool.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub adapter_override: Option<AdapterKind>,
+    /// Only read memory and the files sent here. New threads inherit this choice.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[ts(as = "Option<bool>")]
+    pub answer_only: bool,
     /// The reply being written. Its words come with `run.event`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reply: Option<BotRun>,
@@ -920,7 +927,7 @@ pub struct BotChatsSendParams {
     pub generation: i64,
     /// Made once for each message. The same key again gives the same answer and sends nothing.
     pub key: String,
-    /// At most 64,000 characters. A longer one is refused.
+    /// Up to 64,000 characters. May be empty with staged company uploads.
     pub body: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reply_to_seq: Option<i64>,
@@ -1120,7 +1127,7 @@ pub struct BotChatsStartFreshResult {
 }
 
 /// Where a new thread starts. The place is fixed when the thread is made.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, TS)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, TS)]
 #[serde(rename_all = "snake_case", tag = "at")]
 #[ts(export)]
 pub enum ThreadFrom {
@@ -1131,6 +1138,8 @@ pub enum ThreadFrom {
     Entry { seq: i64 },
     /// Nothing of the main chat.
     Nothing,
+    /// The owner chose an old chat of this company or an independent one.
+    OldChat { chat_id: StandaloneChatId },
 }
 
 /// A new thread is empty and starts nothing. Its summary is made with the first message.
@@ -1245,6 +1254,10 @@ pub struct BotChatsContinueAsWorkParams {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[ts(export, optional_fields)]
 pub struct BotChatsLookingParams {
+    /// Subscribe this connection to bot_chat.delta while looking (level 76).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[ts(as = "Option<bool>")]
+    pub live: bool,
     pub company_id: CompanyId,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub task_id: Option<TaskId>,
@@ -1442,4 +1455,79 @@ mod tests {
         facts.held = false;
         assert_eq!(BotState::of(facts), BotState::Idle);
     }
+}
+
+/// Change just the fields supplied, for this conversation only.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export, optional_fields)]
+pub struct BotChatsOptionsParams {
+    pub company_id: CompanyId,
+    pub task_id: TaskId,
+    /// Null restores the bot's tool. Use set_model for model and thinking level.
+    #[serde(
+        default,
+        deserialize_with = "crate::rpc::patch",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[ts(optional = nullable, as = "Option<AdapterKind>")]
+    pub adapter_override: Option<Option<AdapterKind>>,
+    /// Applies from the next reply. Stop a running reply first.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub answer_only: Option<bool>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct BotChatsOptionsResult {
+    pub chat: BotConversation,
+    /// Tell the owner when a change of tool left the old model behind.
+    pub model_cleared: bool,
+}
+
+/// Delete the messages and files, keeping the conversation and its spending.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct BotChatsClearParams {
+    pub company_id: CompanyId,
+    pub task_id: TaskId,
+    /// The generation on screen when the owner confirmed.
+    pub generation: i64,
+    /// Must be true. A stale confirmation cannot clear the next generation.
+    pub confirm: bool,
+}
+
+/// Make one unassigned Workspace task from the quoted words of one entry.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct BotChatsMakeTaskParams {
+    pub company_id: CompanyId,
+    pub task_id: TaskId,
+    /// Entry number in this chat.
+    pub seq: i64,
+    /// One key per press. Reuse it if the response was lost.
+    pub key: String,
+}
+
+/// Read a reply so far, on opening the chat or after a gap.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export, optional_fields)]
+pub struct BotChatsLiveParams {
+    pub company_id: CompanyId,
+    pub task_id: TaskId,
+    /// The run in chat.reply.
+    pub run_id: RunId,
+    /// UTF-8 byte position from the last chunk, initially zero.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub offset: Option<u64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct BotChatsLiveResult {
+    /// Append at the requested offset.
+    pub text: String,
+    /// Next byte position. Discard deltas already included.
+    pub seq: u64,
+    /// Ask again at seq while true.
+    pub more: bool,
 }

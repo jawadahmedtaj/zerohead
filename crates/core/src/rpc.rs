@@ -142,7 +142,7 @@ impl RpcError {
 }
 
 /// Every method name, in the order of the design's table.
-pub const METHODS: [&str; 264] = [
+pub const METHODS: [&str; 268] = [
     "auth.login",
     "events.subscribe",
     "events.unsubscribe",
@@ -339,6 +339,10 @@ pub const METHODS: [&str; 264] = [
     "bot_chats.retry_work",
     "bot_chats.dismiss_result",
     "bot_chats.continue_as_work",
+    "bot_chats.options",
+    "bot_chats.make_task",
+    "bot_chats.clear",
+    "bot_chats.live",
     "bot_chats.looking",
     "skills.scan",
     "skills.import",
@@ -2019,6 +2023,14 @@ pub struct Methods {
     #[ts(rename = "bot_chats.continue_as_work")]
     pub bot_chats_continue_as_work:
         MethodDef<crate::BotChatsContinueAsWorkParams, crate::BotChatResult>,
+    #[ts(rename = "bot_chats.options")]
+    pub bot_chats_options: MethodDef<crate::BotChatsOptionsParams, crate::BotChatsOptionsResult>,
+    #[ts(rename = "bot_chats.make_task")]
+    pub bot_chats_make_task: MethodDef<crate::BotChatsMakeTaskParams, TaskResult>,
+    #[ts(rename = "bot_chats.clear")]
+    pub bot_chats_clear: MethodDef<crate::BotChatsClearParams, crate::BotChatResult>,
+    #[ts(rename = "bot_chats.live")]
+    pub bot_chats_live: MethodDef<crate::BotChatsLiveParams, crate::BotChatsLiveResult>,
     #[ts(rename = "bot_chats.looking")]
     pub bot_chats_looking: MethodDef<crate::BotChatsLookingParams, Empty>,
     #[ts(rename = "skills.run_context")]
@@ -2117,7 +2129,7 @@ pub struct Methods {
     #[ts(rename = "operator.cancel")]
     pub operator_cancel: MethodDef<OperatorCancelParams, Empty>,
     #[ts(rename = "operator.promote")]
-    pub operator_promote: MethodDef<OperatorPromoteParams, StandaloneChatSummary>,
+    pub operator_promote: MethodDef<OperatorPromoteParams, OperatorPromoteResult>,
     #[ts(rename = "standalone_chat.list")]
     pub standalone_chat_list: MethodDef<StandaloneChatListParams, StandaloneChatListResult>,
     #[ts(rename = "standalone_chat.get")]
