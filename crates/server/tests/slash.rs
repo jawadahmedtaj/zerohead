@@ -2498,25 +2498,35 @@ async fn chat_commands_affect_only_this_conversation_and_both_skill_surfaces_run
         .await["chat"]["task_id"]
         .clone();
     let say = |generation: i64, body: &str| json!({"company_id":id,"task_id":task,"generation":generation,"key":body,"body":body});
+    let mut ctx = json!({"surface":"assistants","company_id":id,"agent_id":bot});
+    let catalog = c.ok("slash.catalog", ctx.clone()).await;
+    let clear: Vec<_> = catalog["entries"].as_array().unwrap().iter().filter(|e| e["name"]=="clear").collect();
+    assert_eq!(clear.len(),1);
+    assert_eq!(clear[0]["description"], "Delete the messages of this chat");
+    ctx["task_id"] = task.clone();
+    assert_eq!(run(&mut c,&ctx,"/clear").await["notice"], "There are no messages to delete.");
     let model = c.ok("bot_chats.send", say(1, "/model opus")).await;
     assert_eq!(model["chat"]["model"]["model"], "opus");
     let effort = c.ok("bot_chats.send", say(1, "/effort high")).await;
     assert_eq!(effort["chat"]["model"]["effort"], "high");
     c.ok("bot_chats.send", say(1, "/cost")).await;
+    let get = json!({"company_id":id,"task_id":task});
+    let before = c.ok("bot_chats.entries",get.clone()).await;
+    let notice = run(&mut c, &ctx, "/clear").await;
+    let refused = c.call("bot_chats.send",say(1,"/clear")).await.unwrap_err();
+    assert!(refused.message.contains("ask you first"));
+    assert_eq!(notice["notice"],refused.message);
+    assert_eq!(c.ok("bot_chats.entries",get).await,before);
     assert_eq!(
-        c.ok("bot_chats.send", say(1, "/clear")).await["chat"]["generation"],
+        c.ok("bot_chats.send", say(1, "/new")).await["chat"]["generation"],
         2
-    );
-    assert_eq!(
-        c.ok("bot_chats.send", say(2, "/new")).await["chat"]["generation"],
-        3
     );
     let mut specs = specs.unwrap();
     assert!(specs.try_recv().is_err());
     for surface in ["chat", "assistants"] {
         let slug = format!("review-{surface}");
         c.ok("skills.save",json!({"company_id":id,"path":format!("skills/{slug}.md"),"frontmatter":{"name":slug,"surfaces":[surface]},"body":"zqplaybook"})).await;
-        c.ok("bot_chats.send", say(3, &format!("/{slug}"))).await;
+        c.ok("bot_chats.send", say(2, &format!("/{slug}"))).await;
         let spec = common::next_run(&mut specs).await;
         assert!(spec.prompt.contains("zqplaybook"));
         c.ok("bot_chats.stop", json!({"company_id":id,"task_id":task}))

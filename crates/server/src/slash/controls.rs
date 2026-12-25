@@ -49,7 +49,7 @@ fn canonical(name: &str) -> &str {
         .map_or(name, |(cmd, _, _)| *cmd)
 }
 
-pub(super) fn entries(surface: SlashSurface) -> Vec<SlashEntry> {
+pub(super) fn entries(surface: SlashSurface, bots: bool) -> Vec<SlashEntry> {
     let mut entries = Vec::new();
     for &(cmd, aliases, description) in COMMANDS {
         let supported = match surface {
@@ -64,6 +64,12 @@ pub(super) fn entries(surface: SlashSurface) -> Vec<SlashEntry> {
             continue;
         }
         for name in std::iter::once(cmd).chain(aliases.iter().copied()) {
+            if bots && name == "clear" {
+                let mut clear = basic(name, SlashKind::SessionCommand, SlashExecutionMode::ControlPlane);
+                clear.description = "Delete the messages of this chat".into();
+                entries.push(clear);
+                continue;
+            }
             let kind = if matches!(cmd, "model" | "effort" | "mode" | "harness") {
                 SlashKind::ModelCommand
             } else {
@@ -329,17 +335,38 @@ fn format_skills_list(state: &AppState, ctx: &Context, filter: &str) -> Outcome<
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ChatCommand {
     New,
+    Clear,
     Compact,
     Stop,
 }
 
 /// The command a message to a bot is, when it is one of its own.
 pub(crate) fn chat_command(body: &str) -> Option<ChatCommand> {
-    match canonical(body.trim().strip_prefix('/')?) {
+    let name = body.trim().strip_prefix('/')?;
+    if name == "clear" {
+        return Some(ChatCommand::Clear);
+    }
+    match canonical(name) {
         "new" => Some(ChatCommand::New),
         "compact" => Some(ChatCommand::Compact),
         "stop" => Some(ChatCommand::Stop),
         _ => None,
+    }
+}
+
+/// A slash command carries no confirmation. Only bot_chats.clear can delete messages.
+pub(crate) fn clear_notice(db: &zerohead_store::CompanyDb, task: &TaskId) -> Outcome<&'static str> {
+    use zerohead_store::ChatCursor;
+    let mut cursor = ChatCursor::Newest;
+    loop {
+        let page = db.chat_entries(task, cursor, 32)?;
+        if page.entries.iter().any(|e| e.kind != zerohead_core::BotEntryKind::Reset) {
+            return Ok("The app must ask you first before deleting the messages of this chat.");
+        }
+        match page.entries.first() {
+            Some(first) if page.has_before => cursor = ChatCursor::Before(first.seq),
+            _ => return Ok("There are no messages to delete."),
+        }
     }
 }
 
@@ -359,6 +386,7 @@ fn in_bot_chat(state: &AppState, ctx: &Context, command: ChatCommand) -> Outcome
         _ => return Err(RpcError::invalid("Choose a bot first.").into()),
     };
     let body = match command {
+        ChatCommand::Clear => return Ok(plain_notice(clear_notice(&db, &chat)?.into())),
         ChatCommand::New => "/new",
         ChatCommand::Compact => "/compact",
         ChatCommand::Stop => "/stop",
@@ -402,6 +430,9 @@ pub(super) fn resolve(
         return Err(RpcError::invalid("This command takes no arguments.").into());
     }
 
+    if name == "clear" && ctx.bots {
+        return in_bot_chat(state, ctx, ChatCommand::Clear);
+    }
     match cmd {
         "skills" => {
             let text = format_skills_list(state, ctx, args)?;

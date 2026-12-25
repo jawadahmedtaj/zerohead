@@ -513,6 +513,11 @@ fn long_refused_text_is_kept_and_held_enter_does_not_resend() {
 
 #[test]
 fn commands_are_ordered_messages_except_for_confirmed_deletion() {
+    let mut empty = current(json!({}), vec![]);
+    key(&mut empty, 'c');
+    empty.paste("/clear");
+    assert_eq!(enter(&mut empty), []);
+    assert!(see(&empty).contains("There are no messages to delete."));
     for command in ["/compact", "/new", "/cost"] {
         let mut app = current(json!({}), vec![]);
         key(&mut app, 'c');
