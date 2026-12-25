@@ -1054,10 +1054,11 @@ pub(super) fn bring_in(
 
 /// Whether this is work whose result went back, or that nobody waits for any more. Opening it again
 /// leaves a line and wakes nobody (`plan/51` §5). The owner can write to the task, or try it again
-/// from its card.
-pub(super) fn is_settled(conn: &Connection, task: &TaskId) -> Result<bool> {
-    Ok(of_task(conn, task)?
-        .is_some_and(|work| matches!(work.state, State::Released | State::Dismissed)))
+/// from its card. Given to another agent it is ordinary work of that one.
+pub(super) fn is_settled(conn: &Connection, task: &TaskId, assignee: &AgentId) -> Result<bool> {
+    Ok(of_task(conn, task)?.is_some_and(|work| {
+        work.agent == *assignee && matches!(work.state, State::Released | State::Dismissed)
+    }))
 }
 
 /// A task was opened again after it was closed. While its result is still here, a new try begins

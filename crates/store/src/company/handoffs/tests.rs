@@ -985,3 +985,21 @@ fn a_reply_that_started_something_is_not_given_to_another_tool() {
         .unwrap();
     assert!(c.waiting().contains(&Some(c.main.clone())));
 }
+
+#[test]
+fn work_given_to_another_agent_is_opened_again_as_any_task() {
+    let c = company();
+    let party = c.threads(&["Party"]).remove(0);
+    let bo = c.db.create_agent(new_agent("Bo", None)).unwrap().id;
+    let patch = TaskPatch {
+        assignee_agent_id: Some(Some(bo)),
+        ..TaskPatch::default()
+    };
+    c.db.update_task_with_side_effects(&party.task.id, patch, &Actor::User)
+        .unwrap();
+    c.db.dismiss_result(&c.work(&party).id.unwrap()).unwrap();
+    c.run(&party.task.id, DONE, "Booked");
+    assert!(c.waiting().is_empty());
+    set(&c, &party.task.id, TaskStatus::Todo);
+    assert_eq!(c.waiting(), [Some(party.task.id.clone())]);
+}
