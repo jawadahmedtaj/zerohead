@@ -206,6 +206,49 @@ fn what_was_asked_in_one_reply_stands_together() {
 }
 
 #[test]
+fn the_question_before_a_line_is_said_once_and_keeps_no_group_apart() {
+    let request = |seq: i64, id: &str| {
+        entry(
+            MAIN,
+            seq,
+            "request",
+            "",
+            json!({"approval_id": format!("ap-{id}"), "approval": {
+                "id": format!("ap-{id}"), "kind": "ask_bot", "title": "Ada wants to ask Bo",
+                "details": "", "agent_id": "ada", "run_id": "r", "task_id": MAIN,
+                "blocked_task": false, "status": "pending", "decided_by": null, "decided_at": null,
+                "reason": null, "created_at": NOW, "updated_at": NOW,
+                "ask": {"handoff_id": format!("{id}:1"), "bot_id": "bo", "bot_name": "Bo",
+                    "brief": "Check the prices", "reply": "result", "because": "low_trust",
+                    "can_always": false},
+            }}),
+        )
+    };
+    let line = |seq: i64, id: &str| {
+        let ask = asked(
+            &format!("{id}:1"),
+            json!({"state": "asking", "approval_id": format!("ap-{id}"), "task": null}),
+        );
+        entry(MAIN, seq, "handoff", "", json!({"handoff": ask}))
+    };
+    let mut app = talking(
+        main_chat(4, json!({})),
+        vec![
+            request(1, "h1"),
+            line(2, "h1"),
+            request(3, "h2"),
+            line(4, "h2"),
+        ],
+        false,
+    );
+    app.api_level = crate::handoffs::HANDOFFS_API_LEVEL;
+    app.company_data.agents = vec![agent("ada", "Ada"), agent("bo", "Bo")];
+    let seen = said(&app);
+    assert!(seen.contains("Ada asked 2 bots · 2 wait on you"), "{seen}");
+    assert_eq!(seen.matches("wants to ask Bo").count(), 2, "{seen}");
+}
+
+#[test]
 fn what_came_back_says_from_whom_and_what_it_cost() {
     let ask = asked("h1:1", json!({"state": "done", "cost_e7": 200_000}));
     let mut app = talking(

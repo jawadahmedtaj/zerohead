@@ -20,6 +20,7 @@ import { botRun, type Failure, type FakeBotChats } from "./botChats";
 
 type Params = Record<string, unknown>;
 const FIRST = 6_000;
+const BRIEF = "Check the price on every page of our site against the price list.\n\nDon’t change the site.";
 
 export const wireAsk = (id: string, extra: Partial<BotAsk> = {}): BotAsk => ({
   id: `${id}:1`,
@@ -92,7 +93,7 @@ export class FakeHandoffs {
   ask(ask: BotAsk, view: Partial<Omit<HandoffView, "handoff">> = {}): BotAsk {
     this.views.set(ask.id, {
       handoff: ask,
-      brief: "Check the price on every page of our site against the price list.\n\nDon’t change the site.",
+      brief: BRIEF,
       files: [],
       above: [{ by: { is: "owner" }, bot: ask.asked_by, task: { id: this.chatOf(ask.asked_by), number: 1, title: "Chat", kind: "chat", status: "in_progress" } }],
       runs: ask.task ? [botRun("run-bo", { status: "running", purpose: undefined, finished_at: undefined, cost_e7: undefined })] : [],
@@ -106,19 +107,21 @@ export class FakeHandoffs {
   /** Before it is sent the owner is asked. The request stands in the chat, in Needs you and on Approvals. */
   question(id: string, over: Partial<NonNullable<Approval["ask"]>> = {}, extra: Partial<BotAsk> = {}): Approval {
     const approval_id = `ap-${id}`;
-    const ask = this.ask(wireAsk(id, { state: "asking", task: undefined, approval_id, ...extra }));
-    const view = this.views.get(ask.id)!;
+    const line = wireAsk(id, { state: "asking", task: undefined, approval_id, ...extra });
     const approval = wireApproval(approval_id, {
       kind: "ask_bot",
       title: "Ada wants to ask Bo",
-      agent_id: ask.asked_by,
+      agent_id: line.asked_by,
       run_id: "run-ada",
-      task_id: this.chatOf(ask.asked_by),
+      task_id: this.chatOf(line.asked_by),
       ask: {
-        handoff_id: ask.id, bot_id: ask.bot, bot_name: this.chats.bots.get(ask.bot)?.name ?? "Bo", brief: view.brief, reply: "result",
+        handoff_id: line.id, bot_id: line.bot, bot_name: this.chats.bots.get(line.bot)?.name ?? "Bo", brief: BRIEF, reply: "result",
         because: "other_team", can_always: true, ...over,
       },
     });
+    // The computer writes the request first, and the line that it was asked right after it.
+    this.chats.add(this.chatOf(line.asked_by), "request", { approval_id, approval });
+    this.ask(line);
     this.request(approval);
     return approval;
   }

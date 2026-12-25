@@ -165,9 +165,32 @@ export function askGrouper(): (mapped: readonly ChatEntry[]) => ChatEntry[] {
   };
 }
 
-/** The entry that stands for a place, when that was put in a group. */
+/** The ID without its try. */
+const askOfId = (id: string) => id.split(":")[0];
+
+/**
+ * The computer writes the question whether one bot may ask another as a request of its own, right
+ * before the line that says it was asked. That line and the card under it say it already, and
+ * between two lines it would keep them out of one group. The same list again when there is none.
+ */
+export function withoutQuestions(entries: readonly BotEntry[]): readonly BotEntry[] {
+  const lines = entries.flatMap(({ handoff }) => (handoff ? [handoff] : []));
+  if (lines.length === 0) return entries;
+  const asked = new Set(lines.map(({ id }) => askOfId(id)));
+  const waiting = new Set(lines.map(({ approval_id }) => approval_id));
+  const kept = entries.filter(
+    ({ kind, approval, approval_id }) =>
+      kind !== "request" ||
+      !(approval?.ask ? asked.has(askOfId(approval.ask.handoff_id)) : approval_id !== undefined && waiting.has(approval_id)),
+  );
+  return kept.length === entries.length ? entries : kept;
+}
+
+/** The entry that stands for a place: its group, or the line after a question that is not drawn. */
 export function drawnSeq(entries: readonly ChatEntry[], seq: number): number {
-  return entries.find((entry) => entry.kind === "handoff" && entry.seqs?.includes(seq))?.seq ?? seq;
+  const line = (at: number) => entries.find((entry) => entry.seq === at || (entry.kind === "handoff" && entry.seqs?.includes(at)));
+  const next = line(seq + 1);
+  return (line(seq) ?? (next?.kind === "handoff" ? next : undefined))?.seq ?? seq;
 }
 
 /** Who asked whom above it. `link` leads to the chat, the task or the work it was said in. */
@@ -225,6 +248,7 @@ const WHY = {
   on_its_own: (): string => "One of the two works on its own, so you are asked.",
   // Said by the card itself, with what it means.
   program: (): undefined => undefined,
+  low_trust: (asker: string): string => `${asker} has low trust, so you are asked every time. Read what it wants to send.`,
 };
 
 /** What the owner is asked, for its card. Null for every other approval. */
@@ -237,10 +261,12 @@ export function askQuestion(
   if (!ask) return null;
   const bot = agentsById?.get(ask.bot_id);
   const name = bot?.name ?? ask.bot_name;
+  // Low trust is said first, and the bot that would get it can still be the owner's own program.
+  const program = ask.because === "program" || bot?.adapter === "process" || bot?.adapter === "http";
   return {
     asker,
     bot: name,
-    kind: ask.because !== "program" ? "bot" : bot?.adapter === "http" ? "service" : "script",
+    kind: !program || ask.because === "other_team" || ask.because === "on_its_own" ? "bot" : bot?.adapter === "http" ? "service" : "script",
     always: ask.can_always,
     why: WHY[ask.because](asker, name),
     brief: ask.brief,

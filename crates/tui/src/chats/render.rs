@@ -1213,13 +1213,18 @@ fn blocks(
     }
     let mut before: Option<&BotEntry> = None;
     // What was asked of several bots in one reply comes right after another, and stands together.
+    let shown: Vec<&BotEntry> = open
+        .entries
+        .iter()
+        .filter(|entry| !facts.handoffs() || !chats.is_question_of_a_line(entry))
+        .collect();
     let asked = |at: usize| {
-        open.entries
+        shown
             .get(at)
             .filter(|entry| facts.handoffs() && entry.kind == BotEntryKind::Handoff)
             .and_then(|entry| entry.handoff.as_deref())
     };
-    for (at, entry) in open.entries.iter().enumerate() {
+    for (at, entry) in shown.iter().copied().enumerate() {
         let mut lead = Vec::new();
         let mut lines = entry_lines(app, open, entry, &name, facts, width, palette, laid);
         let goes_on = at > 0 && asked(at).is_some() && asked(at - 1).is_some();

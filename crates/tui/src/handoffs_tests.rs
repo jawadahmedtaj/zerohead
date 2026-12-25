@@ -283,6 +283,28 @@ fn there_is_no_always_where_he_is_asked_every_time() {
 }
 
 #[test]
+fn a_bot_with_low_trust_is_read_whole_and_never_always_allowed() {
+    let mut app = app(vec![question(
+        json!({"because": "low_trust", "can_always": false}),
+    )]);
+    open_dialog(&mut app);
+    let seen = see(&app);
+    for words in [
+        "Ada has low trust, so you are asked every time.",
+        "Check the prices.",
+        "Don’t change the site.",
+        "A list is there.",
+        "prices.png",
+        "Allow once",
+    ] {
+        assert!(seen.contains(words), "{words}\n{seen}");
+    }
+    assert!(!seen.contains("Always"), "{seen}");
+    hand(&mut app, KeyCode::Tab);
+    assert_eq!(hand(&mut app, KeyCode::Enter), [decide(AskDecision::Once)]);
+}
+
+#[test]
 fn an_answer_in_another_place_settles_the_dialog() {
     let mut app = app(vec![question(json!({}))]);
     open_dialog(&mut app);

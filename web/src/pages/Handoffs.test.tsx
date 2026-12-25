@@ -248,6 +248,20 @@ describe("whether one bot may ask another", () => {
     expect(within(question).getByText(/Bo is your own script\. zerohead does not see/)).toBeInTheDocument();
   });
 
+  it("shows a bot with low trust with every word before the press, and no Always", async () => {
+    fake.question("h1", { because: "low_trust", can_always: false, done_when: "A list is there.", files: ["prices.pdf"] });
+    await open("/chats/ada");
+    const question = await card();
+    expect(within(question).getByText("Ada has low trust, so you are asked every time. Read what it wants to send.")).toBeInTheDocument();
+    for (const words of [/Check the price on every page/, "A list is there.", "prices.pdf"]) {
+      expect(within(question).getByText(words)).toBeInTheDocument();
+    }
+    expect(within(question).getAllByRole("button").map((button) => button.textContent)).toEqual(["Allow once", "No"]);
+    await userEvent.click(within(question).getByRole("button", { name: "Allow once" }));
+    await waitFor(() => expect(asked("handoffs.decide")).toEqual([{ company_id: "comp-1", approval_id: "ap-h1", decision: "once" }]));
+    expect(asked("approvals.decide")).toEqual([]);
+  });
+
   it("stands on the task it was asked in", async () => {
     const question = fake.question("h1");
     question.task_id = "task-h1";

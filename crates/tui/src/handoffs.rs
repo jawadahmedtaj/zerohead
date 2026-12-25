@@ -494,8 +494,8 @@ pub struct AskDialog {
     pub company_id: CompanyId,
     pub approval: Approval,
     pub asker: String,
-    /// The bot that would be asked is the owner's own web service, and not a script.
-    service: bool,
+    /// Of the bot that would be asked: it can be the owner's own script or web service.
+    adapter: Option<AdapterKind>,
     at: usize,
     busy: bool,
     /// Enter and Space are still the press that sent.
@@ -517,7 +517,7 @@ impl AskDialog {
             company_id,
             approval,
             asker,
-            service: adapter == Some(AdapterKind::Http),
+            adapter,
             at: 0,
             busy: false,
             held,
@@ -601,6 +601,17 @@ impl AskDialog {
         }
     }
 
+    fn program_words(&self, bot: &str) -> String {
+        let what = if self.adapter == Some(AdapterKind::Http) {
+            "web service"
+        } else {
+            "script"
+        };
+        format!(
+            "{bot} is your own {what}. zerohead does not see what it does with this, so you are asked every time."
+        )
+    }
+
     fn body(&self, width: usize, palette: &Palette) -> Vec<Line<'static>> {
         let Some(ask) = &self.approval.ask else {
             return Vec::new();
@@ -620,16 +631,18 @@ impl AskDialog {
                 format!("{bot} is not in the team of {asker}, so you are asked.")
             }
             AskBecause::OnItsOwn => "One of the two works on its own, so you are asked.".into(),
-            AskBecause::Program => format!(
-                "{bot} is your own {}. zerohead does not see what it does with this, so you are asked every time.",
-                if self.service {
-                    "web service"
-                } else {
-                    "script"
-                }
+            AskBecause::LowTrust => format!(
+                "{asker} has low trust, so you are asked every time. Read what it wants to send."
             ),
+            AskBecause::Program => self.program_words(&bot),
         };
         lines.extend(wrapped(&why, width, palette));
+        // Low trust is said first, and the words can still go to a program of his.
+        if ask.because == AskBecause::LowTrust
+            && matches!(self.adapter, Some(AdapterKind::Http | AdapterKind::Process))
+        {
+            lines.extend(wrapped(&self.program_words(&bot), width, palette));
+        }
         lines.push(Line::raw(""));
         lines.push(muted_line(
             fit(&format!("{bot} would get exactly this:"), width),
@@ -1003,7 +1016,7 @@ pub(crate) fn draw_rules(
     lines.push(Line::raw(""));
     say(
         lines,
-        "You are always asked before work goes to your own script or web service, and for an agent that works on its own. Whatever you choose, an outside action through zerohead in such work waits for your approval.",
+        "You are always asked before work goes to your own script or web service, when an agent with low trust asks, and for an agent that works on its own. Whatever you choose, an outside action through zerohead in such work waits for your approval.",
     );
     lines.push(Line::raw(""));
     lines.push(bold(

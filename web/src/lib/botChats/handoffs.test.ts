@@ -20,6 +20,7 @@ import {
   outsideAnswer,
   returnedEntry,
   stopReach,
+  withoutQuestions,
 } from "./handoffs";
 
 const NOW = new Date(2026, 11, 24, 9, 42).getTime();
@@ -114,6 +115,29 @@ describe("the entries of the chat", () => {
     expect(group(map([...wire, handoff(6)], facts)).at(-1)).toMatchObject({ seqs: [5, 6] });
   });
 
+  it("leaves out the question before each line, which would keep them apart", () => {
+    const question = (seq: number, id: string, status: "pending" | "approved" = "pending") =>
+      botEntry(seq, "request", {
+        approval_id: `a-${id}`,
+        approval: wireApproval(`a-${id}`, {
+          kind: "ask_bot", agent_id: "ada", status,
+          ask: { handoff_id: `${id}:1`, bot_id: "bo", bot_name: "Bo", brief: "Look", reply: "result", because: "low_trust", can_always: false },
+        }),
+      });
+    const other = botEntry(6, "request", { approval_id: "b", approval: wireApproval("b") });
+    const wire = [question(1, "h2", "approved"), handoff(2), question(3, "h4"), handoff(4, { state: "asking", approval_id: "a-h4" }), other];
+    const kept = withoutQuestions(wire);
+    expect(kept.map(({ seq }) => seq)).toEqual([2, 4, 6]);
+    const out = askGrouper()(entryMapper()(kept, facts));
+    expect(out[0]).toMatchObject({ kind: "handoff", seqs: [2, 4] });
+    // A link to the question leads to the line that has its card.
+    expect([1, 3].map((seq) => drawnSeq(out, seq))).toEqual([4, 4]);
+    // One without its line stays, and a list without any is the same one.
+    expect(withoutQuestions([question(1, "gone"), handoff(2)])).toHaveLength(2);
+    const plain = [handoff(2), other];
+    expect(withoutQuestions(plain)).toBe(plain);
+  });
+
   it("leaves the hand-offs of an older computer as they are", () => {
     const old: ChatEntry[] = [1, 2].map((seq) => ({ seq, created_at: 0, kind: "handoff", task_id: `${seq}`, bot: "Bo", what: "Look", state: "done" }));
     expect(askGrouper()(old)).toEqual(old);
@@ -160,6 +184,7 @@ describe("what the owner is asked", () => {
     [{}, "bot", true, "Bo is not in the team of Ada, so you are asked."],
     [{ because: "on_its_own" }, "bot", true, "One of the two works on its own, so you are asked."],
     [{ because: "program", can_always: false }, "script", false, undefined],
+    [{ because: "low_trust", can_always: false }, "bot", false, "Ada has low trust, so you are asked every time. Read what it wants to send."],
   ])("%o", (over, kind, always, why) => {
     expect(askQuestion(question(over), "Ada")).toMatchObject({ kind, always, brief: "Look", files: [{ title: "prices.pdf" }] });
     expect(askQuestion(question(over), "Ada")?.why).toBe(why);
@@ -168,6 +193,8 @@ describe("what the owner is asked", () => {
   it("knows a web service, and nothing about any other approval", () => {
     const agents = new Map([["bo", { name: "Bo", adapter: "http" as const }]]);
     expect(askQuestion(question({ because: "program", can_always: false }), "Ada", agents)?.kind).toBe("service");
+    // Low trust is the reason, and that the words go to a web service is said too.
+    expect(askQuestion(question({ because: "low_trust", can_always: false }), "Ada", agents)).toMatchObject({ kind: "service", always: false });
     expect(askQuestion(wireApproval("a"), "Ada")).toBeNull();
   });
 

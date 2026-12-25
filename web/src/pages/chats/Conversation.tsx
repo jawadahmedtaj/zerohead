@@ -61,7 +61,7 @@ import { UiBlockStream } from "../../components/ui-blocks";
 import { fileOf, fileQuestions, textDiff, type FileQuestion } from "../../lib/botFiles";
 import { chatPath } from "../../lib/botChats/address";
 import { aroundMapper, closedHold, entryMapper, stillOut, type FileAsk, type NeedAsk } from "../../lib/botChats/entries";
-import { askGrouper, drawnSeq, nameIn } from "../../lib/botChats/handoffs";
+import { askGrouper, drawnSeq, nameIn, withoutQuestions } from "../../lib/botChats/handoffs";
 import { keptPlace } from "../../lib/botChats/kept";
 import { replySteps } from "../../lib/botChats/live";
 import type { Outbox } from "../../lib/botChats/outbox";
@@ -164,11 +164,13 @@ export function Conversation(props: ConversationProps) {
   const [mapEntries] = useState(entryMapper);
   const [mapAround] = useState(aroundMapper);
   const [group] = useState(askGrouper);
+  const canAsk = hasHandoffs(connection.server);
+  const lines = useMemo(() => (wire && canAsk ? withoutQuestions(wire) : wire), [canAsk, wire]);
   const mapped = useMemo(
-    () => (wire ? group(mapEntries(wire, { bot: name, now, names: props.names, threads, whole, ...(retry !== undefined ? { retry } : {}) })) : undefined),
+    () => (lines ? group(mapEntries(lines, { bot: name, now, names: props.names, threads, whole, ...(retry !== undefined ? { retry } : {}) })) : undefined),
     // `now` is only for a time that a waiting thread names, and that thread changes when it comes.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [group, mapEntries, wire, name, props.names, threads, whole, retry],
+    [group, mapEntries, lines, name, props.names, threads, whole, retry],
   );
 
   const reply = chat?.reply;
@@ -185,7 +187,6 @@ export function Conversation(props: ConversationProps) {
   const fileAsks = useMemo(() => suggestions(files, wire, isMain), [files, isMain, wire]);
 
   // What the bots it asked need from the owner stands here too. It is the same request as in Needs you.
-  const canAsk = hasHandoffs(connection.server);
   const asks = useMemo(() => (canAsk ? (wire ?? []).flatMap((entry) => (entry.kind === "handoff" && entry.handoff ? [entry.handoff] : [])) : []), [canAsk, wire]);
   const needs = useNeeds(companyId, asks, props.names, canAsk);
   const needAsks = useMemo<readonly NeedAsk[]>(
@@ -206,8 +207,8 @@ export function Conversation(props: ConversationProps) {
   const limitShown = chat?.wait?.why === "run_limit";
   const entries = useMemo(
     () =>
-      mapped && wire && chat
-        ? mapAround(mapped, wire, name, {
+      mapped && lines && chat
+        ? mapAround(mapped, lines, name, {
             asks: chat.asks,
             needs: needAsks,
             files: fileAsks,
@@ -218,7 +219,7 @@ export function Conversation(props: ConversationProps) {
             has_after: page.data!.has_after,
           })
         : undefined,
-    [chat, fileAsks, limitShown, live, mapAround, mapped, messages, name, needAsks, page.data, wire],
+    [chat, fileAsks, limitShown, lines, live, mapAround, mapped, messages, name, needAsks, page.data],
   );
 
   // ---- Where it is read ----

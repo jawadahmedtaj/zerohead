@@ -129,8 +129,8 @@ export function HandoffsCard({ settings, onRetry, nameOf, held = 0, onMode, onPa
             ))}
           </div>
           <p className="handoffs-small">
-            You are always asked before work goes to your own script or web service, and for an agent that works
-            on its own. Whatever you choose, an outside action through zerohead in such work waits for your
+            You are always asked before work goes to your own script or web service, when an agent with low trust
+            asks, and for an agent that works on its own. Whatever you choose, an outside action through zerohead in such work waits for your
             approval.
           </p>
 

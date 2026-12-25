@@ -9,7 +9,8 @@ use ratatui::Frame;
 use ratatui::layout::Rect;
 use ratatui::text::{Line, Span};
 use zerohead_core::{
-    BotAsk, Event, HandoffReply, HandoffState, HandoffView, InboxItem, RunId, TaskKind,
+    BotAsk, BotEntry, BotEntryKind, Event, HandoffReply, HandoffState, HandoffView, InboxItem,
+    RunId, TaskKind,
 };
 
 use super::asked_words::{
@@ -489,6 +490,29 @@ impl Chats {
         }
         keys.push("Esc Back".into());
         Some(keys.join("  "))
+    }
+
+    /// The computer writes the question whether one bot may ask another as a request of its own,
+    /// right before the line that it was asked. That line says it already.
+    pub(super) fn is_question_of_a_line(&self, entry: &BotEntry) -> bool {
+        if entry.kind != BotEntryKind::Request {
+            return false;
+        }
+        // The ID without its try.
+        let name = |id: &str| id.split(':').next().unwrap_or(id).to_owned();
+        let asked = entry
+            .approval
+            .as_ref()
+            .and_then(|approval| approval.ask.as_ref())
+            .map(|ask| name(&ask.handoff_id));
+        self.open
+            .iter()
+            .flat_map(|open| &open.entries)
+            .filter_map(|entry| entry.handoff.as_deref())
+            .any(|line| match &asked {
+                Some(asked) => *asked == name(&line.id),
+                None => entry.approval_id.is_some() && line.approval_id == entry.approval_id,
+            })
     }
 
     /// Requests that a line of this chat shows with its own way to answer.
