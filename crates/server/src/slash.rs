@@ -1,7 +1,7 @@
 //! Resolve names against current server-side visibility on every invocation. A dispatch
 //! describes one requested action. It never starts a run or grants a caller new tools.
 mod controls;
-pub(crate) use controls::{ChatCommand, chat_command, validate_model, is_control};
+pub(crate) use controls::{ChatCommand, chat_command, is_control, validate_model};
 
 use std::collections::HashSet;
 use std::path::Path;
@@ -88,7 +88,9 @@ impl Context {
         let agent = if let Some(id) = agent_id {
             let db = require_db()?;
             let agent = match &task {
-                Some(task) if bots && task.kind == zerohead_core::TaskKind::Chat => state.engine.chat_agent(db,&task.id)?,
+                Some(task) if bots && task.kind == zerohead_core::TaskKind::Chat => {
+                    state.engine.chat_agent(db, &task.id)?
+                }
                 _ => db.get_agent(&id)?,
             };
             if agent.archived_at.is_some() || agent.deleted_at.is_some() {
@@ -133,7 +135,10 @@ impl Context {
                 .chars()
                 .any(|c| c.is_whitespace() || c.is_control())
             && (meta.surfaces.is_empty()
-                || meta.surfaces.iter().any(|s| s == "all" || s == &surface || (self.bots && s == "chat")))
+                || meta
+                    .surfaces
+                    .iter()
+                    .any(|s| s == "all" || s == &surface || (self.bots && s == "chat")))
             && self.teams.reaches(&meta.path)
             && (meta.applies_to.is_all()
                 || self

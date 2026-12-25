@@ -14,7 +14,6 @@ use std::time::Duration;
 use serde_json::{Map, Value, json};
 use tokio::sync::{Mutex as AsyncMutex, Notify, broadcast};
 use tokio::task::JoinSet;
-use zerohead_engine::chat_stream::{ticker,flush,truncate_utf8_bytes,assemble_transcript_with_summary};
 use tokio_util::sync::CancellationToken;
 use zerohead_core::{
     AdapterKind, CompanyId, EffortLevel, HarnessState, InstallEvent, RpcError, RunEvent,
@@ -28,6 +27,9 @@ use zerohead_core::{
     StandaloneChatUpdateParams, StandaloneChatUpdateResult, enum_str,
 };
 use zerohead_engine::agent_config;
+use zerohead_engine::chat_stream::{
+    assemble_transcript_with_summary, flush, ticker, truncate_utf8_bytes,
+};
 use zerohead_engine::openrouter::{KEY_VAR as OPENROUTER_KEY_VAR, needs_install_key};
 use zerohead_engine::quote_memory;
 use zerohead_runner::{CancelHandle, McpEndpoint, RunSpec, redact_text};
@@ -316,7 +318,15 @@ pub(crate) async fn dispatch(
     raw: Value,
     remote: bool,
 ) -> Outcome<Value> {
-    if !accepts_messages() && matches!(method, "standalone_chat.create" | "standalone_chat.update" | "standalone_chat.send" | "standalone_chat.resolve_ui_block") {
+    if !accepts_messages()
+        && matches!(
+            method,
+            "standalone_chat.create"
+                | "standalone_chat.update"
+                | "standalone_chat.send"
+                | "standalone_chat.resolve_ui_block"
+        )
+    {
         return Err(RpcError::conflict("Continue this conversation with a bot in Chats.").into());
     }
     match method {
@@ -1848,10 +1858,15 @@ async fn run_turn(
     let mut final_outcome: Option<(RunOutcome, Option<String>, Option<String>)> = None;
     let mut emit = |piece: &str, activity: Option<String>| {
         delta_seq += 1;
-        state.standalone_chat.emit(InstallEvent::StandaloneChatDelta {
-            chat_id: chat_id.clone(), message_id: assistant_message_id.clone(),
-            seq: delta_seq, delta: piece.to_owned(), activity,
-        });
+        state
+            .standalone_chat
+            .emit(InstallEvent::StandaloneChatDelta {
+                chat_id: chat_id.clone(),
+                message_id: assistant_message_id.clone(),
+                seq: delta_seq,
+                delta: piece.to_owned(),
+                activity,
+            });
     };
     let mut shutdown_sent = false;
     let mut cancel_sent = false;
@@ -1950,7 +1965,7 @@ async fn run_turn(
 
     // Flush any remaining buffered delta if not cancelled.
     if !pending_delta.is_empty() && !turn.is_cancelled() && !state.shutdown.is_cancelled() {
-        flush(&pending_delta, |piece| emit(piece,None));
+        flush(&pending_delta, |piece| emit(piece, None));
     }
 
     let (outcome, result_text, raw_error) = final_outcome.unwrap_or((

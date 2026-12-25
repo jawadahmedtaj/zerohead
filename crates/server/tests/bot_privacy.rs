@@ -1134,3 +1134,77 @@ async fn switched_off_every_tool_answers_as_before() {
     assert_eq!(w.pairs(EVERY_TASK).len(), chats.len());
     w.server.stop().await;
 }
+
+#[tokio::test]
+async fn answer_only_filters_both_listing_and_calls_including_inherited_threads() {
+    let mut w = World::new(true).await;
+    let main = w.main();
+    w.ok(
+        "bot_chats.options",
+        json!({"task_id":main,"answer_only":true}),
+    )
+    .await;
+    let thread = w.thread("Private");
+    let held = w.talk(&thread, "zqread").await;
+    let mut tools = w.tools(&held.token).await;
+    tools.sort();
+    assert_eq!(
+        tools,
+        [
+            "memory_list",
+            "memory_read",
+            "memory_search",
+            "people_resolve"
+        ]
+    );
+    for name in [
+        "browser_open",
+        "start_work",
+        "ask_bot",
+        "present_ui",
+        "approval_run",
+        "memory_write",
+        "task_create",
+        "x_unlisted",
+    ] {
+        let refused = w.tool(&held.token, name, json!({})).await.unwrap_err();
+        assert!(refused.contains("unknown tool"), "{name}: {refused}");
+    }
+    let token = held.token.clone();
+    w.end(held, "ok").await;
+    let call = json!({"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}});
+    assert_ne!(post(&w.server.url("/mcp"), Some(&token), call).await.0, 200);
+    w.server.stop().await;
+}
+
+#[tokio::test]
+async fn clearing_a_running_thread_closes_its_open_approval_and_erases_the_details() {
+    let mut w = World::new(true).await;
+    let thread = w.thread("Review");
+    let held = w.talk(&thread, "zqbuy").await;
+    let response = w
+        .tool(
+            &held.token,
+            "approval_request",
+            json!({"title":"Buy cake?","details":"zqcake"}),
+        )
+        .await
+        .unwrap();
+    let approval = approval_id(&response);
+    w.ok(
+        "bot_chats.clear",
+        json!({"task_id":thread,"generation":1,"confirm":true}),
+    )
+    .await;
+    let (status, details): (String, String) = w
+        .sql()
+        .query_row(
+            "SELECT status,details FROM approvals WHERE id=?",
+            [approval],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(status, "rejected");
+    assert!(details.is_empty());
+    w.server.stop().await;
+}

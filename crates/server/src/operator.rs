@@ -178,8 +178,13 @@ impl Drawer {
                     .ok_or_else(unavailable)?;
                 if p.with_bot {
                     let words = history(&s.history);
-                    let result = crate::bot_chats::promote(state,&p.company_id,&format!("operator:{}",p.session_id),
-                        zerohead_engine::chat_stream::truncate_utf8_bytes(&words,16_000),s.promoted_thread.as_ref())?;
+                    let result = crate::bot_chats::promote(
+                        state,
+                        &p.company_id,
+                        &format!("operator:{}", p.session_id),
+                        zerohead_engine::chat_stream::truncate_utf8_bytes(&words, 16_000),
+                        s.promoted_thread.as_ref(),
+                    )?;
                     s.promoted_thread = Some(result.chat.task_id.clone());
                     return rpc::result(result);
                 }

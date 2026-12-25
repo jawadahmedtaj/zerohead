@@ -15,7 +15,9 @@ fn select(agent: &mut Agent, adapter: AdapterKind) {
 
 pub(crate) fn for_task(db: &CompanyDb, mut agent: Agent, task: Option<&Task>) -> Result<Agent> {
     if let Some(task) = task.filter(|t| t.kind == TaskKind::Chat)
-        && db.bot_chats_on()? && let Some(tool) = db.bot_chat(&task.id)?.adapter_override {
+        && db.bot_chats_on()?
+        && let Some(tool) = db.bot_chat(&task.id)?.adapter_override
+    {
         select(&mut agent, tool);
     }
     Ok(agent)
@@ -25,15 +27,31 @@ impl Engine {
     pub fn chat_agent(&self, db: &CompanyDb, chat: &TaskId) -> Result<Agent> {
         let view = db.bot_chat(chat)?;
         let mut agent = db.get_agent(&view.agent_id)?;
-        if let Some(tool) = view.adapter_override { select(&mut agent,tool); }
+        if let Some(tool) = view.adapter_override {
+            select(&mut agent, tool);
+        }
         Ok(agent)
     }
 
     fn supports_selection(&self, adapter: AdapterKind, task: &Task) -> Result<bool> {
-        let models = self.inner.store.model_catalog(&enum_str(&adapter))?
-            .map_or_else(||zerohead_runner::models::fallback_catalog(adapter).models, |c|c.models);
-        let found = models.iter().find(|m|task.model_override.as_ref().map_or(m.is_default, |id|m.id == *id || m.resolved_id.as_ref() == Some(id)));
-        Ok(found.is_some_and(|m| task.effort_override.as_ref().is_none_or(|level| m.effort_levels.iter().any(|e|enum_str(e) == *level))))
+        let models = self
+            .inner
+            .store
+            .model_catalog(&enum_str(&adapter))?
+            .map_or_else(
+                || zerohead_runner::models::fallback_catalog(adapter).models,
+                |c| c.models,
+            );
+        let found = models.iter().find(|m| {
+            task.model_override.as_ref().map_or(m.is_default, |id| {
+                m.id == *id || m.resolved_id.as_ref() == Some(id)
+            })
+        });
+        Ok(found.is_some_and(|m| {
+            task.effort_override
+                .as_ref()
+                .is_none_or(|level| m.effort_levels.iter().any(|e| enum_str(e) == *level))
+        }))
     }
 
     pub fn set_chat_options(&self, p: &BotChatsOptionsParams) -> Result<bool> {
@@ -45,47 +63,74 @@ impl Engine {
         let tool = adapter.unwrap_or(agent.adapter);
         let answer = p.answer_only.unwrap_or(before.answer_only);
         if !zerohead_runner::harness::is_harness(tool) {
-            return Err(EngineError::Invalid("Choose a connected agent tool.".into()));
+            return Err(EngineError::Invalid(
+                "Choose a connected agent tool.".into(),
+            ));
         }
-        if p.adapter_override.is_some() && let Some(words) = self.harness_block(tool)? {
+        if p.adapter_override.is_some()
+            && let Some(words) = self.harness_block(tool)?
+        {
             return Err(EngineError::Conflict(words));
         }
         if answer && policy_support(tool, RunPolicy::AnswerOnly).is_err() {
-            return Err(EngineError::Invalid("Choose another tool for Answer only.".into()));
+            return Err(EngineError::Invalid(
+                "Choose another tool for Answer only.".into(),
+            ));
         }
         let changed = tool != before.adapter_override.unwrap_or(agent.adapter);
-        let clear = changed && (task.model_override.is_some() || task.effort_override.is_some())
+        let clear = changed
+            && (task.model_override.is_some() || task.effort_override.is_some())
             && !self.supports_selection(tool, &task)?;
-        db.change_chat_options(&before,&task,agent.adapter,adapter,answer,clear)?;
+        db.change_chat_options(&before, &task, agent.adapter, adapter, answer, clear)?;
         self.announce_chat(&p.company_id, &db.bot_chat(&p.task_id)?);
         self.inner.wake_scheduler.notify_one();
-        Ok(clear || (changed && task.model_override.is_none() && agent.adapter_config["model"].is_string()))
+        Ok(clear
+            || (changed
+                && task.model_override.is_none()
+                && agent.adapter_config["model"].is_string()))
     }
 }
 
 impl Engine {
-    pub fn clear_chat(&self, p:&zerohead_core::BotChatsClearParams) -> Result<()> {
+    pub fn clear_chat(&self, p: &zerohead_core::BotChatsClearParams) -> Result<()> {
         use zerohead_core::Event;
-        if !p.confirm { return Err(EngineError::Invalid("Confirm deletion of the messages and files first.".into())); }
+        if !p.confirm {
+            return Err(EngineError::Invalid(
+                "Confirm deletion of the messages and files first.".into(),
+            ));
+        }
         let company = &p.company_id;
         let db = self.inner.store.company(company)?;
-        let (before,ended) = db.stop_for_clear(&p.task_id,p.generation)?;
+        let (before, ended) = db.stop_for_clear(&p.task_id, p.generation)?;
         let runs = ended.runs.clone();
-        self.announce_ended(company,&db,ended);
+        self.announce_ended(company, &db, ended);
         // Do not unlink a log the pump could still create or write on another thread.
         let start = std::time::Instant::now();
         for run in runs {
             while db.get_run(&run)?.finished_at.is_none() {
                 if start.elapsed() > std::time::Duration::from_secs(10) {
-                    return Err(EngineError::Conflict("Work is still stopping. Try again in a moment.".into()));
+                    return Err(EngineError::Conflict(
+                        "Work is still stopping. Try again in a moment.".into(),
+                    ));
                 }
                 std::thread::sleep(std::time::Duration::from_millis(20));
             }
         }
         for attachment_id in db.clear_messages(&before)? {
-            self.publish(company,Event::AttachmentDeleted{attachment_id,task_id:p.task_id.clone()});
+            self.publish(
+                company,
+                Event::AttachmentDeleted {
+                    attachment_id,
+                    task_id: p.task_id.clone(),
+                },
+            );
         }
-        self.publish(company,Event::TaskUpdated{task:db.get_task(&p.task_id)?});
+        self.publish(
+            company,
+            Event::TaskUpdated {
+                task: db.get_task(&p.task_id)?,
+            },
+        );
         Ok(())
     }
 }

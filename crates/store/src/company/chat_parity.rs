@@ -1,44 +1,74 @@
 //! Owner choices for one conversation. All writes hold the same lock as admission.
 use rusqlite::{OptionalExtension, params};
-use zerohead_core::{Actor, AdapterKind, RunId, Task, TaskId, TaskKind, TaskPriority, TaskStatus, enum_str};
+use zerohead_core::{
+    Actor, AdapterKind, RunId, Task, TaskId, TaskKind, TaskPriority, TaskStatus, enum_str,
+};
 
-use super::{CompanyDb, NewTask, bot_chats::{BotChat, chat_in, talking_agent}, bot_views::{WORDS, WORDS_FROM}, roots::Start, tasks::{get_task, insert_task_bundle}};
+use super::{
+    CompanyDb, NewTask,
+    bot_chats::{BotChat, chat_in, talking_agent},
+    bot_views::{WORDS, WORDS_FROM},
+    roots::Start,
+    tasks::{get_task, insert_task_bundle},
+};
 use crate::{Result, StoreError, db::get_id};
 
 impl CompanyDb {
     pub fn answer_only(&self, run: &RunId) -> Result<bool> {
-        Ok(self.conn().query_row("SELECT answer_only FROM runs WHERE id = ?", [run.as_str()], |r| r.get(0))?)
+        Ok(self.conn().query_row(
+            "SELECT answer_only FROM runs WHERE id = ?",
+            [run.as_str()],
+            |r| r.get(0),
+        )?)
     }
 
-    pub fn change_chat_options(&self, before: &BotChat, task: &Task, bot_tool: AdapterKind,
-        adapter: Option<AdapterKind>, answer_only: bool, clear_model: bool) -> Result<()> {
+    pub fn change_chat_options(
+        &self,
+        before: &BotChat,
+        task: &Task,
+        bot_tool: AdapterKind,
+        adapter: Option<AdapterKind>,
+        answer_only: bool,
+        clear_model: bool,
+    ) -> Result<()> {
         self.chat_tx(|tx, now| {
             let id = before.task_id.as_str();
             let current = chat_in(tx, &before.task_id)?;
             talking_agent(tx, &current.agent_id)?;
-            if current.adapter_override != before.adapter_override || current.answer_only != before.answer_only
+            if current.adapter_override != before.adapter_override
+                || current.answer_only != before.answer_only
                 || super::get_working_agent_in(tx, &current.agent_id)?.adapter != bot_tool
-                || get_task(tx, &before.task_id)? != *task {
-                return Err(StoreError::Conflict("This chat changed. Choose again.".into()));
+                || get_task(tx, &before.task_id)? != *task
+            {
+                return Err(StoreError::Conflict(
+                    "This chat changed. Choose again.".into(),
+                ));
             }
             if adapter.is_some_and(super::bot_chats::is_program) {
                 return Err(StoreError::Invalid("Choose a connected agent tool.".into()));
             }
             if task.checkout_run_id.is_some() {
-                return Err(StoreError::Conflict("Stop the reply before changing these settings.".into()));
+                return Err(StoreError::Conflict(
+                    "Stop the reply before changing these settings.".into(),
+                ));
             }
             if clear_model {
-                tx.execute("UPDATE tasks SET model_override = NULL, effort_override = NULL,
-                    model_override_set_by = NULL, updated_at = ?2 WHERE id = ?1", params![id, now])?;
+                tx.execute(
+                    "UPDATE tasks SET model_override = NULL, effort_override = NULL,
+                    model_override_set_by = NULL, updated_at = ?2 WHERE id = ?1",
+                    params![id, now],
+                )?;
             }
-            tx.execute("UPDATE bot_chats SET adapter_override = ?2, answer_only = ?3 WHERE task_id = ?1",
-                params![id, adapter.as_ref().map(enum_str), answer_only])?;
+            tx.execute(
+                "UPDATE bot_chats SET adapter_override = ?2, answer_only = ?3 WHERE task_id = ?1",
+                params![id, adapter.as_ref().map(enum_str), answer_only],
+            )?;
             Ok(())
         })
     }
 
     /// Quoting is an explicit transfer by the owner. Leave the task unassigned.
-    pub fn make_chat_task(&self, chat: &TaskId, seq: i64, key: &str) -> Result<(Task,bool)> {
+    pub fn make_chat_task(&self, chat: &TaskId, seq: i64, key: &str) -> Result<(Task, bool)> {
         if key.trim().is_empty() || key.len() > 200 {
             return Err(StoreError::Invalid("Missing request key.".into()));
         }
@@ -70,25 +100,41 @@ impl CompanyDb {
     }
 }
 
-pub(super) fn reference(conn:&rusqlite::Connection, id:&TaskId) -> Result<Option<String>> {
-    Ok(conn.query_row("SELECT starting_words FROM bot_chats WHERE task_id = ?",[id.as_str()], |r|r.get(0))?)
+pub(super) fn reference(conn: &rusqlite::Connection, id: &TaskId) -> Result<Option<String>> {
+    Ok(conn.query_row(
+        "SELECT starting_words FROM bot_chats WHERE task_id = ?",
+        [id.as_str()],
+        |r| r.get(0),
+    )?)
 }
 
 impl CompanyDb {
     /// End the epoch before cancellation. A late send or a second confirmation
     /// invalidates the snapshot, so new messages are never swept up.
-    pub fn stop_for_clear(&self, id:&TaskId, generation:i64) -> Result<(BotChat,super::EndedWork)> {
-        self.chat_tx(|tx,now| {
-            if chat_in(tx,id)?.generation != generation {
-                return Err(StoreError::Conflict("This chat changed. Check it again first.".into()));
+    pub fn stop_for_clear(
+        &self,
+        id: &TaskId,
+        generation: i64,
+    ) -> Result<(BotChat, super::EndedWork)> {
+        self.chat_tx(|tx, now| {
+            if chat_in(tx, id)?.generation != generation {
+                return Err(StoreError::Conflict(
+                    "This chat changed. Check it again first.".into(),
+                ));
             }
-            let ended = super::bot_chats::end_epoch_in(tx,id,super::bot_chats::End::Close("The owner cleared this chat."),true,now)?;
-            Ok((chat_in(tx,id)?,ended))
+            let ended = super::bot_chats::end_epoch_in(
+                tx,
+                id,
+                super::bot_chats::End::Close("The owner cleared this chat."),
+                true,
+                now,
+            )?;
+            Ok((chat_in(tx, id)?, ended))
         })
     }
 
-    pub fn clear_messages(&self, before:&BotChat) -> Result<Vec<zerohead_core::AttachmentId>> {
-        use super::bot_chats::{NewEntry,append_in};
+    pub fn clear_messages(&self, before: &BotChat) -> Result<Vec<zerohead_core::AttachmentId>> {
+        use super::bot_chats::{NewEntry, append_in};
         self.chat_tx(|tx,now| {
             let chat = &before.task_id;
             let current = chat_in(tx,chat)?;
@@ -135,14 +181,19 @@ impl CompanyDb {
         })
     }
 
-    pub fn pending_chat_files(&self) -> Result<Vec<(String,String)>> {
+    pub fn pending_chat_files(&self) -> Result<Vec<(String, String)>> {
         let conn = self.conn();
         let mut rows = conn.prepare("SELECT kind,name FROM chat_file_removals")?;
-        Ok(rows.query_map([],|r|Ok((r.get(0)?,r.get(1)?)))?.collect::<rusqlite::Result<Vec<_>>>()?)
+        Ok(rows
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<rusqlite::Result<Vec<_>>>()?)
     }
 
-    pub fn removed_chat_file(&self,kind:&str,name:&str) -> Result<()> {
-        self.conn().execute("DELETE FROM chat_file_removals WHERE kind=? AND name=?",[kind,name])?;
+    pub fn removed_chat_file(&self, kind: &str, name: &str) -> Result<()> {
+        self.conn().execute(
+            "DELETE FROM chat_file_removals WHERE kind=? AND name=?",
+            [kind, name],
+        )?;
         Ok(())
     }
 }

@@ -334,13 +334,13 @@ impl Conversation<'_> {
         if self.answer_only {
             prompt.push_str("\nAnswer only. You can read your memory, allowed company memory and files sent with this message. Do not act, change anything or start work.\n");
         } else {
-        prompt::how_to_chat(&mut prompt, whose, more, agent.adapter != AdapterKind::Http);
-        if self.connectors {
-            prompt.push_str(prompt::CONNECTORS_NOTE);
-        }
-        if agent.browser_enabled {
-            prompt.push_str(prompt::MANAGED_BROWSER_NOTE);
-        }
+            prompt::how_to_chat(&mut prompt, whose, more, agent.adapter != AdapterKind::Http);
+            if self.connectors {
+                prompt.push_str(prompt::CONNECTORS_NOTE);
+            }
+            if agent.browser_enabled {
+                prompt.push_str(prompt::MANAGED_BROWSER_NOTE);
+            }
         }
         match self.memory {
             Some(memory) if kept.memory => prompt::memory_section(&mut prompt, memory),
@@ -540,9 +540,20 @@ pub(crate) fn what_was_said(read: &ChatForRun) -> String {
             .collect::<Vec<_>>()
             .join("\n")
     };
-    let owner = |line: &&ChatLine| line.entry.kind == BotEntryKind::Owner && !line.text.trim().is_empty();
-    let mut said = words(&mut read.inputs.iter().rev().chain(read.older.iter().rev()).filter(owner).take(3));
-    if said.is_empty() { said = words(&mut read.inputs.iter().rev()); }
+    let owner =
+        |line: &&ChatLine| line.entry.kind == BotEntryKind::Owner && !line.text.trim().is_empty();
+    let mut said = words(
+        &mut read
+            .inputs
+            .iter()
+            .rev()
+            .chain(read.older.iter().rev())
+            .filter(owner)
+            .take(3),
+    );
+    if said.is_empty() {
+        said = words(&mut read.inputs.iter().rev());
+    }
     truncate_chars(&said, QUERY_CHARS)
 }
 

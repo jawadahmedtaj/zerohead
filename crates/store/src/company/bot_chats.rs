@@ -352,8 +352,13 @@ pub struct Reconciled {
 pub(super) fn chat_from_row(row: &Row<'_>) -> rusqlite::Result<BotChat> {
     let source: Option<TaskId> = get_opt_id(row, "source_chat_id")?;
     Ok(BotChat {
-        adapter_override: row.get::<_, Option<String>>("adapter_override")?.map(|name|
-            zerohead_core::parse_enum(&name).ok_or_else(|| crate::db::bad_value("adapter_override", &name))).transpose()?,
+        adapter_override: row
+            .get::<_, Option<String>>("adapter_override")?
+            .map(|name| {
+                zerohead_core::parse_enum(&name)
+                    .ok_or_else(|| crate::db::bad_value("adapter_override", &name))
+            })
+            .transpose()?,
         answer_only: row.get("answer_only")?,
         task_id: get_id(row, "task_id")?,
         agent_id: get_id(row, "agent_id")?,
@@ -852,7 +857,9 @@ pub(super) fn turned_off_start(conn: &Connection, chat: &BotChat) -> Result<Opti
         return Ok(None);
     }
     let Some(text) = &chat.context_text else {
-        return Ok((chat.source.is_some() || super::chat_parity::reference(conn,&chat.task_id)?.is_some()).then_some(ContextSource::Summary));
+        return Ok((chat.source.is_some()
+            || super::chat_parity::reference(conn, &chat.task_id)?.is_some())
+        .then_some(ContextSource::Summary));
     };
     if chat.brief.as_ref() == Some(text) {
         return Ok(Some(ContextSource::Brief));
@@ -1406,7 +1413,7 @@ pub(super) fn make_thread_in(
         ThreadStart::Summary { through_seq } => {
             digest(&["summary", title.unwrap_or(""), &format!("{through_seq:?}")])
         }
-        ThreadStart::Reference {key,..} => digest(&["reference",title.unwrap_or(""),key]),
+        ThreadStart::Reference { key, .. } => digest(&["reference", title.unwrap_or(""), key]),
         ThreadStart::Without => digest(&["without", title.unwrap_or("")]),
         ThreadStart::Brief { run, brief } => {
             digest(&["brief", title.unwrap_or(""), run.as_str(), brief])
@@ -1456,7 +1463,7 @@ pub(super) fn make_thread_in(
         _ => None,
     };
     let source = match &new.start {
-        ThreadStart::Summary { .. } | ThreadStart::Reference {..} => ContextSource::Summary,
+        ThreadStart::Summary { .. } | ThreadStart::Reference { .. } => ContextSource::Summary,
         ThreadStart::Without => ContextSource::None,
         ThreadStart::Brief { .. } => ContextSource::Brief,
     };
@@ -1486,11 +1493,16 @@ pub(super) fn make_thread_in(
             main.generation,
         ],
     )?;
-    if let ThreadStart::Reference {words,..} = new.start {
+    if let ThreadStart::Reference { words, .. } = new.start {
         if words.trim().is_empty() {
-            return Err(StoreError::Invalid("There are no messages to summarise.".into()));
+            return Err(StoreError::Invalid(
+                "There are no messages to summarise.".into(),
+            ));
         }
-        tx.execute("UPDATE bot_chats SET starting_words = ?2 WHERE task_id = ?1",params![thread.as_str(),words])?;
+        tx.execute(
+            "UPDATE bot_chats SET starting_words = ?2 WHERE task_id = ?1",
+            params![thread.as_str(), words],
+        )?;
     }
     if let Some(key) = new.key {
         remember_send(tx, new.agent_id, key, &payload, (&thread, 0), now)?;

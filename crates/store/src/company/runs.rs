@@ -393,8 +393,22 @@ impl CompanyDb {
     }
 
     /// Reject a stale tool selection, including a fallback selected for the previous tool.
-    pub fn admit_chat(&self, wakeup: &Wakeup, target: &RunTargetInfo, admission: &Admission<'_>, final_answer: bool, tool: AdapterKind, task: &zerohead_core::Task) -> Result<Option<Admitted>> {
-        self.admit(wakeup, Some(target), final_answer, Some(admission), Some((tool, task)))
+    pub fn admit_chat(
+        &self,
+        wakeup: &Wakeup,
+        target: &RunTargetInfo,
+        admission: &Admission<'_>,
+        final_answer: bool,
+        tool: AdapterKind,
+        task: &zerohead_core::Task,
+    ) -> Result<Option<Admitted>> {
+        self.admit(
+            wakeup,
+            Some(target),
+            final_answer,
+            Some(admission),
+            Some((tool, task)),
+        )
     }
 
     fn admit(
@@ -423,7 +437,9 @@ impl CompanyDb {
             let agent = super::get_working_agent_in(&tx, &options.agent_id)?;
             let fresh = super::tasks::get_task(&tx, &task.id)?;
             if options.adapter_override.unwrap_or(agent.adapter) != tool
-                || task.model_override != fresh.model_override || task.effort_override != fresh.effort_override {
+                || task.model_override != fresh.model_override
+                || task.effort_override != fresh.effort_override
+            {
                 return Ok(None);
             }
         }

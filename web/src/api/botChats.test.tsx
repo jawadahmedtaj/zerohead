@@ -1,7 +1,7 @@
 import { act, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ADA, COMPANY, renderInShell } from "../test/harness";
-import { joinPages, mergeEntries, newChatKey, useBotChat, useBotChats, useSetChatModel } from "./botChats";
+import { joinPages, mergeEntries, newChatKey, useBotChat, useBotChats, useSetChatModel, useLiveReply } from "./botChats";
 import { BOT_CHATS_API_LEVEL } from "./serverInfo";
 import type { BotConversation, BotEntriesPage, BotEntry, BotRow } from "./types";
 
@@ -142,4 +142,32 @@ describe("the hooks", () => {
     await emit("agent.updated", { agent: { ...ADA, adapter: "codex" } });
     await waitFor(() => expect(screen.getByText("model gpt-5")).toBeInTheDocument());
   });
+});
+
+function LiveProbe() {
+  return <p>{useLiveReply(COMPANY.id, "main", "run")}</p>;
+}
+
+it("resumes live text by byte offset, ignoring duplicate and other-chat pieces", async () => {
+  const offsets: number[] = [];
+  const { emit } = await renderInShell({
+    entry: "/probe",
+    routes: [{ path: "probe", element: <LiveProbe /> }],
+    serverApiLevel: 76,
+    handlers: {
+      "bot_chats.live": ({ offset }) => {
+        offsets.push(offset as number);
+        return offset ? { seq: 6, text: "abc", more: false } : { seq: 3, text: "雪", more: false };
+      },
+    },
+  });
+  await screen.findByText("雪");
+  const delta = { task_id: "main", run_id: "run", seq: 6, text: "c" };
+  await emit("bot_chat.delta", { ...delta, task_id: "other" });
+  await emit("bot_chat.delta", delta);
+  await screen.findByText("雪abc");
+  await emit("bot_chat.delta", delta);
+  await emit("bot_chat.delta", { ...delta, seq: 7, text: "!" });
+  await screen.findByText("雪abc!");
+  expect(offsets).toEqual([0, 3]);
 });

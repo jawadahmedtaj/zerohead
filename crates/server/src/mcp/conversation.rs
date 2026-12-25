@@ -152,9 +152,15 @@ impl Offer {
         let read = tokio::task::spawn_blocking(move || -> zerohead_store::Result<_> {
             let db = store.company(&company)?;
             Ok((db.answer_only(&run)?, db.chat_of_run(&run)?))
-        }).await;
-        let Ok(Ok((answer_only,chat))) = read else {
-            return Self {nothing: Some("Could not check this run's permissions."), chat_search:false,answer_only:false,talk:Talk::None};
+        })
+        .await;
+        let Ok(Ok((answer_only, chat))) = read else {
+            return Self {
+                nothing: Some("Could not check this run's permissions."),
+                chat_search: false,
+                answer_only: false,
+                talk: Talk::None,
+            };
         };
         let chat = chat.filter(|c| c.own);
         let talks = context.cause.purpose == "chat";
@@ -181,7 +187,10 @@ impl Offer {
 
     pub fn has(&self, tool: &str) -> bool {
         if self.answer_only {
-            return matches!(tool, "memory_read" | "memory_list" | "memory_search" | "people_resolve");
+            return matches!(
+                tool,
+                "memory_read" | "memory_list" | "memory_search" | "people_resolve"
+            );
         }
         self.nothing.is_none()
             && if tool == CHAT_SEARCH.name {

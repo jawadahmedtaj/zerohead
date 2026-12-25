@@ -127,7 +127,11 @@ pub(crate) async fn handle(
     }
     match method.as_str() {
         "tools/list" if offer.answer_only => {
-            let tools: Vec<_> = TOOLS.iter().filter(|t| offer.has(t.name)).map(|t| described(t,false)).collect();
+            let tools: Vec<_> = TOOLS
+                .iter()
+                .filter(|t| offer.has(t.name))
+                .map(|t| described(t, false))
+                .collect();
             success(id, json!({"tools":tools})).into_response()
         }
         "tools/list" => {
@@ -157,7 +161,8 @@ pub(crate) async fn handle(
                 return failure(id, INVALID_PARAMS, "no tool name").into_response();
             };
             if !offer.has(&name) {
-                return failure(id, INVALID_PARAMS, &format!("unknown tool `{name}`")).into_response();
+                return failure(id, INVALID_PARAMS, &format!("unknown tool `{name}`"))
+                    .into_response();
             }
             // The reserved space `x_` is the connectors'. Whatever happens to such a call, the
             // agent gets a tool result, never a protocol error that tells it what exists.

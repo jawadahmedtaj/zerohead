@@ -1,8 +1,10 @@
 //! A lost piece can be read again by byte offset. Even a single large tool
 //! event is split before escaping it for Connect.
-use std::time::Duration;
-use zerohead_core::{BotChatsLiveParams, BotChatsLiveResult, Event, StandaloneChatMessage, StandaloneChatRole};
 use crate::{Engine, EngineError, Result, RunContext, lock};
+use std::time::Duration;
+use zerohead_core::{
+    BotChatsLiveParams, BotChatsLiveResult, Event, StandaloneChatMessage, StandaloneChatRole,
+};
 
 const DELTA_FLUSH_INTERVAL: Duration = Duration::from_millis(60);
 const OMITTED_NOTICE: &str = "(Earlier messages omitted.)\n\n";
@@ -30,45 +32,72 @@ pub(crate) struct Reply {
 }
 
 impl Engine {
-    pub fn live_reply(&self,p:&BotChatsLiveParams) -> Result<BotChatsLiveResult> {
+    pub fn live_reply(&self, p: &BotChatsLiveParams) -> Result<BotChatsLiveResult> {
         let active = lock(&self.inner.active);
-        let reply = active.get(&p.run_id)
-            .filter(|a| a.context.company_id == p.company_id && a.context.task_id.as_ref() == Some(&p.task_id))
+        let reply = active
+            .get(&p.run_id)
+            .filter(|a| {
+                a.context.company_id == p.company_id
+                    && a.context.task_id.as_ref() == Some(&p.task_id)
+            })
             .and_then(|a| a.reply.as_ref())
-            .ok_or_else(||EngineError::Conflict("Reload the chat for the finished reply.".into()))?;
+            .ok_or_else(|| {
+                EngineError::Conflict("Reload the chat for the finished reply.".into())
+            })?;
         let offset = usize::try_from(p.offset.unwrap_or_default()).unwrap_or(usize::MAX);
-        let tail = reply.text.get(offset..).ok_or_else(||EngineError::Invalid("Invalid reply position.".into()))?;
-        let piece = truncate_utf8_bytes(tail,CHUNK);
-        Ok(BotChatsLiveResult{text:piece.to_owned(),seq:(offset+piece.len()) as u64,more:piece.len()<tail.len()})
+        let tail = reply
+            .text
+            .get(offset..)
+            .ok_or_else(|| EngineError::Invalid("Invalid reply position.".into()))?;
+        let piece = truncate_utf8_bytes(tail, CHUNK);
+        Ok(BotChatsLiveResult {
+            text: piece.to_owned(),
+            seq: (offset + piece.len()) as u64,
+            more: piece.len() < tail.len(),
+        })
     }
 
     pub(crate) fn reply_piece(&self, context: &RunContext, text: &str) {
-        if text.is_empty() {return;}
+        if text.is_empty() {
+            return;
+        }
         let mut runs = lock(&self.inner.active);
-        let Some(reply) = runs.get_mut(&context.run_id).and_then(|a|a.reply.as_mut()) else {return;};
+        let Some(reply) = runs.get_mut(&context.run_id).and_then(|a| a.reply.as_mut()) else {
+            return;
+        };
         let scheduled = reply.sent < reply.text.len();
         reply.text.push_str(text);
-        if scheduled {return;}
+        if scheduled {
+            return;
+        }
         let engine = self.clone();
         let context = context.clone();
         tokio::spawn(async move {
             tokio::time::sleep(DELTA_FLUSH_INTERVAL).await;
             let mut runs = lock(&engine.inner.active);
-            if let Some(reply) = runs.get_mut(&context.run_id).and_then(|a|a.reply.as_mut()) {
-                engine.flush_reply(&context,reply);
+            if let Some(reply) = runs.get_mut(&context.run_id).and_then(|a| a.reply.as_mut()) {
+                engine.flush_reply(&context, reply);
                 reply.sent = reply.text.len();
             }
         });
     }
 
-    pub(crate) fn flush_reply(&self,context:&RunContext,reply:&Reply) {
-        let Some(task_id) = &context.task_id else {return;};
+    pub(crate) fn flush_reply(&self, context: &RunContext, reply: &Reply) {
+        let Some(task_id) = &context.task_id else {
+            return;
+        };
         let mut at = reply.sent;
-        flush(&reply.text[at..],|piece| {
+        flush(&reply.text[at..], |piece| {
             at += piece.len();
-            self.send_event(&context.company_id,Event::BotChatDelta {
-                task_id: task_id.clone(), run_id:context.run_id.clone(), seq:at as u64, text:piece.to_owned(),
-            });
+            self.send_event(
+                &context.company_id,
+                Event::BotChatDelta {
+                    task_id: task_id.clone(),
+                    run_id: context.run_id.clone(),
+                    seq: at as u64,
+                    text: piece.to_owned(),
+                },
+            );
         });
     }
 }
@@ -116,7 +145,11 @@ pub fn assemble_transcript_with_summary(
         return Ok(current_user_message.to_owned());
     }
 
-    let current_block = if current_user_message.is_empty() {String::new()} else {format!("User:\n{}", current_user_message.trim())};
+    let current_block = if current_user_message.is_empty() {
+        String::new()
+    } else {
+        format!("User:\n{}", current_user_message.trim())
+    };
     let current_chars = current_block.chars().count();
     let current_bytes = current_block.len();
     if let Some(limit) = max_bytes
@@ -209,4 +242,3 @@ pub fn assemble_transcript_with_summary(
     out.push_str(&current_block);
     Ok(out)
 }
-

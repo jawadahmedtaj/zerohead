@@ -1941,3 +1941,55 @@ async fn failed_chat_attachment_batch_leaves_no_turn_or_files() {
     drop(conn);
     server.stop().await;
 }
+
+#[tokio::test]
+async fn a_file_only_bot_message_claims_once_and_clearing_removes_the_file() {
+    let mut specs = None;
+    let server =
+        TestServer::start_with(|cfg| specs = Some(common::HoldingAdapter::install(cfg))).await;
+    let mut c = server.client().await;
+    let company = c.ok("companies.create", json!({"name":"Acme"})).await["company"]["id"].clone();
+    let bot = c
+        .ok(
+            "agents.create",
+            json!({"company_id":company,"name":"Ada","title":"Lead","adapter":"claude_code"}),
+        )
+        .await["agent"]["id"]
+        .clone();
+    let task = c
+        .ok(
+            "bot_chats.open",
+            json!({"company_id":company,"agent_id":bot}),
+        )
+        .await["chat"]["task_id"]
+        .clone();
+    let file = stage_png(&mut c, company.as_str().unwrap(), "picture.png", true).await;
+    let mut send = json!({"company_id":company,"task_id":task,"generation":1,"key":"img","body":"","staged_upload_ids":[file]});
+    c.ok("bot_chats.send", send.clone()).await;
+    assert_eq!(
+        c.ok("bot_chats.send", send.clone()).await["duplicate"],
+        true
+    );
+    send["key"] = json!("again");
+    c.fails("bot_chats.send", send).await;
+    let spec = common::next_run(&mut specs.unwrap()).await;
+    let media = json!({"company_id":company});
+    let library = c.ok("attachments.list_company", media.clone()).await;
+    assert_eq!(library["total_count"], 1);
+    let item = &library["items"][0];
+    assert_eq!(item["task_id"], task);
+    let path = item["attachment"]["local_path"].as_str().unwrap();
+    assert!(std::path::Path::new(path).exists());
+    assert!(spec.prompt.contains(path));
+    c.ok(
+        "bot_chats.clear",
+        json!({"company_id":company,"task_id":task,"generation":1,"confirm":true}),
+    )
+    .await;
+    assert!(!std::path::Path::new(path).exists());
+    assert_eq!(
+        c.ok("attachments.list_company", media).await["total_count"],
+        0
+    );
+    server.stop().await;
+}

@@ -51,6 +51,9 @@ async fn filled_42_27_baseline_opens_twice_without_data_loss_or_runs() {
     // starts a run or gets dropped/duplicated on open.
     server.engine().tick().await.expect("first held tick");
     assert_all_store_invariants(server.store(), &home);
+    let inherited:i64=Connection::open(home.company_db_path()).unwrap()
+        .query_row("SELECT count(*) FROM bot_chats WHERE answer_only<>0 OR adapter_override IS NOT NULL OR starting_words IS NOT NULL",[],|r|r.get(0)).unwrap();
+    assert_eq!(inherited, 0);
     let counts_after_first = capture_counts(server.store());
     check_ws_readback_and_attachments(&server).await;
     assert_eq!(

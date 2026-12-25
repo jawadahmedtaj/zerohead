@@ -350,10 +350,21 @@ pub(super) fn before_first_reply(
         return Ok(());
     }
     let Some(place) = &chat.source else {
-        if super::chat_parity::reference(conn,thread)?.is_some() {
+        if super::chat_parity::reference(conn, thread)?.is_some() {
             // Zero is reserved for a start outside the numbered timeline.
-            ask(conn, &Wanted { chat:&chat, kind:SummaryKind::Start, source:thread,
-                generation:chat.generation, from_seq:0, through_seq:0 },Start::Root(root),now)?;
+            ask(
+                conn,
+                &Wanted {
+                    chat: &chat,
+                    kind: SummaryKind::Start,
+                    source: thread,
+                    generation: chat.generation,
+                    from_seq: 0,
+                    through_seq: 0,
+                },
+                Start::Root(root),
+                now,
+            )?;
         }
         return Ok(());
     };
@@ -566,8 +577,15 @@ impl CompanyDb {
             .ok_or_else(|| StoreError::NotFound(format!("summary of run {run}")))?;
         let chat = chat_in(&conn, &summary.chat)?;
         if summary.kind == SummaryKind::Start && summary.source == summary.chat {
-            let words = super::chat_parity::reference(&conn,&summary.chat)?.ok_or_else(||StoreError::Conflict("The start changed.".into()))?;
-            return Ok(SummaryWork{kind:summary.kind,before:Some(words),lines:Vec::new(),left_out:false,max_chars:START_MAX_CHARS});
+            let words = super::chat_parity::reference(&conn, &summary.chat)?
+                .ok_or_else(|| StoreError::Conflict("The start changed.".into()))?;
+            return Ok(SummaryWork {
+                kind: summary.kind,
+                before: Some(words),
+                lines: Vec::new(),
+                left_out: false,
+                max_chars: START_MAX_CHARS,
+            });
         }
         let (before, after, max_chars) = match summary.kind {
             SummaryKind::Older => (
