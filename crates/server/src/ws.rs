@@ -166,6 +166,7 @@ pub(crate) struct Session {
     /// Set by a successful `auth.login`.
     device: Option<DeviceId>,
     subscriptions: HashSet<CompanyId>,
+    live_chat: Option<(CompanyId, zerohead_core::TaskId, std::time::Instant)>,
     /// The `seq` of the last event sent.
     seq: u64,
     /// A session that came through the relay, from another device. It may not mint access
@@ -188,6 +189,11 @@ impl Session {
     }
 
     fn wants(&self, published: &Published) -> bool {
+        if let zerohead_core::Event::BotChatDelta {task_id,..} = &published.event
+            && !self.live_chat.as_ref().is_some_and(|(company,chat,at)|
+                *company == published.company_id && chat == task_id && at.elapsed() < Duration::from_secs(60)) {
+            return false;
+        }
         self.device.is_some()
             && (published.event.is_company_level()
                 || self.subscriptions.contains(&published.company_id))
@@ -1439,6 +1445,18 @@ async fn handle(
             })
             .await?;
             crate::browser::dispatch_rpc(&state, &method, raw, session.remote).await
+        }
+        "bot_chats.looking" => {
+            let p: zerohead_core::BotChatsLookingParams = params(raw)?;
+            let watching = p.task_id.clone().filter(|_|p.live).map(|task| (p.company_id.clone(),task,std::time::Instant::now()));
+            let result = blocking(move || {
+                if !state.store.device_exists(&device)? {
+                    return Err(RpcError::unauthenticated("this device was revoked").into());
+                }
+                rpc::result(crate::bot_chats::looking(&state,&device,p)?)
+            }).await?;
+            session.live_chat = watching;
+            Ok(result)
         }
         _ => {
             let remote = session.remote;

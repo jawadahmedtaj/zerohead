@@ -714,7 +714,7 @@ pub(super) fn resolve(
     if cmd == "mode" && remote {
         return Err(RpcError::conflict("Change execution mode on the computer itself.").into());
     }
-    if ctx.bots && let Some(task) = ctx.task.as_ref().filter(|t| t.kind == TaskKind::Chat) {
+    if ctx.bots && let Some(task) = ctx.task.as_ref().filter(|t| t.kind == zerohead_core::TaskKind::Chat) {
         if cmd == "mode" {
             return Err(RpcError::invalid("Use Answer only in this chat, or change the bot's settings in Workspace.").into());
         }

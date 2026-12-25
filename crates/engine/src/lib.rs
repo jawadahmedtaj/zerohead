@@ -13,6 +13,7 @@ pub mod bot_files;
 mod budgets;
 mod chat_context;
 mod chat_options;
+pub mod chat_stream;
 mod chat_work;
 pub use chat_work::{ThreadLine, WorkRequest};
 pub mod fallback;
@@ -201,6 +202,7 @@ pub struct RunContext {
 }
 
 struct ActiveRun {
+    reply: Option<chat_stream::Reply>,
     context: RunContext,
     /// The bearer token of the run's tool endpoint.
     token: String,

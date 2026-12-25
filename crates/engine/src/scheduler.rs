@@ -724,6 +724,7 @@ impl Engine {
             lock(&self.inner.active).insert(
                 context.run_id.clone(),
                 ActiveRun {
+                    reply: (chats_on && context.cause.purpose == "chat").then(crate::chat_stream::Reply::default),
                     context: context.clone(),
                     token: token.clone(),
                     cancel: cancel.clone(),
@@ -1719,6 +1720,7 @@ impl Engine {
             && let Some(event) = events.blocking_recv()
         {
             match &event {
+                RunEvent::Text { text } => self.reply_piece(context,text),
                 RunEvent::HarnessMeta { slash_commands } => {
                     if let Some(observe) = &self.inner.config.harness_commands {
                         observe(target.adapter, slash_commands);
@@ -1816,6 +1818,13 @@ impl Engine {
                 .then(|| crate::update::Ending::begin(&self.inner));
             (active, ending)
         };
+        let mut finish = finish;
+        if let Some(reply) = active.as_ref().and_then(|a|a.reply.as_ref()) {
+            self.flush_reply(context, reply);
+            if finish.status == RunStatus::Cancelled && !reply.text.is_empty() {
+                finish.result_text = Some(reply.text.clone());
+            }
+        }
         let started = active.as_ref().is_some_and(|active| active.started);
         let clock = active
             .as_ref()
