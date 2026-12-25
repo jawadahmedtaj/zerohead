@@ -503,7 +503,7 @@ export function Conversation(props: ConversationProps) {
         if (action.do === "send_again" && !message?.lost_files) return outbox.sendAgain(action.key);
         const out = outbox.take(action.key);
         if (out) drafts().putBack(chatKey, out.body, out.quote);
-        if (out?.files.length) setAdded([...out.files]);
+        if (hasParity && out?.files.length) setAdded([...out.files]);
         return focusBox();
       }
       case "cancel_upload":
@@ -601,7 +601,7 @@ export function Conversation(props: ConversationProps) {
                 void act(async () => {
                   const { body } = await takeBack.mutateAsync({ ...here, seq: entry.seq });
                   drafts().putBack(chatKey, body);
-                  if (from.attachments?.length) setSaid({ words: "The files of this message are gone. Add them again to send them." });
+                  if (hasParity && from.attachments?.length) setSaid({ words: "The files of this message are gone. Add them again to send them." });
                   focusBox();
                 }, "It could not be taken back."),
             },
