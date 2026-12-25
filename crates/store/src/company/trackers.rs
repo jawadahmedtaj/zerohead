@@ -833,14 +833,18 @@ impl CompanyDb {
         let details = encode(request)?;
         let link = edit.link_id.as_str();
         let version = edit.from_status.map(|_| edit.status_version);
-        changed(tx.execute(
-            "DELETE FROM tracker_outbox WHERE id=? AND link_id=?",
-            params![edit.id, link],
-        )?)?;
+        let chain: Option<String> = tx
+            .query_row(
+                "DELETE FROM tracker_outbox WHERE id=? AND link_id=? RETURNING chain_id",
+                params![edit.id, link],
+                |r| r.get(0),
+            )
+            .optional()?
+            .ok_or_else(|| StoreError::Conflict("tracker record changed or removed".into()))?;
         let duplicate = tx.query_row(
             "SELECT EXISTS(SELECT 1 FROM approvals WHERE tracker_link_id=? AND status IN ('pending','approved')
-            AND used_at IS NULL AND tracker_fingerprint=? AND tracker_version IS ?)",
-            params![link, fingerprint, version],
+            AND used_at IS NULL AND tracker_fingerprint=? AND tracker_version IS ? AND chain_id IS ?)",
+            params![link, fingerprint, version, chain],
             |r| r.get::<_, bool>(0),
         )?;
         if duplicate {
@@ -864,9 +868,16 @@ impl CompanyDb {
             "Write to {} · {}",
             request.integration_name, request.external_key
         );
+        let handoff = chain
+            .as_deref()
+            .map(|chain| {
+                let to = format!("{} · {}", request.integration_name, request.external_key);
+                encode(&super::guard::tracker_request(&tx, chain, to)?)
+            })
+            .transpose()?;
         tx.execute(
-            "INSERT INTO approvals(id,kind,title,details,agent_id,task_id,status,tracker_link_id,tracker_version,created_at,updated_at,tracker_fingerprint)
-            VALUES(?1,?2,?3,?4,?5,?6,'pending',?7,?8,?9,?9,?10)",
+            "INSERT INTO approvals(id,kind,title,details,agent_id,task_id,status,tracker_link_id,tracker_version,created_at,updated_at,tracker_fingerprint,chain_id,handoff)
+            VALUES(?1,?2,?3,?4,?5,?6,'pending',?7,?8,?9,?9,?10,?11,?12)",
             params![
                 id.as_str(),
                 TRACKER_WRITE_KIND,
@@ -877,7 +888,9 @@ impl CompanyDb {
                 link,
                 version,
                 now,
-                fingerprint
+                fingerprint,
+                chain,
+                handoff
             ],
         )?;
         let approval = tx.query_row(
@@ -938,11 +951,16 @@ impl CompanyDb {
                 (SELECT 1 FROM tracker_task_links l JOIN tracker_integrations i ON i.id=l.integration_id WHERE l.id=tracker_outbox.link_id AND i.sync_mode='auto_sync')",
                 params![edit.id, id.as_str()],
             )?)?,
-            (None, Some(approval)) => changed(tx.execute(
-                "UPDATE approvals SET used_at=? WHERE id=? AND tracker_link_id=? AND status='approved'
-                AND kind='tracker_write' AND used_at IS NULL",
-                params![now, approval.as_str(), id.as_str()],
-            )?)?,
+            (None, Some(approval)) => {
+                if let Some(words) = super::guard::refusal(&tx, approval, None)? {
+                    return Err(StoreError::Conflict(words));
+                }
+                changed(tx.execute(
+                    "UPDATE approvals SET used_at=? WHERE id=? AND tracker_link_id=? AND status='approved'
+                    AND kind='tracker_write' AND used_at IS NULL",
+                    params![now, approval.as_str(), id.as_str()],
+                )?)?
+            }
             _ => return Err(StoreError::Invalid("missing tracker authorization".into())),
         }
         let unknown = match (status_version, comment) {

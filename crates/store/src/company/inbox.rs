@@ -3090,6 +3090,7 @@ mod tests {
             }),
             hire: None,
             delete: None,
+            handoff: None,
             created_at: 102,
             updated_at: 102,
         };
@@ -3138,6 +3139,7 @@ mod tests {
                     paused: Some(false),
                 }),
                 delete: None,
+                handoff: None,
                 created_at: 103,
                 updated_at: 103,
             };

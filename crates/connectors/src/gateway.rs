@@ -358,7 +358,8 @@ impl Gateway {
                 {
                     continue;
                 }
-                let Some(tool) = expose(config, tool, access.outside_calls_need_approval()) else {
+                let asks = access.needs_approval(connector, &tool.name);
+                let Some(tool) = expose(config, tool, asks) else {
                     continue;
                 };
                 if listing.tools.len() < self.limits.max_tools_per_agent {
@@ -548,10 +549,7 @@ impl Gateway {
         if let Some(failure) = call.connector.unavailable() {
             return Err(Box::new(attempt.failed(failure.clone())));
         }
-        if !call.approved
-            && access.outside_calls_need_approval()
-            && config.approval.needs_approval(call.tool)
-        {
+        if !call.approved && access.needs_approval(call.connector, call.tool) {
             let request = ApprovalRequest {
                 agent_id: call.agent_id.to_owned(),
                 connector_id: config.id.clone(),

@@ -49,6 +49,7 @@ pub use company::{
     RunTargetInfo, StoredAttachment, StoredConnector, TaskFilter, TaskPatch, TaskUpdateOutcome,
     TeamsChanged, UpsertTaskWorktree, normalize_agent_projects,
 };
+pub use company::{AskedWork, MAX_OUTSIDE_BYTES, always_asks};
 pub use company::{AutomationEdit, Provision, Provisioned, RunCause, RunRoot};
 pub use company::{
     Bot, BotChat, BotChatEntry, BotChatHit, BotChatPage, BotChatPlace, BotEntryKind, BotEntryRef,

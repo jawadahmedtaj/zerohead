@@ -94,8 +94,8 @@ pub(in crate::company) fn hidden_tasks_in(
 }
 
 /// Makes what this run just changed on a task wait for the owner before it goes to a project
-/// tracker, also where edits are sent by themselves. Only for a run in a thread. An edit of the
-/// same agent that was not sent yet waits with it.
+/// tracker, also where edits are sent by themselves. Only for a run in a thread, and for one of work
+/// another bot asked for. An edit of the same agent that was not sent yet waits with it.
 pub(super) fn hold_tracker_edits(tx: &Transaction<'_>, run: &RunId, task: &TaskId) -> Result<()> {
     tx.execute(
         "UPDATE tracker_outbox SET requires_approval = 1
@@ -107,7 +107,7 @@ pub(super) fn hold_tracker_edits(tx: &Transaction<'_>, run: &RunId, task: &TaskI
                WHERE r.id = ?1 AND c.is_main = 0)",
         params![run.as_str(), task.as_str()],
     )?;
-    Ok(())
+    super::super::guard::hold_tracker_edits(tx, run, task)
 }
 
 impl CompanyDb {

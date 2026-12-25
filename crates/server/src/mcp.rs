@@ -44,7 +44,8 @@ use zerohead_store::{
 use crate::AppState;
 
 mod conversation;
-use conversation::{Offer, THREAD_WORDS};
+use conversation::Offer;
+pub(crate) use conversation::THREAD_WORDS;
 
 /// The protocol revisions this endpoint speaks, newest first.
 const PROTOCOL_VERSIONS: [&str; 3] = ["2025-06-18", "2025-03-26", "2024-11-05"];
@@ -5139,6 +5140,19 @@ async fn async_trigger_types(
     Ok(json!({"types": result.types}).to_string())
 }
 
+/// Who asked for the work of this run, when another bot did. What changes something outside then
+/// waits for the owner.
+fn asked_work(
+    state: &AppState,
+    context: &RunContext,
+) -> Result<Option<zerohead_store::AskedWork>, String> {
+    state
+        .store
+        .company(&context.company_id)
+        .and_then(|db| db.asked_work_of_run(&context.run_id))
+        .map_err(|error| error.to_string())
+}
+
 fn ask_automation(
     state: &AppState,
     context: &RunContext,
@@ -5290,6 +5304,8 @@ async fn async_trigger_update(
         && p.per_day.is_none()
         && p.resume.is_none();
     if !toggle
+        // Switching it off is a change at the app too.
+        || asked_work(state, context)?.is_some()
         || (p.paused == Some(false)
             && !state
                 .store
@@ -5336,6 +5352,13 @@ async fn async_trigger_delete(
     })
     .await
     .map_err(|_| "internal error".to_owned())??;
+    if asked_work(state, context)?.is_some() {
+        return Err(
+            "Another bot asked for this work, so you cannot remove a trigger. Ask to pause it with \
+             trigger_update, or tell the owner."
+                .into(),
+        );
+    }
 
     let actor = Actor::Agent(context.agent_id.clone());
     crate::triggers::delete(

@@ -21,7 +21,7 @@ use crate::AppState;
 use crate::connectors::NOT_YOURS;
 
 /// The connector ID of a request to send words out of a thread. No connector can have it.
-pub(super) const THREAD_WORDS: &str = "__thread__";
+pub(crate) const THREAD_WORDS: &str = "__thread__";
 
 const ELSEWHERE: &str = "This belongs to another conversation. You see its state here and \
     nothing that is said in it.";
@@ -731,6 +731,13 @@ impl Caller<'_> {
             .map_err(|error| error.to_string())?
         {
             return Err(NOT_YOURS.into());
+        }
+        if let Some(why) = self
+            .db
+            .approval_refusal(id, &self.context.run_id)
+            .map_err(|error| error.to_string())?
+        {
+            return Err(format!("{why} Nothing was sent."));
         }
         let used = approval.external.is_none_or(|e| e.used_at.is_some());
         let old = approval

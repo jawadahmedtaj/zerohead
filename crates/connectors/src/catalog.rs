@@ -226,10 +226,8 @@ impl ExposedTool {
 pub(crate) fn expose(
     connector: &ConnectorConfig,
     tool: &CatalogTool,
-    outside_calls_need_approval: bool,
+    needs_approval: bool,
 ) -> Option<ExposedTool> {
-    let needs_approval =
-        outside_calls_need_approval && connector.approval.needs_approval(&tool.name);
     let approval = if needs_approval {
         ", each call needs the owner's approval"
     } else {

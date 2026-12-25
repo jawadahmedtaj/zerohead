@@ -2158,6 +2158,7 @@ mod tests {
             external: None,
             hire: None,
             delete: None,
+            handoff: None,
             created_at: 8_000,
             updated_at: 9_000,
         };
@@ -2177,6 +2178,7 @@ mod tests {
             external: None,
             hire: None,
             delete: None,
+            handoff: None,
             created_at: 7_000,
             updated_at: 7_000,
         };

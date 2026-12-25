@@ -103,6 +103,7 @@ pub(super) fn insert(
             line.chat = id;
             line.generation = generation;
         }
+        line.chain = super::guard::chain_of_input(conn, t, reason, line.chain)?;
     }
     let owner = matches!(input.start, Start::Message(_) | Start::Again(..));
     let origin = match input.kind {

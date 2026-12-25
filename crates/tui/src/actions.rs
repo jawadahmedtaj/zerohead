@@ -1835,6 +1835,7 @@ mod tests {
             external: None,
             hire: None,
             delete: None,
+            handoff: None,
             created_at: 1_000,
             updated_at: 1_000,
         }

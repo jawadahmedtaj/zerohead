@@ -334,8 +334,38 @@ pub struct Approval {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub delete: Option<Box<DeleteRequest>>,
+    /// Set in work another bot asked for: who asked, and for which task.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub handoff: Option<Box<ApprovalHandoff>>,
     pub created_at: i64,
     pub updated_at: i64,
+}
+
+/// The work an approval was asked in, when another bot asked for that work. For display.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export, optional_fields)]
+pub struct ApprovalHandoff {
+    pub handoff_id: String,
+    /// Which try of it. **Retry** makes the next one.
+    pub generation: i64,
+    /// The bot that asked, then the one that asked that bot, and so on.
+    pub asked_by: Vec<ApprovalAsker>,
+    /// The task that was handed over. The approval's own task can be one below it.
+    pub task_id: TaskId,
+    pub task_number: i64,
+    pub task_title: String,
+    /// Where it goes, in words: the app, the page or the ticket. Unset when nothing goes out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub destination: Option<String>,
+}
+
+/// A bot by the name it had when the approval was asked for.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct ApprovalAsker {
+    pub agent_id: AgentId,
+    pub name: String,
 }
 
 /// A browser push subscription, as the Push API reports it.
@@ -497,6 +527,43 @@ pub struct ApprovalsListResult {
 pub struct ApprovalsGetParams {
     pub company_id: CompanyId,
     pub approval_id: ApprovalId,
+}
+
+/// Asks for everything an approval would send. Only the owner's own clients can: it is in no event,
+/// no message to another app and no answer to an agent.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export, optional_fields)]
+pub struct ApprovalsPayloadParams {
+    pub company_id: CompanyId,
+    pub approval_id: ApprovalId,
+    /// All of it. Left out, a long one is cut after its first [`APPROVAL_PAYLOAD_CHARS`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub whole: Option<bool>,
+}
+
+/// How much of a payload is shown before the owner opens it whole.
+pub const APPROVAL_PAYLOAD_CHARS: usize = 6_000;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct ApprovalPayload {
+    /// Word for word, in the order they are sent. One part for each field.
+    pub parts: Vec<ApprovalPayloadPart>,
+    /// It is longer than this. Ask again with `whole`.
+    pub more: bool,
+    /// A stored sign-in of a connector was in it and was taken out.
+    pub hidden: bool,
+    /// How long all of it is.
+    pub chars: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export, optional_fields)]
+pub struct ApprovalPayloadPart {
+    /// The name of the field.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+    pub text: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]

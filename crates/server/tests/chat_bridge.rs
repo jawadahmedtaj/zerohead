@@ -2748,6 +2748,105 @@ async fn telegram_voice_falls_back_to_legacy_chat_bridge_voice_config() {
     server.stop().await;
 }
 
+/// What goes outside in work another bot asked for is read in zerohead (`plan/51` §5). A message
+/// shows only its start.
+#[tokio::test]
+async fn an_outside_action_another_bot_asked_for_is_not_answered_from_a_message() {
+    let token = "777:HANDOFF-TOKEN";
+    let standin = TelegramStandin::start(token).await;
+    let server = TestServer::start().await;
+    server.server.point_telegram_at(&standin.url, 1);
+    let mut client = server.client().await;
+    let acme = client.ok("companies.create", json!({"name": "Acme"})).await;
+    let acme = CompanyId::from(acme["company"]["id"].as_str().unwrap());
+    let db = server.server.store().company(&acme).unwrap();
+    let mut agents = Vec::new();
+    for name in ["Ada", "Bo"] {
+        let made = json!({"company_id": acme, "name": name, "title": "Helper",
+                          "adapter": "process", "paused": true});
+        let made = client.ok("agents.create", made).await;
+        agents.push(zerohead_core::AgentId::from(
+            made["agent"]["id"].as_str().unwrap(),
+        ));
+    }
+    let (ada, bo) = (&agents[0], &agents[1]);
+    let bridge = json!({"platform": "telegram", "bot_token": token,
+        "config": {"enabled": true, "default_company_id": acme, "default_agent_id": ada,
+                   "confirm_approvals": true}});
+    client.ok("chat.configure", bridge).await;
+    pair_telegram(&mut client, &standin, 1).await;
+
+    let task = json!({"company_id": acme, "title": "Tell them", "assignee_agent_id": bo});
+    let task = client.ok("tasks.create", task).await["task"]["id"].clone();
+    let task = zerohead_core::TaskId::from(task.as_str().unwrap());
+    let asking = server.seed_run(&db, ada, None, None).await;
+    common::insert_ask(
+        server.dir.path(),
+        acme.as_str(),
+        "h1",
+        asking.id.as_str(),
+        task.as_str(),
+    );
+    let run = server.seed_run(&db, bo, Some(&task), None).await;
+    let (approval, _) = db
+        .request_external_approval(
+            &ApprovalRequest {
+                kind: "external_action".into(),
+                title: "Send the letter".into(),
+                details: "Bo wants to send it.".into(),
+                agent_id: bo.clone(),
+                task_id: Some(task),
+                run_id: run.id,
+                actor: Actor::Agent(bo.clone()).to_string(),
+            },
+            &zerohead_store::ExternalRequest {
+                source_note_path: None,
+                agent_id: bo.to_string(),
+                connector_id: "__browser__".into(),
+                connector_name: "Browser".into(),
+                tool: "browser_press".into(),
+                exposed_name: "browser_press".into(),
+                arguments: json!({"key": "Enter"}),
+                arguments_digest: "d".into(),
+                arguments_summary: "key: Enter".into(),
+            },
+        )
+        .unwrap();
+    for item in db.list_inbox_items(false, now_ms()).unwrap().items {
+        let item = Box::new(item);
+        let engine = server.server.engine();
+        engine.publish(&acme, Event::InboxUpdated { item });
+    }
+    let shown = || {
+        let mut sent = standin.sent().into_iter();
+        sent.find(|m| m["text"].as_str().unwrap_or("").contains("Send the letter"))
+    };
+    wait_for(|| shown().is_some()).await;
+    let shown = shown().unwrap();
+    let text = shown["text"].as_str().unwrap();
+    assert!(text.contains("Review this change in zerohead"), "{text}");
+    assert!(!text.contains("APPROVE"), "{text}");
+
+    let id = approval.id.as_str();
+    let code = id.chars().filter(char::is_ascii_alphanumeric).rev().take(4);
+    let code = code.collect::<String>().to_ascii_uppercase();
+    standin.push_update(json!({
+        "update_id": 2,
+        "message": {
+            "message_id": 30,
+            "chat": { "id": 4242, "type": "private" },
+            "from": { "id": 777, "username": "alice" },
+            "reply_to_message": { "message_id": shown["_message_id"] },
+            "text": format!("APPROVE {code}")
+        }
+    }));
+    let reply = wait_for_reply_text(&standin, 30).await;
+    assert!(reply.contains("Review this change in zerohead"), "{reply}");
+    let status = db.get_approval(&approval.id).unwrap().status;
+    assert_eq!(status, ApprovalStatus::Pending);
+    server.stop().await;
+}
+
 #[tokio::test]
 async fn telegram_voice_rejects_approvals_decisions_and_cross_platform_legacy_fallback() {
     let token = "777:VOICE-SECURITY-TOKEN";

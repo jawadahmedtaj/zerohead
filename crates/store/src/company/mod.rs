@@ -32,6 +32,8 @@ pub use chat_summaries::{
 mod connectors;
 mod costs;
 mod faults;
+mod guard;
+pub use guard::{AskedWork, MAX_OUTSIDE_BYTES, always_asks};
 mod handoffs;
 pub use handoffs::{
     MAX_BRIEF_CHARS, MAX_THREADS_PER_RUN, MAX_WORK_PER_RUN, NewWork, StartedWork, ThreadControl,
@@ -149,6 +151,7 @@ pub(crate) const MIGRATIONS: &[&str] = &[
     include_str!("../../migrations/company/0048_chat_summaries.sql"),
     include_str!("../../migrations/company/0049_chat_work.sql"),
     include_str!("../../migrations/company/0050_connector_sign_ins.sql"),
+    include_str!("../../migrations/company/0051_handoff_guard.sql"),
 ];
 
 pub struct CompanyDb {

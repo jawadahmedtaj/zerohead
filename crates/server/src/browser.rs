@@ -22,15 +22,15 @@ use zerohead_browser::{
     remove_company_profile_dir, validate_company_id,
 };
 use zerohead_core::{
-    Actor, AgentFlagKind, AgentId, ApprovalId, ApprovalStatus, AttachmentKind, BrowserConfig,
-    BrowserConfigResult, BrowserConfigSetParams, BrowserHandbackParams, BrowserInputEvent,
-    BrowserInputParams, BrowserInputResult, BrowserMouseButton, BrowserPolicy,
-    BrowserPolicyGetParams, BrowserPolicyResult, BrowserPolicySetParams, BrowserProfileResetParams,
-    BrowserProfileResetResult, BrowserSessionResult, BrowserSessionSummary, BrowserSessionsParams,
-    BrowserSessionsResult, BrowserStatus, BrowserStopParams, BrowserStopResult,
-    BrowserStreamProfile, BrowserTabSummary, BrowserTakeoverParams, BrowserTakeoverState,
-    BrowserWatchParams, BrowserWatchResult, CompanyId, Event, InboxItemId, MAX_ATTACHMENTS_PER_RUN,
-    MAX_MEDIA_BYTES_PER_RUN, RpcError, TaskId, now_ms,
+    Actor, AgentFlagKind, AgentId, ApprovalId, ApprovalStatus, AttachmentKind,
+    BrowserApprovalPolicy, BrowserConfig, BrowserConfigResult, BrowserConfigSetParams,
+    BrowserHandbackParams, BrowserInputEvent, BrowserInputParams, BrowserInputResult,
+    BrowserMouseButton, BrowserPolicy, BrowserPolicyGetParams, BrowserPolicyResult,
+    BrowserPolicySetParams, BrowserProfileResetParams, BrowserProfileResetResult,
+    BrowserSessionResult, BrowserSessionSummary, BrowserSessionsParams, BrowserSessionsResult,
+    BrowserStatus, BrowserStopParams, BrowserStopResult, BrowserStreamProfile, BrowserTabSummary,
+    BrowserTakeoverParams, BrowserTakeoverState, BrowserWatchParams, BrowserWatchResult, CompanyId,
+    Event, InboxItemId, MAX_ATTACHMENTS_PER_RUN, MAX_MEDIA_BYTES_PER_RUN, RpcError, TaskId, now_ms,
 };
 use zerohead_engine::RunContext;
 use zerohead_store::{
@@ -2038,6 +2038,12 @@ async fn run_approval(
         else {
             return Err("That approval is not for a managed browser action.".to_owned());
         };
+        if let Some(why) = db
+            .approval_refusal(&check_id, &check_ctx.run_id)
+            .map_err(|e| e.to_string())?
+        {
+            return Err(format!("{why} Nothing was executed."));
+        }
         match approval.status {
             ApprovalStatus::Pending => {
                 return Err(
@@ -2243,8 +2249,30 @@ async fn enforce_governance(
         raw_arguments,
         approval,
     } = check;
+    // In work another bot asked for, everything the strictest setting would hold waits for the
+    // owner, whatever the setting is.
+    let asked = {
+        let (store, context) = (state.store.clone(), context.clone());
+        tokio::task::spawn_blocking(move || {
+            store
+                .company(&context.company_id)?
+                .asked_work_of_run(&context.run_id)
+        })
+        .await
+        .map_err(|e| format!("internal error: {e}"))?
+        .map_err(|e| e.to_string())?
+    };
+    if action.is_write()
+        && let Some(over) = asked.as_ref().and_then(|asked| asked.over)
+    {
+        return Err(over.to_owned());
+    }
+    let mut policy = policy.clone();
+    if asked.is_some() {
+        policy.approval_policy = BrowserApprovalPolicy::AllWrites;
+    }
     let decision = zerohead_browser::evaluate_action(
-        policy,
+        &policy,
         &BrowserActionRequest {
             agent_browser_enabled,
             action,
@@ -2297,6 +2325,14 @@ async fn enforce_governance(
             Err(reason)
         }
         GovernanceDecision::RequireApproval { reason } => {
+            let reason = if asked.is_some() {
+                format!(
+                    "Another bot asked for this work, so the browser action `{}` needs you.",
+                    action.label()
+                )
+            } else {
+                reason
+            };
             let digest = digest();
             // If an unused approved approval already matches this exact call, claim & execute it.
             let check_state = state.clone();
