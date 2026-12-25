@@ -176,6 +176,11 @@ impl AppStandin {
         self.inner().revoked.clone()
     }
 
+    /// How many sign-ins could still be renewed.
+    pub fn renewable(&self) -> usize {
+        self.inner().refresh.len()
+    }
+
     pub fn reused(&self) -> u32 {
         self.inner().reused
     }

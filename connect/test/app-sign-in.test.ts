@@ -5,6 +5,7 @@ import { base64UrlEncode, generateRandomToken, sha256Hex } from "../src/crypto/e
 import { openHook } from "../src/hooks/seal.js";
 import { decodeRelayFrame, encodeRelayFrame, RelayFrameType } from "../src/relay/framing.js";
 import { apiFetch, BASE_URL, connectTestWebSocket, signUpUser } from "./helpers.js";
+import worker from "../src/index.js";
 
 async function linkedComputer() {
   const owner = await signUpUser(`apps-${crypto.randomUUID()}@example.com`);
@@ -147,5 +148,25 @@ describe("Signing in to an app (PROTOCOL.md §14)", () => {
     });
     expect(removed.status).toBe(200);
     expect(await rows(computer.id)).toBe(0);
+  });
+});
+
+describe("Signing in to an app: what was abandoned", () => {
+  it("goes with the scheduled job, and one that still waits stays", async () => {
+    const { computer, credential } = await linkedComputer();
+    const old = await sha256Hex(generateRandomToken("", 32));
+    await env.DB.prepare(`INSERT INTO app_sign_ins (state_hash, computer_id, expires_at) VALUES (?, ?, ?)`)
+      .bind(old, computer.id, Date.now() - 1)
+      .run();
+    const state = await waiting(credential);
+    await env.DB.prepare(`INSERT OR IGNORE INTO app_sign_ins (state_hash, computer_id, expires_at) VALUES (?, ?, ?)`)
+      .bind(old, computer.id, Date.now() - 1)
+      .run();
+    const work: Promise<unknown>[] = [];
+    const ctx = { waitUntil: (p: Promise<unknown>) => void work.push(p), passThroughOnException: () => undefined };
+    worker.scheduled({} as ScheduledController, env as never, ctx as unknown as ExecutionContext);
+    await Promise.all(work);
+    const kept = await env.DB.prepare(`SELECT state_hash FROM app_sign_ins WHERE computer_id = ?`).bind(computer.id).all();
+    expect(kept.results).toEqual([{ state_hash: await sha256Hex(state) }]);
   });
 });

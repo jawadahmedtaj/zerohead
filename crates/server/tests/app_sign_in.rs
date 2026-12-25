@@ -223,6 +223,15 @@ impl Rig {
     }
 }
 
+/// Waits until `true`.
+async fn until(what: &str, mut found: impl FnMut() -> bool) {
+    let deadline = Instant::now() + PATIENCE;
+    while !found() {
+        assert!(Instant::now() < deadline, "never: {what}");
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+}
+
 fn with_company(company_id: &str, mut params: Value) -> Value {
     params["company_id"] = json!(company_id);
     params
@@ -1062,5 +1071,250 @@ async fn removing_a_connector_ends_its_sign_in_at_the_app() {
     // And it keeps its short name.
     let signed_in = rig.connect(json!({"app_id": "linear"})).await;
     assert_eq!(signed_in["slug"], "linear2");
+    rig.server.stop().await;
+}
+
+/// One request of another device, on a task of its own.
+async fn beside(rig: &Rig, method: &'static str, params: Value) -> tokio::task::JoinHandle<Value> {
+    let mut client = rig.server.client().await;
+    tokio::spawn(async move { client.ok(method, params).await })
+}
+
+#[tokio::test]
+async fn a_cancel_that_comes_before_the_commit_wins_and_one_that_comes_after_says_what_became_of_it()
+ {
+    let mut rig = Rig::new().await;
+    rig.apps.fault(|f| f.expires_in = Some(60));
+    let connector = rig.connect(json!({"app_id": "linear"})).await;
+    let token = rig.agent("Ada").await;
+
+    // A run renews the connector, slowly, while the owner signs in to it again.
+    rig.apps.fault(|f| f.token_delay_ms = 1500);
+    let asked = rig.apps.heard("/auth/token").len();
+    let url = rig.server.url("/mcp");
+    let call = {
+        let body = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {
+            "name": "x_linear_list_issues", "arguments": {"text": "hi"},
+        }});
+        tokio::spawn(async move { post(&url, Some(&token), body).await })
+    };
+    until("a renewal", || rig.apps.heard("/auth/token").len() > asked).await;
+    rig.apps.fault(|f| *f = Faults::default());
+    let again = rig.start(json!({"connector_id": connector["id"]})).await;
+    rig.apps.mcp().forget();
+    get(&rig.apps.visit(again["url"].as_str().unwrap()).await).await;
+    until("the tools of the new sign-in", || {
+        rig.apps.mcp().methods().contains(&"tools/list".to_owned())
+    })
+    .await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let params = json!({"company_id": rig.company_id, "sign_in_id": again["id"]});
+    let cancelled = rig.client.ok("app_sign_in.cancel", params).await["sign_in"].clone();
+    assert_eq!(cancelled["state"], "ended");
+    call.await.unwrap();
+    until("the unwanted tokens given back", || {
+        !rig.apps.revoked().is_empty()
+    })
+    .await;
+    let now = rig.connector(&connector["id"]).await;
+    assert_eq!(
+        now["sign_in"]["signed_in_at"],
+        connector["sign_in"]["signed_in_at"]
+    );
+
+    // The other way round: the database is busy, so the commit is under way when the cancel comes.
+    let second = rig.start(json!({"app_id": "notion"})).await;
+    let mut db = rig.db();
+    let busy = db
+        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+        .unwrap();
+    rig.apps.mcp().forget();
+    get(&rig.apps.visit(second["url"].as_str().unwrap()).await).await;
+    until("the tools of the second", || {
+        rig.apps.mcp().methods().contains(&"tools/list".to_owned())
+    })
+    .await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let params = json!({"company_id": rig.company_id, "sign_in_id": second["id"]});
+    let cancel = beside(&rig, "app_sign_in.cancel", params).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    drop(busy);
+    let answer = cancel.await.unwrap()["sign_in"].clone();
+    assert_eq!(answer["state"], "connected", "{answer}");
+    assert_eq!(
+        rig.connector(&answer["connector_id"]).await["name"],
+        "Notion"
+    );
+    rig.server.stop().await;
+}
+
+#[tokio::test]
+async fn an_app_that_counts_calls_shows_its_tools_while_its_token_rests() {
+    let mut rig = Rig::new().await;
+    rig.apps.fault(|f| f.expires_in = Some(1));
+    let connector = rig.connect(json!({"app_id": "clickup"})).await;
+    let token = rig.agent("Ada").await;
+    tokio::time::sleep(Duration::from_millis(1100)).await;
+    rig.apps.mcp().forget();
+    let renewals = rig.apps.heard("/auth/token").len();
+    // Nobody is asked for the list, and the call is what renews.
+    assert_eq!(rig.listed(&token).await.len(), 4);
+    assert!(rig.apps.mcp().methods().is_empty());
+    assert_eq!(rig.apps.heard("/auth/token").len(), renewals);
+    rig.apps.fault(|f| *f = Faults::default());
+    assert!(rig.call(&token, "x_clickup_list_issues").await.is_ok());
+    assert_eq!(rig.apps.heard("/auth/token").len(), renewals + 1);
+
+    // One that cannot be renewed is over when its time is up, and the owner hears of it although
+    // no bot can call it any more.
+    rig.apps.fault(|f| {
+        f.expires_in = Some(1);
+        f.no_refresh_token = true;
+    });
+    rig.connect(json!({"connector_id": connector["id"]})).await;
+    tokio::time::sleep(Duration::from_millis(1100)).await;
+    assert!(rig.listed(&token).await.is_empty());
+    assert_eq!(rig.inbox().await.len(), 1);
+    let out = rig.connector(&connector["id"]).await;
+    assert_eq!(out["sign_in"]["needs_sign_in"], true);
+    rig.server.stop().await;
+}
+
+#[tokio::test]
+async fn a_sign_in_that_cannot_be_stored_leaves_the_one_before_as_it_was() {
+    let mut rig = Rig::new().await;
+    let connector = rig.connect(json!({"app_id": "linear"})).await;
+    let token = rig.agent("Ada").await;
+    // The new account has one more tool, and writing that down fails.
+    rig.db()
+        .execute_batch(
+            "CREATE TRIGGER full BEFORE UPDATE OF disabled_tools_json ON connectors
+             BEGIN SELECT RAISE(ABORT, 'no space'); END",
+        )
+        .unwrap();
+    let mut more = tools();
+    more.push(hinted("list_everything", true));
+    rig.apps.mcp().set_tools(more);
+    let again = rig.start(json!({"connector_id": connector["id"]})).await;
+    get(&rig.apps.visit(again["url"].as_str().unwrap()).await).await;
+    assert_eq!(rig.over(&again["id"]).await["state"], "failed");
+    until("the new tokens given back", || {
+        !rig.apps.revoked().is_empty()
+    })
+    .await;
+    let answer = rig.call(&token, "x_linear_list_issues").await;
+    assert!(answer.is_ok(), "{answer:?}");
+    assert_eq!(
+        rig.connector(&connector["id"]).await["sign_in"],
+        connector["sign_in"]
+    );
+    rig.server.stop().await;
+}
+
+#[tokio::test]
+async fn a_connector_removed_while_it_is_renewed_leaves_no_sign_in_at_the_app() {
+    let mut rig = Rig::new().await;
+    rig.apps.fault(|f| f.expires_in = Some(60));
+    let connector = rig.connect(json!({"app_id": "linear"})).await;
+    let token = rig.agent("Ada").await;
+    rig.apps.fault(|f| f.token_delay_ms = 1000);
+    let asked = rig.apps.heard("/auth/token").len();
+    let url = rig.server.url("/mcp");
+    let body = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {
+        "name": "x_linear_list_issues", "arguments": {"text": "hi"},
+    }});
+    let call = tokio::spawn(async move { post(&url, Some(&token), body).await });
+    until("a renewal", || rig.apps.heard("/auth/token").len() > asked).await;
+    let params = json!({"company_id": rig.company_id, "connector_id": connector["id"]});
+    rig.client.ok("connectors.delete", params).await;
+    call.await.unwrap();
+    until("no sign-in left at the app", || rig.apps.renewable() == 0).await;
+    rig.server.stop().await;
+}
+
+#[tokio::test]
+async fn a_test_that_ends_after_the_owner_signed_in_anew_changes_nothing() {
+    let mut rig = Rig::new().await;
+    let connector = rig.connect(json!({"app_id": "clickup"})).await;
+    let token = rig.agent("Ada").await;
+    rig.apps.mcp().forget();
+    rig.apps
+        .mcp()
+        .trick(|t| t.slow_on = Some(("tools/list", 1500)));
+    let params = json!({"company_id": rig.company_id, "connector_id": connector["id"]});
+    let old = beside(&rig, "connectors.test", params).await;
+    until("the old account's list", || {
+        rig.apps.mcp().methods().contains(&"tools/list".to_owned())
+    })
+    .await;
+    // The other account offers less.
+    rig.apps.mcp().trick(|t| t.slow_on = None);
+    rig.apps.mcp().set_tools(vec![hinted("list_issues", true)]);
+    rig.connect(json!({"connector_id": connector["id"]})).await;
+    assert_eq!(rig.listed(&token).await, ["x_clickup_list_issues"]);
+    old.await.unwrap();
+    assert_eq!(rig.listed(&token).await, ["x_clickup_list_issues"]);
+    rig.server.stop().await;
+}
+
+#[tokio::test]
+async fn only_calls_that_were_sent_count_toward_the_day() {
+    let mut rig = Rig::new().await;
+    let connector = rig.connect(json!({"app_id": "clickup"})).await;
+    let token = rig.agent("Ada").await;
+    // Turned away before the call could be made.
+    rig.apps.forget_access();
+    assert!(rig.call(&token, "x_clickup_list_issues").await.is_err());
+    let used = async |rig: &mut Rig| {
+        rig.connector(&connector["id"]).await["sign_in"]["calls_last_day"].clone()
+    };
+    assert_eq!(used(&mut rig).await, 0);
+    assert!(rig.call(&token, "x_clickup_list_issues").await.is_ok());
+    assert_eq!(used(&mut rig).await, 1);
+    // Out of use: the app never hears of it.
+    rig.apps.fault(|f| f.refuse_renewal = true);
+    rig.apps.forget_access();
+    assert!(rig.call(&token, "x_clickup_list_issues").await.is_err());
+    assert!(rig.call(&token, "x_clickup_list_issues").await.is_err());
+    assert_eq!(used(&mut rig).await, 1);
+    rig.server.stop().await;
+}
+
+#[tokio::test]
+async fn a_renewal_that_got_no_answer_is_never_sent_a_second_time() {
+    let mut rig = Rig::new().await;
+    rig.apps.fault(|f| f.expires_in = Some(60));
+    rig.connect(json!({"app_id": "linear"})).await;
+    let token = rig.agent("Ada").await;
+    rig.apps.fault(|f| f.token_delay_ms = 3000);
+    let asked = rig.apps.heard("/auth/token").len();
+    assert!(rig.call(&token, "x_linear_list_issues").await.is_err());
+    assert_eq!(rig.inbox().await.len(), 1);
+    rig.apps.fault(|f| *f = Faults::default());
+    assert!(rig.call(&token, "x_linear_list_issues").await.is_err());
+    assert_eq!(rig.apps.heard("/auth/token").len(), asked + 1);
+    assert_eq!(rig.apps.reused(), 0);
+    rig.server.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn of_two_starts_at_once_one_waits() {
+    let mut rig = Rig::new().await;
+    let mut others = Vec::new();
+    for _ in 0..4 {
+        others.push(rig.server.client().await);
+    }
+    for _ in 0..15 {
+        let params = json!({"company_id": rig.company_id, "app_id": "linear"});
+        let starts = others
+            .iter_mut()
+            .map(|client| client.ok("app_sign_in.start", params.clone()));
+        let started = futures_util::future::join_all(starts).await;
+        let mut waiting = 0;
+        for one in &started {
+            waiting += usize::from(rig.get(&one["sign_in"]["id"]).await["state"] == "waiting");
+        }
+        assert_eq!(waiting, 1);
+    }
     rig.server.stop().await;
 }
