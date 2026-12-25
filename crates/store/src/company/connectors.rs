@@ -641,7 +641,7 @@ impl CompanyDb {
     }
 
     pub(super) fn effective_grants_in(
-        tx: &rusqlite::Transaction<'_>,
+        tx: &rusqlite::Connection,
         agent_id: Option<&AgentId>,
     ) -> Result<Vec<ConnectorGrant>> {
         let settings = super::company_settings(tx)?;

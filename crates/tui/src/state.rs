@@ -7776,6 +7776,7 @@ mod tests {
             external: None,
             hire: None,
             delete: None,
+            handoff: None,
             created_at: 2_000,
             updated_at: 2_000,
         }
@@ -12616,6 +12617,7 @@ mod tests {
             external: None,
             hire: None,
             delete: None,
+            handoff: None,
             created_at: 1,
             updated_at: 1,
         };
@@ -12695,6 +12697,7 @@ mod tests {
             external: None,
             hire: None,
             delete: None,
+            handoff: None,
             created_at: 1,
             updated_at: 1,
         };
@@ -12797,6 +12800,7 @@ mod tests {
             external: None,
             hire: None,
             delete: None,
+            handoff: None,
             created_at: 1,
             updated_at: 1,
         };
@@ -12918,6 +12922,7 @@ mod tests {
             external: None,
             hire: None,
             delete: None,
+            handoff: None,
             created_at: 1,
             updated_at: 1,
         };
@@ -13067,6 +13072,7 @@ mod tests {
             external: None,
             hire: None,
             delete: None,
+            handoff: None,
             created_at: 1,
             updated_at: 1,
         };

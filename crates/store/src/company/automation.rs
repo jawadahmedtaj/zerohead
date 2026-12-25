@@ -642,6 +642,9 @@ impl CompanyDb {
             Err(StoreError::Sqlite(e)) => return Err(e.into()),
             Err(_) => return Ok(None),
         };
+        if super::guard::refusal(&tx, id, None)?.is_some() {
+            return Ok(None);
+        }
         if v.provision.is_some() {
             let changed = tx.execute(
                 "UPDATE OR IGNORE automation_requests SET state='claimed',claimed_at=?

@@ -1630,6 +1630,7 @@ mod tests {
             external: None,
             hire: None,
             delete: None,
+            handoff: None,
             created_at: 0,
             updated_at: 1,
         }

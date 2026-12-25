@@ -45,7 +45,7 @@ pub use composio_cli::{
 };
 pub use config::{
     Access, ApprovalRule, AuthScheme, ConfigError, Connector, ConnectorConfig, Grant, GrantScope,
-    Limits, MAX_EXPOSED_NAME, TOOL_PREFIX, is_connector_tool,
+    Limits, MAX_EXPOSED_NAME, OnlyReads, TOOL_PREFIX, is_connector_tool,
 };
 pub use gateway::{
     ApprovalRequest, CallOutcome, CallRecord, CallReport, CallRequest, CallStatus, Denial, Gateway,

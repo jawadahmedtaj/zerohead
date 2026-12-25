@@ -652,6 +652,14 @@ impl CompanyDb {
                 json!({"run_id": run_id, "ok": true, "error": null}),
                 now,
             )?;
+            // Asking somebody for work, whichever tool it is done with.
+            if before_root.assignee_agent_id != after_root.assignee_agent_id
+                || before_root.assignee_team_id != after_root.assignee_team_id
+                || before_root.title != after_root.title
+                || before_root.description != after_root.description
+            {
+                super::guard::asked_by_run(&tx, run_id, id)?;
+            }
             conversations::hold_tracker_edits(&tx, run_id, id)?;
             for (_, subtask) in &cascaded_pairs {
                 conversations::hold_tracker_edits(&tx, run_id, &subtask.id)?;
@@ -659,6 +667,9 @@ impl CompanyDb {
         }
 
         let run = tool_run.map(|(_, r)| r);
+        if before_root.parent_task_id != after_root.parent_task_id {
+            super::guard::take_from_parent(&tx, id)?;
+        }
         if root_needs_update {
             let start = match (run, actor) {
                 (Some(r), _) => Start::Run(r),
@@ -1097,6 +1108,10 @@ impl CompanyDb {
         } else {
             super::inbox::handle_report_task_comment(&tx, task_id, actor, body, comment.created_at)?
         };
+        // The answer to a report is also a comment on the task the report was about.
+        if let (Some(run), Some(reply)) = (tool_run, &propagated) {
+            super::guard::hold_tracker_edits(&tx, run, &reply.source_task.id)?;
+        }
         tx.commit()?;
         Ok((comment, propagated, attachments))
     }

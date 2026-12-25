@@ -230,6 +230,7 @@ pub(crate) fn dispatch(
         "usage.clear" => call(raw, |p| crate::governance::usage_clear(state, p)),
         "approvals.list" => call(raw, |p| crate::governance::approvals_list(state, p)),
         "approvals.get" => call(raw, |p| crate::governance::approvals_get(state, p)),
+        "approvals.payload" => call(raw, |p| crate::governance::approvals_payload(state, p)),
         // approvals.decide and trackers.* can await provider I/O and run in ws::handle.
         "connectors.presets" => call(raw, |_: Empty| crate::connectors::presets()),
         "connectors.list" => call(raw, |p| crate::connectors::list(state, p)),

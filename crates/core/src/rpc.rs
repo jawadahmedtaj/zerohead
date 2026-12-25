@@ -142,7 +142,7 @@ impl RpcError {
 }
 
 /// Every method name, in the order of the design's table.
-pub const METHODS: [&str; 264] = [
+pub const METHODS: [&str; 265] = [
     "auth.login",
     "events.subscribe",
     "events.unsubscribe",
@@ -208,6 +208,7 @@ pub const METHODS: [&str; 264] = [
     "usage.clear",
     "approvals.list",
     "approvals.get",
+    "approvals.payload",
     "approvals.decide",
     "connectors.presets",
     "connectors.list",
@@ -1695,6 +1696,8 @@ pub struct Methods {
     pub approvals_list: MethodDef<ApprovalsListParams, ApprovalsListResult>,
     #[ts(rename = "approvals.get")]
     pub approvals_get: MethodDef<ApprovalsGetParams, ApprovalResult>,
+    #[ts(rename = "approvals.payload")]
+    pub approvals_payload: MethodDef<ApprovalsPayloadParams, ApprovalPayload>,
     #[ts(rename = "approvals.decide")]
     pub approvals_decide: MethodDef<ApprovalsDecideParams, ApprovalResult>,
     #[ts(rename = "connectors.presets")]

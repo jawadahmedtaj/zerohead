@@ -828,7 +828,8 @@ fn give_back(tx: &Transaction<'_>, asking_run: &RunId, now: i64) -> Result<()> {
         return Ok(());
     }
     for (seq, _, root) in shown {
-        wake(tx, &group[0].agent, &source, seq, Start::Root(&root), now)?;
+        let start = Start::Back(&root, asking_run);
+        wake(tx, &group[0].agent, &source, seq, start, now)?;
     }
     Ok(())
 }
@@ -859,7 +860,7 @@ fn give_over_by_itself(tx: &Transaction<'_>, mut work: Handoff, now: i64) -> Res
         &work.agent,
         &main.task_id,
         seq,
-        Start::Root(&work.root),
+        Start::Back(&work.root, &work.asking_run),
         now,
     )
 }
@@ -922,7 +923,7 @@ pub(super) fn bring_in(
             &work.agent,
             &main.task_id,
             seq,
-            Start::Root(&work.root),
+            Start::Back(&work.root, &work.asking_run),
             now,
         )?;
     }

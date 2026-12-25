@@ -469,6 +469,18 @@ fn required_fields(input: &ActionPolicyInput<'_>, recipients: &Recipients) -> Ve
     missing
 }
 
+/// Whether a tool only reads, for work another bot asked for (`plan/51` §5). A tool of a Composio
+/// app carries the app's name first, which says nothing about what it does. A name nobody knows
+/// counts as a write. What a server says about its own tools is not asked.
+pub fn only_reads(toolkit: Option<&str>, tool: &str) -> bool {
+    let after_app = toolkit.and_then(|toolkit| {
+        let (app, rest) = tool.split_at_checked(toolkit.len())?;
+        rest.strip_prefix('_')
+            .filter(|_| app.eq_ignore_ascii_case(toolkit))
+    });
+    is_read_only(tool) || after_app.is_some_and(is_read_only)
+}
+
 pub fn evaluate(input: &ActionPolicyInput<'_>) -> PolicyOutcome {
     if is_read_only(input.tool) {
         return PolicyOutcome::AllowForApproval;
@@ -723,6 +735,26 @@ mod tests {
             "forget",
         ] {
             assert!(!is_read_only(tool));
+        }
+    }
+
+    #[test]
+    fn the_name_of_an_app_does_not_hide_what_its_tool_does() {
+        for (toolkit, tool, reads) in [
+            (Some("github"), "GITHUB_LIST_ISSUES", true),
+            (Some("googledrive"), "GOOGLEDRIVE_FIND_FILE", true),
+            (Some("github"), "GITHUB_CREATE_ISSUE", false),
+            (Some("github"), "GITHUB_GET_AND_FORWARD", false),
+            (Some("github"), "GITHUB_ISSUES", false),
+            (Some("github"), "GITHUBLIST_ISSUES", false),
+            (Some("é"), "e", false),
+            (None, "GITHUB_LIST_ISSUES", false),
+            (None, "list_issues", true),
+            (None, "notion-search", true),
+            (None, "run", false),
+            (None, "", false),
+        ] {
+            assert_eq!(only_reads(toolkit, tool), reads, "{toolkit:?} {tool}");
         }
     }
 

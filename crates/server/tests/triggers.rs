@@ -829,7 +829,8 @@ async fn agent_trigger_tools_enforce_grants_subtree_caps_and_rollback() {
     client
         .ok("tasks.create", start_run(&boss_id, "Boss run"))
         .await;
-    let boss_token = next_run(&mut specs).await.mcp.unwrap().token;
+    let boss_run = next_run(&mut specs).await;
+    let boss_token = boss_run.mcp.unwrap().token;
     client
         .ok("tasks.create", start_run(&worker_id, "Worker run"))
         .await;
@@ -1412,6 +1413,57 @@ async fn agent_trigger_tools_enforce_grants_subtree_caps_and_rollback() {
     .unwrap();
     assert_eq!(deleted["deleted"], true);
     assert_eq!(standin.trigger_instances().len(), before_del - 1);
+
+    //    In work another bot asked for (`plan/51` §5) nothing changes at the app without the owner.
+    let hold = server.engine().hold_for_update().await;
+    // Peer has a run already, from its own mail.
+    let runs = json!({"company_id": company});
+    for run in client.ok("runs.list", runs).await["runs"]
+        .as_array()
+        .unwrap()
+    {
+        if run["status"] == "running" {
+            let run = json!({"company_id": company, "run_id": run["id"]});
+            client.ok("runs.cancel", run).await;
+        }
+    }
+    let given = client
+        .ok("tasks.create", start_run(&peer_id, "Asked by Boss"))
+        .await;
+    common::insert_ask(
+        dir.path(),
+        &company,
+        "h1",
+        &boss_run.run_id,
+        given["task"]["id"].as_str().unwrap(),
+    );
+    drop(hold);
+    let asked = loop {
+        let run = next_run(&mut specs).await;
+        if run.task_id.as_deref() == given["task"]["id"].as_str() {
+            break run.mcp.unwrap().token;
+        }
+    };
+    let named = json!({"trigger_id": peer_gmail_trigger});
+    let refused = mcp_tool(&server, &asked, "trigger_delete", named).await;
+    assert!(refused.unwrap_err().contains("Another bot asked"));
+    let pause = json!({"trigger_id": peer_gmail_trigger, "paused": true});
+    let waits = mcp_tool(&server, &asked, "trigger_update", pause)
+        .await
+        .unwrap();
+    let waits: Value = serde_json::from_str(&waits).unwrap();
+    let is_paused = |list: Value| {
+        let mut all = list["triggers"].as_array().unwrap().iter();
+        all.find(|t| t["id"] == peer_gmail_trigger).unwrap()["paused"].clone()
+    };
+    let list = json!({"company_id": company});
+    assert_eq!(
+        is_paused(client.ok("triggers.list", list.clone()).await),
+        false
+    );
+    let decided = client.approve_automation(&company, &waits).await;
+    assert_eq!(decided["approval"]["handoff"]["handoff_id"], "h1");
+    assert_eq!(is_paused(client.ok("triggers.list", list).await), true);
 
     // 9. Activity attribution: owner triggers have actor "user"; Boss's mutations have "agent:<boss_id>".
     let activity = client

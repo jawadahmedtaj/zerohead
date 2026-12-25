@@ -229,6 +229,7 @@ export const READING_METHODS: ReadonlySet<string> = new Set([
   "usage.windows",
   "approvals.list",
   "approvals.get",
+  "approvals.payload",
   "connectors.presets",
   "connectors.list",
   "connectors.grants",

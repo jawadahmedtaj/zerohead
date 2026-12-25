@@ -32,7 +32,7 @@ use zerohead_engine::action_policy::{self, ActionPolicyInput, PolicyOutcome};
 use zerohead_engine::memory::MemoryScope;
 use zerohead_engine::{ApprovalAsk, EngineError, RunContext};
 use zerohead_store::{
-    CompanyDb, ConnectorPatch, ExternalRequest, NewConnector, NewConnectorCall, Store,
+    AskedWork, CompanyDb, ConnectorPatch, ExternalRequest, NewConnector, NewConnectorCall, Store,
     StoredConnector,
 };
 
@@ -1005,10 +1005,7 @@ pub(crate) async fn agent_tools(state: &AppState, context: &RunContext) -> Vec<V
             if granted.is_empty() {
                 return Ok(None);
             }
-            state
-                .connectors
-                .access(&state.store, &context.company_id, &db)
-                .map(Some)
+            access_of_run(&state, &context, &db).map(|(access, _)| Some(access))
         })
         .await
     };
@@ -1063,6 +1060,26 @@ pub(crate) async fn agent_tools(state: &AppState, context: &RunContext) -> Vec<V
         .filter(|tool| zc::is_connector_tool(&tool.name))
         .map(zc::ExposedTool::to_mcp)
         .collect()
+}
+
+/// The company's access as this run has it, and who asked for the run's work when another bot did.
+/// In such work every call that does more than read stops for the owner. When it cannot be told
+/// there is no access.
+fn access_of_run(
+    state: &AppState,
+    context: &RunContext,
+    db: &CompanyDb,
+) -> Result<(zc::Access, Option<AskedWork>), String> {
+    let asked = db
+        .asked_work_of_run(&context.run_id)
+        .map_err(|error| error.to_string())?;
+    let access = state
+        .connectors
+        .access(&state.store, &context.company_id, db)?;
+    Ok(match asked {
+        Some(asked) => (access.asking_unless(action_policy::only_reads), Some(asked)),
+        None => (access, None),
+    })
 }
 
 /// What `prepare` found out before the call.
@@ -1439,9 +1456,7 @@ fn prepare(state: &AppState, context: &RunContext, source: &Source) -> Result<Pr
         .store
         .company(&context.company_id)
         .map_err(|error| error.to_string())?;
-    let access = state
-        .connectors
-        .access(&state.store, &context.company_id, &db)?;
+    let (access, asked) = access_of_run(state, context, &db)?;
     let (name, arguments) = match source {
         Source::Direct { name, arguments } => (name, arguments),
         Source::Approval(id) => {
@@ -1477,7 +1492,7 @@ fn prepare(state: &AppState, context: &RunContext, source: &Source) -> Result<Pr
                 }
                 Err(why) => {
                     // A refusal is on the record too, as for every tool.
-                    let details = json!({"run_id": context.run_id, "ok": false, "error": why});
+                    let details = json!({"run_id": context.run_id, "ok": false, "error": &why});
                     if let Err(error) = db.add_activity(
                         &Actor::Agent(context.agent_id.clone()),
                         "tool.approval_run",
@@ -1487,7 +1502,7 @@ fn prepare(state: &AppState, context: &RunContext, source: &Source) -> Result<Pr
                     ) {
                         tracing::error!(%error, "could not record a refused approval_run");
                     }
-                    Ok(Prepared::Refused(why.to_owned()))
+                    Ok(Prepared::Refused(why))
                 }
             };
         }
@@ -1513,23 +1528,26 @@ fn prepare(state: &AppState, context: &RunContext, source: &Source) -> Result<Pr
     {
         return Ok(held);
     }
-    let approved = match target.map(|(c, tool)| (c.config(), tool)) {
+    let approved = match target {
+        Some((connector, tool))
+            if access.needs_approval(connector, tool)
+                && access.allows(context.agent_id.as_str(), &connector.config().id, tool)
+                && let Some(over) = asked.and_then(|asked| asked.over) =>
+        {
+            return Ok(Prepared::Refused(over.to_owned()));
+        }
         // Only a tool that still needs approval spends one. A rule the owner relaxed since
         // makes the call an ordinary one.
-        Some((config, tool))
-            if access.outside_calls_need_approval() && config.approval.needs_approval(tool) =>
-        {
-            state
-                .engine
-                .usable_external_approval(
-                    context,
-                    &config.id,
-                    tool,
-                    &zc::arguments_digest(arguments),
-                    context.source_note_path.as_deref(),
-                )
-                .map_err(|error| error.to_string())?
-        }
+        Some((connector, tool)) if access.needs_approval(connector, tool) => state
+            .engine
+            .usable_external_approval(
+                context,
+                &connector.config().id,
+                tool,
+                &zc::arguments_digest(arguments),
+                context.source_note_path.as_deref(),
+            )
+            .map_err(|error| error.to_string())?,
         _ => None,
     };
     Ok(Prepared::Ready {
@@ -1547,10 +1565,11 @@ fn check_approval(
     db: &CompanyDb,
     access: &zc::Access,
     id: &ApprovalId,
-) -> Result<Result<ExternalRequest, &'static str>, String> {
+) -> Result<Result<ExternalRequest, String>, String> {
+    let refused = |why: &str| Ok(Err(why.to_owned()));
     let approval = match db.get_approval(id) {
         Ok(approval) => approval,
-        Err(zerohead_store::StoreError::NotFound(_)) => return Ok(Err(NOT_YOURS)),
+        Err(zerohead_store::StoreError::NotFound(_)) => return refused(NOT_YOURS),
         Err(error) => return Err(error.to_string()),
     };
     if approval.agent_id != context.agent_id
@@ -1558,57 +1577,63 @@ fn check_approval(
             .approval_is_of_run(id, &context.run_id)
             .map_err(|error| error.to_string())?
     {
-        return Ok(Err(NOT_YOURS));
+        return refused(NOT_YOURS);
     }
     let Some(external) = &approval.external else {
-        return Ok(Err(NOT_EXTERNAL));
+        return refused(NOT_EXTERNAL);
     };
+    if let Some(why) = db
+        .approval_refusal(id, &context.run_id)
+        .map_err(|error| error.to_string())?
+    {
+        return Ok(Err(format!("{why} Nothing was called.")));
+    }
     match approval.status {
         zerohead_core::ApprovalStatus::Pending if external.used_at.is_some() => {
-            return Ok(Err(SPENT));
+            return refused(SPENT);
         }
-        zerohead_core::ApprovalStatus::Pending => return Ok(Err(STILL_WAITING)),
-        zerohead_core::ApprovalStatus::Rejected => return Ok(Err(REJECTED)),
+        zerohead_core::ApprovalStatus::Pending => return refused(STILL_WAITING),
+        zerohead_core::ApprovalStatus::Rejected => return refused(REJECTED),
         zerohead_core::ApprovalStatus::Approved => {}
     }
     if external.used_at.is_some() {
-        return Ok(Err(SPENT));
+        return refused(SPENT);
     }
     if external
         .expires_at
         .is_some_and(|at| at <= zerohead_core::now_ms())
     {
-        return Ok(Err(EXPIRED));
+        return refused(EXPIRED);
     }
     let Some(request) = state
         .engine
         .external_request(&context.company_id, id)
         .map_err(|error| error.to_string())?
     else {
-        return Ok(Err(NOT_EXTERNAL));
+        return refused(NOT_EXTERNAL);
     };
     let Some(connector) = access
         .connectors()
         .iter()
         .find(|connector| connector.config().id == request.connector_id)
     else {
-        return Ok(Err(CONNECTOR_GONE));
+        return refused(CONNECTOR_GONE);
     };
     if !connector.config().enabled {
-        return Ok(Err(CONNECTOR_OFF));
+        return refused(CONNECTOR_OFF);
     }
     if !connector.config().is_tool_enabled(&request.tool) {
-        return Ok(Err(TOOL_DISABLED));
+        return refused(TOOL_DISABLED);
     }
     if !access.allows(
         context.agent_id.as_str(),
         &request.connector_id,
         &request.tool,
     ) {
-        return Ok(Err(GRANT_GONE));
+        return refused(GRANT_GONE);
     }
     if access.arguments_contain_credential(&request.arguments) {
-        return Ok(Err("The stored arguments contain a connector credential."));
+        return refused("The stored arguments contain a connector credential.");
     }
     Ok(Ok(request))
 }

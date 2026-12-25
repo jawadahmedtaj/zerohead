@@ -6,7 +6,7 @@ use axum::{
     extract::State,
     http::{Method, StatusCode, Uri},
 };
-use common::{Client, TestServer};
+use common::{Client, TestServer, insert_ask};
 use serde_json::{Value, json};
 use std::{
     sync::{Arc, Mutex},
@@ -337,6 +337,86 @@ async fn auto_sync_reports_the_actor_and_never_retries_an_uncertain_write() {
     f.remote.lock().unwrap().fail = false;
     f.sync().await;
     assert_eq!(f.remote.lock().unwrap().writes, 3);
+    f.server.stop().await;
+}
+
+/// The owner lets edits go out by themselves, but another bot asked for this work (`plan/51` §5).
+#[tokio::test]
+async fn auto_sync_asks_the_owner_in_work_another_bot_asked_for() {
+    let mut f = Fixture::new("clickup").await;
+    f.update(json!({"sync_mode":"auto_sync"})).await;
+    let task = f.task().await;
+    let mut agents = Vec::new();
+    for name in ["Ada", "Bo"] {
+        let made = json!({"company_id":f.company,"name":name,"title":"Helper",
+                          "adapter":"claude_code","paused":true});
+        let made = f.client.ok("agents.create", made).await;
+        agents.push(serde_json::from_value::<AgentId>(made["agent"]["id"].clone()).unwrap());
+    }
+    let give = json!({"company_id":f.company,"task_id":task,"assignee_agent_id":agents[1]});
+    f.client.ok("tasks.update", give).await;
+    let db = f.server.server.store().company(&f.company).unwrap();
+    let asking = f.server.seed_run(&db, &agents[0], None, None).await;
+    insert_ask(
+        f.server.dir.path(),
+        f.company.as_str(),
+        "h1",
+        asking.id.as_str(),
+        task.as_str(),
+    );
+
+    // The owner's own comment goes out as before.
+    let own = json!({"company_id":f.company,"task_id":task,"body":"From me"});
+    f.client.ok("tasks.comment", own).await;
+    assert_eq!(f.sync().await["pushed_count"], 1);
+    f.agent_edits(&task).await;
+    let report = f.sync().await;
+    assert_eq!(report["queued_approvals"], 2, "{report}");
+    assert_eq!(f.remote.lock().unwrap().writes, 1);
+    let waiting = db
+        .list_approvals(Some(ApprovalStatus::Pending), 20)
+        .unwrap();
+    assert_eq!(waiting.len(), 2);
+    for approval in &waiting {
+        let handoff = approval.handoff.as_ref().unwrap();
+        assert_eq!(handoff.asked_by[0].name, "Ada");
+        assert!(handoff.destination.is_some());
+    }
+    let (words, status): (Vec<_>, Vec<_>) = waiting
+        .iter()
+        .partition(|approval| approval.details.contains("Finished"));
+    let shown = json!({"company_id":f.company,"approval_id":words[0].id});
+    let shown = f.client.ok("approvals.payload", shown).await;
+    assert_eq!(
+        shown["parts"],
+        json!([{"label":"comment","text":"Finished"}])
+    );
+
+    // The stand-in gives every comment the same ID, so the status is the one that goes out.
+    let mut decide = json!({"company_id":f.company,"approval_id":status[0].id,
+                            "decision":"approved"});
+    f.client.ok("approvals.decide", decide.clone()).await;
+    assert_eq!(f.remote.lock().unwrap().writes, 2);
+    // The hand-off is stopped before the owner answers the other one.
+    let path = f.server.dir.path().join("data/companies");
+    let path = path.join(f.company.as_str()).join("company.sqlite");
+    let conn = rusqlite::Connection::open(path).unwrap();
+    conn.busy_timeout(Duration::from_secs(10)).unwrap();
+    conn.execute(
+        "UPDATE handoffs SET state='dismissed', ended='stopped', ended_at=1e15",
+        [],
+    )
+    .unwrap();
+    decide["approval_id"] = json!(words[0].id);
+    let answer = f.client.call("approvals.decide", decide).await;
+    assert!(
+        answer
+            .as_ref()
+            .map_or(true, |answer| answer["approval"]["status"] == "rejected"),
+        "{answer:?}"
+    );
+    f.sync().await;
+    assert_eq!(f.remote.lock().unwrap().writes, 2);
     f.server.stop().await;
 }
 

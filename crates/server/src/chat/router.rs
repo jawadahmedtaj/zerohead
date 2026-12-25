@@ -255,7 +255,7 @@ pub(crate) fn format_inbox_outbound(
                 .as_ref()
                 .is_some_and(|a| a.kind.eq_ignore_ascii_case(DELETE_AGENT_KIND));
 
-            if approval.as_ref().is_none_or(changes_automation) {
+            if approval.as_ref().is_none_or(needs_zerohead) {
                 text.push_str("\n\nReview this change in zerohead.");
             } else if approval
                 .as_ref()
@@ -389,8 +389,11 @@ pub(crate) fn format_inbox_outbound(
     (final_text, buttons)
 }
 
-fn changes_automation(approval: &Approval) -> bool {
+/// Whether the owner has to answer this in zerohead: what he would agree to is more than a message
+/// can show. That is also what goes outside in work another bot asked for (`plan/51` §5).
+fn needs_zerohead(approval: &Approval) -> bool {
     approval.kind == zerohead_core::AUTOMATION_CHANGE_KIND
+        || (approval.handoff.is_some() && approval.external.is_some())
         || approval
             .hire
             .as_ref()
@@ -623,7 +626,7 @@ pub(crate) fn handle_inbound_callback(
             };
             let current = state.engine.get_approval(&stored.company_id, &approval_id);
             if current.as_ref().map_or(true, |a| {
-                changes_automation(a) || a.kind == zerohead_core::TRACKER_WRITE_KIND
+                needs_zerohead(a) || a.kind == zerohead_core::TRACKER_WRITE_KIND
             }) {
                 return Ok(Some(CallbackOutcome {
                     toast: "Review this change in zerohead.".into(),
@@ -648,9 +651,12 @@ pub(crate) fn handle_inbound_callback(
                 .engine
                 .decide_approval(&stored.company_id, &approval_id, decision, None)
             {
-                Ok(_) => {
-                    let label = if decision == ApprovalDecision::Approved {
+                Ok(decided) => {
+                    // A yes can end as a no, when what was asked for is not possible any more.
+                    let label = if decided.status == ApprovalStatus::Approved {
                         "Approved"
+                    } else if decision == ApprovalDecision::Approved {
+                        "Not approved"
                     } else {
                         "Rejected"
                     };
@@ -1260,7 +1266,7 @@ pub(crate) fn handle_reply_to_delivery(
                 Some(reply_msg_id.to_owned()),
             ));
         }
-        if changes_automation(&ap) {
+        if needs_zerohead(&ap) {
             return Ok(plain_reply(
                 "Review this change in zerohead.".into(),
                 Some(reply_msg_id.to_owned()),
@@ -1326,7 +1332,7 @@ pub(crate) fn handle_reply_to_delivery(
         } else if bridge.config.confirm_approvals {
             let code = short_confirm_code(ap.id.as_str());
             if text.eq_ignore_ascii_case(&format!("APPROVE {code}")) {
-                state
+                let decided = state
                     .engine
                     .decide_approval(
                         &delivery.company_id,
@@ -1335,8 +1341,13 @@ pub(crate) fn handle_reply_to_delivery(
                         None,
                     )
                     .map_err(|e| e.to_string())?;
+                let text = if decided.status == ApprovalStatus::Approved {
+                    "Approved."
+                } else {
+                    "Not approved. Open zerohead to see why."
+                };
                 return Ok(OutboundReply {
-                    text: "Approved.".into(),
+                    text: text.into(),
                     buttons: vec![],
                     reply_to_message_id: Some(reply_msg_id.to_owned()),
                     link_task: None,

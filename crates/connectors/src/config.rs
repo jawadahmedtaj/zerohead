@@ -407,7 +407,11 @@ pub struct Access {
     connectors: Vec<Connector>,
     grants: Vec<Grant>,
     outside_calls_need_approval: bool,
+    ask_unless: Option<OnlyReads>,
 }
+
+/// Whether a tool only reads, by the toolkit of a Composio connector and the tool's name.
+pub type OnlyReads = fn(Option<&str>, &str) -> bool;
 
 impl Default for Access {
     fn default() -> Self {
@@ -415,6 +419,7 @@ impl Default for Access {
             connectors: Vec::new(),
             grants: Vec::new(),
             outside_calls_need_approval: true,
+            ask_unless: None,
         }
     }
 }
@@ -436,6 +441,7 @@ impl Access {
             connectors,
             grants,
             outside_calls_need_approval: true,
+            ask_unless: None,
         })
     }
 
@@ -446,9 +452,26 @@ impl Access {
         self
     }
 
-    /// Whether connector approval rules ask the owner before calling.
-    pub fn outside_calls_need_approval(&self) -> bool {
-        self.outside_calls_need_approval
+    /// Makes every call that does more than read stop for the owner, whatever the connector's rule
+    /// and the company's setting say.
+    pub fn asking_unless(mut self, only_reads: OnlyReads) -> Self {
+        self.ask_unless = Some(only_reads);
+        self
+    }
+
+    /// Whether a call to this tool stops for the owner.
+    pub fn needs_approval(&self, connector: &Connector, tool: &str) -> bool {
+        let toolkit = connector.composio().map(|target| target.toolkit.as_str());
+        self.ask_unless
+            .is_some_and(|only_reads| !only_reads(toolkit, tool))
+            || (self.outside_calls_need_approval
+                && connector.config().approval.needs_approval(tool))
+    }
+
+    /// Takes the stored credentials out of `value` and leaves every other character as it is.
+    /// `true` when there was one.
+    pub fn hide_credentials(&self, value: &mut serde_json::Value) -> bool {
+        self.redactor().hide(value)
     }
 
     pub fn connectors(&self) -> &[Connector] {
