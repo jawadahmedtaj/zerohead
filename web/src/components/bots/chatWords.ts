@@ -194,11 +194,17 @@ function stateWords(row: WorkRow, bot: string, now: number): RowWords {
     case "waiting":
       return { words: row.step || "Waiting", actions: ["stop"] };
     case "failed":
-      return { words: row.step ? `Failed: ${row.step}` : "Failed", actions: ["retry"] };
+      return {
+        words: row.step ? `Failed: ${row.step}` : "Failed",
+        actions: [...(row.can_retry === false ? [] : ["retry" as const]), ...(row.by_bot ? ["dismiss" as const] : [])],
+      };
     case "needs":
       return { words: row.step ? `Needs you: ${row.step}` : "Needs you", actions: [] };
     case "stopped":
-      return { words: "Stopped", actions: [] };
+      return {
+        words: "Stopped",
+        actions: [...(row.can_retry ? ["retry" as const] : []), ...(row.by_bot ? ["dismiss" as const] : [])],
+      };
     case "not_sent":
       return { words: "Not sent", actions: [] };
     case "done":

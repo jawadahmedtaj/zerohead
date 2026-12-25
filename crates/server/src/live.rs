@@ -14,7 +14,7 @@ use zerohead_core::{
 };
 use zerohead_engine::Published;
 use zerohead_engine::openrouter::needs_install_key;
-use zerohead_store::{RunFilter, TaskFilter};
+use zerohead_store::{RunFilter, TaskFilter, WorkEnd};
 
 use crate::AppState;
 use crate::push::{self, Notice};
@@ -78,6 +78,9 @@ struct Picture {
     team_tasks: Vec<Alert>,
     accounts: Vec<Alert>,
     inbox: Vec<Alert>,
+    /// Work started from a chat that ended or does not end. Without a notice the owner sees it
+    /// already, or muted the bot.
+    work: Vec<(String, Option<Notice>)>,
 }
 
 #[derive(Clone)]
@@ -186,6 +189,7 @@ struct AlertBook {
     team_tasks: HashSet<String>,
     accounts: HashSet<String>,
     inbox: HashSet<String>,
+    work: HashSet<String>,
 }
 
 impl AlertBook {
@@ -214,6 +218,11 @@ impl AlertBook {
         for alert in &picture.inbox {
             if self.inbox.insert(alert.id.clone()) && announce {
                 out.push(alert.notice.clone());
+            }
+        }
+        for (id, notice) in &picture.work {
+            if self.work.insert(id.clone()) && announce {
+                out.extend(notice.clone());
             }
         }
         out
@@ -685,7 +694,7 @@ fn load(
     );
     let working = workers_of(state, company, &agents, &running, steps);
 
-    Ok(compose(
+    let mut picture = compose(
         spend_fault || company_budget,
         needs,
         questions,
@@ -698,7 +707,57 @@ fn load(
         team_tasks,
         accounts,
         summary.alerts,
-    ))
+    );
+    picture.work = work_news(state, company, &db, &agents);
+    Ok(picture)
+}
+
+/// The end of work a bot started from a chat, once each. The words name the work and never what
+/// came out of it.
+fn work_news(
+    state: &AppState,
+    company: &CompanyId,
+    db: &zerohead_store::CompanyDb,
+    agents: &[Agent],
+) -> Vec<(String, Option<Notice>)> {
+    let now = now_ms();
+    let alerts = db.work_alerts(now).unwrap_or_else(|error| {
+        tracing::warn!(%error, "could not read the work of chats for a notification");
+        Vec::new()
+    });
+    alerts
+        .into_iter()
+        .map(|alert| {
+            let seen = state
+                .looking
+                .lock()
+                .unwrap_or_else(|error| error.into_inner())
+                .sees(company, &[&alert.chat, &alert.open], now);
+            let bot = agents.iter().find(|agent| agent.id == alert.agent_id);
+            let notice = bot.filter(|_| !seen && !alert.muted).map(|bot| {
+                let (title, end) = match alert.ended {
+                    Some(WorkEnd::Done) => ("Work finished", "is done"),
+                    Some(_) => ("Work failed", "failed"),
+                    None => ("Work takes long", "has not ended after a day"),
+                };
+                let place = if alert.thread {
+                    format!("/{}", alert.open)
+                } else {
+                    String::new()
+                };
+                Notice {
+                    title: title.into(),
+                    body: format!(
+                        "{}: {} {end}.",
+                        bot.name,
+                        clip(&one_line(&alert.title), 120)
+                    ),
+                    navigate: format!("/chats/{}{place}", bot.id),
+                }
+            });
+            (alert.id, notice)
+        })
+        .collect()
 }
 
 struct InboxSummary {
@@ -1237,6 +1296,7 @@ fn compose(
         team_tasks,
         accounts,
         inbox,
+        work: Vec::new(),
     }
 }
 
@@ -1712,6 +1772,7 @@ mod tests {
             team_tasks: vec![team],
             accounts: vec![account],
             inbox: vec![],
+            work: vec![("work".into(), None)],
         };
         let mut book = AlertBook::default();
         assert!(

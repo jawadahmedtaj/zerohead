@@ -168,6 +168,9 @@ impl Drawer {
             }
             "operator.promote" => {
                 let p: OperatorPromoteParams = params(raw)?;
+                if p.with_bot {
+                    return Err(RpcError::invalid("Not yet available.").into());
+                }
                 let s = self
                     .sessions
                     .get_mut(&p.session_id)

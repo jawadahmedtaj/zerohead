@@ -4098,7 +4098,9 @@ export function useOperatorPromote() {
       if (!hasOperator(connection.server)) {
         throw new Error("Update zerohead to promote operator discussions.");
       }
-      return client.rpc("operator.promote", params, rpcOptions);
+      const result = await client.rpc("operator.promote", params, rpcOptions);
+      if ("chat" in result) throw new Error("Open this thread in Chats.");
+      return result;
     },
     onSuccess: (chat) => {
       applyStandaloneChatUpdated(cache, chat);

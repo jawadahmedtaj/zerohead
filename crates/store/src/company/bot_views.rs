@@ -4,6 +4,8 @@
 //! and then given to the conversation it belongs to, so a list costs the same few queries however
 //! many bots there are.
 
+use std::cell::OnceCell;
+
 use rusqlite::{Connection, OptionalExtension, Row, params, params_from_iter};
 use zerohead_core::{
     Agent, AgentId, Attachment, BotDoing, BotEntry, BotOpenWork, BotPreview, BotQuote,
@@ -14,6 +16,7 @@ use zerohead_core::{
 use super::bot_chats::{
     self, Bot, BotChat, BotChatEntry, BotEntryKind, BotEntryRef, chat_from_row, chat_in,
 };
+use super::handoffs::{self, WorkView};
 use super::{CompanyDb, agent_from_row};
 use crate::db::{get_enum, get_id, get_opt_id};
 use crate::{Result, StoredAttachment};
@@ -21,7 +24,8 @@ use crate::{Result, StoredAttachment};
 const QUOTE_CHARS: usize = 200;
 const PREVIEW_CHARS: usize = 120;
 const BLANK: &str = "' ' || char(9, 10, 13)";
-/// What the owner did not write himself and zerohead does not only note.
+/// What the owner did not write himself and zerohead does not only note. The card of a thread he
+/// started himself (`ref_type` 'thread') is not new to him either.
 const NEW_TO_HIM: &str = "('reply', 'message', 'brought', 'request', 'card', 'work', 'handoff',
     'result', 'failure')";
 
@@ -51,6 +55,8 @@ pub struct ChatView {
     pub cost_e7: i64,
     pub unpriced: bool,
     pub brought: bool,
+    /// What the bot started this thread for.
+    pub work: Option<WorkView>,
 }
 
 /// A bot with its conversations. Its own part is about its main chat and its ordinary work.
@@ -76,6 +82,9 @@ pub struct BotView {
 pub struct EntryView {
     pub entry: BotEntry,
     pub files: Vec<StoredAttachment>,
+    /// The lines of a card about work, each with its thread as it is now. One whose thread was
+    /// deleted is left out.
+    pub work: Vec<(WorkView, Option<ChatView>)>,
 }
 
 /// A main chat has the name of its bot, whatever its task was called when it was made.
@@ -201,6 +210,7 @@ fn chat_views(
              (SELECT count(*) FROM bot_chat_entries e
               LEFT JOIN runs r ON e.ref_type = 'run' AND r.id = e.ref_id
               WHERE e.chat_task_id = c.task_id AND e.seq > c.last_read_seq AND e.kind IN {NEW_TO_HIM}
+                AND e.ref_type IS NOT 'thread'
                 AND NOT (e.kind = 'reply' AND e.ref_type = 'run'
                     AND trim(coalesce(r.result_text, ''), {BLANK}) = '')
                 AND NOT (e.kind = 'failure' AND (r.status NOT IN ('failed', 'timed_out')
@@ -222,7 +232,7 @@ fn chat_views(
                  WHERE n.chat_task_id = c.task_id AND n.kind = 'note'
                    AND n.source_chat_id = c.main_task_id
                    AND n.seq > coalesce((SELECT max(seq) FROM bot_chat_entries
-                       WHERE chat_task_id = c.task_id AND kind = 'reply'), 0)) AS brought
+                       WHERE chat_task_id = c.task_id AND kind IN ('reply', 'result')), 0)) AS brought
          FROM bot_chats c JOIN tasks t ON t.id = c.task_id
          WHERE c.deleted_at IS NULL AND {filter} ORDER BY last_at DESC, c.task_id DESC"
     ))?;
@@ -244,10 +254,14 @@ fn chat_views(
             cost_e7: row.get("cost_e7")?,
             unpriced: row.get("unpriced")?,
             brought: row.get("brought")?,
+            work: None,
         })
     })?;
     let mut views = views.collect::<rusqlite::Result<Vec<_>>>()?;
     for view in &mut views {
+        if view.chat.started_by_run_id.is_some() {
+            view.work = handoffs::of_thread(conn, &view.chat.task_id)?;
+        }
         let id = &view.chat.task_id;
         let its = |chat: &Option<TaskId>, task: Option<&TaskId>| {
             chat.as_ref() == Some(id) || task == Some(id)
@@ -289,6 +303,7 @@ fn preview(conn: &Connection, chat: &TaskId) -> Result<Option<BotPreview>> {
              LEFT JOIN task_comments m ON e.ref_type = 'comment' AND m.id = e.ref_id
              LEFT JOIN runs r ON e.ref_type = 'run' AND r.id = e.ref_id
              WHERE e.chat_task_id = ?1 AND (e.kind = 'owner' OR e.kind IN {NEW_TO_HIM})
+               AND e.ref_type IS NOT 'thread'
                AND NOT (e.kind = 'reply' AND trim(coalesce(e.text, m.body, r.result_text, ''),
                    {BLANK}) = '')
              ORDER BY e.seq DESC LIMIT 1"
@@ -410,8 +425,22 @@ fn source_view(conn: &Connection, chat: &TaskId) -> Result<Option<BotSourceChat>
         .optional()?)
 }
 
+fn task_view(conn: &Connection, task: &TaskId) -> Result<Option<BotTask>> {
+    Ok(conn
+        .prepare_cached(&format!(
+            "SELECT t.id AS task_id, {TASK} FROM tasks t WHERE t.id = ?1"
+        ))?
+        .query_row([task.as_str()], task_from_row)
+        .optional()?)
+}
+
 /// Puts an entry together with everything its screen draws.
-fn entry_view(conn: &Connection, bot: &AgentId, entry: BotChatEntry) -> Result<EntryView> {
+fn entry_view(
+    conn: &Connection,
+    bot: &AgentId,
+    entry: BotChatEntry,
+    open: &OnceCell<Open>,
+) -> Result<EntryView> {
     let (words, author): (Option<String>, Option<String>) = conn
         .prepare_cached(&format!(
             "SELECT {WORDS}, m.author FROM {WORDS_FROM} WHERE e.chat_task_id = ?1 AND e.seq = ?2"
@@ -455,8 +484,12 @@ fn entry_view(conn: &Connection, bot: &AgentId, entry: BotChatEntry) -> Result<E
         summary: None,
         source: None,
         task: None,
+        work: Vec::new(),
+        by_itself: entry.kind == BotEntryKind::Brought && entry.run_id.is_some(),
+        as_work: false,
         attachments: Vec::new(),
     };
+    let mut work = Vec::new();
     let mut files = Vec::new();
     let mut files_of = |column: &str, id: &str| -> Result<()> {
         let mut statement = conn.prepare_cached(&format!(
@@ -486,7 +519,16 @@ fn entry_view(conn: &Connection, bot: &AgentId, entry: BotChatEntry) -> Result<E
         }
         Some(BotEntryRef::Run(id)) => {
             files_of("run_id", id.as_str())?;
-            out.run = Some(run_view(conn, &super::runs::get_run(conn, id)?)?);
+            let run = super::runs::get_run(conn, id)?;
+            out.as_work =
+                run.status == RunStatus::TimedOut && handoffs::can_go_on_as_work(conn, id)?;
+            // The words of a result are its run's, and the task says what it was for.
+            if entry.kind == BotEntryKind::Result
+                && let Some(task) = &run.task_id
+            {
+                out.task = task_view(conn, task)?;
+            }
+            out.run = Some(run_view(conn, &run)?);
         }
         Some(BotEntryRef::Approval(id)) => {
             out.approval_id = Some(id.clone());
@@ -504,18 +546,40 @@ fn entry_view(conn: &Connection, bot: &AgentId, entry: BotChatEntry) -> Result<E
                 .map(Box::new);
         }
         Some(BotEntryRef::Task(id)) => {
-            out.task = conn
-                .prepare_cached(&format!(
-                    "SELECT t.id AS task_id, {TASK} FROM tasks t WHERE t.id = ?1"
-                ))?
-                .query_row([id.as_str()], task_from_row)
-                .optional()?;
+            out.task = task_view(conn, id)?;
         }
         Some(BotEntryRef::Other(kind, id)) if kind == "summary" => {
             out.summary = conn
                 .prepare_cached("SELECT * FROM chat_summaries WHERE id = CAST(?1 AS INTEGER)")?
                 .query_row([id], summary_from_row)
                 .optional()?;
+        }
+        Some(about) if entry.kind == BotEntryKind::Work => {
+            for line in handoffs::views(conn, about)? {
+                let Some(thread) = &line.thread else {
+                    work.push((line, None));
+                    continue;
+                };
+                let open = match open.get() {
+                    Some(open) => open,
+                    None => {
+                        let read = Open::read(conn)?;
+                        open.get_or_init(|| read)
+                    }
+                };
+                let thread = chat_views(conn, open, "c.task_id = ?1", &[thread.as_str()])?.pop();
+                if thread.is_some() {
+                    work.push((line, thread));
+                }
+            }
+        }
+        Some(BotEntryRef::Other(_, id)) if entry.kind == BotEntryKind::Result => {
+            // Work without words. Its ID has the try it was.
+            let id = id.rsplit_once(':').map_or(id.as_str(), |(id, _)| id);
+            let about = BotEntryRef::Other("handoff".into(), id.to_owned());
+            out.task = handoffs::views(conn, &about)?
+                .pop()
+                .and_then(|line| line.task);
         }
         _ => {}
     }
@@ -537,7 +601,11 @@ fn entry_view(conn: &Connection, bot: &AgentId, entry: BotChatEntry) -> Result<E
     if let Some(chat) = &entry.source_chat {
         out.source = source_view(conn, chat)?;
     }
-    Ok(EntryView { entry: out, files })
+    Ok(EntryView {
+        entry: out,
+        files,
+        work,
+    })
 }
 
 impl CompanyDb {
@@ -798,9 +866,11 @@ impl CompanyDb {
         entries: Vec<BotChatEntry>,
     ) -> Result<Vec<EntryView>> {
         let conn = self.conn();
+        // Read once for all cards, and only when there is one.
+        let open = OnceCell::new();
         entries
             .into_iter()
-            .map(|entry| entry_view(&conn, &chat.agent_id, entry))
+            .map(|entry| entry_view(&conn, &chat.agent_id, entry, &open))
             .collect()
     }
 

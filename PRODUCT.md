@@ -39,7 +39,7 @@ Success means the owner hands real work to agents and trusts the result. They de
 - The hosted build of the app runs under a strict Content-Security-Policy: no inline script or style, nothing from another address, no `data:` images. Fonts, icons and images ship as files from the same address.
 - Secrets never reach a client: an agent's `env` and `headers` values show as "set".
 - Terminology: company, agent, task, run, company memory (pages), approval, budget, usage window, connector, the owner, chat, thread.
-- Every agent that can talk has one main chat that never ends, and threads beside it for one subject each. The owner always sees all of it. The agent is given the newest messages and a summary of the older ones. **Start fresh** makes it forget the talk and keeps the messages and its memory. What is said in a thread stays there until the owner brings it over.
+- Every agent that can talk has one main chat that never ends, and threads beside it for one subject each. The owner always sees all of it. The agent is given the newest messages and a summary of the older ones. **Start fresh** makes it forget the talk and keeps the messages and its memory. What is said in a thread stays there until the owner brings it over. A bot can start threads and work of its own from its chat. The chat shows what each does and costs, with **Stop**. The result of a thread waits for the owner, who can also let final answers come over by themselves.
 - The app and website each offer Classic (the default) and Alpine. Both designs support light and dark. The app keeps appearance controls in Settings and the website keeps them in the top bar. Undecided: paid tiers. The owner sets up the website's domain and Cloudflare account.
 
 ## Brand Commitments

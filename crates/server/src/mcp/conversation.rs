@@ -7,12 +7,13 @@ use std::collections::HashSet;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use zerohead_core::{
-    AgentFlagKind, AgentId, ApprovalId, ApprovalStatus, EXTERNAL_APPROVAL_TTL_MS, Run, RunId, Task,
-    TaskId, TaskKind, enum_str, now_ms,
+    AgentFlagKind, AgentId, ApprovalId, ApprovalStatus, EXTERNAL_APPROVAL_TTL_MS, ProjectId, Run,
+    RunId, Task, TaskId, TaskKind, enum_str, now_ms,
 };
-use zerohead_engine::{ApprovalAsk, Engine, RunContext};
+use zerohead_engine::{ApprovalAsk, Engine, RunContext, WorkRequest};
 use zerohead_store::{
     AgentNoticeParams, BotChatHit, BotEntryKind, ChatSearch, ExternalRequest, RunCause,
+    ThreadControl,
 };
 
 use super::{Caller, Tool, ToolOutcome, summary};
@@ -38,12 +39,85 @@ pub(super) const CHAT_SEARCH: Tool = Tool {
     required: &["query"],
 };
 
+/// What a bot has only while it talks in its main chat, for its own threads.
+const MAIN_CHAT: [Tool; 7] = [
+    Tool {
+        name: "start_thread",
+        description: "Start a thread of yours for one subject and end your reply. It works on its \
+                      own for up to 30 minutes, and the owner sees it and can talk about it there. \
+                      The brief is all it knows: write in it what is wanted, what you know already \
+                      and what the answer must hold. Its result reaches you only when the owner \
+                      brings it over, unless he chose that it always comes. At most three in one \
+                      reply. The title is short and is shown to the owner.",
+        properties: r#"{"title": {"type": "string", "maxLength": 60}, "brief": {"type": "string", "maxLength": 8000}, "project_id": {"type": "string"}, "model": {"type": "string"}}"#,
+        required: &["title", "brief"],
+    },
+    Tool {
+        name: "thread_list",
+        description: "List your threads with their state, what they do or wait for, and their \
+                      cost, newest first. It never shows what is said in them.",
+        properties: r#"{"archived": {"type": "boolean"}}"#,
+        required: &[],
+    },
+    Tool {
+        name: "thread_send",
+        description: "Write into one of your threads, named by its number. It answers there and \
+                      not here. The owner sees the message as sent from your main chat.",
+        properties: r#"{"thread": {"type": "integer"}, "message": {"type": "string", "maxLength": 8000}}"#,
+        required: &["thread", "message"],
+    },
+    Tool {
+        name: "thread_stop",
+        description: "Stop one of your threads and everything it started.",
+        properties: r#"{"thread": {"type": "integer"}}"#,
+        required: &["thread"],
+    },
+    Tool {
+        name: "thread_archive",
+        description: "Take one of your threads off the list and stop what is going in it. What \
+                      was written is kept.",
+        properties: r#"{"thread": {"type": "integer"}}"#,
+        required: &["thread"],
+    },
+    Tool {
+        name: "thread_restore",
+        description: "Bring back an archived thread of yours. It starts nothing.",
+        properties: r#"{"thread": {"type": "integer"}}"#,
+        required: &["thread"],
+    },
+    Tool {
+        name: "thread_rename",
+        description: "Give one of your threads another name.",
+        properties: r#"{"thread": {"type": "integer"}, "title": {"type": "string", "maxLength": 60}}"#,
+        required: &["thread", "title"],
+    },
+];
+
+const START_WORK: Tool = Tool {
+    name: "start_work",
+    description: "Start longer work of your own in this thread and end your reply. It runs as a \
+                  task for up to 30 minutes, and its result comes back into this thread, where you \
+                  answer once for all the work of one reply. The brief is all it knows. At most \
+                  four in one reply.",
+    properties: r#"{"title": {"type": "string", "maxLength": 120}, "brief": {"type": "string", "maxLength": 8000}, "project_id": {"type": "string"}, "model": {"type": "string"}}"#,
+    required: &["title", "brief"],
+};
+
+/// Which conversation a run talks in with the owner. Work that came from one is none of these.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Talk {
+    None,
+    Main,
+    Thread,
+}
+
 /// Which tools a run gets. The one place that decides it by the run's purpose and conversation,
 /// for the list as well as for a call.
 pub(super) struct Offer {
     /// Why it gets none at all.
     pub nothing: Option<&'static str>,
     pub chat_search: bool,
+    talk: Talk,
 }
 
 /// Why a run gets no tools. A summary is not even told where they are, so for it this is the second
@@ -65,6 +139,7 @@ impl Offer {
             return Self {
                 nothing,
                 chat_search: false,
+                talk: Talk::None,
             };
         }
         let (store, company, run) = (
@@ -73,14 +148,42 @@ impl Offer {
             context.run_id.clone(),
         );
         let chat = tokio::task::spawn_blocking(move || store.company(&company)?.chat_of_run(&run));
+        let chat = match chat.await {
+            Ok(Ok(Some(chat))) if chat.own => Some(chat),
+            _ => None,
+        };
+        let talks = context.cause.purpose == "chat";
         Self {
             nothing,
-            chat_search: matches!(chat.await, Ok(Ok(Some(chat))) if chat.own),
+            chat_search: chat.is_some(),
+            talk: match chat {
+                Some(chat) if talks && chat.thread => Talk::Thread,
+                Some(_) if talks => Talk::Main,
+                _ => Talk::None,
+            },
         }
     }
 
+    /// The tools of a conversation this run gets.
+    pub fn chat_tools(&self) -> impl Iterator<Item = &'static Tool> {
+        let own = |tool: &&'static Tool| self.has(tool.name);
+        let all = std::iter::once(&CHAT_SEARCH)
+            .chain(&MAIN_CHAT)
+            .chain(std::iter::once(&START_WORK));
+        all.filter(own).collect::<Vec<_>>().into_iter()
+    }
+
     pub fn has(&self, tool: &str) -> bool {
-        self.nothing.is_none() && (tool != CHAT_SEARCH.name || self.chat_search)
+        self.nothing.is_none()
+            && if tool == CHAT_SEARCH.name {
+                self.chat_search
+            } else if tool == START_WORK.name {
+                self.talk == Talk::Thread
+            } else if MAIN_CHAT.iter().any(|own| own.name == tool) {
+                self.talk == Talk::Main
+            } else {
+                true
+            }
     }
 }
 
@@ -89,6 +192,53 @@ pub(super) struct ChatSearchArgs {
     query: String,
     before: Option<i64>,
     limit: Option<u32>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct WorkArgs {
+    title: String,
+    brief: String,
+    project_id: Option<ProjectId>,
+    model: Option<String>,
+}
+
+impl From<WorkArgs> for WorkRequest {
+    fn from(args: WorkArgs) -> Self {
+        Self {
+            title: args.title,
+            brief: args.brief,
+            project_id: args.project_id,
+            model: args.model,
+            effort: None,
+        }
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct ThreadListArgs {
+    archived: Option<bool>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct ThreadArgs {
+    thread: i64,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct ThreadSendArgs {
+    thread: i64,
+    message: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct ThreadRenameArgs {
+    thread: i64,
+    title: String,
 }
 
 /// Words a thread wants to send to somewhere else, exactly as they will go out. This is what the
@@ -322,7 +472,13 @@ impl Caller<'_> {
                 let words = words.remove(&hit.seq);
                 let from = match hit.kind {
                     BotEntryKind::Owner => "the owner".to_owned(),
-                    BotEntryKind::Reply => "you".to_owned(),
+                    BotEntryKind::Reply | BotEntryKind::Result => "you".to_owned(),
+                    // Only what the bot itself sent here from its main chat has no comment.
+                    BotEntryKind::Message
+                        if words.as_ref().is_none_or(|words| words.author.is_none()) =>
+                    {
+                        "you, from your main chat".to_owned()
+                    }
                     BotEntryKind::Brought => "the owner, from a thread".to_owned(),
                     _ => words
                         .as_ref()
@@ -350,6 +506,87 @@ impl Caller<'_> {
             "more": more,
         })
         .to_string())
+    }
+
+    pub(super) fn start_thread(&self, args: WorkArgs) -> ToolOutcome {
+        let made = self
+            .state
+            .engine
+            .start_thread(self.context, &args.into())
+            .map_err(|error| error.to_string())?;
+        let thread = made.thread.ok_or("The thread is gone.")?;
+        Ok(json!({
+            "thread": thread.number,
+            "title": thread.title,
+            "task": made.task.number,
+            "note": "It works on its own now. Tell the owner and end your reply. You are not told \
+                     what comes out until the owner brings it over, unless he chose that it always \
+                     comes.",
+        })
+        .to_string())
+    }
+
+    pub(super) fn start_work(&self, args: WorkArgs) -> ToolOutcome {
+        let made = self
+            .state
+            .engine
+            .start_work(self.context, &args.into())
+            .map_err(|error| error.to_string())?;
+        Ok(json!({
+            "task_id": made.task.id,
+            "task": made.task.number,
+            "title": made.task.title,
+            "note": "It works on its own now. End your reply. Its result comes back into this \
+                     thread, and you answer then.",
+        })
+        .to_string())
+    }
+
+    pub(super) fn thread_list(&self, args: ThreadListArgs) -> ToolOutcome {
+        let threads = self
+            .state
+            .engine
+            .list_threads(self.context, args.archived == Some(true))
+            .map_err(|error| error.to_string())?;
+        Ok(json!({
+            "note": "What is said in a thread is not here. The owner can open it, or bring its \
+                     answer over.",
+            "threads": threads,
+        })
+        .to_string())
+    }
+
+    fn with_thread(&self, thread: i64, control: &ThreadControl<'_>, done: &str) -> ToolOutcome {
+        self.state
+            .engine
+            .control_thread(self.context, thread, control)
+            .map_err(|error| error.to_string())?;
+        Ok(format!("Thread {thread} {done}"))
+    }
+
+    pub(super) fn thread_send(&self, args: ThreadSendArgs) -> ToolOutcome {
+        self.with_thread(
+            args.thread,
+            &ThreadControl::Send(&args.message),
+            "has your message. It answers there and not here.",
+        )
+    }
+
+    pub(super) fn thread_control(&self, tool: &str, args: ThreadArgs) -> ToolOutcome {
+        let (control, done) = match tool {
+            "thread_stop" => (ThreadControl::Stop, "is stopped."),
+            "thread_archive" => (ThreadControl::Archive, "is archived."),
+            _ => (ThreadControl::Restore, "is back. Nothing runs in it."),
+        };
+        self.with_thread(args.thread, &control, done)
+    }
+
+    pub(super) fn thread_rename(&self, args: ThreadRenameArgs) -> ToolOutcome {
+        self.with_thread(
+            args.thread,
+            &ThreadControl::Rename(&args.title),
+            "has its new name.",
+        )
     }
 
     /// Shows the owner a comment that would leave the thread, or sends it when he agreed to
@@ -597,10 +834,12 @@ mod tests {
                     ..RunCause::default()
                 }),
                 chat_search: true,
+                talk: Talk::Main,
             };
-            for tool in ["task_get", "chat_search"] {
+            for tool in ["task_get", "chat_search", "start_thread", "thread_send"] {
                 assert_eq!(offer.has(tool), has, "{purpose} {final_answer} {tool}");
             }
+            assert!(!offer.has("start_work"));
         }
     }
 }

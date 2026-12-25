@@ -221,6 +221,7 @@ pub(super) fn claim_inputs(
     wake: &str,
     head_root: &str,
     bounded: bool,
+    final_answer: bool,
     attempts: &str,
 ) -> Result<String> {
     tx.execute(
@@ -229,13 +230,14 @@ pub(super) fn claim_inputs(
          WHERE w.id=?1 AND c.wakeup_id=w.id AND c.state='pending' AND c.root_id=r.id
            AND c.chain_id IS h.chain_id AND c.origin_chat_id IS h.origin_chat_id
            AND c.origin_chat_generation IS h.origin_chat_generation AND c.purpose=h.purpose
-           AND (c.id=h.id OR (r.bounded=?3 AND r.held=0 AND (
+           AND (c.id=h.id OR (?4 AND c.root_id=h.root_id AND c.source_kind='entry')
+                OR (r.bounded=?3 AND r.held=0 AND (
                 r.bounded=0 OR (r.used<r.allowed-1 AND (
                     (h.origin='owner' AND c.origin='owner') OR
                     (h.origin!='owner' AND c.origin!='owner' AND c.root_id=h.root_id)
                 ))
            )))",
-        params![wake, attempts, bounded],
+        params![wake, attempts, bounded, final_answer],
     )?;
     // A bounded owner's newest message pays for the group. Ordinary inputs
     // share one launch, but none of their roots gets a free run.

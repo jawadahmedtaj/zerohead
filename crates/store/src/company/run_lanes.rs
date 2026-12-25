@@ -11,6 +11,7 @@ use zerohead_core::{AgentId, Run, RunId, RunStatus, TaskId, Wakeup, WakeupId};
 use super::CompanyDb;
 use super::chat_summaries::SummaryKind;
 use super::costs::budgets_have_room;
+use super::runs::FINAL_ANSWER;
 use super::wakeups::START_KIND;
 use crate::db::get_id;
 use crate::{Result, StoreError};
@@ -76,6 +77,8 @@ pub struct WaitingInput {
     pub root_id: Option<String>,
     /// Its start used up its runs and waits for the owner.
     pub root_held: bool,
+    /// It is a result, and the one run its start keeps for the answer is for it.
+    pub final_answer: bool,
 }
 
 impl WaitingInput {
@@ -156,7 +159,7 @@ pub(super) fn waiting_input(conn: &Connection, wake: &str) -> Result<Option<Wait
             // An answer to a question the bot asked carries the start of that question, and it is
             // the owner's own message all the same.
             &format!(
-                "SELECT {} AS lane, r.id AS root, coalesce(r.held, 0) AS held, h.source_kind AS source,
+                "SELECT {} AS lane, {FINAL_ANSWER} AS last, r.id AS root, coalesce(r.held, 0) AS held, h.source_kind AS source,
                      coalesce(h.rate_class = 'owner_message' OR (h.purpose = 'chat'
                          AND h.source_kind = 'comment' AND EXISTS (SELECT 1 FROM task_comments m
                              WHERE m.id = h.source_id AND m.task_id = w.task_id
@@ -180,6 +183,7 @@ pub(super) fn waiting_input(conn: &Connection, wake: &str) -> Result<Option<Wait
                     owner_message: chats_on && row.get("owner")?,
                     root_id: row.get("root")?,
                     root_held: row.get("held")?,
+                    final_answer: row.get("last")?,
                 })
             },
         )

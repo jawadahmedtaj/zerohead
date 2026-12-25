@@ -1,20 +1,27 @@
-import { useCallback } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import type { QueryClient } from "@tanstack/react-query";
 import { queryKeys, takeStaleBots } from "./events";
 import { useApi } from "./provider";
-import { hasBotChats } from "./serverInfo";
+import { hasBotChats, hasChatWork, hasChatParity } from "./serverInfo";
 import type {
   AgentId,
   BotChatsBringParams,
+  BotChatsClearParams,
+  BotChatsMakeTaskParams,
+  BotChatsOptionsParams,
+  RunId,
+  BotChatsContinueAsWorkParams,
   BotChatsCreateThreadParams,
   BotChatsListResult,
   BotChatsOpenResult,
   BotChatsResultsResult,
+  BotChatsRetryWorkParams,
   BotChatsSearchResult,
   BotChatsSendParams,
   BotChatsSetModelParams,
   BotChatsSettingsParams,
+  BotChatsWorkParams,
   BotConversation,
   BotEntriesPage,
   BotEntry,
@@ -477,7 +484,71 @@ export function useDeleteThread() {
   });
 }
 
-/** Writes a text of a thread into the main chat. Nothing runs. */
+/** Ends work a bot started, and everything that work started. */
+export function useStopWork() {
+  return useChatCall((client, params: BotChatsWorkParams) => client.rpc("bot_chats.stop_work", params), (r) => r.chat);
+}
+
+/** Runs failed or stopped work once more. Make `key` once for each press. */
+export function useRetryWork() {
+  return useChatCall(
+    (client, params: BotChatsRetryWorkParams) => client.rpc("bot_chats.retry_work", params),
+    (r) => r.chat,
+  );
+}
+
+/** The bot stops waiting for this result. Nothing runs. */
+export function useDismissResult() {
+  return useChatCall(
+    (client, params: BotChatsWorkParams) => client.rpc("bot_chats.dismiss_result", params),
+    (r) => r.chat,
+  );
+}
+
+/** A reply that reached its ten minutes goes on as a task, once. */
+export function useContinueAsWork() {
+  return useChatCall(
+    (client, params: BotChatsContinueAsWorkParams) => client.rpc("bot_chats.continue_as_work", params),
+    (r) => r.chat,
+  );
+}
+
+/** The computer keeps it for a minute, so a hidden or closed app is soon forgotten. */
+const LOOKING_MS = 25_000;
+
+/**
+ * Tells the computer that this conversation is on the screen, so the owner gets no notification
+ * about work he can see. `looking` is false while something lies over it.
+ */
+export function useLooking(companyId: CompanyId, taskId: TaskId, looking: boolean) {
+  const { client, connection } = useApi();
+  const live = hasChatParity(connection.server);
+  const can = connection.state === "connected" && hasChatWork(connection.server);
+  useEffect(() => {
+    if (!can || !looking) return;
+    let told = false;
+    const tell = (here: boolean) => {
+      if (!here && !told) return;
+      told = here;
+      // Without an answer he gets a notification too many, and that is all.
+      client.rpc("bot_chats.looking", { company_id: companyId, ...(here ? { task_id: taskId, ...(live ? { live } : {}) } : {}) }).catch(() => {});
+    };
+    const look = () => tell(document.visibilityState === "visible");
+    look();
+    const timer = setInterval(look, LOOKING_MS);
+    document.addEventListener("visibilitychange", look);
+    return () => {
+      clearInterval(timer);
+      document.removeEventListener("visibilitychange", look);
+      tell(false);
+    };
+  }, [can, client, companyId, looking, taskId, live]);
+}
+
+/**
+ * Writes a text of a thread into the main chat. Nothing runs, unless it is the result the bot
+ * waits for (`result_id`): then it answers once.
+ */
 export function useBringOver() {
   const { client } = useApi();
   const queryClient = useQueryClient();
@@ -488,4 +559,86 @@ export function useBringOver() {
       reload(queryClient, company_id, entry.task_id);
     },
   });
+}
+
+/** Change tool or Answer only here. Show a notice when model_cleared is true. */
+export function useChatOptions() {
+  return useChatCall(
+    (client, params: BotChatsOptionsParams) => client.rpc("bot_chats.options", params),
+    (r) => r.chat,
+  );
+}
+
+export function useClearChat() {
+  const { client } = useApi();
+  const cache = useQueryClient();
+  return useMutation({
+    mutationFn: (params: BotChatsClearParams) => client.rpc("bot_chats.clear", params),
+    onSuccess: (_, { company_id, task_id }) => {
+      cache.setQueryData<BotEntriesPage>(queryKeys.botChat(company_id, task_id), (page) =>
+        page && { ...page, entries: [], has_before: false, has_after: false },
+      );
+      void cache.invalidateQueries({ queryKey: queryKeys.botResultsAll(company_id) });
+      void cache.invalidateQueries({ queryKey: ["bot-search", company_id] });
+      reload(cache, company_id, task_id);
+    },
+  });
+}
+
+export function useMakeChatTask() {
+  const { client } = useApi();
+  return useMutation({
+    mutationFn: (params: BotChatsMakeTaskParams) => client.rpc("bot_chats.make_task", params),
+  });
+}
+
+/** Pair with useLooking. On opening, reconnect or a gap, read from the last known byte. */
+export function useLiveReply(companyId: CompanyId, taskId: TaskId, runId?: RunId) {
+  const { client, connection } = useApi();
+  const [reply, show] = useState<{ runId: RunId; text: string }>();
+  const can = connection.state === "connected" && hasChatParity(connection.server);
+  useEffect(() => {
+    if (!can || !runId) return;
+    let closed = false;
+    let text = "";
+    let offset = 0;
+    let reading = false;
+    let wanted = 0;
+    async function read(id: RunId) {
+      if (reading) return;
+      reading = true;
+      try {
+        while (!closed) {
+          const part = await client.rpc("bot_chats.live", {
+            company_id: companyId, task_id: taskId, run_id: id, offset,
+          });
+          if (closed || part.seq <= offset) break;
+          offset = part.seq;
+          text += part.text;
+          show({ runId: id, text });
+          if (!part.more && offset >= wanted) break;
+        }
+      } catch {
+        // The finished entry replaces the stream when the run ends.
+      } finally {
+        reading = false;
+      }
+    }
+    const off = client.onEvent((frame) => {
+      if (frame.company_id !== companyId || frame.event !== "bot_chat.delta") return;
+      const d = frame.data;
+      if (d.task_id !== taskId || d.run_id !== runId || d.seq <= offset) return;
+      wanted = d.seq;
+      if (reading || offset + new TextEncoder().encode(d.text).length !== d.seq) {
+        void read(runId);
+        return;
+      }
+      offset = d.seq;
+      text += d.text;
+      show({ runId, text });
+    });
+    void read(runId);
+    return () => { closed = true; off(); };
+  }, [can, client, companyId, taskId, runId]);
+  return runId && reply?.runId === runId ? reply.text : "";
 }

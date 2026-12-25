@@ -44,7 +44,7 @@ use zerohead_store::{
 use crate::AppState;
 
 mod conversation;
-use conversation::{CHAT_SEARCH, Offer, THREAD_WORDS};
+use conversation::{Offer, THREAD_WORDS};
 
 /// The protocol revisions this endpoint speaks, newest first.
 const PROTOCOL_VERSIONS: [&str; 3] = ["2025-06-18", "2025-03-26", "2024-11-05"];
@@ -144,9 +144,7 @@ pub(crate) async fn handle(
             .unwrap_or((false, false));
             // zerohead's own tools first, then what the agent was granted on connectors.
             let mut tools = tool_list(gated, browser_enabled);
-            if offer.chat_search {
-                tools.push(described(&CHAT_SEARCH, gated));
-            }
+            tools.extend(offer.chat_tools().map(|tool| described(tool, gated)));
             tools.extend(crate::connectors::agent_tools(&state, &context).await);
             success(id, json!({"tools": tools})).into_response()
         }
@@ -955,7 +953,7 @@ const FULL_SUBAGENT_TOOLS: [Tool; 11] = [
 ];
 
 /// The names of every zerohead tool, the gated ones after the fixed ones.
-const TOOL_NAMES: [&str; 62] = [
+const TOOL_NAMES: [&str; 70] = [
     "task_get",
     "task_list_mine",
     "task_list_below",
@@ -1018,6 +1016,14 @@ const TOOL_NAMES: [&str; 62] = [
     "run_cancel",
     "skill_list",
     "chat_search",
+    "start_thread",
+    "start_work",
+    "thread_list",
+    "thread_send",
+    "thread_stop",
+    "thread_archive",
+    "thread_restore",
+    "thread_rename",
 ];
 
 /// Governed native managed browser tools (`plan/49`, API level 62). Exposed only when
@@ -1297,6 +1303,14 @@ fn call_tool(state: &AppState, context: &RunContext, name: &str, arguments: Valu
         "run_cancel" => parse(arguments).and_then(|args| caller.run_cancel(args)),
         "skill_list" => parse(arguments).and_then(|args| caller.skill_list(args)),
         "chat_search" => parse(arguments).and_then(|args| caller.chat_search(args)),
+        "start_thread" => parse(arguments).and_then(|args| caller.start_thread(args)),
+        "start_work" => parse(arguments).and_then(|args| caller.start_work(args)),
+        "thread_list" => parse(arguments).and_then(|args| caller.thread_list(args)),
+        "thread_send" => parse(arguments).and_then(|args| caller.thread_send(args)),
+        "thread_stop" | "thread_archive" | "thread_restore" => {
+            parse(arguments).and_then(|args| caller.thread_control(name, args))
+        }
+        "thread_rename" => parse(arguments).and_then(|args| caller.thread_rename(args)),
         "approval_run" => parse(arguments)
             .and_then(|args: ApprovalRun| caller.run_thread_words(&args.approval_id)),
         _ => Err(format!("unknown tool `{name}`")),

@@ -721,6 +721,10 @@ impl CompanyDb {
         }
 
         emit_closure_wakeups_batch(&tx, &newly_closed, actor, run, now)?;
+        // After the inputs of this change, because work that waits for a run is not over.
+        if before_root.status.is_closed() && !after_root.status.is_closed() {
+            super::handoffs::opened_again(&tx, id, now)?;
+        }
 
         if root_needs_update {
             super::inbox::sync_task_inbox(&tx, Some(&before_root), &after_root, actor, now)?;
@@ -740,6 +744,10 @@ impl CompanyDb {
         }
         for (desc_before, desc_after) in &cascaded_pairs {
             super::inbox::sync_task_inbox(&tx, Some(desc_before), desc_after, actor, now)?;
+        }
+        super::handoffs::settle(&tx, id, now)?;
+        for (_, subtask) in &cascaded_pairs {
+            super::handoffs::settle(&tx, &subtask.id, now)?;
         }
 
         tx.commit()?;
@@ -784,6 +792,9 @@ impl CompanyDb {
         let mut conn = self.conn();
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let result = Self::auto_done_in(&tx, run)?;
+        if let Some((task, _)) = &result {
+            super::handoffs::settle(&tx, &task.id, now_ms())?;
+        }
         tx.commit()?;
         Ok(result)
     }
@@ -1200,7 +1211,7 @@ pub(super) fn insert_task_bundle(
     )
 }
 
-fn insert_task_bundle_with_uploads(
+pub(super) fn insert_task_bundle_with_uploads(
     tx: &Transaction<'_>,
     new: &NewTask,
     tool_run: Option<&RunId>,
@@ -1333,7 +1344,7 @@ pub(super) fn update_task_inner(
     update_task_inner_at(tx, id, patch, now_ms(), &Actor::System)
 }
 
-fn check_tool_project(
+pub(super) fn check_tool_project(
     conn: &Connection,
     caller: &AgentId,
     assignee: Option<&AgentId>,

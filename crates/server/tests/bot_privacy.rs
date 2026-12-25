@@ -417,6 +417,12 @@ fn calls(tool: &str, p: &Places) -> Option<Vec<Value>> {
         ),
         "approval_run" => each(&p.approvals, &|id| json!({"approval_id": id})),
         "chat_search" => words(),
+        // Numbers, states and names the bot gave. A test of its own says what they may not do.
+        "thread_list" => vec![json!({}), json!({"archived": true})],
+        "start_thread" | "start_work" => vec![json!({"title": "", "brief": ""})],
+        "thread_send" => vec![json!({"thread": 9999, "message": "x"})],
+        "thread_stop" | "thread_archive" | "thread_restore" => vec![json!({"thread": 9999})],
+        "thread_rename" => vec![json!({"thread": 9999, "title": "x"})],
         "memory_search" | "people_resolve" => words(),
         "memory_list" => vec![json!({})],
         "memory_read" => {
@@ -635,6 +641,146 @@ async fn a_word_is_only_where_it_may_be() {
     let work = w.run(&works[1]).await;
     w.walk("work of a thread", &work, &["zqone", "zqhanded", "zqplain"])
         .await;
+    w.server.stop().await;
+}
+
+/// The words of a thread, its result and a name the owner gave are in none of what the main chat's
+/// run gets, and in none of what the owner's list and card say of the thread.
+#[tokio::test]
+async fn what_a_thread_finds_out_stays_in_it_until_it_is_brought_over() {
+    let mut w = World::new(true).await;
+    let main = w.main();
+    let named = w.thread("zqtitle");
+    let inside = w.talk(&named, "Hello zqsaid").await;
+    w.end(inside, "Yes, zqanswer.").await;
+
+    let held = w.talk(&main, "Look into the party").await;
+    let ask = json!({"title": "Party", "brief": "Find a room."});
+    let made = w.json(&held.token, "start_thread", ask).await;
+    let (thread, work) = {
+        let number = made["task"].as_i64().unwrap();
+        let ids = w.pairs(&format!(
+            "SELECT t.id, h.thread_id FROM tasks t JOIN handoffs h ON h.task_id = t.id
+             WHERE t.number = {number}"
+        ));
+        (TaskId::from(ids[0].1.as_str()), ids[0].0.clone())
+    };
+    w.end(held, "On it").await;
+    let run = w.run(&work).await;
+    assert!(
+        !run.prompt.contains("Look into the party"),
+        "{}",
+        run.prompt
+    );
+    for tool in ["start_thread", "start_work", "thread_list", "thread_send"] {
+        assert!(!w.tools(&run.token).await.contains(&tool.into()), "{tool}");
+    }
+    w.end(run, "The room is zqresult.").await;
+
+    let secrets = ["zqtitle", "zqsaid", "zqanswer", "zqresult"];
+    let hold = |text: &str, what: &str| {
+        for secret in secrets {
+            assert!(!text.contains(secret), "{what} says {secret}: {text}");
+        }
+    };
+    let held = w.talk(&main, "How is it going?").await;
+    hold(&held.prompt, "the prompt");
+    let listed = w.tool(&held.token, "thread_list", json!({})).await.unwrap();
+    hold(&listed, "thread_list");
+    assert!(
+        listed.contains("\"name\":\"Party\"") && listed.contains("done"),
+        "{listed}"
+    );
+    for secret in secrets {
+        let found = w
+            .json(&held.token, "chat_search", json!({"query": secret}))
+            .await;
+        assert_eq!(found["messages"], json!([]));
+        let found = w
+            .json(&held.token, "memory_search", json!({"query": secret}))
+            .await;
+        assert_eq!(found["hits"], json!([]));
+    }
+    for (task, _) in w.pairs(EVERY_TASK) {
+        if let Ok(shown) = w
+            .tool(&held.token, "task_get", json!({"task_id": task}))
+            .await
+        {
+            hold(&shown, "task_get");
+        }
+    }
+    // What the owner is shown in the main chat names the thread and gives nothing of it away.
+    let page = w.ok("bot_chats.entries", json!({"task_id": main})).await;
+    let entries = page["entries"].to_string();
+    for secret in ["zqsaid", "zqanswer", "zqresult"] {
+        assert!(!entries.contains(secret), "{entries}");
+    }
+
+    // The thread's own bot cannot look after threads, and nobody reaches another bot's.
+    let talk = w.talk(&thread, "Sure?").await;
+    assert!(talk.prompt.contains("zqresult"), "its own result");
+    let tools = w.tools(&talk.token).await;
+    assert!(tools.contains(&"start_work".into()));
+    assert!(!tools.contains(&"thread_list".into()));
+    let other = w.agent("Otto", json!({"independent": true})).await;
+    let otto = w.db.open_main_chat(&AgentId::from(other.as_str())).unwrap();
+    let strange = w.talk(&otto.task_id, "Stop the party").await;
+    let number = made["thread"].as_i64().unwrap();
+    for (tool, more) in [
+        ("thread_stop", json!({})),
+        ("thread_archive", json!({})),
+        ("thread_send", json!({"message": "Hi"})),
+        ("thread_rename", json!({"title": "Mine"})),
+    ] {
+        let mut arguments = more;
+        arguments["thread"] = json!(number);
+        let refused = w.tool(&strange.token, tool, arguments).await;
+        assert!(refused.unwrap_err().contains("not found"), "{tool}");
+    }
+    // Nor does the bot delete one or change what it may do: there is no such tool.
+    assert!(
+        !w.tools(&held.token)
+            .await
+            .iter()
+            .any(|t| t == "thread_delete")
+    );
+
+    // Only the line the owner brings over is in the main chat.
+    w.end(held, "It is done.").await;
+    let result = w.db.work_of_thread(&thread).unwrap().unwrap().id;
+    let bring = json!({"task_id": thread, "text": "It is zqbrought.", "key": "b",
+                       "result_id": result});
+    w.ok("bot_chats.bring", bring).await;
+    let told = w.run(main.as_str()).await;
+    assert!(told.prompt.contains("zqbrought"));
+    hold(&told.prompt, "the prompt after it");
+    w.server.stop().await;
+}
+
+/// A low-trust bot gets its own words back in its own conversation, and they go nowhere else.
+#[tokio::test]
+async fn the_words_of_a_low_trust_bot_stay_where_it_said_them() {
+    let mut w = World::new(true).await;
+    let ada = w.ada.clone();
+    w.ok("agents.update", json!({"agent_id": ada, "trust": "low"}))
+        .await;
+    let always = json!({"agent_id": ada, "threads_return": "always"});
+    w.ok("bot_chats.settings", always).await;
+    let main = w.main();
+    let held = w.talk(&main, "Look into the party").await;
+    let ask = json!({"title": "Party", "brief": "Find a room."});
+    let made = w.json(&held.token, "start_thread", ask).await;
+    w.end(held, "On it").await;
+    let ids = w.pairs("SELECT task_id, thread_id FROM handoffs");
+    let run = w.run(&ids[0].0).await;
+    w.end(run, "The room is zqresult.").await;
+    let held = w.talk(&main, "And?").await;
+    assert!(!held.prompt.contains("zqresult"), "{}", held.prompt);
+    let send = json!({"thread": made["thread"], "message": "Call them, zqsent."});
+    w.tool(&held.token, "thread_send", send).await.unwrap();
+    let inside = w.run(&ids[0].1).await;
+    assert!(inside.prompt.contains("zqsent"), "{}", inside.prompt);
+    assert!(inside.prompt.contains("> The room is zqresult."));
     w.server.stop().await;
 }
 

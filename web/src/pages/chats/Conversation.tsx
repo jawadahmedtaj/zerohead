@@ -7,17 +7,22 @@ import {
   useBotChat,
   useBotSettings,
   useBringOver,
+  useContinueAsWork,
   useCreateThread,
   useDeleteThread,
+  useDismissResult,
   useEntryText,
+  useLooking,
   useReadBotChat,
   useRenameThread,
   useRestoreThread,
   useRetryReply,
+  useRetryWork,
   useSetThreadStart,
   useStarEntry,
   useStartFresh,
   useStopBotChat,
+  useStopWork,
   useTakeBack,
 } from "../../api/botChats";
 import { useBotFiles, useResolveBotFile } from "../../api/botFiles";
@@ -32,6 +37,7 @@ import {
   type BotEntry,
   type BotOpenWork,
   type BotWait,
+  type BotWork,
   type CompanyId,
   type RunId,
   type TaskId,
@@ -55,7 +61,7 @@ import { chatPath } from "../../lib/botChats/address";
 import { aroundMapper, closedHold, entryMapper, stillOut, type FileAsk } from "../../lib/botChats/entries";
 import { liveReply, replySteps } from "../../lib/botChats/live";
 import type { Outbox } from "../../lib/botChats/outbox";
-import { botState, doingWords, threadAsBot, type WireBot } from "../../lib/botChats/rows";
+import { botState, doingWords, threadAsBot, workKey, type WireBot } from "../../lib/botChats/rows";
 import { threadStart } from "../../lib/botChats/start";
 import { drafts, useOutMessages } from "../../lib/botChats/useStores";
 import { waitHold, waitLine } from "../../lib/botChats/wait";
@@ -99,11 +105,16 @@ export interface ConversationProps {
 type Open =
   | { what: "approve"; id: string }
   | { what: "stop"; task_id: TaskId; run_id?: RunId }
+  | { what: "stop_work"; id: string; title: string }
   | { what: "fresh" | "rename" | "delete" | "model" }
   | { what: "archive"; open: BotOpenWork }
-  | { what: "bring"; task_id: TaskId; text: string; key: string; seen?: number; by_bot: boolean }
+  | { what: "bring"; task_id: TaskId; text: string; key: string; seen?: number; /** The bot waits for it. */ result_id?: string }
   | { what: "task"; text: string }
   | { what: "file"; question: FileQuestion };
+
+/** The finished answers of a thread: what was said in it, and what work in it came to. */
+const isAnswer = (entry: BotEntry) =>
+  entry.kind === "reply" || (entry.kind === "result" && entry.run?.status === "succeeded");
 
 /** How long what was read is gathered before the computer is told. */
 const READ_MS = 400;
@@ -246,6 +257,8 @@ export function Conversation(props: ConversationProps) {
     [tellRead],
   );
 
+  useLooking(companyId, taskId, !covered);
+
   const paneRef = useRef<HTMLDivElement>(null);
   const boxRef = useRef<HTMLDivElement>(null);
   const rootRef = useRef<HTMLElement>(null);
@@ -283,6 +296,10 @@ export function Conversation(props: ConversationProps) {
   const star = useStarEntry();
   const takeBack = useTakeBack();
   const stop = useStopBotChat();
+  const stopWork = useStopWork();
+  const retryWork = useRetryWork();
+  const dismissResult = useDismissResult();
+  const continueAsWork = useContinueAsWork();
   const cancelRun = useCancelRun();
   const again = useRetryReply();
   const fresh = useStartFresh();
@@ -327,6 +344,10 @@ export function Conversation(props: ConversationProps) {
       setWhole((old) => new Map(old).set(entry.seq, text));
     }, "The rest could not be loaded.");
 
+  /** The work behind a line of a card, as it is now. */
+  const workOf = (id: string): BotWork | undefined =>
+    threads.get(id)?.work ?? wire?.flatMap((entry) => entry.work ?? []).findLast((work) => workKey(work) === id);
+
   /** Opens the sheet with one message, or with the last finished reply of a thread. */
   const bring = (from: TaskId, seq?: number) =>
     act(async () => {
@@ -338,8 +359,16 @@ export function Conversation(props: ConversationProps) {
         last = newestPage.chat.last_seq;
       }
       const entry =
-        seq !== undefined ? wire?.find((one) => one.seq === seq) : list.findLast((one) => one.kind === "reply");
-      setOpen({ what: "bring", task_id: from, text: entry ? await wordsOf(entry) : "", key: newChatKey(), seen: last, by_bot: (from === taskId ? chat?.by_bot : threads.get(from)?.by_bot) ?? false });
+        seq !== undefined ? wire?.find((one) => one.seq === seq) : list.findLast(isAnswer);
+      const work = from === taskId ? chat?.work : threads.get(from)?.work;
+      setOpen({
+        what: "bring",
+        task_id: from,
+        text: entry ? await wordsOf(entry) : "",
+        key: newChatKey(),
+        seen: last,
+        ...(work?.held && work.id ? { result_id: work.id } : {}),
+      });
     }, "The answer could not be loaded.");
 
   const onBring = async ({ text, to_memory, always }: Bring) => {
@@ -351,6 +380,7 @@ export function Conversation(props: ConversationProps) {
       key: open.key,
       ...(to_memory ? { to_memory } : {}),
       ...(open.seen !== undefined ? { expected_last_seq: open.seen } : {}),
+      ...(open.result_id ? { result_id: open.result_id } : {}),
     });
     setSaid({
       words: result.memory_problem
@@ -423,14 +453,22 @@ export function Conversation(props: ConversationProps) {
           setSaid({ words: `Nothing changed in ${question.path}.` });
         }, "It could not be ignored. Look at it again.");
       }
-      case "stop":
-        // A task is stopped on its own page, where it says what is running.
-        return threads.has(action.task_id)
-          ? setOpen({ what: "stop", task_id: action.task_id })
+      case "stop": {
+        if (threads.has(action.task_id)) return setOpen({ what: "stop", task_id: action.task_id });
+        const work = workOf(action.task_id);
+        // On an older computer a task is stopped on its own page.
+        return work?.id
+          ? setOpen({ what: "stop_work", id: work.id, title: work.task?.title ?? "this work" })
           : go(`/tasks/${action.task_id}`);
+      }
       case "stop_reply":
         return setOpen({ what: "stop", task_id: taskId, ...(reply ? { run_id: reply.id } : {}) });
       case "retry": {
+        const work = workOf(action.task_id);
+        if (work?.id && work.can_retry) {
+          const params = { company_id: companyId, work_id: work.id, key: newChatKey() };
+          return void act(() => retryWork.mutateAsync(params), "It could not be tried again.");
+        }
         const thread = threads.get(action.task_id);
         if (!thread) return;
         return void act(
@@ -481,10 +519,19 @@ export function Conversation(props: ConversationProps) {
         );
       case "restore":
         return void act(() => restore.mutateAsync(here), "The thread could not be restored.");
-      // Work a bot starts by itself, and its answers, come with a later version of the computer.
-      case "dismiss":
+      case "dismiss": {
+        const work_id = workOf(action.task_id)?.id;
+        if (!work_id) return;
+        return void act(
+          () => dismissResult.mutateAsync({ company_id: companyId, work_id }),
+          "It could not be dismissed.",
+        );
+      }
       case "continue_as_work":
-        return;
+        return void act(
+          () => continueAsWork.mutateAsync({ ...here, seq: action.seq }),
+          "It could not go on as work.",
+        );
     }
   }
 
@@ -584,8 +631,9 @@ export function Conversation(props: ConversationProps) {
     }
     if (bot.state === "paused") return { is: "held", hold: { why: "paused" } };
     if (isMain && summing) return { is: "held", hold: { why: "other", words: `${name} sums up older messages. You can keep writing.` } };
-    if (isMain || !wire?.some((entry) => entry.kind === "reply")) return null;
-    return chat.by_bot && bot.threads_return === "always" ? { is: "always" } : { is: "stays" };
+    if (isMain || !wire?.some(isAnswer)) return null;
+    // One that failed or is too long waits for him all the same.
+    return chat.returns_by_itself && !chat.work?.held ? { is: "always" } : { is: "stays" };
   })();
 
   /** The last entry when he changed what the thread starts from. */
@@ -758,12 +806,26 @@ export function Conversation(props: ConversationProps) {
       {open?.what === "stop" ? (
         <StopSheet
           bot={name}
+          main={open.task_id === bot.task_id}
           replying={open.run_id !== undefined && reply?.id === open.run_id}
           onReply={() => cancelRun.mutateAsync({ company_id: companyId, run_id: open.run_id! })}
           onAll={() => stop.mutateAsync({ company_id: companyId, task_id: open.task_id })}
           onClose={close}
         />
       ) : null}
+      <ConfirmSheet
+        open={open?.what === "stop_work"}
+        title={`Stop “${open?.what === "stop_work" ? open.title : ""}”?`}
+        body={`${name} stops this work and everything it started. What was written is kept, and you can try it again.`}
+        action="Stop"
+        calm
+        onClose={close}
+        onConfirm={async () => {
+          if (open?.what !== "stop_work") return;
+          await stopWork.mutateAsync({ company_id: companyId, work_id: open.id });
+          close();
+        }}
+      />
       {open?.what === "file" && files ? (
         <BotFileSheet
           companyId={companyId}
@@ -816,7 +878,7 @@ export function Conversation(props: ConversationProps) {
         onOpenChange={(next) => !next && close()}
         bot={name}
         text={open?.what === "bring" ? open.text : ""}
-        byBot={open?.what === "bring" && open.by_bot}
+        byBot={open?.what === "bring" && open.result_id !== undefined}
         onBring={onBring}
       />
       <ConfirmSheet

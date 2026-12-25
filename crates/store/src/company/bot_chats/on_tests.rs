@@ -487,7 +487,7 @@ fn a_text_goes_to_the_main_chat_once_and_starts_nothing() {
     answer(&c.db, &thread, "The blue one");
     let last = c.db.bot_chat(&thread).unwrap().last_seq;
     let bring =
-        |text: &str, key: &str, seen| c.db.bring_over(&thread, text, false, Some(seen), key);
+        |text: &str, key: &str, seen| c.db.bring_over(&thread, text, false, Some(seen), None, key);
     let (main, seq, again) = bring("Blue it is", "k", last).unwrap();
     assert_eq!((&main, again), (&c.main, false));
     assert_eq!(bring("Blue it is", "k", last).unwrap(), (main, seq, true));
@@ -495,7 +495,10 @@ fn a_text_goes_to_the_main_chat_once_and_starts_nothing() {
     conflict(bring("Blue it is", "k2", last));
     assert!(bring(&"x".repeat(BRING_CHARS + 1), "k3", last + 1).is_err());
     assert!(c.db.pending_wakeups().unwrap().is_empty());
-    assert_eq!(kinds(&c.db, &c.main), [BotEntryKind::Brought]);
+    assert_eq!(
+        kinds(&c.db, &c.main),
+        [BotEntryKind::Work, BotEntryKind::Brought]
+    );
     assert_eq!(kinds(&c.db, &thread).last(), Some(&BotEntryKind::Note));
     assert_eq!(c.db.chat_view(&c.main).unwrap().unread, 0);
     c.say(&c.main, "So?");
@@ -771,7 +774,7 @@ fn a_thread_says_what_was_brought_over_and_is_tried_again_from_the_list() {
     c.fail(&thread);
     let brought = || c.db.chat_view(&thread).unwrap().brought;
     assert!(!brought());
-    c.db.bring_over(&thread, "In May", false, None, "b")
+    c.db.bring_over(&thread, "In May", false, None, None, "b")
         .unwrap();
     assert!(brought());
     // The note is the last line now, and it is all the list knows.

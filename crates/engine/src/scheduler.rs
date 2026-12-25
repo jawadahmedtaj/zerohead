@@ -359,6 +359,8 @@ impl Engine {
                 Ok(db) => db,
                 Err(error) => return (planned, Some(error.into())),
             };
+            // Whatever room there is, so nothing that ended is forgotten.
+            self.sweep_work(&company.id, &db, now);
             match db.bot_chats_on() {
                 // With no place left the pass still looks for a message of the owner, whichever
                 // company it is in.
@@ -377,11 +379,12 @@ impl Engine {
                 ),
             }
             self.publish_root_updates(&company.id, &db);
+            self.announce_changed_chats(&company.id, &db);
         }
         (planned, None)
     }
 
-    fn publish_root_updates(&self, company: &CompanyId, db: &CompanyDb) {
+    pub(crate) fn publish_root_updates(&self, company: &CompanyId, db: &CompanyDb) {
         match db.take_root_updates() {
             Ok(updates) => {
                 for (root, item) in updates {
@@ -520,7 +523,16 @@ impl Engine {
         planned: &mut Vec<Planned>,
         agents: &HashMap<AgentId, Agent>,
     ) -> Result<()> {
-        for wakeup in db.ready_wakeups()? {
+        // Then the last run of a start, which is kept for telling the owner what came out.
+        let ready = db
+            .ready_wakeups()?
+            .into_iter()
+            .map(|wakeup| (wakeup, false));
+        let last = db
+            .ready_final_answers()?
+            .into_iter()
+            .map(|wakeup| (wakeup, true));
+        for (wakeup, last_run) in ready.chain(last) {
             if self.slot(chats_on).is_none() {
                 break;
             }
@@ -658,7 +670,11 @@ impl Engine {
                 if faults.contains_key(company_id) {
                     return Ok(());
                 }
-                db.admit_run(&wakeup, &target_info, &admission)?
+                if last_run {
+                    db.admit_final_answer(&wakeup, &target_info, &admission)?
+                } else {
+                    db.admit_run(&wakeup, &target_info, &admission)?
+                }
             };
             let Some(admitted) = admitted else {
                 continue;
@@ -712,6 +728,8 @@ impl Engine {
                     clock: now,
                     owner_slot: slot == Slot::Owner,
                     launching: false,
+                    step: zerohead_core::WorkStep::Thinking,
+                    step_told: 0,
                 },
             );
             // Without an answer the run could write a thread's words where the whole bot reads them.
@@ -940,7 +958,14 @@ impl Engine {
                     .is_some_and(|project| project.sandbox_mode != SandboxMode::Local);
                 let files = match &talk {
                     Some(_) => db.chat_files_for_run(run_id)?,
-                    None => db.list_attachments(&task.id, None)?,
+                    None => {
+                        let mut files = db.list_attachments(&task.id, None)?;
+                        // A reply that goes on as this task had the files of its chat.
+                        if chats_on && let Some(reply) = db.continued_reply(&task.id)? {
+                            files.extend(db.chat_files_for_run(&reply)?);
+                        }
+                        files
+                    }
                 };
                 let task_attachments =
                     load_task_attachments(self, company_id, db, files, sandboxed);
@@ -1030,9 +1055,16 @@ impl Engine {
                     .is_ok_and(|below| !below.is_empty());
             // Only a new bot's introduction has one. It is over when older messages are.
             let new = talk.chat.generation == 1 && !talk.left_out && talk.chat.summary.is_none();
+            let named = if main {
+                db.threads_named_in(&talk.chat.task_id, &chat_context::owner_words(talk))?
+            } else {
+                Vec::new()
+            };
             let prompt = chat_context::Conversation {
                 agent,
                 read: talk,
+                last_run: context.cause.final_answer,
+                named: &named,
                 about: if new { &brief.task.description } else { "" },
                 approvals,
                 memory: memory.as_ref(),
@@ -1692,6 +1724,7 @@ impl Engine {
                 RunEvent::ToolResult { ok: true, .. } => {
                     had_successful_tool = true;
                 }
+                RunEvent::ToolCall { name, .. } => self.note_step(context, db, name),
                 RunEvent::Usage {
                     input_tokens,
                     output_tokens,

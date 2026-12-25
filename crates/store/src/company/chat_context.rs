@@ -30,6 +30,8 @@ pub struct ChatLine {
     pub own: bool,
     /// The number of the thread these words were brought over from.
     pub source_number: Option<i64>,
+    /// The number of the task a result is from.
+    pub work_number: Option<i64>,
     /// The `/` command the owner sent it with.
     pub invocation: Option<SlashInvocation>,
 }
@@ -103,6 +105,11 @@ pub struct ThreadView {
     pub cost_e7: i64,
     /// Some of its runs have no price.
     pub unpriced: bool,
+    pub archived: bool,
+    /// Its run that is going.
+    pub running: Option<RunId>,
+    /// The bot waits until the owner brings its result over or dismisses it.
+    pub held: bool,
 }
 
 /// The kinds a model is given as things that were said.
@@ -119,7 +126,7 @@ fn said_sql(columns: &str) -> String {
          LEFT JOIN runs r ON e.ref_type = 'run' AND r.id = e.ref_id
          WHERE e.kind IN {SAID}
            AND (e.kind = 'owner' OR trim({WORDS}, ' ' || char(9, 10, 13)) <> '')
-           AND (e.low_trust = 0 OR (e.kind = 'reply' AND {AGENT} IS c.agent_id))
+           AND (e.low_trust = 0 OR (e.kind IN ('reply', 'message', 'result') AND {AGENT} IS c.agent_id))
            AND NOT EXISTS (SELECT 1 FROM wake_causes w
                WHERE w.source_kind IN ('comment', 'report') AND w.source_id = m.id
                  AND (w.state = 'pending' OR EXISTS (SELECT 1 FROM run_causes rc
@@ -130,13 +137,17 @@ fn said_sql(columns: &str) -> String {
 }
 
 const WORDS: &str = "coalesce(e.text, m.body, r.result_text, '')";
-const AGENT: &str = "coalesce(r.agent_id, iif(m.author LIKE 'agent:%', substr(m.author, 7), NULL))";
+/// A message a bot sent into its thread has only the run it was sent from.
+const AGENT: &str = "coalesce(r.agent_id, iif(m.author LIKE 'agent:%', substr(m.author, 7), NULL),
+    iif(e.kind = 'message', (SELECT agent_id FROM runs WHERE id = e.run_id), NULL))";
 
 fn line_columns() -> String {
     format!(
         "e.*, 0 AS starred, {WORDS} AS words, {AGENT} AS agent, c.agent_id AS bot,
          m.invocation_json AS invocation, (SELECT number FROM tasks WHERE id = e.source_chat_id)
-         AS source_number"
+         AS source_number,
+         iif(e.kind = 'result', (SELECT t.number FROM runs w JOIN tasks t ON t.id = w.task_id
+             WHERE w.id = e.run_id), NULL) AS work_number"
     )
 }
 
@@ -148,6 +159,7 @@ fn line_from_row(row: &Row<'_>) -> rusqlite::Result<ChatLine> {
         own: agent.as_ref() == Some(&bot),
         text: row.get("words")?,
         source_number: row.get("source_number")?,
+        work_number: row.get("work_number")?,
         invocation: tasks::parse_invocation(row.get("invocation")?, "invocation")?,
         agent,
         entry,
@@ -438,8 +450,14 @@ impl CompanyDb {
         Ok(work.collect::<rusqlite::Result<_>>()?)
     }
 
-    /// The newest threads under a main chat that are not archived, and what they do.
-    pub fn thread_views(&self, main: &TaskId, limit: usize) -> Result<Vec<ThreadView>> {
+    /// The newest threads under a main chat that are not archived, or those that are, and what
+    /// they do.
+    pub fn thread_views(
+        &self,
+        main: &TaskId,
+        archived: bool,
+        limit: usize,
+    ) -> Result<Vec<ThreadView>> {
         let conn = self.conn();
         // Its own talk, and everything that came from it.
         const ITS_RUNS: &str = "SELECT * FROM runs WHERE task_id = c.task_id
@@ -468,13 +486,18 @@ impl CompanyDb {
                   FROM ({ITS_RUNS})) AS cost_e7,
                  EXISTS (SELECT 1 FROM ({ITS_RUNS}) WHERE started_at IS NOT NULL
                      AND finished_at IS NOT NULL AND cost_e7 IS NULL
-                     AND estimated_cost_e7 IS NULL) AS unpriced
+                     AND estimated_cost_e7 IS NULL) AS unpriced,
+                 (SELECT id FROM ({ITS_RUNS}) WHERE status IN ('queued', 'running')
+                  ORDER BY id LIMIT 1) AS running,
+                 EXISTS (SELECT 1 FROM handoffs WHERE thread_id = c.task_id AND state = 'held')
+                     AS held
              FROM bot_chats c JOIN tasks t ON t.id = c.task_id
-             WHERE c.main_task_id = ?1 AND c.archived_at IS NULL AND c.deleted_at IS NULL
+             WHERE c.main_task_id = ?1 AND (c.archived_at IS NOT NULL) = ?3
+               AND c.deleted_at IS NULL
              ORDER BY last_at DESC, t.id DESC LIMIT ?2"
         ))?;
         let limit = i64::try_from(limit).unwrap_or(i64::MAX);
-        let threads = statement.query_map(params![main.as_str(), limit], |row| {
+        let threads = statement.query_map(params![main.as_str(), limit, archived], |row| {
             let state: String = row.get("state")?;
             Ok(ThreadView {
                 task_id: get_id(row, "task_id")?,
@@ -492,6 +515,9 @@ impl CompanyDb {
                 last_at: row.get("last_at")?,
                 cost_e7: row.get("cost_e7")?,
                 unpriced: row.get("unpriced")?,
+                archived,
+                running: get_opt_id(row, "running")?,
+                held: row.get("held")?,
             })
         })?;
         Ok(threads.collect::<rusqlite::Result<_>>()?)

@@ -68,6 +68,13 @@ pub struct RecordedRuntime {
     pub handle: String,
 }
 
+/// Whether the next input of the wakeup `w` is a result, and its start has only the one run left
+/// that is kept for the final answer.
+pub(super) const FINAL_ANSWER: &str = "EXISTS (SELECT 1 FROM wake_causes c
+    JOIN roots r ON r.id = c.root_id WHERE c.id = w.cause_id AND c.source_kind = 'entry'
+        AND c.purpose = 'chat' AND r.bounded = 1 AND r.used = r.allowed - 1
+        AND r.return_task_id = w.task_id)";
+
 impl CompanyDb {
     // Wakeups
 
@@ -255,10 +262,21 @@ impl CompanyDb {
 
     /// Marks a pending wakeup done without running anything.
     pub fn drop_wakeup(&self, id: &WakeupId) -> Result<()> {
-        self.conn().execute(
-            "UPDATE wakeups SET status = 'done', updated_at = ?2 WHERE id = ?1 AND status='pending'",
-            params![id.as_str(), now_ms()],
-        )?;
+        let mut conn = self.conn();
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let now = now_ms();
+        let task: Option<Option<TaskId>> = tx
+            .query_row(
+                "UPDATE wakeups SET status = 'done', updated_at = ?2
+                 WHERE id = ?1 AND status='pending' RETURNING task_id",
+                params![id.as_str(), now],
+                |row| get_opt_id(row, "task_id"),
+            )
+            .optional()?;
+        if let Some(Some(task)) = task {
+            super::handoffs::settle(&tx, &task, now)?;
+        }
+        tx.commit()?;
         Ok(())
     }
 
@@ -307,6 +325,9 @@ impl CompanyDb {
             }
             None => None,
         };
+        if let Some(task) = &wakeup.task_id {
+            super::handoffs::settle(&tx, task, now)?;
+        }
         tx.commit()?;
         Ok(last_run)
     }
@@ -342,7 +363,29 @@ impl CompanyDb {
         self.admit(wakeup, Some(target), false, Some(admission))
     }
 
-    /// Reserved for a restricted answer. Ordinary scheduling never uses this entry point.
+    /// As [`Self::admit_run`], for the last run of a start ([`Self::ready_final_answers`]). It may
+    /// answer and starts nothing.
+    pub fn admit_final_answer(
+        &self,
+        wakeup: &Wakeup,
+        target: &RunTargetInfo,
+        admission: &Admission<'_>,
+    ) -> Result<Option<Admitted>> {
+        self.admit(wakeup, Some(target), true, Some(admission))
+    }
+
+    /// Results that returned to the conversation the owner wrote in, when their start has one run
+    /// left. That run is kept for telling him what came out.
+    pub fn ready_final_answers(&self) -> Result<Vec<Wakeup>> {
+        let conn = self.conn();
+        let mut statement = conn.prepare(&format!(
+            "SELECT w.* FROM wakeups w WHERE w.status = 'pending' AND {FINAL_ANSWER} ORDER BY w.id"
+        ))?;
+        let wakeups = statement.query_map([], wakeup_from_row)?;
+        Ok(wakeups.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// The same without a clock or a target, for tests.
     pub fn claim_final_answer(&self, wakeup: &Wakeup) -> Result<Option<Run>> {
         Ok(self
             .admit(wakeup, None, true, None)?
@@ -427,7 +470,8 @@ impl CompanyDb {
         }
         let attempted_json =
             serde_json::to_string(&attempted).map_err(|e| StoreError::Conflict(e.to_string()))?;
-        let root_id = wakeups::claim_inputs(&tx, wid, &head_root, bounded, &attempted_json)?;
+        let root_id =
+            wakeups::claim_inputs(&tx, wid, &head_root, bounded, final_answer, &attempted_json)?;
         let eff_adapter = target
             .and_then(|t| t.effective_adapter)
             .map(|a| enum_str(&a));
@@ -963,6 +1007,7 @@ impl CompanyDb {
         } else {
             None
         };
+        super::handoffs::after_run(&tx, &run, now)?;
         tx.commit()?;
         Ok((run, comment))
     }
@@ -1084,6 +1129,8 @@ impl CompanyDb {
         for tid in released_team_tasks {
             super::inbox::sync_team_task_inbox_by_id(&tx, &tid, now)?;
         }
+        // Work that ended without anybody noticing, and what this restart ended.
+        super::handoffs::settle_all(&tx, now)?;
         tx.commit()?;
         Ok(failed_runs)
     }

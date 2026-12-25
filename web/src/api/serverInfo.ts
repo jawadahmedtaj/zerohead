@@ -717,8 +717,24 @@ export function hasBotChats(server: ServerInfo | null): boolean {
   return (server?.apiLevel ?? 0) >= BOT_CHATS_API_LEVEL;
 }
 
+/**
+ * From this level a bot starts threads and work from its chat: `BotWork` on cards and threads,
+ * `bot_chats.stop_work`, `retry_work`, `dismiss_result`, `continue_as_work` and `looking`.
+ */
+export const CHAT_WORK_API_LEVEL = 74;
+
+export function hasChatWork(server: ServerInfo | null): boolean {
+  return (server?.apiLevel ?? 0) >= CHAT_WORK_API_LEVEL;
+}
+
 export const RUN_LIMIT_API_LEVEL = 71;
 
 export function hasRunLimits(server: ServerInfo | null): boolean {
   return (server?.apiLevel ?? 0) >= RUN_LIMIT_API_LEVEL;
+}
+
+export const CHAT_PARITY_API_LEVEL = 76;
+
+export function hasChatParity(server: ServerInfo | null): boolean {
+  return (server?.apiLevel ?? 0) >= CHAT_PARITY_API_LEVEL;
 }

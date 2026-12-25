@@ -893,6 +893,9 @@ export function applyEventToQueryCache(
       return;
     }
 
+    case "bot_chat.delta":
+      // The open conversation listens directly. No other cache holds unfinished words.
+      return;
     case "bot_chat.changed": {
       const { agent_id, task_id } = frame.data;
       hearBot(queryClient, companyId, agent_id);

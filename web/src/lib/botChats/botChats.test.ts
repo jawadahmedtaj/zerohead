@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import type { Approval, BotConversation, BotEntry, BotThread, BotWait, InboxItem } from "../../api/types";
 import { ApiError } from "../../api/types";
 import { holdWords } from "../../components/bots/chatWords";
-import { botEntry, botRun, wireBot } from "../../test/botChats";
+import { botEntry, botRun, botWork, wireBot } from "../../test/botChats";
 import { assistantsPath, chatPath, isChatsPath, readChatAddress } from "./address";
 import { chatKey, Drafts } from "./drafts";
 import { forgetBotChats } from "./forget";
@@ -183,6 +183,23 @@ describe("entries", () => {
     ["a card", botEntry(1, "card"), { kind: "card" }],
     ["a thread that is gone from the list", botEntry(1, "work", { source }), { kind: "work", rows: [{ task_id: "t1", title: "Launch email", state: "done", archived: true }] }],
     ["work", botEntry(1, "work", { task: { ...task, status: "in_progress" } }), { kind: "work", rows: [{ task_id: "w1", title: "Check prices", state: "working", is_task: true }] }],
+    ["everything one reply started", botEntry(1, "work", { work: [
+      botWork("a", { task: undefined, thread: source, state: "done", held: true, answer: "ready", cost_e7: 200_000 }),
+      botWork("b", { step: "looking_up" }),
+      botWork("c", { state: "failed", held: true, can_retry: true, failed: botRun("r", { status: "failed", error: "lost the connection" }) }),
+      botWork("d", { state: "waiting", wait: { why: "threads_busy", threads: [] } }),
+      botWork("e", { state: "stopped", archived: true }),
+    ] }), { kind: "work", rows: [
+      { task_id: "t1", title: "Launch email", state: "done", answer: "ready", by_bot: true, cost_e7: 200_000, can_retry: false },
+      { task_id: "b", title: "b", state: "working", is_task: true, step: "Looking something up", can_retry: false },
+      { task_id: "c", state: "failed", step: "Lost the connection.", by_bot: true, can_retry: true },
+      { task_id: "d", state: "waiting", hold: { why: "room", limit: "threads" } },
+      { task_id: "e", archived: true },
+    ] }],
+    ["work without a result", botEntry(1, "result", { task, text: "Task #9 failed." }), { kind: "note", body: "Task #9 failed.", place: { to: "work", id: "w1" } }],
+    ["the result of its own work", botEntry(1, "result", { task, text: "Cheap", run: botRun("r") }), { kind: "result", who: "Check prices", ended: "done", body: "Cheap" }],
+    ["an answer that came by itself", botEntry(1, "brought", { text: "Friday", source, by_itself: true }), { kind: "brought", by_itself: true }],
+    ["a reply that ran out of time", botEntry(1, "failure", { text: "Half", as_work: true, run: botRun("r", { status: "timed_out", ended_by_time: 600_000 }) }), { state: "failed", as_work: true, retry: false }],
     ["a hand-off", botEntry(1, "handoff", { task: { ...task, status: "in_review" }, from_agent_id: "bo" }), { kind: "handoff", bot: "Bo", what: "Check prices", state: "review" }],
     ["a result", botEntry(1, "result", { task, from_agent_id: "bo", text: "All right" }), { kind: "result", who: "Bo", ended: "done", body: "All right" }],
     ["a summary", botEntry(1, "summary", { text: "Short" }), { kind: "summary", body: "Short" }],
@@ -208,6 +225,21 @@ describe("entries", () => {
     [{ error: undefined }, /Claude Code gave no reason/],
   ] as const)("says why a reply failed: %o", (run, words) => {
     expect(failureWords(botRun("r", { status: "failed", ...run }))).toMatch(words);
+  });
+
+  it("takes the state of a thread on a card from the list, which is newer", () => {
+    const wire = botEntry(1, "work", { work: [botWork("a", { thread: source })] });
+    const row = (known: BotThread) => {
+      const entry = chatEntry(wire, { ...FACTS, threads: new Map([["t1", known]]) });
+      return entry?.kind === "work" ? entry.rows[0] : null;
+    };
+    const work = botWork("a", { state: "done", held: true, answer: "too_long" });
+    expect(row(thread({ title: "New name", state: "done", work }))).toMatchObject({ title: "New name", answer: "too_long", by_bot: true });
+    // He looks at it again after it went over, and the thread has a newer answer.
+    expect(row(thread({ work: { ...work, held: false, answer: "brought" } }))).not.toHaveProperty("answer");
+    expect(row(thread({ brought: true, work: { ...work, held: false, answer: "brought" } }))).toMatchObject({ answer: "brought" });
+    // Only a later answer failed, not the work.
+    expect(row(thread({ state: "failed", work }))).not.toHaveProperty("can_retry");
   });
 
   it("gives an entry that did not change as the same object", () => {

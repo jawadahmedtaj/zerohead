@@ -12,6 +12,8 @@ mod bot_chats;
 pub mod bot_files;
 mod budgets;
 mod chat_context;
+mod chat_work;
+pub use chat_work::{ThreadLine, WorkRequest};
 pub mod fallback;
 mod harness;
 pub mod hiring;
@@ -211,6 +213,9 @@ struct ActiveRun {
     /// Its launch began, and ends it if anything goes wrong. A run without one was left behind by
     /// a pass that broke off.
     launching: bool,
+    /// What it does now, and when a card was last told.
+    step: zerohead_core::WorkStep,
+    step_told: i64,
 }
 
 #[derive(Clone)]

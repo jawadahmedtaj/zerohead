@@ -572,10 +572,16 @@ pub(super) fn owner_message_in(
         let chat = super::bot_chats::chat_in(tx, thread_id)?;
         // Writing in an archived thread restores it.
         if thread.status.is_closed() {
-            thread =
-                super::bot_chats::set_thread_status(tx, thread_id, TaskStatus::InProgress, now)?;
+            thread = super::bot_chats::set_thread_status(
+                tx,
+                thread_id,
+                TaskStatus::InProgress,
+                &Actor::User,
+                now,
+            )?;
         }
         if !chat.is_main {
+            super::handoffs::show_thread_in_main(tx, &chat, now)?;
             super::bot_chats::name_after_first(tx, &chat, body, now)?;
         }
     }

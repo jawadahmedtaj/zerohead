@@ -5,6 +5,7 @@ import type {
   BotRun,
   BotThread,
   BotWait,
+  BotWork,
   InboxItem,
   BotSearchHit,
   BotResultItem,
@@ -13,7 +14,7 @@ import type {
 import type { BotChatsListResult } from "../api/types";
 
 /*
- * A small computer that answers `bot_chats.*` (API level 73) from memory, for component tests and
+ * A small computer that answers `bot_chats.*` (API level 74) from memory, for component tests and
  * for the browser test, which answers the page's socket with it. It keeps the rules the page relies
  * on: places go up by one, a key is used once, reading never goes back, and every change is told
  * with `bot_chat.changed`. It runs no bot: a test calls `reply`, `write` and the like.
@@ -46,6 +47,18 @@ export const botEntry = (seq: number, kind: BotEntry["kind"], extra: Partial<Bot
   kind,
   at: seq * 60_000,
   starred: false,
+  ...extra,
+});
+
+export const botWork = (id: string, extra: Partial<BotWork> = {}): BotWork => ({
+  id: `${id}:1`,
+  task: { id, number: 70, title: id, kind: "work", status: "in_progress" },
+  archived: false,
+  state: "working",
+  held: false,
+  can_retry: false,
+  cost_e7: 0,
+  unpriced: false,
   ...extra,
 });
 
@@ -84,6 +97,8 @@ export class FakeBotChats {
   revision = 1;
   bots = new Map<string, WireBot>();
   chats = new Map<string, Chat>();
+  /** Work bots started, by the ID of its task. Cards and threads hold the same object. */
+  works = new Map<string, { work: BotWork; chats: string[] }>();
   results: BotResultItem[] = [];
   open = { running: 0, waiting: 0, asks: 0 };
   /** Set to refuse the next call of a method. */
@@ -136,6 +151,50 @@ export class FakeBotChats {
 
   thread(agentId: string, taskId: string, title: string, entries: BotEntry[] = [], extra: Partial<BotConversation> = {}): Chat {
     return this.chat(agentId, taskId, entries, { title, ...extra });
+  }
+
+  /** What `start_thread` does: a thread with its brief, and a card in both chats. */
+  startThread(agentId: string, threadId: string, title: string, brief: string, extra: Partial<BotWork> = {}): BotWork {
+    return this.startThreads(agentId, [{ id: threadId, title, brief, ...extra }])[0]!;
+  }
+
+  /** The threads of one reply share one card in the main chat. */
+  startThreads(agentId: string, threads: (Partial<Omit<BotWork, "id">> & { id: string; title: string; brief: string })[]): BotWork[] {
+    const main = this.bots.get(agentId)!.task_id!;
+    const lines: BotWork[] = [];
+    const made = threads.map(({ id, title, brief, ...extra }) => {
+      const task = `${id}-task`;
+      const work = botWork(task, { task: { id: task, number: 70 + this.works.size, title, kind: "work", status: "in_progress" }, ...extra });
+      const { conversation } = this.thread(agentId, id, title, [], {
+        by_bot: true, state: work.state, work, start: { source: "brief", text: brief, can_return: false },
+      });
+      this.works.set(task, { work, chats: [main, id] });
+      lines.push({ ...work, thread: { task_id: id, number: conversation.number, title, is_main: false } });
+      this.add(id, "work", { work: [work] });
+      return work;
+    });
+    this.add(main, "work", { work: lines });
+    return made;
+  }
+
+  /** Changes work and tells every chat that shows it. */
+  setWork(taskId: string, change: Partial<BotWork>) {
+    const { work, chats } = this.works.get(taskId)!;
+    Object.assign(work, change);
+    for (const id of chats) {
+      const chat = this.of(id);
+      if (chat.conversation.work === work) chat.conversation.state = work.state;
+      for (const entry of chat.entries) {
+        for (const line of entry.work ?? []) if (line.task?.id === taskId && line !== work) Object.assign(line, change);
+      }
+      this.tell(id);
+    }
+  }
+
+  private workBy(id: unknown): BotWork {
+    const found = [...this.works.values()].find(({ work }) => work.id === id);
+    if (!found) throw { code: "conflict", message: "This work was changed on another device." } satisfies Failure;
+    return found.work;
   }
 
   /** Writes one entry at the end and tells everybody. */
@@ -231,7 +290,7 @@ export class FakeBotChats {
       const thread: BotThread = {
         task_id: taskId, number: c.number, title: c.title, title_source: c.title_source, state: c.state, by_bot: c.by_bot,
         last_at: entries.at(-1)?.at ?? this.now(), unread: c.unread, generation: c.generation, last_seq: c.last_seq,
-        last_read_seq: c.last_read_seq, cost_e7: 0, unpriced: false, brought, ...(c.wait ? { wait: c.wait } : {}), ...(c.reply ? { run_id: c.reply.id } : {}),
+        last_read_seq: c.last_read_seq, cost_e7: c.work?.cost_e7 ?? 0, unpriced: false, brought, ...(c.work ? { work: c.work } : {}), ...(c.wait ? { wait: c.wait } : {}), ...(c.reply ? { run_id: c.reply.id } : {}),
       };
       bot.threads.push(thread);
     }
@@ -464,14 +523,51 @@ export class FakeBotChats {
         const { conversation: c } = this.of(task);
         const main = c.main_task_id ?? this.bots.get(c.agent_id)!.task_id!;
         const { key, company_id: _company, ...said } = params;
+        const waited = params.result_id ? this.workBy(params.result_id) : undefined;
+        if (waited && !waited.held) throw { code: "conflict", message: "This result was settled on another device." } satisfies Failure;
         const brought = this.once(key as string, said, () => ({
           entry: copy(this.add(main, "brought", { text: params.text as string, source: { task_id: task, number: c.number, title: c.title, is_main: false } })),
           in_memory: params.to_memory === true,
         }));
         this.of(task).brought = true;
+        if (waited) {
+          this.setWork(waited.task!.id, { held: false, answer: "brought" });
+          this.begin(main);
+        }
         this.tell(task);
         return { duplicate: false, ...brought };
       }
+      case "bot_chats.stop_work":
+      case "bot_chats.dismiss_result":
+      case "bot_chats.retry_work": {
+        const work = this.workBy(params.work_id);
+        const id = work.task!.id;
+        if (method === "bot_chats.stop_work") this.setWork(id, { state: "stopped", can_retry: true });
+        else if (method === "bot_chats.dismiss_result") {
+          if (!work.held) throw { code: "conflict", message: "This result was settled on another device." } satisfies Failure;
+          this.setWork(id, { held: false, answer: work.state === "done" ? "dismissed" : undefined });
+        } else {
+          if (!work.can_retry) throw { code: "conflict", message: "This work cannot be tried again." } satisfies Failure;
+          const [name, generation] = work.id!.split(":");
+          this.setWork(id, {
+            id: `${name}:${Number(generation) + 1}`, state: "working", held: false, can_retry: false, answer: undefined, failed: undefined,
+          });
+        }
+        return copy({ stopped: 1, chat: this.of(this.works.get(id)!.chats[0]!).conversation });
+      }
+      case "bot_chats.continue_as_work": {
+        const { conversation: c, entries } = this.of(task);
+        const entry = entries.find((one) => one.seq === params.seq);
+        if (!entry?.as_work) throw { code: "conflict", message: "It goes on as work already." } satisfies Failure;
+        delete entry.as_work;
+        const id = `goes-on-${params.seq}`;
+        const work = botWork(id, { task: { id, number: 90, title: "Go on with it", kind: "work", status: "in_progress" } });
+        this.works.set(id, { work, chats: [task] });
+        this.add(task, "work", { work: [work] });
+        return copy({ chat: c });
+      }
+      case "bot_chats.looking":
+        return {};
       case "bot_chats.search": {
         const words = (params.query as string).toLowerCase().split(/\s+/).filter(Boolean);
         const hits: BotSearchHit[] = [...this.chats.values()].flatMap(({ conversation: c, entries }) =>

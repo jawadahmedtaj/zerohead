@@ -79,8 +79,10 @@ export interface WorkRow {
   /** What it is doing, what it waits for, or why it failed. */
   step?: string | null;
   hold?: Hold | null;
-  /** The bot started it, so it waits for the answer until that is brought over or dismissed. */
+  /** The bot started it and waits for the answer, until that is brought over or dismissed. */
   by_bot?: boolean;
+  /** Whether a failed or stopped one can be tried again. Unset: a failed one can. */
+  can_retry?: boolean;
   /** `too_long`: over 2,000 characters, so the owner shortens it first. */
   answer?: "ready" | "too_long" | "brought" | "dismissed";
   cost_e7?: number | null;
@@ -150,6 +152,8 @@ export type ChatEntry = Base &
         error?: string;
         /** `false`: a stopped or failed one that cannot be tried again from here. */
         retry?: boolean;
+        /** It ran out of time and can go on as a task. */
+        as_work?: boolean;
       }
     /** What a run showed: the screen's `cards` draws it. */
     | { kind: "card" }

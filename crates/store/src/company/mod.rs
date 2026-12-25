@@ -32,6 +32,11 @@ pub use chat_summaries::{
 mod connectors;
 mod costs;
 mod faults;
+mod handoffs;
+pub use handoffs::{
+    MAX_BRIEF_CHARS, MAX_THREADS_PER_RUN, MAX_WORK_PER_RUN, NewWork, StartedWork, ThreadControl,
+    WorkAlert, WorkEnd, WorkView,
+};
 mod inbox;
 mod lenses;
 mod roots;
@@ -139,6 +144,7 @@ pub(crate) const MIGRATIONS: &[&str] = &[
     bot_chats::MIGRATION,
     include_str!("../../migrations/company/0047_run_lanes.sql"),
     include_str!("../../migrations/company/0048_chat_summaries.sql"),
+    include_str!("../../migrations/company/0049_chat_work.sql"),
 ];
 
 pub struct CompanyDb {

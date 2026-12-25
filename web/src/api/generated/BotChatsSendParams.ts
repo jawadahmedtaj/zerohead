@@ -15,6 +15,6 @@ generation: number,
  */
 key: string, 
 /**
- * At most 64,000 characters. A longer one is refused.
+ * Up to 64,000 characters. May be empty with staged company uploads.
  */
 body: string, reply_to_seq?: number, staged_upload_ids?: Array<string>, };

@@ -79,6 +79,10 @@ pub struct OperatorApplyPlanParams {
 #[serde(deny_unknown_fields)]
 #[ts(export, optional_fields)]
 pub struct OperatorPromoteParams {
+    /// Level 76. Return a thread with the lead bot. Omit for old Chat.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[ts(as = "Option<bool>")]
+    pub with_bot: bool,
     pub session_id: String,
     pub company_id: CompanyId,
 }
@@ -109,4 +113,12 @@ pub struct OperatorFailedEvent {
     pub turn_id: String,
     pub company_id: CompanyId,
     pub message: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(untagged)]
+#[ts(export)]
+pub enum OperatorPromoteResult {
+    Thread(Box<BotChatResult>),
+    Legacy(StandaloneChatSummary),
 }
