@@ -2735,11 +2735,10 @@ async fn telegram_voice_falls_back_to_legacy_chat_bridge_voice_config() {
         }
     }));
     wait_for(|| standin.sent().len() > sent_before).await;
+    let reply = standin.sent()[sent_before]["text"].clone();
     assert!(
-        standin.sent()[sent_before]["text"]
-            .as_str()
-            .unwrap()
-            .starts_with("Saved note: notes/")
+        reply.as_str().unwrap().starts_with("Saved note: notes/"),
+        "{reply}"
     );
     assert_eq!(
         voice_api.seen_auth.lock().unwrap().as_deref(),
