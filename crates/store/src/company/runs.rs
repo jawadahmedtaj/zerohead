@@ -496,6 +496,12 @@ impl CompanyDb {
             return Ok(None);
         }
         if let Some(task_id) = &wakeup.task_id
+            && super::asks::refuse_program(&tx, &wakeup.agent_id, task_id, now)?
+        {
+            tx.commit()?;
+            return Ok(None);
+        }
+        if let Some(task_id) = &wakeup.task_id
             && !checkout(&tx, task_id, &run_id)?
         {
             return Ok(None);

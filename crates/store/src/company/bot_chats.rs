@@ -610,11 +610,12 @@ pub(super) fn append_in(
     Ok(seq)
 }
 
-/// Whether the conversation of this run was ended (stopped, archived or deleted) since it began.
+/// Whether the conversation of this run was ended (stopped, archived or deleted) since it began, or
+/// its own work was (`end_task_in`), which can belong to no conversation.
 pub(super) fn was_ended(conn: &Connection, run: &RunId) -> Result<bool> {
     Ok(conn.query_row(
-        "SELECT EXISTS (SELECT 1 FROM runs r JOIN bot_chats c ON c.task_id = r.origin_chat_id
-             WHERE r.id = ?1 AND r.origin_chat_epoch != c.epoch)",
+        "SELECT EXISTS (SELECT 1 FROM runs r LEFT JOIN bot_chats c ON c.task_id = r.origin_chat_id
+             WHERE r.id = ?1 AND (r.origin_chat_epoch = 0 OR r.origin_chat_epoch != c.epoch))",
         [run.as_str()],
         |row| row.get(0),
     )?)

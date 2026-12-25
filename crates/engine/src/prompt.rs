@@ -329,7 +329,14 @@ pub(crate) fn asks_section(prompt: &mut String, asks: &[AskLine], answers: bool)
                 HandoffState::Needs => "waits for the owner",
                 HandoffState::Held => "is held by a limit",
                 HandoffState::Review => "put it up for review",
+                HandoffState::Done if ask.pending => {
+                    "is done, and its answer comes back to you later by itself"
+                }
                 HandoffState::Done => "is done",
+                HandoffState::Failed if ask.program => {
+                    "runs the owner's own script or web service now, so it did not begin. Ask \
+                     again, and the owner decides"
+                }
                 HandoffState::Failed => "could not do it",
                 HandoffState::Stopped => "was stopped",
                 HandoffState::Refused => "was not asked, the owner said no",

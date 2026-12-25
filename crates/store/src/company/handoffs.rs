@@ -227,6 +227,18 @@ impl Handoff {
         .ok_or_else(|| StoreError::NotFound(format!("work {name}")))
     }
 
+    /// The same for what the owner does with a bot's own work. What another bot was asked for is
+    /// stopped as a request, and it is never tried again or dismissed from here.
+    fn own(conn: &Connection, name: &str) -> Result<Self> {
+        let work = Self::named(conn, name)?;
+        if work.ask {
+            return Err(StoreError::Invalid(
+                "Another bot was asked for this work, so it is stopped as a request.".into(),
+            ));
+        }
+        Ok(work)
+    }
+
     /// Moves it on. `false`: somebody else was first.
     fn swap(&mut self, tx: &Transaction<'_>, from: State, to: State) -> Result<bool> {
         let moved = tx.execute(
@@ -692,7 +704,8 @@ fn end_of(conn: &Connection, work: &Handoff) -> Result<Option<(WorkEnd, Option<R
     if facts.status == TaskStatus::Cancelled || !facts.theirs {
         return Ok(Some((WorkEnd::Stopped, run)));
     }
-    if facts.waits || facts.asks {
+    // In review it waits for the owner, however its last run ended.
+    if facts.waits || facts.asks || facts.status == TaskStatus::InReview {
         return Ok(None);
     }
     Ok(match last {
@@ -788,6 +801,7 @@ pub(super) fn after_run(tx: &Transaction<'_>, run: &Run, now: i64) -> Result<()>
         settle(tx, task, now)?;
     }
     let _ = apart(tx, || give_back(tx, &run.id, now))?;
+    let _ = apart(tx, || asks::return_to_task(tx, &run.id, now))?;
     Ok(())
 }
 
@@ -797,7 +811,8 @@ const DUE: &str = "SELECT h.task_id FROM handoffs h JOIN tasks t ON t.id = h.tas
     WHERE h.state = 'open'
       AND NOT EXISTS (SELECT 1 FROM runs WHERE task_id = t.id AND status IN ('queued', 'running'))
       AND (t.status IN ('done', 'cancelled') OR t.assignee_agent_id IS NOT h.target_agent_id
-        OR (NOT EXISTS (SELECT 1 FROM wakeups WHERE task_id = t.id AND status = 'pending')
+        OR (t.status != 'in_review'
+          AND NOT EXISTS (SELECT 1 FROM wakeups WHERE task_id = t.id AND status = 'pending')
           AND NOT EXISTS (SELECT 1 FROM approvals WHERE task_id = t.id AND status = 'pending')
           AND NOT EXISTS (SELECT 1 FROM inbox_items WHERE task_id = t.id AND done_at IS NULL
               AND kind IN ('question', 'action_needed', 'decision'))
@@ -814,7 +829,7 @@ const DUE: &str = "SELECT h.task_id FROM handoffs h JOIN tasks t ON t.id = h.tas
 
 /// The runs of chats whose work is all over and was not given back. The same conditions as in
 /// `give_back`. Results of other bots wait while the owner paused that. What a task asked for is
-/// looked for by `asks::due_tasks`.
+/// looked for by `asks::due_runs`.
 const DUE_GROUPS: &str = "SELECT DISTINCT g.run FROM (
         SELECT h.asking_run_id AS run FROM handoffs h WHERE h.state = 'ended'
             AND NOT EXISTS (SELECT 1 FROM handoff_asks a WHERE a.id = h.id AND a.in_chat = 0)
@@ -862,8 +877,8 @@ fn settle_due(tx: &Transaction<'_>, most: i64, now: i64) -> Result<Option<StoreE
         let done = apart(tx, || give_back(tx, &run, now))?;
         wrong = wrong.or(done.err());
     }
-    for task in asks::due_tasks(tx, most)? {
-        let done = apart(tx, || asks::return_to_task(tx, &task, now))?;
+    for run in asks::due_runs(tx, most)? {
+        let done = apart(tx, || asks::return_to_task(tx, &run, now))?;
         wrong = wrong.or(done.err());
     }
     Ok(wrong)
@@ -907,12 +922,16 @@ fn show_result(tx: &Transaction<'_>, work: &Handoff, now: i64) -> Result<i64> {
                 Some(WorkEnd::Done) => {
                     format!("{name} finished task #{number} and left no answer.")
                 }
-                Some(WorkEnd::Stopped) if asked.is_some_and(|ask| ask.archived()) => {
+                Some(WorkEnd::Stopped) if asked.as_ref().is_some_and(|ask| ask.archived()) => {
                     format!("{name} was archived before task #{number} was over. It has no result.")
                 }
                 Some(WorkEnd::Stopped) => {
                     format!("Task #{number} of {name} was stopped. It has no result.")
                 }
+                _ if asked.is_some_and(|ask| ask.is_program()) => format!(
+                    "{name} runs the owner's own script or web service now, so task #{number} was \
+                     not begun. Ask again, and the owner decides."
+                ),
                 _ => format!("{name} could not do task #{number}. It has no result."),
             })
         }
@@ -987,7 +1006,7 @@ fn came_back(tx: &Transaction<'_>, mut work: Handoff, now: i64) -> Result<()> {
             }
             Ok(())
         }
-        Some(ask) if !ask.in_chat => asks::return_to_task(tx, &ask.source, now),
+        Some(ask) if !ask.in_chat => asks::return_to_task(tx, &work.asking_run, now),
         _ => give_back(tx, &work.asking_run, now),
     }
 }
@@ -1253,7 +1272,7 @@ pub(super) fn end_of_chat(
     tasks.extend(asks::end_below(
         tx,
         chat,
-        "(SELECT id FROM tasks WHERE origin_chat_id = ?1)",
+        "(SELECT id FROM tasks WHERE id = ?1 OR origin_chat_id = ?1)",
         now,
     )?);
     Ok(tasks)
@@ -1298,6 +1317,18 @@ pub(super) fn stop_ask(tx: &Transaction<'_>, mut work: Handoff, now: i64) -> Res
         came_back(tx, work, now)?;
     }
     Ok(task)
+}
+
+/// The work of a request does not begin, so it is over as not done.
+pub(super) fn not_begun(tx: &Transaction<'_>, mut work: Handoff, now: i64) -> Result<()> {
+    tx.execute(
+        "UPDATE wakeups SET status = 'done', updated_at = ?2
+         WHERE task_id = ?1 AND status = 'pending'",
+        params![work.task.as_str(), now],
+    )?;
+    work.end(tx, WorkEnd::Failed, None, now)?;
+    work.swap(tx, State::Open, State::Ended)?;
+    came_back(tx, work, now)
 }
 
 /// Ends a request nobody waits for any more, because what asked for it was stopped.
@@ -1701,7 +1732,7 @@ impl CompanyDb {
     /// caller cancels the runs. Work that is over already changes nothing.
     pub fn stop_work(&self, work: &str) -> Result<EndedWork> {
         self.chat_tx(|tx, now| {
-            let mut work = Handoff::named(tx, work)?;
+            let mut work = Handoff::own(tx, work)?;
             if work.state != State::Open {
                 return Ok(EndedWork::default());
             }
@@ -1721,7 +1752,7 @@ impl CompanyDb {
     /// own, and its result comes back once more. `false`: this press was there already.
     pub fn retry_work(&self, work: &str, key: &str) -> Result<bool> {
         self.chat_tx(|tx, now| {
-            let mut work = Handoff::named(tx, work)?;
+            let mut work = Handoff::own(tx, work)?;
             let payload = digest(&["retry_work", &work.name()]);
             if sent_before(tx, &work.agent, key, &payload)?.is_some() {
                 return Ok(false);
@@ -1778,7 +1809,7 @@ impl CompanyDb {
     /// nothing runs. Doing it again changes nothing.
     pub fn dismiss_result(&self, result: &str) -> Result<()> {
         self.chat_tx(|tx, _| {
-            let mut work = Handoff::named(tx, result)?;
+            let mut work = Handoff::own(tx, result)?;
             if work.state != State::Dismissed && !work.swap(tx, State::Held, State::Dismissed)? {
                 return Err(StoreError::Conflict(
                     "This result is not waiting any more. Look at it again.".into(),
@@ -1887,7 +1918,7 @@ impl CompanyDb {
         {
             let conn = self.conn();
             let (tasks, groups) = due(&conn, 1)?;
-            let asked = asks::due_tasks(&conn, 1)?;
+            let asked = asks::due_runs(&conn, 1)?;
             let late = conn
                 .prepare_cached(
                     "SELECT 1 FROM handoffs WHERE state = 'open' AND stalled_at IS NULL
