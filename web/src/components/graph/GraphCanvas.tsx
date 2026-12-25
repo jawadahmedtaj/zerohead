@@ -3,9 +3,11 @@ import type { KeyboardEvent, PointerEvent as ReactPointerEvent, ReactNode } from
 import { Maximize, Minus, Plus, RotateCcw } from "lucide-react";
 import { nodeKindWords, type CompanyGraph, type GraphNode, type GraphView } from "../../lib/companyGraph";
 import {
+  NARROW_BELOW,
   ZOOM_STEP,
   bringIn,
   fitWhole,
+  hitRadius,
   layoutGraph,
   nextNode,
   routeLinks,
@@ -22,8 +24,6 @@ import {
 import { agentInitial } from "../AgentFace";
 import { LinkArrow } from "./GraphMarks";
 
-/** Below this width the canvas treats labels slightly more compactly. */
-export const NARROW_BELOW = 640;
 const PAN_STEP = 60;
 /** A press that moves less than this is a tap/click, not a pan or node drag. */
 const TAP_SLOP = 5;
@@ -48,6 +48,7 @@ type NodeVisualState = "spot" | "near" | "far" | "rest";
 const NodeDot = memo(function NodeDot({
   node,
   placed,
+  hit,
   summary,
   folded,
   selected,
@@ -58,6 +59,7 @@ const NodeDot = memo(function NodeDot({
 }: {
   node: GraphNode;
   placed: Placed;
+  hit: number;
   summary: string;
   folded: number;
   selected: boolean;
@@ -98,7 +100,8 @@ const NodeDot = memo(function NodeDot({
       data-tone={node.tone !== "plain" ? node.tone : undefined}
       data-state={state}
       onPointerEnter={(e) => {
-        if (e.pointerType !== "touch") onHover(node.id);
+        // Touch-only browsers can send a synthetic mouse enter when the map moves under a tap.
+        if (e.pointerType !== "touch" && !window.matchMedia?.("(any-hover: none)").matches) onHover(node.id);
       }}
       onPointerLeave={(e) => {
         if (e.pointerType !== "touch") onHover(null);
@@ -106,7 +109,7 @@ const NodeDot = memo(function NodeDot({
     >
       <title>{summary ? `${title} — ${summary}` : title}</title>
       {/* Generous invisible hit ring so small dots are effortless to hover, click or drag. */}
-      <circle className="graph-hit" r={Math.max(r + 8, 16)} />
+      <circle className="graph-hit" r={hit} />
 
       {/* Outer halo for active spotlight, working/needs-you status, teams, or company root. */}
       {state === "spot" ? <circle className="graph-spot-ring" r={r + 5} /> : null}
@@ -167,6 +170,7 @@ const Scene = memo(function Scene({
   selected,
   spotlight,
   zoom,
+  narrow,
   tabStop,
   onHover,
 }: {
@@ -177,6 +181,7 @@ const Scene = memo(function Scene({
   selected: string | null;
   spotlight: string | null;
   zoom: number;
+  narrow: boolean;
   tabStop: string;
   onHover: (id: string | null) => void;
 }) {
@@ -266,6 +271,7 @@ const Scene = memo(function Scene({
               key={placed.id}
               node={node}
               placed={placed}
+              hit={hitRadius(placed, zoom, narrow)}
               summary={nodeSummary(graph, view, node)}
               folded={view.foldedCount.get(placed.id) ?? 0}
               selected={placed.id === selected}
@@ -392,19 +398,26 @@ export function GraphCanvas({ graph, view, selected, onSelect, onReset, placeKey
     return () => observer.disconnect();
   }, []);
 
-  // ---- Framing: reset on placeKey, stay steady on live updates ----
+  // Only the picked label needs measuring. Its SVG box is local to the dot, independent of zoom.
+  const selectedLabel = () =>
+    svgRef.current?.querySelector<SVGTextElement>('[data-node][aria-pressed="true"] .graph-node-label')?.getBBox?.();
+
+  // Lists arrive separately. Keep fitting the opening view until the owner takes control.
   const last = useRef<{ layout: GraphLayout; placeKey: number; box: Box; selected: string | null } | null>(null);
   const moved = useRef(false);
   useLayoutEffect(() => {
     const before = last.current;
     last.current = { layout: baseLayout, placeKey, box, selected };
-    if (!before || before.placeKey !== placeKey || (before.box !== box && !moved.current && !selected)) {
+    const untouched = !moved.current && !selected;
+    if (!before || before.placeKey !== placeKey || (untouched && (before.box !== box || before.layout !== baseLayout))) {
       moved.current = false;
       const start = startView(baseLayout, box, graph.root, narrow);
       const node = selected ? baseLayout.at.get(selected) : undefined;
-      setViewport(node ? bringIn(start, node, box) : start);
+      setViewport(node ? bringIn(start, node, box, selectedLabel()) : start);
       return;
     }
+    const reveal = selected && (before.selected !== selected || before.box !== box) ? layout.at.get(selected) : undefined;
+    const label = reveal ? selectedLabel() : undefined;
     setViewport((prev) => {
       let next = prev;
       if (before.layout !== baseLayout) {
@@ -419,11 +432,7 @@ export function GraphCanvas({ graph, view, selected, onSelect, onReset, placeKey
           }
         }
       }
-      if (selected && (before.selected !== selected || before.box !== box)) {
-        const node = layout.at.get(selected);
-        if (node) next = bringIn(next, node, box);
-      }
-      return next;
+      return reveal ? bringIn(next, reveal, box, label) : next;
     });
   }, [baseLayout, layout, placeKey, narrow, box, selected, active, graph.root]);
 
@@ -432,12 +441,14 @@ export function GraphCanvas({ graph, view, selected, onSelect, onReset, placeKey
     setViewport(change);
   }, []);
   const zoom = useCallback(
-    (factor: number) =>
+    (factor: number) => {
+      const label = selected ? selectedLabel() : undefined;
       move((v) => {
         const next = zoomAt(v, factor, { x: box.width / 2, y: box.height / 2 });
         const node = selected ? layout.at.get(selected) : undefined;
-        return node ? bringIn(next, node, box) : next;
-      }),
+        return node ? bringIn(next, node, box, label) : next;
+      });
+    },
     [move, box, layout, selected],
   );
   const fit = useCallback(() => move(() => fitWhole(layout, box)), [move, layout, box]);
@@ -520,6 +531,7 @@ export function GraphCanvas({ graph, view, selected, onSelect, onReset, placeKey
     pointers.current.set(event.pointerId, now);
 
     if (!other && from.nodeId) {
+      moved.current = true;
       const nx = Math.round((from.nodeStartX + (now.x - from.x) / viewport.k) * 10) / 10;
       const ny = Math.round((from.nodeStartY + (now.y - from.y) / viewport.k) * 10) / 10;
       const id = from.nodeId;
@@ -556,11 +568,20 @@ export function GraphCanvas({ graph, view, selected, onSelect, onReset, placeKey
 
   function onPointerUp(event: ReactPointerEvent<SVGSVGElement>) {
     const from = press.current;
-    const tapped = event.pointerType === "touch" && from && !from.dragged && pointers.current.has(event.pointerId);
+    const tapped = from && !from.dragged && pointers.current.has(event.pointerId);
     onPointerEnd(event);
     if (!tapped) return;
+    // The enlarged tap areas can overlap when zoomed out. A visible dot or name wins.
+    let target = event.target as Element;
+    if (event.pointerType === "touch" && target.matches(".graph-hit")) {
+      const under = document.elementsFromPoint(event.clientX, event.clientY);
+      target = under.find((part) => part.matches(".graph-circle, .graph-node-label, .graph-node-label tspan")) ?? target;
+    }
+    const el = target.closest<SVGGElement>("[data-node]");
+    // Raising the hovered node changes SVG paint order between down and up. Chromium can
+    // then omit the mouse click, even though both events landed on the same node.
+    if (event.pointerType !== "touch" && (!el || from.nodeId !== el.dataset.node)) return;
     from.tapped = true;
-    const el = (event.target as Element).closest<SVGGElement>("[data-node]");
     if (el) el.focus({ preventScroll: true });
     else if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
     pick(el);
@@ -576,9 +597,12 @@ export function GraphCanvas({ graph, view, selected, onSelect, onReset, placeKey
     (id: string) => {
       setActive(id);
       const node = layout.at.get(id);
-      if (node) move((v) => bringIn(v, node, box));
       for (const el of Array.from(svgRef.current?.querySelectorAll<SVGGElement>("[data-node]") ?? [])) {
-        if (el.dataset.node === id) el.focus({ preventScroll: true });
+        if (el.dataset.node !== id) continue;
+        const label = el.querySelector<SVGTextElement>(".graph-node-label")?.getBBox?.();
+        if (node) move((v) => bringIn(v, node, box, label));
+        el.focus({ preventScroll: true });
+        break;
       }
     },
     [layout, box, move],
@@ -677,6 +701,7 @@ export function GraphCanvas({ graph, view, selected, onSelect, onReset, placeKey
             selected={selected}
             spotlight={spotlight}
             zoom={viewport.k}
+            narrow={narrow}
             tabStop={tabStop}
             onHover={setHovered}
           />

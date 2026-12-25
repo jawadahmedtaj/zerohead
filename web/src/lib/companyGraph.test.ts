@@ -504,6 +504,21 @@ describe("the constellation layout", () => {
     expect(moved.x + (node.x + node.r)).toBeLessThanOrEqual(300);
   });
 
+  it("keeps the tap area and measured label above the controls, starting at the left if too wide", () => {
+    const box = { width: 390, height: 220 };
+    const node = { ...layout.at.get("task:k")!, x: 0, y: 0 };
+    const label = { x: 14, y: -21, width: 150, height: 42 };
+    const moved = bringIn({ x: 350, y: 200, k: 2 }, node, box, label);
+    expect(moved.x + (label.x + label.width) * moved.k).toBeLessThanOrEqual(box.width);
+    expect(moved.y + (label.y + label.height) * moved.k).toBeLessThanOrEqual(box.height - 64);
+    const wide = bringIn({ ...moved, k: 3 }, node, box, label);
+    expect(wide.x - 16 * wide.k).toBe(0);
+    expect(wide.y + label.y * wide.k).toBeGreaterThanOrEqual(0);
+    const small = bringIn({ x: -100, y: 200, k: 0.25 }, node, box, label);
+    expect(small.x).toBeGreaterThanOrEqual(22);
+    expect(small.y + 22).toBeLessThanOrEqual(box.height - 64);
+  });
+
   it("wraps multi-line node labels and cuts long text", () => {
     expect(wrapLabel("Ada")).toEqual(["Ada"]);
     expect(wrapLabel("ICM Zettelkasten Standard 0.1 About", 14, 3)).toEqual([

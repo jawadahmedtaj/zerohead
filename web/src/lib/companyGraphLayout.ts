@@ -613,7 +613,13 @@ export interface Box {
 export const MAX_ZOOM = 3;
 export const MIN_ZOOM = 0.1;
 export const ZOOM_STEP = 1.25;
+export const NARROW_BELOW = 640;
 const MARGIN = 20;
+
+/** A phone's tap area stays at least 44 CSS pixels across, even when zoomed out. */
+export function hitRadius(node: Placed, zoom: number, narrow: boolean): number {
+  return Math.max(node.r + 8, 16, narrow ? 22 / zoom : 0);
+}
 
 /** Fits the whole constellation inside the viewport box, centered cleanly. */
 export function fitWhole(layout: GraphLayout, box: Box): Viewport {
@@ -624,7 +630,7 @@ export function fitWhole(layout: GraphLayout, box: Box): Viewport {
   const cx = (layout.minX + layout.maxX) * 0.5;
   const cy = (layout.minY + layout.maxY) * 0.5;
   return {
-    k: n(k),
+    k,
     x: n(box.width * 0.5 - cx * k),
     y: n(box.height * 0.5 - cy * k),
   };
@@ -654,19 +660,20 @@ export function zoomAt(view: Viewport, factor: number, at: { x: number; y: numbe
 const CONTROLS = 64;
 
 /** Moves the least that brings a node and its label into the box, clear of the zoom buttons. */
-export function bringIn(view: Viewport, node: Placed, box: Box): Viewport {
+export function bringIn(view: Viewport, node: Placed, box: Box, label?: Box & { x: number; y: number }): Viewport {
   const shift = (start: number, size: number, room: number) => {
+    if (size >= room) return -start;
     const margin = Math.min(36, Math.max(0, (room - size) / 2));
     if (start < margin) return margin - start;
     if (start + size > room - margin) return room - margin - start - size;
     return 0;
   };
-  const left = view.x + (node.x - node.r) * view.k;
-  const width = (node.r * 2 + 80) * view.k;
-  const top = view.y + (node.y - node.r) * view.k;
-  const height = node.r * 2 * view.k;
-  const dx = shift(left, Math.min(width, box.width * 0.8), box.width);
-  const dy = shift(top, height, box.height > 160 ? box.height - CONTROLS : box.height);
+  const r = hitRadius(node, view.k, box.width < NARROW_BELOW);
+  const right = label ? Math.max(r, label.x + label.width) : r;
+  const top = label ? Math.min(-r, label.y) : -r;
+  const bottom = label ? Math.max(r, label.y + label.height) : r;
+  const dx = shift(view.x + (node.x - r) * view.k, (right + r) * view.k, box.width);
+  const dy = shift(view.y + (node.y + top) * view.k, (bottom - top) * view.k, box.height - CONTROLS);
   return dx === 0 && dy === 0 ? view : { ...view, x: view.x + dx, y: view.y + dy };
 }
 

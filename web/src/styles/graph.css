@@ -305,7 +305,6 @@
   fill: var(--text-secondary);
   font-size: 12px;
   font-weight: 500;
-  pointer-events: none;
 }
 .graph-node[data-kind="company"] .graph-node-label,
 .graph-node[data-kind="team"] .graph-node-label {
@@ -652,6 +651,10 @@
   }
   .graph-search {
     flex: 1;
+    min-width: 0;
+  }
+  .graph-results {
+    max-width: calc(100vw - 28px);
   }
   .graph-search .search-in {
     width: 100%;
@@ -659,10 +662,15 @@
     font-size: 16px;
   }
   .graph-kinds {
-    flex-wrap: nowrap;
     width: 100%;
-    overflow-x: auto;
-    padding-bottom: 2px;
+  }
+  /* Keep all five kinds in reach. Wrap whole buttons if the names need more space. */
+  .graph-kinds .graph-kind {
+    flex: 1 0 auto;
+    flex-direction: column;
+    gap: 0;
+    padding-inline: 4px;
+    line-height: 1.3;
   }
   .graph-kind,
   .graph-depth-btn,
