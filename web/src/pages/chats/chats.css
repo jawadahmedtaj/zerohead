@@ -57,8 +57,15 @@
   background: var(--page);
   outline: none;
 }
+/* They take the focus so that it is not lost. Nothing in them is pressed by that. */
+:is(.chats-chat, .chats-over):focus-visible {
+  outline: none;
+}
 .chats-over-top {
   padding: 12px 20px 0;
+}
+.chats-over > .chat-results {
+  padding: 0 20px 24px;
 }
 .chats-empty,
 .chats-gone {
@@ -106,6 +113,9 @@
     display: none;
   }
   .chats-over-top {
-    padding: 8px 8px 0;
+    padding: 8px 4px 0;
+  }
+  .chats-over > .chat-results {
+    padding-inline: 16px;
   }
 }

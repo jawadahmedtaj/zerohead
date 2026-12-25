@@ -645,6 +645,9 @@ export function Conversation(props: ConversationProps) {
       ? waitLine(chat.wait, now)
       : threadWord({ state, unread: 0 });
 
+  if (gone) {
+    return <Gone words="This thread is gone." button="Open the main chat" go={linkTo(go, mainPath)} />;
+  }
   return (
     <section
       ref={rootRef}
@@ -668,43 +671,39 @@ export function Conversation(props: ConversationProps) {
         onPanel={props.onPanel}
         onBack={props.onBack}
       />
-      {gone ? (
-        <Gone words="This thread is gone." button="Open the main chat" go={linkTo(go, mainPath)} />
-      ) : (
-        <BotTranscript
-          chatId={taskId}
-          bot={name}
-          entries={ready ? entries : undefined}
-          failed={page.isError && !page.data ? { onRetry: () => void page.refetch() } : undefined}
-          now={now}
-          // Just under the next one, so what stands between the entries is not new by itself.
-          readThrough={lastRead + 0.999}
-          start={start}
-          onSavePoints={async (points) => {
-            await setStart.mutateAsync({ ...here, start: { to: "text", text: points.join("\n") } });
-            setChangedAt(chat?.last_seq ?? 0);
-          }}
-          older={page.data?.has_before ? older : undefined}
-          newer={page.data?.has_after ? { ...newer, onNewest: newest.onLoad } : undefined}
-          target={target}
-          sent={sent}
-          onRead={noteRead}
-          onFind={(seq) => void find(Math.floor(seq))}
-          onAct={onAct}
-          link={link}
-          messageMenu={messageMenu}
-          files={filesOf}
-          cards={(entry) => {
-            const card = bySeq.get(entry.seq)?.card;
-            return card ? <UiBlockStream blocks={[card]} scope={{ kind: "company", companyId }} /> : null;
-          }}
-          steps={(entry) => (
-            <Steps companyId={companyId} runId={entry.run_id} adapter={bySeq.get(entry.seq)?.run?.adapter} />
-          )}
-          paneRef={paneRef}
-          reading={reading}
-        />
-      )}
+      <BotTranscript
+        chatId={taskId}
+        bot={name}
+        entries={ready ? entries : undefined}
+        failed={page.isError && !page.data ? { onRetry: () => void page.refetch() } : undefined}
+        now={now}
+        // Just under the next one, so what stands between the entries is not new by itself.
+        readThrough={lastRead + 0.999}
+        start={start}
+        onSavePoints={async (points) => {
+          await setStart.mutateAsync({ ...here, start: { to: "text", text: points.join("\n") } });
+          setChangedAt(chat?.last_seq ?? 0);
+        }}
+        older={page.data?.has_before ? older : undefined}
+        newer={page.data?.has_after ? { ...newer, onNewest: newest.onLoad } : undefined}
+        target={target}
+        sent={sent}
+        onRead={noteRead}
+        onFind={(seq) => void find(Math.floor(seq))}
+        onAct={onAct}
+        link={link}
+        messageMenu={messageMenu}
+        files={filesOf}
+        cards={(entry) => {
+          const card = bySeq.get(entry.seq)?.card;
+          return card ? <UiBlockStream blocks={[card]} scope={{ kind: "company", companyId }} /> : null;
+        }}
+        steps={(entry) => (
+          <Steps companyId={companyId} runId={entry.run_id} adapter={bySeq.get(entry.seq)?.run?.adapter} />
+        )}
+        paneRef={paneRef}
+        reading={reading}
+      />
       {trouble || said ? (
         <div className="chats-said" role={trouble ? "alert" : "status"}>
           <span dir="auto">{trouble ?? said!.words}</span>
@@ -712,32 +711,30 @@ export function Conversation(props: ConversationProps) {
           <button type="button" className="btn btn-plain" onClick={() => (setTrouble(null), setSaid(null))}>Close</button>
         </div>
       ) : null}
-      {gone ? null : (
-        <ChatBox
-          ref={boxRef}
-          companyId={companyId}
-          agentId={agentId}
-          agent={agent}
-          bot={name}
-          chat={chat}
-          chatKey={chatKey}
-          outbox={outbox}
-          now={now}
-          status={status}
-          plainSend={entries ? hasOpenRequest(entries) : false}
-          onSent={() => {
-            setSaid(null);
-            setTrouble(null);
-            setSent((count) => count + 1);
-            if (page.data?.has_after) newest.onLoad();
-          }}
-          onThread={canStart ? () => void newThread() : undefined}
-          onAct={onAct}
-          link={link}
-          reading={reading.reading}
-          onShow={reading.restore}
-        />
-      )}
+      <ChatBox
+        ref={boxRef}
+        companyId={companyId}
+        agentId={agentId}
+        agent={agent}
+        bot={name}
+        chat={chat}
+        chatKey={chatKey}
+        outbox={outbox}
+        now={now}
+        status={status}
+        plainSend={entries ? hasOpenRequest(entries) : false}
+        onSent={() => {
+          setSaid(null);
+          setTrouble(null);
+          setSent((count) => count + 1);
+          if (page.data?.has_after) newest.onLoad();
+        }}
+        onThread={canStart ? () => void newThread() : undefined}
+        onAct={onAct}
+        link={link}
+        reading={reading.reading}
+        onShow={reading.restore}
+      />
 
       {open?.what === "approve" ? (
         <ApproveIn

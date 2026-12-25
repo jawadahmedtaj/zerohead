@@ -18,7 +18,8 @@ import {
   bot,
   thread,
 } from "../../test/bots";
-import { botLine, findNames, foldThreads, orderBots, orderThreads, whenWords } from "./botList";
+import { botLine,
+  botRing, findNames, foldThreads, orderBots, orderThreads, whenWords } from "./botList";
 import { BotPanel, spendingWords, type BotPanelProps } from "./BotPanel";
 import { BotRail, type BotRailProps } from "./BotRail";
 import { NewBotSheet, type NewBotSheetProps } from "./NewBotSheet";
@@ -226,6 +227,19 @@ function Rail(props: Partial<BotRailProps>) {
 }
 
 describe("BotRail", () => {
+  it("says why no bot can be shown, and not that there are none", () => {
+    render(<Rail bots={[]} notice={<p>Chats could not be prepared.</p>} />);
+    expect(screen.getByText("Chats could not be prepared.")).toBeInTheDocument();
+    expect(screen.queryByText(/No bots yet/)).toBeNull();
+  });
+
+  it("shows a bot that goes on by itself without the owner’s colour", () => {
+    expect(botLine(bot("A", { state: "waiting", doing: "Waits until 12:01, no usage left" }))).toBe("Waits until 12:01, no usage left");
+    expect(botLine(bot("A", { state: "waiting" }))).toBe("Waiting");
+    expect(botRing("waiting")).toBeNull();
+    expect(botRing("held")).toBe("you");
+  });
+
   it("names each bot with its state, time and unread count, and marks the open one", () => {
     render(<Rail current={{ to: "bot", agent_id: "bo" }} />);
     const list = screen.getByRole("navigation", { name: "Chats" });

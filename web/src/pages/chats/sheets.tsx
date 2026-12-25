@@ -14,7 +14,7 @@ import { Sheet, SheetStub } from "../../components/Sheet";
 import { ControlRow, PickRow } from "../../components/ticket";
 import { Button, Field, Input, Textarea } from "../../components/ui";
 import { formatErrorMessage } from "../../lib/errors";
-import { effortLabel, modelLabel, validEffortLevels } from "../../lib/models";
+import { effortLabel, validEffortLevels } from "../../lib/models";
 import { configForOpenRouter } from "../../lib/openrouter";
 import { linkTo, type GoTo } from "./places";
 import type { BotModel } from "./useBotModel";
@@ -271,8 +271,7 @@ export function ModelSheet({
         </PickRow>
       ) : null}
       <p className="tk-note">
-        This counts from the next answer, in every chat and task of {agent.name}
-        {choice.id ? `. ${modelLabel(choice.id, model.models)} is used until you change it.` : "."}{" "}
+        This counts from the next answer, in every chat and task of {agent.name}.{" "}
         <Go go={linkTo(go, `/agents/${agent.id}`)} className="tk-link">Change its tool in Workspace</Go>
       </p>
       <SheetStub error={error} out={<Button variant="ghost" onClick={onClose} disabled={busy}>Cancel</Button>}>
