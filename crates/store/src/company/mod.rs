@@ -43,6 +43,8 @@ pub use run_lanes::{
     WaitingInput,
 };
 mod runs;
+/// The sign-in of a connector the owner signed in to.
+mod sign_ins;
 mod skills;
 mod tasks;
 mod teams;
@@ -79,6 +81,7 @@ pub use costs::{BudgetPosition, BudgetRoom, EntityCostTotals, NewCost, NewEstima
 pub use inbox::{AgentNoticeParams, OwnerFlagOutcome, ReportReplyPropagation, ReportUpOutcome};
 pub use routines::{NewRoutine, RoutineFire, RoutineFired, RoutinePatch};
 pub use runs::{RecordedProcess, RecordedRuntime, RunFilter, RunFinish, RunTargetInfo};
+pub use sign_ins::{NewSignIn, StoredSignIn};
 pub use skills::{
     MAX_FEEDBACK_NOTE_CHARS, MAX_OPEN_SKILL_PROPOSALS_PER_AGENT, NewRunFeedback, NewSkillSource,
 };
@@ -139,6 +142,7 @@ pub(crate) const MIGRATIONS: &[&str] = &[
     bot_chats::MIGRATION,
     include_str!("../../migrations/company/0047_run_lanes.sql"),
     include_str!("../../migrations/company/0048_chat_summaries.sql"),
+    include_str!("../../migrations/company/0050_connector_sign_ins.sql"),
 ];
 
 pub struct CompanyDb {

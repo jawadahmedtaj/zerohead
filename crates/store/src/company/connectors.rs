@@ -12,6 +12,7 @@ use zerohead_core::{
 };
 
 use super::CompanyDb;
+use super::sign_ins::StoredSignIn;
 use crate::db::{bad_value, get_enum, get_id, get_opt_id};
 use crate::{Result, StoreError};
 
@@ -21,6 +22,7 @@ pub struct StoredConnector {
     pub connector: Connector,
     pub sealed: Option<String>,
     pub composio_auth_config_id: Option<String>,
+    pub sign_in: Option<StoredSignIn>,
 }
 
 /// What `create_composio_connector` needs.
@@ -104,44 +106,31 @@ pub struct NewConnectorCall {
     pub result_bytes: Option<i64>,
 }
 
-fn json_error(error: serde_json::Error) -> StoreError {
+/// Reads connectors with their sign-in, when they have one. The calls are counted only for an
+/// app that limits them.
+fn select(rest: &str) -> String {
+    format!(
+        "SELECT c.*, s.app_id, s.account, s.server, s.sealed AS sign_in_sealed, s.known_tools,
+             s.catalog, s.free_calls_per_day, s.needs_sign_in, s.renewing, s.unproven,
+             s.signed_in_at,
+             CASE WHEN s.free_calls_per_day IS NOT NULL THEN (
+                 SELECT COUNT(*) FROM connector_calls k
+                 WHERE k.connector_id = c.id AND k.started_at > (unixepoch() - 86400) * 1000
+                   AND k.status IN ('ok', 'tool_error', 'failed', 'timed_out', 'cancelled')
+             ) END AS calls_last_day
+         FROM connectors c LEFT JOIN connector_sign_ins s ON s.connector_id = c.id {rest}"
+    )
+}
+
+pub(super) fn json_error(error: serde_json::Error) -> StoreError {
     StoreError::Conflict(format!("could not store a connector setting: {error}"))
 }
 
 impl CompanyDb {
     pub fn create_connector(&self, new: NewConnector) -> Result<Connector> {
-        let now = now_ms();
         let mut conn = self.conn();
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let taken: bool = tx.query_row(
-            "SELECT EXISTS (SELECT 1 FROM connectors WHERE slug = ?1)",
-            [&new.slug],
-            |row| row.get(0),
-        )?;
-        if taken {
-            return Err(StoreError::Conflict(format!(
-                "another connector already uses the short name `{}`",
-                new.slug
-            )));
-        }
-        tx.execute(
-            "INSERT INTO connectors (id, slug, name, url, auth, credential_sealed, headers,
-                 enabled, approval, preset, created_at, updated_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?11)",
-            params![
-                new.id.as_str(),
-                new.slug,
-                new.name,
-                new.url,
-                serde_json::to_string(&new.auth).map_err(json_error)?,
-                new.sealed,
-                serde_json::to_string(&new.headers).map_err(json_error)?,
-                i64::from(new.enabled),
-                serde_json::to_string(&new.approval).map_err(json_error)?,
-                new.preset,
-                now,
-            ],
-        )?;
+        insert_connector(&tx, &new, now_ms())?;
         tx.commit()?;
         drop(conn);
         self.get_connector(&new.id)
@@ -210,9 +199,10 @@ impl CompanyDb {
     ) -> Result<Option<StoredConnector>> {
         self.conn()
             .query_row(
-                "SELECT * FROM connectors
-                 WHERE kind = 'composio' AND composio_toolkit = ?1 AND composio_imported = 0
-                 ORDER BY id LIMIT 1",
+                &select(
+                    "WHERE kind = 'composio' AND composio_toolkit = ?1 AND composio_imported = 0
+                     ORDER BY id LIMIT 1",
+                ),
                 [toolkit],
                 stored_from_row,
             )
@@ -243,7 +233,7 @@ impl CompanyDb {
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let stored = tx
             .query_row(
-                "SELECT * FROM connectors WHERE id = ?1 AND kind = 'composio'",
+                &select("WHERE id = ?1 AND kind = 'composio'"),
                 [id.as_str()],
                 stored_from_row,
             )
@@ -348,11 +338,7 @@ impl CompanyDb {
 
     pub fn get_stored_connector(&self, id: &ConnectorId) -> Result<StoredConnector> {
         self.conn()
-            .query_row(
-                "SELECT * FROM connectors WHERE id = ?1",
-                [id.as_str()],
-                stored_from_row,
-            )
+            .query_row(&select("WHERE id = ?1"), [id.as_str()], stored_from_row)
             .optional()?
             .ok_or_else(|| StoreError::NotFound(format!("connector {id}")))
     }
@@ -368,7 +354,7 @@ impl CompanyDb {
 
     pub fn list_stored_connectors(&self) -> Result<Vec<StoredConnector>> {
         let conn = self.conn();
-        let mut statement = conn.prepare("SELECT * FROM connectors ORDER BY id")?;
+        let mut statement = conn.prepare(&select("ORDER BY id"))?;
         let rows = statement.query_map([], stored_from_row)?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
@@ -378,11 +364,7 @@ impl CompanyDb {
         let mut conn = self.conn();
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let mut stored = tx
-            .query_row(
-                "SELECT * FROM connectors WHERE id = ?1",
-                [id.as_str()],
-                stored_from_row,
-            )
+            .query_row(&select("WHERE id = ?1"), [id.as_str()], stored_from_row)
             .optional()?
             .ok_or_else(|| StoreError::NotFound(format!("connector {id}")))?;
         let connector = &mut stored.connector;
@@ -490,7 +472,7 @@ impl CompanyDb {
             })?;
         let connector = tx
             .query_row(
-                "SELECT * FROM connectors WHERE id = ?1",
+                &select("WHERE id = ?1"),
                 [connector_id.as_str()],
                 stored_from_row,
             )
@@ -846,9 +828,46 @@ impl CompanyDb {
     }
 }
 
+pub(super) fn insert_connector(tx: &Transaction<'_>, new: &NewConnector, now: i64) -> Result<()> {
+    let taken: bool = tx.query_row(
+        "SELECT EXISTS (SELECT 1 FROM connectors WHERE slug = ?1)",
+        [&new.slug],
+        |row| row.get(0),
+    )?;
+    if taken {
+        return Err(StoreError::Conflict(format!(
+            "another connector already uses the short name `{}`",
+            new.slug
+        )));
+    }
+    tx.execute(
+        "INSERT INTO connectors (id, slug, name, url, auth, credential_sealed, headers,
+             enabled, approval, preset, created_at, updated_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?11)",
+        params![
+            new.id.as_str(),
+            new.slug,
+            new.name,
+            new.url,
+            serde_json::to_string(&new.auth).map_err(json_error)?,
+            new.sealed,
+            serde_json::to_string(&new.headers).map_err(json_error)?,
+            i64::from(new.enabled),
+            serde_json::to_string(&new.approval).map_err(json_error)?,
+            new.preset,
+            now,
+        ],
+    )?;
+    Ok(())
+}
+
 /// Spends every approval of this connector that has not been used: approved ones can no longer
 /// be claimed, and pending ones can still be decided but authorise nothing.
-fn retire_approvals(tx: &Transaction<'_>, connector_id: &ConnectorId, now: i64) -> Result<()> {
+pub(super) fn retire_approvals(
+    tx: &Transaction<'_>,
+    connector_id: &ConnectorId,
+    now: i64,
+) -> Result<()> {
     tx.execute(
         "UPDATE approvals SET used_at = ?2, updated_at = ?2
          WHERE external_connector_id = ?1 AND external IS NOT NULL AND used_at IS NULL
@@ -858,7 +877,10 @@ fn retire_approvals(tx: &Transaction<'_>, connector_id: &ConnectorId, now: i64) 
     Ok(())
 }
 
-fn json_column<T: serde::de::DeserializeOwned>(row: &Row<'_>, column: &str) -> rusqlite::Result<T> {
+pub(super) fn json_column<T: serde::de::DeserializeOwned>(
+    row: &Row<'_>,
+    column: &str,
+) -> rusqlite::Result<T> {
     let text: String = row.get(column)?;
     serde_json::from_str(&text).map_err(|_| bad_value(column, "not valid JSON"))
 }
@@ -890,6 +912,7 @@ fn stored_from_row(row: &Row<'_>) -> rusqlite::Result<StoredConnector> {
         None
     };
     let composio_auth_config_id: Option<String> = row.get("composio_auth_config_id")?;
+    let (sign_in, shown_sign_in) = super::sign_ins::from_row(row)?.unzip();
     Ok(StoredConnector {
         connector: Connector {
             id: get_id(row, "id")?,
@@ -903,14 +926,15 @@ fn stored_from_row(row: &Row<'_>) -> rusqlite::Result<StoredConnector> {
             approval: json_column(row, "approval")?,
             disabled_tools: json_column(row, "disabled_tools_json")?,
             preset: row.get("preset")?,
-            credential_set: sealed.is_some(),
+            credential_set: sealed.is_some() || sign_in.is_some(),
             composio,
-            sign_in: None,
+            sign_in: shown_sign_in,
             created_at: row.get("created_at")?,
             updated_at: row.get("updated_at")?,
         },
         sealed,
         composio_auth_config_id,
+        sign_in,
     })
 }
 
