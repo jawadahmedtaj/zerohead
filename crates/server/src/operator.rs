@@ -188,6 +188,12 @@ impl Drawer {
                     s.promoted_thread = Some(result.chat.task_id.clone());
                     return rpc::result(result);
                 }
+                if !crate::standalone_chat::accepts_messages() {
+                    return Err(RpcError::conflict(
+                        "Continue this discussion with a bot in Chats.",
+                    )
+                    .into());
+                }
                 if let Some(id) = &s.promoted {
                     return rpc::result(state.store.get_standalone_chat_summary(id)?);
                 }

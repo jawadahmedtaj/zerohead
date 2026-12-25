@@ -33,6 +33,58 @@ impl Engine {
         Ok(agent)
     }
 
+    /// Check the message in its prompt before consuming uploads or waking a bot.
+    pub fn check_chat_message(
+        &self,
+        db: &CompanyDb,
+        send: &zerohead_store::ChatSend<'_>,
+    ) -> Result<()> {
+        use crate::{chat_context::Conversation, prompt::MemoryBrief};
+        let agent = self.chat_agent(db, send.chat)?;
+        if let Some(reason) = self.too_long_for(&agent, send.body) {
+            return Err(EngineError::Invalid(reason));
+        }
+        if !matches!(agent.adapter, AdapterKind::Pi | AdapterKind::Opencode) {
+            return Ok(());
+        }
+        let read = db.chat_draft(send)?;
+        let task = db.get_task(send.chat)?;
+        let (notes, notes_cut) = crate::bot_files::notes_for_prompt(&db.bot_notes(&agent.id)?);
+        let memory = MemoryBrief {
+            notes,
+            notes_cut,
+            ..Default::default()
+        };
+        let draft = Conversation {
+            answer_only: read.chat.answer_only,
+            agent: &agent,
+            read: &read,
+            last_run: false,
+            named: &[],
+            about: if read.chat.generation == 1 && read.chat.summary.is_none() {
+                &task.description
+            } else {
+                ""
+            },
+            approvals: &[],
+            memory: Some(&memory),
+            connectors: !db.effective_connector_grants(Some(&agent.id))?.is_empty(),
+            notes: "",
+            files: &[],
+            work: &[],
+            threads: &[],
+            teams: &[],
+            has_reports: false,
+            full_subagent_control: false,
+        };
+        if draft.prompt(db, agent.adapter).is_none() {
+            return Err(EngineError::Invalid(crate::chat_context::too_long(
+                agent.adapter,
+            )));
+        }
+        Ok(())
+    }
+
     fn supports_selection(&self, adapter: AdapterKind, task: &Task) -> Result<bool> {
         let models = self
             .inner
@@ -86,6 +138,7 @@ impl Engine {
         self.inner.wake_scheduler.notify_one();
         Ok(clear
             || (changed
+                && before.adapter_override.unwrap_or(agent.adapter) == agent.adapter
                 && task.model_override.is_none()
                 && agent.adapter_config["model"].is_string()))
     }

@@ -761,12 +761,9 @@ pub(crate) fn say(state: &AppState, said: Said<'_>) -> Outcome<SentToChat> {
             return Ok(state.engine.answer_chat_command(company, &send, &notice)?);
         }
     };
-    let agent = state.engine.chat_agent(&db, said.chat)?;
-    if let Some(problem) = state.engine.too_long_for(&agent, said.body) {
-        return Err(RpcError::invalid(problem).into());
-    }
-    let staged = StagedUploads::prepare(state, company, Some(said.uploads.clone()))?;
     send.invocation = invocation.as_ref();
+    state.engine.check_chat_message(&db, &send)?;
+    let staged = StagedUploads::prepare(state, company, Some(said.uploads.clone()))?;
     send.uploads = &staged.uploads;
     let sent = state.engine.send_to_chat(company, &send)?;
     // Another request with the same key was first. Its files are there, and these go.

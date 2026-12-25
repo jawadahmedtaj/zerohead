@@ -1037,7 +1037,7 @@ impl Engine {
             brief.as_ref().map_or(&[], |b| b.comments.as_slice()),
             team_memory.as_ref(),
             last_consumed_run_at,
-            said.as_deref(),
+            said.as_ref(),
         );
         let invoked_skill_ref = memory.as_ref().and_then(|m| m.invoked_skill_ref.clone());
         let disable_slash_commands = memory.as_ref().is_some_and(|m| m.invoked_skill.is_some());

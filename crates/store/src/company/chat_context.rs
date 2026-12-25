@@ -335,6 +335,63 @@ fn start_of(conn: &Connection, chat: &BotChat) -> Result<Option<ChatStart>> {
 }
 
 impl CompanyDb {
+    /// Mandatory input for a single message, before accepting it. The same renderer
+    /// will check the final prompt again at launch, including any other waiting input.
+    pub fn chat_draft(&self, send: &super::ChatSend<'_>) -> Result<ChatForRun> {
+        let conn = self.conn();
+        let chat = chat_in(&conn, send.chat)?;
+        let number = conn.query_row(
+            "SELECT number FROM tasks WHERE id=?",
+            [send.chat.as_str()],
+            |r| r.get(0),
+        )?;
+        let mut quoted = HashMap::new();
+        if let Some(seq) = send.reply_to_seq {
+            let one = Stretch {
+                chat: send.chat,
+                generation: send.generation,
+                after: seq.saturating_sub(1),
+                through: seq,
+                shared: false,
+            };
+            if let Some(line) = newest_lines(&conn, one, None, |_| true)?.pop() {
+                quoted.insert(seq, line);
+            }
+        }
+        let entry = super::BotChatEntry {
+            chat: send.chat.clone(),
+            seq: chat.last_seq + 1,
+            generation: send.generation,
+            kind: zerohead_core::BotEntryKind::Owner,
+            points_to: None,
+            text: None,
+            source_chat: None,
+            run_id: None,
+            reply_to_seq: send.reply_to_seq,
+            low_trust: false,
+            starred: false,
+            created_at: zerohead_core::now_ms(),
+        };
+        let line = ChatLine {
+            entry,
+            text: send.body.to_owned(),
+            agent: None,
+            own: false,
+            source_number: None,
+            work_number: None,
+            invocation: send.invocation.cloned(),
+        };
+        Ok(ChatForRun {
+            start: start_of(&conn, &chat)?,
+            chat,
+            number,
+            inputs: vec![line],
+            older: vec![],
+            left_out: false,
+            quoted,
+        })
+    }
+
     /// The conversation a run talks in, as it was when the run was admitted. An error means that
     /// the run cannot know what it may say, so it must not start.
     pub fn chat_for_run(&self, run: &RunId) -> Result<ChatForRun> {

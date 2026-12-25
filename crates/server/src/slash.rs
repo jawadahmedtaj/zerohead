@@ -83,7 +83,12 @@ impl Context {
         } else {
             None
         };
-        let bots = surface == SlashSurface::Assistants && require_db()?.bot_chats_on()?;
+        let bots = surface == SlashSurface::Assistants
+            && db
+                .as_ref()
+                .map(|db| db.bot_chats_on())
+                .transpose()?
+                .unwrap_or(false);
         let mut teams = TeamMemory::default();
         let agent = if let Some(id) = agent_id {
             let db = require_db()?;
@@ -702,6 +707,9 @@ fn execute_inner(
     remote: bool,
     allow_controls: bool,
 ) -> Outcome<ExecuteStep> {
+    if p.surface == SlashSurface::Chat && !crate::standalone_chat::accepts_messages() {
+        return Err(RpcError::conflict("Continue this conversation with a bot in Chats.").into());
+    }
     let ctx = Context::load(
         state,
         SlashCatalogParams {

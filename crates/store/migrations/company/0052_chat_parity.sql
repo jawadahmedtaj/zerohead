@@ -39,3 +39,14 @@ CREATE TABLE chat_file_removals (
     kind TEXT NOT NULL, name TEXT NOT NULL,
     PRIMARY KEY(kind,name)
 ) WITHOUT ROWID;
+
+-- Reconciliation also visits old approvals and pre-epoch runs. A retained
+-- accounting record cannot make its entry come back on the next restart.
+ALTER TABLE runs ADD COLUMN chat_cleared INTEGER NOT NULL DEFAULT 0;
+CREATE TRIGGER keep_chat_cleared BEFORE INSERT ON bot_chat_entries
+WHEN NEW.run_id IS NOT NULL AND EXISTS (
+    SELECT 1 FROM runs WHERE id=NEW.run_id AND task_id=NEW.chat_task_id AND chat_cleared=1
+)
+BEGIN
+    SELECT RAISE(IGNORE);
+END;

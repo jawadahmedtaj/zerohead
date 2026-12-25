@@ -189,6 +189,11 @@ async fn limits_apply_to_the_selected_tool_before_any_message_or_run() {
         w.at(json!({"body":"雪".repeat(6667),"generation":1,"key":"unicode"})),
     )
     .await;
+    w.c.fails(
+        "bot_chats.send",
+        w.at(json!({"body":"a".repeat(19990),"generation":1,"key":"framing"})),
+    )
+    .await;
     assert_eq!(
         w.ok("bot_chats.entries", json!({})).await["chat"]["last_seq"],
         0

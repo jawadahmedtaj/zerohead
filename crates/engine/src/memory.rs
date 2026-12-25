@@ -308,7 +308,7 @@ impl Engine {
         comments: &[TaskComment],
         team_memory: Option<&TeamMemory>,
         last_consumed_run_at: Option<i64>,
-        said: Option<&str>,
+        said: Option<&(String, String)>,
     ) -> Option<MemoryBrief> {
         let warn = |what: &str, error: &dyn std::fmt::Display| {
             tracing::warn!(company = %company_id, agent = %agent.id, %error, "could not {what} for a prompt");
@@ -335,13 +335,13 @@ impl Engine {
         let own = open(&MemoryScope::Agent(agent.id.clone()));
         let company = open(&MemoryScope::Company);
 
-        let query = match task {
-            _ if said.is_some() => said.unwrap_or_default().to_owned(),
-            Some(task) if !task.description.trim().is_empty() => {
+        let query = match (said, task) {
+            (Some((newest, _)), _) => newest.clone(),
+            (_, Some(task)) if !task.description.trim().is_empty() => {
                 format!("{}\n{}", task.title, task.description)
             }
-            Some(task) => task.title.clone(),
-            None => String::new(),
+            (_, Some(task)) => task.title.clone(),
+            (_, None) => String::new(),
         };
         let mut skill_query = query.clone();
         if said.is_none() && !comments.is_empty() {
@@ -369,7 +369,21 @@ impl Engine {
         };
         let summarize = |repo: Option<&Arc<MemoryRepo>>, shown: &dyn Fn(&str) -> bool| {
             repo.and_then(|repo| {
-                repo.summary_for_paths(query, PROMPT_SUMMARY_MAX_CHARS, shown)
+                let search =
+                    |words: &str| repo.summary_for_paths(words, PROMPT_SUMMARY_MAX_CHARS, shown);
+                search(query)
+                    .and_then(|pages| {
+                        // A follow-up may name nothing. Never drown a new subject in old hits.
+                        if pages.is_empty()
+                            && let Some((_, recent)) = said
+                            && !recent.is_empty()
+                            && recent != query
+                        {
+                            search(recent)
+                        } else {
+                            Ok(pages)
+                        }
+                    })
                     .inspect_err(|error| warn("summarize memory", error))
                     .ok()
             })

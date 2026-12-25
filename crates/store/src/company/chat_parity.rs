@@ -163,7 +163,7 @@ impl CompanyDb {
                   OR (entity_type='approval' AND entity_id IN (SELECT id FROM approvals WHERE task_id=?1 OR run_id IN (SELECT id FROM runs WHERE task_id=?1)))",
                 "UPDATE approvals SET title='Cleared chat', details='', reason=NULL, external=NULL,
                   hire=NULL, delete_agent=NULL WHERE status!='pending' AND (task_id=?1 OR run_id IN (SELECT id FROM runs WHERE task_id=?1))",
-                "UPDATE runs SET result_text=NULL,error=NULL,session_id=NULL WHERE task_id=?1",
+                "UPDATE runs SET result_text=NULL,error=NULL,session_id=NULL,chat_cleared=1 WHERE task_id=?1",
                 "UPDATE bot_chats SET generation=generation+1, context_text=NULL, context_source='none',
                     source_chat_id=NULL,source_generation=NULL,source_through_seq=NULL,summary=NULL,brief=NULL,
                     starting_words=NULL WHERE task_id=?1",

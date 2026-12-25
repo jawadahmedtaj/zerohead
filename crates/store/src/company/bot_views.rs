@@ -354,14 +354,15 @@ pub(super) fn open_in(conn: &Connection, chat: &TaskId) -> Result<BotOpenWork> {
 }
 
 pub(super) fn run_view(conn: &Connection, run: &Run) -> Result<BotRun> {
-    let (limit, refusal, retried): (Option<i64>, Option<String>, bool) = conn
+    let (limit, refusal, retried, unpriced): (Option<i64>, Option<String>, bool, bool) = conn
         .prepare_cached(
             "SELECT time_limit_ms, refusal, EXISTS (SELECT 1 FROM wake_causes
-                 WHERE source_kind = 'fallback' AND source_id = runs.id)
+                 WHERE source_kind = 'fallback' AND source_id = runs.id),
+             EXISTS (SELECT 1 FROM costs WHERE run_id = runs.id AND cost_e7 IS NULL)
              FROM runs WHERE id = ?1",
         )?
         .query_row([run.id.as_str()], |row| {
-            Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+            Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
         })?;
     Ok(BotRun {
         id: run.id.clone(),
@@ -376,10 +377,11 @@ pub(super) fn run_view(conn: &Connection, run: &Run) -> Result<BotRun> {
         finished_at: run.finished_at,
         cost_e7: run.cost_e7.or(run.estimated_cost_e7),
         estimated: run.cost_e7.is_none() && run.estimated_cost_e7.is_some(),
-        unpriced: run.started_at.is_some()
-            && run.finished_at.is_some()
-            && run.cost_e7.is_none()
-            && run.estimated_cost_e7.is_none(),
+        unpriced: unpriced
+            || (run.started_at.is_some()
+                && run.finished_at.is_some()
+                && run.cost_e7.is_none()
+                && run.estimated_cost_e7.is_none()),
         error: run.error.clone(),
         ended_by_time: limit.filter(|_| run.status == RunStatus::TimedOut),
         refusal: refusal.as_deref().and_then(parse_enum),

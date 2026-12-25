@@ -1206,5 +1206,9 @@ async fn clearing_a_running_thread_closes_its_open_approval_and_erases_the_detai
         .unwrap();
     assert_eq!(status, "rejected");
     assert!(details.is_empty());
+    w.db.reconcile_bot_chats(true).unwrap();
+    let page = w.ok("bot_chats.entries", json!({"task_id":thread})).await;
+    assert_eq!(page["entries"].as_array().unwrap().len(), 1);
+    assert_eq!(page["entries"][0]["kind"], "reset");
     w.server.stop().await;
 }

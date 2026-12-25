@@ -612,7 +612,15 @@ export function useLiveReply(companyId: CompanyId, taskId: TaskId, runId?: RunId
           const part = await client.rpc("bot_chats.live", {
             company_id: companyId, task_id: taskId, run_id: id, offset,
           });
-          if (closed || part.seq <= offset) break;
+          if (closed) break;
+          // A delta may have arrived while the server's empty first answer was in flight.
+          if (part.seq <= offset) {
+            if (wanted > offset) {
+              wanted = 0;
+              continue;
+            }
+            break;
+          }
           offset = part.seq;
           text += part.text;
           show({ runId: id, text });
@@ -628,7 +636,7 @@ export function useLiveReply(companyId: CompanyId, taskId: TaskId, runId?: RunId
       if (frame.company_id !== companyId || frame.event !== "bot_chat.delta") return;
       const d = frame.data;
       if (d.task_id !== taskId || d.run_id !== runId || d.seq <= offset) return;
-      wanted = d.seq;
+      wanted = Math.max(wanted, d.seq);
       if (reading || offset + new TextEncoder().encode(d.text).length !== d.seq) {
         void read(runId);
         return;

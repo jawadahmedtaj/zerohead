@@ -332,6 +332,9 @@ impl Conversation<'_> {
             prompt::TWO_MEMORIES
         };
         if self.answer_only {
+            if !self.files.is_empty() {
+                prompt.push_str("\nRead only the attached files using message_file in the order shown, starting at 1.\n");
+            }
             prompt.push_str("\nAnswer only. You can read your memory, allowed company memory and files sent with this message. Do not act, change anything or start work.\n");
         } else {
             prompt::how_to_chat(&mut prompt, whose, more, agent.adapter != AdapterKind::Http);
@@ -507,6 +510,10 @@ fn start_section(prompt: &mut String, db: &CompanyDb, start: &ChatStart) {
                      wrote it or changed it himself.",
                     until(*at)
                 ),
+                ContextSource::Summary if at.is_some() => format!(
+                    "The quoted text is a short summary of your main chat{}.",
+                    until(*at)
+                ),
                 _ => format!(
                     "The quoted text is context from an earlier conversation{}.",
                     until(*at)
@@ -533,7 +540,7 @@ pub(crate) fn fits(adapter: AdapterKind, prompt: &str) -> bool {
 }
 
 /// What chooses the pages from memory: the owner's newest words, or what came in for this run.
-pub(crate) fn what_was_said(read: &ChatForRun) -> String {
+pub(crate) fn what_was_said(read: &ChatForRun) -> (String, String) {
     let words = |lines: &mut dyn Iterator<Item = &ChatLine>| {
         lines
             .map(|line| line.text.trim())
@@ -542,19 +549,13 @@ pub(crate) fn what_was_said(read: &ChatForRun) -> String {
     };
     let owner =
         |line: &&ChatLine| line.entry.kind == BotEntryKind::Owner && !line.text.trim().is_empty();
-    let mut said = words(
-        &mut read
-            .inputs
-            .iter()
-            .rev()
-            .chain(read.older.iter().rev())
-            .filter(owner)
-            .take(3),
-    );
-    if said.is_empty() {
-        said = words(&mut read.inputs.iter().rev());
-    }
-    truncate_chars(&said, QUERY_CHARS)
+    let newest = words(&mut read.inputs.iter().rev().filter(owner));
+    let recent = words(&mut read.older.iter().rev().filter(owner).take(3));
+    let first = if newest.is_empty() { &recent } else { &newest };
+    (
+        truncate_chars(first, QUERY_CHARS),
+        truncate_chars(&recent, QUERY_CHARS),
+    )
 }
 
 /// What the owner wrote for this run, to find the threads he names.

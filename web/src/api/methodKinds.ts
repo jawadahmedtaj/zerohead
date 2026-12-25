@@ -282,8 +282,8 @@ export const READING_METHODS: ReadonlySet<string> = new Set([
   "bot_chats.content",
   "bot_chats.search",
   "bot_chats.results",
-  // Says which chat is on the screen now. It is stored nowhere, and is said again soon.
   "bot_chats.live",
+  // Says which chat is on the screen now. It is stored nowhere, and is said again soon.
   "bot_chats.looking",
   "skills.scan",
   "skills.sources.list",

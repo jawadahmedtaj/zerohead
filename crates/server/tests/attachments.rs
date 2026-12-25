@@ -1963,6 +1963,11 @@ async fn a_file_only_bot_message_claims_once_and_clearing_removes_the_file() {
         )
         .await["chat"]["task_id"]
         .clone();
+    c.ok(
+        "bot_chats.options",
+        json!({"company_id":company,"task_id":task,"answer_only":true}),
+    )
+    .await;
     let file = stage_png(&mut c, company.as_str().unwrap(), "picture.png", true).await;
     let mut send = json!({"company_id":company,"task_id":task,"generation":1,"key":"img","body":"","staged_upload_ids":[file]});
     c.ok("bot_chats.send", send.clone()).await;
@@ -1977,10 +1982,20 @@ async fn a_file_only_bot_message_claims_once_and_clearing_removes_the_file() {
     let library = c.ok("attachments.list_company", media.clone()).await;
     assert_eq!(library["total_count"], 1);
     let item = &library["items"][0];
-    assert_eq!(item["task_id"], task);
+    assert_eq!(item["attachment"]["task_id"], task);
+    assert_eq!(item["assistant_id"], bot);
     let path = item["attachment"]["local_path"].as_str().unwrap();
     assert!(std::path::Path::new(path).exists());
-    assert!(spec.prompt.contains(path));
+    assert!(spec.prompt.contains("message_file"));
+    let token = spec.mcp.unwrap().token;
+    for (number, refused) in [(1, false), (2, true)] {
+        let call = json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"message_file","arguments":{"number":number}}});
+        let (_, result) = common::post(&server.url("/mcp"), Some(&token), call).await;
+        assert_eq!(result["result"]["isError"], refused);
+        if !refused {
+            assert!(result.to_string().contains("data_base64"));
+        }
+    }
     c.ok(
         "bot_chats.clear",
         json!({"company_id":company,"task_id":task,"generation":1,"confirm":true}),

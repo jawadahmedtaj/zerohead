@@ -217,6 +217,30 @@ pub fn assemble_transcript_with_summary(
             || max_bytes.is_some_and(|limit| total_bytes + len_bytes + reserve_bytes > limit)
         {
             omitted = true;
+            // When importing an old chat the newest message can itself be
+            // longer than the whole window. Keep its ending and mark the gap.
+            if current_block.is_empty() && kept.is_empty() {
+                let bytes = max_bytes
+                    .unwrap_or(usize::MAX)
+                    .saturating_sub(total_bytes + omitted_bytes + 2);
+                let chars = max_chars.saturating_sub(total_chars + omitted_chars + 2);
+                let mut used = 0;
+                let tail: Vec<_> = block
+                    .chars()
+                    .rev()
+                    .take(chars)
+                    .take_while(|c| {
+                        used += c.len_utf8();
+                        used <= bytes
+                    })
+                    .collect();
+                if !tail.is_empty() {
+                    total_chars += tail.len() + 2;
+                    let words: String = tail.into_iter().rev().collect();
+                    total_bytes += words.len() + 2;
+                    kept.push(words);
+                }
+            }
             break;
         }
         total_chars += len_chars;

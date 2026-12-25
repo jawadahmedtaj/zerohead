@@ -30,6 +30,13 @@ const MAX_THREAD_WORDS: usize = 10_000;
 const MAX_QUERY_CHARS: usize = 200;
 const MAX_MESSAGE_CHARS: usize = 1_000;
 
+pub(super) const MESSAGE_FILE: Tool = Tool {
+    name: "message_file",
+    description: "Read a file sent with this message. Number files from 1 in the order shown, newest first. Returns base64 bytes and a byte offset for paging.",
+    properties: r#"{"number":{"type":"integer","minimum":1},"offset":{"type":"integer","minimum":0}}"#,
+    required: &["number"],
+};
+
 pub(super) const CHAT_SEARCH: Tool = Tool {
     name: "chat_search",
     description: "Search the older messages of the conversation you are in, newest first. Every \
@@ -118,6 +125,7 @@ pub(super) struct Offer {
     pub nothing: Option<&'static str>,
     pub chat_search: bool,
     pub answer_only: bool,
+    pub message_files: Vec<zerohead_core::AttachmentId>,
     talk: Talk,
 }
 
@@ -141,6 +149,7 @@ impl Offer {
                 nothing,
                 chat_search: false,
                 answer_only: false,
+                message_files: vec![],
                 talk: Talk::None,
             };
         }
@@ -151,14 +160,25 @@ impl Offer {
         );
         let read = tokio::task::spawn_blocking(move || -> zerohead_store::Result<_> {
             let db = store.company(&company)?;
-            Ok((db.answer_only(&run)?, db.chat_of_run(&run)?))
+            let answer = db.answer_only(&run)?;
+            let files = if answer {
+                db.chat_files_for_run(&run)?
+                    .into_iter()
+                    .rev()
+                    .map(|file| file.attachment.id)
+                    .collect()
+            } else {
+                vec![]
+            };
+            Ok((answer, files, db.chat_of_run(&run)?))
         })
         .await;
-        let Ok(Ok((answer_only, chat))) = read else {
+        let Ok(Ok((answer_only, message_files, chat))) = read else {
             return Self {
                 nothing: Some("Could not check this run's permissions."),
                 chat_search: false,
                 answer_only: false,
+                message_files: vec![],
                 talk: Talk::None,
             };
         };
@@ -167,6 +187,7 @@ impl Offer {
         Self {
             nothing,
             answer_only,
+            message_files,
             chat_search: chat.is_some(),
             talk: match chat {
                 Some(chat) if talks && chat.thread => Talk::Thread,
@@ -186,6 +207,9 @@ impl Offer {
     }
 
     pub fn has(&self, tool: &str) -> bool {
+        if tool == MESSAGE_FILE.name {
+            return self.answer_only && !self.message_files.is_empty();
+        }
         if self.answer_only {
             return matches!(
                 tool,
@@ -846,6 +870,8 @@ mod tests {
             ("chat", true, false),
         ] {
             let offer = Offer {
+                answer_only: false,
+                message_files: vec![],
                 nothing: no_tools(&RunCause {
                     purpose: purpose.into(),
                     final_answer,
