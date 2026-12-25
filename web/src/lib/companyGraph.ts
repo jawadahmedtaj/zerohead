@@ -1,18 +1,29 @@
-import type { Agent, Approval, Company, Project, Run, Task, Team } from "../api/types";
+import type {
+  Agent,
+  Approval,
+  Company,
+  MemoryGraphResult,
+  Project,
+  Run,
+  Task,
+  Team,
+} from "../api/types";
 import type { AgentLine } from "./agentsState";
+import { memoryPageHref, teamMemoryPath } from "./memory";
 import { isOpenTask, latestRunsByTask, taskState, type StateTone } from "./tasks";
 import { onTheirOwn, roleWords } from "./team";
 import { teamOutline } from "./teams";
 
 /**
- * The company as a graph: who is in it, where they sit, and the work and projects they are
- * linked to. Pure. Every link comes from a field of a loaded record. A record that is not loaded
- * makes no link: the node says that something is not available, which is never the same as
- * "unassigned". Nodes carry names and states only. No instructions, descriptions, settings,
- * project folders or environments ever enter the model.
+ * The company as a graph: who is in it, where they sit, the work and projects they are
+ * linked to, and the pages, notes and people in company memory. Pure. Every link comes from
+ * a field of a loaded record or a resolved memory link. A record that is not loaded makes no
+ * link: the node says that something is not available, which is never the same as "unassigned".
+ * Nodes carry names, titles, roles, tags and states only. No instructions, descriptions,
+ * settings, project folders, environments, page bodies or contact details ever enter the model.
  */
 
-export type NodeKind = "company" | "team" | "agent" | "project" | "task";
+export type NodeKind = "company" | "team" | "agent" | "project" | "task" | "memory";
 
 /** Each link points from the record that holds the field to the record it names. */
 export type LinkKind =
@@ -25,7 +36,11 @@ export type LinkKind =
   | "in_project"
   | "attached"
   | "subtask"
-  | "blocks";
+  | "blocks"
+  | "mentions"
+  | "references"
+  | "team_memory"
+  | "authored";
 
 export const LINK_KINDS: readonly LinkKind[] = [
   "top",
@@ -38,6 +53,10 @@ export const LINK_KINDS: readonly LinkKind[] = [
   "attached",
   "subtask",
   "blocks",
+  "mentions",
+  "references",
+  "team_memory",
+  "authored",
 ];
 
 /** What a link is called from each of its ends, and in the key. */
@@ -52,11 +71,51 @@ export const LINK_WORDS: Record<LinkKind, { key: string; out: string; in: string
   attached: { key: "Project attached to agent", out: "Attached projects", in: "Attached to" },
   subtask: { key: "Subtask of", out: "Subtask of", in: "Subtasks" },
   blocks: { key: "Blocks", out: "Blocks", in: "Blocked by" },
+  mentions: { key: "Note mentions person", out: "Mentions", in: "Mentioned in" },
+  references: { key: "Memory links to page", out: "Links to", in: "Linked from" },
+  team_memory: { key: "Team memory", out: "Memory of", in: "Team memory" },
+  authored: { key: "Last edited memory", out: "Last edited", in: "Last edited by" },
 };
 
 export type AgentFacet = "you" | "working" | "paused" | "idle";
 /** `missing`: its assignee is not among the loaded records. `unknown`: that list is not loaded. */
 export type Assignment = "agent" | "team" | "none" | "missing" | "unknown";
+
+export type MemoryFolderScope =
+  | "all"
+  | "decisions"
+  | "knowledge"
+  | "skills"
+  | "notes"
+  | "people"
+  | "teams"
+  | "handoffs";
+
+export const MEMORY_FOLDER_SCOPES: readonly { key: MemoryFolderScope; label: string }[] = [
+  { key: "all", label: "All memory" },
+  { key: "notes", label: "Notes" },
+  { key: "people", label: "People" },
+  { key: "knowledge", label: "Knowledge" },
+  { key: "decisions", label: "Decisions" },
+  { key: "skills", label: "Skills" },
+  { key: "teams", label: "Team memory" },
+  { key: "handoffs", label: "Handoffs" },
+];
+
+const MEMORY_FOLDER_WORDS: Record<string, string> = {
+  decisions: "Decision",
+  knowledge: "Knowledge",
+  skills: "Skill",
+  notes: "Note",
+  people: "Person",
+  teams: "Team memory",
+  handoffs: "Handoff",
+};
+
+export function memoryFolderWord(folder: string | null): string {
+  if (!folder) return "Memory";
+  return MEMORY_FOLDER_WORDS[folder] ?? "Memory";
+}
 
 export interface GraphNode {
   /** The kind and the record's ID, so two kinds never share one. */
@@ -68,7 +127,7 @@ export interface GraphNode {
   status: string;
   tone: StateTone;
   alert: boolean;
-  /** An agent's role; empty for the others. */
+  /** An agent's role or a memory person's role; empty for the others. */
   role: string;
   /** A task's number. */
   number: number | null;
@@ -77,6 +136,14 @@ export interface GraphNode {
   blocked: boolean;
   open: boolean;
   independent: boolean;
+  /** For memory nodes: top folder (decisions, knowledge, notes, people, skills, teams, handoffs). */
+  memoryFolder: string | null;
+  /** For memory nodes: exact repository path. */
+  memoryPath: string | null;
+  /** For memory note nodes: frontmatter tags. */
+  tags: string[];
+  /** Number of links touching this node in the full graph. */
+  degree: number;
   /** Links this record names whose other end is not among the loaded records. */
   missing: Partial<Record<LinkKind, number>>;
   /** Plain facts that are not links, for the details. */
@@ -98,13 +165,15 @@ export interface CompanyGraph {
   nodes: Map<string, GraphNode>;
   links: GraphLink[];
   linksOf: Map<string, GraphLink[]>;
-  /** Where the org tree places a team or an agent: the node above it, for the drawing only. */
+  /** Where the org tree places a team or an agent: the node above it, for folding and hierarchy. */
   above: Map<string, string>;
   /** Teams and agents in the Team page's order. */
   order: string[];
   /** Tasks: what needs the owner, then what runs, then the most recently changed. */
   tasks: string[];
   projects: string[];
+  /** Memory pages: most connected first, then newest change, then path. */
+  memory: string[];
   /** Whether the computer says which projects are attached to agents (API level 50). */
   attachmentsKnown: boolean;
 }
@@ -116,6 +185,7 @@ export interface CompanyGraphInput {
   teams: readonly Team[] | undefined;
   projects: readonly Pick<Project, "id" | "name">[] | undefined;
   tasks: readonly Task[] | undefined;
+  memory?: MemoryGraphResult | undefined;
   attachmentsKnown: boolean;
   /** Whether the computer has teams at all (API level 19). Below it, no agent is said to be in none. */
   teamsKnown: boolean;
@@ -171,11 +241,32 @@ function teamNotes(agent: Agent, input: CompanyGraphInput): string[] {
   return input.teams === undefined ? ["In a team, but teams are not loaded."] : [];
 }
 
+function memoryStatus(
+  folder: string,
+  path: string,
+  role: string | null | undefined,
+  tags: readonly string[],
+  teamById: ReadonlyMap<string, Team>,
+): string {
+  if (folder === "people") return role?.trim() || "Person in memory";
+  if (folder === "teams") {
+    const match = /^teams\/([^/]+)\//.exec(path);
+    const team = match ? teamById.get(match[1]!) : undefined;
+    return team ? `${team.name} memory` : "Team memory";
+  }
+  if (folder === "notes") {
+    return tags.length > 0 ? `Note · ${tags.slice(0, 2).join(", ")}` : "Note";
+  }
+  return memoryFolderWord(folder);
+}
+
 export function buildCompanyGraph(input: CompanyGraphInput): CompanyGraph {
   const agents = input.agents.filter((a) => a.archived_at == null && a.deleted_at == null);
   const teams = input.teams ?? [];
   // Chats and the owner's own to-dos are private. A link to one counts as not available.
   const tasks = (input.tasks ?? []).filter((t) => t.kind !== "chat" && t.kind !== "personal");
+  const memoryPages = input.memory?.pages ?? [];
+  const memoryLinks = input.memory?.links ?? [];
   const agentById = new Map(agents.map((a) => [a.id, a]));
   const teamById = new Map(teams.map((t) => [t.id, t]));
 
@@ -197,6 +288,10 @@ export function buildCompanyGraph(input: CompanyGraphInput): CompanyGraph {
       blocked: false,
       open: true,
       independent: false,
+      memoryFolder: null,
+      memoryPath: null,
+      tags: [],
+      degree: 0,
       missing: {},
       notes: [],
       updatedAt: 0,
@@ -311,6 +406,26 @@ export function buildCompanyGraph(input: CompanyGraphInput): CompanyGraph {
     });
   }
 
+  for (const page of memoryPages) {
+    const folder = page.folder || page.path.split("/")[0] || "";
+    const displayPath = teamMemoryPath(page.path, teams);
+    const tags = page.tags ?? [];
+    const notes: string[] = [displayPath];
+    if (tags.length > 0) notes.push(`Tags: ${tags.join(", ")}`);
+    add({
+      kind: "memory",
+      refId: page.path,
+      name: page.title || page.path,
+      role: page.role?.trim() ?? "",
+      status: memoryStatus(folder, page.path, page.role, tags, teamById),
+      memoryFolder: folder,
+      memoryPath: page.path,
+      tags,
+      notes,
+      updatedAt: page.changed_at ?? 0,
+    });
+  }
+
   // ---- Links ----
   for (const team of teams) {
     const id = nodeId("team", team.id);
@@ -344,6 +459,26 @@ export function buildCompanyGraph(input: CompanyGraphInput): CompanyGraph {
     if (task.parent_task_id) link("subtask", id, nodeId("task", task.parent_task_id), id);
     for (const blocker of new Set(task.blocked_by)) link("blocks", nodeId("task", blocker), id, id);
   }
+  for (const page of memoryPages) {
+    const id = nodeId("memory", page.path);
+    const teamMatch = /^teams\/([^/]+)\//.exec(page.path);
+    if (teamMatch && input.teams !== undefined) {
+      link("team_memory", id, nodeId("team", teamMatch[1]!), id);
+    }
+    const authorId = page.changed_by?.id;
+    if (authorId && authorId.startsWith("agent:")) {
+      const agentId = authorId.slice("agent:".length);
+      if (agentById.has(agentId)) {
+        link("authored", nodeId("agent", agentId), id, id);
+      }
+    }
+  }
+  for (const edge of memoryLinks) {
+    const from = nodeId("memory", edge.from);
+    const to = nodeId("memory", edge.to);
+    link(edge.kind === "mentions" ? "mentions" : "references", from, to, from);
+  }
+
   for (const { id } of input.projects ?? []) {
     const node = nodes.get(nodeId("project", id))!;
     const own = linksOf.get(node.id) ?? [];
@@ -353,6 +488,10 @@ export function buildCompanyGraph(input: CompanyGraphInput): CompanyGraph {
       : attached === 0
         ? "No agent attached"
         : `${plural(attached, "agent")} attached`;
+  }
+
+  for (const node of nodes.values()) {
+    node.degree = linksOf.get(node.id)?.length ?? 0;
   }
 
   // ---- The order and the place of teams and agents, as the Team page has them ----
@@ -378,6 +517,9 @@ export function buildCompanyGraph(input: CompanyGraphInput): CompanyGraph {
   const projects = [...nodes.values()]
     .filter((n) => n.kind === "project")
     .sort((a, b) => a.name.localeCompare(b.name) || a.id.localeCompare(b.id));
+  const memoryNodes = [...nodes.values()]
+    .filter((n) => n.kind === "memory")
+    .sort((a, b) => b.degree - a.degree || b.updatedAt - a.updatedAt || a.refId.localeCompare(b.refId));
 
   return {
     root: root.id,
@@ -388,6 +530,7 @@ export function buildCompanyGraph(input: CompanyGraphInput): CompanyGraph {
     order,
     tasks: taskNodes.map((n) => n.id),
     projects: projects.map((n) => n.id),
+    memory: memoryNodes.map((n) => n.id),
     attachmentsKnown: input.attachmentsKnown,
   };
 }
@@ -416,6 +559,8 @@ export const AGENT_FACETS: readonly { key: AgentFacet | "any"; label: string }[]
 
 /** Tasks are added in steps of this many, so a long list never floods the graph. */
 export const TASK_STEP = 24;
+/** Memory pages are added in steps of this many, hubs first. */
+export const MEMORY_STEP = 120;
 /** Above this many teams and agents, the graph starts with its branches folded. */
 export const FOLD_ABOVE = 40;
 
@@ -425,8 +570,12 @@ export interface GraphFilters {
   kinds: Record<ShownKind, boolean>;
   agents: AgentFacet | "any";
   tasks: TaskScope;
+  memoryFolder: MemoryFolderScope;
   links: Record<LinkKind, boolean>;
   taskLimit: number;
+  memoryLimit: number;
+  /** 0 = whole graph; 1 or 2 = isolate the picked node's neighborhood to N hops. */
+  localDepth: 0 | 1 | 2;
   folded: ReadonlySet<string>;
   /** Shown whatever the filters say: what the owner searched for or picked in the details. */
   pinned: ReadonlySet<string>;
@@ -434,11 +583,14 @@ export interface GraphFilters {
 
 export function startFilters(graph: CompanyGraph): GraphFilters {
   return {
-    kinds: { team: true, agent: true, project: false, task: false },
+    kinds: { team: true, agent: true, project: true, task: false, memory: true },
     agents: "any",
     tasks: "open",
+    memoryFolder: "all",
     links: Object.fromEntries(LINK_KINDS.map((k) => [k, true])) as Record<LinkKind, boolean>,
     taskLimit: TASK_STEP,
+    memoryLimit: MEMORY_STEP,
+    localDepth: 0,
     folded: graph.order.length > FOLD_ABOVE ? foldable(graph) : new Set(),
     pinned: new Set(),
   };
@@ -470,9 +622,50 @@ export function taskInScope(node: GraphNode, scope: TaskScope): boolean {
   }
 }
 
+export function memoryInScope(node: GraphNode, folder: MemoryFolderScope): boolean {
+  return folder === "all" || node.memoryFolder === folder;
+}
+
+/** Nodes within `depth` hops of `center`, following active links. */
+export function neighborhoodOf(
+  graph: CompanyGraph,
+  center: string,
+  depth: 1 | 2,
+  allowedLinks?: Readonly<Record<LinkKind, boolean>>,
+): Set<string> {
+  const reached = new Set<string>();
+  if (!graph.nodes.has(center)) return reached;
+  reached.add(center);
+  let frontier = [center];
+  for (let step = 0; step < depth; step += 1) {
+    const next: string[] = [];
+    for (const id of frontier) {
+      for (const l of graph.linksOf.get(id) ?? []) {
+        if (allowedLinks && !allowedLinks[l.kind]) continue;
+        const other = l.from === id ? l.to : l.from;
+        if (!reached.has(other)) {
+          reached.add(other);
+          next.push(other);
+        }
+      }
+    }
+    frontier = next;
+    if (frontier.length === 0) break;
+  }
+  return reached;
+}
+
 export interface GraphGroup {
-  key: "tree" | "own" | "loose" | "hidden_assignee" | "missing_assignee" | "unassigned" | "attached" | "unattached";
-  /** Empty for the tree and for projects when nothing sets them apart. */
+  key:
+    | "tree"
+    | "own"
+    | "loose"
+    | "hidden_assignee"
+    | "missing_assignee"
+    | "unassigned"
+    | "attached"
+    | "unattached"
+    | "memory";
   label: string;
   ids: string[];
 }
@@ -480,7 +673,7 @@ export interface GraphGroup {
 export interface GraphView {
   ids: Set<string>;
   links: GraphLink[];
-  /** The nearest shown node above each shown one, for the drawing. A link is drawn only when it exists. */
+  /** The nearest shown node above each shown one, for hierarchy/folding. */
   above: Map<string, string>;
   below: Map<string, string[]>;
   groups: GraphGroup[];
@@ -488,9 +681,15 @@ export interface GraphView {
   foldedCount: Map<string, number>;
   tasksInScope: number;
   tasksShown: number;
+  memoryInScope: number;
+  memoryShown: number;
 }
 
-export function viewGraph(graph: CompanyGraph, filters: GraphFilters): GraphView {
+export function viewGraph(
+  graph: CompanyGraph,
+  filters: GraphFilters,
+  focusId: string | null = null,
+): GraphView {
   const { nodes } = graph;
   const { pinned, folded, kinds } = filters;
   const ids = new Set<string>([graph.root]);
@@ -520,10 +719,10 @@ export function viewGraph(graph: CompanyGraph, filters: GraphFilters): GraphView
 
   const assigneeOf = (id: string) =>
     graph.linksOf.get(id)?.find((l) => l.kind === "assigned" && l.from === id)?.to ?? null;
-  const scoped = graph.tasks.filter((id) => taskInScope(nodes.get(id)!, filters.tasks));
+  const scopedTasks = graph.tasks.filter((id) => taskInScope(nodes.get(id)!, filters.tasks));
   let tasksShown = 0;
   if (kinds.task) {
-    for (const id of scoped) {
+    for (const id of scopedTasks) {
       if (tasksShown >= filters.taskLimit) break;
       ids.add(id);
       tasksShown += 1;
@@ -532,11 +731,30 @@ export function viewGraph(graph: CompanyGraph, filters: GraphFilters): GraphView
   for (const id of pinned) if (nodes.get(id)?.kind === "task") ids.add(id);
   for (const id of graph.projects) if (kinds.project || pinned.has(id)) ids.add(id);
 
-  // ---- Where each shown node hangs ----
+  const scopedMemory = graph.memory.filter((id) => memoryInScope(nodes.get(id)!, filters.memoryFolder));
+  let memoryShown = 0;
+  if (kinds.memory) {
+    for (const id of scopedMemory) {
+      if (memoryShown >= filters.memoryLimit) break;
+      ids.add(id);
+      memoryShown += 1;
+    }
+  }
+  for (const id of pinned) if (nodes.get(id)?.kind === "memory") ids.add(id);
+
+  // Local neighborhood isolation ("blown-up local graph" mode): when active with a picked node,
+  // keep only nodes within `localDepth` hops (also pulling in direct neighbours that filters hid).
+  if (filters.localDepth !== 0 && focusId && nodes.has(focusId)) {
+    const local = neighborhoodOf(graph, focusId, filters.localDepth, filters.links);
+    ids.clear();
+    for (const id of local) ids.add(id);
+  }
+
+  // ---- Hierarchy metadata & grouping ----
   const above = new Map<string, string>();
   const below = new Map<string, string[]>();
   const groups: Record<GraphGroup["key"], GraphGroup> = {
-    tree: { key: "tree", label: "", ids: [graph.root] },
+    tree: { key: "tree", label: "", ids: ids.has(graph.root) ? [graph.root] : [] },
     own: { key: "own", label: "On their own", ids: [] },
     loose: { key: "loose", label: "Place not available", ids: [] },
     hidden_assignee: { key: "hidden_assignee", label: "Assigned, but not shown here", ids: [] },
@@ -544,6 +762,7 @@ export function viewGraph(graph: CompanyGraph, filters: GraphFilters): GraphView
     unassigned: { key: "unassigned", label: "Unassigned work", ids: [] },
     attached: { key: "attached", label: "", ids: [] },
     unattached: { key: "unattached", label: "Not attached to an agent", ids: [] },
+    memory: { key: "memory", label: "Memory", ids: [] },
   };
   const hang = (id: string, parent: string) => {
     above.set(id, parent);
@@ -576,6 +795,9 @@ export function viewGraph(graph: CompanyGraph, filters: GraphFilters): GraphView
     const attached = !graph.attachmentsKnown || graph.linksOf.get(id)?.some((l) => l.kind === "attached");
     groups[attached ? "attached" : "unattached"].ids.push(id);
   }
+  for (const id of graph.memory) {
+    if (ids.has(id)) groups.memory.ids.push(id);
+  }
 
   return {
     ids,
@@ -584,8 +806,10 @@ export function viewGraph(graph: CompanyGraph, filters: GraphFilters): GraphView
     below,
     groups: Object.values(groups).filter((g) => g.ids.length > 0),
     foldedCount,
-    tasksInScope: scoped.length,
+    tasksInScope: scopedTasks.length,
     tasksShown,
+    memoryInScope: scopedMemory.length,
+    memoryShown,
   };
 }
 
@@ -612,9 +836,14 @@ export const KIND_WORDS: Record<NodeKind, string> = {
   agent: "Agent",
   project: "Project",
   task: "Task",
+  memory: "Memory",
 };
 
-/** Everything loaded whose name, role or number has the text, best first. Empty text finds nothing. */
+export function nodeKindWords(node: GraphNode): string {
+  return node.kind === "memory" ? memoryFolderWord(node.memoryFolder) : KIND_WORDS[node.kind];
+}
+
+/** Everything loaded whose name, role, path, tag or number has the text, best first. Empty text finds nothing. */
 export function searchGraph(graph: CompanyGraph, text: string): GraphNode[] {
   const query = text.trim().toLocaleLowerCase();
   if (!query) return [];
@@ -627,12 +856,15 @@ export function searchGraph(graph: CompanyGraph, text: string): GraphNode[] {
     if (name.startsWith(query)) return 1;
     if (name.includes(` ${query}`)) return 2;
     if (name.includes(query)) return 3;
-    return node.role.toLocaleLowerCase().includes(query) ? 4 : -1;
+    if (node.role.toLocaleLowerCase().includes(query)) return 4;
+    if (node.memoryPath?.toLocaleLowerCase().includes(query)) return 5;
+    if (node.tags.some((t) => t.toLocaleLowerCase().includes(query))) return 6;
+    return -1;
   };
   return [...graph.nodes.values()]
     .map((node) => ({ node, at: score(node) }))
     .filter(({ at }) => at >= 0)
-    .sort((a, b) => a.at - b.at)
+    .sort((a, b) => a.at - b.at || b.node.degree - a.node.degree)
     .map(({ node }) => node);
 }
 
@@ -672,6 +904,7 @@ const MISSING_WORDS: Partial<Record<LinkKind, [string, string]>> = {
   attached: ["One attached project is not available here.", "attached projects are not available here."],
   subtask: ["Its parent task is not available here.", ""],
   blocks: ["One task that blocks it is not available here.", "tasks that block it are not available here."],
+  team_memory: ["Its team is not available here.", ""],
 };
 
 /** Says each link whose other end is not loaded, so it is never read as "none". */
@@ -704,5 +937,7 @@ export function nodeHref(node: GraphNode): string {
       return `/tasks/${node.refId}`;
     case "project":
       return "/projects";
+    case "memory":
+      return memoryPageHref(node.memoryPath ?? node.refId);
   }
 }

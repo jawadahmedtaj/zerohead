@@ -722,3 +722,13 @@ export const RUN_LIMIT_API_LEVEL = 71;
 export function hasRunLimits(server: ServerInfo | null): boolean {
   return (server?.apiLevel ?? 0) >= RUN_LIMIT_API_LEVEL;
 }
+
+/**
+ * From this level the computer serves `memory.graph`: safe metadata and resolved links
+ * between company memory pages, notes and people.
+ */
+export const MEMORY_GRAPH_API_LEVEL = 74;
+
+export function hasMemoryGraph(server: ServerInfo | null): boolean {
+  return (server?.apiLevel ?? 0) >= MEMORY_GRAPH_API_LEVEL;
+}

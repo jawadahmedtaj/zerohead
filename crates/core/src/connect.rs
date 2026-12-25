@@ -183,7 +183,10 @@ use crate::ids::{AttachmentId, DeviceId, RemoteId, StandaloneChatId, StandaloneC
 /// 73: chats with bots (`bot_chats.*`, `bot_chat.changed`; `plan/51` §4). Every agent that talks has
 /// a main chat and threads, `assistants.*` shows the same ones, and `runs.list` always holds the
 /// runs that are going.
-pub const API_LEVEL: u32 = 73;
+/// 74: read-only company memory graph (`memory.graph`) returning safe page metadata and resolved
+/// links between memory pages, notes and people.
+pub const API_LEVEL: u32 = 74;
+pub const MEMORY_GRAPH_API_LEVEL: u32 = 74;
 pub const BOT_CHATS_API_LEVEL: u32 = 73;
 pub const BOT_FILES_API_LEVEL: u32 = 72;
 pub const RUN_LIMIT_API_LEVEL: u32 = 71;

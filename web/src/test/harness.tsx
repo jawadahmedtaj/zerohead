@@ -64,6 +64,7 @@ const DEFAULT_RESULTS: Record<string, unknown> = {
   "runs.list": { runs: [] },
   "projects.list": { projects: [] },
   "memory.list": { pages: [] },
+  "memory.graph": { pages: [], links: [] },
   "memory.search": { hits: [] },
   "memory.proposals": { proposals: [] },
   "approvals.list": { approvals: [] },

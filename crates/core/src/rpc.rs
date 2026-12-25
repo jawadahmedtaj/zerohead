@@ -142,7 +142,7 @@ impl RpcError {
 }
 
 /// Every method name, in the order of the design's table.
-pub const METHODS: [&str; 259] = [
+pub const METHODS: [&str; 260] = [
     "auth.login",
     "events.subscribe",
     "events.unsubscribe",
@@ -187,6 +187,7 @@ pub const METHODS: [&str; 259] = [
     "runs.mark_seen",
     "activity.list",
     "memory.list",
+    "memory.graph",
     "memory.read",
     "memory.write",
     "memory.delete",
@@ -1157,6 +1158,19 @@ pub struct MemoryListResult {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[ts(export)]
+pub struct MemoryGraphParams {
+    pub company_id: CompanyId,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct MemoryGraphResult {
+    pub pages: Vec<MemoryGraphPage>,
+    pub links: Vec<MemoryGraphLink>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
 pub struct MemoryReadParams {
     pub company_id: CompanyId,
     /// Work on this agent's own memory instead of the company's (`plan/14`).
@@ -1648,6 +1662,8 @@ pub struct Methods {
     pub activity_list: MethodDef<ActivityListParams, ActivityListResult>,
     #[ts(rename = "memory.list")]
     pub memory_list: MethodDef<MemoryListParams, MemoryListResult>,
+    #[ts(rename = "memory.graph")]
+    pub memory_graph: MethodDef<MemoryGraphParams, MemoryGraphResult>,
     #[ts(rename = "memory.read")]
     pub memory_read: MethodDef<MemoryReadParams, MemoryPageResult>,
     #[ts(rename = "memory.write")]

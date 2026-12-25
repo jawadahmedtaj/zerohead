@@ -1010,12 +1010,12 @@ fn an_older_repository_gains_nothing_and_loses_nothing() {
         )
     };
     let before = seen(&old);
-    assert_eq!(index_version(), "6");
+    assert_eq!(index_version(), "7");
     let head = git(&root(&dir), &["rev-parse", "HEAD"]);
     drop(old);
 
     let bot = MemoryRepo::open_bot(dir.path()).unwrap();
-    assert_eq!(index_version(), "7");
+    assert_eq!(index_version(), "8");
     assert_eq!(seen(&bot), before);
     assert_eq!(bot.proposals().unwrap(), [proposal]);
     assert_eq!(git(&root(&dir), &["rev-parse", "HEAD"]), head, "no commit");
@@ -1029,7 +1029,7 @@ fn an_older_repository_gains_nothing_and_loses_nothing() {
 
     // Opened the old way it keeps today's rules, and has none of the functions.
     let old = MemoryRepo::open(dir.path()).unwrap();
-    assert_eq!(index_version(), "6");
+    assert_eq!(index_version(), "7");
     assert_eq!(old.list(None).unwrap(), before.0);
     assert!(old.read("soul.md").is_err());
     assert!(matches!(
