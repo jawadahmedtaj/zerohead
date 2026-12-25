@@ -3,7 +3,7 @@
 //! keys, `forms.rs` has the questions and `render.rs` draws.
 //!
 //! The computer sends IDs and numbers when something changed. Chats then asks for that bot alone,
-//! and an open conversation for its newest entries. Nothing here asks by itself on a timer.
+//! and an open conversation for its newest entries. Only the visibility notice is renewed.
 
 mod calls;
 mod edit;
@@ -339,7 +339,10 @@ impl Open {
     }
 
     fn set_chat(&mut self, chat: BotConversation) {
-        if self.task.as_ref() == Some(&chat.task_id) {
+        if self.task.as_ref() == Some(&chat.task_id) && self.chat.as_ref().is_none_or(|current| chat.generation >= current.generation) {
+            if self.chat.as_ref().and_then(|current| current.reply.as_ref()).map(|r| &r.id) != chat.reply.as_ref().map(|r| &r.id) {
+                self.live = live::Live::default();
+            }
             self.told = self.told.max(chat.last_read_seq);
             self.chat = Some(chat);
         }
@@ -769,6 +772,7 @@ impl Chats {
         let asks = self.poll();
         self.open = None;
         self.writing = false;
+        self.sent_by_enter = false;
         self.over = None;
         self.said = None;
         self.trouble = None;
@@ -1342,6 +1346,9 @@ impl Chats {
                     .as_mut()
                     .filter(|open| open.task.as_ref() == Some(&params.task_id))
                 {
+                    if open.chat.as_ref().is_some_and(|chat| chat.generation > sent.chat.generation) {
+                        return Step::asks(self.send_next(&params.task_id, facts.company_id));
+                    }
                     // Only next to what is there: a gap would hide what came between.
                     let touches = open
                         .entries

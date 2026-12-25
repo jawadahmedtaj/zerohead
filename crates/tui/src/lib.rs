@@ -392,6 +392,9 @@ async fn event_loop(
             }
             maybe_action = s.action_rx.recv() => {
                 if let Some(result) = maybe_action {
+                    if matches!(&result, ActionResult::CreateCompany(Ok(_)) | ActionResult::ImportCompany(Ok(_))) {
+                        leave_chats(app, &s.client).await;
+                    }
                     match app.apply_action_result(result) {
                         ActionPostEffect::None => {}
                         ActionPostEffect::SubscribeAndLoad(_) => {

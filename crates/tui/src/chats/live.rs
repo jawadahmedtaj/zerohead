@@ -51,8 +51,10 @@ impl Live {
         if offset.checked_add(part.text.len() as u64) != Some(part.seq) || !self.append(&part.text, part.seq) {
             return None;
         }
-        // Never repeat an empty page. A later piece or a reconnect can repair it.
-        if self.offset() > offset && (part.more || self.through > self.offset()) {
+        // A gap arriving during the fetch needs one catch-up even if that
+        // page was empty. A broken empty page alone must never cause a loop.
+        if (self.offset() > offset && part.more) || self.through > self.offset() {
+            self.through = 0;
             return self.fetch(task);
         }
         None

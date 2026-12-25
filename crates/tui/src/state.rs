@@ -2019,6 +2019,9 @@ impl AppState {
                 self.team = crate::team::Team::default();
                 self.memory = crate::memory::Memory::default();
                 self.inbox = crate::inbox::InboxState::default();
+                self.chats = crate::chats::Chats::default();
+                self.chat_calls.clear();
+                self.attachments_overlay.close();
                 self.skills.reset_company();
                 self.slash.invalidate();
                 self.ui_blocks_overlay.close();
@@ -2052,6 +2055,9 @@ impl AppState {
                 self.team = crate::team::Team::default();
                 self.memory = crate::memory::Memory::default();
                 self.inbox = crate::inbox::InboxState::default();
+                self.chats = crate::chats::Chats::default();
+                self.chat_calls.clear();
+                self.attachments_overlay.close();
                 self.skills.reset_company();
                 self.slash.invalidate();
                 self.ui_blocks_overlay.close();
