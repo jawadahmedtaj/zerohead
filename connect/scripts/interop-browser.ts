@@ -653,7 +653,7 @@ async function scenario(tmp: string, cleanups: Array<() => Promise<void>>): Prom
       await shot("07e-connectors");
       await page.locator("summary", { hasText: "Advanced" }).click();
       await page.getByRole("button", { name: "Any other MCP server" }).click();
-      await page.getByRole("dialog", { name: "Any other MCP server" }).getByText("Give its address.").waitFor({ timeout: 30_000 });
+      await page.getByRole("dialog", { name: "Any other MCP server" }).getByLabel("Address").waitFor({ timeout: 30_000 });
       await shot("07f-add-connector-sheet");
       await page.keyboard.press("Escape");
       await page.getByRole("dialog").waitFor({ state: "hidden" });
