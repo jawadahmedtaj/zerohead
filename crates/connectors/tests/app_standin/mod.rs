@@ -162,6 +162,13 @@ impl AppStandin {
         self.inner().access.clear();
     }
 
+    /// Ends every sign-in, as when the owner removes zerohead in the app's own settings.
+    pub fn sign_out(&self) {
+        let mut inner = self.inner();
+        inner.access.clear();
+        inner.refresh.clear();
+    }
+
     /// Every token this stand-in ever gave, to look for where none may be.
     pub fn every_token(&self) -> Vec<String> {
         let inner = self.inner();

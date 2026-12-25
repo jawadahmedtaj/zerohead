@@ -175,7 +175,7 @@ impl CompanyDb {
         )? == 1)
     }
 
-    /// The renewal did not reach the app, or the app said that it was not done.
+    /// The renewal did not reach the app, or the app answered with a fault. It may be tried again.
     pub fn drop_renewal(&self, id: &ConnectorId) -> Result<()> {
         self.conn().execute(
             "UPDATE connector_sign_ins SET renewing = 0, updated_at = ?2 WHERE connector_id = ?1",

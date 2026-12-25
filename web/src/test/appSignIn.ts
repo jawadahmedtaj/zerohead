@@ -112,7 +112,7 @@ export class FakeAppSignIn {
     this.#change({ ...flow, state: "connected", connector_id: connector.id });
     return connector;
   }
-  /** With "" the computer says no reason, which it always does today. */
+  /** With "" there is no reason. The computer always gives one, but the type lets it leave it out. */
   refuse = (reason?: string) => void this.#over(this.waiting, "refused", reason ?? SAID.refused(this.#name()));
   end = (reason = SAID.timedOut) => void this.#over(this.waiting, "ended", reason);
   fail = (reason?: string) => void this.#over(this.waiting, "failed", reason ?? SAID.notAccepted(this.#name()));

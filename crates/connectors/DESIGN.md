@@ -621,18 +621,22 @@ under one lock per connector.
 2. `renewing` is stored, then the refresh token is sent.
 3. The new tokens are stored, which clears the mark, and only then used.
 
-- **No refresh token is sent twice unless it is certain that the first time did nothing.** The
-  apps give a new one with every renewal, and RFC 9700 (4.14.2) has them take the use of an old
-  one for theft and end the sign-in. Notion says so in its guide for clients: an old one that is
-  used after a short while "can revoke the entire connection". Linear takes one again for 30
-  minutes. Granola says nothing. zerohead may come back hours later, so it goes by the strictest.
+- **A refresh token that went out and got no answer is never sent again.** The apps give a new
+  one with every renewal, and RFC 9700 (4.14.2) has them take the use of an old one for theft and
+  end the sign-in. Notion says so in its guide for clients: an old one that is used after a short
+  while "can revoke the entire connection". Linear takes one again for 30 minutes. Granola says
+  nothing. zerohead may come back hours later, so it goes by the strictest.
 - So a renewal that was sent and got no answer is **lost**: a time limit after connecting, a
   connection that broke, and a gateway's word that the app did not answer (502, 504, 520, 524).
   The sign-in ends without asking again. `renewing` found set is the same case: the process ended
   between 2 and 3.
-- A connection that was never made, a 429, a 500 or 503, a redirect and a firewall's page change
-  nothing, and the next use tries again: the app did not get the token, or answered that it did
-  not renew. Step 1 comes just before, so an app that is down is noticed before the token is sent.
+- A connection that was never made, a 429, a 503, a redirect and a firewall's page change nothing,
+  and the next use tries again: the app did not take the request. Step 1 comes just before, so an
+  app that is down is mostly noticed before the token is sent.
+- **A 500 is the one doubtful case**, and is tried again too. It is an answer, but no proof that
+  the token was not changed first. Trying again is right when the app failed before that, which is
+  the common case. When it did not, the app ends this one sign-in, and the owner signs in again:
+  what giving up at once would have cost every time.
 - The new tokens are given back to the app when the connector is gone by the time they come.
   Removing a connector takes the same lock, so it waits for a renewal and ends the last tokens.
 - A refusal ends the sign-in: `needs_sign_in`, one Inbox item, and no further try by itself.

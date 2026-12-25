@@ -76,7 +76,7 @@ impl SignInProblem {
 
     /// The app may have acted on the request although no answer came. A refresh token that was
     /// in it must not be sent again: an app that has already changed it takes the second use for
-    /// theft and ends the whole sign-in, some with everything that belongs to it.
+    /// theft and ends the whole sign-in.
     pub fn may_have_arrived(&self) -> bool {
         matches!(self, Self::NoAnswer(_))
     }

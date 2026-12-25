@@ -752,6 +752,14 @@ impl Session {
         redactor: &Redactor,
         cancel: &CancellationToken,
     ) -> Result<Value, Failure> {
+        // `bounded` would not even start it, and a failure of this stage says that it was sent.
+        if cancel.is_cancelled() {
+            return Err(Failure::new(
+                FailureKind::Cancelled,
+                Stage::List,
+                "the call was cancelled",
+            ));
+        }
         let params = CallToolRequestParams::new(tool.to_owned()).with_arguments(arguments);
         let called = bounded(
             Stage::Call,

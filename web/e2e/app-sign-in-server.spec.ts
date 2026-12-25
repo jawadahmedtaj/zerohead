@@ -125,7 +125,6 @@ test("an app is signed in to, used, signed out, signed in to again and removed, 
     await expect(connected.getByText("Signed out. Your bots cannot use it.")).toBeVisible();
 
     // ---- Signed in to again: the same connection, and the owner's choices stay ----
-    await app.tell("be-well");
     await connected.getByRole("button", { name: "Sign in to Linear again" }).click();
     await agree(page);
     await sheet(page).getByRole("button", { name: "Done" }).click();

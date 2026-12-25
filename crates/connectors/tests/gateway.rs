@@ -1221,6 +1221,8 @@ async fn cancelled_during(
     assert_report_clean(&report);
     assert_eq!(failure(&report), (FailureKind::Cancelled, stage));
     assert_eq!(report.record.status, CallStatus::Cancelled);
+    // Only what went out is counted by an app that counts calls.
+    assert_eq!(report.record.sent, stage == Stage::Call);
     assert!(started.elapsed() < PROMPT, "{:?}", started.elapsed());
 
     // A listing that is cancelled ends too, with the reason.
@@ -1274,6 +1276,7 @@ async fn a_call_that_was_cancelled_before_it_began_reaches_nobody() {
     };
     let report = gateway().call(&open_access(&server), request, &token).await;
     assert_eq!(failure(&report), (FailureKind::Cancelled, Stage::Connect));
+    assert!(!report.record.sent);
     assert!(server.seen().is_empty());
 }
 

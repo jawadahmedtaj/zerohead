@@ -10,7 +10,7 @@ mod standin;
 use std::io::Write;
 use std::sync::Arc;
 
-use app_standin::{AppStandin, Faults};
+use app_standin::AppStandin;
 use axum::Router;
 use axum::routing::post;
 use serde_json::Value;
@@ -44,17 +44,7 @@ async fn main() {
             "/sign-out",
             post({
                 let app = app.clone();
-                async move || {
-                    app.forget_access();
-                    app.fault(|faults| faults.refuse_renewal = true);
-                }
-            }),
-        )
-        .route(
-            "/be-well",
-            post({
-                let app = app.clone();
-                async move || app.fault(|faults| *faults = Faults::default())
+                async move || app.sign_out()
             }),
         )
         .route(

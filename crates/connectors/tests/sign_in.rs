@@ -399,7 +399,7 @@ async fn renewed_tokens_replace_the_old_ones_and_a_fault_is_told_from_a_refusal(
 async fn a_renewal_that_may_have_arrived_is_told_from_one_that_did_not() {
     let rig = rig().await;
     let (server, tokens, _) = rig.sign_in().await;
-    // An answer, whatever it is, says that the refresh token was not changed.
+    // The app answered, so it is tried again (a 500 is no proof, see DESIGN.md §14).
     for status in [500, 503, 429, 403, 302] {
         rig.standin.fault(|f| f.token_status = Some(status));
         let problem = rig.client.renew(&server, &tokens).await.unwrap_err();
