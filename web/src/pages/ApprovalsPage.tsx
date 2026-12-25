@@ -6,6 +6,8 @@ import { useApi } from "../api/provider";
 import { hasRunLimits } from "../api/serverInfo";
 import { hasTrackers } from "../api/serverInfo";
 import type { Actor, Agent, AgentId, Approval, Task, TaskId } from "../api/types";
+import { askedLine } from "../components/handoffs/AskedOutside";
+import { AskQuestion } from "../components/handoffs/AskQuestion";
 import { TrackerWriteCard, TrackerWriteSummary } from "../components/TrackerWriteCard";
 import {
   EmptyState,
@@ -126,7 +128,23 @@ export function ApprovalsPage() {
             />
           ) : (
             <ul className="space-y-2.5">
-              {pending.map((approval) => {
+              {pending.map((approval, index) => {
+                if (approval.ask && activeCompanyId) {
+                  return (
+                    <li key={approval.id} className="min-w-0">
+                      <AskQuestion
+                        companyId={activeCompanyId}
+                        approval={approval}
+                        asker={approvalActor(agentsById, approval)}
+                        agentsById={agentsById}
+                        main={index === 0}
+                      />
+                      <div className="text-xs">
+                        <TaskLink approval={approval} tasks={tasksById} />
+                      </div>
+                    </li>
+                  );
+                }
                 const trackerWrite =
                   canTrackers && approval.kind === TRACKER_WRITE_KIND
                     ? trackerWriteFromApproval(approval)
@@ -202,6 +220,10 @@ export function ApprovalsPage() {
                         </div>
                       ) : null}
                     </>
+                  ) : approval.handoff ? (
+                    <p data-testid="asked-line" className="text-xs break-words text-[var(--text-secondary)]">
+                      {askedLine(approval, approvalActor(agentsById, approval))}
+                    </p>
                   ) : hasRunLimits(connection.server) && approval.kind === "automation_change" ? (
                     <p className="text-sm whitespace-pre-wrap [overflow-wrap:anywhere] text-[var(--text-secondary)]">{approval.details}</p>
                   ) : approval.external && isThreadWords(approval.external) ? (

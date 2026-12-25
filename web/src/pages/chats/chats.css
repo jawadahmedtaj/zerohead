@@ -50,6 +50,19 @@
   padding: 10px 14px 0;
   border-left: 1px solid var(--line);
 }
+.chats-work {
+  display: flex;
+  flex-direction: column;
+  flex: none;
+  min-height: 0;
+}
+.chats-work > .handoff-open {
+  flex: 1;
+}
+.chats-work > .chats-said {
+  margin: 0;
+  border-left: 1px solid var(--line);
+}
 .chats-over {
   position: absolute;
   inset: 0;
@@ -140,6 +153,15 @@
     background: var(--page);
   }
   .chats[data-panel="over"] .bot-panel {
+    width: 100%;
+    border-left: 0;
+  }
+  .chats[data-work="over"] .chats-work {
+    position: absolute;
+    inset: 0;
+    background: var(--page);
+  }
+  .chats[data-work="over"] .handoff-open {
     width: 100%;
     border-left: 0;
   }

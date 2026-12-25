@@ -29,6 +29,8 @@ export interface WorkDetailProps {
   link: (place: AskedPlace) => Go;
   /** What the bot needs from the owner now: an `OutsideActionCard`, a question, a takeover. */
   needs?: ReactNode;
+  /** `AttachmentGallery` with what went along, in place of the names in `view.files`. */
+  sentFiles?: ReactNode;
   /** `AttachmentGallery` with what came back. */
   resultFiles?: ReactNode;
   /** The task in Workspace. */
@@ -72,7 +74,7 @@ export function WorkDetail(props: WorkDetailProps) {
   );
 }
 
-function Detail({ view, now, onAct, link, needs, resultFiles, task, base = "/memory" }: Omit<WorkDetailProps, "view"> & { view: AskedView }) {
+function Detail({ view, now, onAct, link, needs, sentFiles, resultFiles, task, base = "/memory" }: Omit<WorkDetailProps, "view"> & { view: AskedView }) {
   const { asker, bot, above, files, story, result } = view;
   const line = askedLine(view, asker, now);
   const cost = detailCost(view, line.live);
@@ -124,7 +126,7 @@ function Detail({ view, now, onAct, link, needs, resultFiles, task, base = "/mem
       <Section title={`What ${asker} ${sent ? "sent" : "wants to send"}`}>
         <ExactWords text={view.brief} whole />
         {view.done_when ? <ExactWords text={view.done_when} label="It counts as done when:" whole /> : null}
-        <SentFiles files={files} />
+        {sentFiles ?? <SentFiles files={files} />}
         <p className="chat-small">
           {sent
             ? `${pointWords(view.sent_at, now)}. ${bot} got ${files.length > 0 ? "these words and files" : "these words"} and nothing else from ${asker}.`

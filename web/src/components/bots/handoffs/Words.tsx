@@ -7,7 +7,18 @@ import type { SentFile } from "./handoffTypes";
 const SHOWN_CHARS = 700;
 
 /** Exactly the words that go to somebody else, as they were written and never as Markdown. */
-export function ExactWords({ text, label, whole = false }: { text: string; label?: string; whole?: boolean }) {
+export function ExactWords({
+  text,
+  label,
+  whole = false,
+  part = false,
+}: {
+  text: string;
+  label?: string;
+  whole?: boolean;
+  /** The text goes on after what is here, so its length is not all of it. */
+  part?: boolean;
+}) {
   const [all, setAll] = useState(false);
   const id = useId();
   const letters = [...text];
@@ -20,7 +31,7 @@ export function ExactWords({ text, label, whole = false }: { text: string; label
       </p>
       {cut ? (
         <button type="button" className="btn btn-plain" aria-expanded={all} aria-controls={id} onClick={() => setAll(!all)}>
-          {all ? "Show less" : `Show all ${grouped(charCount(text))} characters`}
+          {all ? "Show less" : part ? "Show more" : `Show all ${grouped(charCount(text))} characters`}
         </button>
       ) : null}
     </div>

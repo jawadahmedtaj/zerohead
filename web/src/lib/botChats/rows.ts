@@ -97,7 +97,7 @@ export function botRow(bot: WireBot, drafts: ReadonlySet<string>, now: number, o
 }
 
 /** What work does now. Only the kind is known, never what it reads or writes. */
-const STEP_WORDS: Record<WorkStep, string> = {
+export const STEP_WORDS: Record<WorkStep, string> = {
   reading: "Reading",
   searching: "Searching",
   writing: "Writing",

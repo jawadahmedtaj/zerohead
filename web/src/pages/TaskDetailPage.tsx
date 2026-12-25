@@ -67,6 +67,8 @@ import {
 import { asSentence, clockTime } from "../lib/agentsState";
 import { useAgentsState } from "../lib/useAgentsState";
 import { approvalAsk } from "../lib/approvals";
+import { askedLine } from "../components/handoffs/AskedOutside";
+import { AskQuestion } from "../components/handoffs/AskQuestion";
 import { trackerWriteActorName, trackerWriteFromApproval } from "../lib/trackers";
 import { useChatOfTask } from "../lib/botChats/links";
 import { formatErrorMessage } from "../lib/errors";
@@ -971,14 +973,30 @@ export function TaskDetailPage() {
                     {pending.map((approval, index) => {
                       const ask = approvalAsk(approval);
                       const actor = approvalActorName(approval);
+                      if (approval.ask) {
+                        return (
+                          <li key={approval.id} className="needs-ask">
+                            <AskQuestion
+                              companyId={companyId}
+                              approval={approval}
+                              asker={actor}
+                              agentsById={agentsById}
+                              main={index === 0}
+                              onAnswered={setDecided}
+                            />
+                          </li>
+                        );
+                      }
+                      // The exact words of such a request are in its confirmation.
+                      const inWork = askedLine(approval, actor);
                       return (
                         <li key={approval.id} className="needs-ask">
                           <p className="slip-say">
                             <b>{actor}</b> {actor === "You" ? "asked" : "asks"}: {asSentence(approval.title)}
                           </p>
-                          <p className="slip-meta">{ask.reason}</p>
-                          {ask.command ? <pre className="cmd">{ask.command}</pre> : null}
-                          {ask.moreBlocks > 0 ? <p className="slip-meta">and {ask.moreBlocks} more in the details</p> : null}
+                          <p className="slip-meta">{inWork ?? ask.reason}</p>
+                          {ask.command && !inWork ? <pre className="cmd">{ask.command}</pre> : null}
+                          {ask.moreBlocks > 0 && !inWork ? <p className="slip-meta">and {ask.moreBlocks} more in the details</p> : null}
                           <div className="slip-acts">
                             <button
                               type="button"

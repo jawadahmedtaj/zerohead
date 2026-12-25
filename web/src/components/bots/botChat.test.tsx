@@ -25,7 +25,6 @@ import {
   countNew,
   dayWords,
   firstUnread,
-  handoffWords,
   hasOpenRequest,
   holdWords,
   mainRequest,
@@ -329,11 +328,32 @@ describe("what waits for the owner", () => {
     expect(onAct).toHaveBeenCalledWith({ do: "continue", task_id: "t1" });
   });
 
-  it("stops a hand-off only while it goes on", () => {
-    const entry = { seq: 1, kind: "handoff", created_at: NOW, task_id: "1", bot: "Bo", what: "Look" } as const;
-    expect(handoffWords({ ...entry, state: "working", seconds: 240 })).toEqual({ words: "Working, 4 min", tone: "working", live: true });
-    expect(handoffWords({ ...entry, state: "done", seconds: 360 })).toEqual({ words: "Finished in 6 min", tone: "still", live: false });
-    expect(handoffWords({ ...entry, state: "failed", detail: "No answer" })).toMatchObject({ words: "Failed: No answer", live: false });
+  it("stops work of another bot only while it goes on, and opens it by its own ID", async () => {
+    const onAct = vi.fn();
+    const link = vi.fn(() => ({ onPress: () => {} }));
+    const entry = { seq: 1, kind: "handoff", created_at: NOW, id: "h:1", task_id: "1", bot: "Bo", what: "Look" } as const;
+    const { unmount } = transcript({ entries: [{ ...entry, state: "working", seconds: 240 }], onAct, link });
+    expect(screen.getByText("Working, 4 min")).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "Stop the work of Bo" }));
+    expect(onAct).toHaveBeenCalledWith({ do: "asked", act: { do: "stop", id: "h:1" } });
+    expect(link).toHaveBeenCalledWith({ to: "handoff", id: "h:1" });
+    unmount();
+    transcript({ entries: [{ ...entry, state: "failed", detail: "No answer" }], onAct, link });
+    expect(screen.getByText("Failed: No answer")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /^Stop/ })).toBeNull();
+  });
+
+  it("opens the work of an older computer as a task", () => {
+    const link = vi.fn(() => ({ onPress: () => {} }));
+    transcript({ entries: [{ seq: 1, kind: "handoff", created_at: NOW, task_id: "41", bot: "Bo", what: "Look", state: "done" }], link });
+    expect(link).toHaveBeenCalledWith({ to: "work", id: "41" });
+  });
+
+  it("puts what was asked in one reply into one group", () => {
+    const row = (seq: number, bot: string) => ({ seq, kind: "handoff", created_at: NOW, id: `h${seq}:1`, bot, what: "Look", state: "working" }) as const;
+    const rows = [row(1, "Bo"), row(2, "Cy")];
+    transcript({ entries: [{ ...rows[1]!, group: rows, seqs: [1, 2] }] });
+    expect(within(screen.getByRole("region", { name: "What Ada asked 2 bots" })).getAllByRole("listitem")).toHaveLength(2);
   });
 });
 

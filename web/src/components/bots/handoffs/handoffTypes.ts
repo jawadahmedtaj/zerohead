@@ -44,7 +44,9 @@ export type AskedWait =
   /** **Pause all** in Settings. */
   | { for: "all_paused" }
   /** One request, the same one as in Needs you. It has a card of its own. */
-  | { for: "yes" | "approval" | "question" | "browser"; what?: string };
+  | { for: "yes" | "approval" | "question" | "browser" | "action"; what?: string }
+  /** Anything else, in words. */
+  | { for: "other"; words: string; needs_you?: boolean; button?: { word: string; place: ChatPlace } };
 
 /** One bot that asked another one for something. */
 export interface AskedRow {
@@ -61,6 +63,8 @@ export interface AskedRow {
   /** What it does now, or why it failed. Used only without `wait`. */
   detail?: string;
   seconds?: number;
+  /** When it was sent. While it is open the time goes on from here, so the row stays the same. */
+  since?: number;
   reply?: "result" | "advice" | "none";
   /** Null: not known. It is said, and never shown as $0. */
   cost_e7?: number | null;
@@ -72,6 +76,8 @@ export interface AskedRow {
   late?: boolean;
   /** Its task was opened again after it had ended. */
   reopened?: boolean;
+  /** It has ended, and its result waits because the owner paused bots that ask each other. */
+  result_held?: boolean;
 }
 
 /** What came back. */
@@ -89,11 +95,8 @@ export interface ReturnedRow {
   estimated?: boolean;
 }
 
-/** A place these parts lead to. The first three are those of a chat. */
-export type AskedPlace =
-  | Extract<ChatPlace, { to: "work" | "run_limit" | "agent_tools" }>
-  /** Settings, "Agents that ask each other". */
-  | { to: "handoff_settings" };
+/** A place these parts lead to: `work` with the row's own ID, or any other of a chat. */
+export type AskedPlace = ChatPlace;
 
 /** What the owner can press on a line. The screen asks first where that is due. */
 export type AskedAct =
@@ -122,7 +125,7 @@ export type QuestionAnswer = "once" | "always" | "no";
 
 /** Who asked whom, one step above the work that is open. */
 export interface AskedAbove {
-  by: { is: "owner" } | { is: "bot"; name: string } | { is: "routine" | "trigger"; title: string };
+  by: { is: "owner" } | { is: "bot"; name: string } | { is: "routine" | "trigger"; title: string } | { is: "other" };
   bot: string;
   /** To that chat, or to that work. */
   go?: Go;
@@ -164,4 +167,19 @@ export interface OutsideAction {
   sends: readonly { label?: string; text: string }[];
   /** The computer took secrets out or cut long values, so this is not every word. */
   shortened?: boolean;
+  /** Only a stored sign-in was taken out. The rest is word for word. */
+  hidden?: boolean;
+  /** Set where the exact words are asked for. Unset: `sends` has them. */
+  content?: OutsideContent;
 }
+
+/** How much of the exact words is here. */
+export interface OutsideContent {
+  state: "loading" | "failed" | "ready";
+  onRetry?: () => void;
+  /** `sends` is only the first part of it. */
+  more?: { chars: number; busy: boolean; failed: boolean; onShow: () => void };
+}
+
+/** The first part of what is sent can be read. Before that nothing can be approved. */
+export const canBeRead = ({ content }: Pick<OutsideAction, "content">): boolean => !content || content.state === "ready";

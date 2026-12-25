@@ -27,6 +27,8 @@ export type { AgentsUpdateParams } from "./generated/AgentsUpdateParams";
 export type { Approval } from "./generated/Approval";
 export type { ApprovalDecision } from "./generated/ApprovalDecision";
 export type { ApprovalId } from "./generated/ApprovalId";
+export type { ApprovalPayload } from "./generated/ApprovalPayload";
+export type { ApprovalPayloadPart } from "./generated/ApprovalPayloadPart";
 export type { ApprovalResult } from "./generated/ApprovalResult";
 export type { ApprovalStatus } from "./generated/ApprovalStatus";
 export type { ApprovalsDecideParams } from "./generated/ApprovalsDecideParams";

@@ -19,6 +19,7 @@ export const TRACKER_WRITE_KIND = "tracker_write";
 
 export function approvalKindLabel(kind: string): string {
   if (kind === "automation_change") return "Automatic work";
+  if (kind === "ask_bot") return "Asks another agent";
   return kind === TRACKER_WRITE_KIND ? "Tracker update" : kind;
 }
 
