@@ -2367,3 +2367,67 @@ async fn tracker_setup_and_manual_sync_require_the_local_computer_before_parsing
         json!([])
     );
 }
+
+#[tokio::test]
+async fn a_device_far_away_talks_with_a_bot_and_hears_what_changes() {
+    let (service, server, mut client) = linked_server().await;
+    let phone = service.add_device("phone");
+    let mut remote = open_remote(&service, &phone).await;
+    let company = client.ok("companies.create", json!({"name": "Acme"})).await["company"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    remote
+        .ok("events.subscribe", json!({"company_id": company}))
+        .await;
+    let ada = client
+        .ok(
+            "agents.create",
+            json!({"company_id": company, "name": "Ada", "title": "Engineer",
+                   "adapter": "claude_code", "adapter_config": fake_agent("text_only")}),
+        )
+        .await["agent"]["id"]
+        .clone();
+    let with = |params: Value| {
+        let mut params = params;
+        params["company_id"] = json!(company);
+        params
+    };
+    let opened = remote
+        .ok("bot_chats.open", with(json!({"agent_id": ada})))
+        .await;
+    let chat = opened["chat"]["task_id"].clone();
+    let message = with(json!({"task_id": chat, "generation": 1, "key": "k", "body": "Hello"}));
+    // Two devices with the same message at the same moment: it is there once.
+    let (here, there) = tokio::join!(
+        client.ok("bot_chats.send", message.clone()),
+        remote.ok("bot_chats.send", message)
+    );
+    assert_ne!(here["duplicate"], there["duplicate"]);
+    assert_eq!(here["entry"]["seq"], there["entry"]["seq"]);
+    loop {
+        let changed = remote.event_named("bot_chat.changed").await;
+        assert_eq!(changed["data"]["agent_id"], ada);
+        if changed["data"]["last_seq"] == 2 {
+            break;
+        }
+    }
+    let page = remote
+        .ok("bot_chats.entries", with(json!({"task_id": chat})))
+        .await;
+    assert_eq!(page["entries"][1]["kind"], "reply");
+    let runs = client.ok("runs.list", with(json!({}))).await;
+    assert_eq!(runs["runs"].as_array().unwrap().len(), 1);
+    for (method, params) in [
+        ("bot_chats.list", json!({})),
+        ("bot_chats.read", json!({"task_id": chat, "through_seq": 2})),
+        (
+            "bot_chats.settings",
+            json!({"agent_id": ada, "pinned": true}),
+        ),
+        ("bot_chats.stop", json!({"task_id": chat})),
+    ] {
+        remote.ok(method, with(params)).await;
+    }
+    server.stop().await;
+}

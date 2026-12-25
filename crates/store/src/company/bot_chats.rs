@@ -1223,6 +1223,30 @@ fn record_capture_in(
     Ok(())
 }
 
+/// An answer that got a start of its own still answers the same question. When that question came
+/// from a captured note, what follows from the answer comes from the note too, or an outside write
+/// would no longer be checked against it.
+pub(super) fn keep_capture(
+    tx: &Transaction<'_>,
+    chat: &TaskId,
+    answer: &CommentId,
+    root: Option<&str>,
+    now: i64,
+) -> Result<()> {
+    let note: Option<String> = tx
+        .query_row(
+            "SELECT note_path FROM bot_chat_captures WHERE chat_task_id = ?1 AND root_id = ?2
+             ORDER BY seq DESC LIMIT 1",
+            params![chat.as_str(), root],
+            |row| row.get(0),
+        )
+        .optional()?;
+    match note {
+        Some(note) => record_capture_in(tx, chat, answer, &note, now),
+        None => Ok(()),
+    }
+}
+
 /// The words around the first match, on one line.
 fn snippet(text: &str, word: &str) -> String {
     let line: Vec<char> = text

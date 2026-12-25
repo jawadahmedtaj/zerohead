@@ -2234,10 +2234,12 @@ impl CompanyDb {
                     super::roots::Start::Request,
                 );
                 // In a chat an answer always reaches the bot (`assistants::owner_message_in`).
+                let mut spent = None;
                 let start = if updated.kind == zerohead_core::TaskKind::Chat
                     && super::run_lanes::chats_on(&tx)?
                     && !super::roots::can_go_on(&tx, start)?
                 {
+                    spent = super::roots::root_of(&tx, start)?;
                     super::roots::Start::Message(&created.id)
                 } else {
                     start
@@ -2250,6 +2252,7 @@ impl CompanyDb {
                     now,
                     super::wakeups::Input::new(start, "comment", created.id.as_str()),
                 )?;
+                super::bot_chats::keep_capture(&tx, task_id, &created.id, spent.as_deref(), now)?;
             }
             comment = Some(created);
             task_after = Some(updated);

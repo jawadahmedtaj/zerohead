@@ -206,6 +206,24 @@ pub(super) fn can_go_on(db: &Connection, start: Start<'_>) -> Result<bool> {
     Ok(!root.held && (!root.bounded || root.used < root.allowed - 1))
 }
 
+/// The start a run or task belongs to, also when nothing can be started from it any more.
+pub(super) fn root_of(db: &Connection, start: Start<'_>) -> Result<Option<String>> {
+    let (sql, id) = match start {
+        Start::Run(run) | Start::Request(run) => {
+            ("SELECT root_id FROM runs WHERE id = ?1", run.as_str())
+        }
+        Start::TaskEdge(task) => (
+            "SELECT root_id FROM task_causes WHERE task_id = ?1",
+            task.as_str(),
+        ),
+        _ => return Ok(None),
+    };
+    Ok(db
+        .query_row(sql, [id], |row| row.get(0))
+        .optional()?
+        .flatten())
+}
+
 pub(super) fn record_task(
     db: &Connection,
     task: &TaskId,

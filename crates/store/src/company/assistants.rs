@@ -625,7 +625,9 @@ pub(super) fn owner_message_in(
     };
     // An answer belongs to the start of its question. When that one can start nothing any more,
     // the owner's words are a start of their own, and never an error.
+    let mut spent = None;
     let start = if chats_on && !super::roots::can_go_on(tx, start)? {
+        spent = super::roots::root_of(tx, start)?;
         super::roots::Start::Message(&comment.id)
     } else {
         start
@@ -638,6 +640,7 @@ pub(super) fn owner_message_in(
         now,
         super::wakeups::Input::new(start, "comment", comment.id.as_str()),
     )?;
+    super::bot_chats::keep_capture(tx, thread_id, &comment.id, spent.as_deref(), now)?;
     super::inbox::close_open_questions_for_task(tx, thread_id, now)?;
     let updated = get_task(tx, thread_id)?;
     Ok((updated, comment))

@@ -161,33 +161,54 @@ fn what_the_owner_writes_starts_at_most_twelve_runs() {
 
 #[test]
 fn an_answer_to_a_question_whose_start_is_used_up_is_a_start_of_its_own() {
-    let c = company();
-    c.say(&c.main, "Hello");
-    let run = start(&c.db, &c.main);
-    let old = c.db.run_cause(&run).unwrap().root_id;
-    c.db.flag_for_owner(
-        crate::AgentNoticeParams {
-            agent_id: c.ada.clone(),
-            run_id: Some(run.clone()),
-            task_id: Some(c.main.clone()),
-            kind: zerohead_core::AgentFlagKind::Question,
-            title: "Which one?".into(),
-            body: String::new(),
-            options: Vec::new(),
-            wait: false,
-        },
-        now_ms(),
-    )
-    .unwrap();
-    c.db.finish_run(&run, finish(RunStatus::Succeeded, "Which one?"))
-        .unwrap();
-    let conn = c.db.conn();
-    conn.execute("UPDATE roots SET used = 11, held = 1 WHERE id = ?1", [&old])
-        .unwrap();
-    drop(conn);
-    c.say(&c.main, "The first");
-    let run = start(&c.db, &c.main);
-    assert_ne!(c.db.run_cause(&run).unwrap().root_id, old);
+    for in_the_inbox in [false, true] {
+        let c = company();
+        let (_, first) =
+            c.db.send_captured_note(&c.ada, None, "Call", "Captured", "notes/call.md")
+                .unwrap();
+        assert_eq!(first.task_id, c.main);
+        let run = start(&c.db, &c.main);
+        let old = c.db.run_cause(&run).unwrap().root_id;
+        let question =
+            c.db.flag_for_owner(
+                crate::AgentNoticeParams {
+                    agent_id: c.ada.clone(),
+                    run_id: Some(run.clone()),
+                    task_id: Some(c.main.clone()),
+                    kind: zerohead_core::AgentFlagKind::Question,
+                    title: "Which one?".into(),
+                    body: String::new(),
+                    options: Vec::new(),
+                    wait: false,
+                },
+                now_ms(),
+            )
+            .unwrap()
+            .item;
+        c.db.finish_run(&run, finish(RunStatus::Succeeded, "Which one?"))
+            .unwrap();
+        let conn = c.db.conn();
+        conn.execute("UPDATE roots SET used = 11, held = 1 WHERE id = ?1", [&old])
+            .unwrap();
+        drop(conn);
+        if in_the_inbox {
+            c.db.answer_inbox_item(&question.id, None, Some("The first"), now_ms())
+                .unwrap();
+        } else {
+            c.say(&c.main, "The first");
+        }
+        let run = start(&c.db, &c.main);
+        assert_ne!(c.db.run_cause(&run).unwrap().root_id, old);
+        // It still comes from the note, so an outside write is still checked against it.
+        let note = c.db.capture_of_run(&run).unwrap();
+        assert_eq!(note.as_deref(), Some("notes/call.md"));
+        c.db.finish_run(&run, finish(RunStatus::Succeeded, "Done"))
+            .unwrap();
+        // What he writes next is about something else.
+        c.say(&c.main, "Now to dinner");
+        let run = start(&c.db, &c.main);
+        assert_eq!(c.db.capture_of_run(&run).unwrap(), None);
+    }
 }
 
 #[test]
