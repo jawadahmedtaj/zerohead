@@ -91,8 +91,9 @@ export function ChatBox(props: ChatBoxProps) {
   function send(text: string) {
     if (!chat || props.saving) return;
     const body = text.trim();
-    if (body === "/clear" && props.onClear) {
+    if (body === "/clear" && props.parity) {
       drafts().set(chatKey, { text: "" });
+      if (!props.onClear) return setError("There are no messages to delete.");
       return props.onClear();
     }
     if (body === "/thread" && props.onThread) {

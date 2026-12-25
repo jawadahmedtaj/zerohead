@@ -169,6 +169,9 @@ impl Drawer {
             }
             "operator.promote" => {
                 let p: OperatorPromoteParams = params(raw)?;
+                if !p.with_bot {
+                    state.standalone_chat.require_writer()?;
+                }
                 let s = self
                     .sessions
                     .get_mut(&p.session_id)
@@ -187,12 +190,6 @@ impl Drawer {
                     )?;
                     s.promoted_thread = Some(result.chat.task_id.clone());
                     return rpc::result(result);
-                }
-                if !crate::standalone_chat::accepts_messages() {
-                    return Err(RpcError::conflict(
-                        "Continue this discussion with a bot in Chats.",
-                    )
-                    .into());
                 }
                 if let Some(id) = &s.promoted {
                     return rpc::result(state.store.get_standalone_chat_summary(id)?);

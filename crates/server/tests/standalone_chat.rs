@@ -41,6 +41,7 @@ async fn wait_for_chat_finished(client: &mut common::Client, chat_id: &str) -> (
 #[tokio::test]
 async fn independent_chat_works_with_zero_companies_and_streams_events() {
     let server = TestServer::start().await;
+    server.server.enable_old_chat_for_test();
     let mut client = server.client().await;
 
     // Verify 0 companies exist.
@@ -101,6 +102,7 @@ async fn independent_chat_works_with_zero_companies_and_streams_events() {
 #[tokio::test]
 async fn company_attach_disconnect_and_openrouter_guard() {
     let server = TestServer::start().await;
+    server.server.enable_old_chat_for_test();
     let mut client = server.client().await;
 
     let co = client
@@ -196,6 +198,7 @@ async fn company_attach_disconnect_and_openrouter_guard() {
 #[tokio::test]
 async fn disconnected_harness_refuses_send_with_conflict() {
     let server = TestServer::start_unconnected().await;
+    server.server.enable_old_chat_for_test();
     let mut client = server.client().await;
 
     let created = client
@@ -237,6 +240,7 @@ fn write_executable_script(dir: &std::path::Path, name: &str, body: &str) -> std
 #[tokio::test]
 async fn child_env_excludes_mcp_and_bin_and_uses_locked_down_flags() {
     let server = TestServer::start_unconnected().await;
+    server.server.enable_old_chat_for_test();
     let dump_path = server.dir.path().join("env-and-args.txt");
     let script = write_executable_script(
         server.dir.path(),
@@ -304,6 +308,7 @@ printf '%s\n' '{{"type":"result","subtype":"success","is_error":false,"result":"
 #[tokio::test]
 async fn company_context_is_quoted_and_isolated_on_switch_and_disconnect() {
     let server = TestServer::start_unconnected().await;
+    server.server.enable_old_chat_for_test();
 
     let script = write_executable_script(
         server.dir.path(),
@@ -521,6 +526,7 @@ printf '{{"type":"result","subtype":"success","is_error":false,"result":"%s","se
 #[tokio::test]
 async fn concurrent_send_returns_conflict_and_cancel_persists_cancelled() {
     let server = TestServer::start_unconnected().await;
+    server.server.enable_old_chat_for_test();
     let script = write_executable_script(
         server.dir.path(),
         "fake-claude-slow.sh",
@@ -592,6 +598,7 @@ async fn openrouter_key_is_injected_and_redacted_in_streamed_output() {
     let key = "sk-or-test-standalone-secret-99887766";
     let standin = OpenRouterStandin::start(key.to_owned()).await;
     let server = TestServer::start_unconnected().await;
+    server.server.enable_old_chat_for_test();
     server.server.point_openrouter_at(&standin.url).unwrap();
 
     let script = write_executable_script(
@@ -658,6 +665,7 @@ printf '{"type":"agent_settled","aborted":false}\n'
 #[tokio::test]
 async fn stale_session_failure_clears_harness_session_id() {
     let server = TestServer::start_unconnected().await;
+    server.server.enable_old_chat_for_test();
     let script = write_executable_script(
         server.dir.path(),
         "fake-claude-stale-session.sh",
@@ -758,6 +766,7 @@ fn tool_data(body: Value) -> Value {
 #[tokio::test]
 async fn chat_grant_is_company_bound_read_only_and_expires_on_every_exit() {
     let server = TestServer::start_unconnected().await;
+    server.server.enable_old_chat_for_test();
     let dir = server.dir.path();
     let script = write_executable_script(
         dir,

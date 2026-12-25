@@ -442,6 +442,47 @@ async fn with_chats_off_an_agent_has_one_run_and_one_limit_as_before() {
 }
 
 #[tokio::test]
+async fn a_waiting_script_chat_is_admitted_without_blocking_another_bot_at_upgrade() {
+    let f = switched_off(|_| {});
+    let script =
+        f.db.create_agent(NewAgent {
+            adapter: AdapterKind::Process,
+            adapter_config: json!({"command":"unused-by-stage"}),
+            ..new_agent("Script")
+        })
+        .unwrap();
+    let (legacy, _) =
+        f.db.create_chat_thread(&script.id, "Waiting", None)
+            .unwrap();
+    f.db.reconcile_bot_chats(true).unwrap();
+    assert!(matches!(
+        f.db.bot_chat(&legacy.id),
+        Err(zerohead_store::StoreError::NotFound(_))
+    ));
+    let chat = f.main(&f.bot("Ada"));
+    f.say(&chat);
+
+    let waiting = f.db.ready_wakeups().unwrap();
+    assert_eq!(waiting[0].task_id.as_ref(), Some(&legacy.id));
+    f.tick().await;
+    assert!(
+        f.run_of(&chat.task_id).is_some(),
+        "planning reached the bot"
+    );
+    // A script has no bot transcript to prepare. Check the claim, even if the run
+    // ended before launch, and ensure the old wake-up cannot block the next pass.
+    let runs = f.runs();
+    assert_eq!(
+        runs.iter()
+            .filter(|run| run.task_id.as_ref() == Some(&legacy.id))
+            .count(),
+        1
+    );
+    assert!(f.db.ready_wakeups().unwrap().is_empty());
+    f.stop_all().await;
+}
+
+#[tokio::test]
 async fn a_switch_that_cannot_be_read_starts_nothing() {
     let f = fixture(|_| {});
     let ada = f.bot("Ada");

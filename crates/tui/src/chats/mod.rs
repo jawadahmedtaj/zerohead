@@ -246,6 +246,12 @@ pub struct Open {
 }
 
 impl Open {
+    fn has_messages(&self) -> bool {
+        self.entries
+            .iter()
+            .any(|entry| entry.kind != BotEntryKind::Reset)
+    }
+
     fn new(agent: AgentId, task: Option<TaskId>, at: Option<i64>) -> Self {
         Self {
             agent,
@@ -1938,7 +1944,7 @@ impl Chats {
         }
     }
 
-    fn new_thread(&mut self, agent: AgentId, from: ThreadFrom) -> Step {
+    pub(crate) fn new_thread(&mut self, agent: AgentId, from: ThreadFrom) -> Step {
         self.small(Ask::NewThread {
             agent,
             from,

@@ -213,8 +213,9 @@ impl Session {
                     &self.note_tx,
                     &mut self.gate,
                 );
-                if app.screen == crate::state::Screen::StandaloneChat
-                    && self.api_level >= crate::standalone_chat::STANDALONE_CHAT_API_LEVEL
+                if self.api_level >= zerohead_core::CHAT_PARITY_API_LEVEL
+                    || (app.screen == crate::state::Screen::StandaloneChat
+                        && self.api_level >= crate::standalone_chat::STANDALONE_CHAT_API_LEVEL)
                 {
                     let calls = app.standalone_chat.reload_calls(self.api_level);
                     for call in calls {

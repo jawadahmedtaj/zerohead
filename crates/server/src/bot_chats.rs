@@ -728,6 +728,9 @@ pub(crate) fn say(state: &AppState, said: Said<'_>) -> Outcome<SentToChat> {
             );
         }
         return Ok(match command {
+            crate::slash::ChatCommand::Clear => {
+                return Err(RpcError::conflict(crate::slash::clear_notice(&db, said.chat)?).into());
+            }
             crate::slash::ChatCommand::New => state.engine.send_start_fresh(company, &send)?,
             crate::slash::ChatCommand::Compact => state.engine.send_compact(company, &send)?,
             crate::slash::ChatCommand::Stop => {

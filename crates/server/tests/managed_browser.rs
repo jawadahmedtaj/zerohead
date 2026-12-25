@@ -487,6 +487,7 @@ async fn api_level_62_and_agent_browser_enabled_scoping_and_standalone_chat_isol
         config.engine.max_runs = 4;
     })
     .await;
+    server.server.enable_old_chat_for_test();
     let mut specs = specs.unwrap();
     let mut client = server.client().await;
     let company = client.ok("companies.create", json!({"name": "Acme"})).await;
@@ -692,6 +693,7 @@ async fn attached_chat_allows_memory_without_browser_tools() {
     use std::os::unix::fs::PermissionsExt as _;
 
     let server = TestServer::start_unconnected().await;
+    server.server.enable_old_chat_for_test();
     let dump_path = server.dir.path().join("standalone-browser-env.txt");
     let script_path = server.dir.path().join("fake-claude-browser-check.sh");
     let script = format!(

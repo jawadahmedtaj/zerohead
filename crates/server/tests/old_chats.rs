@@ -111,3 +111,97 @@ async fn read_an_archived_chat_and_its_file_then_delete_both() {
     );
     server.stop().await;
 }
+
+#[tokio::test]
+async fn old_apps_get_the_same_refusal_without_changing_history() {
+    let server = TestServer::start_unconnected().await;
+    let store = server.server.store();
+    let chat = store
+        .create_standalone_chat(NewStandaloneChat {
+            title: "Saved".into(),
+            adapter: AdapterKind::ClaudeCode,
+            model: None,
+            effort: None,
+            company_id: None,
+        })
+        .unwrap();
+    let mut client = server.client().await;
+    let all = json!({"include_archived":true});
+    let one = json!({"chat_id":chat.id});
+    let list = client.ok("standalone_chat.list", all.clone()).await;
+    let saved = client.ok("standalone_chat.get", one.clone()).await;
+    for (method, params) in [
+        (
+            "standalone_chat.create",
+            json!({"adapter":"pi","initial_message":"/cost"}),
+        ),
+        // Retry resends the original content through send.
+        (
+            "standalone_chat.send",
+            json!({"chat_id":chat.id,"content":"Try again"}),
+        ),
+        (
+            "standalone_chat.send",
+            json!({"chat_id":chat.id,"content":"/compact"}),
+        ),
+        (
+            "standalone_chat.update",
+            json!({"chat_id":chat.id,"model":"opus"}),
+        ),
+        (
+            "standalone_chat.update",
+            json!({"chat_id":chat.id,"title":"Changed"}),
+        ),
+        (
+            "standalone_chat.update",
+            json!({"chat_id":chat.id,"archived":true}),
+        ),
+        (
+            "standalone_chat.resolve_ui_block",
+            json!({"chat_id":chat.id,"block_id":"card","action":"dismiss"}),
+        ),
+        (
+            "slash.execute",
+            json!({"surface":"chat","chat_id":chat.id,"input":"/new"}),
+        ),
+        (
+            "slash.execute",
+            json!({"surface":"chat","chat_id":chat.id,"input":"/compact"}),
+        ),
+        ("slash.execute", json!({"surface":"chat","input":"/skills"})),
+        (
+            "attachments.upload_start",
+            json!({"chat_id":chat.id,"kind":"image","total_bytes":8}),
+        ),
+        (
+            "operator.promote",
+            json!({"company_id":"other","session_id":"expired"}),
+        ),
+    ] {
+        let error = client.call(method, params).await.unwrap_err();
+        assert_eq!(error.code, ErrorCode::Conflict, "{method}");
+        assert_eq!(
+            error.message, "This chat can be read. Go on with a bot in Chats.",
+            "{method}"
+        );
+        assert_eq!(
+            client.ok("standalone_chat.list", all.clone()).await,
+            list,
+            "{method}"
+        );
+        assert_eq!(
+            client.ok("standalone_chat.get", one.clone()).await,
+            saved,
+            "{method}"
+        );
+    }
+    assert_eq!(
+        client.ok("standalone_chat.ui_blocks", one.clone()).await,
+        json!([])
+    );
+    assert_eq!(
+        client.ok("standalone_chat.attachments", one).await["attachments"],
+        json!([])
+    );
+    server.stop().await;
+}

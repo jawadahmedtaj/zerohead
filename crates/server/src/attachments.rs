@@ -2035,6 +2035,9 @@ pub(crate) async fn rpc_upload_start(
     state: &AppState,
     params: AttachmentsUploadStartParams,
 ) -> Outcome<serde_json::Value> {
+    if params.chat_id.is_some() && params.company_id.is_none() {
+        state.standalone_chat.require_writer()?;
+    }
     if params.kind == AttachmentKind::Link {
         return Err(Failure::from(RpcError::invalid(
             "owner uploads accept images, videos and audio only",

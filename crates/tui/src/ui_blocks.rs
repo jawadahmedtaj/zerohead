@@ -2074,13 +2074,15 @@ pub fn render_block_lines(
 pub fn render_standalone_block_lines(
     block: &StandaloneChatUiBlockRecord,
     palette: &Palette,
+    history: bool,
 ) -> Vec<Line<'static>> {
-    render_payload_lines(
+    payload_lines(
         &block.payload,
         block.status,
         block.resolution.as_ref(),
         None,
         palette,
+        history,
     )
 }
 
@@ -2090,6 +2092,17 @@ pub(crate) fn render_payload_lines(
     resolution: Option<&UiBlockResolution>,
     data: Option<&CompanyData>,
     palette: &Palette,
+) -> Vec<Line<'static>> {
+    payload_lines(payload, status, resolution, data, palette, false)
+}
+
+fn payload_lines(
+    payload: &UiBlockPayload,
+    status: UiBlockStatus,
+    resolution: Option<&UiBlockResolution>,
+    data: Option<&CompanyData>,
+    palette: &Palette,
+    history: bool,
 ) -> Vec<Line<'static>> {
     let mut lines = Vec::new();
     let bold_text = Style::default()
@@ -2110,7 +2123,11 @@ pub(crate) fn render_payload_lines(
         } => {
             if status == UiBlockStatus::Active {
                 lines.push(Line::from(vec![
-                    Span::styled("● Decision needed: ", amber_bold),
+                    if history {
+                        Span::styled("Decision · ", bold_text)
+                    } else {
+                        Span::styled("● Decision needed: ", amber_bold)
+                    },
                     Span::styled(sanitize_terminal_text(title), bold_text),
                 ]));
                 if let Some(sum) = summary {
@@ -2158,10 +2175,12 @@ pub(crate) fn render_payload_lines(
                     };
                     lines.push(Line::from(Span::styled(label, secondary)));
                 }
-                lines.push(Line::from(Span::styled(
-                    "  Press `u` to answer or dismiss",
-                    muted,
-                )));
+                if !history {
+                    lines.push(Line::from(Span::styled(
+                        "  Press `u` to answer or dismiss",
+                        muted,
+                    )));
+                }
             } else {
                 let summary_line = match status {
                     UiBlockStatus::Resolved => summarize_decision_resolution(fields, resolution),
@@ -2214,10 +2233,12 @@ pub(crate) fn render_payload_lines(
                         muted,
                     )));
                 }
-                lines.push(Line::from(Span::styled(
-                    "  Press `u` to review and apply",
-                    muted,
-                )));
+                if !history {
+                    lines.push(Line::from(Span::styled(
+                        "  Press `u` to review and apply",
+                        muted,
+                    )));
+                }
             } else {
                 let receipt = match (status, resolution) {
                     (UiBlockStatus::Resolved, Some(UiBlockResolution::Apply { result })) => {
@@ -2306,7 +2327,7 @@ pub(crate) fn render_payload_lines(
                 let style = if item.checked { muted } else { secondary };
                 lines.push(Line::from(Span::styled(text, style)));
             }
-            if *interactive && status == UiBlockStatus::Active {
+            if !history && *interactive && status == UiBlockStatus::Active {
                 lines.push(Line::from(Span::styled(
                     "  Press `u` to toggle checklist items",
                     muted,

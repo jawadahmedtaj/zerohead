@@ -25,6 +25,7 @@ mod lenses;
 pub mod memory;
 pub mod memory_ui;
 pub mod models;
+mod old_chats;
 pub mod openrouter;
 pub mod problems;
 pub mod screens;
@@ -492,6 +493,9 @@ async fn event_loop(
                             app.assistants = crate::assistants::AssistantsState::default();
                             app.chats = crate::chats::Chats::default();
                             app.chat_calls.clear();
+                            if app.standalone_chat.history.choosing_bot() {
+                                app.load_history_bots();
+                            }
                             app.skills.reset_company();
                             app.invalidate_slash();
                             app.ui_blocks_overlay.close();
