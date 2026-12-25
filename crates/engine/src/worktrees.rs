@@ -305,10 +305,9 @@ pub fn compare_url_from_remote(remote_url: &str, base: &str, branch: &str) -> Op
     }
 }
 
-fn git_commit_with_fallback_author(
-    repo: &Path,
-    message: &str,
-) -> std::result::Result<String, String> {
+/// Git with a name and an email of zerohead's own where the computer has none. A commit needs
+/// them, and so does a merge that is no fast-forward, also one that commits nothing.
+fn git_with_author(repo: &Path) -> Command {
     let plain = plain_path(repo.to_path_buf());
     let has_name = git_stdout(&plain, &["config", "user.name"]).is_ok_and(|s| !s.trim().is_empty());
     let has_email =
@@ -326,6 +325,15 @@ fn git_commit_with_fallback_author(
         cmd.env("GIT_AUTHOR_EMAIL", "zerohead@localhost")
             .env("GIT_COMMITTER_EMAIL", "zerohead@localhost");
     }
+    cmd
+}
+
+fn git_commit_with_fallback_author(
+    repo: &Path,
+    message: &str,
+) -> std::result::Result<String, String> {
+    let plain = plain_path(repo.to_path_buf());
+    let mut cmd = git_with_author(repo);
     let out = cmd
         .args(["commit", "-m", message])
         .output()
@@ -895,7 +903,9 @@ impl Engine {
 
         let merge_result = match strategy {
             WorktreeMergeStrategy::Squash => {
-                let out = git_cmd(&repo_path, &["merge", "--squash", &wt.branch])
+                let out = git_with_author(&repo_path)
+                    .args(["merge", "--squash", &wt.branch])
+                    .output()
                     .map_err(|e| EngineError::Internal(format!("git merge failed: {e}")))?;
                 if !out.status.success() {
                     let conflicts = collect_conflicts_and_abort(&repo_path);
@@ -915,7 +925,9 @@ impl Engine {
                 }
             }
             WorktreeMergeStrategy::MergeCommit => {
-                let out = git_cmd(&repo_path, &["merge", "--no-ff", "--no-commit", &wt.branch])
+                let out = git_with_author(&repo_path)
+                    .args(["merge", "--no-ff", "--no-commit", &wt.branch])
+                    .output()
                     .map_err(|e| EngineError::Internal(format!("git merge failed: {e}")))?;
                 if !out.status.success() {
                     let conflicts = collect_conflicts_and_abort(&repo_path);

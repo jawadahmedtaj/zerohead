@@ -1718,7 +1718,7 @@ async fn slack_socket_mode_validates_xapp_handles_ping_and_links_quick_task_thre
         ..Default::default()
     }));
     let (ws_tx, ws_rx) = tokio::sync::mpsc::unbounded_channel::<AxumWsMsg>();
-    let ws_rx = Arc::new(tokio::sync::Mutex::new(Some(ws_rx)));
+    let ws_rx = Arc::new(tokio::sync::Mutex::new(ws_rx));
 
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
@@ -1779,16 +1779,12 @@ async fn slack_socket_mode_validates_xapp_handles_ping_and_links_quick_task_thre
                 let rx_holder = ws_rx_for_route.clone();
                 async move {
                     ws.on_upgrade(move |mut socket| async move {
-                        let Some(mut rx) = rx_holder.lock().await.take() else {
-                            return;
-                        };
+                        // The bridge opens its socket again when its settings change, so what is
+                        // to be sent goes to the socket that is open then.
+                        let mut rx = rx_holder.lock().await;
                         loop {
                             tokio::select! {
-                                Some(out) = rx.recv() => {
-                                    if socket.send(out).await.is_err() {
-                                        break;
-                                    }
-                                }
+                                biased;
                                 incoming = socket.recv() => {
                                     match incoming {
                                         Some(Ok(AxumWsMsg::Pong(_))) => {
@@ -1796,6 +1792,11 @@ async fn slack_socket_mode_validates_xapp_handles_ping_and_links_quick_task_thre
                                         }
                                         Some(Ok(_)) => {}
                                         _ => break,
+                                    }
+                                }
+                                Some(out) = rx.recv() => {
+                                    if socket.send(out).await.is_err() {
+                                        break;
                                     }
                                 }
                             }
