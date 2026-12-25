@@ -3580,8 +3580,10 @@ impl AppState {
             return KeyAction::None;
         }
 
-        if self.screen == Screen::Chats && (self.attachments_overlay.open || self.ui_blocks_overlay.open)
-            && self.chats.held_overlay_key(key.code) {
+        if self.screen == Screen::Chats
+            && (self.attachments_overlay.open || self.ui_blocks_overlay.open)
+            && self.chats.held_overlay_key(key.code)
+        {
             return KeyAction::None;
         }
         if self.ui_blocks_overlay.open {
@@ -5589,13 +5591,22 @@ impl AppState {
         self.chat_calls.extend(calls);
     }
 
-    /// The program's clock: tells the computer what was read on the screen.
     pub(crate) fn chat_visibility(&mut self, focused: bool) {
+        if self.api_level < zerohead_core::CHAT_WORK_API_LEVEL
+            || self.connection != ConnectionStatus::Connected
+        {
+            return;
+        }
         let shown = focused && self.screen == Screen::Chats;
-        let asks = self.with_chats(|chats, facts| chats.looking(shown, facts));
+        let asks = self.chats.looking(
+            shown,
+            self.api_level >= zerohead_core::CHAT_PARITY_API_LEVEL,
+            zerohead_core::now_ms(),
+        );
         self.ask_chats(asks);
     }
 
+    /// Tell the computer what was read on the screen.
     pub fn poll_chats(&mut self) {
         if self.screen == Screen::Chats && self.connection == ConnectionStatus::Connected {
             let asks = self.chats.poll();
@@ -5622,8 +5633,14 @@ impl AppState {
         }
         let shown = self.screen == Screen::Chats;
         let asks = match event {
-            Event::BotChatDelta { task_id, run_id, seq, text } if shown && self.api_level >= zerohead_core::CHAT_PARITY_API_LEVEL =>
-                self.chats.delta(task_id, run_id, *seq, text),
+            Event::BotChatDelta {
+                task_id,
+                run_id,
+                seq,
+                text,
+            } if shown && self.api_level >= zerohead_core::CHAT_PARITY_API_LEVEL => {
+                self.chats.delta(task_id, run_id, *seq, text)
+            }
             Event::BotChatChanged {
                 agent_id,
                 task_id,
@@ -5662,8 +5679,13 @@ impl AppState {
     pub fn chat_picker(&self) -> crate::slash::PickerContext<'_> {
         let open = self.chats.open.as_ref();
         crate::slash::PickerContext {
-            adapter: open.and_then(|open| open.chat.as_ref().and_then(|chat| chat.adapter_override)
-                .or_else(|| self.chats.bot(&open.agent).map(|bot| bot.adapter))),
+            adapter: open.and_then(|open| {
+                open.chat
+                    .as_ref()
+                    .and_then(|chat| chat.adapter_override)
+                    .filter(|_| self.api_level >= zerohead_core::CHAT_PARITY_API_LEVEL)
+                    .or_else(|| self.chats.bot(&open.agent).map(|bot| bot.adapter))
+            }),
             active_model: open
                 .and_then(|open| open.chat.as_ref())
                 .and_then(|chat| chat.model.model.as_deref()),
@@ -6988,7 +7010,13 @@ impl AppState {
                     agent_id: Some(agent.id.clone()),
                     team_id: agent.team_id.clone(),
                     chat_id: None,
-                    adapter: Some(open.chat.as_ref().and_then(|chat| chat.adapter_override).unwrap_or(agent.adapter)),
+                    adapter: Some(
+                        open.chat
+                            .as_ref()
+                            .and_then(|chat| chat.adapter_override)
+                            .filter(|_| self.api_level >= zerohead_core::CHAT_PARITY_API_LEVEL)
+                            .unwrap_or(agent.adapter),
+                    ),
                 })
             }
             Screen::Assistants => {

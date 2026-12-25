@@ -757,8 +757,11 @@ async fn leave_chats(app: &AppState, client: &RpcClient) {
     if let Some(company) = &app.active_company_id
         && let Some(params) = app.chats.end_looking(company)
     {
-        let _ = tokio::time::timeout(Duration::from_millis(500),
-            client.call::<_, zerohead_core::rpc::Empty>("bot_chats.looking", &params)).await;
+        let _ = tokio::time::timeout(
+            Duration::from_millis(500),
+            client.call::<_, zerohead_core::rpc::Empty>("bot_chats.looking", &params),
+        )
+        .await;
     }
 }
 

@@ -59,8 +59,12 @@ pub struct Facts<'a> {
 }
 
 impl Facts<'_> {
-    fn work(&self) -> bool { self.api_level >= zerohead_core::CHAT_WORK_API_LEVEL }
-    fn parity(&self) -> bool { self.api_level >= zerohead_core::CHAT_PARITY_API_LEVEL }
+    fn work(&self) -> bool {
+        self.api_level >= zerohead_core::CHAT_WORK_API_LEVEL
+    }
+    fn parity(&self) -> bool {
+        self.api_level >= zerohead_core::CHAT_PARITY_API_LEVEL
+    }
 }
 
 /// What a key or an answer leads to.
@@ -339,8 +343,19 @@ impl Open {
     }
 
     fn set_chat(&mut self, chat: BotConversation) {
-        if self.task.as_ref() == Some(&chat.task_id) && self.chat.as_ref().is_none_or(|current| chat.generation >= current.generation) {
-            if self.chat.as_ref().and_then(|current| current.reply.as_ref()).map(|r| &r.id) != chat.reply.as_ref().map(|r| &r.id) {
+        if self.task.as_ref() == Some(&chat.task_id)
+            && self
+                .chat
+                .as_ref()
+                .is_none_or(|current| chat.generation >= current.generation)
+        {
+            if self
+                .chat
+                .as_ref()
+                .and_then(|current| current.reply.as_ref())
+                .map(|r| &r.id)
+                != chat.reply.as_ref().map(|r| &r.id)
+            {
                 self.live = live::Live::default();
             }
             self.told = self.told.max(chat.last_read_seq);
@@ -382,6 +397,8 @@ pub struct Chats {
     pub(crate) sent_by_enter: bool,
     /// Something small was sent and not answered.
     busy: bool,
+    /// Wait until the computer has applied the tool and Answer only before sending.
+    saving_options: Option<TaskId>,
     laid: RefCell<Laid>,
 }
 
@@ -413,6 +430,7 @@ impl Default for Chats {
             held: false,
             sent_by_enter: false,
             busy: false,
+            saving_options: None,
             laid: RefCell::default(),
         }
     }
@@ -499,6 +517,7 @@ impl Chats {
         self.asking_list = false;
         self.stale_all = true;
         self.busy = false;
+        self.saving_options = None;
         self.list_trouble = None;
         let mut asks = self.ask_list();
         if let Some(open) = self.open.as_mut() {
@@ -614,6 +633,7 @@ impl Chats {
         self.lost_subscription();
         self.asking_list = false;
         self.busy = false;
+        self.saving_options = None;
         self.stale_all = true;
         if let Some(open) = self.open.as_mut() {
             open.asking_newest = false;
@@ -986,6 +1006,10 @@ impl Chats {
         }
         self.said = None;
         self.trouble = None;
+        if self.saving_options.as_ref() == Some(&task) {
+            self.trouble = Some("Wait for this chat’s settings to be saved before sending.".into());
+            return Vec::new();
+        }
         let count = body.chars().count();
         if count > CHAT_MESSAGE_CHARS {
             self.trouble = Some(format!(
@@ -1211,8 +1235,15 @@ impl Chats {
         if answer.screen != self.screen {
             return Step::default();
         }
+        if let Ask::Options(params) = &answer.ask
+            && self.saving_options.as_ref() == Some(&params.task_id)
+        {
+            self.saving_options = None;
+        }
         let mut step = match answer.ask {
-            Ask::Looking { .. } | Ask::Live { .. } => self.stream_answer(&answer.ask, answer.result.ok()),
+            Ask::Looking { .. } | Ask::Live { .. } => {
+                self.stream_answer(&answer.ask, answer.result.ok())
+            }
             ask => match answer.result {
                 Ok(got) => self.done(ask, got, facts),
                 Err(trouble) => self.failed(ask, trouble, facts),
@@ -1282,7 +1313,7 @@ impl Chats {
             (Ask::Page { task, place }, Got::Page(page)) => {
                 Step::asks(self.take_page(&task, place, *page))
             }
-            (Ask::Whole { task, seq, why }, Got::Words { text, .. }) => {
+            (Ask::Whole { task, seq, why }, Got::Words(text)) => {
                 self.busy = false;
                 let Some(open) = self
                     .open
@@ -1291,6 +1322,9 @@ impl Chats {
                 else {
                     return Step::default();
                 };
+                if open.entry(seq).is_none() {
+                    return Step::default();
+                }
                 open.whole.insert(seq, text.clone());
                 let last = open.last_seq();
                 match why {
@@ -1302,15 +1336,18 @@ impl Chats {
             }
             (Ask::LastReply { task }, Got::Preview { text, chat }) => {
                 self.busy = false;
-                if task == chat.task_id && !chat.is_main && self.open.as_ref().is_some_and(|o| o.agent == chat.agent_id && (o.is_main() || o.task.as_ref() == Some(&task))) {
-                    let id = chat.work.filter(|work| facts.work() && work.held).and_then(|work| work.id);
+                if task == chat.task_id
+                    && !chat.is_main
+                    && self.open.as_ref().is_some_and(|o| {
+                        o.agent == chat.agent_id && (o.is_main() || o.task.as_ref() == Some(&task))
+                    })
+                {
+                    let id = chat
+                        .work
+                        .filter(|work| facts.work() && work.held)
+                        .and_then(|work| work.id);
                     self.over = Some(Over::bring(task, text, Some(chat.last_seq), id));
                 }
-                Step::default()
-            }
-            (Ask::LastReply { task }, Got::Words { text, last_seq }) => {
-                self.busy = false;
-                self.bring_form(task, text, last_seq, facts);
                 Step::default()
             }
             (Ask::Approval(_), Got::Approval(approval)) => {
@@ -1346,7 +1383,11 @@ impl Chats {
                     .as_mut()
                     .filter(|open| open.task.as_ref() == Some(&params.task_id))
                 {
-                    if open.chat.as_ref().is_some_and(|chat| chat.generation > sent.chat.generation) {
+                    if open
+                        .chat
+                        .as_ref()
+                        .is_some_and(|chat| chat.generation > sent.chat.generation)
+                    {
                         return Step::asks(self.send_next(&params.task_id, facts.company_id));
                     }
                     // Only next to what is there: a gap would hide what came between.
@@ -1407,7 +1448,10 @@ impl Chats {
                 self.writing = true;
                 Step::asks(asks)
             }
-            (Ask::StopWork(_) | Ask::RetryWork { .. } | Ask::Dismiss(_) | Ask::AsWork { .. }, Got::Chat(chat)) => {
+            (
+                Ask::StopWork(_) | Ask::RetryWork { .. } | Ask::Dismiss(_) | Ask::AsWork { .. },
+                Got::Chat(chat),
+            ) => {
                 self.busy = false;
                 self.over = None;
                 self.take_chat(*chat);
@@ -1426,8 +1470,10 @@ impl Chats {
             (Ask::Options(_), Got::Options(result)) => {
                 self.busy = false;
                 self.over = None;
+                self.trouble = None;
                 self.said = Some(if result.model_cleared {
-                    "The new tool does not have the previous model. Press M to choose another.".into()
+                    "The new tool does not have the previous model. Press M to choose another."
+                        .into()
                 } else {
                     "Saved for this chat from the next answer on.".into()
                 });
@@ -1438,7 +1484,9 @@ impl Chats {
                 self.busy = false;
                 let name = self.bot_name(&agent);
                 self.over = Over::old_chats(agent, &name, &list, facts);
-                if self.over.is_none() { self.said = Some("There are no old chats here.".into()); }
+                if self.over.is_none() {
+                    self.said = Some("There are no old chats here.".into());
+                }
                 Step::default()
             }
             (Ask::Clear { task, .. }, Got::Chat(chat)) => {
@@ -1566,8 +1614,11 @@ impl Chats {
                 self.busy = false;
                 self.over = None;
                 if let Some(chat) = self.open.as_mut().and_then(|open| open.chat.as_mut())
-                    && chat.agent_id == bot.agent_id && chat.by_bot {
-                    chat.returns_by_itself = bot.threads_return == zerohead_core::ThreadsReturn::Always;
+                    && chat.agent_id == bot.agent_id
+                    && chat.by_bot
+                {
+                    chat.returns_by_itself =
+                        bot.threads_return == zerohead_core::ThreadsReturn::Always;
                 }
                 self.put_bot(*bot);
                 Step::default()
@@ -1657,14 +1708,31 @@ impl Chats {
             }
             Ask::Send(params) => {
                 let lost = trouble.is_lost();
-                if facts.parity() && !lost && let Some(at) = self.out.iter().position(|out| out.key == params.key) {
+                if facts.parity()
+                    && !lost
+                    && let Some(at) = self.out.iter().position(|out| out.key == params.key)
+                {
                     let out = self.out.remove(at);
                     let active = self.active_task() == Some(&out.task);
                     if self.draft(&out.task).is_none() {
-                        self.drafts.insert(out.task.clone(), Draft { text: Edit::new(out.body), quote: out.quote });
-                        if active { self.trouble = Some(words); }
+                        self.drafts.insert(
+                            out.task.clone(),
+                            Draft {
+                                text: Edit::new(out.body),
+                                quote: out.quote,
+                            },
+                        );
+                        if active {
+                            self.trouble = Some(words);
+                        }
                     } else {
-                        self.out.insert(at, Out { state: OutState::Failed(words), ..out });
+                        self.out.insert(
+                            at,
+                            Out {
+                                state: OutState::Failed(words),
+                                ..out
+                            },
+                        );
                     }
                     return Step::asks(self.send_next(&params.task_id, facts.company_id));
                 }
@@ -1705,14 +1773,18 @@ impl Chats {
     }
 
     fn forgot_messages(&mut self, task: &TaskId) {
-        if let Some(draft) = self.drafts.get_mut(task) { draft.quote = None; }
+        if let Some(draft) = self.drafts.get_mut(task) {
+            draft.quote = None;
+        }
         if let Some(find) = &mut self.find {
             find.hits.retain(|hit| &hit.task_id != task);
             find.asked = None;
             find.busy = false;
             find.next = None;
         }
-        if self.active_task() == Some(task) { *self.laid.get_mut() = Laid::default(); }
+        if self.active_task() == Some(task) {
+            *self.laid.get_mut() = Laid::default();
+        }
     }
 
     fn forget_thread(&mut self, task: &TaskId) {
@@ -1739,18 +1811,22 @@ impl Chats {
         let Some(open) = self.open.as_mut().filter(|o| o.task.as_ref() == Some(task)) else {
             return Vec::new();
         };
-        if let Some(chat) = &open.chat {
-            if page.chat.generation < chat.generation { return Vec::new(); }
-            if page.chat.generation > chat.generation && (page.chat.last_seq < chat.last_seq || page.entries.is_empty()) {
-                *open = Open::new(open.agent.clone(), Some(task.clone()), None);
-                self.forgot_messages(task);
-                return self.take_page(task, place, page);
-            }
-        }
         match place {
             Place::Before(_) => open.asking_older = false,
             Place::After(_) | Place::End => open.asking_newer = false,
             Place::Newest { .. } | Place::Around(_) => open.asking_newest = false,
+        }
+        if let Some(chat) = &open.chat {
+            if page.chat.generation < chat.generation {
+                return self.ask_newest_if_stale();
+            }
+            if page.chat.generation > chat.generation
+                && (page.chat.last_seq < chat.last_seq || page.entries.is_empty())
+            {
+                *open = Open::new(open.agent.clone(), Some(task.clone()), None);
+                self.forgot_messages(task);
+                return self.take_page(task, place, page);
+            }
         }
         let first = !open.loaded;
         open.loaded = true;
@@ -1868,6 +1944,9 @@ impl Chats {
             return Step::default();
         }
         self.busy = true;
+        if let Ask::Options(params) = &ask {
+            self.saving_options = Some(params.task_id.clone());
+        }
         self.said = None;
         self.trouble = None;
         Step::ask(ask)

@@ -14,9 +14,9 @@ use zerohead_core::{
     BotChatsSearchResult, BotChatsSendParams, BotChatsSendResult, BotChatsSetModelParams,
     BotChatsSetStartParams, BotChatsSettingsParams, BotChatsStarParams, BotChatsStarResult,
     BotChatsStartFreshParams, BotChatsStartFreshResult, BotChatsStopResult, BotChatsTakeBackParams,
-    BotChatsTakeBackResult, BotConversation, BotEntriesPage, BotResult, BotRow,
-    BotThread, CompanyId, ErrorCode, InboxAnswerParams, InboxAnswerResult, InboxItemId, RootId,
-    RootView, RootsContinueParams, RunId, StartChange, Task, TaskId, ThreadFrom,
+    BotChatsTakeBackResult, BotConversation, BotEntriesPage, BotResult, BotRow, BotThread,
+    CompanyId, ErrorCode, InboxAnswerParams, InboxAnswerResult, InboxItemId, RootId, RootView,
+    RootsContinueParams, RunId, StartChange, Task, TaskId, ThreadFrom,
 };
 
 use crate::TuiError;
@@ -53,8 +53,17 @@ pub enum Place {
 pub enum Ask {
     /// These bots, or all of them.
     List(Option<Vec<AgentId>>),
-    Looking { task: Option<TaskId>, live: bool, key: String },
-    Live { task: TaskId, run: RunId, offset: u64, key: String },
+    Looking {
+        task: Option<TaskId>,
+        live: bool,
+        key: String,
+    },
+    Live {
+        task: TaskId,
+        run: RunId,
+        offset: u64,
+        key: String,
+    },
     Archived(AgentId),
     Search {
         query: String,
@@ -84,8 +93,15 @@ pub enum Ask {
     },
     Send(BotChatsSendParams),
     Options(zerohead_core::BotChatsOptionsParams),
-    Clear { task: TaskId, generation: i64 },
-    FromMessage { task: TaskId, seq: i64, key: String },
+    Clear {
+        task: TaskId,
+        generation: i64,
+    },
+    FromMessage {
+        task: TaskId,
+        seq: i64,
+        key: String,
+    },
     OldChats(AgentId),
     TakeBack {
         task: TaskId,
@@ -94,9 +110,15 @@ pub enum Ask {
     /// Everything the conversation started.
     Stop(TaskId),
     StopWork(String),
-    RetryWork { work: String, key: String },
+    RetryWork {
+        work: String,
+        key: String,
+    },
     Dismiss(String),
-    AsWork { task: TaskId, seq: i64 },
+    AsWork {
+        task: TaskId,
+        seq: i64,
+    },
     /// The reply being written, and nothing else.
     StopReply {
         task: TaskId,
@@ -181,8 +203,11 @@ pub enum Got {
     Search(BotChatsSearchResult),
     Opened(Box<BotChatsOpenResult>),
     Page(Box<BotEntriesPage>),
-    Words { text: String, last_seq: Option<i64> },
-    Preview { text: String, chat: Box<BotConversation> },
+    Words(String),
+    Preview {
+        text: String,
+        chat: Box<BotConversation>,
+    },
     Approval(Box<Approval>),
     Read(BotChatsReadResult),
     Sent(Box<BotChatsSendResult>),
@@ -260,10 +285,32 @@ async fn chat(
 async fn call(client: &RpcClient, company_id: CompanyId, ask: Ask) -> Result<Got, TuiError> {
     match ask {
         Ask::Looking { task, live, .. } => {
-            let _: Empty = client.call("bot_chats.looking", &zerohead_core::BotChatsLookingParams {company_id, task_id: task, live}).await?;
+            let _: Empty = client
+                .call(
+                    "bot_chats.looking",
+                    &zerohead_core::BotChatsLookingParams {
+                        company_id,
+                        task_id: task,
+                        live,
+                    },
+                )
+                .await?;
             Ok(Got::Done)
         }
-        Ask::Live { task, run, offset, .. } => client.call("bot_chats.live", &zerohead_core::BotChatsLiveParams {company_id, task_id: task, run_id: run, offset: Some(offset)}).await.map(Got::Live),
+        Ask::Live {
+            task, run, offset, ..
+        } => client
+            .call(
+                "bot_chats.live",
+                &zerohead_core::BotChatsLiveParams {
+                    company_id,
+                    task_id: task,
+                    run_id: run,
+                    offset: Some(offset),
+                },
+            )
+            .await
+            .map(Got::Live),
         Ask::List(agent_ids) => client
             .call(
                 "bot_chats.list",
@@ -312,23 +359,31 @@ async fn call(client: &RpcClient, company_id: CompanyId, ask: Ask) -> Result<Got
         Ask::Page { task, place } => page(client, company_id, task, place)
             .await
             .map(|page| Got::Page(Box::new(page))),
-        Ask::Whole { task, seq, .. } => Ok(Got::Words {
-            text: whole(client, &company_id, &task, seq).await?,
-            last_seq: None,
-        }),
+        Ask::Whole { task, seq, .. } => {
+            whole(client, &company_id, &task, seq).await.map(Got::Words)
+        }
         Ask::LastReply { task } => {
             let page = entries(client, &company_id, &task, None, Some(PAGE)).await?;
             let reply = page
                 .entries
                 .iter()
                 .rfind(|entry| super::work::finished_answer(entry));
-            let reply = reply.filter(|_| !page.chat.work.as_ref().is_some_and(|w| w.held && w.answer.is_none()));
+            let reply = reply.filter(|_| {
+                !page
+                    .chat
+                    .work
+                    .as_ref()
+                    .is_some_and(|w| w.held && w.answer.is_none())
+            });
             let text = match reply {
                 Some(entry) if entry.more => whole(client, &company_id, &task, entry.seq).await?,
                 Some(entry) => entry.text.clone().unwrap_or_default(),
                 None => String::new(),
             };
-            Ok(Got::Preview { text, chat: Box::new(page.chat) })
+            Ok(Got::Preview {
+                text,
+                chat: Box::new(page.chat),
+            })
         }
         Ask::Approval(approval_id) => {
             let found: ApprovalResult = client
@@ -353,17 +408,49 @@ async fn call(client: &RpcClient, company_id: CompanyId, ask: Ask) -> Result<Got
             )
             .await
             .map(Got::Read),
-        Ask::Options(params) => client.call("bot_chats.options", &params).await.map(|got| Got::Options(Box::new(got))),
-        Ask::Clear { task, generation } => chat(client, "bot_chats.clear", &zerohead_core::BotChatsClearParams {company_id, task_id: task, generation, confirm: true}).await,
+        Ask::Options(params) => client
+            .call("bot_chats.options", &params)
+            .await
+            .map(|got| Got::Options(Box::new(got))),
+        Ask::Clear { task, generation } => {
+            chat(
+                client,
+                "bot_chats.clear",
+                &zerohead_core::BotChatsClearParams {
+                    company_id,
+                    task_id: task,
+                    generation,
+                    confirm: true,
+                },
+            )
+            .await
+        }
         Ask::FromMessage { task, seq, key } => {
-            let made: TaskResult = client.call("bot_chats.make_task", &zerohead_core::BotChatsMakeTaskParams { company_id, task_id: task, seq, key }).await?;
+            let made: TaskResult = client
+                .call(
+                    "bot_chats.make_task",
+                    &zerohead_core::BotChatsMakeTaskParams {
+                        company_id,
+                        task_id: task,
+                        seq,
+                        key,
+                    },
+                )
+                .await?;
             Ok(Got::Task(Box::new(made.task)))
         }
         Ask::OldChats(_) => {
-            let mut list: zerohead_core::StandaloneChatListResult = client.call("standalone_chat.list", &zerohead_core::StandaloneChatListParams {
-                include_archived: Some(true), ..Default::default()
-            }).await?;
-            list.chats.retain(|c| c.company_id.as_ref().is_none_or(|id| *id == company_id));
+            let mut list: zerohead_core::StandaloneChatListResult = client
+                .call(
+                    "standalone_chat.list",
+                    &zerohead_core::StandaloneChatListParams {
+                        include_archived: Some(true),
+                        ..Default::default()
+                    },
+                )
+                .await?;
+            list.chats
+                .retain(|c| c.company_id.as_ref().is_none_or(|id| *id == company_id));
             Ok(Got::OldChats(list.chats))
         }
         Ask::Send(params) => client
@@ -394,12 +481,52 @@ async fn call(client: &RpcClient, company_id: CompanyId, ask: Ask) -> Result<Got
             Ok(Got::Chat(Box::new(stopped.chat)))
         }
         Ask::StopWork(work_id) => {
-            let stopped: BotChatsStopResult = client.call("bot_chats.stop_work", &zerohead_core::BotChatsWorkParams { company_id, work_id }).await?;
+            let stopped: BotChatsStopResult = client
+                .call(
+                    "bot_chats.stop_work",
+                    &zerohead_core::BotChatsWorkParams {
+                        company_id,
+                        work_id,
+                    },
+                )
+                .await?;
             Ok(Got::Chat(Box::new(stopped.chat)))
         }
-        Ask::RetryWork { work, key } => chat(client, "bot_chats.retry_work", &zerohead_core::BotChatsRetryWorkParams { company_id, work_id: work, key }).await,
-        Ask::Dismiss(work_id) => chat(client, "bot_chats.dismiss_result", &zerohead_core::BotChatsWorkParams { company_id, work_id }).await,
-        Ask::AsWork { task, seq } => chat(client, "bot_chats.continue_as_work", &zerohead_core::BotChatsContinueAsWorkParams { company_id, task_id: task, seq }).await,
+        Ask::RetryWork { work, key } => {
+            chat(
+                client,
+                "bot_chats.retry_work",
+                &zerohead_core::BotChatsRetryWorkParams {
+                    company_id,
+                    work_id: work,
+                    key,
+                },
+            )
+            .await
+        }
+        Ask::Dismiss(work_id) => {
+            chat(
+                client,
+                "bot_chats.dismiss_result",
+                &zerohead_core::BotChatsWorkParams {
+                    company_id,
+                    work_id,
+                },
+            )
+            .await
+        }
+        Ask::AsWork { task, seq } => {
+            chat(
+                client,
+                "bot_chats.continue_as_work",
+                &zerohead_core::BotChatsContinueAsWorkParams {
+                    company_id,
+                    task_id: task,
+                    seq,
+                },
+            )
+            .await
+        }
         Ask::StopReply { run, .. } => {
             let _: Empty = client
                 .call(
