@@ -115,6 +115,8 @@ pub enum InboxResult {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum InboxEffect {
     Handled,
+    /// The owner wants to answer this approval (API level 77).
+    Approve(zerohead_core::ApprovalId),
     Calls(Vec<InboxCall>),
 }
 
@@ -675,6 +677,15 @@ impl InboxState {
                         );
                         Some(InboxEffect::Handled)
                     }
+                    InboxItemKind::Approval
+                        if api_level >= crate::handoffs::HANDOFFS_API_LEVEL
+                            && item.approval_id.is_some() =>
+                    {
+                        let id = item.approval_id.clone();
+                        self.latch = Some(key.code);
+                        self.notice = None;
+                        Some(id.map_or(InboxEffect::Handled, InboxEffect::Approve))
+                    }
                     InboxItemKind::BotFile => {
                         self.notice =
                             Some("Open the web app to decide about this agent's file.".into());
@@ -733,8 +744,13 @@ impl InboxState {
 const INBOX_TRACKER_FALLBACK: &str = "Open Approvals to review this update.";
 
 enum ResolvedInboxBody {
-    VerifiedTracker { actor: String, body: String },
+    VerifiedTracker {
+        actor: String,
+        body: String,
+    },
     NeutralFallback(&'static str),
+    /// What a bot wants to send, which no tidying may change.
+    AsWritten(String),
     Ordinary(String),
 }
 
@@ -771,6 +787,11 @@ fn resolve_inbox_body(app: &AppState, item: &InboxItem) -> ResolvedInboxBody {
         {
             return ResolvedInboxBody::Ordinary(approval.details.clone());
         }
+        if app.api_level >= crate::handoffs::HANDOFFS_API_LEVEL
+            && let Some(words) = asked_words(app, approval)
+        {
+            return ResolvedInboxBody::AsWritten(words);
+        }
         if approval.kind == zerohead_core::TRACKER_WRITE_KIND {
             if let Some(req) = crate::trackers::tracker_write_from_approval(approval) {
                 let known = app.company_data.known_agents();
@@ -792,6 +813,26 @@ fn resolve_inbox_body(app: &AppState, item: &InboxItem) -> ResolvedInboxBody {
         return ResolvedInboxBody::NeutralFallback(INBOX_TRACKER_FALLBACK);
     }
     ResolvedInboxBody::Ordinary(item.body.clone())
+}
+
+/// What another bot wants, or who asked for the work it is in. `a` shows every word of it.
+fn asked_words(app: &AppState, approval: &zerohead_core::Approval) -> Option<String> {
+    let known = app.company_data.known_agents();
+    let name = crate::trackers::approval_actor_name(approval, &known);
+    if let Some(wants) = crate::handoffs::wants_to_ask(approval) {
+        return Some(match crate::handoffs::question_settled(approval, &name) {
+            Some(settled) => settled,
+            None => format!("{name} {wants}\nPress a to read all of it and answer."),
+        });
+    }
+    let line = crate::handoffs::asked_line(approval, &name)?;
+    Some(
+        if approval.status == zerohead_core::ApprovalStatus::Pending {
+            format!("{line}\nPress a to see exactly what it is and answer.")
+        } else {
+            line
+        },
+    )
 }
 
 pub fn keybar(app: &AppState) -> String {
@@ -821,6 +862,7 @@ pub fn keybar(app: &AppState) -> String {
             let display_body = match resolve_inbox_body(app, item) {
                 ResolvedInboxBody::VerifiedTracker { body, .. } => body,
                 ResolvedInboxBody::NeutralFallback(msg) => msg.to_owned(),
+                ResolvedInboxBody::AsWritten(words) => words,
                 ResolvedInboxBody::Ordinary(raw) => clean_inbox_text(&raw, &names, false),
             };
             if display_body.trim().is_empty() {
@@ -985,6 +1027,7 @@ pub fn render(frame: &mut Frame, area: Rect, app: &AppState, now_ms: i64, palett
         let (tracker_actor, display_body) = match resolve_inbox_body(app, item) {
             ResolvedInboxBody::VerifiedTracker { actor, body } => (Some(actor), body),
             ResolvedInboxBody::NeutralFallback(msg) => (None, msg.to_owned()),
+            ResolvedInboxBody::AsWritten(words) => (None, words),
             ResolvedInboxBody::Ordinary(raw) => (None, clean_inbox_text(&raw, &names, false)),
         };
         right.push(bold(&clean(&display_title), palette));

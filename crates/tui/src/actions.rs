@@ -181,6 +181,8 @@ pub enum DialogOutcome {
     AcknowledgeFault(BudgetsAcknowledgeFaultParams),
     SetBudget(BudgetsSetParams),
     CreateTask(TasksCreateParams),
+    /// The exact words of a step outside, or whether one bot may ask another (API level 77).
+    Handoffs(crate::handoffs::HandoffsCall),
 }
 
 /// Enter and Space confirm. After a mutating call has been sent, further presses of those
@@ -423,6 +425,8 @@ fn clean_multiline(text: &str) -> String {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ApproveFocus {
+    /// "Show all of it" or "Try again" under the exact words, when there is such a button.
+    Exact,
     Reason,
     Decision,
     Confirm,
@@ -432,16 +436,18 @@ pub enum ApproveFocus {
 impl ApproveFocus {
     fn next(self) -> Self {
         match self {
+            Self::Exact => Self::Reason,
             Self::Reason => Self::Decision,
             Self::Decision => Self::Confirm,
             Self::Confirm => Self::Cancel,
-            Self::Cancel => Self::Reason,
+            Self::Cancel => Self::Exact,
         }
     }
 
     fn prev(self) -> Self {
         match self {
-            Self::Reason => Self::Cancel,
+            Self::Exact => Self::Cancel,
+            Self::Reason => Self::Exact,
             Self::Decision => Self::Reason,
             Self::Confirm => Self::Decision,
             Self::Cancel => Self::Confirm,
@@ -507,6 +513,11 @@ pub struct ApproveDialog {
     pub submitting: bool,
     /// Rows scrolled off the top of the request body. Confirm stays pinned.
     pub body_scroll: u16,
+    /// Set for a step outside in work another bot asked for: Approve waits for its exact words.
+    pub exact: Option<crate::handoffs::Exact>,
+    pub reading: crate::handoffs::Reading,
+    /// Who asked for the work, when nothing goes outside.
+    pub asked_line: Option<String>,
     pub confirm_held: bool,
     /// The approval from `approval.decided`, when it arrived while this dialog was open.
     pub counted: Option<Approval>,
@@ -547,6 +558,9 @@ impl ApproveDialog {
             stale: None,
             submitting: false,
             body_scroll: 0,
+            exact: None,
+            reading: crate::handoffs::Reading::default(),
+            asked_line: None,
             confirm_held: false,
             counted: None,
             verifying: false,
@@ -638,6 +652,9 @@ impl ApproveDialog {
         if key.code == KeyCode::Esc {
             return DialogOutcome::Close;
         }
+        if self.exact.is_some() && self.reading.key(key.code) {
+            return DialogOutcome::None;
+        }
         match key.code {
             KeyCode::PageDown => {
                 self.body_scroll = self.body_scroll.saturating_add(1);
@@ -666,13 +683,28 @@ impl ApproveDialog {
         match key.code {
             KeyCode::Tab | KeyCode::Down => {
                 self.focus = self.focus.next();
+                if self.focus == ApproveFocus::Exact && !self.has_exact_button() {
+                    self.focus = self.focus.next();
+                }
                 DialogOutcome::None
             }
             KeyCode::BackTab | KeyCode::Up => {
                 self.focus = self.focus.prev();
+                if self.focus == ApproveFocus::Exact && !self.has_exact_button() {
+                    self.focus = self.focus.prev();
+                }
                 DialogOutcome::None
             }
             _ => match self.focus {
+                ApproveFocus::Exact => {
+                    if matches!(key.code, KeyCode::Enter | KeyCode::Char(' '))
+                        && let Some(whole) = self.exact.as_mut().and_then(|exact| exact.press())
+                    {
+                        self.error = None;
+                        return self.ask_exact(whole);
+                    }
+                    DialogOutcome::None
+                }
                 ApproveFocus::Reason => {
                     // Enter in Reason intentionally does not submit or jump to Confirm so a held
                     // or repeated Enter from Home can never decide an approval accidentally.
@@ -700,6 +732,18 @@ impl ApproveDialog {
                 }
                 ApproveFocus::Confirm => {
                     if matches!(key.code, KeyCode::Enter | KeyCode::Char(' ')) {
+                        if self.decision == ApprovalDecision::Approved
+                            && self
+                                .exact
+                                .as_ref()
+                                .is_some_and(|exact| !exact.can_be_read())
+                        {
+                            self.error = Some(
+                                "What would be sent is not here yet, so you can’t approve it."
+                                    .into(),
+                            );
+                            return DialogOutcome::None;
+                        }
                         self.submitting = true;
                         self.confirm_held = true;
                         self.error = None;
@@ -723,6 +767,23 @@ impl ApproveDialog {
                 }
             },
         }
+    }
+
+    fn has_exact_button(&self) -> bool {
+        self.exact
+            .as_ref()
+            .is_some_and(|exact| exact.button().is_some())
+    }
+
+    /// Asks for the words that would be sent: the beginning, or with `whole` all of them.
+    pub fn ask_exact(&self, whole: Option<bool>) -> DialogOutcome {
+        DialogOutcome::Handoffs(crate::handoffs::HandoffsCall::Payload(
+            zerohead_core::governance::ApprovalsPayloadParams {
+                company_id: self.company_id.clone(),
+                approval_id: self.approval.id.clone(),
+                whole,
+            },
+        ))
     }
 
     pub fn fail(&mut self, code: Option<ErrorCode>, message: &str) {
@@ -1756,6 +1817,7 @@ impl TaskCreateDialog {
 #[derive(Debug, Clone, PartialEq)]
 pub enum Dialog {
     Approve(Box<ApproveDialog>),
+    Ask(Box<crate::handoffs::AskDialog>),
     AcknowledgeFault(AcknowledgeDialog),
     Budget(BudgetDialog),
     CreateTask(TaskCreateDialog),
@@ -1765,6 +1827,17 @@ impl Dialog {
     pub fn handle_key(&mut self, agents: &[Agent], key: KeyEvent) -> DialogOutcome {
         match self {
             Dialog::Approve(d) => d.handle_key(key),
+            Dialog::Ask(d) => match d.key(key) {
+                crate::handoffs::AskKey::Stay => DialogOutcome::None,
+                crate::handoffs::AskKey::Close => DialogOutcome::Close,
+                crate::handoffs::AskKey::Send(decision) => DialogOutcome::Handoffs(
+                    crate::handoffs::HandoffsCall::Decide(zerohead_core::HandoffsDecideParams {
+                        company_id: d.company_id.clone(),
+                        approval_id: d.approval.id.clone(),
+                        decision,
+                    }),
+                ),
+            },
             Dialog::AcknowledgeFault(d) => d.handle_key(key),
             Dialog::Budget(d) => d.handle_key(key),
             Dialog::CreateTask(d) => d.handle_key(agents, key),

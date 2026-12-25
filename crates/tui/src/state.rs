@@ -485,7 +485,8 @@ pub struct AppState {
     pub inbox: crate::inbox::InboxState,
     pub assistants: crate::assistants::AssistantsState,
     pub chats: crate::chats::Chats,
-    /// What Chats asks for because of an event, a clock or an answer. The loop sends it.
+    /// What Chats asks for because of an event, a clock or an answer, and what a dialog asks for
+    /// as it opens. The loop sends it.
     pub chat_calls: Vec<Call>,
     pub standalone_chat: crate::standalone_chat::StandaloneChatState,
     pub skills: crate::skills::SkillsState,
@@ -697,6 +698,10 @@ pub enum ActionResult {
         result: crate::inbox::InboxResult,
     },
     Chats(Box<crate::chats::Answer>),
+    Handoffs {
+        company_id: CompanyId,
+        result: crate::handoffs::HandoffsResult,
+    },
     Assistants {
         company_id: CompanyId,
         result: crate::assistants::AssistantsResult,
@@ -2924,6 +2929,12 @@ impl AppState {
                     )
                 }
             }
+            ActionResult::Handoffs { company_id, result } => {
+                if !self.same_company(&company_id) {
+                    return ActionPostEffect::None;
+                }
+                self.apply_handoffs(company_id, result)
+            }
             ActionResult::Chats(answer) => {
                 let step = self.with_chats(|chats, facts| chats.apply(*answer, facts));
                 match self.chat_step(step) {
@@ -3545,6 +3556,7 @@ impl AppState {
                     KeyAction::None
                 }
                 DialogOutcome::DecideApproval(params) => KeyAction::DecideApproval(params),
+                DialogOutcome::Handoffs(call) => KeyAction::Calls(vec![Call::Handoffs(call)]),
                 DialogOutcome::VerifyApproval { request_id, params } => {
                     KeyAction::Calls(vec![Call::LoadApproval { request_id, params }])
                 }
@@ -3969,13 +3981,148 @@ impl AppState {
         };
         let known = self.company_data.known_agents();
         let agent_name = crate::trackers::approval_actor_name(&approval, &known);
+        let asks = self.api_level >= crate::handoffs::HANDOFFS_API_LEVEL;
+        // Whether one bot may ask another has three answers, and only its own dialog has them.
+        if let Some(ask) = approval.ask.as_ref().filter(|_| asks) {
+            let adapter = known
+                .iter()
+                .find(|agent| agent.id == ask.bot_id)
+                .map(|agent| agent.adapter);
+            self.dialog = Some(Dialog::Ask(Box::new(crate::handoffs::AskDialog::new(
+                company_id, approval, agent_name, adapter,
+            ))));
+            return;
+        }
         let task = approval
             .task_id
             .as_ref()
             .and_then(|tid| self.company_data.tasks.iter().find(|t| &t.id == tid));
-        self.dialog = Some(Dialog::Approve(Box::new(ApproveDialog::new(
-            company_id, approval, agent_name, task,
-        ))));
+        let mut dialog = ApproveDialog::new(company_id, approval, agent_name, task);
+        if asks && crate::handoffs::is_asked_outside(&dialog.approval) {
+            dialog.exact = Some(crate::handoffs::Exact::loading());
+            if let DialogOutcome::Handoffs(call) = dialog.ask_exact(None) {
+                self.chat_calls.push(Call::Handoffs(call));
+            }
+        } else if asks {
+            dialog.asked_line = crate::handoffs::asked_line(&dialog.approval, &dialog.agent_name);
+        }
+        self.dialog = Some(Dialog::Approve(Box::new(dialog)));
+    }
+
+    /// The answer about a request between bots, or the exact words of one.
+    fn apply_handoffs(
+        &mut self,
+        company_id: CompanyId,
+        result: crate::handoffs::HandoffsResult,
+    ) -> ActionPostEffect {
+        use crate::handoffs::{HandoffsCall, HandoffsResult};
+        match result {
+            HandoffsResult::Payload {
+                approval_id,
+                result,
+            } => {
+                if let Some(Dialog::Approve(dialog)) = self.dialog.as_mut()
+                    && dialog.approval.id == approval_id
+                    && let Some(exact) = dialog.exact.as_mut()
+                {
+                    exact.arrived(result);
+                }
+            }
+            HandoffsResult::Decided {
+                approval_id,
+                result,
+            } => match *result {
+                Ok(done) => {
+                    let known = self.company_data.known_agents();
+                    let asker = crate::trackers::approval_actor_name(&done.approval, &known);
+                    let words = crate::handoffs::question_settled(&done.approval, &asker);
+                    if matches!(&self.dialog, Some(Dialog::Ask(d)) if d.approval.id == approval_id)
+                    {
+                        self.dialog = None;
+                    }
+                    if self.screen == Screen::Chats {
+                        self.chats.said.clone_from(&words);
+                    } else if self.screen == Screen::Inbox {
+                        self.inbox.notice.clone_from(&words);
+                    }
+                    self.chats.hear_approval(&done.approval);
+                    self.note_decided(done.approval);
+                    self.status_notice = words;
+                    self.clamp_selected_need();
+                }
+                Err((code, message)) => {
+                    if let Some(Dialog::Ask(dialog)) = self.dialog.as_mut()
+                        && dialog.approval.id == approval_id
+                    {
+                        dialog.fail(&message);
+                        // Answered in another place. What it became is what he should see.
+                        if matches!(code, Some(ErrorCode::Conflict | ErrorCode::NotFound)) {
+                            return ActionPostEffect::Calls(vec![Call::Handoffs(
+                                HandoffsCall::Find {
+                                    params: zerohead_core::governance::ApprovalsGetParams {
+                                        company_id,
+                                        approval_id,
+                                    },
+                                    open: false,
+                                },
+                            )]);
+                        }
+                    }
+                }
+            },
+            HandoffsResult::Found { open, result } => match *result {
+                Ok(approval) => {
+                    if let Some(Dialog::Ask(dialog)) = self.dialog.as_mut() {
+                        dialog.refresh(&approval);
+                    }
+                    if approval.status != ApprovalStatus::Pending {
+                        self.note_decided(approval);
+                        if open {
+                            self.inbox.notice = Some("This was answered already.".into());
+                        }
+                    } else if open && self.dialog.is_none() && self.screen == Screen::Inbox {
+                        if crate::handoffs::is_about_asking(&approval) {
+                            self.open_approve_for(approval);
+                        } else {
+                            self.inbox.notice = Some("Open Approvals to answer this.".into());
+                        }
+                    }
+                }
+                Err((_, message)) if open => self.inbox.error = Some(message),
+                Err(_) => {}
+            },
+        }
+        ActionPostEffect::None
+    }
+
+    /// Enter on an approval in the Inbox.
+    fn answer_from_inbox(&mut self, id: zerohead_core::ApprovalId) -> KeyAction {
+        let known = self
+            .company_data
+            .approvals
+            .iter()
+            .find(|approval| approval.id == id)
+            .cloned();
+        match known {
+            Some(approval) if crate::handoffs::is_about_asking(&approval) => {
+                self.open_approve_for(approval);
+                KeyAction::None
+            }
+            // Every other approval is answered under Approvals, as before.
+            Some(_) => KeyAction::None,
+            None => {
+                let Some(company_id) = self.active_company_id.clone() else {
+                    return KeyAction::None;
+                };
+                KeyAction::Calls(vec![Call::Handoffs(crate::handoffs::HandoffsCall::Find {
+                    params: zerohead_core::governance::ApprovalsGetParams {
+                        company_id,
+                        approval_id: id,
+                    },
+                    open: true,
+                })])
+            }
+        }
     }
 
     fn open_approve_dialog(&mut self) {
@@ -5039,6 +5186,7 @@ impl AppState {
         }
         Some(match effect {
             crate::inbox::InboxEffect::Handled => KeyAction::None,
+            crate::inbox::InboxEffect::Approve(id) => self.answer_from_inbox(id),
             crate::inbox::InboxEffect::Calls(calls) => calls_action(
                 calls
                     .into_iter()
@@ -5559,6 +5707,7 @@ impl AppState {
             harnesses: self.harnesses.as_deref().unwrap_or(&[]),
             catalogs: &self.model_catalogs,
             run_logs: &self.company_data.run_logs,
+            company: &self.company_data,
             connected: self.connection == ConnectionStatus::Connected,
             clock: crate::chats::Clock {
                 now,
@@ -5632,6 +5781,10 @@ impl AppState {
             return;
         }
         let shown = self.screen == Screen::Chats;
+        if self.api_level >= crate::handoffs::HANDOFFS_API_LEVEL {
+            let asks = self.chats.hear_asked(event, shown);
+            self.ask_chats(asks);
+        }
         let asks = match event {
             Event::BotChatDelta {
                 task_id,
@@ -5805,6 +5958,16 @@ impl AppState {
             Some(Outside::Spending) => self.go_screen(Screen::Spending),
             Some(Outside::AgentTools) => self.go_settings(crate::settings::Section::Tools),
             Some(Outside::OpenRouter) => self.go_settings(crate::settings::Section::OpenRouter),
+            Some(Outside::Handoffs) => self.go_settings(crate::settings::Section::Handoffs),
+            Some(Outside::Logs(runs)) => {
+                if let Some(company_id) = self.active_company_id.clone() {
+                    calls.extend(runs.into_iter().map(|run_id| Call::LoadRunLog {
+                        company_id: company_id.clone(),
+                        run_id,
+                    }));
+                }
+                KeyAction::None
+            }
             Some(Outside::Log(run_id)) => {
                 if let Some(company_id) = self.active_company_id.clone() {
                     calls.push(Call::LoadRunLog { company_id, run_id });
@@ -7112,6 +7275,7 @@ impl AppState {
             self.settings.browser_policy.clear();
             self.settings.trackers.clear();
             self.settings.tracker_notice = None;
+            self.settings.handoffs = crate::handoffs::Rules::default();
         }
     }
 
@@ -7132,6 +7296,7 @@ impl AppState {
             self.settings.browser_policy.clear();
             self.settings.trackers.clear();
             self.settings.tracker_notice = None;
+            self.settings.handoffs = crate::handoffs::Rules::default();
         }
     }
 
@@ -7330,6 +7495,13 @@ impl AppState {
             self.own_connect_device_id.as_deref(),
             zerohead_core::now_ms(),
         );
+        if self.settings.section == crate::settings::Section::Handoffs {
+            self.settings.handoffs.names = self
+                .company_data
+                .known()
+                .map(|agent| (agent.id.clone(), agent.name.clone()))
+                .collect();
+        }
         let effect = self.settings.on_key(key, &view)?;
         Some(self.map_settings(effect))
     }
@@ -7389,8 +7561,12 @@ impl AppState {
             return;
         };
         self.open_approve_for(approval);
-        if reject && let Some(Dialog::Approve(dialog)) = self.dialog.as_mut() {
-            dialog.decision = ApprovalDecision::Rejected;
+        match self.dialog.as_mut() {
+            Some(Dialog::Approve(dialog)) if reject => {
+                dialog.decision = ApprovalDecision::Rejected;
+            }
+            Some(Dialog::Ask(dialog)) if reject => dialog.choose_no(),
+            _ => {}
         }
     }
 
@@ -7658,6 +7834,9 @@ impl AppState {
                 {
                     dialog.note_counted(approval);
                 }
+                if let Some(Dialog::Ask(dialog)) = self.dialog.as_mut() {
+                    dialog.refresh(approval);
+                }
                 if approval.status == ApprovalStatus::Pending {
                     upsert_by_id(
                         &mut self.company_data.approvals,
@@ -7809,12 +7988,42 @@ impl AppState {
                     EventSideEffect::RefreshCompanyAndCalls(calls)
                 }
             }
+            Event::HandoffsSettingsChanged { revision } => self.rules_changed(*revision),
             Event::FallbackChanged { cooldowns } => {
                 self.spending.cooldowns = cooldowns.clone();
                 EventSideEffect::None
             }
             _ => EventSideEffect::None,
         }
+    }
+
+    /// Who may ask whom changed on another device, or results that waited went back.
+    fn rules_changed(&mut self, revision: i64) -> EventSideEffect {
+        let rules = &mut self.settings.handoffs;
+        if self.api_level < crate::handoffs::HANDOFFS_API_LEVEL || !rules.load.asked {
+            return EventSideEffect::None;
+        }
+        // His own change is answered by itself, and the number of results moves without a new one.
+        if rules.busy
+            || rules
+                .load
+                .data
+                .as_ref()
+                .is_some_and(|now| now.revision > revision)
+        {
+            return EventSideEffect::None;
+        }
+        if self.screen != Screen::Settings
+            || self.settings.section != crate::settings::Section::Handoffs
+        {
+            rules.load.asked = false;
+            return EventSideEffect::None;
+        }
+        self.settings
+            .rules_open()
+            .map_or(EventSideEffect::None, |call| {
+                EventSideEffect::Calls(vec![Call::Settings(call)])
+            })
     }
 
     /// `composio.status` came (an answer or `composio.changed`) while New connector is open:

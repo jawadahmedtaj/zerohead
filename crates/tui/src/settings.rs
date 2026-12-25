@@ -465,6 +465,8 @@ pub enum SettingsCall {
     },
     /// `operator.config_get` (API level 65).
     LoadOperator,
+    /// `handoffs.settings`, `handoffs.configure` and `handoffs.revoke` (API level 77).
+    Handoffs(crate::handoffs::RulesCall),
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -550,6 +552,7 @@ pub enum SettingsResult {
     },
     TrackerTested(Result<String, String>),
     Operator(Result<Box<OperatorConfigView>, String>),
+    Handoffs(Box<crate::handoffs::RulesResult>),
 }
 
 #[derive(Debug, Clone)]
@@ -848,6 +851,9 @@ pub async fn execute(client: &RpcClient, call: SettingsCall) -> SettingsResult {
                 .map(Box::new)
                 .map_err(words),
         ),
+        SettingsCall::Handoffs(call) => {
+            SettingsResult::Handoffs(Box::new(crate::handoffs::execute_rules(client, call).await))
+        }
         SettingsCall::InstallTool { harness, command } => tool(
             harness,
             ToolAction::Install,
@@ -977,6 +983,7 @@ pub enum Section {
     Browser,
     Trackers,
     Operator,
+    Handoffs,
 }
 
 impl Section {
@@ -996,13 +1003,14 @@ impl Section {
             Section::Browser => "Managed browser",
             Section::Trackers => "Project trackers",
             Section::Operator => "Operator",
+            Section::Handoffs => "Agents that ask each other",
         }
     }
 
     pub fn group(self) -> SettingsGroup {
         match self {
             Section::Overview | Section::Updates => SettingsGroup::General,
-            Section::Export => SettingsGroup::Company,
+            Section::Export | Section::Handoffs => SettingsGroup::Company,
             Section::Tools
             | Section::Operator
             | Section::Browser
@@ -1037,7 +1045,7 @@ impl<T> Default for Load<T> {
 }
 
 impl<T> Load<T> {
-    fn begin(&mut self) {
+    pub(crate) fn begin(&mut self) {
         self.loading = true;
         self.asked = true;
         self.error = None;
@@ -1047,7 +1055,7 @@ impl<T> Load<T> {
         *self = Self::default();
     }
 
-    fn done(&mut self, result: Result<T, String>, what: &str) {
+    pub(crate) fn done(&mut self, result: Result<T, String>, what: &str) {
         self.loading = false;
         match result {
             Ok(data) => {
@@ -1106,6 +1114,8 @@ pub enum ConfirmKind {
     ResetBrowserProfile {
         company_id: CompanyId,
     },
+    /// Two agents that may always ask each other, in one direction.
+    RemovePair(zerohead_core::HandoffsRevokeParams),
 }
 
 #[derive(Debug, Clone)]
@@ -1203,6 +1213,8 @@ pub struct Settings {
     pub operator: Load<OperatorConfigView>,
     /// Maximum vertical scroll offset computed by the last `Section::Operator` render.
     pub operator_max_scroll: std::cell::Cell<usize>,
+    /// `handoffs.settings` for the active company (`export_company`, API level 77).
+    pub handoffs: crate::handoffs::Rules,
 }
 
 impl Default for Settings {
@@ -1245,6 +1257,7 @@ impl Default for Settings {
             tracker_notice: None,
             operator: Load::default(),
             operator_max_scroll: std::cell::Cell::new(usize::MAX),
+            handoffs: crate::handoffs::Rules::default(),
         }
     }
 }
@@ -1260,6 +1273,9 @@ pub fn overview_rows(view: &SettingsView<'_>) -> Vec<(Section, char)> {
     // Company
     if view.api_level >= crate::actions::TEMPLATES_API_LEVEL {
         rows.push((Section::Export, 'b'));
+    }
+    if view.api_level >= crate::handoffs::HANDOFFS_API_LEVEL {
+        rows.push((Section::Handoffs, 'h'));
     }
     // Tools & integrations
     if view.api_level >= HARNESS_API_LEVEL {
@@ -1411,7 +1427,15 @@ impl Settings {
 
     /// What a section asks for when it opens, once.
     pub fn open_calls(&mut self, section: Section, view: &SettingsView<'_>) -> Vec<SettingsCall> {
-        self.open_calls_for(
+        let rules = if section == Section::Handoffs
+            && view.api_level >= crate::handoffs::HANDOFFS_API_LEVEL
+            && !self.handoffs.load.asked
+        {
+            self.rules_open()
+        } else {
+            None
+        };
+        let mut calls = self.open_calls_for(
             section,
             view.api_level >= HARNESS_API_LEVEL,
             view.api_level >= UPDATE_API_LEVEL,
@@ -1423,7 +1447,9 @@ impl Settings {
             view.api_level >= MANAGED_BROWSER_API_LEVEL,
             view.api_level >= TRACKERS_API_LEVEL,
             view.api_level >= OPERATOR_API_LEVEL,
-        )
+        );
+        calls.extend(rules);
+        calls
     }
 
     /// Asks again for the devices and the Connect status of the section on show, never the tools.
@@ -1562,6 +1588,8 @@ impl Settings {
         self.browser_policy.asked = false;
         self.trackers.asked = false;
         self.operator.asked = false;
+        self.handoffs.load.asked = false;
+        self.handoffs.note = None;
         self.export_preview.clear();
         self.open_calls(self.section, view)
     }
@@ -2113,6 +2141,9 @@ impl Settings {
                 self.operator
                     .done(result.map(|boxed| *boxed), "operator settings");
             }
+            SettingsResult::Handoffs(answer) => {
+                applied.calls.extend(self.rules_answer(*answer));
+            }
         }
         applied
     }
@@ -2157,14 +2188,14 @@ impl Settings {
         }
     }
 
-    fn close_overlay(&mut self) {
+    pub(crate) fn close_overlay(&mut self) {
         if let Some(Overlay::Form(form)) = self.overlay.as_mut() {
             form.wipe();
         }
         self.overlay = None;
     }
 
-    fn fail_overlay(&mut self, message: &str) {
+    pub(crate) fn fail_overlay(&mut self, message: &str) {
         match self.overlay.as_mut() {
             Some(Overlay::Confirm(confirm)) => confirm.fail(message),
             Some(Overlay::Form(form)) => form.fail(message, false),
@@ -2256,6 +2287,7 @@ impl Settings {
             (Section::Browser, _) => self.browser_key(key, view),
             (Section::Trackers, _) => self.trackers_key(key, view),
             (Section::Operator, _) => self.operator_key(key),
+            (Section::Handoffs, _) => self.rules_key(key.code),
         }
     }
 
@@ -2290,7 +2322,7 @@ impl Settings {
         }
     }
 
-    fn walk(&mut self, key: KeyCode, len: usize) -> bool {
+    pub(crate) fn walk(&mut self, key: KeyCode, len: usize) -> bool {
         match key {
             KeyCode::Char('j') | KeyCode::Down => {
                 self.index = (self.index + 1).min(len.saturating_sub(1));
@@ -3311,6 +3343,13 @@ impl Settings {
                             self.browser_busy = true;
                             SettingsEffect::Calls(vec![SettingsCall::ResetBrowserProfile(
                                 company_id.clone(),
+                            )])
+                        }
+                        ConfirmKind::RemovePair(params) => {
+                            self.handoffs.busy = true;
+                            self.handoffs.note = None;
+                            SettingsEffect::Calls(vec![SettingsCall::Handoffs(
+                                crate::handoffs::RulesCall::Remove(params.clone()),
                             )])
                         }
                     };

@@ -5,6 +5,8 @@
 //! The computer sends IDs and numbers when something changed. Chats then asks for that bot alone,
 //! and an open conversation for its newest entries. Only the visibility notice is renewed.
 
+mod asked;
+mod asked_words;
 mod calls;
 mod edit;
 mod forms;
@@ -35,6 +37,7 @@ pub(crate) use forms::Over;
 use render::{ItemId, Laid};
 pub use render::{keybar, render};
 pub use words::Clock;
+pub(crate) use words::grouped;
 use words::{Hold, THREADS_SHOWN};
 
 pub const BOT_CHATS_API_LEVEL: u32 = zerohead_core::BOT_CHATS_API_LEVEL;
@@ -54,6 +57,8 @@ pub struct Facts<'a> {
     pub agents: &'a [Agent],
     pub catalogs: &'a crate::models::ModelCatalogs,
     pub run_logs: &'a HashMap<RunId, Vec<RunLogEntry>>,
+    /// The names of agents, archived and deleted ones included.
+    pub company: &'a crate::state::CompanyData,
     pub connected: bool,
     pub clock: Clock<'a>,
 }
@@ -64,6 +69,18 @@ impl Facts<'_> {
     }
     fn parity(&self) -> bool {
         self.api_level >= zerohead_core::CHAT_PARITY_API_LEVEL
+    }
+    fn handoffs(&self) -> bool {
+        self.api_level >= crate::handoffs::HANDOFFS_API_LEVEL
+    }
+    fn name(&self, id: &AgentId) -> String {
+        self.company
+            .known()
+            .find(|agent| &agent.id == id)
+            .map_or_else(
+                || "Another bot".into(),
+                |agent| crate::memory_ui::clean(&agent.name),
+            )
     }
 }
 
@@ -111,8 +128,12 @@ pub enum Outside {
     Spending,
     AgentTools,
     OpenRouter,
+    /// Settings: who may ask whom.
+    Handoffs,
     /// The log of a reply, to say what the bot did.
     Log(RunId),
+    /// The same for all runs of what one bot asked another.
+    Logs(Vec<RunId>),
     /// Today's overlays for cards and files.
     Cards,
     Files,
@@ -383,6 +404,8 @@ pub struct Chats {
     pub find: Option<Find>,
     pub archived: Option<Archived>,
     pub open: Option<Open>,
+    /// What one bot asked another, opened over the chat. The last one is on the screen.
+    asked: Vec<asked::Page>,
     /// Where Esc leads from an opened thread.
     back: Vec<(AgentId, Option<TaskId>, Option<i64>)>,
     drafts: HashMap<TaskId, Draft>,
@@ -420,6 +443,7 @@ impl Default for Chats {
             find: None,
             archived: None,
             open: None,
+            asked: Vec::new(),
             back: Vec::new(),
             drafts: HashMap::new(),
             out: Vec::new(),
@@ -507,6 +531,7 @@ impl Chats {
         }
         let mut asks = self.ask_list();
         asks.extend(self.ask_newest_if_stale());
+        asks.extend(self.ask_page_if_stale());
         asks
     }
 
@@ -531,6 +556,8 @@ impl Chats {
         if let Some(archived) = &self.archived {
             asks.push(Ask::Archived(archived.agent.clone()));
         }
+        self.lost_pages();
+        asks.extend(self.ask_page_if_stale());
         asks
     }
 
@@ -635,6 +662,7 @@ impl Chats {
         self.busy = false;
         self.saving_options = None;
         self.stale_all = true;
+        self.lost_pages();
         if let Some(open) = self.open.as_mut() {
             open.asking_newest = false;
             open.asking_older = false;
@@ -791,6 +819,7 @@ impl Chats {
     fn leave_chat(&mut self) -> Vec<Ask> {
         let asks = self.poll();
         self.open = None;
+        self.asked.clear();
         self.writing = false;
         self.sent_by_enter = false;
         self.over = None;
@@ -1204,6 +1233,8 @@ impl Chats {
             // The line above the message box offers it already.
             .filter(|ask| !(limit && ask.kind == zerohead_core::InboxItemKind::RunLimit))
             .filter(|ask| ask.kind.needs_answer())
+            // Another bot's question stands on the line that says it was asked.
+            .filter(|ask| !self.is_on_a_line(ask))
             .collect()
     }
 
@@ -1354,6 +1385,24 @@ impl Chats {
             (Ask::Approval(_), Got::Approval(approval)) => {
                 self.busy = false;
                 Step::go(Outside::Approve(approval))
+            }
+            (Ask::Handoff { id, stop: true }, Got::Handoff(view)) => {
+                self.busy = false;
+                self.ask_to_stop(&id, Some(&view), facts);
+                Step::default()
+            }
+            (Ask::Handoff { id, .. }, Got::Handoff(view)) => self.page_came(&id, *view, facts),
+            (Ask::StopAsk(_), Got::Asked(ask)) => {
+                self.busy = false;
+                self.over = None;
+                self.put_ask(&ask);
+                self.said = Some(format!("{}’s work is stopped.", facts.name(&ask.bot)));
+                Step::asks(self.ask_page_if_stale())
+            }
+            (Ask::Need { bot, .. }, Got::Need(item)) => {
+                self.busy = false;
+                self.need_came(item.as_deref(), &facts.name(&bot));
+                Step::default()
             }
             (Ask::Read { task, .. }, Got::Read(read)) => {
                 if let Some(chat) = self
@@ -1705,6 +1754,25 @@ impl Chats {
                     });
                 } else {
                     self.trouble = Some(words);
+                }
+            }
+            Ask::Handoff { id, stop: false } => {
+                self.page_failed(
+                    &id,
+                    if trouble.code == Some(ErrorCode::NotFound) {
+                        "This work is not there any more.".into()
+                    } else {
+                        words
+                    },
+                );
+            }
+            // The question comes all the same, with what its line knows.
+            Ask::Handoff { id, .. } => {
+                self.busy = false;
+                if trouble.code == Some(ErrorCode::NotFound) || trouble.is_lost() {
+                    self.trouble = Some(words);
+                } else {
+                    self.ask_to_stop(&id, None, facts);
                 }
             }
             // It is told again with the next message that is read.
