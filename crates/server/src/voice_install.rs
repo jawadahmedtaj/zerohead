@@ -13,6 +13,7 @@ use std::fs::File;
 use std::io::{Read as _, Write as _};
 use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender};
 use std::time::{Duration, Instant};
 
 use flate2::read::GzDecoder;
@@ -733,42 +734,32 @@ pub(crate) fn find_release_asset(
 ) -> Result<(String, Option<u64>), InstallFailure> {
     validate_download_url(releases_url, allow_insecure_http)
         .map_err(|m| InstallFailure::failed(m, None))?;
-    let agent = build_install_agent(Duration::from_secs(30), allow_insecure_http, 5);
-    let _guard = watch_http_cancel(&agent, cancel);
-    let mut resp = agent
-        .get(releases_url)
-        .header("Accept", "application/vnd.github+json")
-        .header(
-            "User-Agent",
-            concat!("zerohead/", env!("CARGO_PKG_VERSION")),
-        )
-        .call()
-        .map_err(|e| {
-            if cancel.is_cancelled() {
-                InstallFailure::cancelled()
-            } else {
-                InstallFailure::failed(format!("Could not query whisper.cpp releases: {e}"), None)
-            }
-        })?;
-    let status = resp.status().as_u16();
+    let fetch = Fetch::start(
+        releases_url,
+        Some("application/vnd.github+json"),
+        Duration::from_secs(30),
+        allow_insecure_http,
+        cancel,
+    )?;
+    let (status, _) = fetch
+        .head()
+        .map_err(|e| e.into_failure("Could not query whisper.cpp releases"))?;
     if !(200..300).contains(&status) {
         return Err(InstallFailure::failed(
             format!("GitHub Releases returned HTTP {status}."),
             None,
         ));
     }
-    let mut reader = resp
-        .body_mut()
-        .as_reader()
-        .take(MAX_RELEASES_JSON_BYTES + 1);
     let mut buf = Vec::new();
-    reader.read_to_end(&mut buf).map_err(|e| {
-        if cancel.is_cancelled() {
-            InstallFailure::cancelled()
-        } else {
-            InstallFailure::failed(format!("Could not read releases response: {e}"), None)
+    while let Some(bytes) = fetch
+        .bytes()
+        .map_err(|e| e.into_failure("Could not read releases response"))?
+    {
+        buf.extend_from_slice(&bytes);
+        if buf.len() as u64 > MAX_RELEASES_JSON_BYTES {
+            break;
         }
-    })?;
+    }
     if buf.len() as u64 > MAX_RELEASES_JSON_BYTES {
         return Err(InstallFailure::failed(
             "GitHub Releases response exceeded size limit.",
@@ -833,34 +824,16 @@ fn download_file_with_progress(
     cancel: &CancellationToken,
     on_progress: impl Fn(u64, Option<u64>, Option<u8>),
 ) -> Result<(), InstallFailure> {
-    let agent = build_install_agent(timeout, allow_insecure_http, 5);
-    let _guard = watch_http_cancel(&agent, cancel);
-    let mut resp = agent
-        .get(url)
-        .header(
-            "User-Agent",
-            concat!("zerohead/", env!("CARGO_PKG_VERSION")),
-        )
-        .call()
-        .map_err(|e| {
-            if cancel.is_cancelled() {
-                InstallFailure::cancelled()
-            } else {
-                InstallFailure::failed(format!("Download failed: {e}"), None)
-            }
-        })?;
-    let status = resp.status().as_u16();
+    let fetch = Fetch::start(url, None, timeout, allow_insecure_http, cancel)?;
+    let (status, header_len) = fetch
+        .head()
+        .map_err(|e| e.into_failure("Download failed"))?;
     if !(200..300).contains(&status) {
         return Err(InstallFailure::failed(
             format!("Download returned HTTP {status}."),
             None,
         ));
     }
-    let header_len = resp
-        .headers()
-        .get("content-length")
-        .and_then(|v| v.to_str().ok())
-        .and_then(|s| s.trim().parse::<u64>().ok());
     if let Some(len) = header_len
         && len > max_bytes
     {
@@ -873,34 +846,22 @@ fn download_file_with_progress(
 
     let mut file =
         open_private_file(dest).map_err(|e| InstallFailure::failed(e.to_string(), None))?;
-    let mut reader = resp.body_mut().as_reader();
-    let mut buf = [0u8; 64 * 1024];
     let mut downloaded: u64 = 0;
     let mut last_emit = Instant::now();
     let mut last_pct: Option<u8> = Some(0);
 
-    loop {
-        if cancel.is_cancelled() {
-            return Err(InstallFailure::cancelled());
-        }
-        let n = reader.read(&mut buf).map_err(|e| {
-            if cancel.is_cancelled() {
-                InstallFailure::cancelled()
-            } else {
-                InstallFailure::failed(format!("Download interrupted: {e}"), None)
-            }
-        })?;
-        if n == 0 {
-            break;
-        }
-        downloaded = downloaded.saturating_add(n as u64);
+    while let Some(bytes) = fetch
+        .bytes()
+        .map_err(|e| e.into_failure("Download interrupted"))?
+    {
+        downloaded = downloaded.saturating_add(bytes.len() as u64);
         if downloaded > max_bytes {
             return Err(InstallFailure::failed(
                 "Download exceeded safety size limit.",
                 None,
             ));
         }
-        file.write_all(&buf[..n])
+        file.write_all(&bytes)
             .map_err(|e| InstallFailure::failed(format!("Could not write download: {e}"), None))?;
 
         let pct = total.map(|t| ((downloaded.saturating_mul(100)) / t).min(100) as u8);
@@ -1179,6 +1140,138 @@ fn set_executable_if_unix(path: &Path) -> Result<(), String> {
 #[cfg(not(unix))]
 fn set_executable_if_unix(_path: &Path) -> Result<(), String> {
     Ok(())
+}
+
+/// Why a [`Fetch`] gave no answer.
+enum FetchError {
+    Cancelled,
+    Failed(String),
+}
+
+impl FetchError {
+    fn into_failure(self, what: &str) -> InstallFailure {
+        match self {
+            Self::Cancelled => InstallFailure::cancelled(),
+            Self::Failed(why) => InstallFailure::failed(format!("{what}: {why}"), None),
+        }
+    }
+}
+
+enum Piece {
+    Head { status: u16, length: Option<u64> },
+    Bytes(Vec<u8>),
+    End,
+}
+
+/// One GET, read on a thread of its own: closing the socket does not wake a read that waits on
+/// Windows, and the owner who cancels must not wait for the other side. A thread left behind ends
+/// when its read returns, at the latest after `timeout`.
+struct Fetch {
+    pieces: Receiver<Result<Piece, String>>,
+    /// Cancelled with the caller's token, and when this is dropped.
+    stop: CancellationToken,
+}
+
+impl Drop for Fetch {
+    fn drop(&mut self) {
+        self.stop.cancel();
+    }
+}
+
+impl Fetch {
+    fn start(
+        url: &str,
+        accept: Option<&'static str>,
+        timeout: Duration,
+        allow_insecure_http: bool,
+        cancel: &CancellationToken,
+    ) -> Result<Self, InstallFailure> {
+        let (send, pieces) = std::sync::mpsc::sync_channel(4);
+        let stop = cancel.child_token();
+        let (url, stopped) = (url.to_owned(), stop.clone());
+        std::thread::Builder::new()
+            .name("voice-download".into())
+            .spawn(move || {
+                let agent = build_install_agent(timeout, allow_insecure_http, 5);
+                let _guard = watch_http_cancel(&agent, &stopped);
+                if let Err(why) = Self::read(&agent, &url, accept, &send) {
+                    let _ = send.send(Err(why));
+                }
+            })
+            .map_err(|e| InstallFailure::failed(format!("Download could not start: {e}"), None))?;
+        Ok(Self { pieces, stop })
+    }
+
+    /// Sends every piece of the answer, and stops when nobody listens any more.
+    fn read(
+        agent: &ureq::Agent,
+        url: &str,
+        accept: Option<&str>,
+        send: &SyncSender<Result<Piece, String>>,
+    ) -> Result<(), String> {
+        let mut request = agent.get(url).header(
+            "User-Agent",
+            concat!("zerohead/", env!("CARGO_PKG_VERSION")),
+        );
+        if let Some(accept) = accept {
+            request = request.header("Accept", accept);
+        }
+        let mut resp = request.call().map_err(|e| e.to_string())?;
+        let length = resp
+            .headers()
+            .get("content-length")
+            .and_then(|v| v.to_str().ok())
+            .and_then(|s| s.trim().parse::<u64>().ok());
+        let status = resp.status().as_u16();
+        if send.send(Ok(Piece::Head { status, length })).is_err() {
+            return Ok(());
+        }
+        let mut reader = resp.body_mut().as_reader();
+        let mut buf = vec![0u8; 64 * 1024];
+        loop {
+            let n = reader.read(&mut buf).map_err(|e| e.to_string())?;
+            let piece = if n == 0 {
+                Piece::End
+            } else {
+                Piece::Bytes(buf[..n].to_vec())
+            };
+            if send.send(Ok(piece)).is_err() || n == 0 {
+                return Ok(());
+            }
+        }
+    }
+
+    fn next(&self) -> Result<Piece, FetchError> {
+        loop {
+            let piece = self.pieces.recv_timeout(Duration::from_millis(25));
+            if self.stop.is_cancelled() {
+                return Err(FetchError::Cancelled);
+            }
+            match piece {
+                Ok(piece) => return piece.map_err(FetchError::Failed),
+                Err(RecvTimeoutError::Timeout) => {}
+                Err(RecvTimeoutError::Disconnected) => {
+                    return Err(FetchError::Failed("it stopped".into()));
+                }
+            }
+        }
+    }
+
+    /// The status and the announced length. Comes before [`Self::bytes`].
+    fn head(&self) -> Result<(u16, Option<u64>), FetchError> {
+        match self.next()? {
+            Piece::Head { status, length } => Ok((status, length)),
+            Piece::Bytes(_) | Piece::End => Err(FetchError::Failed("no answer".into())),
+        }
+    }
+
+    /// The next bytes, or `None` at the end.
+    fn bytes(&self) -> Result<Option<Vec<u8>>, FetchError> {
+        match self.next()? {
+            Piece::Bytes(bytes) => Ok(Some(bytes)),
+            Piece::Head { .. } | Piece::End => Ok(None),
+        }
+    }
 }
 
 fn build_install_agent(

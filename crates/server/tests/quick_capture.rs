@@ -493,7 +493,8 @@ async fn voice_install_model_download_reports_progress_prevents_overlap_and_canc
                         "HTTP/1.1 200 OK\r\nContent-Length: 100000\r\nConnection: close\r\n\r\n";
                     let _ = socket.write_all(hdr.as_bytes()).await;
                     let _ = socket.write_all(b"lmgg\x00\x00\x00\x00").await;
-                    tokio::time::sleep(Duration::from_secs(30)).await;
+                    // Longer than the test waits, so only the cancel can end the download.
+                    tokio::time::sleep(Duration::from_secs(300)).await;
                 } else {
                     let body = b"lmgg\x99\xca\x00\x00\x01\x02\x03\x04\x05\x06\x07\x08";
                     let hdr = format!(
