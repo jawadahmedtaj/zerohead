@@ -1121,7 +1121,7 @@ mod tests {
     fn helper_that_succeeds(home: PathBuf, answering: Answering) -> impl Fn() + Send + Sync {
         move || {
             use zerohead_store::{HelperOutcome, write_update_outcome};
-            std::thread::sleep(std::time::Duration::from_millis(150));
+            std::thread::sleep(std::time::Duration::from_millis(500));
             let trial = UpdatePhase::Trial {
                 version: "0.2.0".into(),
             };
@@ -1137,7 +1137,7 @@ mod tests {
                 .unwrap();
             };
             phase(&trial, None);
-            std::thread::sleep(std::time::Duration::from_millis(150));
+            std::thread::sleep(std::time::Duration::from_millis(500));
             *answering.lock().unwrap() = Some("0.2.0".into());
             let done = UpdatePhase::Done {
                 version: "0.2.0".into(),
@@ -1149,6 +1149,12 @@ mod tests {
     #[test]
     fn a_running_service_is_asked_and_followed_through_the_restart_to_the_new_version() {
         let fixture = Fixture::new(Some(Release::good("0.2.0")));
+        // Long enough that the command, which looks every 20 ms, sees the step on a busy machine.
+        let file = crate::update_common::file_name("0.2.0");
+        fixture.server.behave(
+            &format!("releases/0.2.0/{file}"),
+            Behaviour::Slow(std::time::Duration::from_secs(1)),
+        );
         let rt = tokio::runtime::Runtime::new().unwrap();
         let server = serve(
             &fixture,

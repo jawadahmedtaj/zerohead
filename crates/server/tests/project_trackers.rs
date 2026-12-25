@@ -128,6 +128,8 @@ impl Fixture {
             .server
             .engine()
             .point_trackers_at(listener.local_addr().unwrap());
+        // Each test asks for its syncs itself. The one about deliveries turns this on again.
+        server.server.engine().pause_tracker_checks(true);
         tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
         let mut client = server.client().await;
         let company: CompanyId = serde_json::from_value(
@@ -424,6 +426,7 @@ async fn auto_sync_asks_the_owner_in_work_another_bot_asked_for() {
 async fn delivery_is_bounded_authenticated_debounced_and_revocable() {
     let mut f = Fixture::new("clickup").await;
     f.task().await;
+    f.server.server.engine().pause_tracker_checks(false);
     let body = b"{ \"hint\": true }";
     let tag = ring::hmac::sign(
         &ring::hmac::Key::new(ring::hmac::HMAC_SHA256, SIGNING.as_bytes()),

@@ -26,6 +26,8 @@ pub(super) struct TrackerRuntime {
     ticker: Mutex<Option<tokio::task::JoinHandle<()>>>,
     #[cfg(any(test, feature = "test-trackers"))]
     test_base: Mutex<Option<String>>,
+    #[cfg(any(test, feature = "test-trackers"))]
+    test_paused: std::sync::atomic::AtomicBool,
 }
 
 impl TrackerRuntime {
@@ -90,6 +92,15 @@ impl Engine {
                     _=interval.tick()=>{}
                 }
                 if engine.start_blocked() {
+                    continue;
+                }
+                #[cfg(any(test, feature = "test-trackers"))]
+                if engine
+                    .inner
+                    .trackers
+                    .test_paused
+                    .load(std::sync::atomic::Ordering::SeqCst)
+                {
                     continue;
                 }
                 tokio::select! {
@@ -172,6 +183,15 @@ impl Engine {
     pub fn point_trackers_at(&self, addr: std::net::SocketAddr) {
         assert!(addr.ip().is_loopback());
         *lock(&self.inner.trackers.test_base) = Some(format!("http://{addr}"));
+    }
+
+    /// Stops the regular check, so that a test that counts what one sync did is alone.
+    #[cfg(feature = "test-trackers")]
+    pub fn pause_tracker_checks(&self, paused: bool) {
+        self.inner
+            .trackers
+            .test_paused
+            .store(paused, std::sync::atomic::Ordering::SeqCst);
     }
 
     pub fn tracker_provider(&self, kind: TrackerKind) -> Box<dyn TrackerProvider> {
