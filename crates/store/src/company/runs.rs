@@ -915,13 +915,14 @@ impl CompanyDb {
         Ok(())
     }
 
-    /// The agent process has started. Preserves `started_at` if already set.
+    /// The agent process has started. Preserves `started_at` if already set. A run that ended
+    /// meanwhile stays ended.
     pub fn mark_run_running(&self, id: &RunId) -> Result<Run> {
         let conn = self.conn();
         conn.execute(
             "UPDATE runs SET status = 'running', started_at = COALESCE(started_at, ?2),
                  updated_at = ?2
-             WHERE id = ?1",
+             WHERE id = ?1 AND status IN ('queued', 'running')",
             params![id.as_str(), now_ms()],
         )?;
         get_run(&conn, id)
@@ -1555,6 +1556,12 @@ mod tests {
         assert_eq!(orphans[0].id, run.id);
         assert_eq!(orphans[0].status, RunStatus::Failed);
         assert_eq!(orphans[0].error.as_deref(), Some("orphaned"));
+        let late = db.mark_run_running(&orphans[0].id).unwrap();
+        assert_eq!(
+            late.status,
+            RunStatus::Failed,
+            "a late start brings no run back"
+        );
         assert!(orphans[0].finished_at.is_some());
         assert_eq!(db.get_task(&task.id).unwrap().checkout_run_id, None);
         let pending = db.pending_wakeups().unwrap();

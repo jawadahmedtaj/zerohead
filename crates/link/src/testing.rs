@@ -2258,6 +2258,7 @@ async fn device_relay_socket(
                     reason: reason.into(),
                 })))
                 .await;
+            read_to_the_end(&mut socket).await;
             return;
         }
     };
@@ -2393,6 +2394,19 @@ async fn device_relay_socket(
     if was_present && !computer_initiated_close {
         send_close_to_computer(&computer_out, conn_id, Vec::new());
     }
+    read_to_the_end(&mut stream).await;
+}
+
+/// Finishes the closing handshake, as the real relay does. A socket dropped with a message unread
+/// resets the connection, and on Windows the device then loses the close code it was sent.
+async fn read_to_the_end<S>(stream: &mut S)
+where
+    S: futures_util::Stream<Item = Result<Message, axum::Error>> + Unpin,
+{
+    let _ = tokio::time::timeout(Duration::from_secs(1), async {
+        while let Some(Ok(_)) = stream.next().await {}
+    })
+    .await;
 }
 
 fn send_close_to_computer(

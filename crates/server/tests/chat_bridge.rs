@@ -59,6 +59,19 @@ impl TelegramStandin {
                     |axum::extract::Path((token, method)): axum::extract::Path<(String, String)>,
                      State(st): State<Arc<Mutex<TgState>>>,
                      Json(body): Json<Value>| async move {
+                        if method == "getUpdates" {
+                            // As Telegram does, it answers when there is news. An empty answer at
+                            // once makes a loop that uses up every port Windows has.
+                            for _ in 0..100 {
+                                {
+                                    let g = st.lock().unwrap();
+                                    if token != g.expected_token || !g.updates.is_empty() {
+                                        break;
+                                    }
+                                }
+                                tokio::time::sleep(Duration::from_millis(10)).await;
+                            }
+                        }
                         let mut g = st.lock().unwrap();
                         if token != g.expected_token {
                             return Json(json!({ "ok": false, "description": "Unauthorized" }));
@@ -180,7 +193,16 @@ impl Drop for TelegramStandin {
     }
 }
 
-async fn wait_for<F>(mut cond: F)
+#[track_caller]
+fn wait_for<F>(cond: F) -> impl Future<Output = ()>
+where
+    F: FnMut() -> bool,
+{
+    let caller = std::panic::Location::caller();
+    wait_for_at(cond, caller)
+}
+
+async fn wait_for_at<F>(mut cond: F, caller: &'static std::panic::Location<'static>)
 where
     F: FnMut() -> bool,
 {
@@ -191,7 +213,10 @@ where
         }
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
-    panic!("condition was not met in time");
+    panic!(
+        "condition was not met in time, asked at line {}",
+        caller.line()
+    );
 }
 
 fn hmac_sha256_hex(secret: &str, body: &[u8]) -> String {
@@ -2024,7 +2049,10 @@ impl VoiceApiStandin {
                 "/v1/audio/transcriptions",
                 post(
                     |State((expected, transcript, seen)): State<VoiceStandinState>,
-                     headers: HeaderMap| async move {
+                     headers: HeaderMap,
+                     // Read, as a real service does. Windows cuts a connection that is closed
+                     // with an upload unread, and the answer is lost.
+                     _audio: axum::body::Bytes| async move {
                         let auth = headers
                             .get("authorization")
                             .and_then(|v| v.to_str().ok())
@@ -2118,21 +2146,20 @@ fn extract_note_path(text: &str) -> String {
 }
 
 async fn wait_for_reply_text(standin: &TelegramStandin, reply_to_message_id: i64) -> String {
-    wait_for(|| {
-        standin
+    for _ in 0..600 {
+        let reply = standin
             .sent()
-            .iter()
-            .any(|m| m["reply_parameters"]["message_id"].as_i64() == Some(reply_to_message_id))
-    })
-    .await;
-    standin
-        .sent()
-        .into_iter()
-        .find(|m| m["reply_parameters"]["message_id"].as_i64() == Some(reply_to_message_id))
-        .unwrap()["text"]
-        .as_str()
-        .unwrap()
-        .to_owned()
+            .into_iter()
+            .find(|m| m["reply_parameters"]["message_id"].as_i64() == Some(reply_to_message_id));
+        if let Some(reply) = reply {
+            return reply["text"].as_str().unwrap().to_owned();
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    panic!(
+        "no reply to message {reply_to_message_id}. Sent: {:#?}",
+        standin.sent()
+    );
 }
 
 #[tokio::test]
@@ -2735,11 +2762,10 @@ async fn telegram_voice_falls_back_to_legacy_chat_bridge_voice_config() {
         }
     }));
     wait_for(|| standin.sent().len() > sent_before).await;
+    let reply = standin.sent()[sent_before]["text"].clone();
     assert!(
-        standin.sent()[sent_before]["text"]
-            .as_str()
-            .unwrap()
-            .starts_with("Saved note: notes/")
+        reply.as_str().unwrap().starts_with("Saved note: notes/"),
+        "{reply}"
     );
     assert_eq!(
         voice_api.seen_auth.lock().unwrap().as_deref(),

@@ -861,7 +861,7 @@ async fn assistants_and_tasks_inject_invoked_skill_and_log_uses_and_controls() {
     )
     .await;
     assert_eq!(stop_out["kind"], "control_notice");
-    assert!(stop_out["notice"].as_str().unwrap().contains("Stopped"));
+    assert_eq!(stop_out["notice"], "Stopped 1 active run.");
 
     // Task created with /review injects ## Invoked skill, SKILLS_NOTICE, disable_slash_commands, and logs skill_uses.
     let task_res = client

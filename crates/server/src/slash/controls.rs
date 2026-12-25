@@ -1,4 +1,6 @@
 //! Zero-token reads, validation, and synchronous execution of control-plane slash commands.
+use std::collections::HashSet;
+
 use serde_json::{Value, json};
 use zerohead_core::{
     Actor, EffortLevel, Event, InstallEvent, RunStatus, StandaloneChatId, UsageWindow, parse_enum,
@@ -582,8 +584,10 @@ pub(super) fn resolve(
                 .as_ref()
                 .ok_or_else(|| RpcError::invalid("Choose a company first."))?;
             let db = state.store.company(company_id)?;
-            let mut stopped = 0usize;
-            for status in [RunStatus::Running, RunStatus::Queued] {
+            let mut stopped = HashSet::new();
+            // In the order a run goes through them. One that starts between the two looks is in the
+            // second, and the other way round it would be in neither and go on.
+            for status in [RunStatus::Queued, RunStatus::Running] {
                 let runs = db.list_runs(
                     &RunFilter {
                         agent_id: ctx
@@ -599,10 +603,11 @@ pub(super) fn resolve(
                 )?;
                 for run in runs {
                     if state.engine.cancel_run(company_id, &run.id).is_ok() {
-                        stopped += 1;
+                        stopped.insert(run.id);
                     }
                 }
             }
+            let stopped = stopped.len();
             let text = if stopped == 0 {
                 "No active run to stop.".into()
             } else if stopped == 1 {
