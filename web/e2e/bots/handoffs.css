@@ -1,0 +1,27 @@
+/* The frame of the test page for bots that ask each other. */
+.page {
+  position: relative;
+}
+.page-settings,
+.page-two {
+  overflow-y: auto;
+}
+.page-settings > .settings-cards {
+  max-width: var(--column-width);
+  margin: 0 auto;
+}
+.page-two {
+  display: grid;
+  align-content: start;
+  gap: 24px;
+}
+@media (max-width: 599.98px) {
+  .page > .handoff-open {
+    position: absolute;
+    inset: 0;
+  }
+  /* Not taken away, so the chat keeps its place. */
+  .page > .bot-chat[data-covered] {
+    visibility: hidden;
+  }
+}
