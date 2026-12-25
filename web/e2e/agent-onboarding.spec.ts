@@ -11,11 +11,13 @@ import {
   assertScreenLayout,
   assertToolNamesWhole,
   ensureScreenshotDirs,
+  chatToAgentPage,
   openSection,
   rpc,
   saveScreenshot,
   watchPage,
   type Viewport,
+  onlyCompany,
 } from "./helpers";
 
 const WRITTEN_INSTRUCTIONS =
@@ -57,6 +59,7 @@ for (const vp of VIEWPORTS) {
       watch.setAllowedHost(new URL(server.baseUrl).host);
 
       await page.goto(`${server.baseUrl}/pair#code=${server.pairingCode}`);
+      await onlyCompany(page);
       await page.getByLabel("Company name").fill("Acme Robotics");
       await page.getByRole("button", { name: "Create company" }).click();
       await expect(page.getByRole("heading", { level: 1, name: "All quiet." })).toBeVisible();
@@ -172,13 +175,13 @@ for (const vp of VIEWPORTS) {
       await expect(dialog.getByRole("button", { name: "Done" })).toBeVisible();
       await shoot(page, vp, "onboard-meet");
 
-      // Open Bo goes to Bo's chat, where its introduction happens, and from there to its page.
-      await dialog.getByRole("button", { name: "Open Bo" }).click();
+      // Talk to Bo goes to Bo's chat, where its introduction happens, and from there to its page.
+      await dialog.getByRole("button", { name: "Talk to Bo" }).click();
       await expect(dialog).toBeHidden();
-      await expect(page).toHaveURL(/\/assistants\//);
+      await expect(page).toHaveURL(/\/chats\//);
       await expect(page.getByRole("main").getByRole("heading", { level: 1, name: "Bo" })).toBeVisible({ timeout: 30_000 });
       await expect(page.getByRole("main").getByText("What Bo did").first()).toBeVisible({ timeout: 30_000 });
-      await page.getByRole("main").getByRole("link", { name: "Settings" }).click();
+      await chatToAgentPage(page, vp.isPhone, "Bo");
 
       // Wait for the introduction run to write Bo's instructions.
       const instructionsSection = page.getByTestId("agent-instructions");
@@ -211,9 +214,9 @@ for (const vp of VIEWPORTS) {
       await expect(
         own.getByText("It starts by reading its own memory and writing its own instructions."),
       ).toBeVisible();
-      await own.getByRole("button", { name: "Open Cy" }).click();
+      await own.getByRole("button", { name: "Talk to Cy" }).click();
       await expect(own).toBeHidden();
-      await page.getByRole("main").getByRole("link", { name: "Settings" }).click();
+      await chatToAgentPage(page, vp.isPhone, "Cy");
       await expect(page.getByTestId("agent-instructions")).toContainText(/Written by Cy on /, {
         timeout: 30_000,
       });
@@ -377,6 +380,7 @@ test("records a short desktop video of the full-screen New agent flow", async ({
     watch.setAllowedHost(new URL(server.baseUrl).host);
 
     await page.goto(`${server.baseUrl}/pair#code=${server.pairingCode}`);
+    await onlyCompany(page);
     await page.getByLabel("Company name").fill("Acme Robotics");
     await page.getByRole("button", { name: "Create company" }).click();
     await expect(page.getByRole("heading", { level: 1, name: "All quiet." })).toBeVisible();
@@ -433,7 +437,7 @@ test("records a short desktop video of the full-screen New agent flow", async ({
     await expect(dialog.getByRole("heading", { name: "Meet Bo" })).toBeVisible();
     await page.waitForTimeout(1400);
 
-    await dialog.getByRole("button", { name: "Open Bo" }).click();
+    await dialog.getByRole("button", { name: "Talk to Bo" }).click();
     await expect(dialog).toBeHidden();
     await page.waitForTimeout(450);
 
@@ -469,6 +473,7 @@ test("the plus beside Agents in the sidebar opens the New agent flow from any sc
     server = await startZeroheadServer({ fakeScenario: "introduce" });
     watch.setAllowedHost(new URL(server.baseUrl).host);
     await page.goto(`${server.baseUrl}/pair#code=${server.pairingCode}`);
+    await onlyCompany(page);
     await page.getByLabel("Company name").fill("Acme Robotics");
     await page.getByRole("button", { name: "Create company" }).click();
     await expect(page.getByRole("heading", { level: 1, name: "All quiet." })).toBeVisible();

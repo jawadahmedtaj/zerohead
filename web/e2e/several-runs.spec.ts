@@ -8,6 +8,7 @@ import {
   saveScreenshot,
   setAppearance,
   watchPage,
+  onlyCompany,
 } from "./helpers";
 import { FAKE_AGENT_BIN, startZeroheadServer } from "./server";
 
@@ -84,6 +85,7 @@ test("an agent that works and answers at once, on every screen and look", async 
     watch.setAllowedHost(new URL(server.baseUrl).host);
     const mock = await mockRuns(page);
     await page.goto(`${server.baseUrl}/pair#code=${server.pairingCode}`);
+    await onlyCompany(page);
     await page.getByLabel("Company name").fill("Fieldnotes");
     await page.getByRole("button", { name: "Create company" }).click();
     await expect(page.getByRole("heading", { name: "All quiet." })).toBeVisible();

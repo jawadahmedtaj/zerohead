@@ -10,6 +10,7 @@ import {
   rpc,
   saveScreenshot,
   watchPage,
+  onlyCompany,
 } from "./helpers";
 
 // Archiving and deleting an agent (plan/12) against the real server: archive Bo (its task is
@@ -52,6 +53,7 @@ for (const size of SIZES) {
       server = await startZeroheadServer({ connectHarnesses: false });
       watch.setAllowedHost(new URL(server.baseUrl).host);
       await page.goto(`${server.baseUrl}/pair#code=${server.pairingCode}`);
+      await onlyCompany(page);
       await page.getByLabel("Company name").fill("Acme Robotics");
       await page.getByRole("button", { name: "Create company" }).click();
       await expect(page.getByRole("heading", { level: 1, name: "All quiet." })).toBeVisible();

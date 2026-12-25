@@ -11,6 +11,7 @@ import {
   Search,
 } from "lucide-react";
 import { Link, useLocation, useNavigate } from "react-router";
+import { useBotChats, useBotSearch } from "../api/botChats";
 import { queryKeys } from "../api/events";
 import {
   useCompanies,
@@ -27,6 +28,7 @@ import {
 import { useApi } from "../api/provider";
 import {
   hasAgentProjects,
+  hasBotChats,
   hasNoteRecall,
   hasOperator,
   hasLenses,
@@ -37,6 +39,7 @@ import {
   hasStandaloneChat,
 } from "../api/serverInfo";
 import type { Agent, CompanyId, MemorySearchHit, Task } from "../api/types";
+import { chatPath } from "../lib/botChats/address";
 import { formatErrorMessage } from "../lib/errors";
 import { memoryPageHref } from "../lib/memory";
 import {
@@ -48,6 +51,8 @@ import {
 import { OPERATOR_SETTINGS_PATH, SETTINGS_SECTIONS } from "../lib/settings";
 import { setTheme } from "../lib/theme";
 import { useSwitchCompany } from "../lib/useSwitchCompany";
+import { useSwitchView } from "../lib/useSwitchView";
+import { viewOf } from "../lib/view";
 import type { CommandBarOpenOptions } from "./CommandBarContext";
 import { visibleMoreItems } from "./MoreMenu";
 import { OperatorPanel } from "./operator/OperatorPanel";
@@ -58,6 +63,7 @@ import { TaskCreateSheet } from "./TaskCreateForm";
 
 const RECALL_DEBOUNCE_MS = 180;
 const MAX_RECALL_HITS = 6;
+const MAX_MESSAGE_HITS = 6;
 
 interface RecallState {
   gen: number;
@@ -91,7 +97,7 @@ interface Destination {
 }
 
 interface QuickAction {
-  id: "new_task" | "open_chat" | "switch_theme" | "pause_all_routines";
+  id: "new_task" | "open_chat" | "switch_view" | "switch_theme" | "pause_all_routines";
   label: string;
   meta?: string;
   run: () => void;
@@ -179,6 +185,11 @@ export function WorkspaceBar({
   const routinesQuery = useRoutines(searchOpen && hasRoutines(server) ? companyId : null);
   const connectorsQuery = useConnectors(searchOpen ? companyId : null);
   const memoryPagesQuery = useMemoryPages(searchOpen ? companyId : null);
+  // Bots and threads by name, and the messages in them, each asked for only while this is open.
+  const chatsOn = Boolean(companyId) && hasBotChats(server);
+  const inChats = viewOf(pathname) === "chats";
+  const switchView = useSwitchView();
+  const botsQuery = useBotChats(companyId, searchOpen && chatsOn);
   const operatorConfigQuery = useOperatorConfig(searchOpen && operatorSupported);
   const pauseRoutine = usePauseRoutine();
   const operatorSession = useOperatorSession(companyId);
@@ -216,6 +227,26 @@ export function WorkspaceBar({
     setRecallTracker({ signature: recallSignature, client, gen: activeRecallGen });
   }
 
+  // Not with every key: the words he paused at. A row below them belongs to these words only.
+  const messagesActive =
+    searchOpen && drawerMode === "search" && chatsOn && connection.state === "connected" && trimmedQuery.length >= 2;
+  const [messageWords, setMessageWords] = useState("");
+  useEffect(() => {
+    if (!messagesActive) return setMessageWords("");
+    const timer = setTimeout(() => setMessageWords(trimmedQuery), RECALL_DEBOUNCE_MS);
+    return () => clearTimeout(timer);
+  }, [messagesActive, trimmedQuery]);
+  const messagesQuery = useBotSearch(messagesActive ? companyId : null, messageWords);
+  const messagesPending = messagesActive && (messageWords !== trimmedQuery || messagesQuery.isFetching);
+  const messagesFailed = messagesActive && !messagesPending && messagesQuery.isError;
+  const messageHits = useMemo(
+    () =>
+      messagesActive && messageWords === trimmedQuery
+        ? (messagesQuery.data?.pages[0]?.hits ?? []).slice(0, MAX_MESSAGE_HITS)
+        : [],
+    [messageWords, messagesActive, messagesQuery.data, trimmedQuery],
+  );
+
   const recallSettledForActive =
     recallActive &&
     recallState.gen === activeRecallGen &&
@@ -227,6 +258,7 @@ export function WorkspaceBar({
 
   const destinations = [
     ...(companyId ? navigation : []),
+    ...(chatsOn ? [{ to: "/chats", label: "Chats" }] : []),
     ...(hasStandaloneChat(server) ? [{ to: "/chat", label: "Chat" }] : []),
     ...(hasPersonalSkills(server) ? [{ to: "/skills", label: "Skills" }] : []),
     ...visibleMoreItems(server, !!companyId),
@@ -476,6 +508,17 @@ export function WorkspaceBar({
         },
       });
     }
+    if (chatsOn) {
+      actions.push({
+        id: "switch_view",
+        label: inChats ? "Switch to Workspace" : "Switch to Chats",
+        meta: "Action",
+        run: () => {
+          close(true);
+          switchView(inChats ? "workspace" : "chats");
+        },
+      });
+    }
     actions.push({
       id: "switch_theme",
       label: "Switch theme",
@@ -544,6 +587,9 @@ export function WorkspaceBar({
     routinesQuery,
     close,
     navigate,
+    chatsOn,
+    inChats,
+    switchView,
   ]);
 
   async function executePauseAllRoutines() {
@@ -640,6 +686,20 @@ export function WorkspaceBar({
           (a) => a.label,
         )
       : [];
+    const chats: Destination[] = (botsQuery.data?.bots ?? []).flatMap((bot) => [
+      { to: chatPath({ agentId: bot.agent_id }), label: bot.name, meta: "Chat" },
+      // Threads only once something is typed: a company can have very many.
+      ...(term
+        ? bot.threads
+            .filter((thread) => thread.state !== "not_sent" || thread.title_source === "owner")
+            .map((thread) => ({
+              to: chatPath({ agentId: bot.agent_id, taskId: thread.task_id }),
+              label: thread.title,
+              meta: `Thread with ${bot.name}`,
+            }))
+        : []),
+    ]);
+    const matchedChats = rank(chats, (c) => c.label);
     const matchedTasks = companyId
       ? rank(
           tasks
@@ -691,6 +751,8 @@ export function WorkspaceBar({
       : [];
 
     const total =
+      matchedChats.length +
+      messageHits.length +
       views.length +
       matchedActions.length +
       matchedCompanies.length +
@@ -708,6 +770,7 @@ export function WorkspaceBar({
       companies: matchedCompanies,
       screens: matchedScreens,
       agents: matchedAgents,
+      chats: matchedChats,
       tasks: matchedTasks,
       routines: matchedRoutines,
       connectors: matchedConnectors,
@@ -727,6 +790,8 @@ export function WorkspaceBar({
     routinesQuery.data,
     connectorsQuery.data,
     memoryPagesQuery.data,
+    botsQuery.data,
+    messageHits,
     visibleRecallHits,
   ]);
 
@@ -748,6 +813,9 @@ export function WorkspaceBar({
     const exactRoute =
       matchedLocal.views.find((v) => v.label.toLowerCase() === lower)?.to ??
       matchedLocal.screens.find((s) => s.label.toLowerCase() === lower)?.to ??
+      // A bot is an agent too: the name leads to the one that belongs to this view.
+      (inChats ? matchedLocal.chats : matchedLocal.agents).find((a) => a.label.toLowerCase() === lower)?.to ??
+      matchedLocal.chats.find((c) => c.label.toLowerCase() === lower)?.to ??
       matchedLocal.agents.find((a) => a.label.toLowerCase() === lower)?.to ??
       matchedLocal.tasks.find(
         (t) => t.label.toLowerCase() === lower || t.rawTitle.toLowerCase() === lower,
@@ -769,7 +837,7 @@ export function WorkspaceBar({
     if (exactCompany) return { kind: "company", id: exactCompany.id };
 
     return null;
-  }, [trimmedQuery, quickActions, matchedLocal, visibleRecallHits]);
+  }, [trimmedQuery, quickActions, matchedLocal, visibleRecallHits, inChats]);
 
   const isSourceLoading = (
     q: { isPending: boolean; isError: boolean; fetchStatus: "fetching" | "paused" | "idle" },
@@ -789,6 +857,7 @@ export function WorkspaceBar({
           tasksLoading ||
           (hasLenses(server) && isSourceLoading(viewsQuery, ["lenses", companyId])) ||
           (hasRoutines(server) && isSourceLoading(routinesQuery, queryKeys.routines(companyId!))) ||
+          (chatsOn && isSourceLoading(botsQuery, queryKeys.botChats(companyId!))) ||
           isSourceLoading(connectorsQuery, queryKeys.connectors(companyId!)) ||
           isSourceLoading(memoryPagesQuery, queryKeys.memoryPages(companyId!)))));
 
@@ -803,6 +872,7 @@ export function WorkspaceBar({
           tasksError ||
           (hasLenses(server) && viewsQuery.isError) ||
           (hasRoutines(server) && routinesQuery.isError) ||
+          (chatsOn && botsQuery.isError) ||
           connectorsQuery.isError ||
           memoryPagesQuery.isError)));
 
@@ -817,7 +887,7 @@ export function WorkspaceBar({
   // to be fresh and healthy with zero matches before Enter submits to Operator.
   // Never queues deferred automatic inference after results arrive.
   const localLookupReady =
-    !recallPending && !recallFailed && !localSourcesLoading && !localSourcesFailed;
+    !recallPending && !recallFailed && !messagesPending && !messagesFailed && !localSourcesLoading && !localSourcesFailed;
   const enterWillAskOperator =
     operatorReady &&
     trimmedQuery.length > 0 &&
@@ -892,7 +962,9 @@ export function WorkspaceBar({
     const linkSections: Array<[string, Destination[]]> = [
       ["Screens", matchedLocal.screens],
       ["Views", matchedLocal.views],
-      ["Agents", matchedLocal.agents],
+      ...(inChats
+        ? ([["Chats", matchedLocal.chats], ["Agents", matchedLocal.agents]] satisfies Array<[string, Destination[]]>)
+        : ([["Agents", matchedLocal.agents], ["Chats", matchedLocal.chats]] satisfies Array<[string, Destination[]]>)),
       ["Tasks", matchedLocal.tasks],
       ["Routines", matchedLocal.routines],
       ["Connectors", matchedLocal.connectors],
@@ -906,6 +978,7 @@ export function WorkspaceBar({
       matchedLocal.actions.length > 0 ||
       showCompanies ||
       linkSections.some(([, list]) => list.length > 0) ||
+      messageHits.length > 0 ||
       visibleRecallHits.length > 0;
 
     return (
@@ -964,7 +1037,9 @@ export function WorkspaceBar({
               ? "Searching workspace…"
               : recallPending
                 ? "Searching notes and people…"
-                : localSourcesFailed || recallFailed
+                : messagesPending
+                ? "Searching messages…"
+                : localSourcesFailed || recallFailed || messagesFailed
                   ? operatorReady
                     ? "Some workspace results could not be refreshed. Use Ask / Plan or select Ask Operator below."
                     : "No local matches. Some workspace results could not be refreshed."
@@ -1023,6 +1098,33 @@ export function WorkspaceBar({
               </section>
             ) : null}
 
+            {messageHits.length > 0 ? (
+              <section key="Messages" aria-label="Messages">
+                <h3>Messages</h3>
+                {messageHits.map((hit) => (
+                  <Link
+                    key={`${hit.task_id}-${hit.seq}`}
+                    to={chatPath({
+                      agentId: hit.agent_id,
+                      ...(hit.thread === undefined ? {} : { taskId: hit.task_id }),
+                      at: hit.seq,
+                    })}
+                    data-command-item="true"
+                    onClick={() => close(true)}
+                  >
+                    <span className="workspace-hit-label workspace-message">
+                      <span dir="auto">{hit.kind === "owner" ? "You: " : ""}{hit.text}</span>
+                      <span className="workspace-item-meta">
+                        {hit.thread === undefined ? hit.bot : `${hit.thread}, thread with ${hit.bot}`}
+                        {hit.archived ? " · Archived" : ""}
+                      </span>
+                    </span>
+                    <ChevronRight className="icon" aria-hidden="true" />
+                  </Link>
+                ))}
+              </section>
+            ) : null}
+
             {visibleRecallHits.length > 0 ? (
               <section key="Notes & People" aria-label="Notes & People">
                 <h3>Notes &amp; People</h3>
@@ -1058,7 +1160,7 @@ export function WorkspaceBar({
                     <span className="workspace-hit-label">
                       {action.id === "new_task" ? (
                         <Plus className="icon" aria-hidden="true" />
-                      ) : action.id === "open_chat" ? (
+                      ) : action.id === "open_chat" || action.id === "switch_view" ? (
                         <MessagesSquare className="icon" aria-hidden="true" />
                       ) : action.id === "switch_theme" ? (
                         <Contrast className="icon" aria-hidden="true" />

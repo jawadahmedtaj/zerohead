@@ -6,7 +6,6 @@ import {
   useAgentsMemoryProposals,
   useApprovals,
   useApproveMemoryProposal,
-  useAssistantThreads,
   useBrowserSessions,
   useInbox,
   useKnownAgents,
@@ -16,7 +15,7 @@ import {
   useUiBlocks,
 } from "../api/hooks";
 import { useApi } from "../api/provider";
-import { hasBotFiles, hasInbox, hasManagedBrowser, hasRunLimits, hasSkills, hasTrackers } from "../api/serverInfo";
+import { hasBotChats, hasBotFiles, hasInbox, hasManagedBrowser, hasRunLimits, hasSkills, hasTrackers } from "../api/serverInfo";
 import type {
   Agent,
   AgentId,
@@ -32,6 +31,7 @@ import { TrackerWriteCard, TrackerWriteSummary } from "../components/TrackerWrit
 import { ErrorState, InlineAlert, OfflineState } from "../components/ui";
 import { UiBlockStream } from "../components/ui-blocks";
 import { VoiceDictateButton } from "../components/voice/VoiceDictateButton";
+import { useChatPaths } from "../lib/botChats/links";
 import { formatErrorMessage } from "../lib/errors";
 import { formatRelativeTime } from "../lib/format";
 import { useNow } from "../lib/useNow";
@@ -104,14 +104,7 @@ export function InboxPage() {
     () => new Map((known.data ?? []).map((a) => [a.id, a])),
     [known.data],
   );
-  const assistantThreads = useAssistantThreads(activeCompanyId, { include_archived: true });
-  const chatAgentByThread = useMemo(() => {
-    const map = new Map<string, string>();
-    for (const thread of assistantThreads.data ?? []) {
-      map.set(thread.id, thread.agent_id);
-    }
-    return map;
-  }, [assistantThreads.data]);
+  const chatPath = useChatPaths(activeCompanyId);
   const markRead = useMarkInboxRead();
   const markAllRead = useMarkAllInboxRead();
   const answer = useAnswerInbox();
@@ -330,10 +323,12 @@ export function InboxPage() {
     const isUnread = item.read_at == null && item.done_at == null;
     const target = inboxTargetLink(
       item,
-      chatAgentByThread,
+      chatPath,
       isOwnProposal,
       activeBrowserSession,
     );
+    // An approval opens its own page, and one from a chat can also be answered there.
+    const chat = item.approval_id && hasBotChats(connection.server) ? chatPath(item.task_id, item) : null;
     const matchedApproval =
       canTrackers && item.kind === "approval" && item.approval_id
         ? approvalsById.get(item.approval_id)
@@ -609,6 +604,11 @@ export function InboxPage() {
                   {target.label}
                 </Link>
               )
+            ) : null}
+            {chat ? (
+              <Link to={chat} className="btn btn-plain">
+                Open chat
+              </Link>
             ) : null}
           </div>
         ) : null}

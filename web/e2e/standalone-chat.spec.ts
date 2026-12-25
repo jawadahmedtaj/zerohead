@@ -1,13 +1,13 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
 import { installLoopbackConnectCspSimulation } from "./connectCsp";
-import { rpc, VIEWPORTS } from "./helpers";
+import { rpc, VIEWPORTS, onlyCompany } from "./helpers";
 import { HARNESS_NAMES, startZeroheadServer } from "./server";
 
 test("Chat shows read-only memory until the owner disconnects", async ({ page }) => {
   const server = await startZeroheadServer();
   try {
     await page.goto(`${server.baseUrl}/pair#code=${server.pairingCode}`);
-    await expect(page.getByText("Create your first company")).toBeVisible();
+    await onlyCompany(page);
     await rpc(page, "companies.create", { name: "North" });
     const { chat } = await rpc<{ chat: { id: string } }>(page, "standalone_chat.create", {
       adapter: "claude_code",
@@ -119,7 +119,7 @@ test("Chat scrolls messages and chat cards independently", async ({ page }) => {
   try {
     const csp = await installLoopbackConnectCspSimulation(page, server.webDir, server.baseUrl);
     await page.goto(`${server.baseUrl}/pair#code=${server.pairingCode}`);
-    await expect(page.getByText("Create your first company")).toBeVisible();
+    await onlyCompany(page);
     const adapter = HARNESS_NAMES[0];
     for (let i = 0; i < 20; i++) {
       await rpc(page, "standalone_chat.create", { adapter, title: `Notes ${i}` });

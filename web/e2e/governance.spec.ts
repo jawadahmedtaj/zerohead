@@ -21,6 +21,7 @@ import {
   openSection,
   openNewTaskForm,
   createAgent,
+  onlyCompany,
 } from "./helpers";
 
 // Screens added with budgets, approvals, usage windows and notifications, against the real
@@ -42,7 +43,7 @@ async function openSpending(page: Page, vp: Viewport) {
 
 async function pairAndCreateCompany(page: Page, server: RunningServer, name: string) {
   await page.goto(`${server.baseUrl}/pair#code=${server.pairingCode}`);
-  await expect(page.getByText("Create your first company")).toBeVisible();
+  await onlyCompany(page);
   await page.getByLabel("Company name").fill(name);
   await page.getByRole("button", { name: "Create company" }).click();
   await expect(page.getByRole("heading", { level: 1, name: "All quiet." })).toBeVisible();

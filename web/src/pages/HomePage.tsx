@@ -4,7 +4,6 @@ import { Link } from "react-router";
 import { AlertTriangle, CircleAlert, ChevronDown, ChevronRight, X } from "lucide-react";
 import {
   useAcknowledgeSpendFault,
-  useAssistantThreads,
   useCostsSummary,
   useCreateTask,
   useDismissUpdateNotes,
@@ -75,6 +74,7 @@ import {
 import { errorWords, latestStep } from "../lib/whatHappened";
 import { E7_PER_DOLLAR, formatMoneyE7, sumE7 } from "../lib/money";
 import { teamPeople } from "../lib/teams";
+import { useChatPaths } from "../lib/botChats/links";
 import { useAgentsState } from "../lib/useAgentsState";
 import { useNow, useThisMonth } from "../lib/useNow";
 
@@ -106,7 +106,7 @@ export function HomePage() {
   const { result } = state;
   const tasksQuery = useTasks(companyId);
   const views = useLenses(companyId).data;
-  const assistantThreads = useAssistantThreads(companyId, { include_archived: true });
+  const chatHrefFor = useChatPaths(companyId);
   const taskTeams = useTaskTeams(companyId);
   const projectsQuery = useProjects(companyId);
   const canAttachProjects = hasAgentProjects(connection.server);
@@ -132,15 +132,6 @@ export function HomePage() {
     () => new Map((tasksQuery.data ?? []).map((t) => [t.id, t])),
     [tasksQuery.data],
   );
-  const chatAgentByThread = useMemo(
-    () => new Map((assistantThreads.data ?? []).map((t) => [t.id, t.agent_id])),
-    [assistantThreads.data],
-  );
-  const chatHrefFor = (taskId: string | null | undefined) => {
-    if (!taskId) return null;
-    const agentId = chatAgentByThread.get(taskId);
-    return agentId ? `/assistants/${agentId}/${taskId}` : null;
-  };
   const known = useKnownAgents(companyId).data;
   const namesById = useMemo(
     () => new Map((known ?? state.agents).map((a) => [a.id, a.name])),
@@ -294,7 +285,7 @@ export function HomePage() {
               to={
                 trackerWrite
                   ? `/approvals/${approval.id}`
-                  : (chatHrefFor(approval.task_id) ??
+                  : (chatHrefFor(approval.task_id, { approval_id: approval.id }) ??
                     (task ? `/tasks/${task.id}` : `/approvals/${approval.id}`))
               }
               className="btn btn-plain"
@@ -460,7 +451,7 @@ export function HomePage() {
             }
           >
             <Link
-              to={chatHrefFor(run.task_id) ?? (task ? `/tasks/${task.id}` : `/runs/${run.id}`)}
+              to={chatHrefFor(run.task_id, { run_id: run.id }) ?? (task ? `/tasks/${task.id}` : `/runs/${run.id}`)}
               className={main}
             >
               Open
@@ -664,7 +655,7 @@ export function HomePage() {
                       run={run}
                       name={nameOf(run.agent_id)}
                       task={run.task_id ? tasksById.get(run.task_id) : undefined}
-                      chatHref={chatHrefFor(run.task_id)}
+                      chatHref={chatHrefFor(run.task_id, { run_id: run.id })}
                       now={now}
                     />
                   ))}
@@ -836,6 +827,7 @@ function RunningRow({
   const log = useRunLog(companyId, run.id);
   // The same words as the task's page ("What happened"), so both say the same thing.
   const step = latestStep(log.data, { adapter, projectPath });
+  const is = runIs(run, task);
   return (
     <li>
       <Link to={rowHref(run, task, chatHref)} className="run-row run-link">
@@ -843,7 +835,11 @@ function RunningRow({
         <div className="run-body">
           <p className="run-title">
             <b>{name}</b>{" "}
-            {runIs(run, task) === "talk" ? "is answering" : `is working${task ? ` on ${task.title}` : ""}`}
+            {is === "talk"
+              ? "is answering"
+              : is === "summary"
+                ? "is summing up older messages"
+                : `is working${task ? ` on ${task.title}` : ""}`}
           </p>
           <p className="run-last">{step}</p>
         </div>
@@ -897,6 +893,10 @@ function FinishedRow({
             ) : task ? (
               <>
                 <b>{name}</b> finished {task.title}
+              </>
+            ) : runIs(run, null) !== "work" ? (
+              <>
+                <b>{name}</b> {run.purpose === "summary" ? "summed up older messages" : "answered in its chat"}
               </>
             ) : (
               <>

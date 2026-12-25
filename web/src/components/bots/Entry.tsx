@@ -313,7 +313,8 @@ function Reply({ entry, tools }: { entry: EntryOf<"reply">; tools: EntryTools })
           {entry.state === "stopped" || entry.state === "failed" ? (
             <p className="chat-ended">
               <span dir="auto">
-                {entry.state === "stopped" ? "You stopped this reply." : `This reply failed${entry.error ? `: ${entry.error}` : "."}`}
+                {/* By the owner, or by zerohead when it was restarted. The computer says the same of both. */}
+                {entry.state === "stopped" ? "This reply was stopped." : `This reply failed${entry.error ? `: ${entry.error}` : "."}`}
               </span>
               {entry.as_work ? <AsWork tools={tools} seq={entry.seq} /> : null}
               {entry.retry === false ? null : <Retry tools={tools} seq={entry.seq} />}

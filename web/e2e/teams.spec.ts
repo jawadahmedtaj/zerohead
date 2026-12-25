@@ -9,6 +9,7 @@ import {
   rpc,
   saveScreenshot,
   watchPage,
+  onlyCompany,
 } from "./helpers";
 
 // Teams (plan/22 milestone 1) against the real server: a CTO with Design and Developers under it,
@@ -61,6 +62,7 @@ for (const size of SIZES) {
       server = await startZeroheadServer();
       watch.setAllowedHost(new URL(server.baseUrl).host);
       await page.goto(`${server.baseUrl}/pair#code=${server.pairingCode}`);
+      await onlyCompany(page);
       await page.getByLabel("Company name").fill("Acme Robotics");
       await page.getByRole("button", { name: "Create company" }).click();
       await expect(page.getByRole("heading", { level: 1, name: "All quiet." })).toBeVisible();

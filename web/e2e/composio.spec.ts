@@ -19,6 +19,7 @@ import {
   watchPage,
   type Viewport,
   createAgent,
+  onlyCompany,
 } from "./helpers";
 
 // Composio milestones 1–4 end-to-end against a real `zerohead serve` built with
@@ -102,7 +103,7 @@ async function startComposioStandin(): Promise<ComposioStandin> {
 
 async function pairAndCreateCompany(page: Page, server: RunningServer, name: string) {
   await page.goto(`${server.baseUrl}/pair#code=${server.pairingCode}`);
-  await expect(page.getByText("Create your first company")).toBeVisible();
+  await onlyCompany(page);
   await page.getByLabel("Company name").fill(name);
   await page.getByRole("button", { name: "Create company" }).click();
   await expect(page.getByRole("heading", { level: 1, name: "All quiet." })).toBeVisible();

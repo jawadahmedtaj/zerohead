@@ -29,7 +29,7 @@ import { useInSheet } from "./sheetSlot";
 import { Check as CheckLine, PickSelect } from "./ticket";
 import { Button, Field, Input, LoadingState, Select } from "./ui";
 
-type TabMode = "blank" | "template" | "import";
+export type TabMode = "blank" | "template" | "import";
 
 const EMPTY_MAPPING: ImportMapping = {
   adapter_map: [],
@@ -49,12 +49,15 @@ export interface NewCompanyFlowProps {
   onCreated: (companyId: CompanyId) => void;
   onCancel?: () => void;
   submitLabel?: string;
+  /** What it opens with. */
+  initialTab?: TabMode;
 }
 
 export function NewCompanyFlow({
   onCreated,
   onCancel,
   submitLabel = "Create company",
+  initialTab = "blank",
 }: NewCompanyFlowProps) {
   const { connection } = useApi();
   const formId = useId();
@@ -67,7 +70,7 @@ export function NewCompanyFlow({
   const importPreview = useImportPreview();
   const importCompany = useImportCompany();
 
-  const [tab, setTab] = useState<TabMode>("blank");
+  const [tab, setTab] = useState<TabMode>(initialTab);
   const [name, setName] = useState("");
   const [error, setError] = useState<string | null>(null);
 

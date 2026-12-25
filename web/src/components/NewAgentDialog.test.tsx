@@ -236,7 +236,7 @@ describe("NewAgentDialog and agent onboarding", () => {
     const { router } = await renderInShell({
       entry: "/agents/new-agent",
       routes: [
-        { path: "assistants/:agentId", element: <p>Chat</p> },
+        { path: "chats/:agentId", element: <p>Chat</p> },
         {
           path: "agents/new-agent",
           element: (
@@ -260,8 +260,9 @@ describe("NewAgentDialog and agent onboarding", () => {
     await user.type(within(dialog).getByLabelText("What it does"), "Writes tests");
     await user.click(within(dialog).getByRole("button", { name: "Next" }));
     await user.click(within(dialog).getByRole("button", { name: "Create" }));
-    await user.click(await within(dialog).findByRole("button", { name: "Open Cy" }));
-    await waitFor(() => expect(router.state.location.pathname).toBe("/assistants/agent-3"));
+    expect(await within(dialog).findByText(/Its chat shows what it writes/)).toBeInTheDocument();
+    await user.click(within(dialog).getByRole("button", { name: "Talk to Cy" }));
+    await waitFor(() => expect(router.state.location.pathname).toBe("/chats/agent-3"));
   });
 
   it("offers the company's projects on the last step and sends the ones ticked", async () => {

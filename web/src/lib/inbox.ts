@@ -60,7 +60,8 @@ export function partitionInbox(items: readonly InboxItem[]): InboxSections {
 /** Where opening an Inbox item navigates, if it points to another screen. */
 export function inboxTargetLink(
   item: InboxItem,
-  chatThreads?: ReadonlyMap<string, string>,
+  /** The address of the chat a task is, or null for work (`useChatPaths`). */
+  chatPath?: (taskId: string, about: InboxItem) => string | null,
   /** Its proposal waits in the agent's own memory, not in the company's. */
   inOwnMemory?: boolean,
   browserSession?: BrowserSessionSummary | null,
@@ -97,10 +98,8 @@ export function inboxTargetLink(
     return { to: "/memory/proposals", label: "Review in Proposals" };
   }
   if (item.task_id) {
-    const chatAgentId = chatThreads?.get(item.task_id);
-    if (chatAgentId) {
-      return { to: `/assistants/${chatAgentId}/${item.task_id}`, label: "Open chat" };
-    }
+    const chat = chatPath?.(item.task_id, item);
+    if (chat) return { to: chat, label: "Open chat" };
     return { to: `/tasks/${item.task_id}`, label: "Open task" };
   }
   if (item.run_id) return { to: `/runs/${item.run_id}`, label: "Open run" };

@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { expect, test, type Page } from "@playwright/test";
-import { assertScreenLayout, rpc, watchPage } from "./helpers";
+import { assertScreenLayout, rpc, watchPage, onlyCompany } from "./helpers";
 import { startZeroheadServer } from "./server";
 
 /**
@@ -476,6 +476,7 @@ for (const design of ["classic", "alpine"] as const) {
           );
 
           await page.goto(`${server.baseUrl}/pair#code=${server.pairingCode}`);
+          await onlyCompany(page);
           await page.getByLabel("Company name").fill("Studio");
           await page.getByRole("button", { name: "Create company" }).click();
           await expect(page.getByRole("heading", { name: "All quiet." })).toBeVisible();
@@ -688,7 +689,7 @@ for (const design of ["classic", "alpine"] as const) {
           await expect(chatChecklist).toContainText("2 / 2");
           await cspCheck.assertNoCspViolations("standalone-chat");
 
-          // 4. Assistants deep link (/assistants): EntitySnapshot & MetricTable under assistant run.
+          // 4. A bot's chat, through its old address: EntitySnapshot & MetricTable under its reply.
           const createdThread = await rpc<{ thread: { id: string } }>(
             page,
             "assistants.create_thread",

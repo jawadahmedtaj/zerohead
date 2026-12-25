@@ -1,5 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
-import { assertScreenLayout, openSection, rpc, watchPage } from "./helpers";
+import { assertScreenLayout, openSection, rpc, watchPage, onlyCompany } from "./helpers";
 import { FAKE_AGENT_BIN, startZeroheadServer } from "./server";
 
 interface MockState {
@@ -263,6 +263,7 @@ for (const design of ["classic", "alpine"] as const) {
           await page.addInitScript((value) => localStorage.setItem("zerohead.design", value), design);
 
           await page.goto(`${server.baseUrl}/pair#code=${server.pairingCode}`);
+          await onlyCompany(page);
           await page.getByLabel("Company name").fill("Northwind");
           await page.getByRole("button", { name: "Create company" }).click();
           await expect(page.getByRole("heading", { name: "All quiet." })).toBeVisible();
@@ -547,6 +548,7 @@ test("All four company states stay token-clean with tracker badges and long unbr
     await page.setViewportSize({ width: 1280, height: 800 });
     await page.emulateMedia({ colorScheme: "dark", reducedMotion: "reduce" });
     await page.goto(`${server.baseUrl}/pair#code=${server.pairingCode}`);
+    await onlyCompany(page);
     await page.getByLabel("Company name").fill("StatesCo");
     await page.getByRole("button", { name: "Create company" }).click();
     await expect(page.getByRole("heading", { name: "All quiet." })).toBeVisible();
@@ -785,6 +787,7 @@ for (const design of ["classic", "alpine"] as const) {
 
           // Pair and create a local company first on the real server (same pattern as remotes.spec.ts).
           await page.goto(`${server.baseUrl}/pair#code=${server.pairingCode}`);
+          await onlyCompany(page);
           await page.getByLabel("Company name").fill("LocalCo");
           await page.getByRole("button", { name: "Create company" }).click();
           await expect(page.getByRole("heading", { name: "All quiet." })).toBeVisible();

@@ -1,13 +1,16 @@
-import { lazy, Suspense, useEffect } from "react";
-import { Navigate, useLocation, useNavigate, type RouteObject } from "react-router";
+import { lazy, Suspense, useEffect, useRef, type RefObject } from "react";
+import { Navigate, useLocation, useNavigate, useParams, type RouteObject } from "react-router";
 import { useCompanies } from "./api/hooks";
 import { useApi } from "./api/provider";
-import { hasPersonalSkills, hasStandaloneChat } from "./api/serverInfo";
+import { hasBotChats, hasPersonalSkills, hasStandaloneChat } from "./api/serverInfo";
 import { AppShell } from "./components/AppShell";
 import { RemoteProblemView } from "./components/RemoteProblemView";
 import { Button, ErrorState, LoadingState } from "./components/ui";
+import { chatPath } from "./lib/botChats/address";
 import { formatErrorMessage } from "./lib/errors";
+import { computerKey, startsHere, useFirstStart } from "./lib/firstStart";
 import { listRouteForDetailPath } from "./lib/routes";
+import { storedView } from "./lib/view";
 import { FirstCompanyPage } from "./pages/FirstCompanyPage";
 import { PairPage } from "./pages/PairPage";
 
@@ -223,7 +226,15 @@ function RouteFallback() {
   return <LoadingState label="Loading screen…" />;
 }
 
-function AuthenticatedShell() {
+/** Assistants became Chats. The old screen stays for a computer whose bots have no chats yet. */
+function AssistantsRoute() {
+  const { connection } = useApi();
+  const { agentId, threadId } = useParams();
+  if (!hasBotChats(connection.server)) return <AssistantsPage />;
+  return <Navigate to={chatPath({ agentId, taskId: threadId })} replace />;
+}
+
+function AuthenticatedShell({ opened }: { opened: RefObject<boolean> }) {
   const {
     connection,
     activeCompanyId,
@@ -232,12 +243,27 @@ function AuthenticatedShell() {
     unpairLocal,
     hosted,
     isRemote,
+    activeRemoteId,
     selectComputer,
   } = useApi();
   const location = useLocation();
   const navigate = useNavigate();
   const companiesQuery = useCompanies();
   const companies = companiesQuery.data;
+  const starting = startsHere(useFirstStart(), computerKey(activeRemoteId), companies ?? []);
+
+  // The choice between Chats and Workspace says where the app starts: at an address of its own a
+  // link was opened, and later "/" is Home.
+  const openChats =
+    !opened.current &&
+    location.pathname === "/" &&
+    location.key === "default" &&
+    Boolean(companies?.length) &&
+    hasBotChats(connection.server) &&
+    storedView() === "chats";
+  useEffect(() => {
+    if (companies) opened.current = true;
+  }, [companies, opened]);
 
   // Ensure an active company is selected whenever companies are available
   useEffect(() => {
@@ -371,19 +397,22 @@ function AuthenticatedShell() {
         location.pathname === "/settings" ||
         location.pathname.startsWith("/settings/")));
 
-  if (companies && companies.length === 0 && !zeroCompanyShellRoute) {
+  // A first start that made its company and not yet its bot goes on there (`lib/firstStart.ts`).
+  if (companies && (companies.length === 0 || starting) && !zeroCompanyShellRoute) {
     return <FirstCompanyPage />;
   }
+  if (openChats) return <Navigate to={chatPath({})} replace />;
 
   return <AppShell companies={companies ?? []} />;
 }
 
 function AuthGate() {
   const { paired, connection, localConnection, activeRemoteId } = useApi();
+  const opened = useRef(false);
   if (!paired || localConnection.state === "revoked" || connection.state === "revoked") {
     return <PairPage />;
   }
-  return <AuthenticatedShell key={activeRemoteId ?? "local"} />;
+  return <AuthenticatedShell key={activeRemoteId ?? "local"} opened={opened} />;
 }
 
 export const appRoutes: RouteObject[] = [
@@ -448,7 +477,7 @@ export const appRoutes: RouteObject[] = [
         path: "assistants",
         element: (
           <Suspense fallback={<RouteFallback />}>
-            <AssistantsPage />
+            <AssistantsRoute />
           </Suspense>
         ),
       },
@@ -456,7 +485,7 @@ export const appRoutes: RouteObject[] = [
         path: "assistants/:agentId",
         element: (
           <Suspense fallback={<RouteFallback />}>
-            <AssistantsPage />
+            <AssistantsRoute />
           </Suspense>
         ),
       },
@@ -464,7 +493,7 @@ export const appRoutes: RouteObject[] = [
         path: "assistants/:agentId/:threadId",
         element: (
           <Suspense fallback={<RouteFallback />}>
-            <AssistantsPage />
+            <AssistantsRoute />
           </Suspense>
         ),
       },

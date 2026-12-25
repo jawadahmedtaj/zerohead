@@ -674,3 +674,41 @@ textarea.tk-line:focus-visible {
     background-position-y: 130%;
   }
 }
+
+/* ---------- The first start: the same ticket, in the page ---------- */
+
+.first-start {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  padding: 24px 14px;
+}
+.tk-page {
+  position: relative;
+  inset: auto;
+  z-index: auto;
+  margin: 0 0 10px;
+  max-height: none;
+}
+/* The page scrolls, and not the ticket. */
+.tk-page .tk-body {
+  overflow: visible;
+  mask: none;
+}
+.first-tool {
+  margin-top: 14px;
+  padding-block: 12px;
+  border-block: 1px solid var(--line);
+}
+.first-tool p {
+  margin: 0 0 10px;
+}
+.first-other {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  column-gap: 20px;
+}

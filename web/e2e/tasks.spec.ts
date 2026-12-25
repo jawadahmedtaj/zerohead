@@ -9,6 +9,7 @@ import {
   rpc,
   saveScreenshot,
   watchPage,
+  onlyCompany,
 } from "./helpers";
 
 // The Tasks list and one task's page against the real server and the fake agent: a list with a
@@ -24,7 +25,7 @@ type Size = (typeof SIZES)[number];
 
 async function pairAndCreateCompany(page: Page, server: RunningServer, name: string) {
   await page.goto(`${server.baseUrl}/pair#code=${server.pairingCode}`);
-  await expect(page.getByText("Create your first company")).toBeVisible();
+  await onlyCompany(page);
   await page.getByLabel("Company name").fill(name);
   await page.getByRole("button", { name: "Create company" }).click();
   await expect(page.getByRole("heading", { level: 1, name: "All quiet." })).toBeVisible();

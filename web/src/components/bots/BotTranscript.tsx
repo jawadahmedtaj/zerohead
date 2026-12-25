@@ -46,6 +46,8 @@ export interface BotTranscriptProps extends Omit<EntryTools, "onQuote"> {
   newer?: More & { onNewest: () => void };
   /** Opens at this entry and marks it. Give it together with entries that have it. A new object goes there again. */
   target?: { seq: number };
+  /** Where he was in this chat, when he comes back to it, and who is told where he is. */
+  kept?: { begin: { seq: number; top: number } | null | undefined; note: (place: { seq: number; top: number } | null) => void };
   /** Raise it when the owner sends: the chat goes to its end. */
   sent?: number;
   /** The newest entry the owner has seen. Called with a higher one each time. */
@@ -104,11 +106,15 @@ function Messages(props: BotTranscriptProps & { entries: readonly ChatEntry[] })
   const ownPane = useRef<HTMLDivElement>(null);
   const paneRef = props.paneRef ?? ownPane;
   const last = entries.at(-1)?.seq ?? 0;
+  const [begin] = useState(() => {
+    const place = props.kept?.begin;
+    return !target && place && entries.some((entry) => entry.seq === place.seq) ? place : null;
+  });
 
   // Where unread started. Reading does not take the line away. Sending does.
   const [firstNew, setFirstNew] = useState(() => (readThrough === null ? undefined : firstUnread(entries, readThrough)));
   const [span, setSpan] = useState<Span>(() =>
-    target ? spanAround(entries, target.seq) : firstNew !== undefined ? spanAround(entries, firstNew) : endSpan(entries),
+    target ? spanAround(entries, target.seq) : begin ? spanAround(entries, begin.seq) : firstNew !== undefined ? spanAround(entries, firstNew) : endSpan(entries),
   );
   const [marked, setMarked] = useState<number | null>(null);
   const [atEnd, setAtEnd] = useState(true);
@@ -117,8 +123,8 @@ function Messages(props: BotTranscriptProps & { entries: readonly ChatEntry[] })
   /** He has been at the end since the "New" line was drawn, so what comes later may move it. */
   const [readAll, setReadAll] = useState(false);
   /** Where the next layout brings the owner, once it is drawn. */
-  const goingTo = useRef<{ how: "marked" | "new"; seq: number } | { how: "end" } | null>(
-    target ? { seq: target.seq, how: "marked" } : firstNew !== undefined ? { seq: firstNew, how: "new" } : null,
+  const goingTo = useRef<{ how: "marked" | "new"; seq: number } | { how: "kept"; seq: number; top: number } | { how: "end" } | null>(
+    target ? { seq: target.seq, how: "marked" } : begin ? { ...begin, how: "kept" } : firstNew !== undefined ? { seq: firstNew, how: "new" } : null,
   );
   /** He asked for the newest message, or sent one. */
   const [wantsEnd, setWantsEnd] = useState(false);
@@ -137,6 +143,7 @@ function Messages(props: BotTranscriptProps & { entries: readonly ChatEntry[] })
     if (end && !readAll && document.visibilityState === "visible") setReadAll(true);
     // Not laid out: a test, or a chat that is hidden.
     if (pane.clientHeight === 0) return;
+    if (!goingTo.current) props.kept?.note(place.current());
     if (pane.scrollTop < AHEAD_PX) {
       const first = entries.findIndex((entry) => entry.seq >= span.from);
       if (first > 0) {
@@ -254,6 +261,10 @@ function Messages(props: BotTranscriptProps & { entries: readonly ChatEntry[] })
       const el = paneRef.current?.querySelector(`[data-seq="${going.seq}"]`);
       if (el instanceof HTMLElement) {
         goingTo.current = null;
+        if (going.how === "kept") {
+          place.toPlace(el, going.top);
+          return look();
+        }
         const line = el.previousElementSibling;
         place.toElement(going.how === "new" && line?.classList.contains("chat-new") ? line : el, going.how === "new" ? "top" : "middle");
         if (going.how === "marked") setMarked(going.seq);

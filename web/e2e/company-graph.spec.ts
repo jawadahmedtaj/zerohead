@@ -1,6 +1,6 @@
 import { expect, test, type Browser, type BrowserContext, type Locator, type Page } from "@playwright/test";
 import { installLoopbackConnectCspSimulation } from "./connectCsp";
-import { assertScreenLayout, ensureScreenshotDirs, openSection, rpc, saveScreenshot, watchPage } from "./helpers";
+import { assertScreenLayout, ensureScreenshotDirs, openSection, rpc, saveScreenshot, watchPage, onlyCompany } from "./helpers";
 import { FAKE_AGENT_BIN, startZeroheadServer } from "./server";
 
 // Graph against the real server with a made-up company: one agent runs, one waits on the owner, the
@@ -103,6 +103,7 @@ async function withGraph(
     watch.setAllowedHost(new URL(server.baseUrl).host);
     const csp = await installLoopbackConnectCspSimulation(page, server.webDir, server.baseUrl);
     await page.goto(`${server.baseUrl}/pair#code=${server.pairingCode}`);
+    await onlyCompany(page);
     await page.getByLabel("Company name").fill("Fieldnotes");
     await page.getByRole("button", { name: "Create company" }).click();
     await expect(page.getByRole("heading", { name: "All quiet." })).toBeVisible();
@@ -132,6 +133,7 @@ test("Graph shows a company, its work and every look", async ({ browser }) => {
     watch.setAllowedHost(new URL(server.baseUrl).host);
     const csp = await installLoopbackConnectCspSimulation(page, server.webDir, server.baseUrl);
     await page.goto(`${server.baseUrl}/pair#code=${server.pairingCode}`);
+    await onlyCompany(page);
     await page.getByLabel("Company name").fill("Fieldnotes");
     await page.getByRole("button", { name: "Create company" }).click();
     await expect(page.getByRole("heading", { name: "All quiet." })).toBeVisible();
@@ -208,6 +210,7 @@ test("On a phone, a tapped item stays clear of the zoom buttons, and a project o
     const watch = watchPage(page);
     watch.setAllowedHost(new URL(server.baseUrl).host);
     await page.goto(`${server.baseUrl}/pair#code=${server.pairingCode}`);
+    await onlyCompany(page);
     await page.getByLabel("Company name").fill("Fieldnotes");
     await page.getByRole("button", { name: "Create company" }).tap();
     await expect(page.getByRole("heading", { name: "All quiet." })).toBeVisible();

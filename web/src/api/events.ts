@@ -385,13 +385,15 @@ export function hearBotFiles(queryClient: QueryClient, companyId: CompanyId, age
 /** The bots whose rows are out of date, so the list asks for these and not for all of them. */
 const staleBots = new WeakMap<QueryClient, Map<CompanyId, Set<AgentId>>>();
 
-/** Takes the bots to ask for again. Empty: the whole list. */
-export function takeStaleBots(queryClient: QueryClient, companyId: CompanyId): AgentId[] {
+/** The bots to ask for again. Empty: the whole list. */
+export function staleBotsOf(queryClient: QueryClient, companyId: CompanyId): AgentId[] {
+  return [...(staleBots.get(queryClient)?.get(companyId) ?? [])];
+}
+
+/** Their rows are here. Only then: a request may be cut short by the next change, or fail. */
+export function botsAreFresh(queryClient: QueryClient, companyId: CompanyId, ids: readonly AgentId[]): void {
   const stale = staleBots.get(queryClient)?.get(companyId);
-  if (!stale) return [];
-  const ids = [...stale];
-  stale.clear();
-  return ids;
+  for (const id of ids) stale?.delete(id);
 }
 
 /** One bot's row changed: the list asks for that bot again, if it is shown. */

@@ -5,6 +5,7 @@ import {
   assertScreenLayout,
   setAppearance,
   watchPage,
+  onlyCompany,
 } from "./helpers";
 import { startZeroheadServer, type RunningServer } from "./server";
 
@@ -23,7 +24,7 @@ for (const viewport of VIEWPORTS) {
       watch.setAllowedHost(new URL(server.baseUrl).host);
 
       await page.goto(`${server.baseUrl}/pair#code=${server.pairingCode}`);
-      await expect(page.getByText("Create your first company")).toBeVisible();
+      await onlyCompany(page);
       await page.getByLabel("Company name").fill("Acme Robotics");
       await page.getByRole("button", { name: "Create company" }).click();
 

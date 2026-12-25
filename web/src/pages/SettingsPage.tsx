@@ -10,6 +10,7 @@ import {
 import { useCompanies } from "../api/hooks";
 import { useApi } from "../api/provider";
 import {
+  hasBotChats,
   hasAllConnectors,
   hasComposio,
   hasComposioDirect,
@@ -238,7 +239,7 @@ export function SettingsPage({ section: propSection }: SettingsPageProps = {}) {
           <div ref={contentRef} className="settings-content">
             {activeSection === "general" ? (
               <div className="settings-cards">
-                <ThemeCard />
+                <ThemeCard views={hasBotChats(connection.server) && Boolean(activeCompanyId)} />
                 {hasInstanceSettings(server) ? <ConcurrencyCard /> : null}
                 {hasRunsPerHour(server) ? <RunsPerHourCard /> : null}
                 <UpdatesCard />

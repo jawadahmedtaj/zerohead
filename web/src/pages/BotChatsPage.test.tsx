@@ -370,7 +370,7 @@ describe("what waits and what stops", () => {
     await userEvent.click(await screen.findByRole("button", { name: "Stop everything" }));
     await news();
     expect(asked("stop")).toEqual([{ company_id: "comp-1", task_id: "chat-ada" }]);
-    expect(await screen.findByText("You stopped this reply.")).toBeInTheDocument();
+    expect(await screen.findByText("This reply was stopped.")).toBeInTheDocument();
   });
 
   it("tries a failed reply again, and only the last one", async () => {

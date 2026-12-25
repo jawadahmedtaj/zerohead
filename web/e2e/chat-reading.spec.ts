@@ -1,6 +1,6 @@
 import { chromium, expect, test, type Browser, type BrowserContext, type Locator, type Page } from "@playwright/test";
 import { installLoopbackConnectCspSimulation } from "./connectCsp";
-import { APPEARANCES, rpc, saveViewport, setAppearance, TOUCH_PHONES } from "./helpers";
+import { APPEARANCES, rpc, saveViewport, setAppearance, TOUCH_PHONES, onlyCompany } from "./helpers";
 import { FAKE_MICROPHONE, mockVoice } from "./mockVoice";
 import { startZeroheadServer, type RunningServer } from "./server";
 
@@ -21,7 +21,7 @@ test.beforeAll(async () => {
   const context = await browser.newContext();
   const page = await context.newPage();
   await page.goto(`${server.baseUrl}/pair#code=${server.pairingCode}`);
-  await expect(page.getByText("Create your first company")).toBeVisible();
+  await onlyCompany(page);
   await rpc(page, "companies.create", { name: "North" });
   async function chat(title: string, messages: string[]): Promise<string> {
     const { chat } = await rpc<{ chat: { id: string } }>(page, "standalone_chat.create", { adapter: "claude_code", title });

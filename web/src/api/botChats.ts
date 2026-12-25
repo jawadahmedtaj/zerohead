@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import type { QueryClient } from "@tanstack/react-query";
-import { queryKeys, takeStaleBots } from "./events";
+import { botsAreFresh, queryKeys, staleBotsOf } from "./events";
 import { useApi } from "./provider";
 import { hasBotChats, hasChatWork, hasChatParity } from "./serverInfo";
 import type {
@@ -58,21 +58,35 @@ function inOrder(bots: BotChatsListResult["bots"]): BotChatsListResult["bots"] {
   );
 }
 
-async function readList(client: Client, queryClient: QueryClient, companyId: CompanyId): Promise<BotChatsListResult> {
+async function readList(client: Client, queryClient: QueryClient, companyId: CompanyId, signal: AbortSignal): Promise<BotChatsListResult> {
   const key = queryKeys.botChats(companyId);
-  const stale = takeStaleBots(queryClient, companyId);
-  const known = queryClient.getQueryData<BotChatsListResult>(key);
-  if (!known?.ready || stale.length === 0) return client.rpc("bot_chats.list", { company_id: companyId });
-  const part = await client.rpc("bot_chats.list", { company_id: companyId, agent_ids: stale });
-  // An answer that was overtaken says less than what is there.
-  const now = queryClient.getQueryData<BotChatsListResult>(key) ?? known;
-  if (part.revision < now.revision) return now;
-  const others = now.bots.filter((bot) => !stale.includes(bot.agent_id));
-  const lead = part.bots.some((bot) => bot.lead);
-  return {
-    ...part,
-    bots: inOrder([...others.map((bot) => (lead && bot.lead ? { ...bot, lead: false } : bot)), ...part.bots]),
-  };
+  let list = queryClient.getQueryData<BotChatsListResult>(key);
+  let whole = false;
+  for (;;) {
+    const stale = staleBotsOf(queryClient, companyId);
+    const part = !whole && list?.ready && stale.length > 0;
+    const answer = await client.rpc("bot_chats.list", { company_id: companyId, ...(part ? { agent_ids: stale } : {}) });
+    // The next change cut this one short. Its request asks for these bots too.
+    if (signal.aborted) return answer;
+    const now = queryClient.getQueryData<BotChatsListResult>(key) ?? list;
+    if (!part || !now) list = answer;
+    else if (answer.revision < now.revision) {
+      // It was overtaken and says less than what is there. The whole list is taken as it is, so a
+      // computer whose numbers went back is not asked without end.
+      whole = true;
+      continue;
+    } else {
+      const others = now.bots.filter((bot) => !stale.includes(bot.agent_id));
+      const lead = answer.bots.some((bot) => bot.lead);
+      list = {
+        ...answer,
+        bots: inOrder([...others.map((bot) => (lead && bot.lead ? { ...bot, lead: false } : bot)), ...answer.bots]),
+      };
+    }
+    botsAreFresh(queryClient, companyId, stale);
+    // A change during the first load does not cut it short, so it is read here.
+    if (part || staleBotsOf(queryClient, companyId).length === 0) return list;
+  }
 }
 
 /** Every bot with its threads, its state and its settings. `ready: false`: chats are not prepared. */
@@ -82,7 +96,7 @@ export function useBotChats(companyId: CompanyId | null, enabled = true) {
   const supported = useSupported();
   return useQuery<BotChatsListResult>({
     queryKey: queryKeys.botChats(companyId ?? ""),
-    queryFn: () => readList(client, queryClient, companyId!),
+    queryFn: ({ signal }) => readList(client, queryClient, companyId!, signal),
     enabled: enabled && supported && Boolean(companyId),
   });
 }

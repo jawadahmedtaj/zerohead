@@ -546,7 +546,7 @@ async function scenario(tmp: string, cleanups: Array<() => Promise<void>>): Prom
       await page.getByRole("button", { name: /Check again/ }).click();
       // The only computer, and it is online: opened without a tap.
       await page
-        .locator('h1:has-text("Create your first company"), h2:has-text("Create your first company"), button[aria-label="Switch company"]')
+        .locator('h1:has-text("Start with one bot"), h2:has-text("Create your first company"), button[aria-label="Switch company"]')
         .first()
         .waitFor({ state: "attached", timeout: 30_000 });
       await shot("05-opened");
@@ -563,9 +563,10 @@ async function scenario(tmp: string, cleanups: Array<() => Promise<void>>): Prom
     // The name the company switcher shows: the active company.
     let company = secret("COMPANY");
     await check(`${viewport.name}: a company is created through the channel and shown`, async () => {
-      const first = await page.getByRole("heading", { name: "Create your first company" }).isVisible();
+      const first = await page.getByRole("heading", { name: "Start with one bot" }).isVisible();
       if (first) {
         await shot("05-first-company");
+        await page.getByRole("button", { name: "Only a company" }).click();
         await page.getByLabel("Company name").fill(company);
         await page.getByRole("button", { name: "Create company" }).click();
         await visible(company).waitFor({ timeout: 15_000 });

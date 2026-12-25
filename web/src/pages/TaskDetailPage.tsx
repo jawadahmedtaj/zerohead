@@ -3,7 +3,7 @@ import { useSlashActions } from "../components/slash/useSlashActions";
 import { SlashInvocationChip } from "../components/slash/SlashInvocationChip";
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { FormEvent, KeyboardEvent, ReactNode } from "react";
-import { Link, useParams, useSearchParams } from "react-router";
+import { Link, Navigate, useParams, useSearchParams } from "react-router";
 import { AlertTriangle, ArrowLeft, ChevronDown, ChevronRight, CornerDownLeft, GitPullRequest, Link2, Save } from "lucide-react";
 import {
   useAddTaskComment,
@@ -68,6 +68,7 @@ import { asSentence, clockTime } from "../lib/agentsState";
 import { useAgentsState } from "../lib/useAgentsState";
 import { approvalAsk } from "../lib/approvals";
 import { trackerWriteActorName, trackerWriteFromApproval } from "../lib/trackers";
+import { useChatOfTask } from "../lib/botChats/links";
 import { formatErrorMessage } from "../lib/errors";
 import { memoryPageHref } from "../lib/memory";
 import { taskLinks } from "../lib/taskLinks";
@@ -212,6 +213,9 @@ export function TaskDetailPage() {
   const [historyOpen, setHistoryOpen] = useState(false);
   const [linksOpen, setLinksOpen] = useState(false);
   const [searchParams, setSearchParams] = useSearchParams();
+  // A conversation is a task with an address of its own. Older links and notifications name it here.
+  // The browser that waits for the owner is only on this page.
+  const chat = useChatOfTask(activeCompanyId, taskQuery.data);
   const sending = useRef(false);
   const sendSeqRef = useRef(0);
   const rafIdRef = useRef<number | null>(null);
@@ -356,6 +360,8 @@ export function TaskDetailPage() {
       </Frame>
     );
   }
+
+  if (chat && !searchParams.has("browser")) return <Navigate to={chat.path} replace />;
 
   if (!task && !taskQuery.isError && connection.state !== "connected") {
     return (
