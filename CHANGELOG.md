@@ -27,6 +27,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - No agent starts any more while zerohead is shutting down.
 - A usage limit you clear in **Spending** stays cleared.
 - `/stop` in a chat or task also stops a run that is just starting.
+- Work that was ended while it was starting no longer shows as running and holds up the next reply.
 - **Voice on Windows:** Cancel ends a model download at once, also when the download has stalled.
 
 ## [0.31.0] - 2026-12-25
