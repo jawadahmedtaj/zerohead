@@ -116,7 +116,7 @@ pub fn assemble_transcript_with_summary(
         return Ok(current_user_message.to_owned());
     }
 
-    let current_block = format!("User:\n{}", current_user_message.trim());
+    let current_block = if current_user_message.is_empty() {String::new()} else {format!("User:\n{}", current_user_message.trim())};
     let current_chars = current_block.chars().count();
     let current_bytes = current_block.len();
     if let Some(limit) = max_bytes

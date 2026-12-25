@@ -194,6 +194,8 @@ pub enum ThreadStart<'a> {
     Summary { through_seq: Option<i64> },
     /// The owner opened it without one.
     Without,
+    /// An old conversation chosen by the owner. Only its text goes to the summary.
+    Reference { key: &'a str, words: &'a str },
     /// A run of the main chat opened it with this brief.
     Brief { run: &'a RunId, brief: &'a str },
 }
@@ -850,7 +852,7 @@ pub(super) fn turned_off_start(conn: &Connection, chat: &BotChat) -> Result<Opti
         return Ok(None);
     }
     let Some(text) = &chat.context_text else {
-        return Ok(chat.source.is_some().then_some(ContextSource::Summary));
+        return Ok((chat.source.is_some() || super::chat_parity::reference(conn,&chat.task_id)?.is_some()).then_some(ContextSource::Summary));
     };
     if chat.brief.as_ref() == Some(text) {
         return Ok(Some(ContextSource::Brief));
@@ -1404,6 +1406,7 @@ pub(super) fn make_thread_in(
         ThreadStart::Summary { through_seq } => {
             digest(&["summary", title.unwrap_or(""), &format!("{through_seq:?}")])
         }
+        ThreadStart::Reference {key,..} => digest(&["reference",title.unwrap_or(""),key]),
         ThreadStart::Without => digest(&["without", title.unwrap_or("")]),
         ThreadStart::Brief { run, brief } => {
             digest(&["brief", title.unwrap_or(""), run.as_str(), brief])
@@ -1453,7 +1456,7 @@ pub(super) fn make_thread_in(
         _ => None,
     };
     let source = match &new.start {
-        ThreadStart::Summary { .. } => ContextSource::Summary,
+        ThreadStart::Summary { .. } | ThreadStart::Reference {..} => ContextSource::Summary,
         ThreadStart::Without => ContextSource::None,
         ThreadStart::Brief { .. } => ContextSource::Brief,
     };
@@ -1483,6 +1486,12 @@ pub(super) fn make_thread_in(
             main.generation,
         ],
     )?;
+    if let ThreadStart::Reference {words,..} = new.start {
+        if words.trim().is_empty() {
+            return Err(StoreError::Invalid("There are no messages to summarise.".into()));
+        }
+        tx.execute("UPDATE bot_chats SET starting_words = ?2 WHERE task_id = ?1",params![thread.as_str(),words])?;
+    }
     if let Some(key) = new.key {
         remember_send(tx, new.agent_id, key, &payload, (&thread, 0), now)?;
     }

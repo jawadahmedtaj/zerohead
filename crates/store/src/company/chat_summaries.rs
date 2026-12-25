@@ -332,9 +332,7 @@ pub(super) fn before_first_reply(
     let Some(chat) = chat_opt(conn, thread)? else {
         return Ok(());
     };
-    let (ContextSource::Summary, None, Some(place)) =
-        (chat.context_source, &chat.context_text, &chat.source)
-    else {
+    if chat.context_source != ContextSource::Summary || chat.context_text.is_some() {
         return Ok(());
     };
     let asked: bool = conn.query_row(
@@ -351,6 +349,14 @@ pub(super) fn before_first_reply(
     if asked || short || has_open(conn, thread)? {
         return Ok(());
     }
+    let Some(place) = &chat.source else {
+        if super::chat_parity::reference(conn,thread)?.is_some() {
+            // Zero is reserved for a start outside the numbered timeline.
+            ask(conn, &Wanted { chat:&chat, kind:SummaryKind::Start, source:thread,
+                generation:chat.generation, from_seq:0, through_seq:0 },Start::Root(root),now)?;
+        }
+        return Ok(());
+    };
     let earlier = earlier_summary(conn, &place.chat, place.generation, place.through_seq, None)?;
     let after = earlier.as_ref().map_or(0, |(covers, _)| *covers);
     let (lines, _) = up_to(
@@ -559,6 +565,10 @@ impl CompanyDb {
             .optional()?
             .ok_or_else(|| StoreError::NotFound(format!("summary of run {run}")))?;
         let chat = chat_in(&conn, &summary.chat)?;
+        if summary.kind == SummaryKind::Start && summary.source == summary.chat {
+            let words = super::chat_parity::reference(&conn,&summary.chat)?.ok_or_else(||StoreError::Conflict("The start changed.".into()))?;
+            return Ok(SummaryWork{kind:summary.kind,before:Some(words),lines:Vec::new(),left_out:false,max_chars:START_MAX_CHARS});
+        }
         let (before, after, max_chars) = match summary.kind {
             SummaryKind::Older => (
                 chat.summary

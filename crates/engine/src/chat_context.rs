@@ -508,7 +508,7 @@ fn start_section(prompt: &mut String, db: &CompanyDb, start: &ChatStart) {
                     until(*at)
                 ),
                 _ => format!(
-                    "The quoted text is a short summary of your main chat{}.",
+                    "The quoted text is context from an earlier conversation{}.",
                     until(*at)
                 ),
             },

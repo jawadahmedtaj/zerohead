@@ -24,3 +24,12 @@ CREATE TABLE chat_tasks (
     task_id TEXT NOT NULL,
     PRIMARY KEY(chat_task_id, key)
 ) WITHOUT ROWID;
+
+-- Frozen text only, never a session, an invocation, a file path or an old tool grant.
+ALTER TABLE bot_chats ADD COLUMN starting_words TEXT;
+CREATE TRIGGER forget_start AFTER UPDATE OF generation, deleted_at, context_text ON bot_chats
+WHEN OLD.starting_words IS NOT NULL AND (NEW.deleted_at IS NOT NULL OR NEW.context_text IS NOT NULL
+    OR OLD.generation != NEW.generation)
+BEGIN
+    UPDATE bot_chats SET starting_words = NULL WHERE task_id = NEW.task_id;
+END;

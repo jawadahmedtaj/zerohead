@@ -304,6 +304,12 @@ fn start_of(conn: &Connection, chat: &BotChat) -> Result<Option<ChatStart>> {
             at,
         }));
     }
+    if chat.context_source == ContextSource::Summary && chat.source.is_none()
+        && let Some(words) = super::chat_parity::reference(conn,&chat.task_id)? {
+        let mut newest: Vec<_> = words.chars().rev().take(START_MAX_CHARS).collect();
+        newest.reverse();
+        return Ok(Some(ChatStart::Text{source:ContextSource::Summary,text:newest.into_iter().collect(),at:None}));
+    }
     let (ContextSource::Summary, Some(place), Some(at)) = (chat.context_source, &chat.source, at)
     else {
         return Ok(None);

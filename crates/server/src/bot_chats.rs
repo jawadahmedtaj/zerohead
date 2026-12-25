@@ -986,6 +986,7 @@ pub(crate) fn create_thread(
         )
         .into());
     }
+    let old;
     let thread = db.make_thread(&NewThread {
         agent_id: &p.agent_id,
         title,
@@ -994,8 +995,13 @@ pub(crate) fn create_thread(
             ThreadFrom::Entry { seq } => ThreadStart::Summary {
                 through_seq: Some(seq),
             },
-            ThreadFrom::OldChat { .. } => {
-                return Err(RpcError::invalid("Not yet available.").into());
+            ThreadFrom::OldChat { ref chat_id } => {
+                let (summary,messages) = state.store.thread_reference(&p.company_id,chat_id)?;
+                let words = zerohead_engine::chat_stream::assemble_transcript_with_summary(
+                    summary.as_deref(), &messages, "", zerohead_store::WINDOW_CHARS, Some(16_000)
+                ).map_err(RpcError::invalid)?;
+                old = (chat_id.to_string(), words);
+                ThreadStart::Reference { key:&old.0, words:&old.1 }
             }
             ThreadFrom::Nothing => ThreadStart::Without,
         },
@@ -1236,4 +1242,18 @@ pub(crate) fn make_task(state: &AppState, p: zerohead_core::BotChatsMakeTaskPara
     let (task,created) = db.make_chat_task(&p.task_id,p.seq,&p.key)?;
     if created { state.engine.publish(&p.company_id,Event::TaskCreated{task:task.clone()}); }
     Ok(zerohead_core::rpc::TaskResult{task})
+}
+
+pub(crate) fn promote(state:&AppState,company:&CompanyId,key:&str,words:&str,existing:Option<&TaskId>) -> Outcome<BotChatResult> {
+    let db = ready(state,company)?;
+    if let Some(id) = existing {return result(state,&db,company,id);}
+    let bot = db.bot_views(None)?.into_iter().filter(|b|b.closed.is_none())
+        .min_by_key(|b|(!b.bot.lead,!b.bot.pinned,b.agent.created_at,b.agent.id.to_string()))
+        .ok_or_else(||RpcError::conflict("Choose or create a bot in Chats first."))?;
+    let id = db.make_thread(&NewThread {
+        agent_id:&bot.agent.id,title:Some("Operator discussion"),key:Some(key),
+        start:ThreadStart::Reference{key,words},
+    })?.task_id;
+    state.engine.publish(company,Event::TaskCreated{task:db.get_task(&id)?});
+    result(state,&db,company,&id)
 }

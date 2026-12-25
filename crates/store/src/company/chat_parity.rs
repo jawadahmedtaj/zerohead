@@ -69,3 +69,7 @@ impl CompanyDb {
         })
     }
 }
+
+pub(super) fn reference(conn:&rusqlite::Connection, id:&TaskId) -> Result<Option<String>> {
+    Ok(conn.query_row("SELECT starting_words FROM bot_chats WHERE task_id = ?",[id.as_str()], |r|r.get(0))?)
+}

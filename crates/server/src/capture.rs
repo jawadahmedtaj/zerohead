@@ -935,10 +935,13 @@ fn run_handoff(
         && talks(agent)
         && handoff_mode == CaptureHandoffMode::AssistantThread
     {
-        let existing = db
-            .list_chat_threads(Some(&agent.id), false)
-            .map_err(|e| e.to_string())?;
-        let thread = existing.first().map(|summary| &summary.id);
+        let existing = if chats_on {
+            db.main_chat(&agent.id).map_err(|e|e.to_string())?.map(|chat|chat.task_id)
+        } else {
+            db.list_chat_threads(Some(&agent.id), false).map_err(|e| e.to_string())?
+                .first().map(|summary| summary.id.clone())
+        };
+        let thread = existing.as_ref();
         let (task, comment) = db
             .send_captured_note(&agent.id, thread, title, body, note_path)
             .map_err(|e| e.to_string())?;
