@@ -130,13 +130,14 @@ export function OperatorPanel({
   }
 
   async function handlePromote() {
-    const chat = await session.promote();
-    if (!chat) return;
+    const made = await session.promote();
+    if (!made) return;
     session.reset();
     onNavigateAway();
-    void navigate(`/chat/${chat.id}`);
+    void navigate(made.path);
   }
 
+  const chatName = session.promotesToBot ? "Chats" : "Chat";
   const limitReached = session.turnsUsed >= session.maxTurns && !session.isStreaming;
 
   return (
@@ -309,7 +310,7 @@ export function OperatorPanel({
             onClick={() => void handlePromote()}
           >
             <MessagesSquare className="icon" aria-hidden="true" />
-            <span>{session.isPromoting ? "Opening Chat…" : "Continue in Chat"}</span>
+            <span>{session.isPromoting ? `Opening ${chatName}…` : `Continue in ${chatName}`}</span>
           </button>
         </div>
       ) : null}
@@ -323,7 +324,7 @@ export function OperatorPanel({
       {limitReached ? (
         <p className="operator-status-note" role="status">
           Reached the 6-turn limit for this drawer conversation. Reset to start a fresh question or
-          continue in Chat.
+          continue in {chatName}.
         </p>
       ) : null}
 
