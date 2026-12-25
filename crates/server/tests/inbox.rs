@@ -1053,3 +1053,116 @@ async fn action_needed_flag_report_up_and_standalone_blocked_tasks_push_and_unbl
 
     server.stop().await;
 }
+
+#[tokio::test]
+async fn bot_file_inbox_item_pushes_once_per_question_without_starting_a_run() {
+    let recorder = Recorder::new();
+    let push = recorder.clone();
+    let mut handle = None;
+    let server = TestServer::start_with(|config| {
+        config.push = Some(push);
+        handle = Some(ControlledAdapter::install(config));
+    })
+    .await;
+    let (_adapter, mut specs) = handle.unwrap();
+    let mut client = server.client().await;
+    subscribe(&mut client, false).await;
+
+    let c = client.ok("companies.create", json!({"name": "Acme"})).await["company"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    client
+        .ok("events.subscribe", json!({"company_id": c}))
+        .await;
+    let ada = client
+        .ok(
+            "agents.create",
+            json!({
+                "company_id": c,
+                "name": "Ada",
+                "title": "Engineer",
+                "adapter": "claude_code",
+                "instructions": "Original instructions."
+            }),
+        )
+        .await["agent"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    // Initialize files cleanly (no push).
+    client
+        .ok("bot_files.get", json!({"company_id": c, "agent_id": ada}))
+        .await;
+    assert_eq!(recorder.count(), 0);
+
+    // Edit soul.md outside zerohead and trigger comparison.
+    let soul_path = server
+        .server
+        .store()
+        .company_dir(&CompanyId::from(c.as_str()))
+        .join("agents")
+        .join(&ada)
+        .join("memory")
+        .join("soul.md");
+    std::fs::write(&soul_path, "SECRET_PUSH_SENTINEL_777").unwrap();
+    let view = client
+        .ok("bot_files.get", json!({"company_id": c, "agent_id": ada}))
+        .await;
+
+    wait_until("bot_file push alert", || recorder.count() == 1).await;
+    let listed = client.ok("inbox.list", json!({"company_id": c})).await;
+    assert_eq!(listed["needs_count"], 1);
+    let item_id = listed["items"][0]["id"].as_str().unwrap().to_owned();
+    assert_eq!(listed["items"][0]["kind"], "bot_file");
+    assert_eq!(listed["items"][0]["bot_file_path"], "soul.md");
+
+    // Repeating comparison and marking the item read never push a second time for the same question.
+    client
+        .ok("bot_files.get", json!({"company_id": c, "agent_id": ada}))
+        .await;
+    client
+        .ok(
+            "inbox.mark_read",
+            json!({"company_id": c, "item_id": item_id}),
+        )
+        .await;
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    assert_eq!(recorder.count(), 1);
+
+    // Resolve the question, then make a new outside edit -> pushes once for the new question.
+    let soul_info = view["files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|f| f["path"] == "soul.md")
+        .unwrap();
+    client
+        .ok(
+            "bot_files.resolve",
+            json!({
+                "company_id": c,
+                "agent_id": ada,
+                "review_id": soul_info["review_id"],
+                "expected_revision": view["revision"],
+                "observed_hash": soul_info["observed_hash"],
+                "decision": "restore"
+            }),
+        )
+        .await;
+    assert_eq!(
+        client.ok("inbox.list", json!({"company_id": c})).await["needs_count"],
+        0
+    );
+
+    std::fs::write(&soul_path, "ANOTHER_OUTSIDE_CHANGE").unwrap();
+    client
+        .ok("bot_files.get", json!({"company_id": c, "agent_id": ada}))
+        .await;
+    wait_until("second bot_file push alert", || recorder.count() == 2).await;
+
+    // Zero runs started through the entire flow.
+    assert!(specs.try_recv().is_err());
+    server.stop().await;
+}

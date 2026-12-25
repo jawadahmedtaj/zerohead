@@ -20,6 +20,10 @@ options: Array<string>, agent_id?: AgentId, task_id?: TaskId, run_id?: RunId, ro
  */
 proposal_id?: string, 
 /**
+ * File path (`soul.md` or `memory.md`) for `kind = "bot_file"` (`plan/51` §6).
+ */
+bot_file_path?: string, 
+/**
  * When the owner opened the item (or its task/run).
  */
 read_at?: number, 

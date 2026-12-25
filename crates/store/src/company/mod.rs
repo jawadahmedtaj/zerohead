@@ -15,7 +15,10 @@ pub use bot_chats::{
 };
 mod bot_files;
 mod bot_views;
-pub use bot_files::{BotFileReview, BotFileRow, BotReviewSource, BotReviewState, BotText};
+pub use bot_files::{
+    BotFileProblem, BotFileQuestionChange, BotFileReview, BotFileRow, BotReviewSource,
+    BotReviewState, BotText,
+};
 pub use bot_views::{BotView, ChatView, EntryView};
 mod browser;
 mod budgets;

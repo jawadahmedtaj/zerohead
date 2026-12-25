@@ -101,6 +101,7 @@ export function useResolveBotFile() {
       // `soul.md` is the agent's instructions too.
       void queryClient.invalidateQueries({ queryKey: queryKeys.agent(params.company_id, params.agent_id) });
       void queryClient.invalidateQueries({ queryKey: queryKeys.agents(params.company_id) });
+      void queryClient.invalidateQueries({ queryKey: queryKeys.inbox(params.company_id) });
     },
   });
 }

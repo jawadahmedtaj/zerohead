@@ -1,4 +1,4 @@
-import type { BotFileInfo, BotFilesView } from "../api/types";
+import type { BotFileInfo, BotFilesView, InboxItem } from "../api/types";
 
 /**
  * An agent's own `soul.md` (its instructions) and `memory.md` (its notes), in words (`plan/51` §6).
@@ -20,6 +20,12 @@ export const PRIVATE_FILES_WARNING =
 
 export function isBotFile(path: string): boolean {
   return path === SOUL_FILE || path === NOTES_FILE;
+}
+
+/** The agent's page, optionally opening a file's decision sheet straight away. */
+export function agentFileHref(agentId: string, path?: string | null): string {
+  const base = `/agents/${encodeURIComponent(agentId)}`;
+  return path && isBotFile(path) ? `${base}?file=${encodeURIComponent(path)}` : base;
 }
 
 /** Characters as the computer counts them, so an emoji is one. */
@@ -57,6 +63,22 @@ export function fileQuestions(view: BotFilesView | null | undefined): FileQuesti
 }
 
 export const sameQuestion = (a: FileQuestion, b: FileQuestion) => a.path === b.path && a.kind === b.kind;
+
+/** Turns an open `bot_file` Inbox item into the file question Home, Team and the sidebar read. */
+export function fileQuestionFromInbox(item: InboxItem): FileQuestion | null {
+  if (item.kind !== "bot_file" || item.done_at != null || !item.bot_file_path || !isBotFile(item.bot_file_path)) {
+    return null;
+  }
+  const title = item.title.toLowerCase();
+  const kind: FileQuestionKind = title.endsWith("were deleted outside zerohead")
+    ? "deleted"
+    : title.endsWith("file cannot be read")
+      ? "unusable"
+      : title.includes(" suggested a change to its ")
+        ? "suggested"
+        : "changed";
+  return { path: item.bot_file_path, kind };
+}
 
 /** The end of a sentence that starts with the agent's name. */
 export function questionWords(questions: readonly FileQuestion[]): string {

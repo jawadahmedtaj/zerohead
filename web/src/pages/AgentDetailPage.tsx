@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Link, useNavigate, useParams } from "react-router";
+import { Link, useNavigate, useParams, useSearchParams } from "react-router";
 import { AlertTriangle } from "lucide-react";
 import {
   useAgent,
@@ -73,7 +73,7 @@ import { NewRoutineSheet } from "../components/routines/NewRoutineSheet";
 import { nextWords, scheduleWords } from "../lib/routines";
 import { ToolNotice, useToolWaiting } from "../components/ToolNotice";
 import { ErrorState, InlineAlert, OfflineState } from "../components/ui";
-import { fileQuestions, PRIVATE_FILES_WARNING, type FileQuestion } from "../lib/botFiles";
+import { fileQuestions, isBotFile, PRIVATE_FILES_WARNING, type FileQuestion } from "../lib/botFiles";
 import { countWords } from "../components/bots/botList";
 import { chatPath } from "../lib/botChats/address";
 import { formatErrorMessage } from "../lib/errors";
@@ -140,6 +140,8 @@ const RUNS_SHOWN = 5;
 
 export function AgentDetailPage() {
   const { agentId } = useParams<{ agentId: string }>();
+  const [searchParams, setSearchParams] = useSearchParams();
+  const requestedFile = searchParams.get("file");
   const { activeCompanyId, connection, isRemote, reconnectNow } = useApi();
 
   const agentQuery = useAgent(activeCompanyId, agentId ?? null);
@@ -247,6 +249,50 @@ export function AgentDetailPage() {
   const canAttachProjects = hasAgentProjects(connection.server);
 
   const agent = agentQuery.data;
+
+  useEffect(() => {
+    if (!requestedFile) return;
+    const clearFileParam = () => {
+      setSearchParams(
+        (prev) => {
+          if (!prev.has("file")) return prev;
+          const next = new URLSearchParams(prev);
+          next.delete("file");
+          return next;
+        },
+        { replace: true },
+      );
+    };
+    if (!botFiles || !isBotFile(requestedFile)) {
+      clearFileParam();
+      return;
+    }
+    if (!agent) return;
+    if (agent.archived_at != null || agent.deleted_at != null) {
+      clearFileParam();
+      return;
+    }
+    const view = filesQuery.data;
+    if (!view) {
+      if (filesQuery.isError) clearFileParam();
+      return;
+    }
+    const match = fileQuestions(view).find((q) => q.path === requestedFile);
+    if (match) {
+      setDeciding(match);
+      clearFileParam();
+    } else if (!filesQuery.isFetching) {
+      clearFileParam();
+    }
+  }, [
+    requestedFile,
+    botFiles,
+    agent,
+    filesQuery.data,
+    filesQuery.isError,
+    filesQuery.isFetching,
+    setSearchParams,
+  ]);
   const crumb = (
     <p className="crumb">
       <Link to="/agents">Team</Link> / {agent ? agentDisplayName(agent) : "…"}

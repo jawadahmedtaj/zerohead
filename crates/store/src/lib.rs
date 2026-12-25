@@ -56,7 +56,10 @@ pub use company::{
     BotPatch, ChatCursor, ChatSearch, ChatSend, ContextSource, EndedWork, NewThread, Reconciled,
     SentToChat, Sight, ThreadStart, ThreadsReturn, TitleSource,
 };
-pub use company::{BotFileReview, BotFileRow, BotReviewSource, BotReviewState, BotText};
+pub use company::{
+    BotFileProblem, BotFileQuestionChange, BotFileReview, BotFileRow, BotReviewSource,
+    BotReviewState, BotText,
+};
 pub use company::{BotView, ChatView, EntryView};
 pub use company::{
     ChatForRun, ChatLine, ChatStart, ChatSummary, OpenWork, RunRefusal, START_MAX_CHARS,

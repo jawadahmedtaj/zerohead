@@ -7,6 +7,7 @@ import {
   useTriggers,
   useHarnesses,
   useHarnessWaiting,
+  useInbox,
   useOpenRouterStatus,
   useOpenRouterWaiting,
   useAgentsMemoryProposals,
@@ -20,7 +21,7 @@ import { useApi } from "../api/provider";
 import { hasBotFiles, hasComposio, hasIndependentAgents, hasSeenMark, hasTeamBudgets, hasTeamTasks } from "../api/serverInfo";
 import type { AgentId, CompanyId, MemoryProposal } from "../api/types";
 import { computeAgentsState, tabTitle, type AgentsStateResult } from "./agentsState";
-import { fileQuestions } from "./botFiles";
+import { fileQuestionFromInbox, fileQuestions, type FileQuestion } from "./botFiles";
 import { unconnectedTools } from "./harness";
 import { needsInstallKey } from "./openrouter";
 import { agentMemoryBase } from "./memoryScope";
@@ -69,13 +70,34 @@ export function useAgentsState(companyId: CompanyId | null) {
     });
     return { allProposals: list, proposalAgent: agentOf };
   }, [proposals.data, ownIds, own.byAgent]);
-  // The agents' own files, only of those already heard of (`useHeardBotFiles`).
+  // Open bot-file questions come from Inbox (never asking `bot_files.get` per agent), falling
+  // back to any agent files already heard of on older servers.
+  const inbox = useInbox(companyId);
   const agentIds = useMemo(() => (agents.data ?? []).map((a) => a.id), [agents.data]);
   const files = useHeardBotFiles(companyId, agentIds);
-  const questions = useMemo(
-    () => new Map(files.map((view) => [view.agent_id, fileQuestions(view)] as const)),
-    [files],
-  );
+  const questions = useMemo(() => {
+    const map = new Map<string, FileQuestion[]>();
+    const seen = new Map<string, Set<string>>();
+    for (const view of files) {
+      const list = fileQuestions(view);
+      if (list.length === 0) continue;
+      map.set(view.agent_id, list);
+      seen.set(view.agent_id, new Set(list.map((q) => q.path)));
+    }
+    for (const item of inbox.data?.items ?? []) {
+      if (!item.agent_id) continue;
+      const q = fileQuestionFromInbox(item);
+      if (!q) continue;
+      const paths = seen.get(item.agent_id);
+      if (paths?.has(q.path)) continue;
+      const list = map.get(item.agent_id);
+      if (list) list.push(q);
+      else map.set(item.agent_id, [q]);
+      if (paths) paths.add(q.path);
+      else seen.set(item.agent_id, new Set([q.path]));
+    }
+    return map;
+  }, [files, inbox.data?.items]);
   // Asked only of a computer that has agent tools; `data` stays undefined on an older one, and
   // a failed or slow answer never holds the rest of the state back.
   const harnesses = useHarnesses();

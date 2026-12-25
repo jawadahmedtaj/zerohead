@@ -261,6 +261,7 @@ pub fn kind_label(kind: InboxItemKind) -> &'static str {
         InboxItemKind::SkillProposal => "Skill proposal",
         InboxItemKind::SpendAnomaly => "Spend spike",
         InboxItemKind::RunLimit => "Run limit",
+        InboxItemKind::BotFile => "Agent file",
     }
 }
 
@@ -672,6 +673,11 @@ impl InboxState {
                             "Review and approve skill proposals in Memory → Proposals (press m, then p)."
                                 .into(),
                         );
+                        Some(InboxEffect::Handled)
+                    }
+                    InboxItemKind::BotFile => {
+                        self.notice =
+                            Some("Open the web app to decide about this agent's file.".into());
                         Some(InboxEffect::Handled)
                     }
                     _ => Some(InboxEffect::Handled),
@@ -1587,6 +1593,7 @@ mod tests {
             approval_id: None,
             connector_id: None,
             proposal_id: None,
+            bot_file_path: None,
             read_at,
             done_at,
             created_at: 1,
@@ -1690,6 +1697,37 @@ mod tests {
         // Enter on it is a no-op: a spend spike has nothing to answer.
         let eff = st.on_key(key(KeyCode::Enter), &c, INBOX_API_LEVEL);
         assert_eq!(eff, Some(InboxEffect::Handled));
+    }
+
+    #[test]
+    fn bot_file_sorts_in_needs_you_and_points_to_web_app_without_inline_answer() {
+        assert_eq!(kind_label(InboxItemKind::BotFile), "Agent file");
+
+        let c = CompanyId::from("c1");
+        let mut st = InboxState::default();
+        let mut bf = item("bf-1", InboxItemKind::BotFile, None, None);
+        bf.source = InboxItemSource::System;
+        bf.bot_file_path = Some("soul.md".into());
+        st.apply(
+            InboxResult::Listed(Ok(InboxListResult {
+                items: vec![item("note-1", InboxItemKind::Note, None, None), bf],
+                unread_count: 2,
+                needs_count: 1,
+            })),
+            Some(&c),
+        );
+
+        let ordered = ordered_items(&st.items);
+        assert_eq!(ordered[0].id.as_str(), "bf-1");
+        assert_eq!(ordered[1].id.as_str(), "note-1");
+
+        let eff = st.on_key(key(KeyCode::Char('a')), &c, INBOX_API_LEVEL);
+        assert_eq!(eff, Some(InboxEffect::Handled));
+        assert!(st.answering.is_none());
+        assert_eq!(
+            st.notice.as_deref(),
+            Some("Open the web app to decide about this agent's file.")
+        );
     }
 
     #[test]
