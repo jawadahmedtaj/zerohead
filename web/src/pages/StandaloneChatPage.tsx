@@ -1,3 +1,4 @@
+// Keep for computers below chat parity until the hosted app drops support for them (plan 51, X2).
 import { SlashComposer } from "../components/slash/SlashComposer";
 import { useSlashActions } from "../components/slash/useSlashActions";
 import * as DropdownMenu from "@radix-ui/react-dropdown-menu";
@@ -41,7 +42,7 @@ import {
   useUpdateStandaloneChat,
 } from "../api/hooks";
 import { useApi } from "../api/provider";
-import { hasSlashDispatch, hasStandaloneChat } from "../api/serverInfo";
+import { hasBotChats, hasSlashDispatch, hasStandaloneChat } from "../api/serverInfo";
 import type {
   AdapterKind,
   CompanyId,
@@ -111,7 +112,7 @@ function chromeAbove(pane: HTMLElement): (HTMLElement | null)[] {
   ];
 }
 
-export function StandaloneChatPage() {
+export function StandaloneChatPage({ onDraft }: { onDraft?: (text: string) => void } = {}) {
   const { chatId } = useParams<{ chatId?: string }>();
   const navigate = useNavigate();
   const { client, connection } = useApi();
@@ -123,6 +124,7 @@ export function StandaloneChatPage() {
   const [showArchived, setShowArchived] = useState(false);
   const [search, setSearch] = useState("");
   const [draft, setDraft] = useState("");
+  useEffect(() => onDraft?.(draft), [draft, onDraft]);
   const draftRevRef = useRef(0);
   const updateDraft = useCallback((next: string) => {
     draftRevRef.current += 1;
@@ -564,7 +566,7 @@ export function StandaloneChatPage() {
       if (chatGenRef.current === gen) {
         setActionError(formatErrorMessage(err, "Could not send message."));
         if (!retry && clearedDraftRev !== null && draftRevRef.current === clearedDraftRev) {
-          updateDraft(text);
+          updateDraft(overrideContent ?? draft);
         }
       }
     } finally {
@@ -1481,6 +1483,7 @@ export function StandaloneChatPage() {
               <>
                 {actionError && media.files.length > 0 && <InlineAlert tone="error">{actionError}</InlineAlert>}
                 <MediaUploads queue={media} label="Attach media" disabled={mediaDisabled} />
+                {actionError && hasBotChats(connection.server) && <Link className="btn btn-plain" to="/chats">Open Chats</Link>}
                 {slash.feedback}
               </>
             }

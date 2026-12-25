@@ -28,7 +28,7 @@ export function ChecklistCard({ block, payload, scope }: ChecklistCardProps) {
 
   const completed = payload.items.filter((item) => item.checked).length;
   const total = payload.items.length;
-  const canToggle = payload.interactive && block.status === "active";
+  const canToggle = scope.kind !== "old_chat" && payload.interactive && block.status === "active";
 
   async function handleToggle(index: number, nextChecked: boolean) {
     if (!canToggle || busyIndex !== null) return;

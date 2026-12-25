@@ -7,10 +7,11 @@ import {
   Laptop,
   SlidersHorizontal,
 } from "lucide-react";
-import { useCompanies } from "../api/hooks";
+import { useCompanies, useStandaloneChats } from "../api/hooks";
 import { useApi } from "../api/provider";
 import {
   hasBotChats,
+  hasChatParity,
   hasAllConnectors,
   hasComposio,
   hasComposioDirect,
@@ -240,6 +241,7 @@ export function SettingsPage({ section: propSection }: SettingsPageProps = {}) {
             {activeSection === "general" ? (
               <div className="settings-cards">
                 <ThemeCard views={hasBotChats(connection.server) && Boolean(activeCompanyId)} />
+                {hasChatParity(server) && <OldChatsLink />}
                 {hasInstanceSettings(server) ? <ConcurrencyCard /> : null}
                 {hasRunsPerHour(server) ? <RunsPerHourCard /> : null}
                 <UpdatesCard />
@@ -352,4 +354,9 @@ export function SettingsPage({ section: propSection }: SettingsPageProps = {}) {
       </div>
     </div>
   );
+}
+
+function OldChatsLink() {
+  const { data } = useStandaloneChats(true);
+  return data?.length ? <Link className="btn" to="/chat">Old chats</Link> : null;
 }

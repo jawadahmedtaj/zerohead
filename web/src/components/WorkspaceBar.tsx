@@ -36,7 +36,7 @@ import {
   hasQuickCapture,
   hasRoutines,
   hasSkills,
-  hasStandaloneChat,
+  hasChatWriter,
 } from "../api/serverInfo";
 import type { Agent, CompanyId, MemorySearchHit, Task } from "../api/types";
 import { chatPath } from "../lib/botChats/address";
@@ -259,7 +259,7 @@ export function WorkspaceBar({
   const destinations = [
     ...(companyId ? navigation : []),
     ...(chatsOn ? [{ to: "/chats", label: "Chats" }] : []),
-    ...(hasStandaloneChat(server) ? [{ to: "/chat", label: "Chat" }] : []),
+    ...(hasChatWriter(server) ? [{ to: "/chat", label: "Chat" }] : []),
     ...(hasPersonalSkills(server) ? [{ to: "/skills", label: "Skills" }] : []),
     ...visibleMoreItems(server, !!companyId),
     ...(companyId ? [{ to: "/runs", label: "Runs" }] : []),
@@ -497,14 +497,15 @@ export function WorkspaceBar({
         },
       });
     }
-    if (hasStandaloneChat(server)) {
+    const legacyChat = hasChatWriter(server);
+    if (legacyChat || chatsOn) {
       actions.push({
         id: "open_chat",
-        label: "Open Chat",
+        label: legacyChat ? "Open Chat" : "Open Chats",
         meta: "Action",
         run: () => {
           close(true);
-          void navigate("/chat");
+          void navigate(legacyChat ? "/chat" : "/chats");
         },
       });
     }

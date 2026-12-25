@@ -1,3 +1,5 @@
+import { hasChatParity, type ServerInfo } from "../api/serverInfo";
+import { chatPath } from "./botChats/address";
 import type { MediaLibraryItem } from "../api/types";
 
 /**
@@ -21,12 +23,13 @@ export function listRouteForDetailPath(pathname: string): string | null {
   return null;
 }
 
-export function mediaSourceRoute({ source_kind, attachment, assistant_id }: MediaLibraryItem): string {
+export function mediaSourceRoute({ source_kind, attachment, assistant_id }: MediaLibraryItem, server: ServerInfo | null): string {
   if (source_kind === "standalone_chat") {
     return attachment.chat_id ? `/chat/${attachment.chat_id}` : "/chat";
   }
   if (source_kind === "assistant") {
     const agentId = assistant_id ?? attachment.agent_id;
+    if (hasChatParity(server)) return chatPath({ agentId: agentId ?? undefined, taskId: attachment.task_id ?? undefined });
     return agentId && attachment.task_id ? `/assistants/${agentId}/${attachment.task_id}` : "/assistants";
   }
   return attachment.task_id ? `/tasks/${attachment.task_id}` : "/tasks";

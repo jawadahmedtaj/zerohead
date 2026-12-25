@@ -748,3 +748,13 @@ export const CHAT_PARITY_API_LEVEL = 76;
 export function hasChatParity(server: ServerInfo | null): boolean {
   return (server?.apiLevel ?? 0) >= CHAT_PARITY_API_LEVEL;
 }
+
+/** Old computers still have the separate Chat writer. New ones keep its history. */
+export function hasChatWriter(server: ServerInfo | null): boolean {
+  return hasStandaloneChat(server) && !hasChatParity(server);
+}
+
+/** Settings became accessible before the first company at level 42. */
+export function hasCompanyFreeSettings(server: ServerInfo | null): boolean {
+  return (server?.apiLevel ?? 0) >= 42;
+}

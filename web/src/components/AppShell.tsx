@@ -32,7 +32,7 @@ import {
   useTeams,
 } from "../api/hooks";
 import { useApi } from "../api/provider";
-import { hasBotChats, hasInbox, hasRemotes, hasStandaloneChat, hasPersonalSkills } from "../api/serverInfo";
+import { hasBotChats, hasInbox, hasRemotes, hasChatWriter, hasPersonalSkills } from "../api/serverInfo";
 import type { Company } from "../api/types";
 import { pendingByAgent, totalCosts } from "../lib/governance";
 import { formatMoneyE7 } from "../lib/money";
@@ -277,7 +277,7 @@ export function AppShell({ companies }: { companies: Company[] }) {
   const isSettingsGridRoute =
     /^\/settings(?:\/(?:general|company|tools|notifications|devices))?\/?$/.test(location.pathname);
   const inboxOn = hasInbox(connection.server);
-  const standaloneChatOn = hasStandaloneChat(connection.server);
+  const standaloneChatOn = hasChatWriter(connection.server);
   const hasCompanies = companies.length > 0;
   const inboxQuery = useInbox(activeCompanyId);
   const inboxUnread = inboxQuery.data?.unread_count ?? 0;
@@ -346,7 +346,7 @@ export function AppShell({ companies }: { companies: Company[] }) {
     { to: "/memory", label: "Memory", icon: BookOpen, end: false, count: pagesQuery.data?.length ?? null },
   ];
 
-  // On phones at API level 42, Chat takes the 3rd slot (Home, Inbox, Chat, Tasks, More) moving Team under More (`plan/42` §6).
+  // On phones at API levels 42–75, Chat takes the 3rd slot (Home, Inbox, Chat, Tasks, More) moving Team under More (`plan/42` §6).
   const tabItems = !hasCompanies
     ? standaloneChatOn
       ? [{ to: "/chat", label: "Chat", icon: MessagesSquare, end: false, count: standaloneRunningCount > 0 ? standaloneRunningCount : null }]
@@ -418,12 +418,12 @@ export function AppShell({ companies }: { companies: Company[] }) {
           </Link>
           {chatsOn ? <ShellSwitch unread={unread} /> : null}
           <ComputerSwitcher onAddComputer={() => setAddComputerOpen(true)} />
-          {standaloneChatOn ? (
+          {standaloneChatOn || hasPersonalSkills(connection.server) ? (
             <nav
               className="nav nav-personal"
               aria-label="Computer navigation"
             >
-              <NavLink to="/chat" className="nav-item">
+              {standaloneChatOn && <NavLink to="/chat" className="nav-item">
                 <MessagesSquare className="icon" aria-hidden="true" />
                 Chat
                 {standaloneRunningCount > 0 ? (
@@ -439,7 +439,7 @@ export function AppShell({ companies }: { companies: Company[] }) {
                     <span className="sr-only"> replying</span>
                   </span>
                 ) : null}
-              </NavLink>
+              </NavLink>}
               {hasPersonalSkills(connection.server) && (
                 <NavLink to="/skills" className="nav-item">
                   <BookMarked className="icon" aria-hidden="true" />
