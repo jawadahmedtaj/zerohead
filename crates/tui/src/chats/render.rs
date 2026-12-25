@@ -283,7 +283,9 @@ fn open_keybar(chats: &Chats, open: &Open, app: &AppState) -> String {
             if let Some(entry) = open.entry(seq) {
                 if entry.more && !open.whole.contains_key(&seq) {
                     keys.push("e All of it".into());
-                } else if let Some(words) = enter_words(entry) {
+                } else if facts.work() && !entry.work.is_empty() {
+                keys.push("Enter Work".into());
+            } else if let Some(words) = enter_words(entry) {
                     keys.push(format!("Enter {words}"));
                 }
             }
@@ -861,7 +863,11 @@ fn head_lines(
         parts.push(cost);
     }
     lines.push(muted_line(fit(&clean(&parts.join(" · ")), width), palette));
-    lines.push(Line::default());
+    if facts.work() && thread.is_some_and(|chat| chat.returns_by_itself) {
+        lines.extend(wrap(&muted_line("The final answer goes to the main chat by itself. a turns this off.", palette), width));
+    } else {
+        lines.push(Line::default());
+    }
     lines
 }
 
@@ -1123,14 +1129,15 @@ fn blocks(
     {
         let unfolded = open.unfolded.contains(&ItemId::Start);
         let changed = open.changed_at.is_some_and(|at| at == open.last_seq()) && written;
+        let mut lines = start_lines(&start, &name, unfolded, changed, palette);
+        if facts.work() && let Some(task) = open.chat.as_ref().and_then(|c| c.work.as_ref()).and_then(|w| w.task.as_ref()) {
+            lines.insert(0, text_line(format!("Task {} · {}", task.number, one_line(&task.title)), palette));
+        }
         blocks.push(Block {
             id: ItemId::Start,
             seq: None,
             lead: Vec::new(),
-            lines: wrap_all(
-                start_lines(&start, &name, unfolded, changed, palette),
-                width,
-            ),
+            lines: wrap_all(lines, width),
         });
     }
     let mut before: Option<&BotEntry> = None;
@@ -1467,6 +1474,9 @@ fn entry_lines(
                 || "You brought this over".into(),
                 |source| format!("You brought this over from “{}”", one_line(&source.title)),
             );
+            let from = if facts.work() && entry.by_itself {
+                entry.source.as_ref().map_or_else(|| "Brought over automatically".into(), |s| format!("Brought over automatically from “{}”", one_line(&s.title)))
+            } else { from };
             lines.push(who(&from, &at, entry.starred, palette));
             lines.extend(cached(laid, entry.seq, text, width, true, palette));
         }
@@ -1578,6 +1588,46 @@ fn entry_lines(
             } else {
                 text_line(words, palette)
             });
+        }
+    }
+    if facts.work() {
+        for row in &entry.work {
+            let row = app.chats.current_work(row);
+            let tone = if row.thread.is_none() && row.state == zerohead_core::ThreadState::Done { Tone::Still } else { words::thread_tone(row.state) };
+            let mut parts = vec![words::thread_word(row.state, 0).to_owned()];
+            if row.archived { parts.push("Archived".into()); }
+            if let Some(step) = row.step {
+                parts.push(super::work::step_words(step).into());
+            }
+            parts.extend(words::cost_words(Some(row.cost_e7), row.unpriced, false));
+            lines.push(Line::from(vec![
+                tone_mark(tone, palette),
+                Span::styled(one_line(&super::work::title(&row)), strong(palette)),
+                Span::styled(format!(" · {}", parts.join(" · ")), tone_style(tone, palette))
+            ]));
+            if let Some(wait) = &row.wait {
+                lines.push(text_line(words::wait_hold(wait, name, facts.clock).words, palette));
+            }
+            if let Some(failed) = &row.failed {
+                lines.push(text_line(clean(&words::failure_words(failed)), palette));
+            }
+            use zerohead_core::WorkAnswer;
+            let answer = match row.answer {
+                Some(WorkAnswer::Ready) => "Ready to bring over.",
+                Some(WorkAnswer::TooLong) => "Shorten the answer to 2,000 characters to bring it over.",
+                Some(WorkAnswer::Brought) => "Brought over.",
+                Some(WorkAnswer::Dismissed) => "Dismissed.",
+                None if row.held => "The bot is waiting. Bring something over or dismiss it.",
+                None if row.thread.is_some() && row.state == zerohead_core::ThreadState::Done => "Nothing brought over yet.",
+                None => "",
+            };
+            if !answer.is_empty() { lines.push(muted_line(answer, palette)); }
+        }
+        if !entry.work.is_empty() {
+            lines.push(muted_line("Enter opens the work and its choices.", palette));
+        }
+        if entry.as_work {
+            lines.push(text_line("Press a, then C to continue as work.", palette));
         }
     }
     if entry.more && !open.whole.contains_key(&entry.seq) {

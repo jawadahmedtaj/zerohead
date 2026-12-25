@@ -5541,6 +5541,7 @@ impl AppState {
         static NONE: std::sync::LazyLock<CompanyId> =
             std::sync::LazyLock::new(|| CompanyId::from(""));
         crate::chats::Facts {
+            api_level: self.api_level,
             company_id: self.active_company_id.as_ref().unwrap_or(&NONE),
             agents: &self.company_data.agents,
             catalogs: &self.model_catalogs,

@@ -14,7 +14,7 @@ use zerohead_core::{
     BotChatsSearchResult, BotChatsSendParams, BotChatsSendResult, BotChatsSetModelParams,
     BotChatsSetStartParams, BotChatsSettingsParams, BotChatsStarParams, BotChatsStarResult,
     BotChatsStartFreshParams, BotChatsStartFreshResult, BotChatsStopResult, BotChatsTakeBackParams,
-    BotChatsTakeBackResult, BotConversation, BotEntriesPage, BotEntryKind, BotResult, BotRow,
+    BotChatsTakeBackResult, BotConversation, BotEntriesPage, BotResult, BotRow,
     BotThread, CompanyId, ErrorCode, InboxAnswerParams, InboxAnswerResult, InboxItemId, RootId,
     RootView, RootsContinueParams, RunId, StartChange, Task, TaskId, ThreadFrom,
 };
@@ -87,6 +87,10 @@ pub enum Ask {
     },
     /// Everything the conversation started.
     Stop(TaskId),
+    StopWork(String),
+    RetryWork { work: String, key: String },
+    Dismiss(String),
+    AsWork { task: TaskId, seq: i64 },
     /// The reply being written, and nothing else.
     StopReply {
         task: TaskId,
@@ -171,6 +175,7 @@ pub enum Got {
     Opened(Box<BotChatsOpenResult>),
     Page(Box<BotEntriesPage>),
     Words { text: String, last_seq: Option<i64> },
+    Preview { text: String, chat: Box<BotConversation> },
     Approval(Box<Approval>),
     Read(BotChatsReadResult),
     Sent(Box<BotChatsSendResult>),
@@ -302,16 +307,14 @@ async fn call(client: &RpcClient, company_id: CompanyId, ask: Ask) -> Result<Got
             let reply = page
                 .entries
                 .iter()
-                .rfind(|entry| entry.kind == BotEntryKind::Reply);
+                .rfind(|entry| super::work::finished_answer(entry));
+            let reply = reply.filter(|_| !page.chat.work.as_ref().is_some_and(|w| w.held && w.answer.is_none()));
             let text = match reply {
                 Some(entry) if entry.more => whole(client, &company_id, &task, entry.seq).await?,
                 Some(entry) => entry.text.clone().unwrap_or_default(),
                 None => String::new(),
             };
-            Ok(Got::Words {
-                text,
-                last_seq: Some(page.chat.last_seq),
-            })
+            Ok(Got::Preview { text, chat: Box::new(page.chat) })
         }
         Ask::Approval(approval_id) => {
             let found: ApprovalResult = client
@@ -363,6 +366,13 @@ async fn call(client: &RpcClient, company_id: CompanyId, ask: Ask) -> Result<Got
                 .await?;
             Ok(Got::Chat(Box::new(stopped.chat)))
         }
+        Ask::StopWork(work_id) => {
+            let stopped: BotChatsStopResult = client.call("bot_chats.stop_work", &zerohead_core::BotChatsWorkParams { company_id, work_id }).await?;
+            Ok(Got::Chat(Box::new(stopped.chat)))
+        }
+        Ask::RetryWork { work, key } => chat(client, "bot_chats.retry_work", &zerohead_core::BotChatsRetryWorkParams { company_id, work_id: work, key }).await,
+        Ask::Dismiss(work_id) => chat(client, "bot_chats.dismiss_result", &zerohead_core::BotChatsWorkParams { company_id, work_id }).await,
+        Ask::AsWork { task, seq } => chat(client, "bot_chats.continue_as_work", &zerohead_core::BotChatsContinueAsWorkParams { company_id, task_id: task, seq }).await,
         Ask::StopReply { run, .. } => {
             let _: Empty = client
                 .call(

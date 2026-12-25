@@ -140,6 +140,9 @@ impl Chats {
             .modifiers
             .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT);
         if self.over.is_some() {
+            if matches!(self.over, Some(Over::Menu(_))) && crate::keys::held_confirm(&mut self.held, key.code) {
+                return Some(Step::default());
+            }
             return Some(self.over_key(key, facts));
         }
         if self.writing {
@@ -187,13 +190,15 @@ impl Chats {
             }
             Pressed::Act(act) => {
                 self.over = None;
-                self.act(act)
+                self.act(act, facts)
             }
         }
     }
 
-    fn act(&mut self, act: Act) -> Step {
+    fn act(&mut self, act: Act, facts: &Facts<'_>) -> Step {
         match act {
+            Act::OpenThread(agent, task) => Step::asks(self.follow_to(agent, Some(task))),
+            Act::Outside(outside) => Step::go(*outside),
             Act::Do(ask) => self.small(*ask),
             Act::Show(over) => {
                 self.held = true;
@@ -217,7 +222,7 @@ impl Chats {
                 asks.push(Ask::Archived(agent));
                 Step::asks(asks)
             }
-            Act::Whole(seq, why) => self.whole(seq, why),
+            Act::Whole(seq, why) => self.whole(seq, why, facts),
             Act::Bring => self.bring(),
             Act::ReadStart => Step::asks(self.read_start()),
         }
@@ -301,7 +306,7 @@ impl Chats {
     fn row_menu(&self, row: &RowId, facts: &Facts<'_>) -> Option<Over> {
         if let RowId::Thread(_, task) = row {
             let (_, thread) = self.thread(task)?;
-            return Some(Over::menu(thread.title.clone(), self.thread_items(thread)));
+            return Some(Over::menu(thread.title.clone(), self.thread_items(thread, facts)));
         }
         let agent = self.row_agent(row)?;
         Some(Over::menu(
@@ -310,11 +315,13 @@ impl Chats {
         ))
     }
 
-    fn thread_items(&self, thread: &BotThread) -> Vec<Item> {
+    fn thread_items(&self, thread: &BotThread, facts: &Facts<'_>) -> Vec<Item> {
         let task = thread.task_id.clone();
         let mut items = Vec::new();
         // The last reply may be older than the last entry, so the computer checks the place.
-        if thread.state == ThreadState::Failed {
+        if let Some(id) = thread.work.as_ref().filter(|w| facts.work() && w.can_retry).and_then(|w| w.id.as_ref()) {
+            items.push(item('y', "Try again", Act::Do(Box::new(Ask::RetryWork { work: id.clone(), key: super::new_key() }))));
+        } else if thread.state == ThreadState::Failed {
             items.push(item(
                 'y',
                 "Try again",
@@ -413,6 +420,9 @@ impl Chats {
                 bot.owner_per_hour,
             ))),
         ));
+        if facts.work() && bot.closed.is_none() {
+            items.push(super::work::returns(agent, bot.threads_return == zerohead_core::ThreadsReturn::Always, facts));
+        }
         if bot.archived_threads > 0 {
             items.push(item(
                 'a',
@@ -573,8 +583,8 @@ impl Chats {
                 };
                 return Some(self.new_thread(agent, ThreadFrom::Entry { seq }));
             }
-            KeyCode::Enter => return Some(self.enter_chosen()),
-            KeyCode::Char('e') => return Some(self.unfold()),
+            KeyCode::Enter => return Some(self.enter_chosen(facts)),
+            KeyCode::Char('e') => return Some(self.unfold(facts)),
             KeyCode::Char('a') => {
                 let title = chat.as_ref()?.title.clone();
                 let name = self.bot_name(&agent);
@@ -686,6 +696,14 @@ impl Chats {
         let closed = self.is_closed();
         let task = chat.task_id.clone();
         let mut items = Vec::new();
+        if facts.work() && let Some(entry) = self.chosen_entry() {
+            if !closed && entry.as_work {
+                items.push(item('C', "Continue as work", Act::Do(Box::new(Ask::AsWork { task: task.clone(), seq: entry.seq }))));
+            }
+            if !entry.work.is_empty() && let Some(menu) = self.work_menu(&entry.work, facts) {
+                items.push(item('W', "Threads and work…", Act::Show(Box::new(menu))));
+            }
+        }
         if let Some(entry) = self.chosen_entry().filter(|entry| has_words(entry)) {
             let seq = entry.seq;
             if !closed {
@@ -721,7 +739,7 @@ impl Chats {
                     Act::NewThread(open.agent.clone(), ThreadFrom::Entry { seq }),
                 ));
             }
-            if entry.kind == BotEntryKind::Reply && !chat.is_main {
+            if super::work::finished_answer(entry) && !chat.is_main {
                 items.push(item(
                     'v',
                     "Bring this over…",
@@ -733,6 +751,14 @@ impl Chats {
                 "Turn into a task…",
                 Act::Whole(seq, WhyWhole::Task),
             ));
+        }
+        if !chat.is_main && facts.work() && !closed {
+            if let Some(work) = chat.work.as_deref() {
+                items.extend(self.work_items(work, &open.agent, facts));
+            }
+            if chat.by_bot {
+                items.push(super::work::returns(&open.agent, chat.returns_by_itself, facts));
+            }
         }
         if !chat.is_main {
             items.push(item('b', "Bring the last answer over…", Act::Bring));
@@ -877,7 +903,7 @@ impl Chats {
         self.small(Ask::LastReply { task })
     }
 
-    fn whole(&mut self, seq: i64, why: WhyWhole) -> Step {
+    fn whole(&mut self, seq: i64, why: WhyWhole, facts: &Facts<'_>) -> Step {
         let Some((open, task)) = self
             .open
             .as_ref()
@@ -895,14 +921,14 @@ impl Chats {
         let last = open.last_seq();
         match why {
             WhyWhole::Show => {}
-            WhyWhole::Bring => self.over = Some(Over::bring(task, text, Some(last))),
+            WhyWhole::Bring => self.bring_form(task, text, Some(last), facts),
             WhyWhole::Task => self.over = Some(Over::task(task, text)),
         }
         Step::default()
     }
 
     /// The place, dialog or words an entry is about.
-    fn enter_chosen(&mut self) -> Step {
+    fn enter_chosen(&mut self, facts: &Facts<'_>) -> Step {
         let Some(chosen) = self.chosen_item() else {
             return Step::default();
         };
@@ -913,7 +939,7 @@ impl Chats {
         match &chosen {
             ItemId::Older => return Step::asks(self.older()),
             ItemId::Newer => return Step::asks(self.newer()),
-            ItemId::Start => return self.unfold(),
+            ItemId::Start => return self.unfold(facts),
             ItemId::Out(_) | ItemId::Live => return Step::default(),
             ItemId::Ask(id) => {
                 let Some(ask) = self.asks().into_iter().find(|ask| &ask.id == id).cloned() else {
@@ -937,6 +963,10 @@ impl Chats {
         let Some(entry) = self.chosen_entry() else {
             return Step::default();
         };
+        if facts.work() && !entry.work.is_empty() {
+            self.over = self.work_menu(&entry.work, facts);
+            return Step::default();
+        }
         if let Some(id) = entry.approval_id.clone() {
             return match &entry.approval {
                 Some(approval) if words::approval_closed(approval).is_none() => {
@@ -963,11 +993,11 @@ impl Chats {
         if !entry.attachments.is_empty() {
             return Step::go(Outside::Files);
         }
-        self.unfold()
+        self.unfold(facts)
     }
 
     /// All words of a long entry, or a folded one opened or closed.
-    fn unfold(&mut self) -> Step {
+    fn unfold(&mut self, facts: &Facts<'_>) -> Step {
         let Some(chosen) = self.chosen_item() else {
             return Step::default();
         };
@@ -998,7 +1028,7 @@ impl Chats {
             }
         }
         match chosen {
-            ItemId::Entry(seq) => self.whole(seq, WhyWhole::Show),
+            ItemId::Entry(seq) => self.whole(seq, WhyWhole::Show, facts),
             _ => Step::default(),
         }
     }

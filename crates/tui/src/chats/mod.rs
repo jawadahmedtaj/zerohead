@@ -13,6 +13,7 @@ mod render;
 #[cfg(test)]
 mod tests;
 mod words;
+mod work;
 
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
@@ -46,12 +47,18 @@ const NEWEST_HOLDS: i64 = 40;
 /// What else the screen needs to know. It is read and never changed here.
 #[derive(Clone, Copy)]
 pub struct Facts<'a> {
+    pub api_level: u32,
     pub company_id: &'a CompanyId,
     pub agents: &'a [Agent],
     pub catalogs: &'a crate::models::ModelCatalogs,
     pub run_logs: &'a HashMap<RunId, Vec<RunLogEntry>>,
     pub connected: bool,
     pub clock: Clock<'a>,
+}
+
+impl Facts<'_> {
+    fn work(&self) -> bool { self.api_level >= zerohead_core::CHAT_WORK_API_LEVEL }
+    fn parity(&self) -> bool { self.api_level >= zerohead_core::CHAT_PARITY_API_LEVEL }
 }
 
 /// What a key or an answer leads to.
@@ -1114,6 +1121,9 @@ impl Chats {
         if chat.is_main {
             return summing.then(|| hold(Hold::summing(&name)));
         }
+        if facts.work() && chat.returns_by_itself {
+            return None;
+        }
         open.entries
             .iter()
             .any(|entry| entry.kind == BotEntryKind::Reply)
@@ -1264,14 +1274,22 @@ impl Chats {
                 let last = open.last_seq();
                 match why {
                     WhyWhole::Show => {}
-                    WhyWhole::Bring => self.over = Some(Over::bring(task, text, Some(last))),
+                    WhyWhole::Bring => self.bring_form(task, text, Some(last), facts),
                     WhyWhole::Task => self.over = Some(Over::task(task, text)),
+                }
+                Step::default()
+            }
+            (Ask::LastReply { task }, Got::Preview { text, chat }) => {
+                self.busy = false;
+                if task == chat.task_id && !chat.is_main && self.open.as_ref().is_some_and(|o| o.agent == chat.agent_id && (o.is_main() || o.task.as_ref() == Some(&task))) {
+                    let id = chat.work.filter(|work| facts.work() && work.held).and_then(|work| work.id);
+                    self.over = Some(Over::bring(task, text, Some(chat.last_seq), id));
                 }
                 Step::default()
             }
             (Ask::LastReply { task }, Got::Words { text, last_seq }) => {
                 self.busy = false;
-                self.over = Some(Over::bring(task, text, last_seq));
+                self.bring_form(task, text, last_seq, facts);
                 Step::default()
             }
             (Ask::Approval(_), Got::Approval(approval)) => {
@@ -1363,6 +1381,12 @@ impl Chats {
                 }
                 self.writing = true;
                 Step::asks(asks)
+            }
+            (Ask::StopWork(_) | Ask::RetryWork { .. } | Ask::Dismiss(_) | Ask::AsWork { .. }, Got::Chat(chat)) => {
+                self.busy = false;
+                self.over = None;
+                self.take_chat(*chat);
+                Step::default()
             }
             (Ask::SetStart { .. }, Got::Chat(chat)) => {
                 self.busy = false;
@@ -1485,6 +1509,10 @@ impl Chats {
             (Ask::Settings(_), Got::Bot(bot)) => {
                 self.busy = false;
                 self.over = None;
+                if let Some(chat) = self.open.as_mut().and_then(|open| open.chat.as_mut())
+                    && chat.agent_id == bot.agent_id && chat.by_bot {
+                    chat.returns_by_itself = bot.threads_return == zerohead_core::ThreadsReturn::Always;
+                }
                 self.put_bot(*bot);
                 Step::default()
             }

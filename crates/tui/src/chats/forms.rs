@@ -27,6 +27,8 @@ pub(crate) enum Act {
     Archived(AgentId),
     Whole(i64, WhyWhole),
     Bring,
+    OpenThread(AgentId, TaskId),
+    Outside(Box<super::Outside>),
     ReadStart,
 }
 
@@ -139,6 +141,7 @@ enum What {
     Bring {
         task: TaskId,
         expected: Option<i64>,
+        result_id: Option<String>,
         key: String,
     },
     Start(TaskId),
@@ -222,6 +225,7 @@ impl Form {
             What::Bring {
                 task,
                 expected,
+                result_id,
                 key,
             } => Ask::Bring(BotChatsBringParams {
                 company_id: company_id.clone(),
@@ -230,6 +234,7 @@ impl Form {
                 key: key.clone(),
                 to_memory: self.fields[1].is_on().then_some(true),
                 expected_last_seq: *expected,
+                result_id: result_id.clone(),
             }),
             What::Start(task) => Ask::SetStart {
                 task: task.clone(),
@@ -527,12 +532,14 @@ impl Over {
     }
 
     /// `expected` is the last entry the owner saw, so he never sends what he has not read.
-    pub fn bring(task: TaskId, text: String, expected: Option<i64>) -> Self {
+    pub fn bring(task: TaskId, text: String, expected: Option<i64>, result_id: Option<String>) -> Self {
         let cut = text.trim().chars().count() > BRING_CHARS;
         let text: String = text.trim().chars().take(BRING_CHARS).collect();
-        let mut note = String::from(
-            "Exactly this text goes to the main chat. The bot reads it with your next message there, and nothing starts now.",
-        );
+        let mut note = String::from(if result_id.is_some() {
+            "Exactly this text goes to the main chat. The bot is waiting for it and will answer once. To send future answers automatically, choose Always do this in the bot’s menu (.)."
+        } else {
+            "Exactly this text goes to the main chat. The bot reads it with your next message there, and nothing starts now."
+        });
         if cut {
             note.push_str(&format!(
                 " Only the first {} characters fit, so read it before you send it.",
@@ -544,6 +551,7 @@ impl Over {
                 What::Bring {
                     task,
                     expected,
+                    result_id,
                     key: super::new_key(),
                 },
                 "Bring over to the main chat",
