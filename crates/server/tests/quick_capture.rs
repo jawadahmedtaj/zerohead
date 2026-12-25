@@ -80,7 +80,9 @@ impl VoiceApiStandin {
                 "/v1/audio/transcriptions",
                 post(
                     |State((expected, transcript, seen)): State<StandinState>,
-                     headers: HeaderMap| async move {
+                     headers: HeaderMap,
+                     // Read, or Windows cuts the connection and the answer is lost.
+                     _audio: axum::body::Bytes| async move {
                         let auth = headers
                             .get("authorization")
                             .and_then(|v| v.to_str().ok())
