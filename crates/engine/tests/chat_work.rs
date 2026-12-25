@@ -664,3 +664,32 @@ async fn a_card_is_told_what_its_run_does_as_a_fixed_word() {
     })
     .await;
 }
+
+#[tokio::test]
+async fn a_stop_right_after_the_admission_starts_no_agent() {
+    // What ends the run in the same moment as it is admitted, before it can be found and cancelled.
+    for ends in [
+        "UPDATE bot_chats SET epoch = epoch + 1 WHERE task_id = NEW.origin_chat_id",
+        "UPDATE agents SET archived_at = 1 WHERE id = NEW.agent_id",
+    ] {
+        let f = fixture();
+        let file = f._dir.path().join("companies").join(f.company.id.as_str());
+        let sql = |text: &str| {
+            let db = rusqlite::Connection::open(file.join("company.sqlite")).unwrap();
+            db.execute_batch(text).unwrap();
+        };
+        sql(&format!(
+            "CREATE TRIGGER stops AFTER INSERT ON runs BEGIN {ends}; END"
+        ));
+        f.say(&f.main, "Hello");
+        f.tick().await;
+        let run = f.runs().remove(0);
+        assert_eq!(run.status, RunStatus::Cancelled, "{ends}");
+        assert_eq!((run.started_at, run.cost_e7), (None, None));
+        assert_eq!(run.estimated_cost_e7, None);
+        assert!(f.stage.given.lock().unwrap().is_empty(), "no agent");
+        assert!(f.db.pending_wakeups().unwrap().is_empty());
+        sql("DROP TRIGGER stops");
+        assert_eq!(f.runs().len(), 1);
+    }
+}

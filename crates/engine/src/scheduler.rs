@@ -732,6 +732,22 @@ impl Engine {
                     step_told: 0,
                 },
             );
+            // A stop between the admission and the line above found no run to cancel. One from here
+            // on does. Nothing was prepared yet, so this costs nothing.
+            let called_off = match db.is_called_off(&context.run_id) {
+                Ok(false) => None,
+                Ok(true) => Some(RunFinish {
+                    status: RunStatus::Cancelled,
+                    exit_code: None,
+                    error: Some("cancelled".into()),
+                    result_text: None,
+                }),
+                Err(error) => Some(failed(error.to_string())),
+            };
+            if let Some(finish) = called_off {
+                self.finish(&context, &target, db, finish, false, false)?;
+                continue;
+            }
             // Without an answer the run could write a thread's words where the whole bot reads them.
             let known =
                 crate::bot_files::RunThread::of_run(db, &context.run_id).and_then(|thread| {

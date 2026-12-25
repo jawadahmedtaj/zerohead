@@ -2385,6 +2385,20 @@ impl CompanyDb {
         was_ended(&self.conn(), run)
     }
 
+    /// Whether an admitted run must not begin after all: it was ended, its conversation or its work
+    /// was stopped, or its agent went to the archive. Pausing an agent ends no run.
+    pub fn is_called_off(&self, run: &RunId) -> Result<bool> {
+        let conn = self.conn();
+        let gone: bool = conn.query_row(
+            "SELECT r.status NOT IN ('queued', 'running') OR a.archived_at IS NOT NULL
+                 OR a.deleted_at IS NOT NULL
+             FROM runs r JOIN agents a ON a.id = r.agent_id WHERE r.id = ?1",
+            [run.as_str()],
+            |row| row.get(0),
+        )?;
+        Ok(gone || was_ended(&conn, run)?)
+    }
+
     /// The thread this run is in: its own talk, or work of the same bot that came from there.
     /// `None` in a main chat, in work of another bot, and until chats are switched on.
     pub fn thread_of_run(&self, run: &RunId) -> Result<Option<TaskId>> {
