@@ -1496,6 +1496,10 @@ async fn work_prompts_are_the_same_with_chats_on() {
         let f = switched_off(|_| {});
         if on {
             f.db.reconcile_bot_chats(true).unwrap();
+            // How to ask another bot is said only where the owner lets them. That is new with
+            // chats, and it is all that is.
+            f.db.configure_handoffs(Some(zerohead_core::HandoffMode::Off), None, 0)
+                .unwrap();
         }
         let ada = f.bot_with("Ada", |agent| agent.independent = false);
         let mut ids = vec![ada.id.to_string()];

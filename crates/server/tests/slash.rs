@@ -946,13 +946,37 @@ async fn assistants_and_tasks_inject_invoked_skill_and_log_uses_and_controls() {
             .is_some_and(|s| s.uses >= 1)
     );
 
-    // ConfirmRequired returned as Conflict if sent directly to assistants.send_message.
+    // A model is chosen for this chat alone, so nobody has to confirm it.
+    client
+        .ok(
+            "assistants.send_message",
+            json!({"company_id":co_id,"thread_id":thread_id,"body":"/model sonnet"}),
+        )
+        .await;
+    let bot = zerohead_core::AgentId::from(assistant_id.as_str().unwrap());
+    assert_ne!(
+        db.get_agent(&bot).unwrap().adapter_config["model"],
+        "sonnet"
+    );
+
+    // On a task it would change the agent for everything, so a comment is refused and the app has
+    // to ask first.
+    let err = client
+        .call(
+            "tasks.comment",
+            json!({"company_id":co_id,"task_id":task_res["task"]["id"],"body":"/mode plan"}),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(err.code, ErrorCode::Conflict);
+
+    // What would delete messages is never done by a command sent as a message.
     let err = client
         .call(
             "assistants.send_message",
             json!({
                 "company_id":co_id,"thread_id":thread_id,
-                "body":"/model sonnet"
+                "body":"/clear"
             }),
         )
         .await
@@ -2519,7 +2543,12 @@ async fn chat_commands_affect_only_this_conversation_and_both_skill_surfaces_run
     assert_eq!(effort["chat"]["model"]["effort"], "high");
     c.ok("bot_chats.send", say(1, "/cost")).await;
     let get = json!({"company_id":id,"task_id":task});
-    let before = c.ok("bot_chats.entries", get.clone()).await;
+    // The revision is a clock, so it goes on when nothing changed.
+    let still = |mut page: Value| {
+        page.as_object_mut().unwrap().remove("revision").unwrap();
+        page
+    };
+    let before = still(c.ok("bot_chats.entries", get.clone()).await);
     let notice = run(&mut c, &ctx, "/clear").await;
     let refused = c
         .call("bot_chats.send", say(1, "/clear"))
@@ -2527,7 +2556,7 @@ async fn chat_commands_affect_only_this_conversation_and_both_skill_surfaces_run
         .unwrap_err();
     assert!(refused.message.contains("ask you first"));
     assert_eq!(notice["notice"], refused.message);
-    assert_eq!(c.ok("bot_chats.entries", get).await, before);
+    assert_eq!(still(c.ok("bot_chats.entries", get).await), before);
     assert_eq!(
         c.ok("bot_chats.send", say(1, "/new")).await["chat"]["generation"],
         2

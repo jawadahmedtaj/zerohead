@@ -455,10 +455,12 @@ async fn a_waiting_script_chat_is_admitted_without_blocking_another_bot_at_upgra
         f.db.create_chat_thread(&script.id, "Waiting", None)
             .unwrap();
     f.db.reconcile_bot_chats(true).unwrap();
-    assert!(matches!(
-        f.db.bot_chat(&legacy.id),
-        Err(zerohead_store::StoreError::NotFound(_))
-    ));
+    // The old conversation can be read, and nobody can write to it any more.
+    f.db.bot_chat(&legacy.id).unwrap();
+    assert_eq!(
+        f.db.chat_closed(&script.id).unwrap(),
+        Some(zerohead_core::ChatClosed::Program)
+    );
     let chat = f.main(&f.bot("Ada"));
     f.say(&chat);
 

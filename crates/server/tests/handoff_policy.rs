@@ -561,8 +561,11 @@ async fn work_asked_for_with_the_tool_is_under_the_guard_and_always_allow_is_not
     w.decide(&id).await;
     w.use_yes(&run, &id).await.unwrap();
     assert_eq!(w.outside.calls(), 1);
-    // Her own answer afterwards is ordinary work again.
+    // The decision wakes Dee once more, and only then is the work over.
     w.end(run).await;
+    let decided = w.run(&task).await;
+    w.end(decided).await;
+    // Her own answer afterwards is ordinary work again.
     let asking = std::mem::replace(
         &mut w.asking,
         Held {

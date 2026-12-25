@@ -359,8 +359,10 @@ async fn only_the_owners_own_answer_lets_a_bot_ask_another_team() {
     w.ok("handoffs.configure", off).await;
     let tools = w.tools(&answer.token).await;
     assert!(!tools.contains(&"ask_bot".into()));
-    let ask = json!({"bot": "Bo", "brief": "Hello"});
-    w.tool(&answer.token, "ask_bot", ask).await.unwrap_err();
+    // A tool that is not offered is not there for a call either.
+    let ask = json!({"name": "ask_bot", "arguments": {"bot": "Bo", "brief": "Hello"}});
+    let refused = w.mcp(&answer.token, "tools/call", ask).await;
+    assert!(refused["error"]["code"].is_i64(), "{refused}");
 }
 
 #[tokio::test]
@@ -380,7 +382,10 @@ async fn a_stop_ends_the_run_of_the_other_bot_and_its_questions() {
     let line = w.entry("handoff").await["handoff"].clone();
     assert_eq!(line["state"], "needs");
     let id = line["needs"]["approval_id"].clone();
-    assert_eq!(w.entry("request").await["approval_id"], id);
+    let main = json!({"task_id": w.main});
+    let asks = w.ok("bot_chats.entries", main).await["chat"]["asks"].clone();
+    assert_eq!(asks.as_array().unwrap().len(), 1, "{asks}");
+    assert_eq!(asks[0]["approval_id"], id);
     let stopped = w
         .ok("handoffs.stop", json!({"handoff_id": sent["id"]}))
         .await;
@@ -484,7 +489,7 @@ async fn no_tool_gives_the_words_of_a_low_trust_bot_to_the_one_that_asked() {
         };
         assert!(!said.contains(words), "{tool}: {said}");
     }
-    let below = w.tool(&hers.token, "task_list_below", json!({}));
+    let below = w.tool(&hers.token, "task_list_below", json!({"status": "done"}));
     assert!(below.await.unwrap().to_string().contains("Read it"));
     let state = json!({"task_id": task});
     let state = w.tool(&hers.token, "task_get", state).await.unwrap();

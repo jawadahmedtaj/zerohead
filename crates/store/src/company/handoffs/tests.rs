@@ -998,6 +998,11 @@ fn work_given_to_another_agent_is_opened_again_as_any_task() {
     c.db.update_task_with_side_effects(&party.task.id, patch, &Actor::User)
         .unwrap();
     c.db.dismiss_result(&c.work(&party).id.unwrap()).unwrap();
+    // What was meant for Ada starts nothing any more, and the scheduler drops it.
+    let old = c.db.ready_wakeups().unwrap().remove(0);
+    assert_eq!(old.agent_id, c.ada);
+    assert!(c.db.claim_wakeup(&old).unwrap().is_none());
+    c.db.drop_wakeup(&old.id).unwrap();
     c.run(&party.task.id, DONE, "Booked");
     assert!(c.waiting().is_empty());
     set(&c, &party.task.id, TaskStatus::Todo);

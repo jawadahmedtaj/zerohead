@@ -1249,6 +1249,8 @@ impl Engine {
             invoked_skill_ref,
             policy,
         } = planned;
+        // A shutdown cancels the runs only once the scheduler's pass is over. Nothing starts between.
+        let stopped = || cancel.is_cancelled() || self.inner.stop.is_cancelled();
         let mut worktree_branch: Option<String> = None;
         // Prepare or reuse per-task git worktree off the async threads, before `start_adapter`
         // and `mark_started`, so a failed worktree setup never records spend (`plan/34` §2.4).
@@ -1311,7 +1313,7 @@ impl Engine {
         if let (Ok(host_workspace), Some(project)) =
             (cwd.as_ref().cloned(), sandbox_project.as_ref())
             && project.sandbox_mode != SandboxMode::Local
-            && !cancel.is_cancelled()
+            && !stopped()
         {
             match zerohead_runner::env::driver_for(
                 project.sandbox_mode,
@@ -1327,7 +1329,7 @@ impl Engine {
                     };
                     match bridge_res {
                         // Stopped while the bridge was made: nothing more is prepared.
-                        Ok(_) if cancel.is_cancelled() => {}
+                        Ok(_) if stopped() => {}
                         Ok(bridge) => {
                             let mcp_local_port = bridge.as_ref().map(|b| b.local_port);
                             if let Some(ep) = bridge {
@@ -1401,7 +1403,7 @@ impl Engine {
         };
         let started = match cwd {
             // Stopped while it was only launching. No agent saw the copy made for a container.
-            _ if cancel.is_cancelled() => {
+            _ if stopped() => {
                 if let Some(copy) = sync_env
                     .as_ref()
                     .and_then(|(_, workspace)| workspace.isolated_clone_path.clone())
