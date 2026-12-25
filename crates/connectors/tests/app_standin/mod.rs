@@ -10,9 +10,9 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use axum::body::Bytes;
-use axum::extract::{Path, RawQuery, State};
+use axum::extract::{Path, Query, RawQuery, State};
 use axum::http::header::{AUTHORIZATION, LOCATION, WWW_AUTHENTICATE};
-use axum::http::{HeaderMap, StatusCode};
+use axum::http::{HeaderMap, StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
@@ -193,15 +193,15 @@ impl AppStandin {
     /// What the owner's browser does: opens the page, and is sent back. The address it is sent
     /// to, which the caller opens or takes apart.
     pub async fn visit(&self, page: &str) -> String {
-        let answer = reqwest::Client::builder()
-            .redirect(reqwest::redirect::Policy::none())
-            .build()
-            .unwrap()
-            .get(page)
-            .send()
-            .await
-            .unwrap();
-        assert_eq!(answer.status(), 302, "{}", answer.text().await.unwrap());
+        let query = page
+            .strip_prefix(&format!("{}/auth/authorize?", self.url))
+            .unwrap_or_else(|| panic!("not the page of the stand-in: {page}"));
+        let answer = authorize(State(self.shared.clone()), RawQuery(Some(query.to_owned()))).await;
+        assert_eq!(
+            answer.status(),
+            StatusCode::FOUND,
+            "the page refused: {page}"
+        );
         answer.headers()[LOCATION].to_str().unwrap().to_owned()
     }
 }
@@ -219,10 +219,19 @@ fn code_text(n: u64) -> String {
 }
 
 fn fields(text: &str) -> HashMap<String, String> {
-    reqwest::Url::parse(&format!("http://localhost/?{text}"))
-        .unwrap()
-        .query_pairs()
-        .into_owned()
+    let uri: Uri = format!("/?{text}").parse().unwrap();
+    Query::try_from_uri(&uri).unwrap().0
+}
+
+/// Text as it stands in a query.
+fn encoded(text: &str) -> String {
+    text.bytes()
+        .map(|byte| match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' => {
+                char::from(byte).to_string()
+            }
+            other => format!("%{other:02X}"),
+        })
         .collect()
 }
 
@@ -320,8 +329,8 @@ async fn authorize(State(shared): State<Arc<Shared>>, RawQuery(query): RawQuery)
     let (client, back) = (get("client_id"), get("redirect_uri"));
     let known = if client == DOCUMENT {
         // The document names loopback addresses with any port, and Connect's own.
-        let url = reqwest::Url::parse(&back).unwrap();
-        (matches!(url.host_str(), Some("127.0.0.1" | "localhost"))
+        let url: Uri = back.parse().unwrap();
+        (matches!(url.host(), Some("127.0.0.1" | "localhost"))
             && url.path() == "/api/app-sign-in/return")
             || back == "https://connect.zerohead.app/app-sign-in/return"
     } else {
@@ -340,37 +349,35 @@ async fn authorize(State(shared): State<Arc<Shared>>, RawQuery(query): RawQuery)
     if !known || !right {
         return (StatusCode::BAD_REQUEST, format!("refused: {asked:?}")).into_response();
     }
-    let mut to = reqwest::Url::parse(&back).unwrap();
-    {
-        let mut answer = to.query_pairs_mut();
-        if inner.faults.deny {
-            answer.append_pair("error", "access_denied");
-        } else {
-            inner.counter += 1;
-            let code = code_text(inner.counter);
-            inner.codes.insert(
-                code.clone(),
-                Code {
-                    challenge: get("code_challenge"),
-                    client,
-                    return_url: back,
-                    resource: get("resource"),
-                },
-            );
-            answer.append_pair("code", &code);
-        }
-        answer.append_pair("state", &get("state"));
-        match inner.faults.answers_as.as_deref() {
-            Some("") => {}
-            Some(other) => {
-                answer.append_pair("iss", other);
-            }
-            None => {
-                answer.append_pair("iss", &format!("{}/auth", shared.url));
-            }
-        }
+    let mut answer = Vec::new();
+    if inner.faults.deny {
+        answer.push(("error", "access_denied".to_owned()));
+    } else {
+        inner.counter += 1;
+        let code = code_text(inner.counter);
+        inner.codes.insert(
+            code.clone(),
+            Code {
+                challenge: get("code_challenge"),
+                client,
+                return_url: back.clone(),
+                resource: get("resource"),
+            },
+        );
+        answer.push(("code", code));
     }
-    (StatusCode::FOUND, [(LOCATION, to.to_string())]).into_response()
+    answer.push(("state", get("state")));
+    match inner.faults.answers_as.clone() {
+        Some(other) if other.is_empty() => {}
+        Some(other) => answer.push(("iss", other)),
+        None => answer.push(("iss", format!("{}/auth", shared.url))),
+    }
+    let query: Vec<String> = answer
+        .iter()
+        .map(|(name, value)| format!("{name}={}", encoded(value)))
+        .collect();
+    let to = format!("{back}?{}", query.join("&"));
+    (StatusCode::FOUND, [(LOCATION, to)]).into_response()
 }
 
 async fn register(State(shared): State<Arc<Shared>>, Json(asked): Json<Value>) -> Response {
@@ -445,9 +452,22 @@ async fn token(State(shared): State<Arc<Shared>>, headers: HeaderMap, body: Byte
         inner.heard.push(("/auth/token".into(), form.clone()));
         inner.faults.clone()
     };
-    if faults.token_delay_ms > 0 {
-        tokio::time::sleep(Duration::from_millis(faults.token_delay_ms)).await;
+    let delay = Duration::from_millis(faults.token_delay_ms);
+    // Slow to answer, not to act: a code or a refresh token is used up even when nobody waits
+    // for the answer any more, as at a real app.
+    let answer = token_answer(&shared, &headers, &form, faults);
+    if !delay.is_zero() {
+        tokio::time::sleep(delay).await;
     }
+    answer
+}
+
+fn token_answer(
+    shared: &Shared,
+    headers: &HeaderMap,
+    form: &HashMap<String, String>,
+    faults: Faults,
+) -> Response {
     if let Some(status) = faults.token_status {
         return (StatusCode::from_u16(status).unwrap(), "<html>a page</html>").into_response();
     }
@@ -457,7 +477,7 @@ async fn token(State(shared): State<Arc<Shared>>, headers: HeaderMap, body: Byte
     let refused =
         |error: &str| (StatusCode::BAD_REQUEST, Json(json!({"error": error}))).into_response();
     let mut inner = shared.inner.lock().unwrap();
-    let Some(client) = client_of(&inner, &headers, &form) else {
+    let Some(client) = client_of(&inner, headers, form) else {
         return refused("invalid_client");
     };
     let get = |name: &str| form.get(name).cloned().unwrap_or_default();

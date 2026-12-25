@@ -27,7 +27,15 @@ use crate::rpc::{self, Failure, params};
 const MAX_UNAUTHENTICATED: usize = 64;
 const LOGIN_TIMEOUT: Duration = Duration::from_secs(10);
 
-pub(crate) async fn upgrade(State(state): State<AppState>, upgrade: WebSocketUpgrade) -> Response {
+pub(crate) async fn upgrade(
+    State(state): State<AppState>,
+    headers: axum::http::HeaderMap,
+    upgrade: WebSocketUpgrade,
+) -> Response {
+    let session = Session {
+        here: loopback_host(&headers),
+        ..Session::default()
+    };
     // Reserve a slot unless the cap is reached. A plain compare-and-swap loop: it reads the
     // same on every Rust version (`fetch_update` was renamed in newer ones).
     let slots = &state.unauthenticated_sockets;
@@ -50,7 +58,7 @@ pub(crate) async fn upgrade(State(state): State<AppState>, upgrade: WebSocketUpg
         .max_frame_size(2 * 1024 * 1024)
         .on_upgrade(move |socket| async move {
             let mut transport = WsTransport(socket);
-            match serve(&mut transport, &state, Session::default(), Some(guard)).await {
+            match serve(&mut transport, &state, session, Some(guard)).await {
                 Stop::Ended(_) => {}
                 Stop::Close { code, reason } => transport.close(code, &reason).await,
                 Stop::Proxy(handoff) => {
@@ -60,6 +68,22 @@ pub(crate) async fn upgrade(State(state): State<AppState>, upgrade: WebSocketUpg
                 }
             }
         })
+}
+
+/// `127.0.0.1` or `[::1]` when the client reached this server under a loopback name. A name is
+/// answered with the number: that is what apps let a program on this computer come back to.
+fn loopback_host(headers: &axum::http::HeaderMap) -> Option<&'static str> {
+    let authority: axum::http::uri::Authority = headers
+        .get(axum::http::header::HOST)?
+        .to_str()
+        .ok()?
+        .parse()
+        .ok()?;
+    match authority.host() {
+        "127.0.0.1" | "localhost" => Some("127.0.0.1"),
+        "[::1]" => Some("[::1]"),
+        _ => None,
+    }
 }
 
 /// What a connection carries the protocol over: a `/ws` socket here, or a Connect session
@@ -171,6 +195,9 @@ pub(crate) struct Session {
     /// A session that came through the relay, from another device. It may not mint access
     /// (a code, an account link): that is done on the computer itself.
     remote: bool,
+    /// The address this server has on this computer, when the browser is on it too: the page was
+    /// opened under a loopback address, which leads nowhere from another device.
+    here: Option<&'static str>,
     /// Active browser screencast watchers owned by this connection (`company_id -> watcher_id`).
     watched_browsers: HashMap<CompanyId, u64>,
     /// Per-connection sender for `browser.frame` events (populated inside `serve`).
@@ -326,6 +353,7 @@ async fn serve_inner<T: Transport>(
                     && (matches!(
                         request.method.as_str(),
                         "connectors.test"
+                            | "app_sign_in.start"
                             | "harness.check"
                             | "harness.connect"
                             | "composio.set_key"
@@ -372,11 +400,12 @@ async fn serve_inner<T: Transport>(
                     };
                     let (state, answers) = (state.clone(), answers.clone());
                     let cancel = tests_cancel.child_token();
-                    let remote = session.remote;
+                    let (remote, here) = (session.remote, session.here);
                     tokio::spawn(async move {
                         // The slot is given back when this task ends, however it ends.
                         let _slot = slot;
-                        let response = run_slow(&state, &device, request, remote, &cancel).await;
+                        let response =
+                            run_slow(&state, &device, request, remote, here, &cancel).await;
                         let _ = answers.send(response);
                     });
                     continue;
@@ -725,9 +754,17 @@ async fn run_slow(
     device: &DeviceId,
     request: Request,
     remote: bool,
+    here: Option<&'static str>,
     cancel: &tokio_util::sync::CancellationToken,
 ) -> zerohead_core::Response {
     match request.method.as_str() {
+        "app_sign_in.start" => {
+            let raw = request.params.unwrap_or_default();
+            match app_sign_in(state, device, &request.method, raw, here).await {
+                Ok(result) => zerohead_core::Response::success(request.id, result),
+                Err(Failure(error)) => zerohead_core::Response::failure(request.id, error),
+            }
+        }
         "connectors.test" => run_test(state, device, request, cancel).await,
         "update.check" => run_update_check(state, device, request, cancel).await,
         m if m.starts_with("composio.")
@@ -742,6 +779,24 @@ async fn run_slow(
         "harness.models" => run_harness_models(state, device, request, cancel).await,
         _ => run_harness(state, device, request, cancel).await,
     }
+}
+
+async fn app_sign_in(
+    state: &AppState,
+    device: &DeviceId,
+    method: &str,
+    raw: Value,
+    here: Option<&'static str>,
+) -> Result<Value, Failure> {
+    let (checked, device) = (state.clone(), device.clone());
+    blocking(move || {
+        if !checked.store.device_exists(&device)? {
+            return Err(RpcError::unauthenticated("this device was revoked").into());
+        }
+        Ok(())
+    })
+    .await?;
+    crate::app_sign_in::dispatch(state, method, raw, here).await
 }
 
 async fn run_composio(
@@ -1332,6 +1387,9 @@ async fn handle(
             .await?;
             let cancel = state.shutdown.child_token();
             crate::capture::dispatch(&state, &method, raw, &cancel).await
+        }
+        "app_sign_in.apps" | "app_sign_in.get" | "app_sign_in.cancel" => {
+            app_sign_in(&state, &device, &method, raw, session.here).await
         }
         "composio.status" | "composio.remove_key" => {
             let checked = state.clone();

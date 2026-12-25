@@ -47,6 +47,10 @@ pub(crate) const LISTING_BUDGET: std::time::Duration = std::time::Duration::from
 const MAX_CALLS_PAGE: u32 = 500;
 const DEFAULT_CALLS_PAGE: u32 = 50;
 
+/// What the owner is told who changes how a signed-in connector connects.
+const SIGNED_IN: &str = "you signed in to this app, so there is no key or address to change; sign \
+    in again instead";
+
 /// What an agent is told when a call has to wait for the owner.
 const WAITING: &str = "This call needs the owner's approval, so it has not been made. Stop and \
     wait for the owner. When they approve it you are run again and given the approval's ID; \
@@ -78,6 +82,21 @@ impl ConnectorRuntime {
     ) -> Result<Self, String> {
         let gateway = zc::Gateway::with_composio_base_url(limits, composio_base_url)
             .map_err(|error| error.to_string())?;
+        Ok(Self {
+            gateway,
+            key_path: home.join(KEY_FILE),
+            key: Mutex::new(None),
+        })
+    }
+
+    #[cfg(feature = "test-app-sign-in")]
+    pub(crate) fn with_app_standin(
+        home: &Path,
+        limits: zc::Limits,
+        address: String,
+    ) -> Result<Self, String> {
+        let gateway =
+            zc::Gateway::with_app_standin(limits, address).map_err(|error| error.to_string())?;
         Ok(Self {
             gateway,
             key_path: home.join(KEY_FILE),
@@ -156,6 +175,9 @@ impl ConnectorRuntime {
             };
             return zc::Connector::new_composio(crate_config(connector), target, api_key)
                 .map_err(|error| error.to_string());
+        }
+        if connector.sign_in.is_some() {
+            return crate::app_sign_in::open(self, company_id, stored, crate_config(connector));
         }
         let credential = match &stored.sealed {
             Some(sealed) => {
@@ -343,7 +365,7 @@ fn require_company(state: &AppState, company_id: &CompanyId) -> Outcome<Arc<Comp
 
 /// Writes the owner's change on the activity log. A log that cannot be written is logged and
 /// does not undo the change.
-fn log_activity(db: &CompanyDb, action: &str, connector: &ConnectorId, details: Value) {
+pub(crate) fn log_activity(db: &CompanyDb, action: &str, connector: &ConnectorId, details: Value) {
     if let Err(error) = db.add_activity(
         &Actor::User,
         action,
@@ -530,11 +552,13 @@ pub(crate) fn update(
         }
         None => None,
     };
-    if current.kind == ConnectorKind::Composio {
+    if current.kind == ConnectorKind::Composio || current.sign_in.is_some() {
         if p.url.is_some() || p.auth.is_some() || p.headers.is_some() || credential.is_some() {
-            return Err(invalid(
-                "a Composio connector's address and authentication are managed through Composio",
-            ));
+            return Err(invalid(if current.sign_in.is_some() {
+                SIGNED_IN
+            } else {
+                "a Composio connector's address and authentication are managed through Composio"
+            }));
         }
         let patch = ConnectorPatch {
             name: p.name.as_ref().map(|name| name.trim().to_owned()),
@@ -620,6 +644,7 @@ pub(crate) fn update(
                 connector: next.clone(),
                 sealed: stored.sealed.clone(),
                 composio_auth_config_id: stored.composio_auth_config_id.clone(),
+                sign_in: None,
             };
             state
                 .connectors
@@ -678,6 +703,9 @@ pub(crate) fn set_credential(
             "a Composio connector uses your Composio account; reconnect it instead",
         ));
     }
+    if stored.connector.sign_in.is_some() {
+        return Err(invalid(SIGNED_IN));
+    }
     if stored.connector.auth == ConnectorAuth::None {
         return Err(invalid(
             "this connector takes no credential; change its authentication first",
@@ -714,7 +742,8 @@ pub(crate) fn set_credential(
 
 pub(crate) fn delete(state: &AppState, p: ConnectorsDeleteParams) -> Outcome<Empty> {
     let db = require_company(state, &p.company_id)?;
-    let connector = db.get_connector(&p.connector_id)?;
+    let stored = db.get_stored_connector(&p.connector_id)?;
+    let connector = &stored.connector;
     let mut remote_delete_skipped: Option<&'static str> = None;
     if connector.kind == ConnectorKind::Composio {
         state.composio.cancel_poll(&p.company_id, &p.connector_id);
@@ -723,7 +752,7 @@ pub(crate) fn delete(state: &AppState, p: ConnectorsDeleteParams) -> Outcome<Emp
             .as_ref()
             .and_then(|c| c.account_id.clone())
         {
-            if crate::composio_cli::is_cli_connector(&connector) {
+            if crate::composio_cli::is_cli_connector(connector) {
                 let program = crate::composio_cli::program_of(state);
                 let cancel = state.shutdown.child_token();
                 tokio::spawn(async move {
@@ -788,6 +817,7 @@ pub(crate) fn delete(state: &AppState, p: ConnectorsDeleteParams) -> Outcome<Emp
         }
     }
     db.delete_connector(&p.connector_id)?;
+    crate::app_sign_in::forget(state, &p.company_id, &stored);
     let mut details = json!({"slug": connector.slug});
     if let Some(reason) = remote_delete_skipped {
         details["remote_deleted"] = Value::Bool(false);
@@ -915,6 +945,39 @@ pub(crate) fn calls(state: &AppState, p: ConnectorsCallsParams) -> Outcome<Conne
     Ok(ConnectorsCallsResult { calls, next_before })
 }
 
+/// The app answered that the access token is not good: a 401, and nothing else.
+fn turned_away(failure: Option<&zc::Failure>) -> bool {
+    failure.is_some_and(|failure| failure.http_status == Some(401))
+}
+
+/// The connector as it is now, and whether its app counts calls.
+async fn open_for_test(
+    state: &AppState,
+    p: &ConnectorsTestParams,
+) -> Outcome<(zc::Connector, bool)> {
+    let state = state.clone();
+    let (company_id, connector_id) = (p.company_id.clone(), p.connector_id.clone());
+    tokio::task::spawn_blocking(move || -> Outcome<(zc::Connector, bool)> {
+        let db = require_company(&state, &company_id)?;
+        let stored = db.get_stored_connector(&connector_id)?;
+        let counts = stored
+            .connector
+            .sign_in
+            .as_ref()
+            .is_some_and(|sign_in| sign_in.free_calls_per_day.is_some());
+        state
+            .connectors
+            .open(&state.store, &company_id, &stored)
+            .map(|connector| (connector, counts))
+            .map_err(|error| invalid(format!("this connector cannot be used: {error}")))
+    })
+    .await
+    .map_err(|error| {
+        tracing::error!(%error, "a connector test panicked");
+        Failure(RpcError::internal("internal error"))
+    })?
+}
+
 /// Connects to the connector's server and lists what it offers. The answer is for the owner:
 /// it never carries a credential, and a failure is in zerohead's own words.
 pub(crate) async fn test(
@@ -922,65 +985,66 @@ pub(crate) async fn test(
     p: ConnectorsTestParams,
     cancel: &CancellationToken,
 ) -> Outcome<ConnectorTestResult> {
-    let built = {
-        let state = state.clone();
-        let (company_id, connector_id) = (p.company_id.clone(), p.connector_id.clone());
-        tokio::task::spawn_blocking(move || -> Outcome<zc::Connector> {
-            let db = require_company(&state, &company_id)?;
-            let stored = db.get_stored_connector(&connector_id)?;
-            state
-                .connectors
-                .open(&state.store, &company_id, &stored)
-                .map_err(|error| invalid(format!("this connector cannot be used: {error}")))
-        })
-        .await
-        .map_err(|error| {
-            tracing::error!(%error, "a connector test panicked");
-            Failure(RpcError::internal("internal error"))
-        })??
-    };
-    let config = built.config().clone();
+    crate::app_sign_in::keep_signed_in(state, &p.company_id, &p.connector_id, None).await;
+    let (mut built, counts) = open_for_test(state, &p).await?;
     // Cancelled when the socket closes or the server stops; the gateway's own time limits end
     // it otherwise.
-    Ok(
-        match state.connectors.gateway.inspect(&built, cancel).await {
-            Ok(catalog) => ConnectorTestResult {
-                ok: true,
-                error: None,
-                tools: catalog
-                    .tools
-                    .into_iter()
-                    .map(|tool| ConnectorToolInfo {
-                        exposed_name: format!("{}{}_{}", zc::TOOL_PREFIX, config.slug, tool.name),
-                        needs_approval: config.approval.needs_approval(&tool.name),
-                        name: tool.name,
-                        description: tool.description,
-                        read_only: tool.read_only,
-                    })
-                    .collect(),
-                skipped: catalog
-                    .skipped
-                    .into_iter()
-                    .map(|skipped| ConnectorSkippedTool {
-                        name: skipped.name,
-                        reason: enum_str(&skipped.reason),
-                    })
-                    .collect(),
-                skipped_total: i64::try_from(catalog.skipped_total).unwrap_or(i64::MAX),
-            },
-            Err(failure) => ConnectorTestResult {
-                ok: false,
-                error: Some(ConnectorTestError {
-                    kind: enum_str(&failure.kind),
-                    stage: enum_str(&failure.stage),
-                    detail: failure.detail,
-                }),
-                tools: Vec::new(),
-                skipped: Vec::new(),
-                skipped_total: 0,
-            },
+    let mut inspected = state.connectors.gateway.inspect(&built, cancel).await;
+    if built.is_signed_in() && turned_away(inspected.as_ref().err()) {
+        // Listing twice does nothing twice, so the owner is not asked to try again.
+        crate::app_sign_in::keep_signed_in(state, &p.company_id, &p.connector_id, Some(built))
+            .await;
+        built = open_for_test(state, &p).await?.0;
+        inspected = state.connectors.gateway.inspect(&built, cancel).await;
+    }
+    if built.is_signed_in()
+        && let Ok(catalog) = &inspected
+    {
+        crate::app_sign_in::learn(state, &p.company_id, &p.connector_id, counts, catalog)
+            .await
+            .map_err(|error| {
+                tracing::error!(%error, "an app's tools could not be stored");
+                Failure(RpcError::internal("internal error"))
+            })?;
+    }
+    let (config, signed_in) = (built.config().clone(), built.is_signed_in());
+    Ok(match inspected {
+        Ok(catalog) => ConnectorTestResult {
+            ok: true,
+            error: None,
+            tools: catalog
+                .tools
+                .into_iter()
+                .map(|tool| ConnectorToolInfo {
+                    exposed_name: format!("{}{}_{}", zc::TOOL_PREFIX, config.slug, tool.name),
+                    needs_approval: config.approval.needs_approval(&tool.name),
+                    read_only: tool.read_only || (signed_in && crate::app_sign_in::reads(&tool)),
+                    name: tool.name,
+                    description: tool.description,
+                })
+                .collect(),
+            skipped: catalog
+                .skipped
+                .into_iter()
+                .map(|skipped| ConnectorSkippedTool {
+                    name: skipped.name,
+                    reason: enum_str(&skipped.reason),
+                })
+                .collect(),
+            skipped_total: i64::try_from(catalog.skipped_total).unwrap_or(i64::MAX),
         },
-    )
+        Err(failure) => ConnectorTestResult {
+            ok: false,
+            error: Some(ConnectorTestError {
+                kind: enum_str(&failure.kind),
+                stage: enum_str(&failure.stage),
+                detail: failure.detail,
+            }),
+            tools: Vec::new(),
+            skipped: Vec::new(),
+            skipped_total: 0,
+        },
+    })
 }
 
 // The agents' side, on `/mcp`
@@ -993,6 +1057,29 @@ pub(crate) async fn agent_tools(state: &AppState, context: &RunContext) -> Vec<V
         return Vec::new();
     };
     let _done = cancel.clone().drop_guard();
+    let deadline = tokio::time::Instant::now() + LISTING_BUDGET;
+    let apps = {
+        let state = state.clone();
+        let context = context.clone();
+        // Not an app whose tools are stored: it is not contacted, so its token may rest.
+        tokio::task::spawn_blocking(move || {
+            signed_in_connectors(&state, &context, |id, stored, granted| {
+                granted.contains(id) && stored.sign_in.as_ref().is_some_and(|s| s.catalog.is_none())
+            })
+        })
+        .await
+        .unwrap_or_default()
+    };
+    if !apps.is_empty() {
+        crate::app_sign_in::keep_all_signed_in(
+            state,
+            &context.company_id,
+            apps,
+            LISTING_BUDGET / 2,
+            &cancel,
+        )
+        .await;
+    }
     let prepared = {
         let state = state.clone();
         let context = context.clone();
@@ -1038,7 +1125,7 @@ pub(crate) async fn agent_tools(state: &AppState, context: &RunContext) -> Vec<V
         tokio::pin!(asking);
         tokio::select! {
             listing = &mut asking => listing,
-            () = tokio::time::sleep(LISTING_BUDGET) => {
+            () = tokio::time::sleep_until(deadline) => {
                 cancel.cancel();
                 asking.await
             }
@@ -1051,6 +1138,16 @@ pub(crate) async fn agent_tools(state: &AppState, context: &RunContext) -> Vec<V
             stage = %enum_str(&problem.failure.stage),
             "a connector's tools could not be listed"
         );
+        // Its token stopped working before its time. It is renewed for the next listing.
+        if turned_away(Some(&problem.failure))
+            && let Some(used) = signed_in(&access, Some(&problem.connector_id))
+        {
+            let (state, company_id) = (state.clone(), context.company_id.clone());
+            let id = ConnectorId::from(problem.connector_id.clone());
+            tokio::spawn(async move {
+                crate::app_sign_in::keep_signed_in(&state, &company_id, &id, Some(used)).await;
+            });
+        }
     }
     if listing.dropped > 0 {
         tracing::warn!(
@@ -1065,6 +1162,70 @@ pub(crate) async fn agent_tools(state: &AppState, context: &RunContext) -> Vec<V
         .filter(|tool| zc::is_connector_tool(&tool.name))
         .map(zc::ExposedTool::to_mcp)
         .collect()
+}
+
+/// The connector of that ID, when the owner signed in to it.
+fn signed_in(access: &zc::Access, id: Option<&str>) -> Option<zc::Connector> {
+    access
+        .connectors()
+        .iter()
+        .find(|connector| Some(connector.config().id.as_str()) == id && connector.is_signed_in())
+        .cloned()
+}
+
+/// The enabled connectors the owner signed in to that `wanted` picks. The last argument is what
+/// the run's agent holds a grant on.
+fn signed_in_connectors(
+    state: &AppState,
+    context: &RunContext,
+    wanted: impl Fn(&ConnectorId, &StoredConnector, &BTreeSet<ConnectorId>) -> bool,
+) -> Vec<ConnectorId> {
+    let found = || -> zerohead_store::Result<Vec<ConnectorId>> {
+        let db = state.store.company(&context.company_id)?;
+        let mut stored = db.list_stored_connectors()?;
+        stored.retain(|stored| stored.sign_in.is_some() && stored.connector.enabled);
+        if stored.is_empty() {
+            return Ok(Vec::new());
+        }
+        let granted = db
+            .effective_connector_grants(Some(&context.agent_id))?
+            .into_iter()
+            .map(|grant| grant.connector_id)
+            .collect();
+        Ok(stored
+            .iter()
+            .filter(|stored| wanted(&stored.connector.id, stored, &granted))
+            .map(|stored| stored.connector.id.clone())
+            .collect())
+    };
+    found().unwrap_or_else(|error| {
+        tracing::error!(%error, "signed-in connectors could not be read");
+        Vec::new()
+    })
+}
+
+/// The connector a call is about, when the owner signed in to it and the agent may use it.
+fn signed_in_target(state: &AppState, context: &RunContext, source: &Source) -> Vec<ConnectorId> {
+    let approved = match source {
+        Source::Direct { .. } => None,
+        Source::Approval(id) => state
+            .engine
+            .external_request(&context.company_id, id)
+            .ok()
+            .flatten()
+            .filter(|request| request.agent_id == context.agent_id.as_str())
+            .map(|request| request.connector_id),
+    };
+    signed_in_connectors(state, context, |id, stored, granted| {
+        granted.contains(id)
+            && match source {
+                Source::Direct { name, .. } => name
+                    .strip_prefix(zc::TOOL_PREFIX)
+                    .and_then(|rest| rest.split_once('_'))
+                    .is_some_and(|(slug, _)| slug == stored.connector.slug),
+                Source::Approval(_) => approved.as_deref() == Some(id.as_str()),
+            }
+    })
 }
 
 /// What `prepare` found out before the call.
@@ -1136,15 +1297,19 @@ async fn run_call(
     };
     let _done = cancel.clone().drop_guard();
 
+    let source = Arc::new(source);
+    let target = {
+        let (state, context, source) = (state.clone(), context.clone(), source.clone());
+        tokio::task::spawn_blocking(move || signed_in_target(&state, &context, &source))
+            .await
+            .unwrap_or_default()
+    };
+    for id in &target {
+        crate::app_sign_in::keep_signed_in(state, &context.company_id, id, None).await;
+    }
+
     let prepared = {
-        let (state, context) = (state.clone(), context.clone());
-        let source = match &source {
-            Source::Direct { name, arguments } => Source::Direct {
-                name: name.clone(),
-                arguments: arguments.clone(),
-            },
-            Source::Approval(id) => Source::Approval(id.clone()),
-        };
+        let (state, context, source) = (state.clone(), context.clone(), source.clone());
         tokio::task::spawn_blocking(move || prepare(&state, &context, &source)).await
     };
     let (access, approved) = match prepared {
@@ -1191,13 +1356,13 @@ async fn run_call(
         }
         None => {
             // `prepare` refuses an approval that has nothing to run, so this is a direct call.
-            let Source::Direct { name, arguments } = source else {
+            let Source::Direct { name, arguments } = &*source else {
                 return Err("internal error".into());
             };
             let request = zc::CallRequest {
                 agent_id: context.agent_id.to_string(),
-                tool: name,
-                arguments,
+                tool: name.clone(),
+                arguments: arguments.clone(),
             };
             (gateway.call(&access, request, &cancel).await, None)
         }
@@ -1263,7 +1428,41 @@ async fn run_call(
         crate::composio::check_and_mark_expired(state, &context.company_id, comp_id).await;
     }
 
+    let mut turned_back = false;
+    if let Some(used) = signed_in(&access, record.connector_id.as_deref()) {
+        let id = ConnectorId::from(used.config().id.clone());
+        match &outcome {
+            zc::CallOutcome::Failed(failure) if turned_away(Some(failure)) => {
+                crate::app_sign_in::keep_signed_in(state, &context.company_id, &id, Some(used))
+                    .await;
+                turned_back = true;
+            }
+            zc::CallOutcome::Completed(_) => {
+                let (store, company_id) = (state.store.clone(), context.company_id.clone());
+                let _ = tokio::task::spawn_blocking(move || {
+                    store.company(&company_id)?.prove_sign_in(&id)
+                })
+                .await;
+            }
+            _ => {}
+        }
+    }
+
     let (text, is_error, approval_id) = match &outcome {
+        // The app read nothing of the call: it turned the token away first. The call is still
+        // not made again here, because an approval is good for one.
+        zc::CallOutcome::Failed(_) if turned_back => (
+            if spent_approval.is_some() {
+                "The sign-in had ended before its time, so the call was not made, and the \
+                 approval cannot be used again. If the call is still needed, ask again."
+            } else {
+                "The sign-in had ended before its time, so the call was not made. Make it once \
+                 more. If it fails again, stop: the owner has been asked to sign in."
+            }
+            .to_owned(),
+            true,
+            spent_approval,
+        ),
         zc::CallOutcome::NeedsApproval(request) => {
             match raise_approval(state, context, request).await {
                 Ok((id, created)) => {

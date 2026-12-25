@@ -946,7 +946,10 @@ fn read_tokens(
             .filter(|token| usable(token))
             .map(Zeroizing::new)
             .or(old_refresh),
-        ends_at_ms: lifetime.map(|seconds| now_ms() + seconds.clamp(0, MAX_LIFETIME_S) * 1000),
+        // Some say 0 for one that does not end.
+        ends_at_ms: lifetime
+            .filter(|seconds| *seconds > 0)
+            .map(|seconds| now_ms() + seconds.min(MAX_LIFETIME_S) * 1000),
     })
 }
 
