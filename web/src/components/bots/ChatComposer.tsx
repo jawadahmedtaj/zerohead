@@ -1,5 +1,5 @@
 import { ArrowUp, Paperclip, X } from "lucide-react";
-import { useRef, type ComponentProps, type ReactNode, type Ref } from "react";
+import { useId, useRef, type ComponentProps, type ReactNode, type Ref } from "react";
 import { MEDIA_ACCEPT, VISUAL_MEDIA_ACCEPT } from "../../lib/attachmentUpload";
 import { formatAttachmentBytes } from "../../lib/useAttachmentMedia";
 import type { useMediaUploads } from "../attachments/MediaUploads";
@@ -49,6 +49,8 @@ export interface ChatComposerProps {
   error?: string | null;
   /** Why this one cannot be sent, as when the tool takes no message of this length. */
   problem?: string | null;
+  /** Says how long the message is when it comes close to the most. */
+  counted?: boolean;
   quote?: Quote | null;
   onNoQuote?: () => void;
   files?: ComposerFiles;
@@ -64,6 +66,9 @@ export interface ChatComposerProps {
   onShow?: (byKeyboard: boolean) => void;
 }
 
+/** This close to the most a message may have, its length is said. */
+const NEAR = 4_000;
+
 /**
  * The message box of a chat (plan 51 §3 and §4.1): one line that says what goes on or why there is
  * no answer, the quote and the files, then the box. It owns no state. While the bot answers, the
@@ -74,7 +79,10 @@ export function ChatComposer(props: ChatComposerProps) {
   const picker = useRef<HTMLInputElement>(null);
   const hold = status?.is === "held" ? holdWords(status.hold, bot, now) : null;
   const closed = hold?.closed ?? false;
-  const over = charCount(draft) - MESSAGE_LIMIT;
+  const count = charCount(draft);
+  const over = count - MESSAGE_LIMIT;
+  const near = props.counted && over <= 0 && over > -NEAR;
+  const countId = useId();
   const problem =
     props.problem ||
     (over > 0
@@ -95,6 +103,7 @@ export function ChatComposer(props: ChatComposerProps) {
     onKeyDown: (event) => sendOnEnter(event, send),
     placeholder: closed ? "You can’t write here" : name,
     "aria-label": name,
+    ...(near ? { "aria-describedby": countId } : {}),
     rows: 1,
     disabled: closed,
     readOnly: busy,
@@ -113,6 +122,7 @@ export function ChatComposer(props: ChatComposerProps) {
           <StatusLine {...props} hold={hold} />
           {props.error ? <p className="chat-problem" role="alert">{props.error}</p> : null}
           {problem ? <p className="chat-problem" role="alert">{problem}</p> : null}
+          {near ? <p id={countId} className="chat-small">{grouped(count)} of {grouped(MESSAGE_LIMIT)} characters</p> : null}
           {files?.errors.map((error, i) => <p key={i} className="chat-problem" role="alert">{error}</p>)}
           {quote || files?.files.length || files?.progress ? (
             <ul className="chat-chips" aria-label="Goes with your message">

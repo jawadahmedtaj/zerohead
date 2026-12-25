@@ -50,6 +50,9 @@ export interface AdapterCatalogEntry {
   /** Optional OpenRouter models routed through this harness (Pi / OpenCode). */
   openrouterModels?: readonly ModelOption[];
   caption?: string;
+  /** Name and description of this tool's Default row, where they differ between the tools. */
+  defaultLabel?: string;
+  defaultDescription?: string;
   onRefresh?: () => void;
   refreshing?: boolean;
   disconnected?: boolean;
@@ -117,6 +120,8 @@ export interface UnifiedModelSelectorProps {
   inheritedEffort?: EffortLevel | string | null;
   /** Optional label for the right segment of the Split-Cap Trigger when effort is unset. */
   effortDefaultLabel?: string;
+  /** What the button says in place of the choice, as the model a Default choice leads to. */
+  triggerLabel?: string;
   /** Called when the user commits an effort change from Compact Tuning Mode (Split-Cap Trigger). */
   onEffortChange?: (next: EffortLevel | null) => void;
   /** Visual trigger variant: `"split"` (Unified Split-Cap Trigger), `"pill"` (alias for split), or `"field"`. */
@@ -208,6 +213,7 @@ export function UnifiedModelSelector({
   enableFavoriteShortcuts = false,
   inheritedEffort = null,
   effortDefaultLabel,
+  triggerLabel,
   onEffortChange,
   variant = "field",
   align = "start",
@@ -679,8 +685,9 @@ export function UnifiedModelSelector({
         defaultOption !== undefined && activeCatalog.harness === harness
           ? defaultOption
           : effectiveModelOption("", primaryPool);
-      const computedDefaultLabel = defaultLabel ?? "Default";
+      const computedDefaultLabel = activeCatalog.defaultLabel ?? defaultLabel ?? "Default";
       const computedDefaultDesc =
+        activeCatalog.defaultDescription ??
         defaultDescription ??
         (defOpt ? `Follows ${defOpt.label}` : "Use the default model");
       primary.push({
@@ -1168,6 +1175,7 @@ export function UnifiedModelSelector({
   // Trigger display labels.
   const triggerModelLabel = useMemo(() => {
     if (isOther) return "Other model…";
+    if (triggerLabel) return triggerLabel;
     if (normalizedValue === "") {
       if (defaultLabel) return defaultLabel;
       if (variant === "split" || variant === "pill") {
@@ -1186,6 +1194,7 @@ export function UnifiedModelSelector({
     return resolved;
   }, [
     isOther,
+    triggerLabel,
     normalizedValue,
     defaultLabel,
     variant,

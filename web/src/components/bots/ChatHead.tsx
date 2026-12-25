@@ -1,6 +1,8 @@
 import { ArrowLeft, ChevronDown, MessageSquarePlus, PanelRight } from "lucide-react";
+import type { ReactNode } from "react";
 import { usePhone } from "../../lib/usePhone";
 import { AgentFace } from "../AgentFace";
+import { AnswerOnlySwitch, type AnswerOnlyProps } from "./AnswerOnly";
 import { botRing } from "./botList";
 import { ChatMenu } from "./ChatMenu";
 import type { BotState, Go, MenuChoice } from "./types";
@@ -19,6 +21,10 @@ export interface ChatHeadProps {
   thread?: { title: string; main: Go };
   /** Model and thinking level of this chat, in words. The press opens the choice. */
   model: { name: string; effort?: string; onPress: () => void };
+  /** The choice of tool, model and level itself, in place of the button for it. */
+  picker?: ReactNode;
+  /** The switch, where the computer has one. */
+  only?: AnswerOnlyProps;
   /** The bot replies but changes nothing. Always said, because it changes what the bot can do. */
   answerOnly?: boolean;
   /** Left out where none can be started: in a thread, or with an archived bot. */
@@ -38,7 +44,10 @@ export function ChatHead(props: ChatHeadProps) {
   const modelWords = [model.name, model.effort].filter(Boolean).join(" · ");
   // The model has no room on a phone, so it is said in the line and chosen in the menu.
   const about = thread ? `${phone ? "With" : "Thread with"} ${bot}` : phone ? (answerOnly ? "" : model.name) : role;
+  // Five buttons leave no room for the name on a phone.
+  const threadInMenu = phone && Boolean(props.only);
   const items = (): readonly MenuChoice[] => [
+    ...(threadInMenu && onNewThread ? [{ id: "new-thread", label: "New thread", onPress: onNewThread }] : []),
     ...(phone ? [{ id: "model", label: `Model: ${modelWords}`, onPress: model.onPress }] : []),
     ...(thread ? [{ id: "main", label: "Open the main chat", ...thread.main }] : []),
     ...props.menu(),
@@ -57,16 +66,19 @@ export function ChatHead(props: ChatHeadProps) {
         </p>
       </div>
       <div className="chat-top-end">
-        <button
-          type="button"
-          className="chat-model"
-          aria-label={`Model: ${only}${modelWords}. Change`}
-          onClick={model.onPress}
-        >
-          <span className="bots-cut">{only}{modelWords}</span>
-          <ChevronDown className="icon" aria-hidden="true" />
-        </button>
-        {onNewThread ? (
+        {props.picker ?? (
+          <button
+            type="button"
+            className="chat-model"
+            aria-label={`Model: ${only}${modelWords}. Change`}
+            onClick={model.onPress}
+          >
+            <span className="bots-cut">{only}{modelWords}</span>
+            <ChevronDown className="icon" aria-hidden="true" />
+          </button>
+        )}
+        {props.only ? <AnswerOnlySwitch {...props.only} /> : null}
+        {onNewThread && !threadInMenu ? (
           <button type="button" className="bot-square" aria-label="New thread" title="New thread" onClick={onNewThread}>
             <MessageSquarePlus className="icon" aria-hidden="true" />
           </button>

@@ -30,6 +30,8 @@ export interface OutMessage {
   seq?: number;
   /** Its files are gone with a reload, so it can only be written again. */
   lost_files?: boolean;
+  /** The computer said no, or its files did not get there: nothing of it was written. */
+  refused?: boolean;
 }
 
 export interface OutboxPorts {
@@ -94,7 +96,7 @@ export class Outbox {
 
   sendAgain(key: string) {
     this.tries.delete(key);
-    this.patch(key, { state: this.ports.connected() ? "sending" : "offline", error: undefined });
+    this.patch(key, { state: this.ports.connected() ? "sending" : "offline", error: undefined, refused: undefined });
     const message = this.messages.find((m) => m.key === key);
     if (message) void this.run(message.chat);
   }
@@ -174,7 +176,7 @@ export class Outbox {
       // The computer said no, so nothing of it is there.
       this.staged.get(key)?.forEach((id) => this.ports.unstage(id));
       this.staged.delete(key);
-      this.patch(key, { state: "failed", error: formatErrorMessage(error, "It could not be sent.") });
+      this.patch(key, { state: "failed", refused: true, error: formatErrorMessage(error, "It could not be sent.") });
     }
   }
 
@@ -254,6 +256,7 @@ export class Outbox {
         .map((message) => ({
           ...message,
           files: [],
+          refused: undefined,
           state: "failed" as const,
           error: message.lost_files
             ? "This may not have been sent, and its files are not here any more. Edit it and add them again."

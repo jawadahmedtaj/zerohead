@@ -90,6 +90,45 @@
   color: var(--text-secondary);
   overflow-wrap: anywhere;
 }
+/* The old chats a thread can start from, between hairlines. */
+.chats-old {
+  min-width: 0;
+  margin: 12px 0 0;
+  padding: 0;
+  border: 0;
+  border-top: 1px solid var(--line);
+}
+.chats-old:empty {
+  display: none;
+}
+.chats-old label {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  min-height: 48px;
+  padding: 8px 0;
+  border-bottom: 1px solid var(--line);
+  cursor: pointer;
+}
+.chats-old input {
+  flex: none;
+  width: 16px;
+  height: 16px;
+  margin: 3px 0 0;
+  accent-color: var(--text);
+}
+.chats-old label > span {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.chats-old b {
+  display: block;
+  font-weight: 600;
+}
+.chats-old small {
+  font-size: 13px;
+  color: var(--text-secondary);
+}
 .chats-more {
   justify-self: start;
 }
@@ -109,7 +148,7 @@
 @media (max-width: 599.98px) {
   .chats[data-chat] > .bot-rail,
   .chats:not([data-chat]) > .chats-main,
-  .chats-chat[data-reading] > .chat-top {
+  .chats-chat[data-reading] > :is(.chat-top, .chat-only) {
     display: none;
   }
   .chats-over-top {

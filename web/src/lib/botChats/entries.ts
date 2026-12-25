@@ -48,7 +48,11 @@ export function failureWords(run: BotRun): string {
   if (run.refusal === "prompt_too_long") {
     return "the message is too long for this bot’s tool. Shorten it or send it in parts.";
   }
-  if (run.refusal === "tool_unsupported") return "this bot’s tool can’t do that.";
+  if (run.refusal === "tool_unsupported") {
+    if (run.purpose === "summary") return "this bot’s tool can’t do that.";
+    const { sentence } = errorWords(run.error);
+    return `${sentence ? `${sentence.replace(/[.\s]+$/, "")}. ` : "this tool can’t do that while it may only answer. "}Turn off Answer only, or choose another tool for this chat.`;
+  }
   if (run.ended_by_time) {
     const minutes = Math.round(run.ended_by_time / 60_000);
     return `it reached ${minutes} ${minutes === 1 ? "minute" : "minutes"}, the most a reply may take.`;
@@ -411,9 +415,15 @@ export function aroundMapper(): (mapped: readonly ChatEntry[], wire: readonly Bo
         );
       });
     }
+    // Its messages were deleted, so there is nothing above to speak of.
+    const first = mapped[0];
+    const rest =
+      first?.kind === "reset" && !has_before
+        ? [keep("start", [first], () => ({ kind: "note", seq: first.seq, created_at: first.created_at, body: "This chat starts here." })), ...mapped.slice(1)]
+        : [...mapped];
     known = next;
-    if (added.length === 0) return [...mapped];
-    return [...mapped, ...added].sort((a, b) => a.seq - b.seq);
+    if (added.length === 0) return rest;
+    return [...rest, ...added].sort((a, b) => a.seq - b.seq);
   };
 }
 
