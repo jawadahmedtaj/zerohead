@@ -51,6 +51,8 @@ export interface RunningServer {
   projectDir: string;
   webDir: string;
   stop: () => Promise<void>;
+  /** Ends the server and starts it again at the same address with the same data. */
+  restart: () => Promise<void>;
   cleanup: () => void;
 }
 
@@ -123,7 +125,7 @@ export async function startZeroheadServer(
     }
   }
 
-  const child: ChildProcess = spawn(
+  const launch = (port: string): ChildProcess => spawn(
     options.program ?? ZEROHEAD_BIN,
     [
       "--home",
@@ -131,7 +133,7 @@ export async function startZeroheadServer(
       "--bind",
       "127.0.0.1",
       "--port",
-      "0",
+      port,
       "serve",
       "--tick-ms",
       "100",
@@ -151,6 +153,7 @@ export async function startZeroheadServer(
       stdio: ["ignore", "pipe", "pipe"],
     },
   );
+  let child = launch("0");
 
   let stopped = false;
   let cleaned = false;
@@ -270,7 +273,21 @@ export async function startZeroheadServer(
       }
     }
 
-    return { baseUrl, pairingCode, homeDir, userHomeDir, projectDir, webDir, stop, cleanup };
+    const restart = async (): Promise<void> => {
+      await stop();
+      stopped = false;
+      child = launch(new URL(baseUrl).port);
+      // Read on, or a full pipe would stop it.
+      child.stdout?.resume();
+      child.stderr?.resume();
+      const until = Date.now() + 20_000;
+      while (!(await fetch(`${baseUrl}/api/health`).then((res) => res.ok, () => false))) {
+        if (child.exitCode !== null || Date.now() > until) throw new Error("zerohead did not start again");
+        await new Promise((done) => setTimeout(done, 100));
+      }
+    };
+
+    return { baseUrl, pairingCode, homeDir, userHomeDir, projectDir, webDir, stop, restart, cleanup };
   } catch (err) {
     await stop();
     cleanup();

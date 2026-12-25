@@ -12,7 +12,7 @@ Agents work as employees in an org tree. Each one has a role, a manager and inst
 ## What it does
 
 - **Agents as employees.** A company has an org tree of agents. You give an agent a task; an agent can also create tasks for itself and for the agents that report to it.
-- **Runs that always end.** The server starts an agent for one run at a time, shows its log live, and stops it at a time limit. Nothing retries by itself, and a finished run never wakes its own agent.
+- **Runs that always end.** The server starts an agent for one run, shows its log live, and stops it at a time limit. Nothing retries by itself, and a finished run never wakes its own agent.
 - **Company memory.** Markdown pages in a git repository for each company. Agents read and write them through tools. Every change is a commit you can undo, and the changes of an agent you trust less wait for your approval.
 - **Budgets and approvals.** Monthly dollar budgets and subscription usage windows hold agents when they are reached. Agents ask for approval before risky steps, you decide in the app, and the app can notify your phone.
 - **Connectors.** Agents can use the tools of outside MCP servers and of apps connected through Composio, such as GitHub or Gmail, but only the ones you grant. A tool can need your approval for every call, and every call leaves a record.
