@@ -1095,3 +1095,83 @@ fn new_agent(name: &str) -> zerohead_store::NewAgent {
         full_subagent_control: None,
     }
 }
+
+#[tokio::test]
+async fn a_model_is_chosen_for_one_chat_and_a_retry_uses_it() {
+    let mut w = World::new().await;
+    let (ada, main) = (w.ada.clone(), w.main.clone());
+    w.ok(
+        "agents.update",
+        json!({"agent_id": ada, "adapter_config": {"model": "sonnet"}}),
+    )
+    .await;
+    let thread = w.thread(json!({"at": "nothing"})).await;
+    let model = w.page(&main).await["chat"]["model"].clone();
+    assert_eq!(
+        model,
+        json!({"model": "sonnet", "model_from": "bot", "effort_from": "bot"})
+    );
+    let chosen = w
+        .ok(
+            "bot_chats.set_model",
+            json!({"task_id": main, "model": "opus", "effort": "high"}),
+        )
+        .await["chat"]["model"]
+        .clone();
+    assert_eq!(
+        chosen,
+        json!({"model": "opus", "model_from": "chat", "effort": "high", "effort_from": "chat"})
+    );
+    assert_eq!(
+        w.page(&thread).await["chat"]["model"]["model"],
+        "sonnet",
+        "each conversation has its own"
+    );
+    for wrong in [
+        json!({"task_id": main, "effort": "enormous"}),
+        json!({"task_id": main, "model": " "}),
+    ] {
+        assert_eq!(w.fails("bot_chats.set_model", wrong).await, "invalid");
+    }
+
+    let used = |w: &World, held: &Held| {
+        let run = w.db.get_run(&held.run).unwrap();
+        (
+            run.effective_model.unwrap_or_default(),
+            run.effective_effort.unwrap_or_default(),
+        )
+    };
+    w.say(&main, "Hello").await;
+    let held = w.run(&main).await;
+    assert_eq!(used(&w, &held), ("opus".into(), "high".into()));
+    w.answer(held, Err("broken")).await;
+    let seq = w.page(&main).await["chat"]["retry_seq"].clone();
+    w.ok(
+        "bot_chats.retry",
+        json!({"task_id": main, "seq": seq, "key": "again"}),
+    )
+    .await;
+    let held = w.run(&main).await;
+    assert_eq!(used(&w, &held).0, "opus");
+    w.answer(held, Ok("Hi")).await;
+    w.say(&thread, "Hello").await;
+    let held = w.run(&thread).await;
+    assert_eq!(used(&w, &held).0, "sonnet");
+    w.answer(held, Ok("Hi")).await;
+    let task = w
+        .ok(
+            "tasks.create",
+            json!({"title": "Work", "assignee_agent_id": ada}),
+        )
+        .await["task"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let held = w.run(&task).await;
+    assert_eq!(used(&w, &held).0, "sonnet", "its work keeps the bot's own");
+    w.answer(held, Ok("Done")).await;
+
+    let back = w.ok("bot_chats.set_model", json!({"task_id": main})).await;
+    assert_eq!(back["chat"]["model"]["model"], "sonnet");
+    assert_eq!(back["chat"]["model"]["model_from"], "bot");
+}

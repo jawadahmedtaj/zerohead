@@ -11,14 +11,14 @@ use zerohead_core::{
     BotChatsEntriesParams, BotChatsListParams, BotChatsListResult, BotChatsOpenParams,
     BotChatsOpenResult, BotChatsReadParams, BotChatsReadResult, BotChatsRenameParams,
     BotChatsResultsParams, BotChatsResultsResult, BotChatsRetryParams, BotChatsSearchParams,
-    BotChatsSearchResult, BotChatsSendParams, BotChatsSendResult, BotChatsSetStartParams,
-    BotChatsSettingsParams, BotChatsStarParams, BotChatsStarResult, BotChatsStartFreshParams,
-    BotChatsStartFreshResult, BotChatsStopResult, BotChatsTakeBackParams, BotChatsTakeBackResult,
-    BotConversation, BotDoing, BotEntriesPage, BotEntry, BotFacts, BotResult, BotRow, BotSearchHit,
-    BotStart, BotState, BotThread, BotWait, CHAT_ANSWER_BYTES, CHAT_PAGE_ENTRIES,
-    CHAT_PAGE_MAX_ENTRIES, ChatClosed, CompanyId, ContextSource, Event, InboxItem, RpcError,
-    SlashSurface, SummaryKind, TaskComment, TaskId, TaskStatus, ThreadFacts, ThreadFrom,
-    ThreadState,
+    BotChatsSearchResult, BotChatsSendParams, BotChatsSendResult, BotChatsSetModelParams,
+    BotChatsSetStartParams, BotChatsSettingsParams, BotChatsStarParams, BotChatsStarResult,
+    BotChatsStartFreshParams, BotChatsStartFreshResult, BotChatsStopResult, BotChatsTakeBackParams,
+    BotChatsTakeBackResult, BotConversation, BotDoing, BotEntriesPage, BotEntry, BotFacts,
+    BotResult, BotRow, BotSearchHit, BotStart, BotState, BotThread, BotWait, CHAT_ANSWER_BYTES,
+    CHAT_PAGE_ENTRIES, CHAT_PAGE_MAX_ENTRIES, ChatClosed, CompanyId, ContextSource, Event,
+    InboxItem, RpcError, SlashSurface, SummaryKind, TaskComment, TaskId, TaskStatus, ThreadFacts,
+    ThreadFrom, ThreadState,
 };
 use zerohead_engine::agent_config::mask_approval;
 use zerohead_store::{
@@ -100,6 +100,7 @@ fn thread_row(state: &AppState, company: &CompanyId, view: ChatView) -> BotThrea
         last_read_seq: view.chat.last_read_seq,
         cost_e7: view.cost_e7,
         unpriced: view.unpriced,
+        brought: view.brought,
     }
 }
 
@@ -287,6 +288,7 @@ fn conversation(
         summary: db.chat_summary_view(&chat.task_id, SummaryKind::Older)?,
         start,
         closed,
+        model: state.engine.chat_model(company, &chat.task_id)?,
         task_id: chat.task_id.clone(),
         agent_id: chat.agent_id.clone(),
         number: view.number,
@@ -892,6 +894,17 @@ pub(crate) fn set_start(state: &AppState, p: BotChatsSetStartParams) -> Outcome<
     state
         .engine
         .set_thread_start(&p.company_id, &p.task_id, &p.start)?;
+    result(state, &db, &p.company_id, &p.task_id)
+}
+
+pub(crate) fn set_model(state: &AppState, p: BotChatsSetModelParams) -> Outcome<BotChatResult> {
+    let db = ready(state, &p.company_id)?;
+    state.engine.set_chat_model(
+        &p.company_id,
+        &p.task_id,
+        p.model.as_deref(),
+        p.effort.as_deref(),
+    )?;
     result(state, &db, &p.company_id, &p.task_id)
 }
 

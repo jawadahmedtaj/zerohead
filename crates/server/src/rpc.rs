@@ -330,6 +330,7 @@ pub(crate) fn dispatch(
         "bot_chats.start_fresh" => call(raw, |p| crate::bot_chats::start_fresh(state, p)),
         "bot_chats.create_thread" => call(raw, |p| crate::bot_chats::create_thread(state, p)),
         "bot_chats.set_start" => call(raw, |p| crate::bot_chats::set_start(state, p)),
+        "bot_chats.set_model" => call(raw, |p| crate::bot_chats::set_model(state, p)),
         "bot_chats.ask_summary" => call(raw, |p| crate::bot_chats::ask_summary(state, p)),
         "bot_chats.rename" => call(raw, |p| crate::bot_chats::rename(state, p)),
         "bot_chats.archive" => call(raw, |p| crate::bot_chats::archive(state, p)),

@@ -1402,6 +1402,14 @@ pub(super) fn write_agent(conn: &Connection, agent: &Agent) -> Result<()> {
         serde_json::to_string(&agent.fallback_chain).unwrap_or_else(|_| "[]".to_owned());
     let fallback_mode = agent.fallback_mode.map(|mode| enum_str(&mode));
     let now = now_ms();
+    // A model chosen for one chat belongs to the tool it was chosen for.
+    conn.execute(
+        "UPDATE tasks SET model_override = NULL, effort_override = NULL,
+             model_override_set_by = NULL
+         WHERE kind = 'chat' AND assignee_agent_id = ?1 AND model_override_set_by IS NOT NULL
+           AND EXISTS (SELECT 1 FROM agents WHERE id = ?1 AND adapter != ?2)",
+        params![agent.id.as_str(), enum_str(&agent.adapter)],
+    )?;
     conn.execute(
         "UPDATE agents SET name = ?2, title = ?3,
              reports_to = CASE WHEN team_id IS NULL THEN ?4 ELSE reports_to END, adapter = ?5,

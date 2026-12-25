@@ -438,6 +438,32 @@ pub struct BotThread {
     pub cost_e7: i64,
     /// Some of that has no known price.
     pub unpriced: bool,
+    /// The owner brought something of it to the main chat since its last reply.
+    pub brought: bool,
+}
+
+/// Who chose a setting of a chat.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(export)]
+pub enum ChatSettingFrom {
+    /// The bot's own, which its tasks use too.
+    Bot,
+    /// Only this conversation (`bot_chats.set_model`).
+    Chat,
+}
+
+/// The model and thinking level the next reply of a conversation asks for. A fallback model can
+/// still take its place, and then the run says so. A value left out is the tool's own default.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export, optional_fields)]
+pub struct BotChatModel {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    pub model_from: ChatSettingFrom,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
+    pub effort_from: ChatSettingFrom,
 }
 
 /// A bot in the list, with its settings and its threads.
@@ -554,6 +580,7 @@ pub struct BotConversation {
     pub wait: Option<BotWait>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub closed: Option<ChatClosed>,
+    pub model: BotChatModel,
     /// The reply being written. Its words come with `run.event`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reply: Option<BotRun>,
@@ -1115,6 +1142,22 @@ pub struct BotChatsSetStartParams {
     pub start: StartChange,
 }
 
+/// Sets the model and thinking level of one conversation. A value left out or null is the bot's
+/// own again. It counts from the next reply, stays with Start fresh, and is gone when the bot
+/// moves to another tool. The tool is always the bot's.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct BotChatsSetModelParams {
+    pub company_id: CompanyId,
+    pub task_id: TaskId,
+    #[serde(default)]
+    #[ts(optional = nullable)]
+    pub model: Option<String>,
+    #[serde(default)]
+    #[ts(optional = nullable)]
+    pub effort: Option<String>,
+}
+
 /// Asks again for a summary that failed or was stopped.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[ts(export)]
@@ -1132,8 +1175,9 @@ pub struct BotChatsStopResult {
     pub chat: BotConversation,
 }
 
-/// Runs once more for the messages a failed or stopped reply was for. `seq` is that reply, and only
-/// `BotConversation.retry_seq` is accepted. It counts as a message of the owner.
+/// Runs once more for the messages a failed or stopped reply was for. `seq` is
+/// `BotConversation.retry_seq`, or the conversation's `last_seq` for one that is retried from the
+/// list. Anything else is a conflict. It counts as a message of the owner.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[ts(export)]
 pub struct BotChatsRetryParams {

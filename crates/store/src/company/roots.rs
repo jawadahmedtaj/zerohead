@@ -260,11 +260,17 @@ pub(super) fn owner_comment<'a>(
     comment: &'a CommentId,
     request: &'a mut Option<RunId>,
 ) -> Result<Start<'a>> {
-    let open = db.query_row(
-        "SELECT run_id FROM inbox_items WHERE task_id=? AND done_at IS NULL
-         AND kind IN ('question','action_needed','decision') ORDER BY updated_at DESC,id DESC LIMIT 1",
-        [task.as_str()], |r| get_opt_id(r,"run_id"),
-    ).optional()?;
+    let open = db
+        .query_row(
+            &format!(
+                "SELECT run_id FROM inbox_items WHERE task_id=? AND done_at IS NULL
+         AND kind IN {} ORDER BY updated_at DESC,id DESC LIMIT 1",
+                super::inbox::answered_by_words(db, task)?
+            ),
+            [task.as_str()],
+            |r| get_opt_id(r, "run_id"),
+        )
+        .optional()?;
     Ok(match open {
         Some(Some(run)) => Start::Request(request.insert(run)),
         Some(None) => Start::TaskEdge(task),

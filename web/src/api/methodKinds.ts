@@ -125,6 +125,7 @@ export const MUTATING_METHODS: ReadonlySet<string> = new Set([
   "bot_chats.start_fresh",
   "bot_chats.create_thread",
   "bot_chats.set_start",
+  "bot_chats.set_model",
   "bot_chats.ask_summary",
   "bot_chats.rename",
   "bot_chats.archive",

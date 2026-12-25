@@ -472,6 +472,10 @@ export function applyEventToQueryCache(
       }
       queryClient.setQueryData<Agent>(queryKeys.agent(companyId, agent.id), agent);
       hearBot(queryClient, companyId, agent.id);
+      // An open chat shows its bot's model and whether it can be written to.
+      for (const [key, page] of queryClient.getQueriesData<BotEntriesPage>({ queryKey: queryKeys.botChatsAll(companyId) })) {
+        if (page?.chat.agent_id === agent.id) void queryClient.invalidateQueries({ queryKey: key });
+      }
       void queryClient.invalidateQueries({ queryKey: queryKeys.activityAll(companyId) });
       // Switched to work on its own, from any client: its own memory may exist now (`plan/14`).
       void queryClient.invalidateQueries({

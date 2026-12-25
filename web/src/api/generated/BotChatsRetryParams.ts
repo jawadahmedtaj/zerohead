@@ -3,8 +3,9 @@ import type { CompanyId } from "./CompanyId";
 import type { TaskId } from "./TaskId";
 
 /**
- * Runs once more for the messages a failed or stopped reply was for. `seq` is that reply, and only
- * `BotConversation.retry_seq` is accepted. It counts as a message of the owner.
+ * Runs once more for the messages a failed or stopped reply was for. `seq` is
+ * `BotConversation.retry_seq`, or the conversation's `last_seq` for one that is retried from the
+ * list. Anything else is a conflict. It counts as a message of the owner.
  */
 export type BotChatsRetryParams = { company_id: CompanyId, task_id: TaskId, seq: number, 
 /**

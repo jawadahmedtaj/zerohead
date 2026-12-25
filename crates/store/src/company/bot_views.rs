@@ -50,6 +50,7 @@ pub struct ChatView {
     /// Only for a thread.
     pub cost_e7: i64,
     pub unpriced: bool,
+    pub brought: bool,
 }
 
 /// A bot with its conversations. Its own part is about its main chat and its ordinary work.
@@ -216,7 +217,12 @@ fn chat_views(
              NOT c.is_main AND EXISTS (SELECT 1 FROM runs
                  WHERE (origin_chat_id = c.task_id OR task_id = c.task_id)
                    AND started_at IS NOT NULL AND finished_at IS NOT NULL
-                   AND cost_e7 IS NULL AND estimated_cost_e7 IS NULL) AS unpriced
+                   AND cost_e7 IS NULL AND estimated_cost_e7 IS NULL) AS unpriced,
+             NOT c.is_main AND EXISTS (SELECT 1 FROM bot_chat_entries n
+                 WHERE n.chat_task_id = c.task_id AND n.kind = 'note'
+                   AND n.source_chat_id = c.main_task_id
+                   AND n.seq > coalesce((SELECT max(seq) FROM bot_chat_entries
+                       WHERE chat_task_id = c.task_id AND kind = 'reply'), 0)) AS brought
          FROM bot_chats c JOIN tasks t ON t.id = c.task_id
          WHERE c.deleted_at IS NULL AND {filter} ORDER BY last_at DESC, c.task_id DESC"
     ))?;
@@ -237,6 +243,7 @@ fn chat_views(
             last: last.as_deref().and_then(parse_enum),
             cost_e7: row.get("cost_e7")?,
             unpriced: row.get("unpriced")?,
+            brought: row.get("brought")?,
         })
     })?;
     let mut views = views.collect::<rusqlite::Result<Vec<_>>>()?;

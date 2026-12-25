@@ -32,4 +32,8 @@ cost_e7: number,
 /**
  * Some of that has no known price.
  */
-unpriced: boolean, };
+unpriced: boolean, 
+/**
+ * The owner brought something of it to the main chat since its last reply.
+ */
+brought: boolean, };

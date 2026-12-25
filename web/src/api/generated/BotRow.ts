@@ -36,4 +36,9 @@ closed?: ChatClosed,
 /**
  * Without the archived ones, the newest first.
  */
-threads: Array<BotThread>, archived_threads: number, };
+threads: Array<BotThread>, 
+/**
+ * Older threads, over and read, that did not fit into the answer. Ask for this bot alone to
+ * get more of them.
+ */
+more_threads?: number, archived_threads: number, };

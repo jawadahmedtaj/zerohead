@@ -5,8 +5,8 @@
 use std::sync::atomic::Ordering;
 
 use zerohead_core::{
-    Actor, AgentId, ApprovalId, BotOpenWork, BotWait, CompanyId, Event, RunId, StartChange, Task,
-    TaskId, now_ms,
+    Actor, AgentId, ApprovalId, BotChatModel, BotOpenWork, BotWait, ChatSettingFrom, CompanyId,
+    Event, RunId, StartChange, Task, TaskId, TaskKind, now_ms,
 };
 use zerohead_memory::{BotFile, ThreadIdentity};
 use zerohead_store::{BotChat, BotText, ChatSend, CompanyDb, EndedWork, SentToChat};
@@ -451,6 +451,48 @@ impl Engine {
         self.announce_chat_by_id(company_id, thread);
         self.inner.wake_scheduler.notify_one();
         Ok(())
+    }
+
+    /// Sets the model and thinking level of one conversation, checked as those of a task are.
+    pub fn set_chat_model(
+        &self,
+        company_id: &CompanyId,
+        chat: &TaskId,
+        model: Option<&str>,
+        effort: Option<&str>,
+    ) -> Result<()> {
+        let db = self.inner.store.company(company_id)?;
+        let agent = db.get_working_agent(&db.bot_chat(chat)?.agent_id)?;
+        let (model, effort) = crate::tasks::normalize_overrides(model, effort)?;
+        self.validate_overrides(TaskKind::Work, Some(&agent), &model, &effort)?;
+        let task = db.set_chat_model(chat, model.as_deref(), effort.as_deref(), agent.adapter)?;
+        self.publish(company_id, Event::TaskUpdated { task });
+        Ok(())
+    }
+
+    /// The model and thinking level the next reply of a conversation asks for.
+    pub fn chat_model(&self, company_id: &CompanyId, chat: &TaskId) -> Result<BotChatModel> {
+        let db = self.inner.store.company(company_id)?;
+        let task = db.get_task(chat)?;
+        let agent = db.get_agent(&db.bot_chat(chat)?.agent_id)?;
+        let (config, _) = crate::fallback::overlay_task_overrides(&agent, Some(&task));
+        let text = |name: &str| {
+            let value = config.get(name)?.as_str()?.trim();
+            (!value.is_empty()).then(|| value.to_owned())
+        };
+        let from = |own: bool| {
+            if own {
+                ChatSettingFrom::Chat
+            } else {
+                ChatSettingFrom::Bot
+            }
+        };
+        Ok(BotChatModel {
+            model: text("model"),
+            model_from: from(task.model_override.is_some()),
+            effort: text("effort").or_else(|| text("thinking")),
+            effort_from: from(task.effort_override.is_some()),
+        })
     }
 
     /// Asks again for a summary of this conversation that was not made.

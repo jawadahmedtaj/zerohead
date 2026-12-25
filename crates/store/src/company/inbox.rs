@@ -917,17 +917,32 @@ pub(super) fn close_item(tx: &Transaction<'_>, id: &InboxItemId, now: i64) -> Re
     get_item(tx, id)
 }
 
-/// Closes any open `question`, `action_needed`, or `decision` Inbox items tied to `task_id`.
+/// What the owner's own words on a task answer. In a chat he goes on talking while a decision
+/// waits, so its choices stay until he takes one.
+pub(super) fn answered_by_words(conn: &Connection, task: &TaskId) -> Result<&'static str> {
+    let chat: bool = conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM tasks WHERE id = ?1 AND kind = 'chat')",
+        [task.as_str()],
+        |row| row.get(0),
+    )?;
+    Ok(if chat && super::run_lanes::chats_on(conn)? {
+        "('question', 'action_needed')"
+    } else {
+        "('question', 'action_needed', 'decision')"
+    })
+}
+
+/// Closes the open Inbox items of `task_id` that the owner's words answer.
 pub(super) fn close_open_questions_for_task(
     tx: &Transaction<'_>,
     task_id: &TaskId,
     now: i64,
 ) -> Result<Vec<InboxItem>> {
     let ids: Vec<String> = {
-        let mut stmt = tx.prepare(
-            "SELECT id FROM inbox_items
-             WHERE task_id = ?1 AND kind IN ('question', 'action_needed', 'decision') AND done_at IS NULL",
-        )?;
+        let mut stmt = tx.prepare(&format!(
+            "SELECT id FROM inbox_items WHERE task_id = ?1 AND kind IN {} AND done_at IS NULL",
+            answered_by_words(tx, task_id)?
+        ))?;
         let rows = stmt.query_map([task_id.as_str()], |row| row.get(0))?;
         rows.collect::<rusqlite::Result<_>>()?
     };

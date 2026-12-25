@@ -1585,12 +1585,14 @@ impl CompanyDb {
                 return Ok(false);
             }
             super::assistants::ensure_can_chat(tx, &view.agent_id)?;
-            let last = retry_seq(tx, &view)?;
-            if last != Some(seq) || view.archived_at.is_some() {
+            // The list knows only the last line, which can be a note under the reply.
+            let last = retry_seq(tx, &view)?
+                .filter(|last| view.archived_at.is_none() && [*last, view.last_seq].contains(&seq));
+            let Some(seq) = last else {
                 return Err(StoreError::Conflict(
                     "This reply cannot be tried again now. Look at the chat again.".into(),
                 ));
-            }
+            };
             let run: RunId = tx.query_row(
                 "SELECT ref_id FROM bot_chat_entries WHERE chat_task_id = ?1 AND seq = ?2",
                 params![chat.as_str(), seq],
@@ -1610,6 +1612,54 @@ impl CompanyDb {
             )?;
             remember_send(tx, &view.agent_id, key, &payload, (chat, seq), now)?;
             Ok(true)
+        })
+    }
+
+    /// Sets the model and thinking level of one conversation, which its runs use instead of the
+    /// bot's own. `checked_for` is the tool they were checked for.
+    pub fn set_chat_model(
+        &self,
+        chat: &TaskId,
+        model: Option<&str>,
+        effort: Option<&str>,
+        checked_for: zerohead_core::AdapterKind,
+    ) -> Result<Task> {
+        self.chat_tx(|tx, now| {
+            let view = chat_in(tx, chat)?;
+            let agent = super::get_working_agent_in(tx, &view.agent_id)?;
+            if agent.adapter != checked_for {
+                return Err(StoreError::Conflict(format!(
+                    "{} was moved to another tool. Choose again.",
+                    agent.name
+                )));
+            }
+            let before = get_task(tx, chat)?;
+            if (
+                before.model_override.as_deref(),
+                before.effort_override.as_deref(),
+            ) == (model, effort)
+            {
+                return Ok(before);
+            }
+            let by = (model.is_some() || effort.is_some()).then(|| Actor::User.to_string());
+            tx.execute(
+                "UPDATE tasks SET model_override = ?2, effort_override = ?3,
+                     model_override_set_by = ?4, updated_at = ?5 WHERE id = ?1",
+                params![chat.as_str(), model, effort, by, now],
+            )?;
+            insert_activity(
+                tx,
+                &Actor::User,
+                "task.updated",
+                "task",
+                chat.as_str(),
+                json!({
+                    "model_override": {"from": before.model_override, "to": model},
+                    "effort_override": {"from": before.effort_override, "to": effort},
+                }),
+                now,
+            )?;
+            get_task(tx, chat)
         })
     }
 

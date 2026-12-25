@@ -688,3 +688,98 @@ fn an_introduction_happens_once_and_in_the_main_chat() {
     let later = start(&db, &intro.id);
     assert!(!set(&later, "I do as I like."));
 }
+
+#[test]
+fn his_own_words_answer_a_question_and_leave_a_decision_open() {
+    use zerohead_core::AgentFlagKind;
+    for kind in [
+        AgentFlagKind::Question,
+        AgentFlagKind::ActionNeeded,
+        AgentFlagKind::Decision,
+    ] {
+        let c = company();
+        c.say(&c.main, "Plan the trip");
+        let run = start(&c.db, &c.main);
+        let root = c.db.run_cause(&run).unwrap().root_id;
+        let decides = kind == AgentFlagKind::Decision;
+        c.db.flag_for_owner(
+            crate::AgentNoticeParams {
+                agent_id: c.ada.clone(),
+                run_id: Some(run.clone()),
+                task_id: Some(c.main.clone()),
+                kind,
+                title: "Which one?".into(),
+                body: String::new(),
+                options: if decides {
+                    vec!["Sea".into(), "Hills".into()]
+                } else {
+                    Vec::new()
+                },
+                wait: false,
+            },
+            now_ms(),
+        )
+        .unwrap();
+        c.db.finish_run(&run, finish(RunStatus::Succeeded, "Which one?"))
+            .unwrap();
+        assert_eq!(c.db.chat_view(&c.main).unwrap().asks.len(), 1);
+
+        c.say(&c.main, "The sea, please");
+        let open = c.db.chat_view(&c.main).unwrap().asks.len();
+        assert_eq!(open, usize::from(decides), "{kind:?}");
+        let next = answer(&c.db, &c.main, "Booked");
+        assert!(c.db.pending_wakeups().unwrap().is_empty());
+        assert_eq!(c.runs(), 2, "one run follows, not two");
+        // An answer goes on under the start of its question. Other words are a start of their own.
+        assert_eq!(c.db.run_cause(&next).unwrap().root_id != root, decides);
+    }
+}
+
+#[test]
+fn a_model_belongs_to_one_chat_until_the_bot_moves_to_another_tool() {
+    let c = company();
+    let thread = c.thread();
+    let work = c.db.create_task(new_task("Work", Some(&c.ada))).unwrap().id;
+    let tool = c.db.get_agent(&c.ada).unwrap().adapter;
+    let of = |task: &TaskId| {
+        let task = c.db.get_task(task).unwrap();
+        (task.model_override, task.effort_override)
+    };
+    c.db.set_chat_model(&c.main, Some("opus"), Some("high"), tool)
+        .unwrap();
+    assert_eq!(of(&c.main), (Some("opus".into()), Some("high".into())));
+    assert_eq!((of(&thread), of(&work)), ((None, None), (None, None)));
+    conflict(c.db.set_chat_model(&thread, Some("x"), None, AdapterKind::Pi));
+
+    c.db.start_chat_fresh(&c.main, 1, "f").unwrap();
+    assert_eq!(of(&c.main).0.as_deref(), Some("opus"));
+    let mut agent = c.db.get_agent(&c.ada).unwrap();
+    agent.title = "Planner".into();
+    let mut agent = c.db.save_agent(&agent).unwrap();
+    assert_eq!(of(&c.main).0.as_deref(), Some("opus"));
+    agent.adapter = AdapterKind::Pi;
+    c.db.save_agent(&agent).unwrap();
+    assert_eq!(of(&c.main), (None, None));
+    assert_eq!(c.db.get_task(&c.main).unwrap().model_override_set_by, None);
+}
+
+#[test]
+fn a_thread_says_what_was_brought_over_and_is_tried_again_from_the_list() {
+    let c = company();
+    let thread = c.thread();
+    c.say(&thread, "Plan");
+    c.fail(&thread);
+    let brought = || c.db.chat_view(&thread).unwrap().brought;
+    assert!(!brought());
+    c.db.bring_over(&thread, "In May", false, None, "b")
+        .unwrap();
+    assert!(brought());
+    // The note is the last line now, and it is all the list knows.
+    let last = c.db.bot_chat(&thread).unwrap().last_seq;
+    assert_ne!(c.db.retry_seq(&thread).unwrap(), Some(last));
+    assert!(c.db.retry_reply(&thread, last, "press").unwrap());
+    assert!(!c.db.retry_reply(&thread, last, "press").unwrap());
+    conflict(c.db.retry_reply(&thread, last, "other"));
+    answer(&c.db, &thread, "Done");
+    assert!(!brought(), "there is a newer reply");
+}

@@ -13,6 +13,7 @@ import type {
   BotChatsResultsResult,
   BotChatsSearchResult,
   BotChatsSendParams,
+  BotChatsSetModelParams,
   BotChatsSettingsParams,
   BotConversation,
   BotEntriesPage,
@@ -245,7 +246,10 @@ export function useBotSearch(companyId: CompanyId | null, query: string, agentId
 
 /** A key for one press. The same key again never sends or makes a second one. */
 export function newChatKey(): string {
-  return crypto.randomUUID();
+  // A browser has `randomUUID` only on https and on this computer, not on a plain address in the
+  // home network.
+  if (typeof crypto.randomUUID === "function") return crypto.randomUUID();
+  return Array.from(crypto.getRandomValues(new Uint8Array(16)), (byte) => byte.toString(16).padStart(2, "0")).join("");
 }
 
 function keepChat(queryClient: QueryClient, companyId: CompanyId, chat: BotConversation) {
@@ -382,7 +386,7 @@ export function useStopBotChat() {
   return useChatCall((client, params: Chat) => client.rpc("bot_chats.stop", params), (r) => r.chat);
 }
 
-/** Runs once more for the messages the last reply was for. `seq` is `chat.retry_seq`. */
+/** Runs once more for the messages the last reply was for. `seq` is `chat.retry_seq`, or a thread's `last_seq`. */
 export function useRetryReply() {
   return useChatCall(
     (client, params: Chat & { seq: number; key: string }) => client.rpc("bot_chats.retry", params),
@@ -418,6 +422,14 @@ export function useCreateThread() {
 export function useSetThreadStart() {
   return useChatCall(
     (client, params: Chat & { start: StartChange }) => client.rpc("bot_chats.set_start", params),
+    (r) => r.chat,
+  );
+}
+
+/** The model and thinking level of this conversation. Left out or null is the bot's own again. */
+export function useSetChatModel() {
+  return useChatCall(
+    (client, params: BotChatsSetModelParams) => client.rpc("bot_chats.set_model", params),
     (r) => r.chat,
   );
 }
