@@ -1,6 +1,6 @@
 //! Outside actions in work one bot asked another for (`plan/51` §5, appendix D). Every setting of
-//! the owner that lets calls through is on, and still nothing goes out before he read it. The rows
-//! of the hand-offs are written by hand, since bots cannot ask each other yet. The rules one by one
+//! the owner that lets calls through is on, and still nothing goes out before he read it. Most rows
+//! of the hand-offs are written by hand, and one test asks with `ask_bot`. The rules one by one
 //! are in the store's `guard` tests, the browser in `managed_browser.rs`, trackers in
 //! `project_trackers.rs` and triggers in `triggers.rs`.
 
@@ -531,4 +531,42 @@ async fn what_was_taken_back_since_the_yes_is_seen_and_a_restart_changes_nothing
     let listed = client.ok("approvals.list", listed).await;
     assert_eq!(listed["approvals"], json!([]));
     server.stop().await;
+}
+
+#[tokio::test]
+async fn work_asked_for_with_the_tool_is_under_the_guard_and_always_allow_is_not_about_it() {
+    let mut w = World::new().await;
+    let token = w.asking.token.clone();
+    // Dee is far below Ada, so nobody has to say yes to the work.
+    let ask = json!({"bot": w.dee, "brief": "Tell the team"});
+    let sent = w.json(&token, "ask_bot", ask).await;
+    let id = json!({"handoff_id": sent["id"]});
+    let open = w.ok("handoffs.get", id).await;
+    let task = open["handoff"]["task"]["id"].as_str().unwrap().to_owned();
+    let run = w.run(&task).await;
+    w.send(&run, json!({"text": "Hello"})).await.unwrap();
+    assert_eq!(w.outside.calls(), 0);
+    let waiting = w.pending().await;
+    assert_eq!(waiting.len(), 1);
+    assert_eq!(waiting[0]["handoff"]["asked_by"][0]["name"], "Ada");
+    let id = waiting[0]["id"].as_str().unwrap().to_owned();
+    w.decide(&id).await;
+    w.use_yes(&run, &id).await.unwrap();
+    assert_eq!(w.outside.calls(), 1);
+    // Her own answer afterwards is ordinary work again.
+    w.end(run).await;
+    let asking = std::mem::replace(
+        &mut w.asking,
+        Held {
+            run: String::new(),
+            task: String::new(),
+            token: String::new(),
+            end: oneshot::channel().0,
+        },
+    );
+    let main = asking.task.clone();
+    w.end(asking).await;
+    let answer = w.run(&main).await;
+    w.send(&answer, json!({"text": "Hello"})).await.unwrap();
+    assert_eq!(w.outside.calls(), 2);
 }
