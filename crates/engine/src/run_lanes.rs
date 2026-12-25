@@ -282,7 +282,7 @@ impl Engine {
         let Some(root) = input.root_id.clone() else {
             return Ok(Some(RunWait::UnknownStart));
         };
-        if input.root_held {
+        if input.root_held && !input.final_answer {
             return Ok(Some(RunWait::RunLimit { root }));
         }
         if self.start_blocked() {

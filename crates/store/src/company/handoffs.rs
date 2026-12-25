@@ -495,6 +495,9 @@ fn hand_off(
 ) -> Result<(String, Task)> {
     let actor = Actor::Agent(from.agent.clone());
     let own = work.model.is_some() || work.effort.is_some();
+    if let Some(project) = work.project {
+        super::tasks::check_tool_project(tx, &from.agent, None, project)?;
+    }
     let (task, _) = super::tasks::insert_task_bundle_with_uploads(
         tx,
         &NewTask {
@@ -518,7 +521,7 @@ fn hand_off(
             invoked_skill_path: None,
             invocation: None,
         },
-        Some(run),
+        None,
         Start::Run(run),
         now,
         &[],
@@ -671,6 +674,26 @@ pub(super) fn settle_all(tx: &Transaction<'_>, now: i64) -> Result<()> {
         }
     }
     Ok(())
+}
+
+/// Whether something ended and is not settled, or is late.
+fn needs_sweep(conn: &Connection, now: i64) -> Result<bool> {
+    for work in read(conn, "state = 'open'", &[])? {
+        if end_of(conn, &work)?.is_some() {
+            return Ok(true);
+        }
+    }
+    Ok(conn
+        .prepare_cached(
+            "SELECT EXISTS (SELECT 1 FROM handoffs h WHERE state = 'ended'
+                 AND NOT EXISTS (SELECT 1 FROM handoffs o WHERE o.asking_run_id = h.asking_run_id
+                     AND o.thread_id IS NULL AND o.state = 'open')
+                 AND NOT EXISTS (SELECT 1 FROM runs WHERE id = h.asking_run_id
+                     AND status IN ('queued', 'running')))
+             OR EXISTS (SELECT 1 FROM handoffs WHERE state = 'open' AND stalled_at IS NULL
+                 AND created_at <= ?1)",
+        )?
+        .query_row([now - STALL_MS], |row| row.get(0))?)
 }
 
 /// The words of a result, when there are any.
@@ -1135,6 +1158,15 @@ pub(super) fn can_go_on_as_work(conn: &Connection, run: &RunId) -> Result<bool> 
         )?)
 }
 
+/// Whether `name` is in `words` and not only a part of longer ones.
+fn whole(words: &str, name: &str) -> bool {
+    words.match_indices(name).any(|(at, _)| {
+        let before = words[..at].chars().next_back();
+        let after = words[at + name.len()..].chars().next();
+        !before.is_some_and(char::is_alphanumeric) && !after.is_some_and(char::is_alphanumeric)
+    })
+}
+
 fn plain_name(conn: &Connection, agent: &AgentId) -> Result<String> {
     Ok(super::teams::read_agent(conn, agent)?.name)
 }
@@ -1529,16 +1561,9 @@ impl CompanyDb {
     /// Settles what ended without being noticed, and tells the owner once about work that has not
     /// ended after a day. It starts no run by itself.
     pub fn sweep_work(&self, now: i64) -> Result<()> {
-        {
-            let conn = self.conn();
-            let open: bool = conn
-                .prepare_cached(
-                    "SELECT EXISTS (SELECT 1 FROM handoffs WHERE state IN ('open', 'ended'))",
-                )?
-                .query_row([], |row| row.get(0))?;
-            if !open {
-                return Ok(());
-            }
+        // Every pass asks this, so nothing is locked for writing while there is nothing to do.
+        if !needs_sweep(&self.conn(), now)? {
+            return Ok(());
         }
         self.chat_tx(|tx, _| {
             settle_all(tx, now)?;
@@ -1624,6 +1649,51 @@ impl CompanyDb {
     /// Whether a run belongs to work a bot handed off, whose end is told as that.
     pub fn is_handed_off(&self, task: &TaskId) -> Result<bool> {
         Ok(of_task(&self.conn(), task)?.is_some())
+    }
+
+    /// The conversations that show this work: the one that asked, and its thread. None for a task
+    /// nobody handed off.
+    pub fn chats_of_work(&self, task: &TaskId) -> Result<Vec<TaskId>> {
+        let work = of_task(&self.conn(), task)?;
+        Ok(work.map_or_else(Vec::new, |work| {
+            std::iter::once(work.source).chain(work.thread).collect()
+        }))
+    }
+
+    /// The reply that goes on as this task because its time ran out.
+    pub fn continued_reply(&self, task: &TaskId) -> Result<Option<RunId>> {
+        let work = of_task(&self.conn(), task)?;
+        Ok(work
+            .filter(|work| work.id == work.asking_run.as_str())
+            .map(|work| work.asking_run))
+    }
+
+    /// The numbers of the threads of a main chat whose names are in these words. The bot knows only
+    /// the names it gave itself.
+    pub fn threads_named_in(&self, main: &TaskId, words: &str) -> Result<Vec<i64>> {
+        let words = words.to_lowercase();
+        let conn = self.conn();
+        let mut statement = conn.prepare_cached(
+            "SELECT t.number, t.title FROM bot_chats c JOIN tasks t ON t.id = c.task_id
+             WHERE c.main_task_id = ?1 AND c.deleted_at IS NULL AND c.title_source != 'bot'
+             ORDER BY t.number",
+        )?;
+        let threads = statement.query_map([main.as_str()], |row| {
+            Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?))
+        })?;
+        let mut named = Vec::new();
+        for thread in threads {
+            let (number, title) = thread?;
+            // A name made from a long first message is cut, and he writes it without the dots.
+            let title = title.trim_end_matches('…').trim().to_lowercase();
+            if title.chars().count() >= 3
+                && title != super::assistants::NEW_THREAD.to_lowercase()
+                && whole(&words, &title)
+            {
+                named.push(number);
+            }
+        }
+        Ok(named)
     }
 
     /// The work a thread was started for.

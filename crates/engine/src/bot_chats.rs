@@ -23,6 +23,14 @@ pub(crate) struct Place {
 }
 
 impl Place {
+    pub(crate) fn chat(chat: TaskId) -> Self {
+        Self {
+            task: Some(chat),
+            run: None,
+            approval: None,
+        }
+    }
+
     /// `None` for an event no conversation can show. The live text of a run is one of these.
     pub(crate) fn of(event: &Event) -> Option<Self> {
         let place = |task: Option<&TaskId>, run: Option<&RunId>, approval: Option<&ApprovalId>| {
@@ -168,6 +176,10 @@ impl Engine {
                 tracing::warn!(company = %company_id, %error, "could not announce a chat");
             }
         }
+        // What was settled in the same transaction can concern other conversations.
+        if let Ok(db) = self.inner.store.company(company_id) {
+            self.announce_changed_chats(company_id, &db);
+        }
     }
 
     /// Cancels the runs of work that was ended and announces what was closed with it. It wakes
@@ -239,14 +251,7 @@ impl Engine {
     }
 
     fn announce_chat_by_id(&self, company_id: &CompanyId, chat: &TaskId) {
-        self.publish_chat_of(
-            company_id,
-            &Place {
-                task: Some(chat.clone()),
-                run: None,
-                approval: None,
-            },
-        );
+        self.publish_chat_of(company_id, &Place::chat(chat.clone()));
     }
 
     /// Why this message cannot reach the bot's tool at all, however little is sent with it.

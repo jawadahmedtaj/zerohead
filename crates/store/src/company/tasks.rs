@@ -1344,7 +1344,7 @@ pub(super) fn update_task_inner(
     update_task_inner_at(tx, id, patch, now_ms(), &Actor::System)
 }
 
-fn check_tool_project(
+pub(super) fn check_tool_project(
     conn: &Connection,
     caller: &AgentId,
     assignee: Option<&AgentId>,

@@ -106,6 +106,10 @@ pub struct ThreadView {
     /// Some of its runs have no price.
     pub unpriced: bool,
     pub archived: bool,
+    /// Its run that is going.
+    pub running: Option<RunId>,
+    /// The bot waits until the owner brings its result over or dismisses it.
+    pub held: bool,
 }
 
 /// The kinds a model is given as things that were said.
@@ -482,7 +486,11 @@ impl CompanyDb {
                   FROM ({ITS_RUNS})) AS cost_e7,
                  EXISTS (SELECT 1 FROM ({ITS_RUNS}) WHERE started_at IS NOT NULL
                      AND finished_at IS NOT NULL AND cost_e7 IS NULL
-                     AND estimated_cost_e7 IS NULL) AS unpriced
+                     AND estimated_cost_e7 IS NULL) AS unpriced,
+                 (SELECT id FROM ({ITS_RUNS}) WHERE status IN ('queued', 'running')
+                  ORDER BY id LIMIT 1) AS running,
+                 EXISTS (SELECT 1 FROM handoffs WHERE thread_id = c.task_id AND state = 'held')
+                     AS held
              FROM bot_chats c JOIN tasks t ON t.id = c.task_id
              WHERE c.main_task_id = ?1 AND (c.archived_at IS NOT NULL) = ?3
                AND c.deleted_at IS NULL
@@ -508,6 +516,8 @@ impl CompanyDb {
                 cost_e7: row.get("cost_e7")?,
                 unpriced: row.get("unpriced")?,
                 archived,
+                running: get_opt_id(row, "running")?,
+                held: row.get("held")?,
             })
         })?;
         Ok(threads.collect::<rusqlite::Result<_>>()?)

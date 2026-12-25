@@ -38,6 +38,16 @@ summary. Look up the exact words of this chat with chat_search.
 - You see which threads you have and what they do, never what is said in them. When the owner \
 asks what a thread found out, say that you do not read it, and that the owner can open it or \
 bring the answer over.
+- A reply here has ten minutes. When the owner asks for several things at once or for something \
+long, start a thread for each with start_thread, at most three in one reply, and end your reply. \
+Answer short questions yourself. The brief is all a thread knows, so write everything it needs \
+into it.
+- What a thread finds out reaches you only when the owner brings it over, unless he chose that it \
+always comes. Then you are given it and answer once. Do not wait or look for it, and do not \
+promise when it comes.
+- Look after your threads with thread_list, thread_send, thread_stop, thread_archive, \
+thread_restore and thread_rename when the owner asks for it. Call a thread by its number, such as \
+Thread 4: the owner sees its name there.
 ";
 
 const THREAD_NOTE: &str = "\
@@ -45,6 +55,9 @@ const THREAD_NOTE: &str = "\
 here, and they do not see this one. Look up older messages of this thread with chat_search.
 - From here your instructions, memory.md and the pages of memory change only when the owner agrees: \
 what you write there is shown as a suggestion.
+- A reply here has ten minutes. For longer work use start_work: it runs as a task of yours, and its \
+result comes back into this thread, where you then answer. The brief is all it knows. End your \
+reply after starting it and do not wait.
 - Keep what this thread should remember with memory_write and the path `thread.md`. It is added to \
 the notes of this thread, which only this thread reads.
 - A comment on a task outside this thread and a report to your manager wait for the owner, who sees \
@@ -55,6 +68,10 @@ the text first. After approval, send it with approval_run.
 pub(crate) struct Conversation<'a> {
     pub agent: &'a Agent,
     pub read: &'a ChatForRun,
+    /// The last run of its start: it answers and starts nothing.
+    pub last_run: bool,
+    /// Threads the owner calls by a name the bot does not know.
+    pub named: &'a [i64],
     /// The introduction of a new bot. Empty in every other chat.
     pub about: &'a str,
     pub approvals: &'a [Approval],
@@ -105,13 +122,22 @@ fn speaker(db: &CompanyDb, line: &ChatLine) -> String {
     let at = when(line.entry.created_at);
     match line.entry.kind {
         BotEntryKind::Owner => format!("Owner ({at})"),
+        BotEntryKind::Brought if line.entry.run_id.is_some() => match line.source_number {
+            Some(number) => {
+                format!("The final answer of Thread {number}, which you started, as notes ({at})")
+            }
+            None => format!("The final answer of a thread you started, as notes ({at})"),
+        },
         BotEntryKind::Brought => match line.source_number {
             Some(number) => {
                 format!("The owner brought this over from Thread {number}, as notes ({at})")
             }
             None => format!("The owner brought this over from a thread, as notes ({at})"),
         },
-        BotEntryKind::Result => format!("Result of work from this chat ({at})"),
+        BotEntryKind::Result => match line.work_number {
+            Some(number) => format!("Result of task #{number}, your own work ({at})"),
+            None => format!("Result of work from this chat ({at})"),
+        },
         BotEntryKind::Message if line.own => format!("You, from your main chat ({at})"),
         _ if line.own => format!("You ({at})"),
         _ => {
@@ -150,8 +176,9 @@ fn as_data(db: &CompanyDb, lines: &[ChatLine], max_chars: usize) -> String {
         .join("\n\n")
 }
 
-fn thread_line(prompt: &mut String, thread: &ThreadView, wait: Option<&RunWait>) {
-    let state = match (thread.status, wait) {
+/// What a thread does or waits for, in fixed words.
+pub(crate) fn thread_state(thread: &ThreadView, wait: Option<&RunWait>) -> &'static str {
+    match (thread.status, wait) {
         (ThreadStatus::NotSent, _) => "not sent yet",
         (ThreadStatus::Working, _) => "working",
         (ThreadStatus::NeedsOwner, _) => "waits for the owner",
@@ -181,19 +208,18 @@ fn thread_line(prompt: &mut String, thread: &ThreadView, wait: Option<&RunWait>)
             RunWait::NextPass | RunWait::LaneBusy { .. } => "waits for its turn",
         },
         (ThreadStatus::Waiting, None) => "waits for its turn",
-    };
-    let name = thread
-        .name
-        .as_deref()
-        .map(|name| format!(" \"{}\"", one_line(name)))
-        .unwrap_or_default();
-    let cost = match (thread.cost_e7, thread.unpriced) {
-        (0, true) => ", cost unknown".to_owned(),
+    }
+}
+
+/// What a thread cost so far. Empty when nothing ran.
+pub(crate) fn thread_cost(thread: &ThreadView) -> String {
+    match (thread.cost_e7, thread.unpriced) {
+        (0, true) => "unknown".to_owned(),
         // Nothing ran yet, or what ran reported nothing.
         (0, false) => String::new(),
-        (cost, false) if cost < 100_000 => ", under $0.01".to_owned(),
+        (cost, false) if cost < 100_000 => "under $0.01".to_owned(),
         (cost, unpriced) => format!(
-            ", ${:.2}{}",
+            "${:.2}{}",
             cost as f64 / 10_000_000.0,
             if unpriced {
                 " and some unknown cost"
@@ -201,10 +227,30 @@ fn thread_line(prompt: &mut String, thread: &ThreadView, wait: Option<&RunWait>)
                 ""
             }
         ),
+    }
+}
+
+fn thread_line(prompt: &mut String, thread: &ThreadView, wait: Option<&RunWait>) {
+    let state = thread_state(thread, wait);
+    let name = thread
+        .name
+        .as_deref()
+        .map(|name| format!(" \"{}\"", one_line(name)))
+        .unwrap_or_default();
+    let cost = thread_cost(thread);
+    let cost = match cost.as_str() {
+        "" => cost,
+        "unknown" => ", cost unknown".to_owned(),
+        cost => format!(", {cost}"),
+    };
+    let held = if thread.held {
+        ", its result waits for the owner"
+    } else {
+        ""
     };
     let _ = writeln!(
         prompt,
-        "- Thread {}{name}: {state}, last active {}{cost}",
+        "- Thread {}{name}: {state}{held}, last active {}{cost}",
         thread.number,
         when(thread.last_at)
     );
@@ -420,6 +466,20 @@ impl Conversation<'_> {
             }
             let _ = write!(prompt, "\n{}\n", message(db, line, usize::MAX));
         }
+        if !self.named.is_empty() {
+            let threads: Vec<String> = self.named.iter().map(|n| format!("Thread {n}")).collect();
+            let _ = write!(
+                prompt,
+                "\nThe owner names {} here.\n",
+                threads.join(" and ")
+            );
+        }
+        if self.last_run {
+            prompt.push_str(
+                "\nThis is the last run for the owner's message. You have no tools now and nothing \
+                 starts from this answer. Tell the owner what came out and what is still open.\n",
+            );
+        }
     }
 }
 
@@ -481,6 +541,18 @@ pub(crate) fn what_was_said(read: &ChatForRun) -> String {
         said = words(&mut read.older.iter().rev().filter(owner).take(1));
     }
     truncate_chars(&said, QUERY_CHARS)
+}
+
+/// What the owner wrote for this run, to find the threads he names.
+pub(crate) fn owner_words(read: &ChatForRun) -> String {
+    let owner = |line: &&ChatLine| line.entry.kind == BotEntryKind::Owner;
+    let words: Vec<_> = read
+        .inputs
+        .iter()
+        .filter(owner)
+        .map(|l| l.text.as_str())
+        .collect();
+    words.join("\n")
 }
 
 /// The run's own messages as comments, for the `/` command the owner sent with one of them.
@@ -561,7 +633,7 @@ impl Engine {
         read: &ChatForRun,
     ) -> Result<Vec<(ThreadView, Option<RunWait>)>> {
         Ok(db
-            .thread_views(&read.chat.task_id, LISTED + 1)?
+            .thread_views(&read.chat.task_id, false, LISTED + 1)?
             .into_iter()
             .map(|thread| {
                 let wait = if thread.status == ThreadStatus::Waiting {

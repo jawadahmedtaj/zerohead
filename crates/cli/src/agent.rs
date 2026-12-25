@@ -204,6 +204,21 @@ pub(crate) enum AgentAction {
         #[arg(long)]
         limit: Option<u32>,
     },
+    /// Start and look after your threads from your main chat with the owner (`start_thread`,
+    /// `thread_*`).
+    Thread {
+        #[command(subcommand)]
+        action: ThreadAction,
+    },
+    /// Start longer work of your own in the thread you are in (`start_work`).
+    Work {
+        title: String,
+        brief: String,
+        #[arg(long = "project")]
+        project_id: Option<String>,
+        #[arg(long)]
+        model: Option<String>,
+    },
     /// Interact with the company's governed managed browser (`browser_*`).
     Browser {
         #[command(subcommand)]
@@ -212,6 +227,78 @@ pub(crate) enum AgentAction {
     /// Bridge stdio MCP JSON-RPC to zerohead's `/mcp` endpoint using `ZEROHEAD_AGENT_SESSION`.
     #[command(hide = true)]
     McpStdio,
+}
+
+#[derive(Subcommand)]
+pub(crate) enum ThreadAction {
+    /// Start a thread for one subject (`start_thread`). The brief is all it knows.
+    Start {
+        title: String,
+        brief: String,
+        #[arg(long = "project")]
+        project_id: Option<String>,
+        #[arg(long)]
+        model: Option<String>,
+    },
+    /// List your threads and what they do, never what is said in them (`thread_list`).
+    List {
+        #[arg(long)]
+        archived: bool,
+    },
+    /// Write into a thread, named by its number (`thread_send`).
+    Send { thread: i64, message: String },
+    /// Stop a thread and everything it started (`thread_stop`).
+    Stop { thread: i64 },
+    /// Take a thread off the list (`thread_archive`).
+    Archive { thread: i64 },
+    /// Bring an archived thread back (`thread_restore`).
+    Restore { thread: i64 },
+    /// Give a thread another name (`thread_rename`).
+    Rename { thread: i64, title: String },
+}
+
+/// The arguments of `start_thread` and `start_work`.
+fn work_arguments(
+    title: String,
+    brief: String,
+    project_id: Option<String>,
+    model: Option<String>,
+) -> Value {
+    let mut arguments = json!({"title": title, "brief": brief});
+    if let Some(project) = project_id {
+        arguments["project_id"] = json!(project);
+    }
+    if let Some(model) = model {
+        arguments["model"] = json!(model);
+    }
+    arguments
+}
+
+fn thread_action_to_tool(action: ThreadAction) -> (String, Value) {
+    let one = |tool: &str, thread: i64| (tool.to_owned(), json!({"thread": thread}));
+    match action {
+        ThreadAction::Start {
+            title,
+            brief,
+            project_id,
+            model,
+        } => (
+            "start_thread".into(),
+            work_arguments(title, brief, project_id, model),
+        ),
+        ThreadAction::List { archived } => ("thread_list".into(), json!({"archived": archived})),
+        ThreadAction::Send { thread, message } => (
+            "thread_send".into(),
+            json!({"thread": thread, "message": message}),
+        ),
+        ThreadAction::Stop { thread } => one("thread_stop", thread),
+        ThreadAction::Archive { thread } => one("thread_archive", thread),
+        ThreadAction::Restore { thread } => one("thread_restore", thread),
+        ThreadAction::Rename { thread, title } => (
+            "thread_rename".into(),
+            json!({"thread": thread, "title": title}),
+        ),
+    }
 }
 
 #[derive(Subcommand)]
@@ -1418,6 +1505,16 @@ fn outcome(action: AgentAction) -> Result<String, String> {
             }
             ("chat_search".into(), arguments)
         }
+        AgentAction::Thread { action } => thread_action_to_tool(action),
+        AgentAction::Work {
+            title,
+            brief,
+            project_id,
+            model,
+        } => (
+            "start_work".into(),
+            work_arguments(title, brief, project_id, model),
+        ),
         AgentAction::Browser { action } => browser_action_to_tool(action),
         AgentAction::McpStdio => unreachable!("handled in run()"),
     };

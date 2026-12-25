@@ -159,6 +159,8 @@ pub(crate) struct AppState {
     pub usage_notices: Arc<StdMutex<HashMap<String, String>>>,
     /// When each agent's last run-failure push went out, and how many failures it swallowed.
     pub run_failures: Arc<StdMutex<push::FailureLimiter>>,
+    /// Which chat each device shows now. The owner sees there what a push would tell him.
+    pub looking: Arc<StdMutex<bot_chats::Looking>>,
     /// zerohead Connect: the link, its sessions and its devices.
     pub connect: Arc<connect::Connect>,
     /// The agent harnesses on this computer.
@@ -491,6 +493,7 @@ impl Server {
             personal_skills: Arc::new(StdMutex::new(None)),
             usage_notices: Arc::new(StdMutex::new(HashMap::new())),
             run_failures: Arc::new(StdMutex::new(push::FailureLimiter::default())),
+            looking: Default::default(),
             allowed_hosts: Arc::new(
                 config
                     .allowed_hosts
