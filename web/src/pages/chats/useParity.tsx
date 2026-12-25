@@ -1,4 +1,4 @@
-import { useRef, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { newChatKey, useChatOptions, useClearChat, useCreateThread, useMakeChatTask } from "../../api/botChats";
 import { useApi } from "../../api/provider";
 import { hasChatParity } from "../../api/serverInfo";
@@ -74,6 +74,15 @@ export function useParity(props: ParityProps) {
     // On a phone its button is not shown, and the focus goes to the menu it was opened from.
     else if (phone) setTimeout(() => document.querySelector<HTMLElement>('.chat-top [aria-haspopup="menu"]')?.focus());
   }
+  // The button is off while a choice is saved, and a button that is off loses the focus.
+  const wasSaving = useRef(false);
+  useEffect(() => {
+    if (wasSaving.current && !tool.saving && document.activeElement === document.body) {
+      const row = phone ? '[aria-haspopup="menu"]' : ".ems-split-left";
+      document.querySelector<HTMLElement>(`.chat-top ${row}`)?.focus({ preventScroll: true });
+    }
+    wasSaving.current = tool.saving;
+  }, [tool.saving, phone]);
   const mineTool = !chat?.adapter_override || chat.adapter_override === agent?.adapter;
   const picker: ReactNode =
     canChange && chat && tool.tool ? (

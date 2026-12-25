@@ -3,7 +3,7 @@ import type { KeyboardEvent } from "react";
 import { SlidersHorizontal } from "lucide-react";
 import { useCompanies, useMemoryGraph, useProjects, useTasks, useTeams } from "../api/hooks";
 import { useApi } from "../api/provider";
-import { hasAgentProjects, hasTeams } from "../api/serverInfo";
+import { hasAgentProjects, hasHandoffs, hasTeams } from "../api/serverInfo";
 import type { CompanyId } from "../api/types";
 import { GraphCanvas, nodeTitle } from "../components/graph/GraphCanvas";
 import { GraphDetails } from "../components/graph/GraphDetails";
@@ -54,6 +54,7 @@ function LiveGraph({ companyId }: { companyId: CompanyId }) {
   const memory = useMemoryGraph(companyId);
   const teamsOn = hasTeams(connection.server);
   const attachmentsKnown = hasAgentProjects(connection.server);
+  const asksKnown = hasHandoffs(connection.server);
 
   // Names and IDs only, from here on.
   const named = useMemo(() => (projects.data ? graphProjects(projects.data) : undefined), [projects.data]);
@@ -72,6 +73,7 @@ function LiveGraph({ companyId }: { companyId: CompanyId }) {
             tasks: tasks.data,
             memory: memory.data,
             attachmentsKnown,
+            asksKnown,
             teamsKnown: teamsOn,
             lines: new Map(rows.map((r) => [r.agent.id, r.line])),
             runs: state.runs,
@@ -92,6 +94,7 @@ function LiveGraph({ companyId }: { companyId: CompanyId }) {
       tasks.data,
       memory.data,
       attachmentsKnown,
+      asksKnown,
       teamsOn,
       rows,
       state.runs,
@@ -257,6 +260,7 @@ function GraphScreen({
 
   function reset() {
     setFilters(startFilters(graph));
+    setFiltersOpen(false);
     setPicked(null);
     setQuery("");
     setPlaceKey((k) => k + 1);

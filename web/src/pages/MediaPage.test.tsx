@@ -116,7 +116,7 @@ describe("Media", () => {
   });
 
   it("links bot files to Chats and old files to their original conversation at parity", async () => {
-    await setup({ "attachments.list_company": () => ({ items: [assistant, movie], total_count: 2 }) }, 76);
+    await setup({ "attachments.list_company": () => ({ items: [assistant, movie], total_count: 2 }) }, 77);
     expect(await screen.findByText("Drawings")).toHaveAttribute("href", `/chats/${ADA.id}/t`);
     expect(screen.getByText("Planning")).toHaveAttribute("href", "/chat/ch");
     expect(screen.getByRole("option", { name: "Old chats" })).toHaveValue("standalone_chat");

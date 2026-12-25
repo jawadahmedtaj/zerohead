@@ -652,6 +652,15 @@ impl CompanyDb {
                 json!({"run_id": run_id, "ok": true, "error": null}),
                 now,
             )?;
+            if let Some(caller) = actor.agent_id() {
+                let agent = (before_root.assignee_agent_id != after_root.assignee_agent_id)
+                    .then_some(after_root.assignee_agent_id.as_ref());
+                let team = (before_root.assignee_team_id != after_root.assignee_team_id)
+                    .then_some(after_root.asked_agent_id.as_ref());
+                for to in agent.into_iter().chain(team).flatten() {
+                    super::asks::check_given(&tx, run_id, caller, to)?;
+                }
+            }
             // Asking somebody for work, whichever tool it is done with.
             if before_root.assignee_agent_id != after_root.assignee_agent_id
                 || before_root.assignee_team_id != after_root.assignee_team_id
@@ -844,6 +853,7 @@ impl CompanyDb {
                    AND NOT EXISTS (SELECT 1 FROM tasks c
                        WHERE c.parent_task_id = t.id AND c.status NOT IN ('done', 'cancelled')
                          AND NOT {})
+                   AND NOT {}
                    AND NOT EXISTS (SELECT 1 FROM wakeups w
                        WHERE w.agent_id = ?2 AND w.task_id = t.id
                          AND w.status IN ('pending', 'claimed'))
@@ -854,7 +864,8 @@ impl CompanyDb {
                    AND NOT EXISTS (SELECT 1 FROM runs r
                        WHERE r.task_id = t.id AND r.id != ?5
                          AND (r.created_at >= ?4 OR r.finished_at IS NULL))",
-                    super::asks::part_is_over("c.id")
+                    super::asks::part_is_over("c.id"),
+                    super::asks::has_untold("t")
                 ),
                 params![
                     task_id.as_str(),
@@ -1087,6 +1098,9 @@ impl CompanyDb {
             && let Some(agent) = &task.assignee_agent_id
             && actor.agent_id() != Some(agent)
         {
+            if let Some(run) = tool_run {
+                super::asks::check_program(&tx, run, agent, Some(task_id))?;
+            }
             let mut request = None;
             let start = match (tool_run, block, actor) {
                 (Some(r), _, _) => Start::Run(r),
@@ -1250,6 +1264,11 @@ pub(super) fn insert_task_bundle_with_uploads(
         Some(team) => super::teams::agent_to_ask(tx, team)?,
         None => None,
     };
+    if let (Some(run), Some(caller)) = (tool_run, new.created_by.agent_id()) {
+        for to in new.assignee_agent_id.iter().chain(&asked) {
+            super::asks::check_given(tx, run, caller, to)?;
+        }
+    }
     let effective_project_id = match &new.project_id {
         Some(id) => Some(id.clone()),
         None if new.inherit_default_project => {
@@ -1794,6 +1813,7 @@ fn emit_closure_wakeups_batch(
         };
         for (row, source) in unblocked {
             if let Some((dep_id, target_agent)) = row.target_agent()
+                && !super::asks::answers(tx, &source, &dep_id)?
                 && woken_dependents.insert(dep_id.clone())
                 && actor.agent_id() != Some(&target_agent)
             {
@@ -1823,13 +1843,7 @@ fn emit_closure_wakeups_batch(
         let Some(parent_id) = &after.parent_task_id else {
             continue;
         };
-        if super::asks::is_told(tx, &after.id)? || !seen_parents.insert(parent_id) {
-            continue;
-        }
-        if super::asks::has_untold(tx, parent_id)? {
-            // It asked other bots too. It is woken once, when all of that is over and settled, and
-            // then their answers exist.
-            super::asks::return_to_task(tx, parent_id, now)?;
+        if super::asks::answers(tx, &after.id, parent_id)? || !seen_parents.insert(parent_id) {
             continue;
         }
         let parent: Option<WakeTargetRow> = tx

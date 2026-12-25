@@ -101,13 +101,18 @@ function waitWords(wait: AskedWait, bot: string, id: string, now: number): WaitW
       return needs(wait.what ? `${bot} asks you: ${wait.what}` : `${bot} asks you something`);
     case "browser":
       return needs(wait.what ? `${bot} needs you in the browser: ${wait.what}` : `${bot} needs you in the browser`);
+    case "action":
+      return needs(wait.what ? `${bot} needs you: ${wait.what}` : `${bot} needs you`);
+    case "other":
+      return (wait.needs_you ? needs : still)(wait.words, wait.button);
   }
 }
 
 /** The line under "Ada asked Bo: …" (plan 51 §5), in every state it can have. */
 export function askedLine(row: AskedRow, asker: string, now: number): AskedLine {
   const { bot, detail } = row;
-  const time = row.seconds === undefined ? "" : secondsWords(row.seconds);
+  const seconds = row.seconds ?? (row.since === undefined ? undefined : Math.max(0, Math.round((now - row.since) / 1000)));
+  const time = seconds === undefined ? "" : secondsWords(seconds);
   const wait = row.wait ? waitWords(row.wait, bot, idOf(row), now) : null;
   const live = (words: string, tone: LineTone): AskedLine => ({
     verb: "asked",
@@ -127,6 +132,12 @@ export function askedLine(row: AskedRow, asker: string, now: number): AskedLine 
       live: false,
       stop: false,
       ...(row.reopened ? { more: `Its task was opened again later. ${asker} is not told.` } : {}),
+      ...(row.result_held
+        ? {
+            more: `You paused bots that ask each other, so ${asker} gets this when you turn it on again.`,
+            button: { word: "Open the setting", place: { to: "handoff_settings" as const } },
+          }
+        : {}),
     };
   };
   const and = (words: string) => (detail ? `${words}: ${detail}` : words);
@@ -218,6 +229,8 @@ export function aboveWords({ by, bot }: AskedAbove): string {
       return `The routine “${by.title}” gave ${bot} the work`;
     case "trigger":
       return `The trigger “${by.title}” gave ${bot} the work`;
+    case "other":
+      return `${bot} worked by itself`;
   }
 }
 

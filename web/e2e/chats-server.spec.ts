@@ -68,11 +68,10 @@ test("a chat, a thread, a stop, a retry and a fresh start with a real server", a
     await expect(rail.getByRole("link", { name: /^Ada/ })).toContainText(HELLO);
 
     // ---- A thinking level for this chat only ----
-    await page.getByRole("button", { name: /^Model:/ }).click();
-    const model = page.getByRole("dialog", { name: "How Ada answers in this chat" });
-    await model.getByLabel("Thinking").selectOption("high");
-    await model.getByRole("button", { name: "Save" }).click();
-    await expect(page.getByRole("button", { name: /^Model: .*High/ })).toBeVisible();
+    const effort = page.locator(".chat-top").getByRole("button", { name: /^Reasoning effort: / });
+    await effort.click();
+    await page.getByRole("dialog").getByRole("button", { name: "High", exact: true }).click();
+    await expect(effort).toHaveAccessibleName("Reasoning effort: High");
     const agent = (await rpc<{ agent: { adapter_config: Record<string, unknown> } }>(page, "agents.get", { company_id, agent_id: ada })).agent;
     expect(agent.adapter_config.effort).toBeUndefined();
     await send(page, "And again");

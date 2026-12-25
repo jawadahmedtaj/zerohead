@@ -49,7 +49,8 @@ describe("the top row", () => {
     onPhone(true);
     const props = head({ only: { on: true, onPress: vi.fn() }, answerOnly: true });
     expect(screen.getByRole("button", { name: "Answer only" })).toHaveAttribute("aria-pressed", "true");
-    expect(screen.getByText(/^Answer only · /)).toBeInTheDocument();
+    // The button with the model is hidden by the stylesheet there.
+    expect(document.querySelector(".chat-who p")).toHaveTextContent(/^Answer only · /);
     expect(screen.queryByRole("button", { name: "New thread" })).toBeNull();
     await userEvent.click(screen.getByRole("button", { name: "More for Ada" }));
     expect(await screen.findByRole("menuitem", { name: "Model: Opus 5.6 · High" })).toBeInTheDocument();

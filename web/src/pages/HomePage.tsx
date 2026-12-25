@@ -32,6 +32,8 @@ import {
 import { AgentFace } from "../components/AgentFace";
 import { ApproveSheet, taskLabel } from "../components/ApproveSheet";
 import { useCommandBar } from "../components/CommandBarContext";
+import { askedLine } from "../components/handoffs/AskedOutside";
+import { AskQuestion } from "../components/handoffs/AskQuestion";
 import { ReleaseNotesView } from "../components/ReleaseNotesView";
 import { Sheet, SheetStub } from "../components/Sheet";
 import { BudgetForm } from "../components/spending/BudgetForm";
@@ -255,10 +257,24 @@ export function HomePage() {
       }
       case "approval": {
         const { approval } = item;
+        if (approval.ask) {
+          return (
+            <AskQuestion
+              companyId={companyId!}
+              approval={approval}
+              asker={nameOf(approval.agent_id)}
+              agentsById={agentsById}
+              main={first}
+              onAnswered={setDecided}
+            />
+          );
+        }
         const task = approval.task_id ? tasksById.get(approval.task_id) : undefined;
         const trackerWrite = trackerWriteFromApproval(approval);
         const where = hasRunLimits(connection.server) && approval.kind === "automation_change"
           ? `${approval.details.split("\n").slice(1, 3).join(" · ")}. `
+          : approval.handoff
+          ? `${askedLine(approval, nameOf(approval.agent_id))} `
           : trackerWrite
           ? `${trackerWriteSummary(trackerWrite)} `
           : approval.external

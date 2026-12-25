@@ -108,7 +108,7 @@ describe("the computer decides whether Chat still takes messages", () => {
   }
 
   it("routes the command to bots and removes the standalone destination", async () => {
-    const { router } = await open("/settings/general", 76);
+    const { router } = await open("/settings/general", 77);
     await settings();
     await userEvent.keyboard("{Control>}k{/Control}");
     await userEvent.type(await screen.findByRole("searchbox"), "Open Chat");
@@ -117,7 +117,7 @@ describe("the computer decides whether Chat still takes messages", () => {
   });
 
   it("keeps the words and shows the computer's refusal in an older window", async () => {
-    await open("/chat/old", 75, [{ ...old, archived_at: null }], [COMPANY], {
+    await open("/chat/old", 76, [{ ...old, archived_at: null }], [COMPANY], {
       "standalone_chat.send": () => { throw new RpcFailure("conflict", "Old chats are read-only."); },
     });
     const box = await screen.findByLabelText("Chat message");
@@ -128,7 +128,7 @@ describe("the computer decides whether Chat still takes messages", () => {
   });
 
   it("keeps Settings, Skills and history without a company", async () => {
-    const { go, asked } = await open("/", 76, [old], []);
+    const { go, asked } = await open("/", 77, [old], []);
     await button("Only a company");
     expect(screen.queryByText("Just chat without a company")).toBeNull();
     await go("/skills");
@@ -145,7 +145,7 @@ describe("the computer decides whether Chat still takes messages", () => {
 
 describe("Old chats", () => {
   it("searches archived previews, reads older messages, files and cards without write controls", async () => {
-    const { asked } = await open("/chat", 76, [old, { ...old, id: "other", title: "Other", last_preview: null }]);
+    const { asked } = await open("/chat", 77, [old, { ...old, id: "other", title: "Other", last_preview: null }]);
     const search = await screen.findByRole("searchbox", { name: "Search old chats" });
     await userEvent.type(search, "ROPE");
     expect(within(screen.getByTestId("chat-list")).getAllByRole("link")).toHaveLength(1);
@@ -166,7 +166,7 @@ describe("Old chats", () => {
   });
 
   it("confirms deletion and leaves history when the last chat disappears", async () => {
-    const { asked, router } = await open("/chat/old", 76);
+    const { asked, router } = await open("/chat/old", 77);
     await userEvent.click(await button("Delete chat"));
     await userEvent.click(await button("Go back"));
     expect(asked("standalone_chat.delete")).toEqual([]);
@@ -177,7 +177,7 @@ describe("Old chats", () => {
   });
 
   it("reuses the thread key after a lost answer", async () => {
-    const { asked } = await open("/chat/old", 76, [old], [COMPANY], {
+    const { asked } = await open("/chat/old", 77, [old], [COMPANY], {
       "bot_chats.create_thread": () => { throw new RpcFailure("internal", "Answer lost."); },
     });
     await userEvent.click(await button("Continue with a bot"));
@@ -195,7 +195,7 @@ describe("Old chats", () => {
     const other = { ...COMPANY, id: "other", name: "North" };
     const company = linked ? other : COMPANY;
     const source = linked ? { ...old, company_id: other.id, company_name: other.name } : old;
-    const { asked, router } = await open("/chat/old", 76, [source], [COMPANY, other]);
+    const { asked, router } = await open("/chat/old", 77, [source], [COMPANY, other]);
     await userEvent.click(await button("Continue with a bot"));
     const pick = await screen.findByRole("combobox", { name: `Bot in ${company.name}` });
     expect(screen.queryByRole("option", { name: "Cy" })).toBeNull();

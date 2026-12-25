@@ -27,7 +27,7 @@ describe("agents that ask each other", () => {
       "An agent may ask any other agent, and you are not asked.",
     ]);
     expect(screen.getByRole("radio", { name: /^Its team/ })).toBeChecked();
-    expect(container).toHaveTextContent("You are always asked before work goes to your own script or web service, and for an agent that works on its own.");
+    expect(container).toHaveTextContent("You are always asked before work goes to your own script or web service, when an agent with low trust asks, and for an agent that works on its own.");
     expect(container).toHaveTextContent("an outside action through zerohead in such work waits for your approval.");
     // Settings says agent, and none of the words of the code.
     expect(container.textContent).not.toMatch(/\b(bots?|runs?|hand-?offs?|root|chain|token)\b/i);

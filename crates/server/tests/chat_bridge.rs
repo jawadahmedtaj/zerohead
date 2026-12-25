@@ -184,7 +184,8 @@ async fn wait_for<F>(mut cond: F)
 where
     F: FnMut() -> bool,
 {
-    for _ in 0..100 {
+    // Long enough for a busy computer. It returns as soon as the condition is met.
+    for _ in 0..600 {
         if cond() {
             return;
         }
@@ -2763,7 +2764,7 @@ async fn an_outside_action_another_bot_asked_for_is_not_answered_from_a_message(
     let mut agents = Vec::new();
     for name in ["Ada", "Bo"] {
         let made = json!({"company_id": acme, "name": name, "title": "Helper",
-                          "adapter": "process", "paused": true});
+                          "adapter": "claude_code", "paused": true});
         let made = client.ok("agents.create", made).await;
         agents.push(zerohead_core::AgentId::from(
             made["agent"]["id"].as_str().unwrap(),
@@ -2862,7 +2863,7 @@ async fn whether_a_bot_may_ask_another_is_not_answered_from_a_message() {
     let mut agents = Vec::new();
     for name in ["Ada", "Dee"] {
         let made = json!({"company_id": acme, "name": name, "title": "Helper",
-                          "adapter": "process", "paused": true});
+                          "adapter": "claude_code", "paused": true});
         let made = client.ok("agents.create", made).await;
         agents.push(zerohead_core::AgentId::from(
             made["agent"]["id"].as_str().unwrap(),

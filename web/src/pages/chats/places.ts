@@ -1,6 +1,7 @@
 import type { ChatPlace } from "../../components/bots/chatTypes";
 import type { Go } from "../../components/bots/types";
 import { AGENT_TOOLS_PATH } from "../../lib/harness";
+import { HANDOFFS_SETTINGS_PATH } from "../../lib/settings";
 import { OPENROUTER_SETTINGS_PATH } from "../../lib/openrouter";
 
 /** Where the places outside Chats are, in Workspace. */
@@ -20,6 +21,8 @@ export function outsidePath(place: ChatPlace): string | null {
       return AGENT_TOOLS_PATH;
     case "openrouter":
       return OPENROUTER_SETTINGS_PATH;
+    case "handoff_settings":
+      return HANDOFFS_SETTINGS_PATH;
     case "spending":
       return "/budgets";
     default:

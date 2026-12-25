@@ -24,6 +24,7 @@ export function ApprovalDecision({
   approval,
   agentName,
   initialChoice = null,
+  unread = false,
   onDecided,
   onStale,
   onClose,
@@ -32,6 +33,8 @@ export function ApprovalDecision({
   approval: Approval;
   agentName: string;
   initialChoice?: Decision | null;
+  /** What would be sent is not on the screen yet, so it can only be rejected. */
+  unread?: boolean;
   /** The decision was saved; the message says what happens next. */
   onDecided: (message: string) => void;
   /** The approval was decided elsewhere or no longer exists: this form is out of date. */
@@ -45,6 +48,8 @@ export function ApprovalDecision({
   const [reason, setReason] = useState("");
   const [choice, setChoice] = useState<Decision | null>(initialChoice);
   const [error, setError] = useState<string | null>(null);
+  // `isPending` arrives a render late, and a double click sends one answer.
+  const going = useRef(false);
 
   const trackerWrite = trackerWriteFromApproval(approval);
   const isTrackerWrite = approval.kind === TRACKER_WRITE_KIND;
@@ -59,7 +64,8 @@ export function ApprovalDecision({
   }, [reason, setUnsavedGuard]);
 
   async function submit() {
-    if (!choice) return;
+    if (going.current || !choice || (choice === "approved" && unread)) return;
+    going.current = true;
     setError(null);
     const trimmed = reason.trim();
     try {
@@ -81,6 +87,8 @@ export function ApprovalDecision({
       } else {
         setError(described.message);
       }
+    } finally {
+      going.current = false;
     }
   }
 
@@ -143,7 +151,7 @@ export function ApprovalDecision({
             <Button variant="danger" onClick={() => setChoice("rejected")}>
               Reject
             </Button>
-            <Button variant={approve} onClick={() => setChoice("approved")}>
+            <Button variant={approve} disabled={unread} onClick={() => setChoice("approved")}>
               Approve
             </Button>
           </SheetStub>
@@ -162,7 +170,7 @@ export function ApprovalDecision({
             >
               <Button
                 variant={choice === "approved" ? approve : "danger"}
-                disabled={decide.isPending}
+                disabled={decide.isPending || (choice === "approved" && unread)}
                 onClick={() => void submit()}
               >
                 {confirmWords}
@@ -182,7 +190,7 @@ export function ApprovalDecision({
 
       {choice === null ? (
         <div className="grid grid-cols-2 gap-2">
-          <Button variant="primary" onClick={() => setChoice("approved")}>
+          <Button variant="primary" disabled={unread} onClick={() => setChoice("approved")}>
             <CheckCircle2 className="h-4 w-4" aria-hidden="true" />
             Approve
           </Button>
@@ -204,7 +212,7 @@ export function ApprovalDecision({
             </Button>
             <Button
               variant={choice === "approved" ? "primary" : "danger"}
-              disabled={decide.isPending}
+              disabled={decide.isPending || (choice === "approved" && unread)}
               onClick={() => void submit()}
             >
               {confirmWords}

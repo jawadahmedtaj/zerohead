@@ -317,7 +317,7 @@ test.describe("on a phone", () => {
     await expect(sheet.getByRole("button", { name: "Go back" })).toBeFocused();
     await sheet.getByRole("button", { name: "Delete the messages" }).tap();
     await expect(sheet).toHaveCount(0);
-    await expect(page.getByText("This chat starts here.")).toBeVisible();
+    await expect(pane(page).getByText("This chat starts here.")).toBeVisible();
     await expect(pane(page).getByText("Question 29")).toHaveCount(0);
     await box(page).fill("Hello again");
     await page.getByRole("button", { name: "Send" }).tap();

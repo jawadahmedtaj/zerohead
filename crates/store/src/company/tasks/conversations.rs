@@ -10,7 +10,7 @@ use zerohead_core::{Actor, AgentId, RunId, TaskId};
 
 use super::super::inbox::validate_agent_notice;
 use super::super::run_lanes::chats_on;
-use super::super::{AgentNoticeParams, CompanyDb, get_actor};
+use super::super::{AgentNoticeParams, CompanyDb, KeptWork, get_actor};
 use crate::db::{get_id, get_opt_id};
 use crate::{Result, StoreError};
 
@@ -94,6 +94,7 @@ pub(in crate::company) fn hidden_tasks_in(
     for id in seen {
         hidden.remove(&id?);
     }
+    hidden.extend(super::super::asks::kept_tasks(conn, &me.agent, ids)?.into_keys());
     Ok(hidden)
 }
 
@@ -186,7 +187,32 @@ impl CompanyDb {
         for id in seen {
             hidden.remove(&id?);
         }
+        for id in ids {
+            if hidden.contains(id) {
+                continue;
+            }
+            // A run without a task can come from such work too.
+            let by: AgentId = conn.query_row(
+                "SELECT agent_id FROM runs WHERE id = ?1",
+                [id.as_str()],
+                |row| get_id(row, "agent_id"),
+            )?;
+            let chain = super::super::guard::chain_of_run(&conn, id)?;
+            if by != me.agent
+                && super::super::asks::keeps_words(&conn, &me.agent, chain.as_deref(), Some(&by))?
+            {
+                hidden.insert(id.clone());
+            }
+        }
         Ok(hidden)
+    }
+
+    /// Those of `ids` whose words are kept from this run's agent, because a bot with low trust did
+    /// them for it, and what may be told of them. All of them are among [`Self::hidden_tasks`].
+    pub fn kept_back(&self, run: &RunId, ids: &[TaskId]) -> Result<HashMap<TaskId, KeptWork>> {
+        let conn = self.conn();
+        let me = asker(&conn, run)?;
+        super::super::asks::kept_tasks(&conn, &me.agent, ids)
     }
 
     /// Whether a task belongs to a chat: the chat itself, or work that came from there.

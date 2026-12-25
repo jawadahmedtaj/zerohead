@@ -67,15 +67,18 @@ import {
 import { asSentence, clockTime } from "../lib/agentsState";
 import { useAgentsState } from "../lib/useAgentsState";
 import { approvalAsk } from "../lib/approvals";
+import { chatPath } from "../lib/botChats/address";
+import { askedLine } from "../components/handoffs/AskedOutside";
+import { AskQuestion } from "../components/handoffs/AskQuestion";
 import { trackerWriteActorName, trackerWriteFromApproval } from "../lib/trackers";
 import { useChatOfTask } from "../lib/botChats/links";
 import { formatErrorMessage } from "../lib/errors";
 import { memoryPageHref } from "../lib/memory";
 import { taskLinks } from "../lib/taskLinks";
 import { buildTaskRelations } from "../lib/taskRelations";
-import { isOpenTask, taskCostWords, taskState, taskSubtree } from "../lib/tasks";
+import { askedFor, canChat, isOpenTask, taskCostWords, taskState, taskSubtree } from "../lib/tasks";
 import { useNow } from "../lib/useNow";
-import { hasAgentProjects, hasSeenMark, hasTaskCascadeDone, hasTaskModelOverride } from "../api/serverInfo";
+import { hasAgentProjects, hasHandoffs, hasSeenMark, hasTaskCascadeDone, hasTaskModelOverride } from "../api/serverInfo";
 import { useRunMemory } from "../lib/useRunMemory";
 import {
   needsFromYou,
@@ -459,6 +462,7 @@ export function TaskDetailPage() {
   // Blocked by its agent, not by another task or open subtasks: the agent waits for the owner's answer.
   const hasOpenSubtasks = subtasks.some(isOpenTask);
   const personal = task.kind === "personal";
+  const askedBy = hasHandoffs(connection.server) ? askedFor(task, agentsById) : null;
   const blockedOnYou = !personal &&
     task.status === "blocked" &&
     !hasOpenSubtasks &&
@@ -840,6 +844,16 @@ export function TaskDetailPage() {
                 </div>
               ) : null}
             </div>
+            {askedBy ? (
+              <p className="task-note" data-testid="task-asked">
+                {askedBy.name} asked {assignee?.name ?? "another agent"} for this.{" "}
+                {canChat(askedBy) ? (
+                  <Link to={chatPath({ agentId: askedBy.id })} className="underline underline-offset-2">
+                    Open the chat with {askedBy.name}
+                  </Link>
+                ) : null}
+              </p>
+            ) : null}
             {personal && (
               <DelegateTodo key={task.id} agents={agents} teams={taskTeams} onPatch={patch} pending={updateTask.isPending} />
             )}
@@ -971,14 +985,30 @@ export function TaskDetailPage() {
                     {pending.map((approval, index) => {
                       const ask = approvalAsk(approval);
                       const actor = approvalActorName(approval);
+                      if (approval.ask) {
+                        return (
+                          <li key={approval.id} className="needs-ask">
+                            <AskQuestion
+                              companyId={companyId}
+                              approval={approval}
+                              asker={actor}
+                              agentsById={agentsById}
+                              main={index === 0}
+                              onAnswered={setDecided}
+                            />
+                          </li>
+                        );
+                      }
+                      // The exact words of such a request are in its confirmation.
+                      const inWork = askedLine(approval, actor);
                       return (
                         <li key={approval.id} className="needs-ask">
                           <p className="slip-say">
                             <b>{actor}</b> {actor === "You" ? "asked" : "asks"}: {asSentence(approval.title)}
                           </p>
-                          <p className="slip-meta">{ask.reason}</p>
-                          {ask.command ? <pre className="cmd">{ask.command}</pre> : null}
-                          {ask.moreBlocks > 0 ? <p className="slip-meta">and {ask.moreBlocks} more in the details</p> : null}
+                          <p className="slip-meta">{inWork ?? ask.reason}</p>
+                          {ask.command && !inWork ? <pre className="cmd">{ask.command}</pre> : null}
+                          {ask.moreBlocks > 0 && !inWork ? <p className="slip-meta">and {ask.moreBlocks} more in the details</p> : null}
                           <div className="slip-acts">
                             <button
                               type="button"

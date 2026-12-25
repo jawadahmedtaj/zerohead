@@ -913,7 +913,8 @@
     display: flex;
     align-items: center;
   }
-  .bot-transcript .btn {
+  .bot-transcript .btn,
+  .chat-card-acts .btn {
     min-width: 44px;
   }
   .bot-square.chat-more,

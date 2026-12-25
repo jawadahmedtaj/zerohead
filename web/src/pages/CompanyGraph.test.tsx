@@ -1,6 +1,7 @@
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it } from "vitest";
+import { queryKeys } from "../api/events";
 import type { Task } from "../api/types";
 import { useApi } from "../api/provider";
 import { agentOf, largeCompany, memoryLinkOf, memoryPageOf, projectOf, taskOf, teamOf } from "../test/companyGraph";
@@ -217,6 +218,22 @@ describe("Graph", () => {
     expect(kind(/^Tasks/)).toHaveAttribute("aria-pressed", "false");
   });
 
+  it("resets to the opening view even when memory arrived after the other lists", async () => {
+    const user = userEvent.setup();
+    const { queryClient } = await render({ "memory.graph": () => NEVER_ANSWERED });
+    await screen.findByRole("heading", { level: 1, name: /^Acme/ });
+    expect(kind(/^Memory/)).toBeDisabled();
+    act(() => {
+      queryClient.setQueryData(queryKeys.memoryGraph(COMPANY.id), MEMORY);
+    });
+    await canvas().findByRole("button", { name: /^Note Launch Sync/ });
+    const start = place();
+    await user.click(screen.getByRole("button", { name: "Zoom in" }));
+    expect(place()).not.toBe(start);
+    await user.click(screen.getByRole("button", { name: "Reset the graph" }));
+    expect(place()).toBe(start);
+  });
+
   it("drags a node with a mouse without panning the canvas, and pans on empty space", async () => {
     await render();
     await screen.findByRole("heading", { level: 1, name: /^Acme/ });
@@ -326,8 +343,10 @@ describe("Graph", () => {
     expect(picked()).toBe("agent:dee");
 
     send(node(/^Agent Cora/), "pointerdown", 6, 100, "mouse");
-    send(node(/^Agent Cora/), "pointerup", 6, 100, "mouse");
     expect(picked()).toBe("agent:dee");
+    // Raising the dot on hover can suppress the click. A still release must suffice.
+    send(node(/^Agent Cora/), "pointerup", 6, 100, "mouse");
+    expect(picked()).toBe("agent:cora");
     fireEvent.click(node(/^Agent Cora/), { detail: 1 });
     expect(picked()).toBe("agent:cora");
     send(svg, "pointerdown", 7);

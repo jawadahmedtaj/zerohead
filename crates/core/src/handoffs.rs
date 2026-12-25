@@ -148,10 +148,10 @@ pub struct AskRequest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub done_when: Option<String>,
     pub reply: HandoffReply,
-    /// The names of the files that go with it.
+    /// The files that go with it, with everything that is sent of them.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    #[ts(as = "Option<Vec<String>>")]
-    pub files: Vec<String>,
+    #[ts(as = "Option<Vec<AskFile>>")]
+    pub files: Vec<AskFile>,
     /// Why the owner is asked.
     pub because: AskBecause,
     /// `false`: it is asked about every time, so there is no **Always allow**.
@@ -159,6 +159,44 @@ pub struct AskRequest {
     /// The owner's answer. Left out while it waits, and when it was closed without one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub answer: Option<AskDecision>,
+}
+
+/// A file or a link one bot wants to send to another.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export, optional_fields)]
+pub struct AskFile {
+    pub kind: crate::AttachmentKind,
+    pub title: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub caption: Option<String>,
+    /// The address of a link.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+}
+
+/// Whether `c`, coming after `last`, would hide words or turn them around, so that the owner does
+/// not see what is sent.
+pub fn is_hidden_char(last: Option<char>, c: char) -> bool {
+    // The sign for a coloured emoji (U+FE0F) goes before a joiner.
+    let joins = |c: char| {
+        matches!(c, '\u{200C}' | '\u{200D}' | '\u{FE00}'..='\u{FE0E}') || c.is_whitespace()
+    };
+    (c.is_control() && !matches!(c, '\n' | '\r' | '\t'))
+        || matches!(c, '\u{00AD}' | '\u{034F}' | '\u{061C}' | '\u{115F}' | '\u{1160}'
+            | '\u{17B4}' | '\u{17B5}' | '\u{180B}'..='\u{180F}' | '\u{200B}'
+            | '\u{200E}' | '\u{200F}' | '\u{2028}'..='\u{202E}' | '\u{2060}'..='\u{206F}'
+            | '\u{3164}' | '\u{FEFF}' | '\u{FFA0}' | '\u{FFF9}'..='\u{FFFB}'
+            | '\u{E0000}'..='\u{E0FFF}')
+        // Emoji, Persian and Indic words are written with these, one at a time. Several in a row
+        // can only hide something.
+        || (matches!(c, '\u{200C}' | '\u{200D}' | '\u{FE00}'..='\u{FE0F}')
+            && last.is_none_or(joins))
+}
+
+/// The first such character of a text.
+pub fn first_hidden_char(text: &str) -> Option<char> {
+    let mut last = None;
+    text.chars().find(|c| is_hidden_char(last.replace(*c), *c))
 }
 
 /// Why the owner is asked whether one bot may ask another.

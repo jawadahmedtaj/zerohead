@@ -1,8 +1,10 @@
 import type { AgentId, Approval, BotEntry, BotRun, BotThread, InboxItem, TaskStatus } from "../../api/types";
 import type { ChatEntry, EntryOf, Hold, Quote, WorkRow } from "../../components/bots/chatTypes";
+import { questionSettled } from "../../components/bots/handoffs/handoffWords";
 import { needsAnswer } from "../inbox";
 import { modelLabel } from "../models";
 import { errorWords } from "../whatHappened";
+import { askSettled, askedRow, namesOfAsk, returnedEntry } from "./handoffs";
 import type { LiveReply } from "./live";
 import type { OutMessage } from "./outbox";
 import { threadWork, workRow } from "./rows";
@@ -97,8 +99,9 @@ function replyEntry(entry: BotEntry, run: BotRun | undefined, body: string, fact
 }
 
 /** What became of an approval, in a line. */
-export function approvalClosed(approval: Approval): string | undefined {
+export function approvalClosed(approval: Approval, bot: string, now: number): string | undefined {
   if (approval.status === "pending") return undefined;
+  if (approval.ask) return questionSettled(askSettled(approval), bot, approval.ask.bot_name, now);
   const title = approval.title.trim() || "The request";
   const why = approval.reason?.trim();
   // Closed by the app, as when its thread was archived: nobody said yes or no.
@@ -165,7 +168,7 @@ export function chatEntry(entry: BotEntry, facts: EntryFacts): ChatEntry | null 
       const { approval } = entry;
       const id = entry.approval_id ?? approval?.id;
       if (!id) return null;
-      const closed = approval && approvalClosed(approval);
+      const closed = approval && approvalClosed(approval, bot, facts.now);
       return {
         ...base,
         kind: "request",
@@ -194,6 +197,7 @@ export function chatEntry(entry: BotEntry, facts: EntryFacts): ChatEntry | null 
       return row ? { ...base, kind: "work", rows: [row] } : body ? { ...base, kind: "note", body } : null;
     }
     case "handoff":
+      if (entry.handoff) return { ...base, kind: "handoff", ...askedRow(entry.handoff, names, facts.now, failureWords) };
       if (!task) return body ? { ...base, kind: "note", body } : null;
       return {
         ...base,
@@ -204,6 +208,7 @@ export function chatEntry(entry: BotEntry, facts: EntryFacts): ChatEntry | null 
         state: HANDOFF_STATE[task.status],
       };
     case "result":
+      if (entry.handoff) return { ...base, ...returnedEntry(entry, entry.handoff, body, names) };
       if (!task) return body ? { ...base, kind: "note", body } : null;
       // Without words of the work the text is zerohead's own, and says how it ended.
       if (entry.run?.status !== "succeeded" && !who) {
@@ -260,6 +265,7 @@ export function entryMapper(): (entries: readonly BotEntry[], facts: EntryFacts)
         facts.retry === wire.seq,
         wire.from_agent_id && facts.names.get(wire.from_agent_id),
         wire.kind === "work" && wire.source ? facts.threads.get(wire.source.task_id) : null,
+        ...(wire.handoff ? namesOfAsk(wire.handoff, facts.names) : []),
         ...(wire.kind === "work" ? (wire.work ?? []) : []).map((work) => work.thread && facts.threads.get(work.thread.task_id)),
       ];
       const old = known.get(wire.seq);
@@ -283,8 +289,17 @@ export interface FileAsk {
   run_id?: string;
 }
 
+/** What a bot that was asked needs from the owner, under the line of its work. */
+export interface NeedAsk {
+  item: InboxItem;
+  bot: string;
+  /** The place of that line. Unset: where it was asked. */
+  after?: number;
+}
+
 export interface Around {
   asks: readonly InboxItem[];
+  needs?: readonly NeedAsk[];
   files: readonly FileAsk[];
   /** The status line above the message box offers Continue already. */
   limitShown: boolean;
@@ -345,7 +360,7 @@ export function stillOut(out: readonly OutMessage[], entries: readonly BotEntry[
  */
 export function aroundMapper(): (mapped: readonly ChatEntry[], wire: readonly BotEntry[], bot: string, around: Around) => ChatEntry[] {
   let known = new Map<string, { deps: readonly unknown[]; entry: ChatEntry }>();
-  return (mapped, wire, bot, { asks, files, limitShown, live, out, has_before, has_after }) => {
+  return (mapped, wire, bot, { asks, needs = [], files, limitShown, live, out, has_before, has_after }) => {
     const next: typeof known = new Map();
     const keep = (key: string, deps: readonly unknown[], make: () => ChatEntry): ChatEntry => {
       const old = known.get(key);
@@ -368,13 +383,30 @@ export function aroundMapper(): (mapped: readonly ChatEntry[], wire: readonly Bo
     const used = new Map<number, number>();
     const put = (key: string, item: unknown, at: number, runId: string | undefined, make: (seq: number) => ChatEntry) => {
       const after = place(at, runId);
-      if (after === null) return;
+      if (after !== null) putAt(key, item, after, make);
+    };
+    const putAt = (key: string, item: unknown, after: number, make: (seq: number) => ChatEntry) => {
       const n = (used.get(after) ?? 0) + 1;
       used.set(after, n);
       const seq = after + 0.1 + n / 1000;
       added.push(keep(key, [item, seq, bot, limitShown], () => make(seq)));
     };
+    for (const { item, bot: who, after } of needs) {
+      if (item.approval_id && drawn.has(item.approval_id)) continue;
+      const id = item.approval_id ?? item.id;
+      const make = (seq: number): ChatEntry => ({
+        kind: "request",
+        seq,
+        id,
+        created_at: item.created_at,
+        request: { type: "need", bot: who, title: item.title.trim(), approval: item.approval_id !== undefined },
+      });
+      if (after === undefined) put(`need:${item.id}`, item, item.created_at, item.run_id, make);
+      else putAt(`need:${item.id}`, item, after, make);
+    }
+    const needed = new Set(needs.flatMap(({ item }) => [item.id, item.approval_id]));
     for (const item of asks) {
+      if (needed.has(item.id) || (item.approval_id && needed.has(item.approval_id))) continue;
       if (item.done_at !== undefined && item.done_at !== null) continue;
       if (item.approval_id && drawn.has(item.approval_id)) continue;
       const entry = askOf(item, bot, limitShown);

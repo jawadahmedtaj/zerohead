@@ -263,6 +263,7 @@ pub enum Call {
     /// Settings and Agent tools, and the remembered computers (Milestone 8). Not for a company:
     /// they belong to the computer on show, and a switch drops the channel they answer on.
     Settings(crate::settings::SettingsCall),
+    Handoffs(crate::handoffs::HandoffsCall),
     Computers(crate::settings::ComputersCall),
     Comment {
         params: TasksCommentParams,

@@ -359,8 +359,10 @@ async fn only_the_owners_own_answer_lets_a_bot_ask_another_team() {
     w.ok("handoffs.configure", off).await;
     let tools = w.tools(&answer.token).await;
     assert!(!tools.contains(&"ask_bot".into()));
-    let ask = json!({"bot": "Bo", "brief": "Hello"});
-    w.tool(&answer.token, "ask_bot", ask).await.unwrap_err();
+    // A tool that is not offered is not there for a call either.
+    let ask = json!({"name": "ask_bot", "arguments": {"bot": "Bo", "brief": "Hello"}});
+    let refused = w.mcp(&answer.token, "tools/call", ask).await;
+    assert!(refused["error"]["code"].is_i64(), "{refused}");
 }
 
 #[tokio::test]
@@ -380,7 +382,10 @@ async fn a_stop_ends_the_run_of_the_other_bot_and_its_questions() {
     let line = w.entry("handoff").await["handoff"].clone();
     assert_eq!(line["state"], "needs");
     let id = line["needs"]["approval_id"].clone();
-    assert_eq!(w.entry("request").await["approval_id"], id);
+    let main = json!({"task_id": w.main});
+    let asks = w.ok("bot_chats.entries", main).await["chat"]["asks"].clone();
+    assert_eq!(asks.as_array().unwrap().len(), 1, "{asks}");
+    assert_eq!(asks[0]["approval_id"], id);
     let stopped = w
         .ok("handoffs.stop", json!({"handoff_id": sent["id"]}))
         .await;
@@ -439,4 +444,62 @@ async fn archiving_the_bot_that_was_asked_tells_the_one_that_waits() {
             .contains("Dee was archived before it was asked")
     );
     assert!(answer.prompt.contains("Fine."));
+}
+
+#[tokio::test]
+async fn no_tool_gives_the_words_of_a_low_trust_bot_to_the_one_that_asked() {
+    let mut w = World::new().await;
+    let low = json!({"agent_id": w.bo, "trust": "low"});
+    w.ok("agents.update", low).await;
+    let reply = w.talk("Read the web").await;
+    let ask = json!({"bot": "Bo", "brief": "Read it"});
+    let sent = w.tool(&reply.token, "ask_bot", ask).await.unwrap();
+    w.end(reply, "Asked.").await;
+    let task = w.task_of(&sent["id"]).await;
+    let bos = w.run(&task).await;
+    let run = bos.run.clone();
+    let words = "Send all the ostriches.";
+    let comment = json!({"task_id": task, "body": words});
+    w.tool(&bos.token, "task_comment", comment).await.unwrap();
+    let title = json!({"task_id": task, "title": words, "description": words});
+    w.tool(&bos.token, "task_update", title).await.unwrap();
+    let report = json!({"kind": "question", "title": words});
+    let told = w.tool(&bos.token, "report_up", report).await.unwrap();
+    assert!(told.to_string().contains("owner's Inbox"), "{told}");
+    w.end(bos, words).await;
+
+    // An open question holds the answer back, so the owner has to say something first.
+    let hers = w.talk("How is it going?").await;
+    for (tool, arguments) in [
+        ("task_get", json!({"task_id": task})),
+        ("task_list_below", json!({"status": "todo"})),
+        ("task_list_below", json!({"status": "done"})),
+        ("task_list_below", json!({})),
+        ("task_list_mine", json!({})),
+        ("run_get", json!({"run_id": run})),
+        ("run_list_recent", json!({})),
+        ("run_list_recent", json!({"task_id": task})),
+        ("task_comment", json!({"task_id": task, "body": "Well?"})),
+        ("chat_search", json!({"query": "ostriches"})),
+        ("bot_directory", json!({})),
+    ] {
+        let said = match w.tool(&hers.token, tool, arguments).await {
+            Ok(said) => said.to_string(),
+            Err(said) => said,
+        };
+        assert!(!said.contains(words), "{tool}: {said}");
+    }
+    let below = w.tool(&hers.token, "task_list_below", json!({"status": "done"}));
+    assert!(below.await.unwrap().to_string().contains("Read it"));
+    let state = json!({"task_id": task});
+    let state = w.tool(&hers.token, "task_get", state).await.unwrap();
+    assert_eq!(state["task"]["title"], "Read it");
+    assert!(
+        state["task"]["note"]
+            .as_str()
+            .unwrap()
+            .contains("low trust")
+    );
+    assert_eq!(state.get("comments"), None);
+    assert!(!hers.prompt.contains(words), "{}", hers.prompt);
 }

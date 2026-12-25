@@ -4,6 +4,8 @@ import { queryKeys } from "./events";
 import { useApi } from "./provider";
 import { hasHandoffs } from "./serverInfo";
 import type {
+  ApprovalId,
+  ApprovalPayload,
   CompanyId,
   HandoffParams,
   HandoffSettings,
@@ -102,5 +104,22 @@ export function useDecideAsk() {
       // **Always allow** adds a pair.
       void cache.invalidateQueries({ queryKey: queryKeys.handoffSettings(company_id) });
     },
+  });
+}
+
+/**
+ * Everything an approval would send. First its beginning, and all of it when the owner opens it. It
+ * never changes once it was asked, and it goes to no other place than the owner's own screen.
+ */
+export function useApprovalPayload(companyId: CompanyId | null, approvalId: ApprovalId | null, whole = false) {
+  const { client } = useApi();
+  const supported = useSupported();
+  return useQuery<ApprovalPayload>({
+    queryKey: queryKeys.approvalPayload(companyId ?? "", approvalId ?? "", whole),
+    queryFn: () =>
+      client.rpc("approvals.payload", { company_id: companyId ?? "", approval_id: approvalId ?? "", ...(whole ? { whole } : {}) }),
+    enabled: supported && Boolean(companyId) && Boolean(approvalId),
+    staleTime: Infinity,
+    gcTime: 60_000,
   });
 }

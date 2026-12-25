@@ -972,13 +972,28 @@ impl Engine {
             _ => None,
         };
         let brief = match task {
-            Some(task) => {
+            Some(mut task) => {
                 // With chats on a bot is given its chat by the entries, and a captured note
                 // belongs only to the work its message caused.
-                let comments = match &talk {
+                let mut comments = match &talk {
                     Some(talk) => chat_context::commands(talk),
                     None => db.prompt_comments(&task.id)?,
                 };
+                // The owner gave it work that a bot with low trust did for it. It gets what was
+                // asked, and what the owner and it wrote itself.
+                let kept = db
+                    .kept_back(run_id, std::slice::from_ref(&task.id))?
+                    .remove(&task.id);
+                if let Some(kept) = &kept {
+                    task.title = kept
+                        .title
+                        .clone()
+                        .unwrap_or_else(|| "Work of another bot".into());
+                    task.description = kept.brief.clone().unwrap_or_default();
+                    comments.retain(|comment| {
+                        comment.author.agent_id().is_none_or(|by| by == &agent.id)
+                    });
+                }
                 context.source_note_path = if chats_on {
                     crate::action_policy::source_note_of_run(db, run_id, &task)?
                 } else {
@@ -997,6 +1012,12 @@ impl Engine {
                     Some(_) => db.chat_files_for_run(run_id)?,
                     None => {
                         let mut files = db.list_attachments(&task.id, None)?;
+                        if kept.is_some() {
+                            files.retain(|file| {
+                                file.attachment.run_id.is_none()
+                                    || file.attachment.agent_id.as_ref() == Some(&agent.id)
+                            });
+                        }
                         // A reply that goes on as this task had the files of its chat.
                         if chats_on && let Some(reply) = db.continued_reply(&task.id)? {
                             files.extend(db.chat_files_for_run(&reply)?);
@@ -1011,12 +1032,23 @@ impl Engine {
                     blockers: if is_chat {
                         Vec::new()
                     } else {
-                        db.blockers_of(&task.id)?
-                            .into_iter()
-                            .filter(|b| b.kind != zerohead_core::TaskKind::Personal)
-                            .collect()
+                        let mut blockers = db.blockers_of(&task.id)?;
+                        blockers.retain(|b| b.kind != zerohead_core::TaskKind::Personal);
+                        // A title of another conversation stays there, as in `task_get`.
+                        let ids: Vec<_> = blockers.iter().map(|b| b.id.clone()).collect();
+                        let hidden = db.hidden_tasks(run_id, &ids)?;
+                        for blocker in &mut blockers {
+                            if hidden.contains(&blocker.id) {
+                                blocker.title = "Work from another conversation".into();
+                            }
+                        }
+                        blockers
                     },
-                    last_run: if is_chat { None } else { last_run(db, &task) },
+                    last_run: if is_chat || kept.is_some() {
+                        None
+                    } else {
+                        last_run(db, &task)
+                    },
                     team: if is_chat {
                         None
                     } else {
@@ -1217,6 +1249,8 @@ impl Engine {
             invoked_skill_ref,
             policy,
         } = planned;
+        // A shutdown cancels the runs only once the scheduler's pass is over. Nothing starts between.
+        let stopped = || cancel.is_cancelled() || self.inner.stop.is_cancelled();
         let mut worktree_branch: Option<String> = None;
         // Prepare or reuse per-task git worktree off the async threads, before `start_adapter`
         // and `mark_started`, so a failed worktree setup never records spend (`plan/34` §2.4).
@@ -1279,7 +1313,7 @@ impl Engine {
         if let (Ok(host_workspace), Some(project)) =
             (cwd.as_ref().cloned(), sandbox_project.as_ref())
             && project.sandbox_mode != SandboxMode::Local
-            && !cancel.is_cancelled()
+            && !stopped()
         {
             match zerohead_runner::env::driver_for(
                 project.sandbox_mode,
@@ -1295,7 +1329,7 @@ impl Engine {
                     };
                     match bridge_res {
                         // Stopped while the bridge was made: nothing more is prepared.
-                        Ok(_) if cancel.is_cancelled() => {}
+                        Ok(_) if stopped() => {}
                         Ok(bridge) => {
                             let mcp_local_port = bridge.as_ref().map(|b| b.local_port);
                             if let Some(ep) = bridge {
@@ -1369,7 +1403,7 @@ impl Engine {
         };
         let started = match cwd {
             // Stopped while it was only launching. No agent saw the copy made for a container.
-            _ if cancel.is_cancelled() => {
+            _ if stopped() => {
                 if let Some(copy) = sync_env
                     .as_ref()
                     .and_then(|(_, workspace)| workspace.isolated_clone_path.clone())

@@ -49,7 +49,11 @@ pub fn keybar(app: &AppState) -> String {
         }
     } else if open_approval(app).is_some_and(|approval| approval.status == ApprovalStatus::Pending)
     {
-        "a Approve  d Reject  Esc Back".into()
+        if open_approval(app).is_some_and(|approval| asks_a_bot(app, approval)) {
+            "a Answer  d No  Esc Back".into()
+        } else {
+            "a Approve  d Reject  Esc Back".into()
+        }
     } else if app.follow.open_approval.is_some() {
         "Esc Back".into()
     } else {
@@ -319,6 +323,11 @@ fn render_approvals(frame: &mut Frame, area: Rect, app: &AppState, palette: &Pal
     paint(frame, area, lines, scroll, palette);
 }
 
+/// It asks whether one bot may ask another. An older computer never sends one.
+fn asks_a_bot(app: &AppState, approval: &Approval) -> bool {
+    app.api_level >= crate::handoffs::HANDOFFS_API_LEVEL && approval.ask.is_some()
+}
+
 fn render_approval(
     frame: &mut Frame,
     area: Rect,
@@ -334,6 +343,8 @@ fn render_approval(
         text_line(
             if approval.kind == zerohead_core::AUTOMATION_CHANGE_KIND {
                 "Automatic work".into()
+            } else if asks_a_bot(app, approval) {
+                "Work for another bot".into()
             } else {
                 approval.kind.clone()
             },
@@ -341,8 +352,14 @@ fn render_approval(
         ),
         approval_status_line(app, approval, palette),
         bold(&approval.title, palette),
-        text_line(name, palette),
+        text_line(name.clone(), palette),
     ];
+    if let Some(line) = (app.api_level >= crate::handoffs::HANDOFFS_API_LEVEL)
+        .then(|| crate::handoffs::asked_line(approval, &name))
+        .flatten()
+    {
+        lines.push(text_line(line, palette));
+    }
     if let Some(task_id) = approval.task_id.as_ref() {
         let label = app
             .company_data
@@ -357,7 +374,46 @@ fn render_approval(
         lines.push(muted_line("The run that asked", palette));
     }
     lines.push(Line::raw(""));
-    if let Some(tracker_req) = crate::trackers::tracker_write_from_approval(approval) {
+    let exact = app.api_level >= crate::handoffs::HANDOFFS_API_LEVEL
+        && crate::handoffs::is_asked_outside(approval);
+    if let Some(ask) = approval.ask.as_ref().filter(|_| asks_a_bot(app, approval)) {
+        if let Some(settled) = crate::handoffs::question_settled(approval, &name) {
+            lines.push(text_line(settled, palette));
+        }
+        lines.push(muted_line(
+            format!(
+                "{} would get exactly this:",
+                crate::memory_ui::clean(&ask.bot_name)
+            ),
+            palette,
+        ));
+        let width = usize::from(area.width).saturating_sub(2);
+        let mut words = vec![ask.brief.as_str()];
+        if let Some(done_when) = &ask.done_when {
+            words.extend(["It counts as done when:", done_when.as_str()]);
+        }
+        for text in words {
+            for row in crate::handoffs::exact_rows(text, width) {
+                lines.push(text_line(row, palette));
+            }
+        }
+        for file in &ask.files {
+            for text in crate::handoffs::file_words(
+                &file.title,
+                file.caption.as_deref(),
+                file.url.as_deref(),
+            ) {
+                for row in crate::handoffs::exact_rows(&text, width) {
+                    lines.push(muted_line(row, palette));
+                }
+            }
+        }
+    } else if exact && approval.status == ApprovalStatus::Pending {
+        lines.push(muted_line(
+            "a shows exactly what would be sent, before you approve it.",
+            palette,
+        ));
+    } else if let Some(tracker_req) = crate::trackers::tracker_write_from_approval(approval) {
         for line in crate::trackers::tracker_write_lines(&tracker_req, approval.status, &known) {
             lines.push(text_line(line, palette));
         }
@@ -388,7 +444,8 @@ fn render_approval(
             lines.push(text_line(line.to_owned(), palette));
         }
     }
-    if approval.status != ApprovalStatus::Pending {
+    // An answered question said what became of it.
+    if approval.status != ApprovalStatus::Pending && !asks_a_bot(app, approval) {
         if let Some(reason) = approval
             .reason
             .as_deref()
@@ -468,9 +525,19 @@ fn approval_line(
                 approval.title,
                 crate::trackers::tracker_write_summary(&req)
             )
+        } else if let Some(wants) = asks_a_bot(app, approval)
+            .then(|| crate::handoffs::wants_to_ask(approval))
+            .flatten()
+        {
+            format!("{name} {wants}")
         } else {
             format!("{name}  {}  {}", approval.kind, approval.title)
         }
+    } else if let Some(settled) = asks_a_bot(app, approval)
+        .then(|| crate::handoffs::question_settled(approval, &name))
+        .flatten()
+    {
+        settled
     } else {
         let actor = approval.decided_by.as_deref().unwrap_or("system");
         let reason = approval

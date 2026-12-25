@@ -227,6 +227,7 @@ export const READING_METHODS: ReadonlySet<string> = new Set([
   "runs.log",
   "activity.list",
   "memory.list",
+  "memory.graph",
   "memory.read",
   "memory.search",
   "memory.changes",

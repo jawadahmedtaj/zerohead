@@ -99,6 +99,40 @@
   margin-top: 9px;
   color: var(--text-secondary);
 }
+.handoff-rest {
+  margin: 4px 0 0;
+}
+.handoff-rest > p {
+  margin: 0;
+}
+.handoff-rest > .btn {
+  max-width: calc(100% + 9px);
+  height: auto;
+  margin-left: -9px;
+  line-height: 1.35;
+  text-align: left;
+  white-space: normal;
+}
+.handoff-answer {
+  display: flex;
+  align-items: flex-end;
+  gap: 8px;
+  margin-top: 10px;
+}
+.handoff-answer textarea {
+  flex: 1;
+  min-width: 0;
+  min-height: 36px;
+  padding: 7px 10px;
+  border: 1px solid var(--field-line);
+  border-radius: var(--rounded-control);
+  background: var(--page);
+  color: var(--text);
+  font: inherit;
+  resize: none;
+  field-sizing: content;
+  max-height: 160px;
+}
 .handoff-facts {
   margin: 6px 0 0;
   font-size: 13px;
@@ -259,7 +293,8 @@
   .chat-card .btn,
   .handoff-row .btn,
   .handoff-step,
-  .handoff-files .chat-file {
+  .handoff-files .chat-file,
+  .handoff-answer :is(.btn, textarea) {
     min-height: 44px;
   }
   .handoff-open .btn,

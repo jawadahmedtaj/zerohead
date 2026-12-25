@@ -29,11 +29,13 @@ import { useBotFiles, useResolveBotFile } from "../../api/botFiles";
 import { queryKeys } from "../../api/events";
 import { useAnswerInbox, useCancelRun, useRunLog, useUpdateAgent } from "../../api/hooks";
 import { useApi } from "../../api/provider";
+import { hasHandoffs } from "../../api/serverInfo";
 import {
   isApiError,
   type AdapterKind,
   type Agent,
   type AgentId,
+  type Approval,
   type BotEntry,
   type BotOpenWork,
   type BotWait,
@@ -49,7 +51,7 @@ import { BotTranscript } from "../../components/bots/BotTranscript";
 import { BringOverSheet, type Bring } from "../../components/bots/BringOverSheet";
 import { threadWord } from "../../components/bots/botList";
 import { ChatHead } from "../../components/bots/ChatHead";
-import type { ChatAct, ChatEntry, ChatPlace, ChatStatus } from "../../components/bots/chatTypes";
+import type { ChatAct, ChatEntry, ChatPlace, ChatStatus, EntryOf } from "../../components/bots/chatTypes";
 import { hasOpenRequest } from "../../components/bots/chatWords";
 import type { EntryTools } from "../../components/bots/Entry";
 import { GoTo as GoLink } from "../../components/bots/GoTo";
@@ -58,7 +60,8 @@ import { ConfirmSheet } from "../../components/ConfirmSheet";
 import { UiBlockStream } from "../../components/ui-blocks";
 import { fileOf, fileQuestions, textDiff, type FileQuestion } from "../../lib/botFiles";
 import { chatPath } from "../../lib/botChats/address";
-import { aroundMapper, closedHold, entryMapper, stillOut, type FileAsk } from "../../lib/botChats/entries";
+import { aroundMapper, closedHold, entryMapper, stillOut, type FileAsk, type NeedAsk } from "../../lib/botChats/entries";
+import { askGrouper, drawnSeq, nameIn, withoutQuestions } from "../../lib/botChats/handoffs";
 import { keptPlace } from "../../lib/botChats/kept";
 import { replySteps } from "../../lib/botChats/live";
 import type { Outbox } from "../../lib/botChats/outbox";
@@ -74,6 +77,8 @@ import { LiveWords, useLive } from "./Live";
 import { linkOver, linkTo, outsidePath, type GoTo } from "./places";
 import { ApproveIn, LineSheet, ModelSheet, openWords, StopSheet, TaskSheet } from "./sheets";
 import { useBotModel, type BotModel } from "./useBotModel";
+import { ApprovalCard, NeedOf, useNeeds, type AskedRequestProps } from "./AskedRequest";
+import { useAsked } from "./useAsked";
 import { useHasParity, useParity } from "./useParity";
 
 export interface ConversationProps {
@@ -158,11 +163,14 @@ export function Conversation(props: ConversationProps) {
   const retry = wire?.some((entry) => entry.seq === chat?.retry_seq && entry.run?.refusal) ? undefined : chat?.retry_seq;
   const [mapEntries] = useState(entryMapper);
   const [mapAround] = useState(aroundMapper);
+  const [group] = useState(askGrouper);
+  const canAsk = hasHandoffs(connection.server);
+  const lines = useMemo(() => (wire && canAsk ? withoutQuestions(wire) : wire), [canAsk, wire]);
   const mapped = useMemo(
-    () => (wire ? mapEntries(wire, { bot: name, now, names: props.names, threads, whole, ...(retry !== undefined ? { retry } : {}) }) : undefined),
+    () => (lines ? group(mapEntries(lines, { bot: name, now, names: props.names, threads, whole, ...(retry !== undefined ? { retry } : {}) })) : undefined),
     // `now` is only for a time that a waiting thread names, and that thread changes when it comes.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [mapEntries, wire, name, props.names, threads, whole, retry],
+    [group, mapEntries, lines, name, props.names, threads, whole, retry],
   );
 
   const reply = chat?.reply;
@@ -178,12 +186,31 @@ export function Conversation(props: ConversationProps) {
   const files = useBotFiles(companyId, agentId, !bot.closed).data ?? undefined;
   const fileAsks = useMemo(() => suggestions(files, wire, isMain), [files, isMain, wire]);
 
+  // What the bots it asked need from the owner stands here too. It is the same request as in Needs you.
+  const asks = useMemo(() => (canAsk ? (wire ?? []).flatMap((entry) => (entry.kind === "handoff" && entry.handoff ? [entry.handoff] : [])) : []), [canAsk, wire]);
+  const needs = useNeeds(companyId, asks, props.names, canAsk);
+  const needAsks = useMemo<readonly NeedAsk[]>(
+    () => [
+      ...needs.map(({ item, bot: who, ask }) => ({
+        item,
+        bot: who,
+        after: drawnSeq(mapped ?? [], wire?.findLast((entry) => entry.kind === "handoff" && entry.handoff?.id === ask.id)?.seq ?? 0),
+      })),
+      // Asked deeper down in the work: this chat's message box does not answer another bot.
+      ...(canAsk ? (chat?.asks ?? []) : [])
+        .filter((item) => item.agent_id && item.agent_id !== agentId && !item.done_at && !needs.some((need) => need.item.id === item.id))
+        .map((item) => ({ item, bot: nameIn(props.names, item.agent_id!) })),
+    ],
+    [agentId, canAsk, chat?.asks, mapped, needs, props.names, wire],
+  );
+
   const limitShown = chat?.wait?.why === "run_limit";
   const entries = useMemo(
     () =>
-      mapped && wire && chat
-        ? mapAround(mapped, wire, name, {
+      mapped && lines && chat
+        ? mapAround(mapped, lines, name, {
             asks: chat.asks,
+            needs: needAsks,
             files: fileAsks,
             limitShown,
             live,
@@ -192,7 +219,7 @@ export function Conversation(props: ConversationProps) {
             has_after: page.data!.has_after,
           })
         : undefined,
-    [chat, fileAsks, limitShown, live, mapAround, mapped, messages, name, page.data, wire],
+    [chat, fileAsks, limitShown, lines, live, mapAround, mapped, messages, name, needAsks, page.data],
   );
 
   // ---- Where it is read ----
@@ -218,6 +245,9 @@ export function Conversation(props: ConversationProps) {
     },
     [showAround],
   );
+  // A message in a group is found at the place of the group.
+  const targetSeq = target && drawnSeq(mapped ?? [], target.seq);
+  const shownTarget = useMemo(() => (target && targetSeq !== undefined ? { seq: targetSeq } : undefined), [target, targetSeq]);
   const { at } = props;
   const [found, setFound] = useState<typeof at>(undefined);
   useEffect(() => {
@@ -320,6 +350,7 @@ export function Conversation(props: ConversationProps) {
   const updateAgent = useUpdateAgent();
   const resolveFile = useResolveBotFile();
   const entryText = useEntryText();
+  const asked = useAsked({ companyId, names: props.names, go });
   const here = { company_id: companyId, task_id: taskId };
   const mainPath = chatPath({ agentId, search });
 
@@ -335,6 +366,7 @@ export function Conversation(props: ConversationProps) {
         starting.current = false;
       }
     }, "The thread could not be started.");
+  const agentsById = useMemo(() => new Map(props.agents.map((one) => [one.id, one])), [props.agents]);
   const canStart = isMain && !bot.closed;
   const parity = useParity({
     on: hasParity, companyId, taskId, chatKey, name, agent, own: props.model, model, chat, wire, canStart, now, search, go, act,
@@ -442,6 +474,11 @@ export function Conversation(props: ConversationProps) {
     switch (action.do) {
       case "approve":
         return setOpen({ what: "approve", id: action.id });
+      case "asked":
+        return void act(
+          async () => asked.onAct(action.act, asks.find((one) => one.id === action.act.id)),
+          "That did not work. Try again.",
+        );
       case "answer": {
         const item = chat?.asks.find((one) => one.id === action.id);
         return void act(async () => {
@@ -557,6 +594,9 @@ export function Conversation(props: ConversationProps) {
 
   function link(place: ChatPlace): Go {
     if (place.to === "main") return linkTo(go, mainPath);
+    if (place.to === "handoff") {
+      return linkOver(go, chatPath({ agentId, ...(isMain ? {} : { taskId }), work: place.id, search }));
+    }
     if (place.to === "thread") return linkTo(go, chatPath({ agentId, taskId: place.task_id, search }));
     const path = outsidePath(place);
     return path ? linkTo(go, path) : {};
@@ -770,7 +810,7 @@ export function Conversation(props: ConversationProps) {
         }}
         older={page.data?.has_before ? older : undefined}
         newer={page.data?.has_after ? { ...newer, onNewest: newest.onLoad } : undefined}
-        target={target}
+        target={shownTarget}
         kept={kept}
         sent={sent}
         onRead={noteRead}
@@ -783,6 +823,25 @@ export function Conversation(props: ConversationProps) {
           const card = bySeq.get(entry.seq)?.card;
           return card ? <UiBlockStream blocks={[card]} scope={{ kind: "company", companyId }} /> : null;
         }}
+        request={
+          canAsk
+            ? (entry, main, plain) => (
+                <ChatRequest
+                  request={entry}
+                  known={bySeq.get(entry.seq)?.approval}
+                  item={needAsks.find(({ item }) => (item.approval_id ?? item.id) === entry.id)}
+                  plain={plain}
+                  companyId={companyId}
+                  names={props.names}
+                  agentsById={agentsById}
+                  now={now}
+                  main={main}
+                  go={go}
+                  onApprove={(id) => setOpen({ what: "approve", id })}
+                />
+              )
+            : undefined
+        }
         steps={(entry) => (
           <Steps companyId={companyId} runId={entry.run_id} adapter={bySeq.get(entry.seq)?.run?.adapter} />
         )}
@@ -826,6 +885,7 @@ export function Conversation(props: ConversationProps) {
         onClear={parity.onClear}
       />
       {parity.sheets}
+      {asked.sheet}
 
       {open?.what === "approve" ? (
         <ApproveIn
@@ -834,6 +894,7 @@ export function Conversation(props: ConversationProps) {
           id={open.id}
           approval={wire?.find((entry) => entry.approval?.id === open.id)?.approval}
           agentName={name}
+          names={props.names}
           now={now}
           onClose={close}
           onDecided={(words) => {
@@ -958,6 +1019,21 @@ export function Conversation(props: ConversationProps) {
       />
     </section>
   );
+}
+
+/** A request with everything that is known of it. `item`: another bot asks it. */
+function ChatRequest({
+  request,
+  known,
+  item,
+  plain,
+  ...rest
+}: { request: EntryOf<"request">; known?: Approval; item?: NeedAsk; plain: ReactNode } & AskedRequestProps) {
+  if (item) return <NeedOf {...rest} item={item.item} bot={item.bot} />;
+  const { request: what } = request;
+  // The mapper gives a new place to one that was just settled.
+  if (what.type !== "approval") return null;
+  return <ApprovalCard {...rest} id={request.id} title={what.title} known={known} plain={plain} />;
 }
 
 const HEAD_WORDS = {

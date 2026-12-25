@@ -551,18 +551,24 @@ fn load(
             kind: NeedKind::TeamTask,
             task_id: Some(task.id.clone()),
         });
+        // A bot can have made it in a chat, and its title is written there.
+        let from_chat = db
+            .conversation_of(Some(&task.id), None, None)
+            .map_or(true, |chat| chat.is_some());
+        let body = if from_chat {
+            format!("{} has a task waiting.", team.name)
+        } else {
+            format!(
+                "{} has a task waiting: {}.",
+                team.name,
+                one_line(&task.title)
+            )
+        };
         team_tasks.push(Alert {
             id: task.id.to_string(),
             notice: Notice {
                 title: "Pick an agent".into(),
-                body: clip(
-                    &format!(
-                        "{} has a task waiting: {}.",
-                        team.name,
-                        one_line(&task.title)
-                    ),
-                    200,
-                ),
+                body: clip(&body, 200),
                 navigate: format!("/tasks/{}", task.id),
             },
         });

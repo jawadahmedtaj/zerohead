@@ -13,7 +13,10 @@ import {
   ExternalActionCard,
   THREAD_HEADING,
 } from "./connectors/ExternalActionCard";
+import { canBeRead } from "./bots/handoffs/handoffTypes";
+import { OutsideDetails } from "./bots/handoffs/OutsideActionCard";
 import { DeleteCard, deleteHeading } from "./DeleteCard";
+import { askedFacts, useOutsideAction } from "./handoffs/AskedOutside";
 import { HireCard, hireHeading } from "./HireCard";
 import { TrackerWriteCard, trackerWriteHeading } from "./TrackerWriteCard";
 import { SafeMarkdown } from "./memory/SafeMarkdown";
@@ -60,6 +63,8 @@ export function ApproveSheet({
   );
   const activeApproval = isTrackerWrite && liveQuery.data ? liveQuery.data : approval;
   const trackerWrite = trackerWriteFromApproval(activeApproval);
+  // In work another bot asked for: who asked, for which task, and every word that is sent.
+  const outside = useOutsideAction(companyId, activeApproval, agentName);
 
   const liveNotFound =
     isTrackerWrite &&
@@ -84,7 +89,8 @@ export function ApproveSheet({
       : "This request is no longer pending (Rejected).";
   })();
 
-  const canDecide = !stale && !liveChecking && !liveNotFound && !liveLoadError && !liveSettled;
+  // Whether one bot may ask another has a card of its own, with three answers.
+  const canDecide = !activeApproval.ask && !stale && !liveChecking && !liveNotFound && !liveLoadError && !liveSettled;
 
   const problem = canDecide
     ? null
@@ -96,7 +102,9 @@ export function ApproveSheet({
           : settledNotice));
   const asked: Fact = { label: "Asked by", value: `${agentName}, ${agoWords(activeApproval.created_at, now)}` };
   const about = taskLabel(task);
-  const lead = about ? [asked, { label: "Task", value: about }] : [asked];
+  const when: Fact = { label: "Asked", value: agoWords(activeApproval.created_at, now) };
+  const inWork = askedFacts(activeApproval, agentName);
+  const lead = inWork ? [when, ...inWork] : about ? [asked, { label: "Task", value: about }] : [asked];
   const [proposed, before, extra] = activeApproval.details.split("\n\nBefore\n");
   const change: Fact[] = before != null && extra == null && proposed?.startsWith("Proposed\n")
     ? [
@@ -135,7 +143,9 @@ export function ApproveSheet({
       }
       tone={activeApproval.delete ? "calm" : "normal"}
     >
-      {automatic ? (
+      {outside ? (
+        <OutsideDetails action={outside} lead={[when]} />
+      ) : automatic ? (
         <Facts facts={[...lead, ...change]} />
       ) : trackerWrite ? (
         <TrackerWriteCard
@@ -183,6 +193,7 @@ export function ApproveSheet({
           approval={activeApproval}
           agentName={agentName}
           initialChoice="approved"
+          unread={outside !== null && !canBeRead(outside)}
           onDecided={onDecided}
           onStale={setStale}
           onClose={onClose}

@@ -30,6 +30,28 @@ const everything = (graph: CompanyGraph, extra: Partial<GraphFilters> = {}): Gra
 const groupsOf = (graph: CompanyGraph, filters: GraphFilters) =>
   Object.fromEntries(viewGraph(graph, filters).groups.map((g) => [g.key, g.ids]));
 
+describe("a task one agent gave another", () => {
+  const input = {
+    agents: [agentOf("cora"), agentOf("dee"), agentOf("pat", { adapter: "process" })],
+    tasks: [
+      taskOf("asked", { assignee_agent_id: "dee", created_by: "agent:cora" }),
+      taskOf("own", { assignee_agent_id: "dee", created_by: "agent:dee" }),
+      taskOf("mine", { assignee_agent_id: "dee", created_by: "user" }),
+      taskOf("program", { assignee_agent_id: "dee", created_by: "agent:pat" }),
+    ],
+  };
+  it("says who asked, and which of them can be written to", () => {
+    const graph = graphOf({ ...input, asksKnown: true });
+    expect(get(graph, "task:asked").askedBy).toEqual({ id: "cora", name: get(graph, "agent:cora").name, chat: true });
+    expect(get(graph, "task:own").askedBy).toBeNull();
+    expect(get(graph, "task:mine").askedBy).toBeNull();
+    expect(get(graph, "task:program").askedBy).toMatchObject({ id: "pat", chat: false });
+  });
+  it("says nothing for an older computer", () => {
+    expect(get(graphOf(input), "task:asked").askedBy).toBeNull();
+  });
+});
+
 describe("every node and link", () => {
   it("makes one node per record (including memory), and only the links the records name", () => {
     const graph = graphOf({
@@ -480,6 +502,21 @@ describe("the constellation layout", () => {
     const moved = bringIn({ x: 0, y: 0, k: 1 }, node, box);
     expect(moved.x + (node.x - node.r)).toBeGreaterThanOrEqual(0);
     expect(moved.x + (node.x + node.r)).toBeLessThanOrEqual(300);
+  });
+
+  it("keeps the tap area and measured label above the controls, starting at the left if too wide", () => {
+    const box = { width: 390, height: 220 };
+    const node = { ...layout.at.get("task:k")!, x: 0, y: 0 };
+    const label = { x: 14, y: -21, width: 150, height: 42 };
+    const moved = bringIn({ x: 350, y: 200, k: 2 }, node, box, label);
+    expect(moved.x + (label.x + label.width) * moved.k).toBeLessThanOrEqual(box.width);
+    expect(moved.y + (label.y + label.height) * moved.k).toBeLessThanOrEqual(box.height - 64);
+    const wide = bringIn({ ...moved, k: 3 }, node, box, label);
+    expect(wide.x - 16 * wide.k).toBe(0);
+    expect(wide.y + label.y * wide.k).toBeGreaterThanOrEqual(0);
+    const small = bringIn({ x: -100, y: 200, k: 0.25 }, node, box, label);
+    expect(small.x).toBeGreaterThanOrEqual(22);
+    expect(small.y + 22).toBeLessThanOrEqual(box.height - 64);
   });
 
   it("wraps multi-line node labels and cuts long text", () => {
