@@ -3,16 +3,13 @@ import { Link, useLocation, useNavigate, useParams } from "react-router";
 import {
   ArrowLeft,
   ArrowUpCircle,
-  Check,
   CheckCircle2,
   ExternalLink,
   KeyRound,
-  Pencil,
   PlugZap,
   RefreshCw,
   Trash2,
   Unlink,
-  X,
 } from "lucide-react";
 import {
   useAgents,
@@ -43,7 +40,9 @@ import type {
   ConnectorToolInfo,
 } from "../api/types";
 import { ConnectorCalls } from "../components/connectors/ConnectorCalls";
+import { ConnectorNameHeading } from "../components/connectors/ConnectorNameHeading";
 import { ConnectorToolsList } from "../components/connectors/ConnectorToolsList";
+import { SignedInApp } from "../components/connectors/signIn/SignedInApp";
 import { TriggersCard } from "../components/TriggersCard";
 import {
   hasAllConnectors,
@@ -76,6 +75,7 @@ import {
   describeTestFailure,
   parseToolNames,
 } from "../lib/connectors";
+import { listProblem } from "../lib/appSignIn";
 import { formatErrorMessage } from "../lib/errors";
 
 export function ConnectorDetailPage() {
@@ -139,6 +139,18 @@ function ConnectorDetailView({ connectorId }: { connectorId: string | undefined 
     );
   }
 
+  if (connector.sign_in) {
+    return (
+      <SignedInApp
+        companyId={activeCompanyId}
+        connector={connector}
+        back={back}
+        access={<AccessCard companyId={activeCompanyId} connector={connector} />}
+        tools={(appName) => <ToolsCard companyId={activeCompanyId} connector={connector} appName={appName} />}
+      />
+    );
+  }
+
   return (
     <div className="space-y-4">
       {back}
@@ -176,110 +188,6 @@ function ConnectorDetailView({ connectorId }: { connectorId: string | undefined 
         <ConnectorCalls filter={{ connector_id: connector.id }} />
       </section>
       <RemoveCard companyId={activeCompanyId} connector={connector} />
-    </div>
-  );
-}
-
-function ConnectorNameHeading({
-  companyId,
-  connector,
-  onError,
-}: {
-  companyId: CompanyId;
-  connector: Connector;
-  onError: (message: string | null) => void;
-}) {
-  const update = useUpdateConnector();
-  const [editing, setEditing] = useState(false);
-  const [draft, setDraft] = useState(connector.name);
-
-  function start() {
-    onError(null);
-    setDraft(connector.name);
-    setEditing(true);
-  }
-
-  function cancel() {
-    setEditing(false);
-    setDraft(connector.name);
-    onError(null);
-  }
-
-  async function save(e: React.FormEvent) {
-    e.preventDefault();
-    const trimmed = draft.trim();
-    if (!trimmed) {
-      onError("Name cannot be empty.");
-      return;
-    }
-    if (trimmed === connector.name) {
-      cancel();
-      return;
-    }
-    onError(null);
-    try {
-      await update.mutateAsync({
-        company_id: companyId,
-        connector_id: connector.id,
-        name: trimmed,
-      });
-      setEditing(false);
-    } catch (err) {
-      onError(formatErrorMessage(err, "Could not rename the connector."));
-    }
-  }
-
-  if (editing) {
-    return (
-      <form className="flex min-w-0 items-center gap-1.5" onSubmit={(e) => void save(e)}>
-        <input
-          aria-label="Connector name"
-          value={draft}
-          onChange={(e) => setDraft(e.target.value)}
-          onKeyDown={(e) => {
-            if (e.key === "Escape") {
-              e.preventDefault();
-              cancel();
-            }
-          }}
-          autoFocus
-          maxLength={120}
-          disabled={update.isPending}
-          className="h-8 min-w-[12rem] rounded-md border border-[var(--border)] bg-[var(--page)] px-2.5 text-base font-semibold text-[var(--text)] focus:outline-none focus:ring-1 focus:ring-[var(--accent)]"
-        />
-        <button
-          type="submit"
-          aria-label="Save name"
-          disabled={update.isPending}
-          className="flex h-8 w-8 shrink-0 items-center justify-center rounded-md text-[var(--success)] hover:bg-[var(--surface-hover)] cursor-pointer"
-        >
-          <Check className="h-4 w-4" aria-hidden="true" />
-        </button>
-        <button
-          type="button"
-          aria-label="Cancel rename"
-          disabled={update.isPending}
-          onClick={cancel}
-          className="flex h-8 w-8 shrink-0 items-center justify-center rounded-md text-[var(--text-muted)] hover:bg-[var(--surface-hover)] cursor-pointer"
-        >
-          <X className="h-4 w-4" aria-hidden="true" />
-        </button>
-      </form>
-    );
-  }
-
-  return (
-    <div className="flex min-w-0 items-center gap-1.5">
-      <h1 className="text-lg font-semibold break-words text-[var(--text)]">{connector.name}</h1>
-      <button
-        type="button"
-        aria-label="Rename connector"
-        title="Rename connector"
-        onClick={start}
-        className="flex h-11 w-11 sm:h-7 sm:w-7 shrink-0 items-center justify-center rounded-md text-[var(--text-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--text)] cursor-pointer"
-      >
-        <Pencil className="h-3.5 w-3.5" aria-hidden="true" />
-      </button>
     </div>
   );
 }
@@ -829,7 +737,16 @@ function Header({ companyId, connector }: { companyId: CompanyId; connector: Con
   );
 }
 
-function ToolsCard({ companyId, connector }: { companyId: CompanyId; connector: Connector }) {
+/** `appName`: the owner signed in to this app, so its list is said without its server. */
+function ToolsCard({
+  companyId,
+  connector,
+  appName,
+}: {
+  companyId: CompanyId;
+  connector: Connector;
+  appName?: string;
+}) {
   const test = useTestConnector();
   const { connection } = useApi();
   const settingsQuery = useCompanySettings(companyId);
@@ -858,7 +775,7 @@ function ToolsCard({ companyId, connector }: { companyId: CompanyId; connector: 
     try {
       await test.mutateAsync({ company_id: companyId, connector_id: connector.id });
     } catch (err) {
-      setError(formatErrorMessage(err, "Could not test the connector."));
+      setError(formatErrorMessage(err, appName ? "Could not load the list." : "Could not test the connector."));
     }
   }
 
@@ -907,7 +824,9 @@ function ToolsCard({ companyId, connector }: { companyId: CompanyId; connector: 
     <Card className="space-y-3 p-4">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex flex-wrap items-baseline gap-2">
-          <h2 className="text-sm font-semibold text-[var(--text)]">Tools</h2>
+          <h2 className="text-sm font-semibold text-[var(--text)]">
+            {appName ? "Everything it can do" : "Tools"}
+          </h2>
           {result?.ok ? (
             <span className="text-xs text-[var(--text-muted)] tabular-nums">
               {supportsToolControls
@@ -923,13 +842,23 @@ function ToolsCard({ companyId, connector }: { companyId: CompanyId; connector: 
           disabled={test.isPending}
           onClick={() => void runTest()}
         >
-          <PlugZap className="h-3.5 w-3.5" aria-hidden="true" />
-          {test.isPending ? "Testing…" : "Test connection"}
+          {appName ? null : <PlugZap className="h-3.5 w-3.5" aria-hidden="true" />}
+          {appName
+            ? test.isPending
+              ? "Loading…"
+              : result
+                ? "Load the list again"
+                : "Show the list"
+            : test.isPending
+              ? "Testing…"
+              : "Test connection"}
         </Button>
       </div>
       {error ? <InlineAlert>{error}</InlineAlert> : null}
       <p className="text-sm text-[var(--text-secondary)]" data-testid="approval-rule">
-        {describeApproval(connector.approval)}
+        {appName
+          ? "Say for each thing whether your bots may do it, and whether they ask you first."
+          : describeApproval(connector.approval)}
       </p>
       {!result?.ok && connector.approval.type !== "always" ? (
         <Button size="sm" variant="ghost" disabled={update.isPending} onClick={() => void requireAll()}>
@@ -938,17 +867,21 @@ function ToolsCard({ companyId, connector }: { companyId: CompanyId; connector: 
       ) : null}
 
       {result && !result.ok && result.error ? (
-        <InlineAlert data-testid="test-failure">{describeTestFailure(result.error)}</InlineAlert>
+        <InlineAlert data-testid="test-failure">
+          {appName ? listProblem(result.error, appName) : describeTestFailure(result.error)}
+        </InlineAlert>
       ) : null}
       {result?.ok ? (
         <div className="space-y-2.5">
-          <InlineAlert tone="success">
-            <span className="inline-flex items-center gap-1.5">
-              <CheckCircle2 className="h-3.5 w-3.5" aria-hidden="true" />
-              Connected. The server offers {result.tools.length} tool
-              {result.tools.length === 1 ? "" : "s"} zerohead can pass on.
-            </span>
-          </InlineAlert>
+          {appName ? null : (
+            <InlineAlert tone="success">
+              <span className="inline-flex items-center gap-1.5">
+                <CheckCircle2 className="h-3.5 w-3.5" aria-hidden="true" />
+                Connected. The server offers {result.tools.length} tool
+                {result.tools.length === 1 ? "" : "s"} zerohead can pass on.
+              </span>
+            </InlineAlert>
+          )}
           {result.tools.length > 0 ? (
             <ConnectorToolsList
               connector={connector}
@@ -971,7 +904,7 @@ function ToolsCard({ companyId, connector }: { companyId: CompanyId; connector: 
             </p>
           ) : null}
           <p className="text-xs text-[var(--text-muted)]">
-            Descriptions are the server's own words, shown here as plain text.
+            Descriptions are {appName ? `${appName}'s` : "the server's"} own words, shown here as plain text.
           </p>
         </div>
       ) : null}

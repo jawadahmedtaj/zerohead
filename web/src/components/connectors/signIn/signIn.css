@@ -1,0 +1,322 @@
+/*
+ * The list of apps, the page of a connected app and the dialog that signs in to one (`plan/52`
+ * §3, DESIGN.md "Dialogs"). Tokens only, and no inline style, for the hosted app's policy.
+ */
+
+/* ---------- An app's letter ---------- */
+
+.app-mark {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 34px;
+  height: 34px;
+  border-radius: 50%;
+  background: var(--raised);
+  color: var(--text-secondary);
+  font-size: 14px;
+  font-weight: 650;
+  line-height: 1;
+}
+.app-mark[data-size="lg"] {
+  width: 44px;
+  height: 44px;
+  font-size: 18px;
+}
+
+/* ---------- The list ---------- */
+
+.apps-search {
+  position: relative;
+  margin-top: 18px;
+}
+.apps-search > svg {
+  position: absolute;
+  top: 50%;
+  left: 12px;
+  width: 16px;
+  height: 16px;
+  margin-top: -8px;
+  color: var(--text-muted);
+  pointer-events: none;
+}
+.apps-search input {
+  width: 100%;
+  min-height: 44px;
+  padding: 0 12px 0 36px;
+  border: 1px solid var(--field-line);
+  border-radius: var(--rounded-control);
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  font-size: 16px;
+}
+.apps-search input::placeholder {
+  color: var(--text-muted);
+  opacity: 1;
+}
+.apps-part {
+  margin-top: 28px;
+}
+.apps-part > h2,
+.app-section > h2 {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-muted);
+}
+.apps-list {
+  margin: 8px 0 0;
+  padding: 0;
+  border-top: 1px solid var(--line);
+  list-style: none;
+}
+.app-row {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 60px;
+  padding: 9px 4px;
+  border-bottom: 1px solid var(--line);
+}
+.app-row:has(.app-open:hover) {
+  background: var(--hover);
+}
+.app-text {
+  flex: 1;
+  min-width: 0;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+.app-text p {
+  font-size: 13px;
+  color: var(--text-muted);
+}
+/* The whole row is the target, and the name is what is read. */
+.app-open {
+  display: inline;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--text);
+  font: inherit;
+  font-size: 14.5px;
+  font-weight: 600;
+  text-align: left;
+  cursor: pointer;
+}
+.app-open::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+}
+.app-open:focus-visible {
+  outline: 0;
+}
+.app-open:focus-visible::after {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+  border-radius: var(--rounded-control);
+}
+.app-row > svg {
+  flex: none;
+  width: 16px;
+  height: 16px;
+  color: var(--text-muted);
+}
+.app-row > .app-act {
+  position: relative;
+  flex: none;
+}
+.app-text .app-you,
+.app-you {
+  color: var(--light);
+}
+.apps-note {
+  margin-top: 12px;
+  font-size: 13.5px;
+  color: var(--text-muted);
+}
+.apps-note :is(button, a) {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+  cursor: pointer;
+}
+.apps-advanced {
+  margin-top: 28px;
+  padding-bottom: 12px;
+}
+.apps-advanced > summary {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 34px;
+  padding-right: 9px;
+  border-radius: var(--rounded-control);
+  color: var(--text-secondary);
+  font-size: 13.5px;
+  cursor: pointer;
+  list-style: none;
+}
+.apps-advanced > summary::-webkit-details-marker {
+  display: none;
+}
+.apps-advanced > summary:hover {
+  color: var(--text);
+}
+.apps-advanced > summary svg {
+  width: 15px;
+  height: 15px;
+}
+.apps-advanced[open] > summary svg {
+  rotate: 90deg;
+}
+
+/* ---------- The amber button ---------- */
+
+.app-again {
+  height: auto;
+  min-height: 34px;
+  padding-block: 7px;
+  border-color: var(--light);
+  color: var(--light);
+  line-height: 1.25;
+  white-space: normal;
+}
+
+/* ---------- The page of a connected app ---------- */
+
+.app-head {
+  display: flex;
+  align-items: flex-start;
+  gap: 14px;
+}
+.app-head-text {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.app-state {
+  margin-top: 4px;
+  font-size: 14.5px;
+  color: var(--text-secondary);
+}
+.app-state b {
+  font-weight: 600;
+}
+.app-slip {
+  margin-top: 16px;
+  padding: 13px 16px;
+  border-radius: var(--rounded-card);
+  background: var(--raised);
+}
+.app-slip .btn {
+  margin-top: 11px;
+}
+.app-acts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 16px;
+}
+.app-section {
+  margin-top: 28px;
+}
+.app-facts {
+  margin: 6px 0 0;
+}
+.app-facts > div {
+  display: grid;
+  grid-template-columns: minmax(0, 200px) minmax(0, 1fr);
+  gap: 2px 16px;
+  padding: 9px 0;
+  border-bottom: 1px solid var(--line);
+  font-size: 14px;
+}
+.app-facts dt {
+  color: var(--text-muted);
+}
+.app-facts dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+.app-facts code {
+  font: 12.5px/1.5 var(--font-code);
+}
+
+/* ---------- In the dialog ---------- */
+
+.app-can {
+  margin: 6px 0 0;
+  padding: 0;
+  list-style: none;
+}
+.app-can li {
+  position: relative;
+  padding: 3px 0 3px 16px;
+}
+.app-can li::before {
+  content: "";
+  position: absolute;
+  top: calc(3px + 0.75em - 2.5px);
+  left: 2px;
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: var(--text-muted);
+}
+.app-why {
+  margin-top: 14px;
+  padding-top: 12px;
+  border-top: 1px solid var(--line);
+}
+.app-setup-command {
+  margin-top: 10px;
+  font-size: 13px;
+  color: var(--text-muted);
+}
+.app-setup-command summary {
+  min-height: 34px;
+  padding-block: 7px;
+  cursor: pointer;
+}
+.app-setup-command code {
+  font: 12.5px/1.5 var(--font-code);
+  overflow-wrap: anywhere;
+}
+/* A link keeps its words whole when the text is larger. */
+.tk-stub a.btn {
+  white-space: normal;
+  line-height: 1.25;
+  text-align: center;
+}
+.tk .tk-acts:has(a.btn) {
+  flex-wrap: wrap;
+}
+
+@media (max-width: 639.98px) {
+  .app-again,
+  .apps-advanced > summary,
+  .app-setup-command summary {
+    min-height: 44px;
+  }
+  .app-setup-command summary {
+    padding-block: 11px;
+  }
+  .apps-note :is(button, a) {
+    display: inline-flex;
+    align-items: center;
+    min-height: 44px;
+  }
+  .app-facts > div {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  /* The button goes under the words instead of squeezing them. */
+  .app-row:has(> .app-act) {
+    flex-wrap: wrap;
+  }
+  .app-row > .app-act {
+    flex-basis: 100%;
+    padding-left: 46px;
+  }
+}
