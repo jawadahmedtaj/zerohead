@@ -59,6 +59,19 @@ impl TelegramStandin {
                     |axum::extract::Path((token, method)): axum::extract::Path<(String, String)>,
                      State(st): State<Arc<Mutex<TgState>>>,
                      Json(body): Json<Value>| async move {
+                        if method == "getUpdates" {
+                            // As Telegram does, it answers when there is news. An empty answer at
+                            // once makes a loop that uses up every port Windows has.
+                            for _ in 0..100 {
+                                {
+                                    let g = st.lock().unwrap();
+                                    if token != g.expected_token || !g.updates.is_empty() {
+                                        break;
+                                    }
+                                }
+                                tokio::time::sleep(Duration::from_millis(10)).await;
+                            }
+                        }
                         let mut g = st.lock().unwrap();
                         if token != g.expected_token {
                             return Json(json!({ "ok": false, "description": "Unauthorized" }));
