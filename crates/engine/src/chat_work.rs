@@ -12,15 +12,15 @@ use zerohead_store::{BotEntryKind, CompanyDb, NewWork, StartedWork, ThreadContro
 
 use crate::bot_chats::Place;
 use crate::chat_context::{thread_cost, thread_state};
-use crate::memory::truncate_chars;
-use crate::prompt::{one_line, quote_memory};
+use crate::prompt::quote_memory;
 use crate::{Engine, EngineError, Result, RunContext, lock};
 
 /// How often a card is told what its run does, at most.
 const STEP_EVERY_MS: i64 = 10_000;
 /// How much of what a reply wrote before its time ran out the task is given.
 const SO_FAR_CHARS: usize = 12_000;
-const TITLE_CHARS: usize = 80;
+/// The task's name is shown in Tasks and in other places. What the owner wrote is not.
+const GO_ON_TITLE: &str = "Go on with a reply";
 
 /// What a bot asks for with `start_thread` or `start_work`.
 #[derive(Debug, Clone, Default)]
@@ -273,8 +273,8 @@ impl Engine {
                 "This reply cannot go on as a task now. Look at the chat again.".into(),
             ));
         };
-        let (title, brief) = self.unfinished(company_id, &db, &run)?;
-        if let Some(made) = db.continue_as_work(&run, &title, &brief)? {
+        let brief = self.unfinished(company_id, &db, &run)?;
+        if let Some(made) = db.continue_as_work(&run, GO_ON_TITLE, &brief)? {
             self.publish(company_id, Event::TaskCreated { task: made.task });
             self.announce_changed_chats(company_id, &db);
             self.inner.wake_scheduler.notify_one();
@@ -283,12 +283,7 @@ impl Engine {
     }
 
     /// What a reply was asked and what it wrote before its time ran out, as a task.
-    fn unfinished(
-        &self,
-        company_id: &CompanyId,
-        db: &CompanyDb,
-        run: &RunId,
-    ) -> Result<(String, String)> {
+    fn unfinished(&self, company_id: &CompanyId, db: &CompanyDb, run: &RunId) -> Result<String> {
         let read = db.chat_for_run(run)?;
         let mut brief = "The owner asked for this in your chat, and your reply ran out of its ten \
                          minutes. Do the work here and answer with the result, which goes back to \
@@ -325,14 +320,7 @@ impl Engine {
                 quote_memory(&kept)
             );
         }
-        let first = read
-            .inputs
-            .iter()
-            .find(|line| line.entry.kind == BotEntryKind::Owner)
-            .map(|line| one_line(&line.text))
-            .filter(|line| !line.is_empty())
-            .unwrap_or_else(|| "Go on with the reply".to_owned());
-        Ok((truncate_chars(&first, TITLE_CHARS), brief))
+        Ok(brief)
     }
 
     /// Tells the apps which conversations changed with something else, such as the end of a run.

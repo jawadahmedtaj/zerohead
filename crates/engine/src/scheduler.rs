@@ -732,6 +732,22 @@ impl Engine {
                     step_told: 0,
                 },
             );
+            // A stop between the admission and the line above found no run to cancel. One from here
+            // on does. Nothing was prepared yet, so this costs nothing.
+            let called_off = match db.is_called_off(&context.run_id) {
+                Ok(false) => None,
+                Ok(true) => Some(RunFinish {
+                    status: RunStatus::Cancelled,
+                    exit_code: None,
+                    error: Some("cancelled".into()),
+                    result_text: None,
+                }),
+                Err(error) => Some(failed(error.to_string())),
+            };
+            if let Some(finish) = called_off {
+                self.finish(&context, &target, db, finish, false, false)?;
+                continue;
+            }
             // Without an answer the run could write a thread's words where the whole bot reads them.
             let known =
                 crate::bot_files::RunThread::of_run(db, &context.run_id).and_then(|thread| {
@@ -1871,8 +1887,10 @@ impl Engine {
                     }
                 }
                 // Same-wakeup handoff ONLY when 0 tool calls succeeded and another untried target is
-                // available right now (`plan/32` §2).
+                // available right now (`plan/32` §2). A thread it started is there also when the
+                // tool failed before it could say so.
                 if !had_successful_tool
+                    && !db.has_handed_off(&context.run_id).unwrap_or(true)
                     && let Ok(agent) = db.get_agent(&context.agent_id)
                     && let Ok(attempted) = db.wakeup_attempted_for_run(&context.run_id)
                     && matches!(

@@ -147,11 +147,18 @@ fn told_in_chat(state: &AppState, company: &CompanyId, run: &Run) -> bool {
 
 fn notice_for(state: &AppState, company: &CompanyId, event: &Event) -> Option<Notice> {
     match event {
-        Event::ApprovalRequested { approval } => Some(Notice {
-            title: "Approval needed".into(),
-            body: approval.title.clone(),
-            navigate: format!("/approvals/{}", approval.id),
-        }),
+        Event::ApprovalRequested { approval } => {
+            let in_chat = state.store.company(company).ok().and_then(|db| {
+                let agent = db.get_agent(&approval.agent_id).ok()?;
+                let (task, run) = (approval.task_id.as_ref(), Some(&approval.run_id));
+                crate::live::asked_in_chat(&db, &agent.name, task, run, Some(&approval.id))
+            });
+            Some(Notice {
+                title: "Approval needed".into(),
+                body: in_chat.map_or_else(|| approval.title.clone(), |(body, _)| body),
+                navigate: format!("/approvals/{}", approval.id),
+            })
+        }
         // A summary that failed takes nothing from the owner. Its chat shows it.
         Event::RunFinished { run } if run.purpose == Some(Purpose::Summary) => None,
         Event::RunFinished { run } if told_in_chat(state, company, run) => None,

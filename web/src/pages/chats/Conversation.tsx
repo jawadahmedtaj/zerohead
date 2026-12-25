@@ -148,6 +148,7 @@ export function Conversation(props: ConversationProps) {
 
   // ---- What is drawn ----
 
+  // Only of this chat: an entry of another one can have the same number.
   const [whole, setWhole] = useState<ReadonlyMap<number, string>>(() => new Map());
   const threads = useMemo(() => new Map(bot.threads.map((thread) => [thread.task_id, thread])), [bot.threads]);
   const model = useBotModel(agent, chat?.model);
@@ -338,7 +339,7 @@ export function Conversation(props: ConversationProps) {
 
   /** All the words of an entry, also when only its start is here. */
   const wordsOf = async (entry: BotEntry): Promise<string> => {
-    const known = whole.get(entry.seq);
+    const known = entry.task_id === taskId ? whole.get(entry.seq) : undefined;
     if (known !== undefined || !entry.more) return known ?? entry.text ?? "";
     return entryText.mutateAsync({ company_id: companyId, task_id: entry.task_id, seq: entry.seq });
   };
@@ -356,21 +357,21 @@ export function Conversation(props: ConversationProps) {
   const bring = (from: TaskId, seq?: number) =>
     act(async () => {
       let list = from === taskId ? (wire ?? []) : [];
-      let last = chat?.last_seq;
+      let now = chat;
       if (from !== taskId || page.data?.has_after) {
         const newestPage = await client.rpc("bot_chats.entries", { company_id: companyId, task_id: from, limit: PAGE });
         list = newestPage.entries;
-        last = newestPage.chat.last_seq;
+        now = newestPage.chat;
       }
       const entry =
-        seq !== undefined ? wire?.find((one) => one.seq === seq) : list.findLast(isAnswer);
-      const work = from === taskId ? chat?.work : threads.get(from)?.work;
+        seq !== undefined ? wire?.find((one) => one.seq === seq) : list.findLast((one) => isAnswer(one) && one.generation === now?.generation);
+      const work = now?.work;
       setOpen({
         what: "bring",
         task_id: from,
         text: entry ? await wordsOf(entry) : "",
         key: newChatKey(),
-        seen: last,
+        seen: now?.last_seq,
         ...(work?.held && work.id ? { result_id: work.id } : {}),
       });
     }, "The answer could not be loaded.");

@@ -439,6 +439,8 @@ fn the_owner_can_end_reassign_and_open_the_work_again() {
     let last = c.entries(&c.main).pop().unwrap();
     assert_eq!(last.kind, BotEntryKind::Note);
     assert!(last.text.unwrap().ends_with("was opened again."));
+    let again = Some(made[1].task.id.clone());
+    assert!(!c.waiting().contains(&again), "a line, and nobody is woken");
     set(&made[1].task.id, status(TaskStatus::Done));
     assert!(!c.waiting().contains(&Some(c.main.clone())));
 }
@@ -764,4 +766,240 @@ fn a_thread_of_the_owner_has_a_card_and_returns_nothing() {
     assert!(c.waiting().is_empty());
     assert_eq!(kinds(&c.db, &c.main), [BotEntryKind::Work]);
     assert!(c.db.work_of_thread(&made).unwrap().is_none());
+}
+
+fn set(c: &Company, task: &TaskId, status: TaskStatus) {
+    let patch = TaskPatch {
+        status: Some(status),
+        ..TaskPatch::default()
+    };
+    c.db.update_task_with_side_effects(task, patch, &Actor::User)
+        .unwrap();
+}
+
+#[test]
+fn opened_and_closed_again_without_a_run_is_a_new_try_without_words() {
+    let c = company();
+    let party = c.threads(&["Party"]).remove(0);
+    c.run(&party.task.id, DONE, "Booked");
+    let first = c.work(&party).id.unwrap();
+    set(&c, &party.task.id, TaskStatus::Todo);
+    assert_eq!(c.work(&party).ended, None);
+    set(&c, &party.task.id, TaskStatus::Done);
+    let again = c.work(&party);
+    assert!(again.held && again.answer.is_none());
+    assert_ne!(again.id.as_ref(), Some(&first));
+    conflict(c.db.dismiss_result(&first));
+    let results = kinds(&c.db, thread(&party));
+    let results = results.iter().filter(|kind| **kind == BotEntryKind::Result);
+    assert_eq!(results.count(), 2);
+
+    // Once more, and this time it is done again: only the new words count.
+    set(&c, &party.task.id, TaskStatus::Todo);
+    c.run(&party.task.id, DONE, "Another room");
+    let conn = c.db.conn();
+    let words: String = conn
+        .query_row(
+            "SELECT r.result_text FROM handoffs h JOIN runs r ON r.id = h.result_run_id
+             WHERE h.state = 'held'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(words, "Another room");
+}
+
+#[test]
+fn an_agent_that_opens_a_task_again_ends_nothing() {
+    let c = company();
+    let party = c.threads(&["Party"]).remove(0);
+    c.run(&party.task.id, DONE, "Booked");
+    let patch = TaskPatch {
+        status: Some(TaskStatus::Todo),
+        ..TaskPatch::default()
+    };
+    let by = Actor::Agent(c.ada.clone());
+    c.db.update_task_with_side_effects(&party.task.id, patch, &by)
+        .unwrap();
+    assert!(c.waiting().is_empty(), "it woke nobody");
+    c.db.sweep_work(now_ms()).unwrap();
+    assert_eq!(c.work(&party).ended, None);
+}
+
+#[test]
+fn the_words_of_an_earlier_run_are_no_result_when_the_last_one_failed() {
+    let c = company();
+    let party = c.threads(&["Party"]).remove(0);
+    let first = start(&c.db, &party.task.id);
+    set(&c, &party.task.id, TaskStatus::InReview);
+    c.end(&first, DONE, "A draft");
+    assert_eq!(c.work(&party).ended, None);
+    c.db.request_owner_run(&c.ada, Some(&party.task.id))
+        .unwrap();
+    let last = start(&c.db, &party.task.id);
+    set(&c, &party.task.id, TaskStatus::Done);
+    c.end(&last, FAILED, "");
+    let done = c.work(&party);
+    assert_eq!(done.ended, Some(WorkEnd::Done));
+    assert_eq!(done.answer, None);
+}
+
+#[test]
+fn a_thread_that_started_fresh_gets_only_a_line_about_its_old_work() {
+    let c = company();
+    c.sql("INSERT INTO bots (agent_id, threads_return) SELECT id, 'always' FROM agents");
+    let party = c.threads(&["Party"]).remove(0);
+    c.db.start_chat_fresh(thread(&party), 1, "fresh").unwrap();
+    c.run(&party.task.id, DONE, "The secret is zebra");
+    let entries = c.entries(thread(&party));
+    assert_eq!(entries.last().unwrap().text.as_deref(), Some(FORGOTTEN));
+    assert!(entries.iter().all(|e| e.kind != BotEntryKind::Result));
+    let main = kinds(&c.db, &c.main);
+    assert!(!main.contains(&BotEntryKind::Brought), "not by itself");
+    assert!(c.waiting().is_empty());
+    assert!(c.work(&party).held, "the main chat still waits for him");
+}
+
+#[test]
+fn a_hand_off_that_cannot_be_settled_keeps_no_run_and_no_task_open() {
+    let c = company();
+    let made = c.threads(&["Party", "Print"]);
+    c.sql(
+        "CREATE TRIGGER broken BEFORE INSERT ON bot_chat_entries
+         WHEN NEW.kind = 'result' BEGIN SELECT RAISE(ABORT, 'broken'); END",
+    );
+    let run = c.run(&made[0].task.id, DONE, "Booked");
+    set(&c, &made[1].task.id, TaskStatus::Done);
+    assert_eq!(c.db.get_run(&run).unwrap().status, DONE);
+    for one in &made {
+        let task = c.db.get_task(&one.task.id).unwrap();
+        assert_eq!(task.status, TaskStatus::Done);
+        assert_eq!(c.work(one).ended, None, "nothing half done");
+    }
+    assert!(c.db.sweep_work(now_ms()).is_err(), "it is said");
+    c.sql("DROP TRIGGER broken");
+    c.db.sweep_work(now_ms()).unwrap();
+    assert_eq!(c.work(&made[0]).answer, Some(WorkAnswer::Ready));
+    assert!(c.work(&made[1]).held);
+}
+
+#[test]
+fn a_pass_reads_only_work_that_is_over_and_not_all_of_it_at_once() {
+    let c = company();
+    let made = c.threads(&["A", "B", "C"]);
+    let found = |most| due(&c.db.conn(), most).unwrap().0.len();
+    assert_eq!(found(-1), 0, "all of it still waits for its turn");
+    let run = start(&c.db, &made[0].task.id);
+    ask(&c.db, &run, &c.ada, Some(&made[0].task.id));
+    c.end(&run, DONE, "Asked");
+    assert_eq!(found(-1), 0, "nor what waits for the owner");
+    c.sql("UPDATE tasks SET status = 'done' WHERE id IN (SELECT task_id FROM handoffs)");
+    assert_eq!((found(2), found(-1)), (2, 3));
+    c.db.sweep_work(now_ms()).unwrap();
+    assert_eq!(found(-1), 0);
+}
+
+#[test]
+fn stopped_work_also_closes_what_its_runs_asked_for_without_a_task() {
+    let c = company();
+    let made = c.threads(&["Party", "Print"]);
+    let run = start(&c.db, &made[0].task.id);
+    // As a request to hire: it names no task, and its decision wakes the bot itself.
+    let open = ask(&c.db, &run, &c.ada, None);
+    let given = ask(&c.db, &run, &c.ada, None);
+    c.db.decide_approval(&given.id, ApprovalDecision::Approved, None, "user", None)
+        .unwrap();
+    assert!(c.waiting().contains(&None));
+    let other = start(&c.db, &made[1].task.id);
+    let kept = ask(&c.db, &other, &c.ada, None);
+
+    let ended = c.db.stop_work(&c.work(&made[0]).id.unwrap()).unwrap();
+    assert!(ended.approvals.iter().any(|a| a.id == open.id));
+    let status = |id| c.db.get_approval(id).unwrap().status;
+    assert_eq!(status(&open.id), zerohead_core::ApprovalStatus::Rejected);
+    assert_eq!(status(&kept.id), zerohead_core::ApprovalStatus::Pending);
+    assert!(!c.waiting().contains(&None), "nothing of it goes on");
+}
+
+fn out_of_time(c: &Company) -> (RunId, i64) {
+    c.say(&c.main, "Read all of it");
+    let run = start(&c.db, &c.main);
+    c.sql(&format!("UPDATE runs SET time_limit_ms = {TALK_LIMIT_MS}"));
+    c.end(&run, RunStatus::TimedOut, "");
+    let seq = c.db.retry_seq(&c.main).unwrap().unwrap();
+    (run, seq)
+}
+
+#[test]
+fn a_reply_is_tried_again_or_goes_on_as_work_and_never_both() {
+    let c = company();
+    let (run, seq) = out_of_time(&c);
+    assert!(c.db.retry_reply(&c.main, seq, "press").unwrap());
+    conflict(c.db.continue_as_work(&run, "Go on", "Brief"));
+    assert_eq!(c.db.reply_out_of_time(&c.main, seq).unwrap(), None);
+    assert_eq!(c.waiting(), [Some(c.main.clone())]);
+
+    let c = company();
+    let (run, seq) = out_of_time(&c);
+    let task = c.db.continue_as_work(&run, "Go on", "Brief").unwrap();
+    conflict(c.db.retry_reply(&c.main, seq, "press"));
+    assert_eq!(c.waiting(), [Some(task.unwrap().task.id)]);
+}
+
+#[test]
+fn a_reply_that_started_something_is_not_given_to_another_tool() {
+    let c = company();
+    c.say(&c.main, "Plan the party");
+    let run = start(&c.db, &c.main);
+    // The call is stored, and the tool fails before it says that it made one.
+    let party = c.db.start_thread(&run, &work("Party", "Book a room."));
+    let party = party.unwrap().unwrap();
+    assert!(c.db.has_handed_off(&run).unwrap());
+    c.db.finish_run_with_requeue(&run, finish(FAILED, ""), true)
+        .unwrap();
+    assert_eq!(c.waiting(), [Some(party.task.id.clone())]);
+
+    // The owner can ask for it again. What is on its way is not started a second time.
+    let seq = c.db.retry_seq(&c.main).unwrap().unwrap();
+    c.db.retry_reply(&c.main, seq, "press").unwrap();
+    let again = start(&c.db, &c.main);
+    conflict(c.db.start_thread(&again, &work("Party", "Book a room.")));
+    c.db.start_thread(&again, &work("Cake", "Order one."))
+        .unwrap()
+        .unwrap();
+    c.end(&again, DONE, "Both are on their way");
+
+    // A message to a thread counts too, and a reply that did nothing is tried elsewhere.
+    c.say(&c.main, "Tell it to hurry");
+    let run = start(&c.db, &c.main);
+    assert!(!c.db.has_handed_off(&run).unwrap());
+    let number = party.thread.as_ref().unwrap().number;
+    c.db.control_thread(&run, number, &ThreadControl::Send("Hurry."))
+        .unwrap()
+        .unwrap();
+    assert!(c.db.has_handed_off(&run).unwrap());
+    c.end(&run, DONE, "Told");
+    c.say(&c.main, "Thanks");
+    let run = start(&c.db, &c.main);
+    c.db.finish_run_with_requeue(&run, finish(FAILED, ""), true)
+        .unwrap();
+    assert!(c.waiting().contains(&Some(c.main.clone())));
+}
+
+#[test]
+fn work_given_to_another_agent_is_opened_again_as_any_task() {
+    let c = company();
+    let party = c.threads(&["Party"]).remove(0);
+    let bo = c.db.create_agent(new_agent("Bo", None)).unwrap().id;
+    let patch = TaskPatch {
+        assignee_agent_id: Some(Some(bo)),
+        ..TaskPatch::default()
+    };
+    c.db.update_task_with_side_effects(&party.task.id, patch, &Actor::User)
+        .unwrap();
+    c.db.dismiss_result(&c.work(&party).id.unwrap()).unwrap();
+    c.run(&party.task.id, DONE, "Booked");
+    assert!(c.waiting().is_empty());
+    set(&c, &party.task.id, TaskStatus::Todo);
+    assert_eq!(c.waiting(), [Some(party.task.id.clone())]);
 }
