@@ -35,6 +35,7 @@ import {
   type AdapterKind,
   type Agent,
   type AgentId,
+  type Approval,
   type BotEntry,
   type BotOpenWork,
   type BotWait,
@@ -826,6 +827,7 @@ export function Conversation(props: ConversationProps) {
             ? (entry, main, plain) => (
                 <ChatRequest
                   request={entry}
+                  known={bySeq.get(entry.seq)?.approval}
                   item={needAsks.find(({ item }) => (item.approval_id ?? item.id) === entry.id)}
                   plain={plain}
                   companyId={companyId}
@@ -1021,15 +1023,16 @@ export function Conversation(props: ConversationProps) {
 /** A request with everything that is known of it. `item`: another bot asks it. */
 function ChatRequest({
   request,
+  known,
   item,
   plain,
   ...rest
-}: { request: EntryOf<"request">; item?: NeedAsk; plain: ReactNode } & AskedRequestProps) {
+}: { request: EntryOf<"request">; known?: Approval; item?: NeedAsk; plain: ReactNode } & AskedRequestProps) {
   if (item) return <NeedOf {...rest} item={item.item} bot={item.bot} />;
   const { request: what } = request;
   // The mapper gives a new place to one that was just settled.
   if (what.type !== "approval") return null;
-  return <ApprovalCard {...rest} id={request.id} title={what.title} plain={plain} />;
+  return <ApprovalCard {...rest} id={request.id} title={what.title} known={known} plain={plain} />;
 }
 
 const HEAD_WORDS = {

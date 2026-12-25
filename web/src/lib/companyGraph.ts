@@ -1,6 +1,6 @@
 import type { Agent, Approval, Company, Project, Run, Task, Team } from "../api/types";
 import type { AgentLine } from "./agentsState";
-import { isOpenTask, latestRunsByTask, taskState, type StateTone } from "./tasks";
+import { askedFor, canChat, isOpenTask, latestRunsByTask, taskState, type StateTone } from "./tasks";
 import { onTheirOwn, roleWords } from "./team";
 import { teamOutline } from "./teams";
 
@@ -81,6 +81,8 @@ export interface GraphNode {
   missing: Partial<Record<LinkKind, number>>;
   /** Plain facts that are not links, for the details. */
   notes: string[];
+  /** The agent that asked another one for this task, and whether it has a chat. */
+  askedBy: { id: string; name: string; chat: boolean } | null;
   updatedAt: number;
 }
 
@@ -117,6 +119,8 @@ export interface CompanyGraphInput {
   projects: readonly Pick<Project, "id" | "name">[] | undefined;
   tasks: readonly Task[] | undefined;
   attachmentsKnown: boolean;
+  /** Whether its bots ask each other (API level 77), so a task says who asked. */
+  asksKnown?: boolean;
   /** Whether the computer has teams at all (API level 19). Below it, no agent is said to be in none. */
   teamsKnown: boolean;
   lines: ReadonlyMap<string, AgentLine>;
@@ -199,6 +203,7 @@ export function buildCompanyGraph(input: CompanyGraphInput): CompanyGraph {
       independent: false,
       missing: {},
       notes: [],
+      askedBy: null,
       updatedAt: 0,
       ...node,
     };
@@ -294,6 +299,7 @@ export function buildCompanyGraph(input: CompanyGraphInput): CompanyGraph {
             ? "team"
             : "missing"
         : "none";
+    const by = input.asksKnown ? askedFor(task, agentById) : null;
     const asked = task.asked_agent_id ? agentById.get(task.asked_agent_id) : undefined;
     add({
       kind: "task",
@@ -307,6 +313,7 @@ export function buildCompanyGraph(input: CompanyGraphInput): CompanyGraph {
       blocked: task.status === "blocked",
       open: isOpenTask(task),
       notes: asked ? [`${asked.name} was asked to pick who does this. It is not assigned to ${asked.name}.`] : [],
+      askedBy: by ? { id: by.id, name: by.name, chat: canChat(by) } : null,
       updatedAt: task.updated_at,
     });
   }

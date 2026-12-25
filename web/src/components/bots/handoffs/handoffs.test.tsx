@@ -318,6 +318,43 @@ describe("a step outside in work for another bot", () => {
     expect(names()).toEqual([]);
   });
 
+  it("cannot be approved while its words are on the way or could not be loaded", async () => {
+    const onApprove = vi.fn();
+    const onRetry = vi.fn();
+    const { rerender } = render(<OutsideActionCard action={{ ...OUTSIDE, sends: [], content: { state: "loading" } }} now={NOW} onApprove={onApprove} />);
+    expect(screen.getByRole("status")).toHaveTextContent("Loading what would be sent…");
+    await userEvent.click(screen.getByRole("button", { name: "Approve" }));
+    rerender(<OutsideActionCard action={{ ...OUTSIDE, sends: [], content: { state: "failed", onRetry } }} now={NOW} onApprove={onApprove} />);
+    expect(screen.getByRole("alert")).toHaveTextContent("What would be sent could not be loaded, so you can’t approve it yet.");
+    await userEvent.click(screen.getByRole("button", { name: "Approve" }));
+    expect(onApprove).not.toHaveBeenCalled();
+    await userEvent.click(screen.getByRole("button", { name: "Try again" }));
+    expect(onRetry).toHaveBeenCalledTimes(1);
+    rerender(<OutsideActionCard action={{ ...OUTSIDE, content: { state: "ready" } }} now={NOW} onApprove={onApprove} />);
+    await userEvent.click(screen.getByRole("button", { name: "Approve" }));
+    expect(onApprove).toHaveBeenCalledTimes(1);
+  });
+
+  it("says that a text goes on, and opens the rest once", async () => {
+    const onShow = vi.fn();
+    const more = { chars: 12_345, busy: false, failed: false, onShow };
+    const { rerender } = render(<OutsideActionCard action={{ ...OUTSIDE, content: { state: "ready", more } }} now={NOW} onApprove={() => {}} />);
+    expect(screen.getByText("This is the beginning, word for word.")).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "Show all of it, 12,345 characters" }));
+    expect(onShow).toHaveBeenCalledTimes(1);
+    rerender(<OutsideActionCard action={{ ...OUTSIDE, content: { state: "ready", more: { ...more, busy: true } } }} now={NOW} onApprove={() => {}} />);
+    await userEvent.click(screen.getByRole("button", { name: "Loading all of it…" }));
+    expect(onShow).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    [{ ...OUTSIDE, hidden: true }, "A stored sign-in was taken out here. Everything else is word for word."],
+    [{ ...OUTSIDE, sends: [] }, "No words are sent with it."],
+  ])("does not promise more than is there", (action, words) => {
+    render(<OutsideActionCard action={action} now={NOW} onApprove={() => {}} />);
+    expect(screen.getByText(words)).toBeInTheDocument();
+  });
+
   it.each([
     [{ answer: "rejected" as const, where: "Telegram" }, "You said no to this in Telegram."],
     [{ answer: "ended" as const }, "The work ended, so this was not sent."],

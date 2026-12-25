@@ -10,6 +10,7 @@ import {
   type CompanyGraph,
   type GraphNode,
 } from "../../lib/companyGraph";
+import { chatPath } from "../../lib/botChats/address";
 import { nodeTitle } from "./GraphCanvas";
 
 /** Links listed for each relation before "Show all". */
@@ -78,6 +79,16 @@ export function GraphDetails({ graph, node, onSelect, onClose, fold, onShowWork 
           {note}
         </p>
       ))}
+      {node.askedBy ? (
+        <p className="graph-fact">
+          {node.askedBy.name} asked for this.{" "}
+          {node.askedBy.chat ? (
+            <Link to={chatPath({ agentId: node.askedBy.id })} className="underline underline-offset-2">
+              Open the chat with {node.askedBy.name}
+            </Link>
+          ) : null}
+        </p>
+      ) : null}
       {missing.map((words) => (
         <p key={words} className="graph-fact">
           {words}

@@ -136,7 +136,7 @@ function Detail({ view, now, onAct, link, needs, sentFiles, resultFiles, task, b
         </p>
       </Section>
 
-      {needs ? <Section title={`What ${bot} needs from you`}>{needs}</Section> : null}
+      {needs ? <Section title={view.state === "asking" ? `What ${asker} asks you` : `What ${bot} needs from you`}>{needs}</Section> : null}
       {sent ? (
         <Section title={line.live ? `What ${bot} did so far` : `What ${bot} did`}>
           <Work story={story} now={now} base={base} folded={!line.live && Boolean(result)} />

@@ -2,7 +2,7 @@ import { useMemo, type ReactNode } from "react";
 import { useApproval, useApprovals, useBrowserSessions, useInbox } from "../../api/hooks";
 import { useApi } from "../../api/provider";
 import { hasManagedBrowser } from "../../api/serverInfo";
-import type { Agent, AgentId, BotAsk, CompanyId, InboxItem } from "../../api/types";
+import type { Agent, AgentId, Approval, BotAsk, CompanyId, InboxItem } from "../../api/types";
 import { GoTo as GoLink } from "../../components/bots/GoTo";
 import { StateDot } from "../../components/bots/ThreadCards";
 import { AskedOutsideCard, askedLine } from "../../components/handoffs/AskedOutside";
@@ -32,13 +32,19 @@ export interface AskedRequestProps {
 }
 
 /** An approval in a chat. `plain` is today's card, for one that is about nothing of this. */
-export function ApprovalCard({ id, title, plain, ...props }: AskedRequestProps & { id: string; title: string; plain?: ReactNode }) {
+export function ApprovalCard({
+  id,
+  title,
+  known,
+  plain,
+  ...props
+}: AskedRequestProps & { id: string; title: string; /** As the entry of the chat has it. */ known?: Approval; plain?: ReactNode }) {
   const { companyId, names, agentsById, now, main, go, onApprove } = props;
   const list = useApprovals(companyId, "pending");
   const pending = list.data?.find((one) => one.id === id);
-  const alone = !pending && !list.isPending;
+  const alone = !pending && !known && !list.isPending;
   const query = useApproval(alone ? companyId : null, alone ? id : null);
-  const approval = pending ?? query.data;
+  const approval = pending ?? known ?? query.data;
   const look = linkTo(go, `/approvals/${id}`);
   if (!approval) {
     // Until it is known what it asks, there is nothing to approve here.

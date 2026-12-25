@@ -29,6 +29,28 @@ const everything = (graph: CompanyGraph, extra: Partial<GraphFilters> = {}): Gra
 const groupsOf = (graph: CompanyGraph, filters: GraphFilters) =>
   Object.fromEntries(viewGraph(graph, filters).groups.map((g) => [g.key, g.ids]));
 
+describe("a task one agent gave another", () => {
+  const input = {
+    agents: [agentOf("cora"), agentOf("dee"), agentOf("pat", { adapter: "process" })],
+    tasks: [
+      taskOf("asked", { assignee_agent_id: "dee", created_by: "agent:cora" }),
+      taskOf("own", { assignee_agent_id: "dee", created_by: "agent:dee" }),
+      taskOf("mine", { assignee_agent_id: "dee", created_by: "user" }),
+      taskOf("program", { assignee_agent_id: "dee", created_by: "agent:pat" }),
+    ],
+  };
+  it("says who asked, and which of them can be written to", () => {
+    const graph = graphOf({ ...input, asksKnown: true });
+    expect(get(graph, "task:asked").askedBy).toEqual({ id: "cora", name: get(graph, "agent:cora").name, chat: true });
+    expect(get(graph, "task:own").askedBy).toBeNull();
+    expect(get(graph, "task:mine").askedBy).toBeNull();
+    expect(get(graph, "task:program").askedBy).toMatchObject({ id: "pat", chat: false });
+  });
+  it("says nothing for an older computer", () => {
+    expect(get(graphOf(input), "task:asked").askedBy).toBeNull();
+  });
+});
+
 describe("every node and link", () => {
   it("makes one node per record, and only the links the records name", () => {
     const graph = graphOf({
