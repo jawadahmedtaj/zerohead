@@ -385,7 +385,8 @@ pub(super) fn run_state(run: &Run) -> Value {
         "agent_id": run.agent_id,
         "task_id": run.task_id,
         "status": run.status,
-        "note": ELSEWHERE,
+        "note": "You see the state of this run here and nothing that was said in it. The owner \
+                 reads it.",
     })
 }
 

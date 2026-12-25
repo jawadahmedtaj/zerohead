@@ -482,11 +482,10 @@ async fn no_tool_gives_the_words_of_a_low_trust_bot_to_the_one_that_asked() {
             Ok(said) => said.to_string(),
             Err(said) => said,
         };
-        assert!(
-            !said.contains("ostriches all") && !said.contains(words),
-            "{tool}: {said}"
-        );
+        assert!(!said.contains(words), "{tool}: {said}");
     }
+    let below = w.tool(&hers.token, "task_list_below", json!({}));
+    assert!(below.await.unwrap().to_string().contains("Read it"));
     let state = json!({"task_id": task});
     let state = w.tool(&hers.token, "task_get", state).await.unwrap();
     assert_eq!(state["task"]["title"], "Read it");
