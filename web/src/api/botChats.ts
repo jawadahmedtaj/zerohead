@@ -105,7 +105,7 @@ export function joinPages(known: BotEntriesPage | undefined, page: BotEntriesPag
   const last = page.entries.at(-1);
   const from = known?.entries[0];
   const to = known?.entries.at(-1);
-  if (!known || !from || !to || !first || !last || first.seq > to.seq + 1 || last.seq < from.seq - 1) return page;
+  if (!known || !from || !to || !first || !last || (!page.has_before && first.kind === "reset") || first.seq > to.seq + 1 || last.seq < from.seq - 1) return page;
   const newer = page.revision >= known.revision ? page : known;
   return {
     chat: newer.chat,
@@ -123,7 +123,7 @@ async function readNewest(client: Client, queryClient: QueryClient, companyId: C
   let page = await client.rpc("bot_chats.entries", { ...params, limit: PAGE });
   const known = queryClient.getQueryData<BotEntriesPage>(key);
   const to = known?.entries.at(-1);
-  if (!known || !to) return page;
+  if (!known || !to || (!page.has_before && page.entries[0]?.kind === "reset")) return page;
   if (known.has_after) {
     const overlap = page.entries.filter((entry) => entry.seq <= to.seq);
     return { ...known, chat: page.chat, revision: page.revision, entries: mergeEntries(known.entries, overlap) };

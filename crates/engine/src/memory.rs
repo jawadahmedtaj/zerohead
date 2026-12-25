@@ -653,7 +653,8 @@ impl Engine {
                 .meta
                 .surfaces
                 .iter()
-                .any(|s| s == "all" || s == required_surface);
+                .any(|s| s == "all" || s == required_surface || (s == "chat" && required_surface == "assistants"
+                    && task.kind == TaskKind::Chat && db.bot_chats_on().unwrap_or(false)));
         if !surface_ok {
             return None;
         }

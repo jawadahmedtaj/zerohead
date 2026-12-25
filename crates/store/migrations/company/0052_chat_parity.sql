@@ -33,3 +33,9 @@ WHEN OLD.starting_words IS NOT NULL AND (NEW.deleted_at IS NOT NULL OR NEW.conte
 BEGIN
     UPDATE bot_chats SET starting_words = NULL WHERE task_id = NEW.task_id;
 END;
+
+-- Keep only safe storage names until the unlink succeeds, including across a restart.
+CREATE TABLE chat_file_removals (
+    kind TEXT NOT NULL, name TEXT NOT NULL,
+    PRIMARY KEY(kind,name)
+) WITHOUT ROWID;

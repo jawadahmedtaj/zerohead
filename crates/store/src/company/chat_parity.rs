@@ -73,3 +73,76 @@ impl CompanyDb {
 pub(super) fn reference(conn:&rusqlite::Connection, id:&TaskId) -> Result<Option<String>> {
     Ok(conn.query_row("SELECT starting_words FROM bot_chats WHERE task_id = ?",[id.as_str()], |r|r.get(0))?)
 }
+
+impl CompanyDb {
+    /// End the epoch before cancellation. A late send or a second confirmation
+    /// invalidates the snapshot, so new messages are never swept up.
+    pub fn stop_for_clear(&self, id:&TaskId, generation:i64) -> Result<(BotChat,super::EndedWork)> {
+        self.chat_tx(|tx,now| {
+            if chat_in(tx,id)?.generation != generation {
+                return Err(StoreError::Conflict("This chat changed. Check it again first.".into()));
+            }
+            let ended = super::bot_chats::end_epoch_in(tx,id,super::bot_chats::End::Close("The owner cleared this chat."),true,now)?;
+            Ok((chat_in(tx,id)?,ended))
+        })
+    }
+
+    pub fn clear_messages(&self, before:&BotChat) -> Result<Vec<zerohead_core::AttachmentId>> {
+        use super::bot_chats::{NewEntry,append_in};
+        self.chat_tx(|tx,now| {
+            let chat = &before.task_id;
+            let current = chat_in(tx,chat)?;
+            let id = chat.as_str();
+            if current.epoch != before.epoch || current.generation != before.generation || current.last_seq != before.last_seq
+                || tx.query_row("SELECT EXISTS(SELECT 1 FROM runs WHERE task_id=? AND status IN ('queued','running'))",[id],|row|row.get::<_,bool>(0))? {
+                return Err(StoreError::Conflict("This chat changed. Check it again before deleting messages.".into()));
+            }
+            let ids = tx.prepare("SELECT id FROM attachments WHERE task_id=?")?
+                .query_map([id], |row|get_id(row,"id"))?.collect::<rusqlite::Result<Vec<_>>>()?;
+            tx.execute("INSERT OR IGNORE INTO chat_file_removals SELECT kind,file_name FROM attachments a
+                WHERE task_id=?1 AND file_name IS NOT NULL AND NOT EXISTS(
+                    SELECT 1 FROM attachments b WHERE b.task_id<>?1 AND b.file_name=a.file_name)", [id])?;
+            tx.execute("INSERT OR IGNORE INTO chat_file_removals SELECT 'log',id FROM runs WHERE task_id=?",[id])?;
+            for sql in [
+                "DELETE FROM attachments WHERE task_id=?1",
+                "DELETE FROM bot_chat_entries WHERE chat_task_id=?1",
+                "DELETE FROM bot_chat_sends WHERE task_id=?1 AND seq>0",
+                "DELETE FROM chat_summaries WHERE chat_task_id=?1",
+                "DELETE FROM ui_blocks WHERE coalesce(assistant_thread_id,task_id)=?1 OR run_id IN (SELECT id FROM runs WHERE task_id=?1)",
+                "DELETE FROM inbox_items WHERE task_id=?1 OR run_id IN (SELECT id FROM runs WHERE task_id=?1)",
+                "DELETE FROM task_comments WHERE task_id=?1",
+                "UPDATE run_feedback SET note='' WHERE run_id IN (SELECT id FROM runs WHERE task_id=?1)",
+                "UPDATE activity SET details='{}' WHERE (entity_type='task' AND entity_id=?1)
+                  OR (entity_type='run' AND entity_id IN (SELECT id FROM runs WHERE task_id=?1))
+                  OR (entity_type='approval' AND entity_id IN (SELECT id FROM approvals WHERE task_id=?1 OR run_id IN (SELECT id FROM runs WHERE task_id=?1)))",
+                "UPDATE approvals SET title='Cleared chat', details='', reason=NULL, external=NULL,
+                  hire=NULL, delete_agent=NULL WHERE status!='pending' AND (task_id=?1 OR run_id IN (SELECT id FROM runs WHERE task_id=?1))",
+                "UPDATE runs SET result_text=NULL,error=NULL,session_id=NULL WHERE task_id=?1",
+                "UPDATE bot_chats SET generation=generation+1, context_text=NULL, context_source='none',
+                    source_chat_id=NULL,source_generation=NULL,source_through_seq=NULL,summary=NULL,brief=NULL,
+                    starting_words=NULL WHERE task_id=?1",
+            ] { tx.execute(sql,[id])?; }
+            tx.execute("UPDATE tasks SET description='', invocation_json=NULL,
+                title=CASE WHEN ?2 THEN 'New thread' ELSE title END,
+                origin_chat_generation=?3,updated_at=?4 WHERE id=?1",
+                params![id,!current.is_main && current.title_source==super::TitleSource::Auto,current.generation+1,now])?;
+            // Never reuse entry numbers, including after reconnecting an older screen.
+            let seq = append_in(tx,chat,&NewEntry::of(zerohead_core::BotEntryKind::Reset),now)?;
+            tx.execute("UPDATE bot_chats SET context_from_seq=?2,summary_through_seq=?2,
+                delivered_seq=?2,last_read_seq=?2 WHERE task_id=?1",params![id,seq])?;
+            super::tasks::insert_activity(tx,&Actor::User,"chat.cleared","task",id,serde_json::json!({}),now)?;
+            Ok(ids)
+        })
+    }
+
+    pub fn pending_chat_files(&self) -> Result<Vec<(String,String)>> {
+        let conn = self.conn();
+        let mut rows = conn.prepare("SELECT kind,name FROM chat_file_removals")?;
+        Ok(rows.query_map([],|r|Ok((r.get(0)?,r.get(1)?)))?.collect::<rusqlite::Result<Vec<_>>>()?)
+    }
+
+    pub fn removed_chat_file(&self,kind:&str,name:&str) -> Result<()> {
+        self.conn().execute("DELETE FROM chat_file_removals WHERE kind=? AND name=?",[kind,name])?;
+        Ok(())
+    }
+}

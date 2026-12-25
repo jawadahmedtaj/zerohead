@@ -441,6 +441,11 @@ impl Server {
         engine.recover()?;
         // Orphaned runs are failed by now, and nothing runs yet.
         engine.prepare_bot_chats()?;
+        for company in store.list_companies()? {
+            if !matches!(bot_chats::remove_chat_files(&store,&company.id), Ok(true)) {
+                tracing::warn!(company = %company.id, "could not finish removing cleared chat files");
+            }
+        }
         store.recover_orphaned_standalone_chats()?;
         let events = engine.subscribe();
         let live_events = engine.subscribe();

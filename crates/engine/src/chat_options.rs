@@ -62,3 +62,30 @@ impl Engine {
         Ok(clear || (changed && task.model_override.is_none() && agent.adapter_config["model"].is_string()))
     }
 }
+
+impl Engine {
+    pub fn clear_chat(&self, p:&zerohead_core::BotChatsClearParams) -> Result<()> {
+        use zerohead_core::Event;
+        if !p.confirm { return Err(EngineError::Invalid("Confirm deletion of the messages and files first.".into())); }
+        let company = &p.company_id;
+        let db = self.inner.store.company(company)?;
+        let (before,ended) = db.stop_for_clear(&p.task_id,p.generation)?;
+        let runs = ended.runs.clone();
+        self.announce_ended(company,&db,ended);
+        // Do not unlink a log the pump could still create or write on another thread.
+        let start = std::time::Instant::now();
+        for run in runs {
+            while db.get_run(&run)?.finished_at.is_none() {
+                if start.elapsed() > std::time::Duration::from_secs(10) {
+                    return Err(EngineError::Conflict("Work is still stopping. Try again in a moment.".into()));
+                }
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+        }
+        for attachment_id in db.clear_messages(&before)? {
+            self.publish(company,Event::AttachmentDeleted{attachment_id,task_id:p.task_id.clone()});
+        }
+        self.publish(company,Event::TaskUpdated{task:db.get_task(&p.task_id)?});
+        Ok(())
+    }
+}

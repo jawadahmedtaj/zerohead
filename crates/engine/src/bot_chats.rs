@@ -545,8 +545,9 @@ impl Engine {
         };
         let db = self.inner.store.company(company_id)?;
         let agent = |db: &CompanyDb| -> Result<Option<zerohead_core::Agent>> {
-            Ok(match db.get_task(task)?.assignee_agent_id {
-                Some(id) => Some(db.get_agent(&id)?),
+            let task = db.get_task(task)?;
+            Ok(match &task.assignee_agent_id {
+                Some(id) => Some(crate::chat_options::for_task(db,db.get_agent(id)?,Some(&task))?),
                 None => None,
             })
         };

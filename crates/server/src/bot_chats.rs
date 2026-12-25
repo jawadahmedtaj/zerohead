@@ -1257,3 +1257,30 @@ pub(crate) fn promote(state:&AppState,company:&CompanyId,key:&str,words:&str,exi
     state.engine.publish(company,Event::TaskCreated{task:db.get_task(&id)?});
     result(state,&db,company,&id)
 }
+
+pub(crate) fn clear(state:&AppState,p:zerohead_core::BotChatsClearParams) -> Outcome<BotChatResult> {
+    let db = ready(state,&p.company_id)?;
+    state.engine.clear_chat(&p)?;
+    if !remove_chat_files(&state.store,&p.company_id)? {
+        return Err(RpcError::conflict("Messages were cleared. Some files could not be removed. zerohead will try again at startup.").into());
+    }
+    result(state,&db,&p.company_id,&p.task_id)
+}
+
+pub(crate) fn remove_chat_files(store:&zerohead_store::Store,company:&CompanyId) -> zerohead_store::Result<bool> {
+    let db = store.company(company)?;
+    let dir = store.company_attachments_dir(company);
+    let mut done = true;
+    for (kind,name) in db.pending_chat_files()? {
+        let path = if kind == "log" {
+            (!name.is_empty() && name.bytes().all(|b|b.is_ascii_alphanumeric() || b"-_".contains(&b)))
+                .then(||store.company_dir(company).join("runs").join(format!("{name}.ndjson")))
+        } else {
+            zerohead_core::parse_enum(&kind).and_then(|k|stored_path(&dir,k,&name))
+        };
+        if let Some(path) = path && std::fs::remove_file(path).err().is_none_or(|e|e.kind()==std::io::ErrorKind::NotFound) {
+            db.removed_chat_file(&kind,&name)?;
+        } else { done=false; }
+    }
+    Ok(done)
+}
