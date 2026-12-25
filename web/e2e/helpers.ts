@@ -5,8 +5,12 @@ import { WEB_DIR } from "./server";
 
 /** On the first screen: a company without a bot, for a test that makes its own agents. */
 export async function onlyCompany(page: Page): Promise<void> {
-  await page.getByRole("button", { name: "Only a company" }).click();
-  await expect(page.getByText("Create your first company")).toBeVisible();
+  const only = page.getByRole("button", { name: "Only a company" });
+  const form = page.getByText("Create your first company");
+  // An older computer has no bots to begin with, and shows the company at once.
+  await expect(only.or(form).first()).toBeVisible();
+  if (await only.isVisible()) await only.click();
+  await expect(form).toBeVisible();
 }
 
 /** From an open chat to the page of its agent. On a phone the panel with the link is behind a button. */
