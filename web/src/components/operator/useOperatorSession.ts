@@ -1,18 +1,18 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useOperatorApplyPlan, useOperatorPromote } from "../../api/hooks";
 import { useApi } from "../../api/provider";
-import { hasOperator } from "../../api/serverInfo";
+import { hasChatParity, hasOperator } from "../../api/serverInfo";
 import {
   isApiError,
   type CompanyId,
   type OperatorCompletedEvent,
   type OperatorDeltaEvent,
   type OperatorFailedEvent,
-  type StandaloneChatSummary,
   type UiBlockId,
   type UiBlockRecord,
   type UiBlocksResolveResult,
 } from "../../api/types";
+import { chatPath } from "../../lib/botChats/address";
 import { formatErrorMessage } from "../../lib/errors";
 import { MAX_OPERATOR_TURNS } from "../../lib/operator";
 import type { ActionProposalDraftState } from "../ui-blocks";
@@ -123,7 +123,10 @@ export interface OperatorSessionState {
   dismissPlan: (blockId: UiBlockId) => void;
   getPlanState: (blockId: UiBlockId) => ActionProposalDraftState | undefined;
   setPlanSelection: (blockId: UiBlockId, selectedOpIndices: number[]) => void;
-  promote: () => Promise<StandaloneChatSummary | null>;
+  /** From API level 76 it goes on in a thread with a bot, below that in Chat. */
+  promotesToBot: boolean;
+  /** Where it goes on. */
+  promote: () => Promise<{ path: string } | null>;
 }
 
 /**
@@ -144,6 +147,7 @@ export function useOperatorSession(companyId: CompanyId | null): OperatorSession
   const [turnsUsed, setTurnsUsed] = useState(0);
   const [isCancelling, setIsCancelling] = useState(false);
   const [promotedChatId, setPromotedChatId] = useState<string | null>(null);
+  const [promotingToBot, setPromotingToBot] = useState(false);
   const [promoteError, setPromoteError] = useState<string | null>(null);
   const [sessionExpiredNotice, setSessionExpiredNotice] = useState<string | null>(null);
   const [planStates, setPlanStates] = useState<Record<UiBlockId, ActionProposalDraftState>>({});
@@ -172,6 +176,8 @@ export function useOperatorSession(companyId: CompanyId | null): OperatorSession
   companyIdRef.current = companyId;
   connectedRef.current = connection.state === "connected";
 
+  const promotesToBot = hasChatParity(connection.server);
+  const isPromoting = promoteMutation.isPending || promotingToBot;
   const isStreaming = turns.some((t) => t.status === "streaming");
 
   const abortAllQueued = useCallback(() => {
@@ -856,7 +862,7 @@ export function useOperatorSession(companyId: CompanyId | null): OperatorSession
     );
   }, []);
 
-  const promote = useCallback(async (): Promise<StandaloneChatSummary | null> => {
+  const promote = useCallback(async (): Promise<{ path: string } | null> => {
     const sid = sessionIdRef.current;
     if (
       !sid ||
@@ -875,16 +881,24 @@ export function useOperatorSession(companyId: CompanyId | null): OperatorSession
     const abortController = new AbortController();
     pendingPromoteAbortRef.current = abortController;
     try {
-      const chat = await promoteMutation.mutateAsync({
-        session_id: sid,
-        company_id: companyId,
-        rpcOptions: { signal: abortController.signal, connectionScoped: true },
-      });
+      const rpcOptions = { signal: abortController.signal, connectionScoped: true };
+      const params = { session_id: sid, company_id: companyId };
+      let made: { id: string; path: string };
+      if (promotesToBot) {
+        setPromotingToBot(true);
+        const result = await client.rpc("operator.promote", { ...params, with_bot: true }, rpcOptions);
+        if (!("chat" in result)) throw new Error("The thread could not be opened. Look for it in Chat.");
+        const { task_id, agent_id, is_main } = result.chat;
+        made = { id: task_id, path: chatPath({ agentId: agent_id, ...(is_main ? {} : { taskId: task_id }) }) };
+      } else {
+        const chat = await promoteMutation.mutateAsync({ ...params, rpcOptions });
+        made = { id: chat.id, path: `/chat/${chat.id}` };
+      }
       pendingPromoteAbortRef.current = null;
       if (gen !== genRef.current) return null;
-      promotedChatIdRef.current = chat.id;
-      setPromotedChatId(chat.id);
-      return chat;
+      promotedChatIdRef.current = made.id;
+      setPromotedChatId(made.id);
+      return { path: made.path };
     } catch (err) {
       pendingPromoteAbortRef.current = null;
       if (gen === genRef.current) {
@@ -895,21 +909,22 @@ export function useOperatorSession(companyId: CompanyId | null): OperatorSession
           return null;
         }
         if (!isUnsentRequestError(err)) {
-          setPromoteError(formatErrorMessage(err, "Could not continue in Chat."));
+          setPromoteError(formatErrorMessage(err, promotesToBot ? "Could not continue in Chats." : "Could not continue in Chat."));
         }
       }
       return null;
     } finally {
       promotingRef.current = false;
+      setPromotingToBot(false);
     }
-  }, [companyId, isStreaming, promoteMutation, expireSession]);
+  }, [client, companyId, isStreaming, promoteMutation, promotesToBot, expireSession]);
 
   const hasCompletedTurn = turns.some((t) => t.status === "completed");
   const canAskMore =
     Boolean(companyId) &&
     connection.state === "connected" &&
     !isStreaming &&
-    !promoteMutation.isPending &&
+    !isPromoting &&
     (sessionExpiredNotice !== null || (turnsUsed < MAX_OPERATOR_TURNS && !promotedChatId));
   const canPromote =
     Boolean(companyId) &&
@@ -926,7 +941,8 @@ export function useOperatorSession(companyId: CompanyId | null): OperatorSession
     maxTurns: MAX_OPERATOR_TURNS,
     isStreaming,
     isCancelling,
-    isPromoting: promoteMutation.isPending,
+    isPromoting,
+    promotesToBot,
     promotedChatId,
     promoteError,
     sessionExpiredNotice,

@@ -19,6 +19,16 @@ export function liveReply(log: readonly RunLogEntry[] | undefined, adapter: Adap
   return { text, step: step ? stepText(step).replace(/[.\s]+$/, "") : null };
 }
 
+/**
+ * The words that came since the bot last did something else. The stream has everything it wrote
+ * without a break, and the log, a little later, says where its newest words begin.
+ */
+export function newestWords(stream: string, logged: string): string {
+  if (!logged) return stream;
+  const at = stream.lastIndexOf(logged);
+  return at < 0 ? logged : stream.slice(at);
+}
+
 const isWords = (key: string, passages: readonly { key: string }[]) => passages.some((passage) => passage.key === key);
 
 /** What a reply did, a line for each step, without what it said. */

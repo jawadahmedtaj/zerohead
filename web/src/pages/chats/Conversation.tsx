@@ -1,5 +1,5 @@
 import { useQueryClient } from "@tanstack/react-query";
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type DragEvent, type ReactNode } from "react";
 import {
   newChatKey,
   useArchiveThread,
@@ -60,7 +60,7 @@ import { fileOf, fileQuestions, textDiff, type FileQuestion } from "../../lib/bo
 import { chatPath } from "../../lib/botChats/address";
 import { aroundMapper, closedHold, entryMapper, stillOut, type FileAsk } from "../../lib/botChats/entries";
 import { keptPlace } from "../../lib/botChats/kept";
-import { liveReply, replySteps } from "../../lib/botChats/live";
+import { replySteps } from "../../lib/botChats/live";
 import type { Outbox } from "../../lib/botChats/outbox";
 import { botState, doingWords, threadAsBot, workKey, type WireBot } from "../../lib/botChats/rows";
 import { threadStart } from "../../lib/botChats/start";
@@ -70,9 +70,11 @@ import { formatErrorMessage } from "../../lib/errors";
 import { usePhone } from "../../lib/usePhone";
 import { useReadingMode } from "../../lib/useReadingMode";
 import { ChatBox } from "./ChatBox";
+import { LiveWords, useLive } from "./Live";
 import { linkOver, linkTo, outsidePath, type GoTo } from "./places";
 import { ApproveIn, LineSheet, ModelSheet, openWords, StopSheet, TaskSheet } from "./sheets";
 import { useBotModel, type BotModel } from "./useBotModel";
+import { useHasParity, useParity } from "./useParity";
 
 export interface ConversationProps {
   companyId: CompanyId;
@@ -151,7 +153,7 @@ export function Conversation(props: ConversationProps) {
   // Only of this chat: an entry of another one can have the same number.
   const [whole, setWhole] = useState<ReadonlyMap<number, string>>(() => new Map());
   const threads = useMemo(() => new Map(bot.threads.map((thread) => [thread.task_id, thread])), [bot.threads]);
-  const model = useBotModel(agent, chat?.model);
+  const model = useBotModel(agent, chat?.model, chat?.adapter_override);
   // A message the tool can't take fails the same way again.
   const retry = wire?.some((entry) => entry.seq === chat?.retry_seq && entry.run?.refusal) ? undefined : chat?.retry_seq;
   const [mapEntries] = useState(entryMapper);
@@ -165,10 +167,8 @@ export function Conversation(props: ConversationProps) {
 
   const reply = chat?.reply;
   const log = useRunLog(companyId, reply?.id ?? null).data;
-  const live = useMemo(
-    () => (reply ? { ...liveReply(log, reply.adapter), at: reply.started_at ?? reply.created_at } : null),
-    [log, reply],
-  );
+  const hasParity = useHasParity();
+  const { live, onWords } = useLive(hasParity, { reply, log, wire, generation: chat?.generation });
 
   const messages = useOutMessages(outbox, chatKey);
   useEffect(() => {
@@ -272,7 +272,7 @@ export function Conversation(props: ConversationProps) {
     blocked: false,
     paneRef,
     composerRef: boxRef,
-    chromeAbove: () => [rootRef.current?.querySelector<HTMLElement>(":scope > .chat-top") ?? null],
+    chromeAbove: () => [".chat-top", ".chat-only"].map((part) => rootRef.current?.querySelector<HTMLElement>(`:scope > ${part}`) ?? null),
   });
   const focusBox = () => boxRef.current?.querySelector("textarea")?.focus();
   const wantsBox = props.focusBox;
@@ -336,6 +336,20 @@ export function Conversation(props: ConversationProps) {
       }
     }, "The thread could not be started.");
   const canStart = isMain && !bot.closed;
+  const parity = useParity({
+    on: hasParity, companyId, taskId, chatKey, name, agent, own: props.model, model, chat, wire, canStart, now, search, go, act,
+    closed: Boolean(bot.closed), onSaid: setSaid,
+  });
+  /** For the message box: what was dropped anywhere on the chat, and the files of a message he takes out. */
+  const [added, setAdded] = useState<readonly File[]>();
+  const drop = {
+    onDragOver: (event: DragEvent) => event.dataTransfer.types.includes("Files") && event.preventDefault(),
+    onDrop: (event: DragEvent) => {
+      if (event.dataTransfer.files.length === 0) return;
+      event.preventDefault();
+      if (chat && !chat.closed && !bot.closed && chat.archived_at === undefined) setAdded([...event.dataTransfer.files]);
+    },
+  };
 
   /** All the words of an entry, also when only its start is here. */
   const wordsOf = async (entry: BotEntry): Promise<string> => {
@@ -494,6 +508,7 @@ export function Conversation(props: ConversationProps) {
         if (action.do === "send_again" && !message?.lost_files) return outbox.sendAgain(action.key);
         const out = outbox.take(action.key);
         if (out) drafts().putBack(chatKey, out.body, out.quote);
+        if (hasParity && out?.files.length) setAdded([...out.files]);
         return focusBox();
       }
       case "cancel_upload":
@@ -574,7 +589,7 @@ export function Conversation(props: ConversationProps) {
         ? [{ id: "thread", label: "Start a thread here", note: "It starts from a short summary", onPress: () => void newThread({ at: "entry", seq: entry.seq }) }]
         : []),
       ...(!isMain && text ? [{ id: "bring", label: "Bring over", note: "To the main chat", onPress: () => void bring(taskId, entry.seq) }] : []),
-      ...(text ? [{ id: "task", label: "Turn into a task", onPress: withWords((words) => setOpen({ what: "task", text: words }), "The message could not be loaded.") }] : []),
+      ...(text ? [{ id: "task", label: "Turn into a task", onPress: parity.makeTask ? () => parity.makeTask!(entry.seq) : withWords((words) => setOpen({ what: "task", text: words }), "The message could not be loaded.") }] : []),
       {
         id: "star",
         label: entry.starred ? "Remove star" : "Star",
@@ -591,6 +606,7 @@ export function Conversation(props: ConversationProps) {
                 void act(async () => {
                   const { body } = await takeBack.mutateAsync({ ...here, seq: entry.seq });
                   drafts().putBack(chatKey, body);
+                  if (hasParity && from.attachments?.length) setSaid({ words: "The files of this message are gone. Add them again to send them." });
                   focusBox();
                 }, "It could not be taken back."),
             },
@@ -708,6 +724,7 @@ export function Conversation(props: ConversationProps) {
     <section
       ref={rootRef}
       className="chats-chat"
+      {...(hasParity ? drop : {})}
       data-reading={reading.reading || undefined}
       data-covered={covered || undefined}
       inert={covered}
@@ -720,13 +737,24 @@ export function Conversation(props: ConversationProps) {
         doing={headDoing}
         role={isMain ? (bot.lead ? "Lead" : bot.title) || undefined : undefined}
         thread={isMain ? undefined : { title: chat?.title ?? thread?.title ?? "Thread", main: linkTo(go, mainPath) }}
-        model={{ name: model.name, effort: model.effort, onPress: () => agent && setOpen({ what: "model" }) }}
+        model={{
+          name: [parity.tool, model.name].filter(Boolean).join(" · "),
+          effort: model.effort,
+          onPress: parity.picker ? parity.onPick : () => agent && setOpen({ what: "model" }),
+        }}
+        picker={parity.picker}
+        only={parity.only}
+        answerOnly={parity.line !== null}
         onNewThread={canStart ? () => void newThread() : undefined}
-        menu={menu}
+        menu={() => [...menu(), ...parity.menu()]}
         panelOpen={props.panelOpen}
         onPanel={props.onPanel}
         onBack={props.onBack}
       />
+      {parity.line}
+      {hasParity && reply && !covered ? (
+        <LiveWords key={reply.id} companyId={companyId} taskId={taskId} runId={reply.id} onWords={onWords} />
+      ) : null}
       <BotTranscript
         chatId={taskId}
         bot={name}
@@ -791,7 +819,13 @@ export function Conversation(props: ConversationProps) {
         link={link}
         reading={reading.reading}
         onShow={reading.restore}
+        added={added}
+        parity={hasParity}
+        model={hasParity ? model : undefined}
+        saving={parity.saving}
+        onClear={parity.onClear}
       />
+      {parity.sheets}
 
       {open?.what === "approve" ? (
         <ApproveIn

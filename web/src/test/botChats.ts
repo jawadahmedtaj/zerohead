@@ -14,7 +14,7 @@ import type {
 import type { BotChatsListResult } from "../api/types";
 
 /*
- * A small computer that answers `bot_chats.*` (API level 74) from memory, for component tests and
+ * A small computer that answers `bot_chats.*` (API level 74, and 76 with `answer_only` and the like) from memory, for component tests and
  * for the browser test, which answers the page's socket with it. It keeps the rules the page relies
  * on: places go up by one, a key is used once, reading never goes back, and every change is told
  * with `bot_chat.changed`. It runs no bot: a test calls `reply`, `write` and the like.
@@ -90,7 +90,11 @@ interface Chat {
   run_id?: string;
   /** Something of it was brought over since its last reply. */
   brought?: boolean;
+  /** The words of the reply being written, for `bot_chats.live`. */
+  written?: string;
 }
+
+const bytes = (text: string) => new TextEncoder().encode(text).length;
 
 export class FakeBotChats {
   ready = true;
@@ -101,6 +105,8 @@ export class FakeBotChats {
   works = new Map<string, { work: BotWork; chats: string[] }>();
   results: BotResultItem[] = [];
   open = { running: 0, waiting: 0, asks: 0 };
+  /** The tools that cannot promise to change nothing. */
+  noAnswerOnly: string[] = [];
   /** Set to refuse the next call of a method. */
   refuse = new Map<string, Failure>();
   calls: { method: string; params: Params }[] = [];
@@ -227,10 +233,18 @@ export class FakeBotChats {
     return runId;
   }
 
+  /** The bot writes on. Only an open chat of a computer with level 76 hears it. */
+  write(taskId: string, text: string) {
+    const chat = this.of(taskId);
+    chat.written = (chat.written ?? "") + text;
+    this.onEvent("bot_chat.delta", { task_id: taskId, run_id: chat.run_id, seq: bytes(chat.written), text });
+  }
+
   /** It ends, with its words as an entry. */
   end(taskId: string, text: string, run: Partial<BotRun> = {}): BotEntry {
     const { conversation: c } = this.of(taskId);
     const going = c.reply;
+    delete this.of(taskId).written;
     delete c.reply;
     const done = botRun(going?.id ?? `run-${++this.made}`, { ...going, status: "succeeded", finished_at: this.now(), cost_e7: 200_000, ...run });
     c.state = done.status === "succeeded" ? "done" : done.status === "cancelled" ? "stopped" : "failed";
@@ -374,6 +388,7 @@ export class FakeBotChats {
           if (params.generation !== c.generation) throw { code: "conflict", message: "This chat started fresh. Send it again." } satisfies Failure;
           delete c.archived_at;
           const body = params.body as string;
+          const files = (params.staged_upload_ids as string[] | undefined) ?? [];
           if (body.startsWith("/")) return { entry: copy(this.add(task, "notice", { text: `Done: ${body}` })) };
           const quoted = chat.entries.find((entry) => entry.seq === params.reply_to_seq);
           if (!c.is_main && c.title_source === "auto" && c.last_seq === 0) c.title = body.slice(0, 60) || "New thread";
@@ -386,6 +401,9 @@ export class FakeBotChats {
               this.add(task, "owner", {
                 text: body,
                 waiting: true,
+                ...(files.length > 0
+                  ? { attachments: files.map((id) => ({ id, task_id: task, kind: "image" as const, title: id, mime_type: "image/png", bytes: 68, created_at: this.now() })) }
+                  : {}),
                 ...(quoted ? { reply_to: { seq: quoted.seq, kind: quoted.kind, text: (quoted.text ?? "").slice(0, 120) } } : {}),
               }),
             ),
@@ -449,12 +467,15 @@ export class FakeBotChats {
           const id = `thread-${++this.made}`;
           const main = this.bots.get(agent)?.task_id;
           const from = params.from as { at: string; seq?: number } | undefined;
+          const answer_only = main ? this.of(main).conversation.answer_only : undefined;
           const through = from?.seq ?? (main ? this.of(main).conversation.last_seq : 0);
           const start: BotStart | undefined =
-            from?.at === "nothing" || !main || through === 0
+            from?.at === "old_chat"
+              ? { source: "summary", can_return: false }
+              : from?.at === "nothing" || !main || through === 0
               ? undefined
               : { source: "summary", source_task_id: main, through_seq: through, up_to: this.of(main).entries.find((e) => e.seq === through)?.at, can_return: false };
-          const made = this.chat(agent, id, [], start ? { start } : {});
+          const made = this.chat(agent, id, [], { ...(start ? { start } : {}), ...(answer_only ? { answer_only } : {}) });
           this.tell(id);
           return { chat: made.conversation };
         });
@@ -479,6 +500,57 @@ export class FakeBotChats {
         };
         this.tell(task);
         return copy({ chat: c });
+      }
+      case "bot_chats.options": {
+        const { conversation: c } = this.of(task);
+        const { adapter_override, answer_only } = params as { adapter_override?: BotConversation["adapter_override"] | null; answer_only?: boolean };
+        if (c.reply) throw { code: "conflict", message: "Stop the reply before changing these settings." } satisfies Failure;
+        const own = this.bots.get(c.agent_id)!.adapter;
+        const before = c.adapter_override ?? own;
+        const tool = adapter_override === undefined ? before : (adapter_override ?? own);
+        if ((answer_only ?? c.answer_only) && this.noAnswerOnly.includes(tool)) {
+          throw { code: "invalid", message: "Choose another tool for Answer only." } satisfies Failure;
+        }
+        const model_cleared = tool !== before && c.model.model_from === "chat";
+        if (model_cleared) c.model = { model_from: "bot", effort_from: "bot" };
+        if (adapter_override === null) delete c.adapter_override;
+        else if (adapter_override !== undefined) c.adapter_override = adapter_override;
+        if (answer_only !== undefined) c.answer_only = answer_only;
+        this.tell(task);
+        return copy({ chat: c, model_cleared });
+      }
+      case "bot_chats.make_task": {
+        const entry = this.of(task).entries.find((one) => one.seq === params.seq);
+        const { task: made } = this.once(params.key as string, params.seq, () => {
+          const number = 43 + this.made++;
+          return { task: { id: `made-${number}`, number, title: (entry?.text ?? "").slice(0, 100), status: "todo", kind: "work", assignee_agent_id: null } };
+        });
+        return copy({ task: made });
+      }
+      case "bot_chats.clear": {
+        const chat = this.of(task);
+        const { conversation: c } = chat;
+        if (params.confirm !== true) throw { code: "invalid", message: "Confirm deletion of the messages and files first." } satisfies Failure;
+        if (params.generation !== c.generation) throw { code: "conflict", message: "This chat changed. Check it again first." } satisfies Failure;
+        chat.entries = [];
+        chat.whole.clear();
+        delete c.reply;
+        delete c.retry_seq;
+        c.asks = [];
+        c.generation++;
+        this.add(task, "reset");
+        Object.assign(c, { state: "done", unread: 0, last_read_seq: c.last_seq });
+        this.tell(task);
+        return copy({ chat: c });
+      }
+      case "bot_chats.live": {
+        const chat = this.of(task);
+        if (chat.run_id !== params.run_id || !chat.conversation.reply) {
+          throw { code: "conflict", message: "Reload the chat for the finished reply." } satisfies Failure;
+        }
+        const all = new TextEncoder().encode(chat.written ?? "");
+        const offset = (params.offset as number | undefined) ?? 0;
+        return { text: new TextDecoder().decode(all.slice(offset)), seq: all.length, more: false };
       }
       case "bot_chats.ask_summary": {
         const { conversation: c } = this.of(task);
