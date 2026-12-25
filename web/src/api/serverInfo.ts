@@ -758,3 +758,10 @@ export function hasChatWriter(server: ServerInfo | null): boolean {
 export function hasCompanyFreeSettings(server: ServerInfo | null): boolean {
   return (server?.apiLevel ?? 0) >= 42;
 }
+
+/** Bots that ask each other (`handoffs.*`, `plan/51` §5). */
+export const HANDOFFS_API_LEVEL = 77;
+
+export function hasHandoffs(server: ServerInfo | null): boolean {
+  return (server?.apiLevel ?? 0) >= HANDOFFS_API_LEVEL;
+}

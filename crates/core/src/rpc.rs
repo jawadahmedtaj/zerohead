@@ -142,7 +142,7 @@ impl RpcError {
 }
 
 /// Every method name, in the order of the design's table.
-pub const METHODS: [&str; 273] = [
+pub const METHODS: [&str; 279] = [
     "auth.login",
     "events.subscribe",
     "events.unsubscribe",
@@ -349,6 +349,12 @@ pub const METHODS: [&str; 273] = [
     "bot_chats.clear",
     "bot_chats.live",
     "bot_chats.looking",
+    "handoffs.settings",
+    "handoffs.configure",
+    "handoffs.revoke",
+    "handoffs.decide",
+    "handoffs.get",
+    "handoffs.stop",
     "skills.scan",
     "skills.import",
     "skills.sources.list",
@@ -2048,6 +2054,18 @@ pub struct Methods {
     pub bot_chats_live: MethodDef<crate::BotChatsLiveParams, crate::BotChatsLiveResult>,
     #[ts(rename = "bot_chats.looking")]
     pub bot_chats_looking: MethodDef<crate::BotChatsLookingParams, Empty>,
+    #[ts(rename = "handoffs.settings")]
+    pub handoffs_settings: MethodDef<crate::HandoffsSettingsParams, crate::HandoffSettings>,
+    #[ts(rename = "handoffs.configure")]
+    pub handoffs_configure: MethodDef<crate::HandoffsConfigureParams, crate::HandoffSettings>,
+    #[ts(rename = "handoffs.revoke")]
+    pub handoffs_revoke: MethodDef<crate::HandoffsRevokeParams, crate::HandoffSettings>,
+    #[ts(rename = "handoffs.decide")]
+    pub handoffs_decide: MethodDef<crate::HandoffsDecideParams, crate::HandoffsDecideResult>,
+    #[ts(rename = "handoffs.get")]
+    pub handoffs_get: MethodDef<crate::HandoffParams, crate::HandoffView>,
+    #[ts(rename = "handoffs.stop")]
+    pub handoffs_stop: MethodDef<crate::HandoffParams, crate::HandoffResult>,
     #[ts(rename = "skills.run_context")]
     pub skills_run_context:
         MethodDef<crate::skills::SkillsRunContextParams, crate::skills::SkillsRunContextResult>,

@@ -1326,6 +1326,7 @@ pub(super) fn approval_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<App
             }
             None => None,
         },
+        ask: None,
         created_at: row.get("created_at")?,
         updated_at: row.get("updated_at")?,
     })
