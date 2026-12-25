@@ -169,12 +169,14 @@ fn other(mut asks: Vec<Ask>) -> Vec<Ask> {
     asks
 }
 
-/// The words of the screen without the sidebar and without where the lines break.
+/// The words of the screen without the sidebar, where the lines break and the mark of the chosen
+/// entry. The top of a dialog covers the line beside the sidebar, and its title is read too.
 fn said(app: &AppState) -> String {
     see(app)
         .lines()
-        .filter_map(|line| line.split_once(['│', '┃']))
-        .flat_map(|(_, words)| words.split_whitespace())
+        .map(|line| line.split_once(['│', '┃']).map_or(line, |(_, words)| words))
+        .flat_map(str::split_whitespace)
+        .filter(|word| *word != "▌")
         .collect::<Vec<_>>()
         .join(" ")
 }
