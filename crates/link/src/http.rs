@@ -752,6 +752,53 @@ pub async fn delete_whatsapp_hook(
     Ok(answer["removed"].as_bool().unwrap_or(false))
 }
 
+#[derive(Deserialize)]
+struct AppSignInResponse {
+    app_sign_in: OpenedAppSignIn,
+}
+
+#[derive(Deserialize)]
+struct OpenedAppSignIn {
+    return_url: String,
+}
+
+/// `POST /v1/computers/me/app-sign-ins` (PROTOCOL.md §14.2): the browser that comes back with the
+/// state whose SHA-256 (hex) is `state_hash` belongs to this computer, for ten minutes and once.
+/// Answers the address to send the browser back to.
+pub async fn open_app_sign_in(
+    cfg: &ConnectConfig,
+    link: &ComputerLink,
+    state_hash: &str,
+) -> Result<String, LinkError> {
+    let res = cfg
+        .client
+        .post(cfg.endpoint("v1/computers/me/app-sign-ins")?)
+        .bearer_auth(&link.credential)
+        .json(&serde_json::json!({ "state_hash": state_hash }))
+        .send()
+        .await
+        .map_err(|_| LinkError::Request)?;
+    let status = res.status();
+    if status.is_redirection() {
+        return Err(LinkError::Request);
+    }
+    if status.as_u16() == 401 {
+        return Err(LinkError::Unlinked);
+    }
+    let bytes = read_bounded_body(res, MAX_HTTP_RESPONSE_BYTES).await?;
+    if !status.is_success() {
+        return Err(map_error(status.as_u16(), &bytes));
+    }
+    let opened: AppSignInResponse =
+        serde_json::from_slice(&bytes).map_err(|_| LinkError::InvalidResponse)?;
+    let url =
+        url::Url::parse(&opened.app_sign_in.return_url).map_err(|_| LinkError::InvalidResponse)?;
+    if url.origin() != cfg.base_url.origin() || url.query().is_some() || url.fragment().is_some() {
+        return Err(LinkError::InvalidResponse);
+    }
+    Ok(opened.app_sign_in.return_url)
+}
+
 impl PairingOutcome {
     /// Whether the code can still be used.
     pub fn is_open(self) -> bool {

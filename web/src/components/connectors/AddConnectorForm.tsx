@@ -40,20 +40,24 @@ export function suggestSlug(name: string): string {
 export function AddConnectorForm({
   companyId,
   presets,
+  withComposio = true,
   onCreated,
   onCancel,
 }: {
   companyId: CompanyId;
   presets: ConnectorPreset[];
+  /** Off where the apps that go through Composio have a list of their own. */
+  withComposio?: boolean;
   onCreated: (connector: Connector, meta?: { redirectUrl?: string }) => void;
   onCancel: () => void;
 }) {
   const { connection } = useApi();
-  const composioSupported = hasComposio(connection.server);
+  const composioSupported = withComposio && hasComposio(connection.server);
   const composioStatus = useComposioStatus();
   const cliStatus = useComposioCliStatus();
   const keySet = composioSupported && Boolean(composioStatus.data?.key.set);
   const cliReady =
+    withComposio &&
     hasComposioCli(connection.server) &&
     cliStatus.data?.phase === "signed_in" &&
     cliStatus.data.calls === "cli";
@@ -63,7 +67,9 @@ export function AddConnectorForm({
   const connectComposio = useConnectComposio();
   const [connectError, setConnectError] = useState<string | null>(null);
   const [connectingSlug, setConnectingSlug] = useState<string | null>(null);
-  const [step, setStep] = useState<Step>({ kind: "choose" });
+  // Nothing to choose from: the fields at once.
+  const onlyCustom = !withComposio && presets.length === 0;
+  const [step, setStep] = useState<Step>({ kind: onlyCustom ? "custom" : "choose" });
 
   async function startComposioConnect(toolkit: ComposioToolkit) {
     if (toolkitNeedsApiKey(toolkit)) {
@@ -245,13 +251,13 @@ export function AddConnectorForm({
     <ConnectorFields
       companyId={companyId}
       preset={step.kind === "preset" ? step.preset : null}
-      onBack={() => setStep({ kind: "choose" })}
+      onBack={() => (onlyCustom ? onCancel() : setStep({ kind: "choose" }))}
       onCreated={(connector) => onCreated(connector)}
     />
   );
 }
 
-function ComposioApiKeyFields({
+export function ComposioApiKeyFields({
   companyId,
   toolkit,
   onBack,

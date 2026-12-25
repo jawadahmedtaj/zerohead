@@ -61,6 +61,7 @@ id!(
     PushSubscriptionId,
     ConnectorId,
     ConnectorCallId,
+    AppSignInId,
     TriggerId,
     TriggerEventId,
     RoutineId,

@@ -20,6 +20,9 @@ test-composio = ["zerohead-connectors/test-support"]
 test-openrouter = ["zerohead-connectors/test-support"]
 # Only for tests: overrides chat platform API base URLs to loopback stand-ins.
 test-chat = []
+# Only for tests: the apps zerohead signs in to are at a stand-in on loopback. Never in a release:
+# `scripts/check-release-features.sh` refuses it.
+test-app-sign-in = ["zerohead-connectors/test-support"]
 test-trackers = ["zerohead-engine/test-trackers"]
 
 [dependencies]
@@ -61,7 +64,7 @@ zip = { version = "9", default-features = false, features = ["deflate-flate2"] }
 libc = "0.2"
 
 [dev-dependencies]
-zerohead-server = { path = ".", features = ["test-composio", "test-openrouter", "test-chat", "test-trackers"] }
+zerohead-server = { path = ".", features = ["test-composio", "test-openrouter", "test-chat", "test-trackers", "test-app-sign-in"] }
 zerohead-connectors = { workspace = true, features = ["test-support"] }
 zerohead-link = { workspace = true, features = ["test-support"] }
 tracing-subscriber.workspace = true

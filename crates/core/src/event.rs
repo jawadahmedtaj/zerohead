@@ -154,6 +154,11 @@ pub enum Event {
         connector_id: ConnectorId,
         agent_id: AgentId,
     },
+    /// A sign-in to an app was started, finished, refused, or ended (API level 75).
+    #[serde(rename = "app_sign_in.changed")]
+    AppSignInChanged {
+        sign_in: crate::app_sign_in::AppSignIn,
+    },
     #[serde(rename = "connector.call")]
     ConnectorCall { call: ConnectorCall },
     /// A trigger's event was recorded (API level 12), with what became of it.

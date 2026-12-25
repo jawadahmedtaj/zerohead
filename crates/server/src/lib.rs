@@ -1,6 +1,7 @@
 //! The zerohead server: the client protocol over a WebSocket at `/ws`, pairing and health over
 //! plain HTTP, the agent tool endpoint at `/mcp`, and the web app at everything else.
 
+mod app_sign_in;
 mod attachments;
 mod bot_chats;
 mod bot_files;
@@ -145,6 +146,8 @@ pub(crate) struct AppState {
     pub push: Arc<dyn PushTransport>,
     /// Outside servers (connectors) and the key that seals their credentials.
     pub connectors: Arc<connectors::ConnectorRuntime>,
+    /// Sign-ins to an app on their way, and the locks that keep them signed in (`plan/52`).
+    pub app_sign_ins: Arc<app_sign_in::AppSignIns>,
     /// Composio key changes and Connect Link polling.
     pub composio: Arc<composio::ComposioRuntime>,
     /// The OpenRouter key check and `openrouter.changed`.
@@ -298,6 +301,25 @@ impl Server {
             poll_max,
         ));
         Self::start_inner(config, connectors, composio).await
+    }
+
+    /// The apps zerohead signs in to are at a stand-in on loopback (`<address>/<app>/mcp`), and a
+    /// sign-in ends after `ends_after`. Only exists behind the `test-app-sign-in` feature.
+    #[cfg(feature = "test-app-sign-in")]
+    pub async fn start_with_apps_for_test(
+        config: Config,
+        connector_limits: zerohead_connectors::Limits,
+        address: String,
+        ends_after: Duration,
+    ) -> Result<Self, ServerError> {
+        let connectors = Arc::new(
+            connectors::ConnectorRuntime::with_app_standin(&config.home, connector_limits, address)
+                .map_err(ServerError::Connectors)?,
+        );
+        let composio = Arc::new(composio::ComposioRuntime::new());
+        let server = Self::start_inner(config, connectors, composio).await?;
+        server.state.app_sign_ins.end_after(ends_after);
+        Ok(server)
     }
 
     async fn start_inner(
@@ -485,6 +507,7 @@ impl Server {
             shutdown,
             push,
             connectors,
+            app_sign_ins: Arc::new(app_sign_in::AppSignIns::new()),
             composio,
             openrouter,
             chat,
@@ -945,6 +968,10 @@ fn router(state: AppState, web_dir: Option<&std::path::Path>) -> Router {
         )
         .route("/api/health", get(http::health))
         .route("/api/pair", post(http::pair))
+        .route(
+            zerohead_connectors::LOOPBACK_RETURN_PATH,
+            get(app_sign_in::return_route),
+        )
         .route("/api/attachments/session", post(attachments::post_session))
         .route(
             "/api/attachments/company/{company_id}/{attachment_id}",

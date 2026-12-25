@@ -39,6 +39,8 @@ import { getIssuer } from "./env.js";
 import { ConnectError, errorResponse } from "./errors.js";
 import { serveApp } from "./hosted-app.js";
 import { base64UrlDecode, constantTimeEqual, sha256Hex, utf8Encode } from "./crypto/encoding.js";
+import { CLIENT_DOCUMENT_PATH, clientDocument, RETURN_PATH } from "./app-sign-in/client.js";
+import { openAppSignIn, takeAppSignIn } from "./app-sign-in/db.js";
 import {
   createHook,
   createWhatsappHook,
@@ -64,10 +66,14 @@ import {
   type Confirmation,
   type ResendFetch,
 } from "./marketing/resend.js";
+import { renderReturnPage, returnPageHeaders, type ReturnPage } from "./pages/app-sign-in.js";
 import { devicePageHeaders, renderDeviceApprovalPage } from "./pages/device.js";
 import { allowPushLoopback } from "./push/endpoint.js";
 import { sendPushNotification } from "./push/relay.js";
 import type { PushFetch } from "./push/relay.js";
+
+/** Longest answer of an app's sign-in page that is passed on. */
+const APP_RETURN_MAX_QUERY = 8192;
 
 export interface AppOptions {
   pushFetch?: PushFetch;
@@ -831,6 +837,22 @@ export function createApp(options: AppOptions = {}) {
     return c.json({ removed });
   });
 
+  // --- Signing in to an app: the computer's side (PROTOCOL.md §14.2) ---
+
+  app.post("/v1/computers/me/app-sign-ins", async (c) => {
+    const computer = await requireComputerAuth(c);
+    const stateHash = (await parseJsonBody(c))["state_hash"];
+    if (typeof stateHash !== "string" || !/^[0-9a-f]{64}$/.test(stateHash)) {
+      throw new ConnectError(400, "invalid_request", "state_hash must be a SHA-256 in hex");
+    }
+    const expiresAt = await openAppSignIn(c.env.DB, computer.id, stateHash, Date.now());
+    return c.json(
+      { app_sign_in: { return_url: `${getIssuer(c.env)}${RETURN_PATH}`, expires_at: expiresAt } },
+      201,
+      { "Cache-Control": "no-store" },
+    );
+  });
+
   // --- Pairing by code: the device's side ---
 
   app.post("/v1/pairing/redeem", async (c) => {
@@ -1209,6 +1231,54 @@ export function createApp(options: AppOptions = {}) {
   });
   app.all("/hooks/*", () => {
     throw new ConnectError(404, "hook_not_found", "No hook at this address");
+  });
+
+  // --- Signing in to an app: who zerohead is, and the way back (PROTOCOL.md §14) ---
+
+  app.get(CLIENT_DOCUMENT_PATH, (c) =>
+    c.json(clientDocument(getIssuer(c.env)), 200, {
+      "Cache-Control": "public, max-age=3600",
+      "X-Content-Type-Options": "nosniff",
+    }),
+  );
+
+  // The browser comes here from the app's page. The query is never read beyond its `state`: it
+  // is sealed whole to the computer the sign-in belongs to, which alone can use the code in it.
+  app.get(RETURN_PATH, async (c) => {
+    // A HEAD (a link check) must not use the sign-in up.
+    if (c.req.method !== "GET") {
+      throw new ConnectError(405, "method_not_allowed", "Method not allowed");
+    }
+    const show = async (page: ReturnPage, status: 200 | 400 | 429) =>
+      c.html(
+        renderReturnPage(page),
+        status,
+        await returnPageHeaders(new URL(getIssuer(c.env)).origin),
+      );
+    const url = new URL(c.req.url);
+    const query = url.search.slice(1);
+    const state = url.searchParams.get("state") ?? "";
+    if (query.length > APP_RETURN_MAX_QUERY || !/^[A-Za-z0-9_-]{43}$/.test(state)) {
+      return show("gone", 400);
+    }
+    const now = Date.now();
+    const target = await takeAppSignIn(c.env.DB, await sha256Hex(state), now);
+    if (!target) return show("gone", 400);
+    const sealed = await sealHook(
+      base64UrlDecode(target.public_key),
+      target.computer_id,
+      {
+        received_at: now,
+        webhook_id: null,
+        webhook_timestamp: null,
+        webhook_signature: null,
+        kind: "app_sign_in",
+      },
+      utf8Encode(query),
+    );
+    const relay = c.env.COMPUTER_RELAY.getByName(target.computer_id);
+    if (!(await relay.enqueueHook(sealed, now))) return show("full", 429);
+    return show((await relay.getStatus()).online ? "sent" : "away", 200);
   });
 
   // --- The hosted web app ---

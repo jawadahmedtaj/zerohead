@@ -7,6 +7,7 @@ import {
   useApprovals,
   useApproveMemoryProposal,
   useBrowserSessions,
+  useConnectors,
   useInbox,
   useKnownAgents,
   useMarkAllInboxRead,
@@ -15,7 +16,7 @@ import {
   useUiBlocks,
 } from "../api/hooks";
 import { useApi } from "../api/provider";
-import { hasBotChats, hasBotFiles, hasInbox, hasManagedBrowser, hasRunLimits, hasSkills, hasTrackers } from "../api/serverInfo";
+import { hasAppSignIn, hasBotChats, hasBotFiles, hasInbox, hasManagedBrowser, hasRunLimits, hasSkills, hasTrackers } from "../api/serverInfo";
 import type {
   Agent,
   AgentId,
@@ -32,6 +33,7 @@ import { ErrorState, InlineAlert, OfflineState } from "../components/ui";
 import { UiBlockStream } from "../components/ui-blocks";
 import { VoiceDictateButton } from "../components/voice/VoiceDictateButton";
 import { useChatPaths } from "../lib/botChats/links";
+import { useSignInAgain } from "../components/connectors/signIn/SignInAgain";
 import { formatErrorMessage } from "../lib/errors";
 import { formatRelativeTime } from "../lib/format";
 import { useNow } from "../lib/useNow";
@@ -105,6 +107,8 @@ export function InboxPage() {
     [known.data],
   );
   const chatPath = useChatPaths(activeCompanyId);
+  const signInAgain = useSignInAgain(activeCompanyId);
+  const connectors = useConnectors(hasAppSignIn(connection.server) ? activeCompanyId : null).data;
   const markRead = useMarkInboxRead();
   const markAllRead = useMarkAllInboxRead();
   const answer = useAnswerInbox();
@@ -321,6 +325,10 @@ export function InboxPage() {
         (independentAgentIds.has(item.agent_id) || (item.proposal_id && inOwnMemory.has(item.proposal_id))),
     );
     const isUnread = item.read_at == null && item.done_at == null;
+    const signedOut =
+      item.done_at == null && item.kind === "expired_account"
+        ? connectors?.find((one) => one.id === item.connector_id && one.sign_in?.needs_sign_in)
+        : undefined;
     const target = inboxTargetLink(
       item,
       chatPath,
@@ -574,6 +582,11 @@ export function InboxPage() {
 
         {!limit && (hasDetails || target) ? (
           <div className="inbox-item-actions">
+            {signedOut ? (
+              <button type="button" className="btn" onClick={() => signInAgain.signIn(signedOut)}>
+                Sign in
+              </button>
+            ) : null}
             {hasDetails ? (
               <button
                 type="button"
@@ -618,6 +631,7 @@ export function InboxPage() {
 
   return (
     <div className="home inbox-page">
+      {signInAgain.sheet}
       <div className="home-body">
         <div className="col">
           <header className="top" data-run-limit={needsYou.some((i) => i.kind === "run_limit") || undefined}>

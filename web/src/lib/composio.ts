@@ -73,3 +73,29 @@ export function describeComposioImport(res: ComposioImportResult): string {
   }
   return "No new active accounts found in your Composio project.";
 }
+
+/** An app as the list of apps shows it, whether Composio's own list is known yet or not. */
+export type ComposioApp = Pick<ComposioToolkit, "slug" | "name" | "description">;
+
+/**
+ * Shown while Composio is not set up, when nobody can be asked for its list: the apps most asked
+ * for that zerohead does not sign in to by itself (`plan/52` §2).
+ */
+export const COMPOSIO_APPS: readonly ComposioApp[] = [
+  { slug: "gmail", name: "Gmail", description: "Read, sort and send email." },
+  { slug: "googlecalendar", name: "Google Calendar", description: "Meetings, who is in them, and free times." },
+  { slug: "googledrive", name: "Google Drive", description: "Find, read and add files." },
+  { slug: "slack", name: "Slack", description: "Read channels and send messages." },
+  { slug: "github", name: "GitHub", description: "Issues, pull requests and code." },
+  { slug: "hubspot", name: "HubSpot", description: "Contacts, companies and deals." },
+  { slug: "asana", name: "Asana", description: "Tasks and projects." },
+  { slug: "outlook", name: "Outlook", description: "Email and calendar from Microsoft." },
+];
+
+/** The apps zerohead signs in to by itself that can also go through Composio. */
+export const ALSO_AT_COMPOSIO: readonly string[] = ["linear", "notion", "clickup"];
+
+/** Whether an app at Composio is one that zerohead signs in to by itself. */
+export function isSameApp(toolkitSlug: string, appId: string): boolean {
+  return toolkitSlug === appId || toolkitSlug === `${appId}_mcp`;
+}

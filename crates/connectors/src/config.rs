@@ -4,14 +4,17 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::net::IpAddr;
+use std::sync::Arc;
 use std::time::Duration;
 
 use http::{HeaderName, HeaderValue};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
+use crate::catalog::Catalog;
 use crate::composio::{ComposioTarget, validate_composio_key};
 use crate::secret::{MIN_SECRET_LEN, Redactor, Secret};
+use crate::upstream::Failure;
 
 /// Every tool that comes from a connector is exposed under a name that starts with this.
 /// zerohead's own tools must never start with it.
@@ -147,12 +150,20 @@ pub struct ConnectorConfig {
     /// Outside tool names disabled by the owner. Empty by default (all tools enabled).
     #[serde(default)]
     pub disabled_tools: BTreeSet<String>,
+    /// The tools the owner has seen, for an app that was signed in to: one that is not among
+    /// them was added later and is not allowed. `None` allows every tool that is not disabled.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub known_tools: Option<BTreeSet<String>>,
 }
 
 impl ConnectorConfig {
-    /// True unless the owner explicitly disabled `tool` on this connector.
+    /// True unless the owner explicitly disabled `tool` on this connector, or has not seen it.
     pub fn is_tool_enabled(&self, tool: &str) -> bool {
         !self.disabled_tools.contains(tool)
+            && self
+                .known_tools
+                .as_ref()
+                .is_none_or(|known| known.contains(tool))
     }
 }
 
@@ -161,11 +172,20 @@ fn enabled_by_default() -> bool {
 }
 
 /// A checked connector together with its credential, as the gateway uses it.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Connector {
     config: ConnectorConfig,
     credential: Option<Secret>,
     composio: Option<ComposioTarget>,
+    /// Signed in to, so reached at public addresses only.
+    signed_in: bool,
+    /// Why it cannot be used right now.
+    unavailable: Option<Failure>,
+    /// It cannot be called right now, and its tools are shown all the same.
+    resting: bool,
+    /// What an app that counts calls offered when it was last asked. It is not asked again to
+    /// list tools for an agent.
+    stored_catalog: Option<Arc<Catalog>>,
 }
 
 impl Connector {
@@ -220,6 +240,10 @@ impl Connector {
             config,
             credential,
             composio: None,
+            signed_in: false,
+            unavailable: None,
+            resting: false,
+            stored_catalog: None,
         })
     }
 
@@ -251,6 +275,10 @@ impl Connector {
             config,
             credential: Some(api_key),
             composio: Some(target),
+            signed_in: false,
+            unavailable: None,
+            resting: false,
+            stored_catalog: None,
         })
     }
 
@@ -280,7 +308,60 @@ impl Connector {
             config,
             credential: None,
             composio: Some(target),
+            signed_in: false,
+            unavailable: None,
+            resting: false,
+            stored_catalog: None,
         })
+    }
+
+    /// A connector of an app the owner signed in to. `stored` is what the app offered last, for
+    /// an app that counts calls.
+    pub fn signed_in(
+        config: ConnectorConfig,
+        access: Secret,
+        stored: Option<Arc<Catalog>>,
+    ) -> Result<Self, ConfigError> {
+        let mut connector = Self::new(config, Some(access))?;
+        connector.signed_in = true;
+        connector.stored_catalog = stored;
+        Ok(connector)
+    }
+
+    /// The same connector, which answers every use with `failure` and contacts nobody.
+    pub fn out_of_use(mut self, failure: Failure) -> Self {
+        self.unavailable = Some(failure);
+        self
+    }
+
+    /// As [`Connector::out_of_use`], for one that a call may bring back: its stored tools stay
+    /// listed, or no agent would ever make that call.
+    pub fn resting(mut self, failure: Failure) -> Self {
+        self.resting = true;
+        self.out_of_use(failure)
+    }
+
+    pub fn is_signed_in(&self) -> bool {
+        self.signed_in
+    }
+
+    pub(crate) fn unavailable(&self) -> Option<&Failure> {
+        self.unavailable.as_ref()
+    }
+
+    /// Why its tools cannot be listed.
+    pub(crate) fn unlisted(&self) -> Option<&Failure> {
+        let stored = self.resting && self.stored_catalog.is_some();
+        self.unavailable.as_ref().filter(|_| !stored)
+    }
+
+    pub(crate) fn stored_catalog(&self) -> Option<&Arc<Catalog>> {
+        self.stored_catalog.as_ref()
+    }
+
+    /// Whether it carries this access token.
+    pub fn carries(&self, access: &Secret) -> bool {
+        self.credential.as_ref() == Some(access)
     }
 
     pub fn composio(&self) -> Option<&ComposioTarget> {
@@ -662,6 +743,7 @@ mod tests {
             enabled: true,
             approval: ApprovalRule::default(),
             disabled_tools: BTreeSet::new(),
+            known_tools: None,
         }
     }
 
@@ -889,6 +971,7 @@ mod tests {
                 enabled: true,
                 approval: ApprovalRule::Never,
                 disabled_tools: BTreeSet::new(),
+                known_tools: None,
             },
             None,
         )
@@ -946,6 +1029,7 @@ mod tests {
                 enabled: true,
                 approval: ApprovalRule::Never,
                 disabled_tools: BTreeSet::from(["write".to_owned()]),
+                known_tools: None,
             },
             None,
         )

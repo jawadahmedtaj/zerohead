@@ -44,6 +44,9 @@ export const MUTATING_METHODS: ReadonlySet<string> = new Set([
   "connectors.set_tool_approval",
   "connectors.grant",
   "connectors.revoke",
+  // A sign-in is started once per press and works once.
+  "app_sign_in.start",
+  "app_sign_in.cancel",
   "push.subscribe",
   "push.unsubscribe",
   "push.test",
@@ -236,6 +239,8 @@ export const READING_METHODS: ReadonlySet<string> = new Set([
   "connectors.list",
   "connectors.grants",
   "connectors.calls",
+  "app_sign_in.apps",
+  "app_sign_in.get",
   "push.public_key",
   "connect.status",
   "remotes.list",

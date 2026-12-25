@@ -1,3 +1,4 @@
+import { connectorsToSignIn } from "./appSignIn";
 import type {
   Agent,
   Approval,
@@ -51,6 +52,8 @@ export type NeedItem =
   | { kind: "approval"; key: string; approval: Approval }
   | { kind: "team_task"; key: string; task: Task; team: Team }
   | { kind: "composio_expired"; key: string; connector: Connector }
+  /** An app the owner signed in to from zerohead, whose sign-in ended (plan/52). */
+  | { kind: "app_signed_out"; key: string; connector: Connector }
   | { kind: "trigger_held"; key: string; trigger: Trigger; appName: string }
   /** A team budget is used up: its people are held (plan/22). */
   | { kind: "held_team"; key: string; team: Team; budget: Budget }
@@ -193,6 +196,9 @@ export function computeAgentsState(input: AgentsStateInput): AgentsStateResult {
     .sort((a, b) => a.name.localeCompare(b.name));
   for (const connector of expiredComposio) {
     needs.push({ kind: "composio_expired", key: `composio:${connector.id}`, connector });
+  }
+  for (const connector of connectorsToSignIn(input.connectors).sort((a, b) => a.name.localeCompare(b.name))) {
+    needs.push({ kind: "app_signed_out", key: `app:${connector.id}`, connector });
   }
   for (const trigger of input.triggers ?? []) {
     if (!showsHold(trigger)) continue;

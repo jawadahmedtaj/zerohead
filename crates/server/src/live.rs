@@ -572,11 +572,15 @@ fn load(
     let mut expired: Vec<&Connector> = connectors
         .iter()
         .filter(|connector| {
-            connector.kind == ConnectorKind::Composio
-                && connector.enabled
+            let expired = connector.kind == ConnectorKind::Composio
                 && connector.composio.as_ref().is_some_and(|composio| {
                     composio.account_status == zerohead_core::ComposioAccountStatus::Expired
-                })
+                });
+            let signed_out = connector
+                .sign_in
+                .as_ref()
+                .is_some_and(|sign_in| sign_in.needs_sign_in);
+            connector.enabled && (expired || signed_out)
         })
         .collect();
     expired.sort_by(|a, b| a.name.cmp(&b.name));

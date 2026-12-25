@@ -75,6 +75,7 @@ import { errorWords, latestStep } from "../lib/whatHappened";
 import { E7_PER_DOLLAR, formatMoneyE7, sumE7 } from "../lib/money";
 import { teamPeople } from "../lib/teams";
 import { useChatPaths } from "../lib/botChats/links";
+import { useSignInAgain } from "../components/connectors/signIn/SignInAgain";
 import { useAgentsState } from "../lib/useAgentsState";
 import { useNow, useThisMonth } from "../lib/useNow";
 
@@ -107,6 +108,7 @@ export function HomePage() {
   const tasksQuery = useTasks(companyId);
   const views = useLenses(companyId).data;
   const chatHrefFor = useChatPaths(companyId);
+  const signInAgain = useSignInAgain(companyId);
   const taskTeams = useTaskTeams(companyId);
   const projectsQuery = useProjects(companyId);
   const canAttachProjects = hasAgentProjects(connection.server);
@@ -329,6 +331,23 @@ export function HomePage() {
           </Slip>
         );
       }
+      case "app_signed_out": {
+        const { connector } = item;
+        return (
+          <Slip
+            say={
+              <>
+                <b>{connector.name}</b> needs you to sign in again.
+              </>
+            }
+            meta="Your bots cannot use it until you do."
+          >
+            <button type="button" className={main} onClick={() => signInAgain.signIn(connector)}>
+              Sign in
+            </button>
+          </Slip>
+        );
+      }
       case "trigger_held": {
         const { trigger, appName } = item;
         return (
@@ -489,6 +508,7 @@ export function HomePage() {
 
   return (
     <div className="home overview">
+      {signInAgain.sheet}
       <div className="home-body">
         <div className="col">
           <header className="overview-heading">

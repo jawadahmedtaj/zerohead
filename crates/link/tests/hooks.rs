@@ -5,11 +5,12 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use sha2::{Digest, Sha256};
 use zerohead_link::testing::FakeService;
 use zerohead_link::{
-    ComputerKeys, ComputerLink, ConnectConfig, DevicePins, Link, LinkStatus, LoginPoll,
-    create_hook, delete_hook, generate_computer_keys, poll_device_login, register_computer,
-    start_device_login,
+    APP_SIGN_IN_KIND, ComputerKeys, ComputerLink, ConnectConfig, DevicePins, Link, LinkStatus,
+    LoginPoll, create_hook, delete_hook, generate_computer_keys, open_app_sign_in,
+    poll_device_login, register_computer, start_device_login,
 };
 
 const PATIENCE: Duration = Duration::from_secs(20);
@@ -198,5 +199,59 @@ async fn a_delivery_that_cannot_be_opened_is_acknowledged_and_never_handed_on() 
     assert_eq!(only.webhook_id.as_deref(), Some("msg_ok"));
     only.ack();
     eventually("both are gone", || service.queued_hooks(&id) == 0).await;
+    link.shutdown().await;
+}
+
+/// The browser that comes back from an app's page (PROTOCOL.md §14): its whole query reaches the
+/// computer that opened the sign-in, once, marked as what the service received itself. A webhook
+/// never carries that mark, whatever its body says.
+#[tokio::test]
+async fn the_answer_of_an_app_reaches_the_computer_that_asked_once_and_is_told_from_a_webhook() {
+    let service = FakeService::start().await;
+    let (cfg, computer, keys) = linked(&service).await;
+    let id = computer.computer_id.clone();
+    let hash: String = Sha256::digest(b"state-1")
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    let back = open_app_sign_in(&cfg, &computer, &hash).await.unwrap();
+    assert_eq!(back, format!("{}app-sign-in/return", service.url));
+
+    let http = reqwest::Client::new();
+    let query = "code=a%2Bb&state=state-1&iss=https%3A%2F%2Fapp.example";
+    let answered = http.get(format!("{back}?{query}")).send().await.unwrap();
+    assert_eq!(answered.status().as_u16(), 200);
+    let again = http.get(format!("{back}?{query}")).send().await.unwrap();
+    assert_eq!(again.status().as_u16(), 400);
+    assert_eq!(service.queued_hooks(&id), 1);
+
+    let (link, _sessions, mut hooks) = Link::start_with_hooks(
+        cfg.clone(),
+        computer.clone(),
+        keys.clone(),
+        Arc::new(Pins::default()),
+    );
+    online(&link).await;
+    let delivery = tokio::time::timeout(PATIENCE, hooks.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(delivery.kind.as_deref(), Some(APP_SIGN_IN_KIND));
+    assert_eq!(delivery.body, query.as_bytes());
+    assert!(!format!("{delivery:?}").contains("a%2Bb"));
+    delivery.ack();
+
+    let hook = create_hook(&cfg, &computer).await.unwrap();
+    assert_eq!(
+        post(hook.url(), "msg_1", r#"{"kind":"app_sign_in"}"#).await,
+        200
+    );
+    let webhook = tokio::time::timeout(PATIENCE, hooks.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(webhook.kind, None);
+    webhook.ack();
+    eventually("both were removed", || service.queued_hooks(&id) == 0).await;
     link.shutdown().await;
 }

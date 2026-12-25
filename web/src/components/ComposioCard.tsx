@@ -1,6 +1,6 @@
 import { useRef, useState } from "react";
-import { Link } from "react-router";
-import { KeyRound, Plug, Trash2 } from "lucide-react";
+import { Link, useLocation } from "react-router";
+import { ArrowLeft, KeyRound, Plug, Trash2 } from "lucide-react";
 import {
   useComposioCliInstall,
   useComposioCliLogin,
@@ -28,6 +28,7 @@ import { Button, Card, Field, InlineAlert, Input } from "./ui";
  */
 export function ComposioCard() {
   const { activeCompanyId, connection, hosted, isRemote } = useApi();
+  const cameFrom = (useLocation().state as { back?: { to: string; name: string } } | null)?.back;
   const statusQuery = useComposioStatus();
   const cliQuery = useComposioCliStatus();
   const cliLogin = useComposioCliLogin();
@@ -175,6 +176,16 @@ export function ComposioCard() {
           {signedIn ? "Signed in" : status || cli ? (keySet ? "Set" : "Not set") : "Checking…"}
         </span>
       </div>
+
+      {cameFrom ? (
+        <Link
+          to={cameFrom.to}
+          className="inline-flex min-h-11 items-center gap-1.5 text-sm font-medium text-[var(--accent-text)] underline underline-offset-2 sm:min-h-0"
+        >
+          <ArrowLeft className="h-3.5 w-3.5" aria-hidden="true" />
+          Back to {cameFrom.name}
+        </Link>
+      ) : null}
 
       <p className="text-xs leading-relaxed text-[var(--text-secondary)]">
         {cliOffered

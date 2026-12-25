@@ -230,6 +230,7 @@ impl Form {
                 key: key.clone(),
                 to_memory: self.fields[1].is_on().then_some(true),
                 expected_last_seq: *expected,
+                result_id: None,
             }),
             What::Start(task) => Ask::SetStart {
                 task: task.clone(),

@@ -174,22 +174,21 @@ for (const vp of VIEWPORTS) {
       await pairAndCreateCompany(page, server, "Connect Co");
       await createProjectAndAgent(page, vp, server);
 
-      // 1. Nothing is connected yet, and the screen says what that means.
+      // 1. Nothing is connected yet: only the apps that can be.
       await openConnectors(page, vp);
-      await expect(page.getByText("No connectors yet")).toBeVisible();
+      await expect(page.getByRole("list", { name: "Apps to connect" })).toBeVisible();
+      await expect(page.getByRole("list", { name: "Connected apps" })).toHaveCount(0);
       await assertScreenLayout(page, `${vp.name}-connectors-empty`, vp);
       await saveScreenshot(page, `${vp.name}-connectors-empty-light.png`);
 
       // 2. No MCP preset is left (GitHub, Slack and Google Workspace come through Composio).
-      await page.getByRole("button", { name: "Add connector" }).first().click();
+      //    A server that is not in the list of apps is under Advanced.
+      await page.getByText("Advanced", { exact: true }).click();
+      await page.getByRole("button", { name: "Any other MCP server" }).click();
       const sheet = page.getByRole("dialog");
-      await expect(sheet.getByRole("button", { name: "Add a custom server" })).toBeVisible();
       await expect(sheet.getByRole("list", { name: "Presets" })).toHaveCount(0);
-      await assertScreenLayout(page, `${vp.name}-connectors-presets`, vp);
-      await saveScreenshot(page, `${vp.name}-connectors-presets-light.png`);
 
       // 3. A custom server on the stand-in. The credential goes into a field that hides it.
-      await sheet.getByRole("button", { name: "Add a custom server" }).click();
       await sheet.getByLabel("Name", { exact: true }).fill("Stand-in");
       await expect(sheet.getByLabel("Short name")).toHaveValue("standin");
       await sheet.getByLabel("Short name").fill("stand");
@@ -321,7 +320,7 @@ for (const vp of VIEWPORTS) {
 
       // 10. The list, with its summary line, and the confirmation before removing.
       await openConnectors(page, vp);
-      await expect(page.getByRole("main").getByRole("list").first()).toContainText("every agent may use it");
+      await expect(page.getByRole("main").getByRole("list").first()).toContainText("Who may use it: All your bots");
       await assertScreenLayout(page, `${vp.name}-connectors-list`, vp);
       await saveScreenshot(page, `${vp.name}-connectors-list-light.png`);
       await saveDarkScreenshot(page, `${vp.name}-connectors-list-dark.png`);
@@ -332,7 +331,8 @@ for (const vp of VIEWPORTS) {
       await assertScreenLayout(page, `${vp.name}-connector-remove`, vp);
       await saveScreenshot(page, `${vp.name}-connector-remove-light.png`);
       await confirm.getByRole("button", { name: "Remove it" }).click();
-      await expect(page.getByText("No connectors yet")).toBeVisible();
+      await expect(page.getByRole("list", { name: "Apps to connect" })).toBeVisible();
+      await expect(page.getByRole("list", { name: "Connected apps" })).toHaveCount(0);
 
       // No secret anywhere: not in the page, not in storage, and not in one message the server
       // sent this app.

@@ -15,12 +15,14 @@ import {
 import { useApi } from "../api/provider";
 import {
   hasAllConnectors,
+  hasAppSignIn,
   hasComposio,
   hasComposioDirect,
   hasConnectorToolControls,
 } from "../api/serverInfo";
 import type { CompanyId, Connector } from "../api/types";
 import { AddConnectorForm } from "../components/connectors/AddConnectorForm";
+import { AppsPage } from "../components/connectors/signIn/AppsPage";
 import { Sheet, SheetStub } from "../components/Sheet";
 import {
   Button,
@@ -40,7 +42,17 @@ import {
 import { describeAuth } from "../lib/connectors";
 import { formatErrorMessage } from "../lib/errors";
 
+/** One list of apps to sign in to, or, on a computer that cannot do that yet, the form it had. */
 export function ConnectorsPage() {
+  const { activeCompanyId, connection } = useApi();
+  if (hasAppSignIn(connection.server)) return <AppsPage key={activeCompanyId} />;
+  if (!connection.server && (connection.state === "connecting" || connection.state === "authenticating")) {
+    return <LoadingState label="Loading connectors…" />;
+  }
+  return <ConnectorsWithForm />;
+}
+
+function ConnectorsWithForm() {
   const { activeCompanyId, connection, reconnectNow } = useApi();
   const connectorsQuery = useConnectors(activeCompanyId);
   const grantsQuery = useConnectorGrants(activeCompanyId);

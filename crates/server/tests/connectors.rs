@@ -2516,6 +2516,7 @@ async fn the_claim_itself_proves_whose_approval_it_is() {
             enabled: true,
             approval: zc::ApprovalRule::Always,
             disabled_tools: Default::default(),
+            known_tools: None,
         },
         None,
     )

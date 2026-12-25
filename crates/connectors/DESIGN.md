@@ -134,12 +134,12 @@ same gateway: the SDK already has it, including a cap on line length.
 
 **Authentication: a static credential, sent as a bearer token or in a named header.**
 
-**OAuth: not in this version.** OAuth needs an app registration (a client ID and usually a
-secret) that zerohead does not have, a sign-in screen, and token refresh. A server that only
-accepts OAuth tokens cannot be used properly as an `mcp` connector. An owner can paste an
-access token they obtained some other way, and it works until it expires; the crate then
-reports the failure as "the server refused the credential". Apps that need OAuth (Slack,
-Google Workspace and the rest) are reached through Composio, which holds the sign-in.
+**OAuth: only for the apps zerohead knows** (section 14): Linear, ClickUp, Notion and Granola,
+whose servers let a client introduce itself. Any other server that only accepts OAuth tokens
+cannot be used properly. An owner can paste an access token they obtained some other way, and
+it works until it expires; the crate then reports "the server refused the credential". Apps
+that need a registered client (Slack, Google Workspace and the rest) are reached through
+Composio, which holds the sign-in.
 
 **Rules of the connection**
 
@@ -237,7 +237,8 @@ only the first 32 refusals are kept by name. One stream event over the message c
 SDK drop the stream, which is reported as a broken connection rather than as "too large".
 
 **When a server's tool list changes.** There is no cache, so every listing and every call
-sees the list as it is at that moment.
+sees the list as it is at that moment. A connector the owner signed in to is stricter
+(section 14).
 
 - A tool that disappears stops being listed, and a call to its old name is refused once the
   list shows it is gone. The tool is not called.
@@ -478,7 +479,7 @@ Connect Link, and their tools reach agents as a `composio` connector.
 
 | What | Why, in one line |
 |---|---|
-| OAuth sign-in and token refresh for `mcp` connectors | Needs app registrations, a sign-in screen and refresh; apps that need OAuth come through Composio instead |
+| OAuth sign-in for any server the owner names | Only the apps of section 14 have been read and tried against a stand-in; an app that needs a registered client comes through Composio |
 | Local `stdio` servers | Process management belongs in the runner, and the credential would sit in a process environment (section 4) |
 | Talking to agents from Slack or other chat | A channel is a way into zerohead, not a tool for agents; it would start runs, which a connector must never do |
 | Webhooks and events from MCP servers | Same: they would start runs. Events from apps come only through Composio triggers (`plan/11` §6), whose one way to start a run is a task the owner set up, under limits kept in the engine |
@@ -492,7 +493,7 @@ Connect Link, and their tools reach agents as a `composio` connector.
 | Grants to "every agent", or by project or task | A grant is per agent; the server can write one per agent |
 | Proxies | A proxy from the environment would see credentials on loopback |
 | A key in the address's query string | It would be stored and shown in the clear |
-| Keeping sessions open, caching tool lists | One session per operation is simpler and always current; costs a handshake |
+| Keeping sessions open, caching tool lists | One session per operation is simpler and always current; costs a handshake. The one exception is an app that counts calls (section 14) |
 | Retrying failed calls | A repeated call could act twice |
 
 ## 12. The interface for the wiring task
@@ -577,3 +578,96 @@ under **CDLA-Permissive-2.0**, a dependency of the TLS verifier that is only bui
 `wasm32` and so is in `Cargo.lock` but in no build for Linux, macOS or Windows. **Owner's
 call:** whether that is acceptable. Avoiding it means no `rmcp` and no `reqwest`, and a hand-written
 client for two protocol revisions. The task report lists every new package's licence.
+
+## 14. Signing in to an app
+
+`plan/52`. The owner presses a button, agrees at the app, and has a connector. It is an
+ordinary `mcp` connector (grants, approvals, records, redaction and limits are the ones
+above) whose credential is an access token zerohead looks after.
+
+| File | What |
+|---|---|
+| `src/apps.rs` | The apps, their addresses and the owner's words for them |
+| `src/public_web.rs` | Which addresses an app may name: `https`, a public address, looked up and checked for every connection |
+| `src/sign_in.rs` | Discovery, the page's address, exchange, renewal, revocation. Keeps nothing |
+| `crates/store/src/company/sign_ins.rs` | Company migration `0050_connector_sign_ins.sql`: tokens sealed as in section 3 |
+| `crates/server/src/app_sign_in.rs` | The owner's `app_sign_in.*` methods, the way back, and one renewal at a time |
+| `tests/app_standin` | An app's sign-in and MCP server on loopback, with faults. Every test uses it |
+
+**Finding the sign-in.** From the server's 401 and its protected resource metadata (RFC
+9728), then the authorization server's metadata (RFC 8414). The resource must be the server's
+own address or a part of it that holds it, the issuer must be the one named, and S256 must be offered. An answer is at most
+a set size, within a set time. Nothing an app says is quoted: a `SignInProblem` has
+zerohead's own words.
+
+**Who zerohead is.** The client document at `CLIENT_ID`, which Connect publishes
+(`connect/PROTOCOL.md` §14.1, the address is final). Where an app does not take one, or the
+return address is not in it, zerohead introduces itself (RFC 7591) once per app and install,
+kept sealed in the install's settings and with the tokens it was used for.
+
+**The way back.** `127.0.0.1` when the owner's page was itself opened under a loopback name,
+otherwise through Connect. With neither, the owner is told what to do and nothing is started.
+A sign-in waits ten minutes, belongs to one company and one start, works once, and is only in
+memory, so a restart ends it. The answer must come the way it was sent. Before anything is stored
+the sign-in is claimed, in one step that a cancel, the ten minutes and a newer start compete with:
+whoever is first counts. A cancel that comes after the claim waits a moment and says what became
+of it. Signing in again is one transaction, and tokens that were stored are never given back.
+
+**Renewal.** An access token with less than two minutes left is renewed before it is used,
+under one lock per connector.
+
+1. The app's metadata is read again. A changed issuer or endpoint ends the sign-in: a refresh
+   token goes where the owner agreed to, or nowhere.
+2. `renewing` is stored, then the refresh token is sent.
+3. The new tokens are stored, which clears the mark, and only then used.
+
+- **A refresh token that went out and got no answer is never sent again.** The apps give a new
+  one with every renewal, and RFC 9700 (4.14.2) has them take the use of an old one for theft and
+  end the sign-in. Notion says so in its guide for clients: an old one that is used after a short
+  while "can revoke the entire connection". Linear takes one again for 30 minutes. Granola says
+  nothing. zerohead may come back hours later, so it goes by the strictest.
+- So a renewal that was sent and got no answer is **lost**: a time limit after connecting, a
+  connection that broke, and a gateway's word that the app did not answer (502, 504, 520, 524).
+  The sign-in ends without asking again. `renewing` found set is the same case: the process ended
+  between 2 and 3.
+- A connection that was never made, a 429, a 503, a redirect and a firewall's page change nothing,
+  and the next use tries again: the app did not take the request. Step 1 comes just before, so an
+  app that is down is mostly noticed before the token is sent.
+- **A 500 is the one doubtful case**, and is tried again too. It is an answer, but no proof that
+  the token was not changed first. Trying again is right when the app failed before that, which is
+  the common case. When it did not, the app ends this one sign-in, and the owner signs in again:
+  what giving up at once would have cost every time.
+- The new tokens are given back to the app when the connector is gone by the time they come.
+  Removing a connector takes the same lock, so it waits for a renewal and ends the last tokens.
+- A refusal ends the sign-in: `needs_sign_in`, one Inbox item, and no further try by itself.
+- A 401 in the middle of a token's life renews it once. A renewed token that is refused before
+  it ever worked ends the sign-in, so this cannot go round. A 403 is about the account's
+  rights, and renews nothing.
+- The refused call is not made again: an approval is good for one call, and rule "a failed
+  request is never sent again" stands. The agent is told to make it once more, or to ask again.
+
+**Tools.** Reading needs no approval: the app's own `readOnlyHint` decides, or the tool's name
+when it says nothing (**Owner's call:** the app is trusted to say which of its tools only
+read). Everything else asks. The names the owner was shown are kept, and one the app adds
+later is switched off (`disabled_tools`) until the owner switches it on. Before it has been
+stored it is hidden and refused all the same. What a test hears is taken in only for the sign-in
+it was made with (`signed_in_at`), and a call proves only the tokens it carried: the owner may
+have signed in to another account meanwhile.
+
+**An app that counts calls** (ClickUp, 100 in 24 hours on its free plan). Agents are told of
+its tools from what was stored at the sign-in or at the owner's last test, so listing contacts
+nobody, also while the access token has ended: the call is what renews it. ClickUp gives no
+refresh token, so its sign-in is over when the token is, and the listing says so to the owner,
+because no agent would see a tool to find it out. The connector says how many calls were sent in
+the last 24 hours. One that ended before (out of use, turned away while connecting) is not
+counted. The app may count
+the requests around a call (connecting, listing) as well; its own page says only "calls".
+
+**Removing it** revokes the tokens where the app has a way, on a task of its own, and never
+waits for it. Signing in again does not revoke the old ones: an app may end the whole grant
+with them, the new tokens included.
+
+**Not verified.** No real sign-in has been made. The public metadata of the four servers was
+read on 2026-12-25; that they accept the client document with any loopback port is what RFC
+8252 asks of them, not something seen. All installs share one client ID, so an app could end
+an older sign-in when the same account signs in again elsewhere.

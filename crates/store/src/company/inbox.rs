@@ -1540,6 +1540,32 @@ pub(super) fn record_expired_account_inbox(
     )
 }
 
+/// Records an Inbox item when the sign-in to an app ended (`plan/52`). It takes the place of an
+/// expired account's, so signing in again closes it the same way.
+pub(super) fn record_signed_out_inbox(
+    tx: &Transaction<'_>,
+    connector_id: &ConnectorId,
+    connector_name: &str,
+    now: i64,
+) -> Result<InboxItem> {
+    upsert_system_item(
+        tx,
+        SystemInboxDraft {
+            cause_key: format!("expired_account:{connector_id}"),
+            kind: InboxItemKind::ExpiredAccount,
+            title: format!("Sign in to {connector_name} again"),
+            body: "The sign-in ended. No bot can use it until you sign in.".to_owned(),
+            agent_id: None,
+            task_id: None,
+            run_id: None,
+            routine_id: None,
+            approval_id: None,
+            connector_id: Some(connector_id.clone()),
+        },
+        now,
+    )
+}
+
 /// Closes an expired-account Inbox item when the account is reconnected or deleted.
 pub(super) fn close_expired_account_inbox(
     tx: &Transaction<'_>,

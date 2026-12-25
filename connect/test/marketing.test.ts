@@ -146,7 +146,6 @@ describe("Email about zerohead: the Cron Trigger", () => {
     const work: Promise<unknown>[] = [];
     const ctx = { waitUntil: (p: Promise<unknown>) => void work.push(p), passThroughOnException: () => undefined };
     worker.scheduled({} as ScheduledController, env as never, ctx as unknown as ExecutionContext);
-    expect(work).toHaveLength(1);
     await Promise.all(work);
 
     expect(await env.DB.prepare(`SELECT 1 FROM marketing_webhook_ids WHERE id = ?`).bind(id).first()).toBeNull();

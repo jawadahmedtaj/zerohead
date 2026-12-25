@@ -49,6 +49,7 @@ fn composio_connector(
         enabled: true,
         approval,
         disabled_tools: Default::default(),
+        known_tools: None,
     };
     let target = ComposioTarget {
         toolkit: toolkit.into(),
@@ -866,6 +867,7 @@ async fn lists_connected_accounts_across_users_and_pages_and_executes_with_accou
         enabled: true,
         approval: ApprovalRule::Never,
         disabled_tools: Default::default(),
+        known_tools: None,
     };
     let target = ComposioTarget {
         toolkit: "gmail".into(),

@@ -251,7 +251,6 @@ pub(crate) fn dispatch(
                 crate::connectors::set_credential(state, p, credential)
             })
         }
-        "connectors.delete" => call(raw, |p| crate::connectors::delete(state, p)),
         "connectors.set_tool_approval" => {
             call(raw, |p| crate::connectors::set_tool_approval(state, p))
         }
@@ -1188,7 +1187,8 @@ fn harnesses_list(state: &AppState) -> Outcome<HarnessesResult> {
 }
 
 // `harness.check` and `harness.connect` run a program for a moment, so they are answered on a
-// task of their own (`ws.rs`), like `connectors.test`, and are not dispatched here.
+// task of their own (`ws.rs`), like `connectors.test` and `connectors.delete`, and are not
+// dispatched here.
 
 fn harness_disconnect(state: &AppState, p: HarnessParams) -> Outcome<HarnessResult> {
     let (harness, notice) = state.harnesses.disconnect(p.harness)?;

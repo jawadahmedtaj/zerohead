@@ -606,7 +606,7 @@ fn run() -> Result<()> {
 }
 
 async fn start_server(config: Config) -> Result<Server> {
-    let server = start_server_for_composio(config).await?;
+    let server = start_server_with_standins(config).await?;
     #[cfg(feature = "test-openrouter")]
     if let Ok(url) = std::env::var("ZEROHEAD_TEST_OPENROUTER_URL")
         && !url.trim().is_empty()
@@ -618,7 +618,7 @@ async fn start_server(config: Config) -> Result<Server> {
     Ok(server)
 }
 
-async fn start_server_for_composio(config: Config) -> Result<Server> {
+async fn start_server_with_standins(config: Config) -> Result<Server> {
     #[cfg(feature = "test-composio")]
     if let Ok(url) = std::env::var("ZEROHEAD_TEST_COMPOSIO_URL")
         && !url.trim().is_empty()
@@ -632,6 +632,23 @@ async fn start_server_for_composio(config: Config) -> Result<Server> {
             Default::default(),
             trimmed,
             Duration::from_millis(100),
+        )
+        .await?);
+    }
+    #[cfg(feature = "test-app-sign-in")]
+    if let Ok(url) = std::env::var("ZEROHEAD_TEST_APP_SIGN_IN_URL")
+        && !url.trim().is_empty()
+    {
+        let address = url.trim().to_owned();
+        if !address.starts_with("http://127.0.0.1:") && !address.starts_with("http://localhost:") {
+            anyhow::bail!("ZEROHEAD_TEST_APP_SIGN_IN_URL must be a loopback http:// address");
+        }
+        let ten_minutes = Duration::from_secs(600);
+        return Ok(Server::start_with_apps_for_test(
+            config,
+            Default::default(),
+            address,
+            ten_minutes,
         )
         .await?);
     }
