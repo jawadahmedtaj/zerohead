@@ -20,6 +20,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **Chat is now part of Chats:** Your old chats stay readable under **Old chats**, and you can go on from one in a thread with an agent.
 
+### Fixed
+
+- **Graph on a phone:** The filters stay on the screen, and **Reset** shows the first view again.
+- A double click on **Confirm approval** sends one answer.
+- No agent starts any more while zerohead is shutting down.
+
 ## [0.31.0] - 2026-12-25
 
 ### Added
