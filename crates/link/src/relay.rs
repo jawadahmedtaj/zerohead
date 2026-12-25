@@ -215,11 +215,18 @@ impl CloseDone {
 /// more over (they stay queued at the service and come again).
 const HOOK_BUFFER: usize = 64;
 
+/// The `kind` of the answer of an app's sign-in page (PROTOCOL.md §14.3). `body` is the query the
+/// browser came back with.
+pub const APP_SIGN_IN_KIND: &str = "app_sign_in";
+
 /// One hook delivery, opened (PROTOCOL.md §12): the raw body and the three signature headers as
 /// the service read them, and when it read them. Nothing here has been checked yet: the
 /// application verifies the signature and the time.
 pub struct HookDelivery {
     pub received_at_ms: i64,
+    /// Not a webhook but something the service itself received, such as [`APP_SIGN_IN_KIND`].
+    /// Nobody who may post to a hook address can set it.
+    pub kind: Option<String>,
     pub webhook_id: Option<String>,
     pub webhook_timestamp: Option<String>,
     pub webhook_signature: Option<String>,
@@ -871,6 +878,7 @@ async fn connect_once(
                                         // stays queued and comes again on the next connection.
                                         let _ = side.deliveries.try_send(HookDelivery {
                                             received_at_ms: opened.received_at_ms,
+                                            kind: opened.kind,
                                             webhook_id: opened.webhook_id,
                                             webhook_timestamp: opened.webhook_timestamp,
                                             webhook_signature: opened.webhook_signature,
