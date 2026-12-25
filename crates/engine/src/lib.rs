@@ -275,6 +275,8 @@ struct Inner {
     /// Exhausted windows that could not be stored. They hold their adapter until their reset
     /// time, a newer stored observation, or `usage.clear`. A restart forgets them.
     unsaved_windows: Mutex<HashMap<(AdapterKind, String), UsageWindow>>,
+    /// Held while the usage limits are worked out from the windows, by one at a time.
+    usage_sync: Mutex<()>,
     /// Ids that zerohead's own Composio calls returned in the last minutes, per company, for the
     /// triggers' loop check (`triggers.rs`). Kept in memory only.
     own_actions: Mutex<HashMap<CompanyId, Vec<(i64, String)>>>,
@@ -325,6 +327,7 @@ impl Engine {
                 spend_faults: Mutex::default(),
                 announced_faults: Mutex::default(),
                 unsaved_windows: Mutex::default(),
+                usage_sync: Mutex::default(),
                 own_actions: Mutex::default(),
                 project_git_locks: Mutex::default(),
                 last_worktree_sweep_ms: Mutex::new(0),

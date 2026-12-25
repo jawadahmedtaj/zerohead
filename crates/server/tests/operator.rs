@@ -18,12 +18,22 @@ async fn setup(n: u32) -> (TestServer, Client, Value) {
         .path()
         .join(format!("operator-pi{}", std::env::consts::EXE_SUFFIX));
     std::fs::copy(zerohead_fake_agent::binary_path(), &fake).unwrap();
-    server
+    // Another test that starts a process just now can hold the copy open for writing for a moment,
+    // and Linux does not run a file while that is so.
+    let mut tries = 0;
+    while let Err(error) = server
         .server
         .harnesses()
         .connect(AdapterKind::Pi, fake.to_str())
         .await
-        .unwrap();
+    {
+        tries += 1;
+        assert!(
+            tries < 50 && error.message.contains("Text file busy"),
+            "{error:?}"
+        );
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
     let key = format!("sk-or-test-{}", zerohead_store::new_token());
     let mock = OpenRouterStandin::start(key.clone()).await;
     server.server.point_openrouter_at(&mock.url).unwrap();
