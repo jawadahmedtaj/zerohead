@@ -572,3 +572,28 @@ fn an_archived_or_independent_agent_reaches_no_teams_memory() {
             .reaches(&page)
     );
 }
+
+#[test]
+fn an_agent_that_only_picks_somebody_for_a_teams_task_asks_no_bot() {
+    let h = harness();
+    h.db.reconcile_bot_chats(true).unwrap();
+    let cora = h.agent("Cora", None);
+    let design = h.team("Design", Some(&cora));
+    let dee = h.agent("Dee", Some(&cora));
+    h.join(&dee, &design);
+    let task = h.give("Draw the logo", &design);
+    let ask = |brief| zerohead_store::NewAsk {
+        bot: &dee.id,
+        brief,
+        done_when: None,
+        reply: zerohead_core::HandoffReply::Result,
+        files: &[],
+    };
+    let wakeup = h.db.pending_wakeups().unwrap().remove(0);
+    let run = h.db.claim_wakeup(&wakeup).unwrap().unwrap();
+    assert_eq!(run.agent_id, cora.id);
+    // The task is not hers, so an answer would have nowhere to go.
+    assert!(h.db.ask_bot(&run.id, &ask("Draw it")).is_err());
+    assert_eq!(h.task(&task).asked_agent_id.as_ref(), Some(&cora.id));
+    assert!(h.pending_for(&dee).is_empty());
+}

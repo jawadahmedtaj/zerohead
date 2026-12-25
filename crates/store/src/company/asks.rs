@@ -509,7 +509,8 @@ fn files_in(
                 WHEN f.run_id IS NOT NULL THEN r.origin_chat_generation = c.generation
                 ELSE 0 END))
             OR f.task_id IN (SELECT h.task_id FROM handoffs h JOIN handoff_asks a ON a.id = h.id
-                WHERE a.source_id = ?2 AND h.state = 'released'
+                JOIN agents other ON other.id = a.target_agent_id
+                WHERE a.source_id = ?2 AND h.state = 'released' AND other.trust != 'low'
                   AND (?3 = 0 OR a.source_generation = c.generation))
          ORDER BY f.created_at, f.id",
     )?;
@@ -1106,14 +1107,21 @@ fn above(conn: &Connection, ask: &Ask) -> Result<Vec<HandoffAbove>> {
     Ok(steps)
 }
 
-/// The oldest thing the owner is asked in this work, by the chain of what asked it.
+/// The oldest thing the owner is asked in this work or in what it asked other bots for in turn, by
+/// the chain of what asked it.
 fn need_of(conn: &Connection, name: &str) -> Result<Option<HandoffNeed>> {
     Ok(conn
         .prepare_cached(
-            "SELECT i.id, i.kind, i.title, i.approval_id, i.task_id FROM inbox_items i
+            "WITH RECURSIVE work(name) AS (SELECT ?1
+                 UNION SELECT h.id || ':' || h.generation FROM work w
+                     JOIN task_causes c ON c.chain_id = w.name
+                     JOIN handoffs h ON h.source_chat_id = c.task_id
+                     WHERE h.kind = 'ask' AND h.state = 'open')
+             SELECT i.id, i.kind, i.title, i.approval_id, i.task_id FROM inbox_items i
              WHERE i.done_at IS NULL
                AND i.kind IN ('approval', 'question', 'action_needed', 'decision')
-               AND i.task_id IN (SELECT task_id FROM task_causes WHERE chain_id = ?1)
+               AND i.task_id IN (SELECT task_id FROM task_causes
+                   WHERE chain_id IN (SELECT name FROM work))
              ORDER BY i.created_at, i.id LIMIT 1",
         )?
         .query_row([name], |row| {
@@ -1329,7 +1337,8 @@ fn lines(conn: &Connection, filter: &str, values: &[&str]) -> Result<Vec<AskLine
                 .flatten();
             let low = bot.trust == zerohead_core::AgentTrust::Low;
             let files = match &line.task {
-                Some(task) if line.state == HandoffState::Done => conn
+                // A title is made of its words too.
+                Some(task) if line.state == HandoffState::Done && !low => conn
                     .prepare_cached(
                         "SELECT id, title FROM attachments WHERE task_id = ?1
                              AND run_id IS NOT NULL ORDER BY created_at, id LIMIT 10",

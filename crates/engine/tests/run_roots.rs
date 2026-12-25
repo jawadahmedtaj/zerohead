@@ -652,3 +652,37 @@ fn interrupted_trigger_setup_is_reported_once_and_never_reclaimed() {
         assert_eq!(db.ready_wakeups().unwrap().len(), 1);
     }
 }
+
+#[test]
+fn ordinary_work_that_asks_another_bot_gets_the_limit_of_its_start() {
+    let dir = tempfile::tempdir().unwrap();
+    let company = Store::open(dir.path())
+        .unwrap()
+        .create_company("Work")
+        .unwrap()
+        .id;
+    let (engine, db) = open(dir.path(), &company);
+    db.reconcile_bot_chats(true).unwrap();
+    let a = agent(&db, "Ada", None);
+    let b = agent(&db, "Bo", Some(&a));
+    engine.create_task(&company, task(&a, Actor::User)).unwrap();
+    let run = claim(&db, &a);
+    let root = db.run_cause(&run.id).unwrap().root_id;
+    assert!(!db.run_root(&root).unwrap().bounded);
+    let ask = |brief| zerohead_store::NewAsk {
+        bot: &b.id,
+        brief,
+        done_when: None,
+        reply: zerohead_core::HandoffReply::Result,
+        files: &[],
+    };
+    db.ask_bot(&run.id, &ask("Check it")).unwrap().unwrap();
+    let view = db.run_root(&root).unwrap();
+    assert!(view.bounded && !view.held);
+    db.finish_run(&run.id, finish(RunStatus::Succeeded))
+        .unwrap();
+    // The other bot runs under the same start, so its runs count there.
+    let bos = claim(&db, &b);
+    assert_eq!(db.run_cause(&bos.id).unwrap().root_id, root);
+    assert_eq!(db.run_root(&root).unwrap().used, 2);
+}

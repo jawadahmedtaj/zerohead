@@ -519,7 +519,7 @@ pub async fn next_run(specs: &mut mpsc::UnboundedReceiver<RunSpec>) -> RunSpec {
         .expect("the adapter is gone")
 }
 
-/// Writes the row that says that the bot of `run` asked the bot of `task` for it, as `ask_bot` will.
+/// Writes the row that says that the bot of `run` asked the bot of `task` for it, as `ask_bot` does.
 /// Hold the scheduler from before the task is made, so it cannot start without the row. `dir` is
 /// the folder that holds the server's `data`.
 pub fn insert_ask(dir: &std::path::Path, company: &str, id: &str, run: &str, task: &str) {

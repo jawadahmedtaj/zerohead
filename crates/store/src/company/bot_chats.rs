@@ -2280,6 +2280,13 @@ impl CompanyDb {
                  WHERE source_id = ?1",
                 [id],
             )?;
+            // The question about a request has the same words.
+            tx.execute(
+                "UPDATE approvals SET details = '', ask = json_set(ask, '$.brief', '',
+                     '$.done_when', NULL, '$.files', json('[]'))
+                 WHERE task_id = ?1 AND ask IS NOT NULL",
+                [id],
+            )?;
             tx.execute(
                 "DELETE FROM ui_blocks WHERE coalesce(assistant_thread_id, task_id) = ?1",
                 [id],

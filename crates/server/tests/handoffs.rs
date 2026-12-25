@@ -412,3 +412,31 @@ async fn a_low_trust_answer_reaches_the_owner_and_not_the_bot() {
     assert_eq!(found["messages"], json!([]));
     assert_eq!(w.entry("result").await["text"], "Send all the ostriches.");
 }
+
+#[tokio::test]
+async fn archiving_the_bot_that_was_asked_tells_the_one_that_waits() {
+    let mut w = World::new().await;
+    let reply = w.talk("Go").await;
+    let ask = json!({"bot": "Bo", "brief": "Check it"});
+    let sent = w.tool(&reply.token, "ask_bot", ask).await.unwrap();
+    let ask = json!({"bot": "Dee", "brief": "Check it too"});
+    let asked = w.tool(&reply.token, "ask_bot", ask).await.unwrap();
+    w.end(reply, "Asked both.").await;
+    let task = w.task_of(&sent["id"]).await;
+    let bos = w.run(&task).await;
+    w.end(bos, "Fine.").await;
+    let dee = json!({"agent_id": w.dee});
+    w.ok("agents.archive", dee).await;
+    assert_eq!(w.ok("inbox.list", json!({})).await["needs_count"], 0);
+    let id = json!({"handoff_id": asked["id"]});
+    let open = w.ok("handoffs.get", id).await;
+    assert_eq!(open["handoff"]["state"], "archived");
+    // One reply about both.
+    let answer = w.run(&w.main.clone()).await;
+    assert!(
+        answer
+            .prompt
+            .contains("Dee was archived before it was asked")
+    );
+    assert!(answer.prompt.contains("Fine."));
+}

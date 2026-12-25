@@ -12,9 +12,9 @@ use async_trait::async_trait;
 use serde_json::json;
 use tokio::sync::mpsc;
 use zerohead_core::{
-    Actor, AdapterKind, AgentId, AgentTrust, AskDecision, Company, HandoffMode, HandoffReply,
-    HandoffState, Run, RunEvent, RunOutcome, Task, TaskId, TaskKind, TaskPriority, TaskStatus,
-    now_ms,
+    Actor, AdapterKind, AgentId, AgentTrust, AskDecision, Company, FallbackTarget, HandoffMode,
+    HandoffReply, HandoffState, Run, RunEvent, RunOutcome, Task, TaskId, TaskKind, TaskPriority,
+    TaskStatus, now_ms,
 };
 use zerohead_engine::{Engine, EngineConfig, RunContext};
 use zerohead_runner::{AgentAdapter, CancelHandle, RunHandle, RunSpec, RunnerError};
@@ -487,4 +487,76 @@ async fn the_owners_yes_starts_the_work_once() {
     }
     f.until_quiet(|_, _| RunOutcome::Succeeded).await;
     assert_eq!(f.runs().len(), 3, "Ada, Dee, and Ada's answer");
+}
+
+#[tokio::test]
+async fn a_restart_gives_an_answer_back_once_and_asks_nothing_again() {
+    let f = fixture();
+    f.say(&f.main, "Go");
+    f.tick().await;
+    let reply = f.run_of(&f.main);
+    let (one, task) = f.sent(&reply, 1, "Check it");
+    let (two, _) = f.sent(&reply, 3, "Count it");
+    f.end(&reply, RunOutcome::Succeeded, "Asked.").await;
+    f.tick().await;
+    f.end(&f.run_of(&task.id), RunOutcome::Succeeded, "Fine.")
+        .await;
+    // The computer goes off while Dee works.
+    let adapter = f.stage.clone();
+    let again = Engine::new(
+        f.engine.store().clone(),
+        EngineConfig {
+            require_connected_harness: false,
+            adapters: Arc::new(move |_| Ok(adapter.clone() as Arc<dyn AgentAdapter>)),
+            ..EngineConfig::default()
+        },
+    );
+    again.recover().unwrap();
+    again.recover().unwrap();
+    assert_eq!(f.state(&one), HandoffState::Done);
+    assert_eq!(f.state(&two), HandoffState::Failed);
+    let before = f.runs().len();
+    again.tick_at(now_ms()).await.unwrap();
+    let going = f.going();
+    assert_eq!(going.len(), 1, "one reply about both");
+    assert_eq!(going[0].task_id.as_ref(), Some(&f.main));
+    // Cut short again: nobody runs it a second time.
+    again.recover().unwrap();
+    again.tick_at(now_ms()).await.unwrap();
+    assert!(f.going().is_empty());
+    assert_eq!(f.runs().len(), before + 1);
+}
+
+#[tokio::test]
+async fn a_reply_that_asked_is_not_given_to_another_tool() {
+    for asks in [false, true] {
+        let f = fixture();
+        let mut ada = f.db.get_agent(&f.bots[0]).unwrap();
+        ada.fallback_chain = vec![FallbackTarget {
+            adapter: AdapterKind::Codex,
+            model: Some("o3".into()),
+            provider: None,
+            effort: None,
+        }];
+        f.db.save_agent(&ada).unwrap();
+        f.say(&f.main, "Go");
+        f.tick().await;
+        let reply = f.run_of(&f.main);
+        if asks {
+            f.sent(&reply, 1, "Check it");
+        }
+        let limit = RunEvent::Finished {
+            outcome: RunOutcome::Failed,
+            exit_code: Some(1),
+            result_text: None,
+            error: Some("HTTP 429 Too Many Requests".into()),
+        };
+        f.send(&reply, limit).await;
+        f.ended(&reply).await;
+        f.later(1_000);
+        f.tick().await;
+        let mut going = f.going().into_iter();
+        let again = going.any(|run| run.task_id.as_ref() == Some(&f.main));
+        assert_eq!(again, !asks);
+    }
 }
