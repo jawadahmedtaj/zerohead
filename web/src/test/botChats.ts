@@ -75,6 +75,8 @@ interface Chat {
   /** Whole texts of entries that are sent short. */
   whole: Map<number, string>;
   run_id?: string;
+  /** Something of it was brought over since its last reply. */
+  brought?: boolean;
 }
 
 export class FakeBotChats {
@@ -120,6 +122,7 @@ export class FakeBotChats {
         last_read_seq: last,
         unread: 0,
         state: last ? "done" : "not_sent",
+        model: { model_from: "bot", effort_from: "bot" },
         asks: [],
         ...extra,
       },
@@ -141,6 +144,9 @@ export class FakeBotChats {
     const { conversation: c } = chat;
     const entry = botEntry(c.last_seq + 1, kind, { task_id: taskId, generation: c.generation, at: this.now(), ...extra });
     chat.entries.push(entry);
+    if (kind === "failure") c.retry_seq = entry.seq;
+    else if (kind === "owner" || kind === "reply") delete c.retry_seq;
+    if (kind === "reply") chat.brought = false;
     c.last_seq = entry.seq;
     if (kind === "owner" || kind === "taken_back") c.last_read_seq = Math.max(c.last_read_seq, c.unread ? c.last_read_seq : entry.seq);
     else c.unread++;
@@ -156,6 +162,7 @@ export class FakeBotChats {
     chat.conversation.reply = botRun(runId, { status: "running", created_at: at, started_at: at, finished_at: undefined, cost_e7: undefined });
     chat.conversation.state = "working";
     delete chat.conversation.wait;
+    delete chat.conversation.retry_seq;
     for (const entry of chat.entries) delete entry.waiting;
     this.tell(taskId);
     return runId;
@@ -201,7 +208,7 @@ export class FakeBotChats {
 
   /** The row of the list, brought in line with its conversations. */
   private sync(taskId: string) {
-    const { conversation: c, entries } = this.of(taskId);
+    const { conversation: c, entries, brought = false } = this.of(taskId);
     const bot = this.bots.get(c.agent_id);
     if (!bot) return;
     if (c.is_main) {
@@ -224,7 +231,7 @@ export class FakeBotChats {
       const thread: BotThread = {
         task_id: taskId, number: c.number, title: c.title, title_source: c.title_source, state: c.state, by_bot: c.by_bot,
         last_at: entries.at(-1)?.at ?? this.now(), unread: c.unread, generation: c.generation, last_seq: c.last_seq,
-        last_read_seq: c.last_read_seq, cost_e7: 0, unpriced: false, ...(c.wait ? { wait: c.wait } : {}), ...(c.reply ? { run_id: c.reply.id } : {}),
+        last_read_seq: c.last_read_seq, cost_e7: 0, unpriced: false, brought, ...(c.wait ? { wait: c.wait } : {}), ...(c.reply ? { run_id: c.reply.id } : {}),
       };
       bot.threads.push(thread);
     }
@@ -404,6 +411,16 @@ export class FakeBotChats {
         this.tell(task);
         return copy({ chat: c });
       }
+      case "bot_chats.set_model": {
+        const { conversation: c } = this.of(task);
+        const { model, effort } = params as { model?: string | null; effort?: string | null };
+        c.model = {
+          ...(model ? { model } : {}), model_from: model ? "chat" : "bot",
+          ...(effort ? { effort } : {}), effort_from: effort ? "chat" : "bot",
+        };
+        this.tell(task);
+        return copy({ chat: c });
+      }
       case "bot_chats.ask_summary": {
         const { conversation: c } = this.of(task);
         if (c.start?.summary) c.start.summary = { ...c.start.summary, state: "running", problem: undefined };
@@ -439,7 +456,7 @@ export class FakeBotChats {
           .filter(({ conversation: c }) => c.agent_id === params.agent_id && c.archived_at !== undefined)
           .map(({ conversation: c, entries }) => ({
             task_id: c.task_id, number: c.number, title: c.title, title_source: c.title_source, state: c.state, by_bot: c.by_bot,
-            last_at: entries.at(-1)?.at ?? 0, unread: 0, generation: c.generation, last_seq: c.last_seq, last_read_seq: c.last_read_seq, cost_e7: 0, unpriced: false,
+            last_at: entries.at(-1)?.at ?? 0, unread: 0, generation: c.generation, last_seq: c.last_seq, last_read_seq: c.last_read_seq, cost_e7: 0, unpriced: false, brought: false,
           }));
         return copy({ threads });
       }
@@ -451,6 +468,8 @@ export class FakeBotChats {
           entry: copy(this.add(main, "brought", { text: params.text as string, source: { task_id: task, number: c.number, title: c.title, is_main: false } })),
           in_memory: params.to_memory === true,
         }));
+        this.of(task).brought = true;
+        this.tell(task);
         return { duplicate: false, ...brought };
       }
       case "bot_chats.search": {

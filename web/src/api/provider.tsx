@@ -21,6 +21,7 @@ import {
   queryKeys,
 } from "./events";
 import { pairDevice } from "./http";
+import { forgetBotChats } from "../lib/botChats/forget";
 import { clearAttachmentMediaCache } from "../lib/useAttachmentMedia";
 import { hasRemotes } from "./serverInfo";
 import {
@@ -591,6 +592,7 @@ export function ApiProvider({
   const unpairLocal = useCallback(() => {
     switchGenRef.current += 1;
     clearAttachmentMediaCache();
+    forgetBotChats();
     if (remoteClientRef.current) {
       remoteClientRef.current.disconnect("unpaired");
       remoteClientRef.current = null;

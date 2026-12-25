@@ -1,6 +1,8 @@
+import { useQueryClient } from "@tanstack/react-query";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Navigate, useLocation, useNavigate, useParams, useSearchParams } from "react-router";
 import { newChatKey, useBotChats, useCreateThread, useOpenBotChat } from "../api/botChats";
+import { hearBot } from "../api/events";
 import { useAgents, useCompanies, useCreateAgent, useHarnesses, useHarnessModels, useInbox, useKnownAgents } from "../api/hooks";
 import { useApi } from "../api/provider";
 import { hasBotChats, hasStandaloneChat } from "../api/serverInfo";
@@ -159,6 +161,17 @@ function Chats({ companyId }: { companyId: CompanyId }) {
   // ---- The chat ----
 
   const bot = agentId ? bots?.find((one) => one.agent_id === agentId) : undefined;
+  // A company with very many threads gets its list without the oldest ones. Asked alone, this bot
+  // has room for more. What still does not fit is found with the search.
+  const queryClient = useQueryClient();
+  const left = bot?.more_threads ?? 0;
+  const askedMore = useRef("");
+  useEffect(() => {
+    const ask = `${agentId}:${left}`;
+    if (!left || askedMore.current === ask) return;
+    askedMore.current = ask;
+    hearBot(queryClient, companyId, agentId);
+  }, [agentId, companyId, left, queryClient]);
   const agent = known?.find((one) => one.id === agentId);
   const model = useBotModel(agent);
   const { mainId, opening, trouble: openTrouble, again } = useMainChat(companyId, agentId, bot, connected && !threadId);

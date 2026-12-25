@@ -6,7 +6,7 @@ import { botEntry, botRun, wireBot } from "../../test/botChats";
 import { assistantsPath, chatPath, isChatsPath, readChatAddress } from "./address";
 import { chatKey, Drafts } from "./drafts";
 import { forgetBotChats } from "./forget";
-import { aroundMapper, chatEntry, entryMapper, failureWords, retryable, stillOut, type Around, type EntryFacts } from "./entries";
+import { aroundMapper, chatEntry, entryMapper, failureWords, stillOut, type Around, type EntryFacts } from "./entries";
 import { liveReply, replySteps } from "./live";
 import { isLost, Outbox, type OutMessage } from "./outbox";
 import { botRow, botState, doingWords, isListed, previewWords } from "./rows";
@@ -23,7 +23,7 @@ const FACTS: EntryFacts = {
 };
 const thread = (extra: Partial<BotThread> = {}): BotThread => ({
   task_id: "t1", number: 7, title: "Launch email", title_source: "auto", state: "done", by_bot: false, last_at: 1,
-  unread: 0, generation: 1, last_seq: 3, last_read_seq: 3, cost_e7: 0, unpriced: false, ...extra,
+  unread: 0, generation: 1, last_seq: 3, last_read_seq: 3, cost_e7: 0, unpriced: false, brought: false, ...extra,
 });
 
 describe("addresses", () => {
@@ -222,18 +222,8 @@ describe("entries", () => {
     expect(done[0]).toBe(first[0]);
     expect(done[1]).toMatchObject({ rows: [{ state: "done" }] });
     // Its result came over, so the card says so.
-    const both = [...wire, botEntry(4, "brought", { text: "Friday", source })];
-    expect(map(both, { ...facts, threads: new Map([["t1", thread()]]) })[1]).toMatchObject({ rows: [{ answer: "brought" }] });
+    expect(map(wire, { ...facts, threads: new Map([["t1", thread({ brought: true })]]) })[1]).toMatchObject({ rows: [{ answer: "brought" }] });
     expect(map(wire, { ...facts, whole: new Map([[3, "b and more"]]) })[2]).toMatchObject({ body: "b and more" });
-  });
-
-  it("offers Retry on the last reply only", () => {
-    const failed = botEntry(2, "failure", { run: botRun("r", { status: "failed" }) });
-    expect(retryable([botEntry(1, "owner"), failed, botEntry(3, "note")], false)).toBe(2);
-    expect(retryable([failed], true)).toBeUndefined();
-    expect(retryable([failed, botEntry(3, "owner")], false)).toBeUndefined();
-    expect(retryable([botEntry(2, "failure", { run: botRun("r", { refusal: "prompt_too_long" }) })], false)).toBeUndefined();
-    expect(retryable([], false)).toBeUndefined();
   });
 });
 

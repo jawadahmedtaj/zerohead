@@ -13,6 +13,7 @@ import {
   useReadBotChat,
   useRenameThread,
   useRestoreThread,
+  useRetryReply,
   useSetThreadStart,
   useStarEntry,
   useStartFresh,
@@ -51,12 +52,11 @@ import { ConfirmSheet } from "../../components/ConfirmSheet";
 import { UiBlockStream } from "../../components/ui-blocks";
 import { fileOf, fileQuestions, textDiff, type FileQuestion } from "../../lib/botFiles";
 import { chatPath } from "../../lib/botChats/address";
-import { aroundMapper, closedHold, entryMapper, retryable, stillOut, type FileAsk } from "../../lib/botChats/entries";
+import { aroundMapper, closedHold, entryMapper, stillOut, type FileAsk } from "../../lib/botChats/entries";
 import { liveReply, replySteps } from "../../lib/botChats/live";
 import type { Outbox } from "../../lib/botChats/outbox";
 import { botState, doingWords, threadAsBot, type WireBot } from "../../lib/botChats/rows";
 import { threadStart } from "../../lib/botChats/start";
-import { useRetryReply } from "../../lib/botChats/useRetryReply";
 import { drafts, useOutMessages } from "../../lib/botChats/useStores";
 import { waitHold, waitLine } from "../../lib/botChats/wait";
 import { formatErrorMessage } from "../../lib/errors";
@@ -65,7 +65,7 @@ import { useReadingMode } from "../../lib/useReadingMode";
 import { ChatBox } from "./ChatBox";
 import { linkOver, linkTo, outsidePath, type GoTo } from "./places";
 import { ApproveIn, LineSheet, ModelSheet, openWords, StopSheet, TaskSheet } from "./sheets";
-import type { BotModel } from "./useBotModel";
+import { useBotModel, type BotModel } from "./useBotModel";
 
 export interface ConversationProps {
   companyId: CompanyId;
@@ -73,6 +73,7 @@ export interface ConversationProps {
   agent?: Agent;
   agents: readonly Agent[];
   names: ReadonlyMap<AgentId, string>;
+  /** What the bot itself is set to. A chat can have a choice of its own. */
   model: BotModel;
   taskId: TaskId;
   /** Its name in the drafts and the outbox. */
@@ -135,7 +136,9 @@ export function Conversation(props: ConversationProps) {
 
   const [whole, setWhole] = useState<ReadonlyMap<number, string>>(() => new Map());
   const threads = useMemo(() => new Map(bot.threads.map((thread) => [thread.task_id, thread])), [bot.threads]);
-  const retry = useMemo(() => (wire ? retryable(wire, Boolean(chat?.reply)) : undefined), [wire, chat?.reply]);
+  const model = useBotModel(agent, chat?.model);
+  // A message the tool can't take fails the same way again.
+  const retry = wire?.some((entry) => entry.seq === chat?.retry_seq && entry.run?.refusal) ? undefined : chat?.retry_seq;
   const [mapEntries] = useState(entryMapper);
   const [mapAround] = useState(aroundMapper);
   const mapped = useMemo(
@@ -664,7 +667,7 @@ export function Conversation(props: ConversationProps) {
         doing={headDoing}
         role={isMain ? (bot.lead ? "Lead" : bot.title) || undefined : undefined}
         thread={isMain ? undefined : { title: chat?.title ?? thread?.title ?? "Thread", main: linkTo(go, mainPath) }}
-        model={{ name: props.model.name, effort: props.model.effort, onPress: () => agent && setOpen({ what: "model" }) }}
+        model={{ name: model.name, effort: model.effort, onPress: () => agent && setOpen({ what: "model" }) }}
         onNewThread={canStart ? () => void newThread() : undefined}
         menu={menu}
         panelOpen={props.panelOpen}
@@ -774,8 +777,15 @@ export function Conversation(props: ConversationProps) {
           }}
         />
       ) : null}
-      {open?.what === "model" && agent ? (
-        <ModelSheet companyId={companyId} agent={agent} model={props.model} go={go} onClose={close} />
+      {open?.what === "model" && agent && chat ? (
+        <ModelSheet
+          companyId={companyId}
+          agent={agent}
+          own={props.model}
+          chat={{ id: taskId, model, chosen: chat.model }}
+          go={go}
+          onClose={close}
+        />
       ) : null}
       {open?.what === "task" ? (
         <TaskSheet

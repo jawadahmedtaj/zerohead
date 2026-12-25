@@ -179,7 +179,7 @@ export function Panel({
         }}
       />
       {sheet?.what === "model" && agent ? (
-        <ModelSheet companyId={companyId} agent={agent} model={model} go={go} onClose={() => setSheet(null)} />
+        <ModelSheet companyId={companyId} agent={agent} own={model} go={go} onClose={() => setSheet(null)} />
       ) : null}
       {sheet?.what === "file" && view ? (
         <BotFileSheet companyId={companyId} agentName={name} view={view} question={sheet.question} onClose={() => setSheet(null)} onDecided={() => setSheet(null)} />

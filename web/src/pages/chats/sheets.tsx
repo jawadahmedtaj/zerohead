@@ -1,4 +1,5 @@
 import { useId, useRef, useState, type FormEvent } from "react";
+import { useSetChatModel } from "../../api/botChats";
 import {
   useApproval,
   useProjects,
@@ -6,7 +7,7 @@ import {
   useTeams,
   useUpdateAgent,
 } from "../../api/hooks";
-import type { Agent, Approval, BotOpenWork, CompanyId, EffortLevel, JsonValue, Task, TaskId } from "../../api/types";
+import type { Agent, Approval, BotChatModel, BotOpenWork, CompanyId, EffortLevel, JsonValue, Task, TaskId } from "../../api/types";
 import { ApproveSheet } from "../../components/ApproveSheet";
 import { savedSettings } from "../../components/agent/AgentLines";
 import { UnifiedModelSelector } from "../../components/model/UnifiedModelSelector";
@@ -15,7 +16,7 @@ import { ControlRow, PickRow } from "../../components/ticket";
 import { Button, Field, Input, Textarea } from "../../components/ui";
 import { formatErrorMessage } from "../../lib/errors";
 import { effortLabel, validEffortLevels } from "../../lib/models";
-import { configForOpenRouter } from "../../lib/openrouter";
+import { agentExplicitProvider, configForOpenRouter, serializeOpenRouterModelId } from "../../lib/openrouter";
 import { linkTo, type GoTo } from "./places";
 import type { BotModel } from "./useBotModel";
 import { GoTo as Go } from "../../components/bots/GoTo";
@@ -203,53 +204,86 @@ export function LineSheet({
   );
 }
 
-/** Model and thinking level. They are the bot's own, so its tasks use them too, and it says so. */
+/**
+ * Model and thinking level: of one chat, or the bot's own, which its tasks and its other chats use.
+ * What is left on the bot's own in a chat follows the bot when that changes.
+ */
 export function ModelSheet({
   companyId,
   agent,
-  model,
+  own,
+  chat,
   go,
   onClose,
 }: {
   companyId: CompanyId;
   agent: Agent;
-  model: BotModel;
+  /** What the bot itself is set to. */
+  own: BotModel;
+  chat?: { id: TaskId; model: BotModel; chosen: BotChatModel };
   go: GoTo;
   onClose: () => void;
 }) {
   const id = useId();
   const update = useUpdateAgent();
-  const [choice, setChoice] = useState({ id: model.id, level: model.level });
+  const setChat = useSetChatModel();
+  const saved = chat
+    ? {
+        id: chat.chosen.model_from === "chat" ? chat.model.id : "",
+        level: chat.chosen.effort_from === "chat" ? chat.model.level : "",
+      }
+    : { id: own.id, level: own.level };
+  const [choice, setChoice] = useState(saved);
   const { busy, error, run } = useOnce("The model could not be saved.");
-  const levels = validEffortLevels(choice.id, model.models);
+  const levels = validEffortLevels(choice.id || (chat ? own.id : ""), own.models);
   const level = levels.includes(choice.level as EffortLevel) ? choice.level : "";
 
+  const saveChat = (chatId: TaskId) =>
+    setChat.mutateAsync({
+      company_id: companyId,
+      task_id: chatId,
+      model:
+        serializeOpenRouterModelId({
+          adapter: agent.adapter,
+          slug: choice.id,
+          openrouter: own.openrouter,
+          hasExplicitProvider: agentExplicitProvider(agent.adapter, agent.adapter_config) === "openrouter",
+        }) || null,
+      effort: level || null,
+    });
+  const saveOwn = () => {
+    let settings: Record<string, JsonValue> = savedSettings(agent);
+    if (own.openrouter) settings = configForOpenRouter(agent.adapter, choice.id, settings);
+    else if (choice.id) settings.model = choice.id;
+    else delete settings.model;
+    delete settings.thinking;
+    if (level) settings.effort = level;
+    else delete settings.effort;
+    return update.mutateAsync({ company_id: companyId, agent_id: agent.id, adapter_config: settings });
+  };
   const save = () =>
     void run(async () => {
-      if (choice.id !== model.id || level !== model.level) {
-        let settings: Record<string, JsonValue> = savedSettings(agent);
-        if (model.openrouter) settings = configForOpenRouter(agent.adapter, choice.id, settings);
-        else if (choice.id) settings.model = choice.id;
-        else delete settings.model;
-        delete settings.thinking;
-        if (level) settings.effort = level;
-        else delete settings.effort;
-        await update.mutateAsync({ company_id: companyId, agent_id: agent.id, adapter_config: settings });
-      }
+      if (choice.id !== saved.id || level !== saved.level) await (chat ? saveChat(chat.id) : saveOwn());
       onClose();
     });
 
   return (
-    <Sheet open busy={busy} onOpenChange={(open) => !open && onClose()} title={`How ${agent.name} answers`}>
+    <Sheet
+      open
+      busy={busy}
+      onOpenChange={(open) => !open && onClose()}
+      title={chat ? `How ${agent.name} answers in this chat` : `How ${agent.name} answers`}
+    >
       <div className="tk-choice">
         <ControlRow label="Model" htmlFor={`${id}-model`}>
           <UnifiedModelSelector
             id={`${id}-model`}
             label="Model"
             harness={agent.adapter}
-            models={model.models}
-            openrouter={model.openrouter}
-            allowDefault={!model.openrouter}
+            models={own.models}
+            openrouter={own.openrouter}
+            allowDefault={Boolean(chat) || !own.openrouter}
+            {...(chat ? { defaultLabel: `As ${agent.name} is set`, defaultDescription: own.name } : {})}
             value={choice.id}
             align="end"
             disabled={busy}
@@ -264,14 +298,16 @@ export function ModelSheet({
           onChange={(event) => setChoice((old) => ({ ...old, level: event.target.value }))}
           disabled={busy}
         >
-          <option value="">Default</option>
+          <option value="">{chat ? `As ${agent.name} is set (${own.effort ?? "Default"})` : "Default"}</option>
           {levels.map((one) => (
             <option key={one} value={one}>{effortLabel(one)}</option>
           ))}
         </PickRow>
       ) : null}
       <p className="tk-note">
-        This counts from the next answer, in every chat and task of {agent.name}.{" "}
+        {chat
+          ? `This counts from the next answer, and only here. Its tasks and other chats stay as they are. `
+          : `This counts from the next answer, in every task of ${agent.name} and every chat without a choice of its own. `}
         <Go go={linkTo(go, `/agents/${agent.id}`)} className="tk-link">Change its tool in Workspace</Go>
       </p>
       <SheetStub error={error} out={<Button variant="ghost" onClick={onClose} disabled={busy}>Cancel</Button>}>

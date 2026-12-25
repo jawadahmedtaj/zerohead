@@ -11,7 +11,7 @@ import { BotChatsPage } from "./BotChatsPage";
 const BO: Agent = { ...ADA, id: "agent-2", name: "Bo", title: "Designer" };
 const METHODS = [
   "list", "open", "entries", "content", "send", "retry", "read", "star", "settings", "stop", "take_back", "start_fresh",
-  "create_thread", "set_start", "ask_summary", "rename", "archive", "restore", "delete", "archived_threads", "bring", "search", "results",
+  "create_thread", "set_start", "set_model", "ask_summary", "rename", "archive", "restore", "delete", "archived_threads", "bring", "search", "results",
 ];
 const source = { task_id: "t-email", number: 7, title: "Launch email", is_main: false };
 
@@ -707,13 +707,42 @@ describe("search, results and the panel", () => {
     await waitFor(() => expect(path()).toBe("/chats/agent-3"));
   });
 
-  it("changes the model of the bot in one save, and says that its tasks use it too", async () => {
-    const update = vi.fn((params: Record<string, unknown>) => ({ agent: { ...ADA, adapter_config: params.adapter_config as never } }));
+  it("changes the model of one chat, and goes back to the bot's own", async () => {
+    const update = vi.fn();
     await open("/chats/agent-1", { handlers: { "agents.update": update } });
     await said("Hello Ada");
     await userEvent.click(screen.getByRole("button", { name: /^Model: / }));
+    let sheet = await screen.findByRole("dialog", { name: "How Ada answers in this chat" });
+    expect(within(sheet).getByText(/and only here/)).toBeInTheDocument();
+    expect(within(sheet).getByLabelText("Thinking")).toHaveDisplayValue("As Ada is set (Default)");
+    await userEvent.selectOptions(within(sheet).getByLabelText("Thinking"), "high");
+    await userEvent.click(within(sheet).getByRole("button", { name: "Save" }));
+    expect(asked("set_model")).toEqual([{ company_id: "comp-1", task_id: "chat-ada", model: null, effort: "high" }]);
+    await userEvent.click(await screen.findByRole("button", { name: /^Model: .*High/ }));
+    sheet = await screen.findByRole("dialog", { name: "How Ada answers in this chat" });
+    await userEvent.selectOptions(within(sheet).getByLabelText("Thinking"), "");
+    await userEvent.click(within(sheet).getByRole("button", { name: "Save" }));
+    expect(asked("set_model")[1]).toEqual({ company_id: "comp-1", task_id: "chat-ada", model: null, effort: null });
+    expect(update).not.toHaveBeenCalled();
+  });
+
+  it("asks for a bot alone when some of its threads did not fit into the list, and not again and again", async () => {
+    fake.bots.get(ADA.id)!.more_threads = 3;
+    await open("/chats/agent-1");
+    await said("Hello Ada");
+    await waitFor(() => expect(asked("list")).toHaveLength(2));
+    expect(asked("list")[1]).toEqual({ company_id: "comp-1", agent_ids: ["agent-1"] });
+    await act(() => new Promise((done) => setTimeout(done, 50)));
+    expect(asked("list")).toHaveLength(2);
+  });
+
+  it("changes the model of the bot from its panel, and says that its tasks use it too", async () => {
+    const update = vi.fn((params: Record<string, unknown>) => ({ agent: { ...ADA, adapter_config: params.adapter_config as never } }));
+    await open("/chats/agent-1", { handlers: { "agents.update": update } });
+    await said("Hello Ada");
+    await userEvent.click(within(screen.getByRole("complementary", { name: /Ada/ })).getByRole("button", { name: /^Model/ }));
     const sheet = await screen.findByRole("dialog", { name: "How Ada answers" });
-    expect(within(sheet).getByText(/in every chat and task of Ada/)).toBeInTheDocument();
+    expect(within(sheet).getByText(/in every task of Ada/)).toBeInTheDocument();
     await userEvent.selectOptions(within(sheet).getByLabelText("Thinking"), "high");
     await userEvent.click(within(sheet).getByRole("button", { name: "Save" }));
     expect(update).toHaveBeenCalledWith({ company_id: "comp-1", agent_id: "agent-1", adapter_config: { effort: "high" } });

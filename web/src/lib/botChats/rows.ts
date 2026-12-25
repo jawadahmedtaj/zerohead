@@ -96,6 +96,7 @@ export function threadWork(thread: BotThread, bot: string, now: number): WorkRow
     task_id: thread.task_id,
     title: thread.title,
     state: thread.state,
+    ...(thread.brought ? { answer: "brought" as const } : {}),
     ...(thread.wait && thread.state !== "working" ? { hold: waitHold(thread.wait, bot, now) } : {}),
     ...(thread.cost_e7 > 0 || thread.unpriced ? { cost_e7: thread.cost_e7, unpriced: thread.unpriced } : {}),
   };
