@@ -841,7 +841,8 @@ mod tests {
         );
     }
 
-    #[cfg(unix)]
+    // macOS refuses to make such a name.
+    #[cfg(all(unix, not(target_os = "macos")))]
     #[test]
     fn skips_non_utf8_directory_entries_cleanly() {
         use std::ffi::OsStr;
