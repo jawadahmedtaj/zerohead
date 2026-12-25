@@ -1,8 +1,9 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
 import { encodeWav16kMono } from "../src/lib/wavEncode";
 import { installLoopbackConnectCspSimulation } from "./connectCsp";
-import { openNewTaskForm, VIEWPORTS, onlyCompany } from "./helpers";
-import { startZeroheadServer } from "./server";
+import { assertNothingCut, assertTouch, box, pane } from "./chatChecks";
+import { createAgent, openNewTaskForm, VIEWPORTS, onlyCompany } from "./helpers";
+import { FAKE_AGENT_BIN, startZeroheadServer } from "./server";
 
 // Generate actual decodable media without touching the system clipboard, camera or microphone.
 async function fixtures(page: Page) {
@@ -127,17 +128,29 @@ for (const design of ["classic", "alpine"]) {
           await checkLayout(page);
           await csp.assertNoCspViolations("tasks and comments");
 
-          await page.goto(server.baseUrl + "/chat");
-          if (viewport.isPhone) await page.getByRole("button", { name: "New chat" }).click();
-          const message = page.getByLabel("Chat message");
+          // The message box of a bot's chat: pasted, dropped and picked files, and no words.
+          const ada = await createAgent(page, { name: "Ada", title: "Editor", command: FAKE_AGENT_BIN });
+          await page.goto(`${server.baseUrl}/chats/${ada}`);
+          const message = box(page);
+          await expect(message).toBeEnabled();
+          const checkChat = async (name: string) => {
+            await checkLayout(page);
+            await assertNothingCut(page, name);
+            if (viewport.isPhone) await assertTouch(page, name);
+          };
           await transfer(message, "paste", audio);
           await transfer(message, "drop", video);
-          await page.getByLabel("Attach media").setInputFiles({
+          await page.getByLabel("Files to add").setInputFiles({
             name: "still.png", mimeType: image.type, buffer: Buffer.from(image.bytes),
           });
-          await checkLayout(page);
+          const chips = page.getByRole("list", { name: "Goes with your message" });
+          await expect(chips.getByRole("listitem")).toHaveText([/^memo\.wav/, /^clip\.webm/, /^still\.png/]);
+          await checkChat("files in the message box");
           await page.getByRole("button", { name: "Send", exact: true }).click();
-          const owner = page.locator(".chat-owner");
+          await expect(chips).toHaveCount(0);
+          const owner = page.locator(".chat-mine");
+          await expect(owner.locator(".attachment-title")).toHaveCount(3);
+          await expect(pane(page).getByText("Hello from the fake agent.").filter({ visible: true })).toHaveCount(1);
           // The stream scrolls to the latest reply and cards load as they enter view.
           await owner.getByText("still.png", { exact: true }).scrollIntoViewIfNeeded();
           await expect(owner.locator("img")).toHaveCount(1);
@@ -145,12 +158,14 @@ for (const design of ["classic", "alpine"]) {
           await expect(owner.locator("video[controls]")).toHaveCount(1);
           await owner.getByText("memo.wav", { exact: true }).scrollIntoViewIfNeeded();
           await play(owner.locator("audio[controls]"));
-          await checkLayout(page);
+          await checkChat("a message of files only");
           await csp.assertNoCspViolations("new media-only chat");
 
           await page.goto(server.baseUrl + "/media");
           await page.getByRole("button", { name: "Audio", exact: true }).click();
-          await expect(page.locator(".media-tile")).toHaveCount(3);
+          // The task's own two, the one of its comment and the one of the chat, which is the company's too.
+          await expect(page.locator(".media-tile")).toHaveCount(4);
+          await expect(page.locator(".media-tile").filter({ hasText: "memo.wav" })).toHaveCount(3);
           await play(page.locator(".media-tile audio[controls]").first());
           await checkLayout(page);
           await page.getByRole("button", { name: "Open audio: revision.wav" }).click();
