@@ -392,7 +392,7 @@ describe("a connected app's page", () => {
   it("is signed in to again from its page, with the same connector", async () => {
     fake.connectors = [clickup({ sign_in: { app_id: "clickup", needs_sign_in: true, signed_in_at: 1 } })];
     const { user } = await open(fake, "/connectors/c-1");
-    expect(await main().findByText("Signed out of Acme.")).toBeInTheDocument();
+    expect(await main().findByText("Signed out of Acme <b>.")).toBeInTheDocument();
     await user.click(main().getByRole("button", { name: "Sign in to ClickUp again" }));
     const go = await link("Sign in to ClickUp");
     expect(fake.asked("app_sign_in.start")[0]!.params).toEqual({ company_id: "comp-1", connector_id: "c-1" });
@@ -459,10 +459,11 @@ describe("an app that goes through Composio", () => {
     expect(await within(box).findByRole("link", { name: "Sign in to Composio" })).toHaveAttribute("rel", "noopener noreferrer");
     // Signed in at Composio, which the screen learns by asking.
     state = cli({ phase: "signed_in", calls: "cli" });
-    const next = await within(box).findByRole("button", { name: "Continue" }, { timeout: 5000 });
+    const next = () => within(box).getByRole("button", { name: "Continue" });
+    await waitFor(() => expect(within(box).queryByRole("link", { name: "Sign in to Composio" })).toBeNull(), { timeout: 5000 });
+    await waitFor(() => expect(next()).toBeEnabled());
     expect(calls.some((c) => c.method === "composio.connect")).toBe(false);
-    await waitFor(() => expect(next).toBeEnabled());
-    await user.click(next);
+    await user.click(next());
     await press(user, await within(box).findByRole("link", { name: "Sign in to Gmail" }));
     expect(await within(box).findByText(/Go on in the window that opened/)).toBeInTheDocument();
     fake.connectors = [gmail("active", 2)];
