@@ -420,6 +420,9 @@ fn calls(tool: &str, p: &Places) -> Option<Vec<Value>> {
         // Numbers, states and names the bot gave. A test of its own says what they may not do.
         "thread_list" => vec![json!({}), json!({"archived": true})],
         "start_thread" | "start_work" => vec![json!({"title": "", "brief": ""})],
+        // Names and titles of bots, and the files of this conversation or task alone.
+        "bot_directory" => vec![json!({})],
+        "ask_bot" => vec![json!({"bot": "nobody", "brief": "x"})],
         "thread_send" => vec![json!({"thread": 9999, "message": "x"})],
         "thread_stop" | "thread_archive" | "thread_restore" => vec![json!({"thread": 9999})],
         "thread_rename" => vec![json!({"thread": 9999, "title": "x"})],

@@ -9,7 +9,7 @@ import { BotChatsPage } from "./BotChatsPage";
 import { oldChats } from "./chats/OldChats";
 import { paceOf } from "./chats/Live";
 
-/* The rest of today's Chat in a bot's chat, from API level 76 (`plan/51` package G2). */
+/* The rest of today's Chat in a bot's chat, from API level 77 (`plan/51` package G2). */
 
 const METHODS = [
   "list", "open", "entries", "content", "send", "retry", "read", "star", "settings", "stop", "take_back", "start_fresh",
@@ -24,7 +24,7 @@ let fake: FakeBotChats;
 async function open(entry = "/chats/agent-1", options: { level?: number; handlers?: RpcHandlers } = {}) {
   const shell = await renderInShell({
     entry,
-    serverApiLevel: options.level ?? 76,
+    serverApiLevel: options.level ?? 77,
     handlers: {
       "agents.list": (params) => ({ agents: params.archived || params.deleted ? [] : [ADA] }),
       "runs.log": () => ({ entries: [] }),
@@ -102,8 +102,8 @@ beforeEach(() => {
 });
 afterEach(cleanup);
 
-it("shows none of it on a computer below level 76", async () => {
-  await open("/chats/agent-1", { level: 75 });
+it("shows none of it on a computer below level 77", async () => {
+  await open("/chats/agent-1", { level: 76 });
   expect(screen.queryByRole("button", { name: "Answer only" })).toBeNull();
   expect(screen.getByRole("button", { name: /^Model: .*Change$/ })).toBeInTheDocument();
   await userEvent.click(screen.getByRole("button", { name: "More for Ada" }));
@@ -380,6 +380,10 @@ describe("deleting the messages", () => {
     await screen.findByRole("menuitem", { name: /Start fresh/ });
     expect(screen.queryByRole("menuitem", { name: /Delete the messages/ })).toBeNull();
     await userEvent.keyboard("{Escape}");
+    await send("/clear");
+    expect(await screen.findByText("There are no messages to delete.")).toBeInTheDocument();
+    expect(asked("send")).toEqual([]);
+    expect(asked("clear")).toHaveLength(1);
     await send("Again");
     expect(asked("send")[0]).toMatchObject({ body: "Again", generation: 2 });
   });

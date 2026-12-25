@@ -2,10 +2,10 @@ import { useEffect, useRef, useState } from "react";
 import { ArrowRight, X } from "lucide-react";
 import { Link } from "react-router";
 import {
-  KIND_WORDS,
   missingWords,
   neighboursOf,
   nodeHref,
+  nodeKindWords,
   nodeState,
   type CompanyGraph,
   type GraphNode,
@@ -21,7 +21,14 @@ const OPEN_WORDS: Record<GraphNode["kind"], string> = {
   agent: "Open agent",
   project: "Open project",
   task: "Open task",
+  memory: "Open page",
 };
+
+const DEPTH_OPTIONS: readonly { depth: 0 | 1 | 2; label: string }[] = [
+  { depth: 0, label: "All" },
+  { depth: 1, label: "1 hop" },
+  { depth: 2, label: "2 hops" },
+];
 
 export interface GraphDetailsProps {
   graph: CompanyGraph;
@@ -32,10 +39,22 @@ export interface GraphDetailsProps {
   fold: { folded: boolean; toggle: () => void } | null;
   /** Puts the work linked to it on the graph; null when all of it is there. */
   onShowWork: (() => void) | null;
+  /** Local neighborhood isolation depth for this node. */
+  localDepth: 0 | 1 | 2;
+  onLocalDepth: (depth: 0 | 1 | 2) => void;
 }
 
 /** The picked node: what it is, what it is linked to and in which direction, and the way to its page. */
-export function GraphDetails({ graph, node, onSelect, onClose, fold, onShowWork }: GraphDetailsProps) {
+export function GraphDetails({
+  graph,
+  node,
+  onSelect,
+  onClose,
+  fold,
+  onShowWork,
+  localDepth,
+  onLocalDepth,
+}: GraphDetailsProps) {
   const groups = neighboursOf(graph, node.id);
   const missing = missingWords(node);
   const scroller = useRef<HTMLElement | null>(null);
@@ -59,8 +78,10 @@ export function GraphDetails({ graph, node, onSelect, onClose, fold, onShowWork 
     >
       <div className="graph-details-head">
         <div className="graph-details-title">
-          <p className="graph-details-kind">{KIND_WORDS[node.kind]}</p>
-          <h2 id="graph-details-name" ref={heading} tabIndex={-1}>{nodeTitle(node)}</h2>
+          <p className="graph-details-kind">{nodeKindWords(node)}</p>
+          <h2 id="graph-details-name" ref={heading} tabIndex={-1}>
+            {nodeTitle(node)}
+          </h2>
         </div>
         <button type="button" className="graph-close" aria-label="Close details" onClick={onClose}>
           <X className="icon" aria-hidden="true" />
@@ -99,6 +120,22 @@ export function GraphDetails({ graph, node, onSelect, onClose, fold, onShowWork 
           </button>
         ) : null}
       </div>
+      {groups.length > 0 ? (
+        <div className="graph-depth" role="group" aria-label="Local view">
+          <span className="graph-depth-label">View</span>
+          {DEPTH_OPTIONS.map(({ depth, label }) => (
+            <button
+              key={depth}
+              type="button"
+              className="filter graph-depth-btn"
+              aria-pressed={localDepth === depth}
+              onClick={() => onLocalDepth(depth)}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+      ) : null}
       {groups.map((group) => (
         <NeighbourList
           key={`${node.id}-${group.key}`}
@@ -138,7 +175,7 @@ function NeighbourList({
             <button type="button" className="graph-neighbour" onClick={() => onSelect(node.id)}>
               <span className="graph-neighbour-name">{nodeTitle(node)}</span>
               <span className="graph-neighbour-kind">
-                {node.kind === "task" ? node.status : KIND_WORDS[node.kind]}
+                {node.kind === "task" ? node.status : nodeKindWords(node)}
                 {byDefault ? ", default" : ""}
               </span>
             </button>

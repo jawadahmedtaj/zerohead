@@ -18,7 +18,7 @@ import { OldChatSheet } from "./OldChats";
 import { hasOwnChoice, useChatTool } from "./useChatTool";
 import type { BotModel } from "./useBotModel";
 
-/** Level 76. What the computer can do stays known while the connection is gone. */
+/** Level 77. What the computer can do stays known while the connection is gone. */
 export function useHasParity(): boolean {
   const { connection } = useApi();
   const [server, setServer] = useState(connection.server);
@@ -52,7 +52,7 @@ export interface ParityProps {
 }
 
 /**
- * What today's Chat has and a bot's chat got with API level 76: its own tool, Answer only, a task from
+ * What today's Chat has and a bot's chat got with API level 77: its own tool, Answer only, a task from
  * a message, deleting the messages, and a thread from an old chat.
  */
 export function useParity(props: ParityProps) {
@@ -165,7 +165,7 @@ export function useParity(props: ParityProps) {
       <ConfirmSheet
         open={sheet?.what === "clear"}
         title="Delete the messages?"
-        body={`Everything written here and every file sent here is gone for good. What ${name} does for this chat is stopped, and an open question is closed. What it cost stays in Spending, and ${name} keeps its own files and memory.`}
+        body={`Everything written here and every file sent here is gone for good. What ${name} does for this chat is stopped, and an open question is closed. What it cost stays in Spending, and ${name} keeps its own files and memory. Only threads you’ve written in keep their starting summaries.`}
         action="Delete the messages"
         calm
         onClose={close}

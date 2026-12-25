@@ -6,7 +6,7 @@ import { AnswerOnlyLine } from "./AnswerOnly";
 import { ChatComposer } from "./ChatComposer";
 import { ChatHead, type ChatHeadProps } from "./ChatHead";
 
-/* What the parts of a chat have for API level 76. Without these properties they are as before. */
+/* What the parts of a chat have for API level 77. Without these properties they are as before. */
 
 function onPhone(yes: boolean) {
   vi.stubGlobal("matchMedia", (query: string) => ({ matches: yes && query.includes("max-width"), addEventListener: () => {}, removeEventListener: () => {} }));

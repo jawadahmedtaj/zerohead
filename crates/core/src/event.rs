@@ -92,6 +92,10 @@ pub enum Event {
         last_read_seq: i64,
         revision: i64,
     },
+    /// Who may ask whom changed, or results that waited went back (API level 78). Ask
+    /// `handoffs.settings` again.
+    #[serde(rename = "handoffs.settings_changed")]
+    HandoffsSettingsChanged { revision: i64 },
     /// `agent_id` is set when the change is in that agent's own memory (an agent that works on
     /// its own), and left out for company memory. The same holds for the two events below.
     #[serde(rename = "memory.changed")]
@@ -154,7 +158,7 @@ pub enum Event {
         connector_id: ConnectorId,
         agent_id: AgentId,
     },
-    /// A sign-in to an app was started, finished, refused, or ended (API level 75).
+    /// A sign-in to an app was started, finished, refused, or ended (API level 76).
     #[serde(rename = "app_sign_in.changed")]
     AppSignInChanged {
         sign_in: crate::app_sign_in::AppSignIn,

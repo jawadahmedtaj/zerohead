@@ -79,7 +79,7 @@ pub struct OperatorApplyPlanParams {
 #[serde(deny_unknown_fields)]
 #[ts(export, optional_fields)]
 pub struct OperatorPromoteParams {
-    /// Level 76. Return a thread with the lead bot. Omit for old Chat.
+    /// Level 77. Return a thread with the lead bot. Omit for old Chat.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     #[ts(as = "Option<bool>")]
     pub with_bot: bool,

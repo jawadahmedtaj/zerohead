@@ -13,12 +13,12 @@ use zerohead_core::{
     AssistantsPromoteToTaskParams, AssistantsSendMessageParams, AssistantsSendMessageResult,
     AssistantsUpdateThreadParams, AssistantsUpdateThreadResult, CompanyId, DeviceId, Event,
     InboxAnswerParams, InboxAnswerResult, InboxListParams, InboxListResult, InboxMarkAllReadParams,
-    InboxMarkAllReadResult, InboxMarkReadParams, InboxMarkReadResult, MemoryPlace,
-    MemoryProposalResolution, RoutineParams, RoutineResult, RoutineRunNowResult,
-    RoutinesCreateParams, RoutinesListParams, RoutinesListResult, RoutinesUpdateParams, RpcError,
-    SlashExecuteParams, SlashInvocation, SlashOutcome, SlashSurface, TaskId, TaskKind,
-    TaskPriority, TaskStatus, TeamId, TeamParams, TeamResult, TeamsCreateParams, TeamsListParams,
-    TeamsListResult, TeamsUpdateParams, now_ms,
+    InboxMarkAllReadResult, InboxMarkReadParams, InboxMarkReadResult, MemoryAuthor,
+    MemoryGraphLink, MemoryGraphLinkKind, MemoryGraphPage, MemoryPlace, MemoryProposalResolution,
+    RoutineParams, RoutineResult, RoutineRunNowResult, RoutinesCreateParams, RoutinesListParams,
+    RoutinesListResult, RoutinesUpdateParams, RpcError, SlashExecuteParams, SlashInvocation,
+    SlashOutcome, SlashSurface, TaskId, TaskKind, TaskPriority, TaskStatus, TeamId, TeamParams,
+    TeamResult, TeamsCreateParams, TeamsListParams, TeamsListResult, TeamsUpdateParams, now_ms,
 };
 use zerohead_engine::bot_files::check_bot_text;
 use zerohead_engine::memory::{
@@ -207,6 +207,7 @@ pub(crate) fn dispatch(
         "runs.mark_seen" => call(raw, |p| runs_mark_seen(state, p)),
         "activity.list" => call(raw, |p| activity_list(state, p)),
         "memory.list" => call(raw, |p| memory_list(state, p)),
+        "memory.graph" => call(raw, |p| memory_graph(state, p)),
         "memory.read" => call(raw, |p| memory_read(state, p)),
         "memory.write" => call(raw, |p| memory_write(state, p)),
         "memory.delete" => call(raw, |p| memory_delete(state, p)),
@@ -346,6 +347,12 @@ pub(crate) fn dispatch(
         "bot_chats.live" => call(raw, |p| Ok(state.engine.live_reply(&p)?)),
         "bot_chats.clear" => call(raw, |p| crate::bot_chats::clear(state, p)),
         "bot_chats.looking" => call(raw, |p| crate::bot_chats::looking(state, device, p)),
+        "handoffs.settings" => call(raw, |p| crate::handoffs::settings(state, p)),
+        "handoffs.configure" => call(raw, |p| crate::handoffs::configure(state, p)),
+        "handoffs.revoke" => call(raw, |p| crate::handoffs::revoke(state, p)),
+        "handoffs.decide" => call(raw, |p| crate::handoffs::decide(state, p)),
+        "handoffs.get" => call(raw, |p| crate::handoffs::get(state, p, remote)),
+        "handoffs.stop" => call(raw, |p| crate::handoffs::stop(state, p)),
         "bot_files.get" => call(raw, |p| crate::bot_files::get(state, p)),
         "bot_files.resolve" => call(raw, |p| crate::bot_files::resolve(state, p)),
         "bot_files.set_access" => call(raw, |p| crate::bot_files::set_access(state, p)),
@@ -1903,6 +1910,40 @@ fn memory_list(state: &AppState, p: MemoryListParams) -> Outcome<MemoryListResul
         .map(to_core_page_info)
         .collect();
     Ok(MemoryListResult { pages })
+}
+
+fn memory_graph(state: &AppState, p: MemoryGraphParams) -> Outcome<MemoryGraphResult> {
+    let (repo, _) = open_memory(state, &p.company_id, None, Access::Read)?;
+    let data = repo.graph().map_err(memory_err(&repo))?;
+    let pages = data
+        .pages
+        .into_iter()
+        .map(|page| MemoryGraphPage {
+            path: page.path,
+            title: page.title,
+            folder: page.folder,
+            changed_at: page.changed_at,
+            changed_by: page.changed_by.map(|a| MemoryAuthor {
+                name: a.name,
+                id: a.id,
+            }),
+            role: page.role,
+            tags: page.tags,
+        })
+        .collect();
+    let links = data
+        .links
+        .into_iter()
+        .map(|link| MemoryGraphLink {
+            from: link.from,
+            to: link.to,
+            kind: match link.kind {
+                zerohead_memory::MemoryGraphLinkKind::Mentions => MemoryGraphLinkKind::Mentions,
+                zerohead_memory::MemoryGraphLinkKind::References => MemoryGraphLinkKind::References,
+            },
+        })
+        .collect();
+    Ok(MemoryGraphResult { pages, links })
 }
 
 /// The bot file a `memory.*` call names, when the call is about one agent's own memory.

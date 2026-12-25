@@ -111,6 +111,7 @@ async fn discovery_refreshes_only_changed_commands_and_merges_passive_observatio
 #[tokio::test]
 async fn chat_allows_reasoning_blocks_native_writes_and_keeps_literal_slashes() {
     let server = TestServer::start_unconnected().await;
+    server.server.enable_old_chat_for_test();
     let mut client = server.client().await;
     let create = client
         .ok("standalone_chat.create", json!({"adapter":"antigravity"}))
@@ -190,6 +191,7 @@ async fn chat_allows_reasoning_blocks_native_writes_and_keeps_literal_slashes() 
 #[tokio::test]
 async fn qualified_commands_preserve_scope_and_recheck_membership_and_frontmatter() {
     let server = TestServer::start_unconnected().await;
+    server.server.enable_old_chat_for_test();
     let mut client = server.client().await;
     let id = company(&mut client, "Example").await;
     let other = company(&mut client, "Other").await;
@@ -507,6 +509,7 @@ async fn standalone_chat_control_commands_persist_notices_and_reset_context() {
     const { assert!(zerohead_core::API_LEVEL >= zerohead_core::SLASH_DISPATCH_API_LEVEL) };
 
     let server = TestServer::start().await;
+    server.server.enable_old_chat_for_test();
     let mut client = server.client().await;
     let co_id = company(&mut client, "Acme").await;
     let created = client
@@ -633,6 +636,7 @@ async fn standalone_chat_control_commands_persist_notices_and_reset_context() {
 #[tokio::test]
 async fn standalone_chat_compact_and_skill_expansion_and_literal_slash() {
     let server = TestServer::start().await;
+    server.server.enable_old_chat_for_test();
     let mut client = server.client().await;
     let created = client
         .ok("standalone_chat.create", json!({"adapter":"claude_code"}))
@@ -1055,6 +1059,7 @@ async fn skills_command_never_discloses_personal_skill_bodies_or_company_notices
         specs = Some(common::HoldingAdapter::install(config));
     })
     .await;
+    server.server.enable_old_chat_for_test();
     let mut specs = specs.unwrap();
     let mut client = server.client().await;
 
@@ -1332,6 +1337,7 @@ async fn wakeup_enforces_applies_to_for_all_scopes_and_exact_originating_surface
 async fn standalone_chat_create_initial_message_routes_through_slash_dispatch() {
     // Zero-token `/cost` works on unconnected server via `standalone_chat.create`.
     let unconnected = TestServer::start_unconnected().await;
+    unconnected.server.enable_old_chat_for_test();
     let mut uclient = unconnected.client().await;
     let cost_create = uclient
         .ok(
@@ -1375,6 +1381,7 @@ async fn standalone_chat_create_initial_message_routes_through_slash_dispatch() 
 
     // Connected server: `/<skill>` on `standalone_chat.create` expands, stores compact bubble, logs usage.
     let server = TestServer::start().await;
+    server.server.enable_old_chat_for_test();
     let mut client = server.client().await;
     client
         .ok(
@@ -1555,6 +1562,7 @@ async fn tasks_and_assistants_expand_harness_commands_and_reject_native_passthro
 #[tokio::test]
 async fn standalone_chat_send_compact_returns_distinct_pair_and_preserves_unsummarized_tail() {
     let server = TestServer::start().await;
+    server.server.enable_old_chat_for_test();
     let mut client = server.client().await;
     let created = client
         .ok("standalone_chat.create", json!({"adapter":"opencode"}))
@@ -1876,6 +1884,7 @@ async fn failed_before_launch_run_does_not_record_skill_usage() {
 #[tokio::test]
 async fn cost_command_distinguishes_unpriced_and_mixed_usage() {
     let server = TestServer::start_unconnected().await;
+    server.server.enable_old_chat_for_test();
     let mut client = server.client().await;
 
     let co_id = company(&mut client, "Example").await;
@@ -2338,6 +2347,7 @@ async fn cancelled_skill_run_consumes_invocation_and_unpriced_compaction_shows_u
         specs = Some(common::HoldingAdapter::install(config));
     })
     .await;
+    server.server.enable_old_chat_for_test();
     let mut specs = specs.unwrap();
     let mut client = server.client().await;
 
@@ -2488,25 +2498,46 @@ async fn chat_commands_affect_only_this_conversation_and_both_skill_surfaces_run
         .await["chat"]["task_id"]
         .clone();
     let say = |generation: i64, body: &str| json!({"company_id":id,"task_id":task,"generation":generation,"key":body,"body":body});
+    let mut ctx = json!({"surface":"assistants","company_id":id,"agent_id":bot});
+    let catalog = c.ok("slash.catalog", ctx.clone()).await;
+    let clear: Vec<_> = catalog["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|e| e["qualified_name"] == "clear")
+        .collect();
+    assert_eq!(clear.len(), 1);
+    assert_eq!(clear[0]["description"], "Delete the messages of this chat");
+    ctx["task_id"] = task.clone();
+    assert_eq!(
+        run(&mut c, &ctx, "/clear").await["notice"],
+        "There are no messages to delete."
+    );
     let model = c.ok("bot_chats.send", say(1, "/model opus")).await;
     assert_eq!(model["chat"]["model"]["model"], "opus");
     let effort = c.ok("bot_chats.send", say(1, "/effort high")).await;
     assert_eq!(effort["chat"]["model"]["effort"], "high");
     c.ok("bot_chats.send", say(1, "/cost")).await;
+    let get = json!({"company_id":id,"task_id":task});
+    let before = c.ok("bot_chats.entries", get.clone()).await;
+    let notice = run(&mut c, &ctx, "/clear").await;
+    let refused = c
+        .call("bot_chats.send", say(1, "/clear"))
+        .await
+        .unwrap_err();
+    assert!(refused.message.contains("ask you first"));
+    assert_eq!(notice["notice"], refused.message);
+    assert_eq!(c.ok("bot_chats.entries", get).await, before);
     assert_eq!(
-        c.ok("bot_chats.send", say(1, "/clear")).await["chat"]["generation"],
+        c.ok("bot_chats.send", say(1, "/new")).await["chat"]["generation"],
         2
-    );
-    assert_eq!(
-        c.ok("bot_chats.send", say(2, "/new")).await["chat"]["generation"],
-        3
     );
     let mut specs = specs.unwrap();
     assert!(specs.try_recv().is_err());
     for surface in ["chat", "assistants"] {
         let slug = format!("review-{surface}");
         c.ok("skills.save",json!({"company_id":id,"path":format!("skills/{slug}.md"),"frontmatter":{"name":slug,"surfaces":[surface]},"body":"zqplaybook"})).await;
-        c.ok("bot_chats.send", say(3, &format!("/{slug}"))).await;
+        c.ok("bot_chats.send", say(2, &format!("/{slug}"))).await;
         let spec = common::next_run(&mut specs).await;
         assert!(spec.prompt.contains("zqplaybook"));
         c.ok("bot_chats.stop", json!({"company_id":id,"task_id":task}))

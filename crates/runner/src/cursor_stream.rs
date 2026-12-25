@@ -2,7 +2,7 @@
 //!
 //! Written from Cursor's documentation (`ADAPTER-NOTES.md`), not from a real run. The events it
 //! knows are `system` (`init`), `user`, `assistant`, `tool_call` (`started` / `completed`) and
-//! `result`. A line it does not know, and a line that is not JSON, becomes text and never fails a
+//! `result`. A line it does not know, and a line that is not JSON, stays in the log and never fails a
 //! run. A run is a success only when a `result` line says so and the exit code is 0.
 
 use std::collections::HashMap;
@@ -50,7 +50,7 @@ impl Parser {
             return Vec::new();
         }
         let Ok(message @ Value::Object(_)) = serde_json::from_str::<Value>(line) else {
-            return vec![text(line)];
+            return vec![diagnostic(line)];
         };
         let mut events = Vec::new();
         if !self.saw_session
@@ -70,7 +70,7 @@ impl Parser {
             _ => false,
         };
         if !known {
-            events.push(text(line));
+            events.push(diagnostic(line));
         }
         events
     }
@@ -207,9 +207,9 @@ fn explain(message: &str) -> String {
     }
 }
 
-fn text(line: &str) -> RunEvent {
-    RunEvent::Text {
-        text: line.to_owned(),
+fn diagnostic(line: &str) -> RunEvent {
+    RunEvent::Stderr {
+        line: line.to_owned(),
     }
 }
 
@@ -379,15 +379,17 @@ mod tests {
     }
 
     #[test]
-    fn unknown_and_malformed_lines_become_text_and_never_fail_the_run() {
+    fn unknown_and_malformed_lines_stay_in_the_log_and_never_fail_the_run() {
         let (parser, events) = run(&read("unknown-and-malformed.jsonl"));
         let texts: Vec<&str> = events
             .iter()
             .filter_map(|event| match event {
-                RunEvent::Text { text } => Some(text.as_str()),
+                RunEvent::Stderr { line } => Some(line.as_str()),
                 _ => None,
             })
             .collect();
+        assert!(parser.result_text().is_none());
+        assert!(!events.iter().any(|e| matches!(e, RunEvent::Text { .. })));
         assert_eq!(texts.len(), 5, "{texts:?}");
         assert!(texts[0].contains("future_v9_event"));
         assert!(texts[1].starts_with("not json at all"));

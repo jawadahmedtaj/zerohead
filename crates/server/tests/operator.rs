@@ -158,12 +158,6 @@ async fn private_inspection_review_and_promotion() {
     assert_eq!(costs["rows"][0]["cost_e7"], 123000);
     let s = &ask["session_id"];
     let promote = json!({"company_id":id,"session_id":s});
-    observer.fails("operator.promote", promote.clone()).await;
-    c.fails(
-        "operator.promote",
-        json!({"company_id":other,"session_id":s}),
-    )
-    .await;
     c.fails(
         "operator.ask",
         json!({"company_id":other,"session_id":s,"prompt":"refine"}),
@@ -189,6 +183,12 @@ async fn private_inspection_review_and_promotion() {
     )
     .await;
     let as_thread = json!({"company_id":id,"session_id":s,"with_bot":true});
+    observer.fails("operator.promote", as_thread.clone()).await;
+    c.fails(
+        "operator.promote",
+        json!({"company_id":other,"session_id":s,"with_bot":true}),
+    )
+    .await;
     let thread = c.ok("operator.promote", as_thread.clone()).await;
     assert_eq!(thread["chat"]["agent_id"], bot);
     assert_eq!(thread["chat"]["is_main"], false);
@@ -196,9 +196,15 @@ async fn private_inspection_review_and_promotion() {
         c.ok("operator.promote", as_thread).await["chat"]["task_id"],
         thread["chat"]["task_id"]
     );
-    let chat = c.ok("operator.promote", promote.clone()).await;
-    assert_eq!(chat["company_id"], id);
-    assert_eq!(c.ok("operator.promote", promote).await, chat);
+    let err = c.call("operator.promote", promote).await.unwrap_err();
+    assert_eq!(
+        err.message,
+        "This chat can be read. Go on with a bot in Chats."
+    );
+    assert_eq!(
+        c.ok("standalone_chat.list", json!({})).await["chats"],
+        json!([])
+    );
     assert_eq!(
         c.ok("operator.config_get", json!({})).await["turns_last_hour"],
         6

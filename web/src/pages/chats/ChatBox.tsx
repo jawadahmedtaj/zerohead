@@ -33,7 +33,7 @@ export interface ChatBoxProps {
   onShow: (byKeyboard: boolean) => void;
   /** Files that were dropped on the chat, or that a message brings back. A new list is added once. */
   added?: readonly File[];
-  /** From API level 76: a refused message comes back into the box, and its length is counted. */
+  /** From API level 77: a refused message comes back into the box, and its length is counted. */
   parity?: boolean;
   /** What this chat answers with, for the choices of `/model` and `/effort`. */
   model?: BotModel;
@@ -91,8 +91,9 @@ export function ChatBox(props: ChatBoxProps) {
   function send(text: string) {
     if (!chat || props.saving) return;
     const body = text.trim();
-    if (body === "/clear" && props.onClear) {
+    if (body === "/clear" && props.parity) {
       drafts().set(chatKey, { text: "" });
+      if (!props.onClear) return setError("There are no messages to delete.");
       return props.onClear();
     }
     if (body === "/thread" && props.onThread) {

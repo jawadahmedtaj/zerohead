@@ -239,7 +239,12 @@ pub(super) fn archive_in(
         let rows = statement.query_map([id.as_str()], approval_from_row)?;
         rows.collect::<rusqlite::Result<_>>()?
     };
-    let (approvals, unblocked) = super::approvals::retire_in(tx, &pending, &because, now)?;
+    let (mut approvals, mut unblocked) = super::approvals::retire_in(tx, &pending, &because, now)?;
+    // What other bots asked it for, while its tasks are still its own.
+    let asked = super::asks::target_gone(tx, id, &because, now)?;
+    approvals.extend(asked.0);
+    unblocked.extend(asked.1);
+    let dropped = super::asks::asker_gone(tx, id, now)?;
 
     // Its open tasks: unassigned, each with a `system` comment (which wakes nobody).
     // Chat threads (`kind = 'chat'`) stay linked to the assistant so they remain readable while
@@ -282,15 +287,20 @@ pub(super) fn archive_in(
                 now
             ],
         )?;
+        // Another bot can wait for it, and is told now that nothing comes.
+        super::handoffs::settle(tx, &task_id, now)?;
         tasks.push(get_task(tx, &task_id)?);
         comments.push(comment);
     }
     // A task a retired approval unblocked that is not one of the above (given to another
     // agent, or to no one, since the approval was asked): it changed too, so it is said.
-    for task_id in unblocked
-        .into_iter()
-        .chain(ended.tasks.iter().map(|task| task.id.clone()))
-    {
+    for task_id in unblocked.into_iter().chain(
+        ended
+            .tasks
+            .iter()
+            .chain(&dropped)
+            .map(|task| task.id.clone()),
+    ) {
         if !tasks.iter().any(|t| t.id == task_id) {
             tasks.push(get_task(tx, &task_id)?);
         }

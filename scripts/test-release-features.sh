@@ -47,6 +47,7 @@ expect refused "embedded-web,updater,zerohead-server/test-openrouter" "test-open
 # The stand-in for the apps zerohead signs in to (plan/52).
 expect refused "embedded-web,updater,test-app-sign-in" "test-app-sign-in"
 expect refused "embedded-web,updater,zerohead-server/test-app-sign-in" "test-app-sign-in"
+expect refused "embedded-web,updater,zerohead-server/test-old-chat" "test-old-chat"
 # No updater, with and without `test-support`.
 expect refused "embedded-web" "updater feature"
 expect refused "embedded-web,zerohead-update/test-support" "updater feature"

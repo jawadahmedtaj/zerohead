@@ -38,4 +38,4 @@ zerohead-engine.workspace = true
 zerohead-fake-agent.workspace = true
 zerohead-link = { workspace = true, features = ["test-support"] }
 zerohead-runner.workspace = true
-zerohead-server.workspace = true
+zerohead-server = { workspace = true, features = ["test-old-chat"] }

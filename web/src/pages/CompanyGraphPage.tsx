@@ -1,7 +1,7 @@
 import { useMemo, useRef, useState } from "react";
 import type { KeyboardEvent } from "react";
 import { SlidersHorizontal } from "lucide-react";
-import { useCompanies, useProjects, useTasks, useTeams } from "../api/hooks";
+import { useCompanies, useMemoryGraph, useProjects, useTasks, useTeams } from "../api/hooks";
 import { useApi } from "../api/provider";
 import { hasAgentProjects, hasTeams } from "../api/serverInfo";
 import type { CompanyId } from "../api/types";
@@ -11,12 +11,13 @@ import { GraphFilterPanel } from "../components/graph/GraphFilterPanel";
 import { ErrorState, LoadingState, OfflineState } from "../components/ui";
 import { countWord } from "../lib/agentsState";
 import {
-  KIND_WORDS,
+  MEMORY_STEP,
   TASK_STEP,
   buildCompanyGraph,
   foldable,
   graphProjects,
   neighboursOf,
+  nodeKindWords,
   placeAbove,
   searchGraph,
   startFilters,
@@ -30,9 +31,10 @@ import { teamCounts } from "../lib/team";
 import { useAgentLines } from "../lib/useAgentRows";
 
 /**
- * Graph: the company as a map of who sits where, and the work and projects they are linked to.
- * It only reads, from the lists the app already keeps live. Everything it holds (the picked node,
- * the filters, the search) belongs to one company on one computer, so another one starts afresh.
+ * Graph: the company and its memory as an interactive network of links.
+ * It only reads, from the lists the app already keeps live plus `memory.graph`.
+ * Everything it holds (the picked node, the filters, the search) belongs to one
+ * company on one computer, so another one starts afresh.
  */
 export function CompanyGraphPage() {
   const { activeCompanyId, activeRemoteId, deviceId } = useApi();
@@ -49,6 +51,7 @@ function LiveGraph({ companyId }: { companyId: CompanyId }) {
   const teams = useTeams(companyId);
   const projects = useProjects(companyId);
   const tasks = useTasks(companyId);
+  const memory = useMemoryGraph(companyId);
   const teamsOn = hasTeams(connection.server);
   const attachmentsKnown = hasAgentProjects(connection.server);
 
@@ -67,6 +70,7 @@ function LiveGraph({ companyId }: { companyId: CompanyId }) {
             teams: teamList,
             projects: named,
             tasks: tasks.data,
+            memory: memory.data,
             attachmentsKnown,
             teamsKnown: teamsOn,
             lines: new Map(rows.map((r) => [r.agent.id, r.line])),
@@ -86,6 +90,7 @@ function LiveGraph({ companyId }: { companyId: CompanyId }) {
       teamList,
       named,
       tasks.data,
+      memory.data,
       attachmentsKnown,
       teamsOn,
       rows,
@@ -120,6 +125,7 @@ function LiveGraph({ companyId }: { companyId: CompanyId }) {
     teams.isError && teamList === undefined ? { what: "teams", retry: teams.refetch } : null,
     tasks.isError && !tasks.data ? { what: "tasks", retry: tasks.refetch } : null,
     projects.isError && !projects.data ? { what: "projects", retry: projects.refetch } : null,
+    memory.isError && !memory.data ? { what: "memory", retry: memory.refetch } : null,
   ].filter((f) => f !== null);
   const counts = teamCounts(rows);
   return (
@@ -127,7 +133,13 @@ function LiveGraph({ companyId }: { companyId: CompanyId }) {
       graph={graph}
       heading={headingWords(companyName, counts.total, teamList?.length ?? 0)}
       sub={activityWords(counts)}
-      loaded={{ team: teamsOn && teamList !== undefined, agent: true, project: named !== undefined, task: tasks.data !== undefined }}
+      loaded={{
+        team: teamsOn && teamList !== undefined,
+        agent: true,
+        project: named !== undefined,
+        task: tasks.data !== undefined,
+        memory: memory.data !== undefined,
+      }}
       hasTeamsHere={teamsOn}
       failed={failed.map((f) => f.what)}
       onRetry={() => {
@@ -160,6 +172,7 @@ const SHOWN_KINDS: readonly { kind: ShownKind; label: string }[] = [
   { kind: "agent", label: "Agents" },
   { kind: "project", label: "Projects" },
   { kind: "task", label: "Tasks" },
+  { kind: "memory", label: "Memory" },
 ];
 
 /** Results listed under the search. */
@@ -193,18 +206,18 @@ function GraphScreen({
   // A node that is gone from the live data is not picked any more.
   const node = picked ? (graph.nodes.get(picked) ?? null) : null;
   const selected = node?.id ?? null;
-  const view = useMemo(() => viewGraph(graph, filters), [graph, filters]);
+  const view = useMemo(() => viewGraph(graph, filters, selected), [graph, filters, selected]);
   const results = useMemo(() => searchGraph(graph, query), [graph, query]);
   const folds = useMemo(() => foldable(graph), [graph]);
   const totals = useMemo(() => {
-    const kinds: Record<ShownKind, number> = { team: 0, agent: 0, project: 0, task: 0 };
+    const kinds: Record<ShownKind, number> = { team: 0, agent: 0, project: 0, task: 0, memory: 0 };
     for (const n of graph.nodes.values()) if (n.kind !== "company") kinds[n.kind] += 1;
     const links = new Map<LinkKind, number>();
     for (const l of graph.links) links.set(l.kind, (links.get(l.kind) ?? 0) + 1);
     return { kinds, links };
   }, [graph]);
   const shown = useMemo(() => {
-    const kinds: Record<ShownKind, number> = { team: 0, agent: 0, project: 0, task: 0 };
+    const kinds: Record<ShownKind, number> = { team: 0, agent: 0, project: 0, task: 0, memory: 0 };
     for (const id of view.ids) {
       const kind = graph.nodes.get(id)!.kind;
       if (kind !== "company") kinds[kind] += 1;
@@ -218,10 +231,16 @@ function GraphScreen({
     setPlaceKey((k) => k + 1);
   }
 
-  /** Picks a node, and puts it on the graph when a filter, a fold or the task limit kept it off. */
+  /** Picks a node, and puts it on the graph when a filter, a fold or a limit kept it off. */
   function select(id: string | null) {
     setPicked(id);
-    if (!id) return;
+    if (!id) {
+      if (filters.localDepth > 0) {
+        setFilters((prev) => ({ ...prev, localDepth: 0 }));
+        setPlaceKey((k) => k + 1);
+      }
+      return;
+    }
     setFiltersOpen(false);
     if (view.ids.has(id)) return;
     const path = placeAbove(graph, id);
@@ -266,9 +285,14 @@ function GraphScreen({
         .filter((id) => !view.ids.has(id))
     : [];
   const canFold = node !== null && folds.has(node.id);
-  const moreTasks = filters.kinds.task ? view.tasksInScope - view.tasksShown : 0;
+  const moreTasks = filters.kinds.task && filters.localDepth === 0 ? view.tasksInScope - view.tasksShown : 0;
+  const moreMemory = filters.kinds.memory && filters.localDepth === 0 ? view.memoryInScope - view.memoryShown : 0;
   const active =
-    filters.agents !== "any" || filters.tasks !== "open" || Object.values(filters.links).some((on) => !on);
+    filters.agents !== "any" ||
+    filters.tasks !== "open" ||
+    filters.memoryFolder !== "all" ||
+    filters.localDepth > 0 ||
+    Object.values(filters.links).some((on) => !on);
 
   return (
     <div className="graph-page" ref={screen}>
@@ -305,7 +329,7 @@ function GraphScreen({
                       <li key={n.id}>
                         <button type="button" className="graph-neighbour" onClick={() => choose(n.id)}>
                           <span className="graph-neighbour-name">{nodeTitle(n)}</span>
-                          <span className="graph-neighbour-kind">{KIND_WORDS[n.kind]}</span>
+                          <span className="graph-neighbour-kind">{nodeKindWords(n)}</span>
                         </button>
                       </li>
                     ))}
@@ -337,7 +361,7 @@ function GraphScreen({
                 className="filter graph-kind"
                 aria-pressed={filters.kinds[kind]}
                 disabled={!loaded[kind]}
-                onClick={() => change({ kinds: { ...filters.kinds, [kind]: !filters.kinds[kind] } })}
+                onClick={() => change({ kinds: { ...filters.kinds, [kind]: !filters.kinds[kind] }, localDepth: 0 })}
               >
                 {label}
                 <span className="filter-count">{loaded[kind] ? totals.kinds[kind] : "–"}</span>
@@ -382,7 +406,7 @@ function GraphScreen({
             node={node}
             onSelect={select}
             onClose={() => {
-              setPicked(null);
+              select(null);
               focusCanvas();
             }}
             fold={
@@ -402,6 +426,8 @@ function GraphScreen({
                 ? () => setFilters((prev) => ({ ...prev, pinned: new Set([...prev.pinned, ...work.slice(0, TASK_STEP)]) }))
                 : null
             }
+            localDepth={filters.localDepth}
+            onLocalDepth={(localDepth) => change({ localDepth })}
           />
         ) : null}
       </div>
@@ -410,7 +436,7 @@ function GraphScreen({
         <p className="sr-only" role="status">
           {node ? `Details of ${nodeTitle(node)} are shown.` : ""}
         </p>
-        <p>{shownWords(shown, totals.kinds, filters, view.tasksInScope)}</p>
+        <p>{shownWords(shown, totals.kinds, filters, view.tasksInScope, view.memoryInScope)}</p>
         {moreTasks > 0 ? (
           <button
             type="button"
@@ -422,7 +448,21 @@ function GraphScreen({
         ) : null}
         {filters.taskLimit > TASK_STEP && filters.kinds.task ? (
           <button type="button" className="btn btn-plain" onClick={() => change({ taskLimit: TASK_STEP })}>
-            Show fewer
+            Show fewer tasks
+          </button>
+        ) : null}
+        {moreMemory > 0 ? (
+          <button
+            type="button"
+            className="btn"
+            onClick={() => setFilters((prev) => ({ ...prev, memoryLimit: prev.memoryLimit + MEMORY_STEP }))}
+          >
+            Show {Math.min(MEMORY_STEP, moreMemory)} more memory
+          </button>
+        ) : null}
+        {filters.memoryLimit > MEMORY_STEP && filters.kinds.memory ? (
+          <button type="button" className="btn btn-plain" onClick={() => change({ memoryLimit: MEMORY_STEP })}>
+            Show fewer memory
           </button>
         ) : null}
       </footer>
@@ -430,17 +470,30 @@ function GraphScreen({
   );
 }
 
-/** "Showing 4 teams, 12 agents, 24 of 57 matching tasks." */
+/** "Showing 4 teams, 12 agents, 3 projects, 18 memory pages, 24 of 57 matching tasks." */
 function shownWords(
   shown: Record<ShownKind, number>,
   totals: Record<ShownKind, number>,
   filters: GraphFilters,
-  inScope: number,
+  tasksInScope: number,
+  memoryInScope: number,
 ): string {
   const parts = SHOWN_KINDS.filter(({ kind }) => totals[kind] > 0 && (filters.kinds[kind] || shown[kind] > 0)).map(
     ({ kind, label }) => {
-      const all = kind === "task" ? Math.max(inScope, shown.task) : totals[kind];
-      const word = kind === "task" ? "matching tasks" : label.toLowerCase();
+      if (kind === "task") {
+        const all = Math.max(tasksInScope, shown.task);
+        return shown.task === all
+          ? `${all} ${all === 1 ? "matching task" : "matching tasks"}`
+          : `${shown.task} of ${all} matching tasks`;
+      }
+      if (kind === "memory") {
+        const all = Math.max(memoryInScope, shown.memory);
+        return shown.memory === all
+          ? `${all} ${all === 1 ? "memory page" : "memory pages"}`
+          : `${shown.memory} of ${all} memory pages`;
+      }
+      const all = totals[kind];
+      const word = label.toLowerCase();
       return shown[kind] === all
         ? `${all} ${all === 1 ? word.replace(/s$/, "") : word}`
         : `${shown[kind]} of ${all} ${word}`;

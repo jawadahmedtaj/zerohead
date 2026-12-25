@@ -175,6 +175,14 @@ impl Engine {
         }
         if request
             .kind
+            .eq_ignore_ascii_case(zerohead_core::ASK_BOT_KIND)
+        {
+            return Err(EngineError::Invalid(
+                "ask_bot is reserved for the tool of that name. Use it to ask another bot.".into(),
+            ));
+        }
+        if request
+            .kind
             .eq_ignore_ascii_case(zerohead_core::TRACKER_WRITE_KIND)
         {
             return Err(EngineError::Invalid(
@@ -601,6 +609,7 @@ mod tests {
             hire: None,
             delete: None,
             handoff: None,
+            ask: None,
             created_at: 0,
             updated_at: 0,
         };

@@ -179,7 +179,7 @@ The web app is served from `ZEROHEAD_WEB_DIR` when that folder has an `index.htm
 | Approvals | `approvals.list`, `approvals.get`, `approvals.decide` |
 | Push | `push.public_key`, `push.subscribe`, `push.unsubscribe`, `push.test` |
 | Connectors | `connectors.presets`, `connectors.list`, `connectors.create`, `connectors.update`, `connectors.set_credential`, `connectors.delete`, `connectors.test`, `connectors.set_tool_approval`, `connectors.grant`, `connectors.revoke`, `connectors.grants`, `connectors.calls` |
-| Signing in to an app (`plan/52`, API level 75) | `app_sign_in.apps`, `app_sign_in.start`, `app_sign_in.get`, `app_sign_in.cancel`; event `app_sign_in.changed`. `crates/connectors/DESIGN.md` §14 |
+| Signing in to an app (`plan/52`, API level 76) | `app_sign_in.apps`, `app_sign_in.start`, `app_sign_in.get`, `app_sign_in.cancel`; event `app_sign_in.changed`. `crates/connectors/DESIGN.md` §14 |
 | Composio | `composio.status`, `composio.set_key`, `composio.remove_key`, `composio.test_key`, `composio.toolkits`, `composio.accounts`, `composio.connect`, `composio.disconnect`, `composio.toolkit_tools`, `composio.update_version`, `composio.set_triggers` (`plan/11`) |
 | OpenRouter | `openrouter.status`, `openrouter.set_key`, `openrouter.remove_key`, `openrouter.test_key`, `openrouter.waiting` (`plan/15`) |
 | Triggers | `triggers.list`, `triggers.types`, `triggers.create`, `triggers.update`, `triggers.delete`, `triggers.events` (`plan/11` §6, API level 12) |

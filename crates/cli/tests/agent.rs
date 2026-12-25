@@ -538,6 +538,12 @@ async fn each_short_form_calls_its_tool() {
     .await;
     assert!(!said.ok);
     assert!(said.err.contains("introduction"), "{}", said.err);
+    // The only agent here has nobody to ask.
+    let said = agent(session, &["bots"], "").await;
+    assert!(said.ok && said.out.contains("\"bots\""), "{}", said.err);
+    let ask = ["ask", "Bo", "Check it", "--reply", "advice"];
+    let said = agent(session, &ask, "").await;
+    assert!(!said.ok && said.err.contains("no bot"), "{}", said.err);
     // No such approval: refused.
     let said = agent(session, &["approval", "run", "no-such-approval"], "").await;
     assert!(!said.ok, "{}", said.out);

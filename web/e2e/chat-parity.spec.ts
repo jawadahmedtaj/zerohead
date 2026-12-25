@@ -8,7 +8,7 @@ import { APPEARANCES, ensureScreenshotDirs, saveScreenshot, setAppearance, watch
 /**
  * The rest of today's Chat in a bot's chat (`plan/51`, package G2), in the built app under the hosted
  * app's policy. As in `chats-page.spec.ts` the test answers the page's socket itself, here as a
- * computer with API level 76. The wheel, the touches, the paste and the drop are real events.
+ * computer with API level 77. The wheel, the touches, the paste and the drop are real events.
  */
 
 let site: Awaited<ReturnType<typeof serveApp>>;
@@ -27,7 +27,7 @@ const old = (id: string, title: string, last_message_at: number, company_id: str
 
 function setUp(computer: Computer) {
   let made = 0;
-  computer.level = 76;
+  computer.level = 77;
   Object.assign(computer.rest, {
     "harness.list": () => ({ harnesses: [connected("claude_code"), connected("codex"), connected("antigravity")] }),
     "standalone_chat.list": () => ({

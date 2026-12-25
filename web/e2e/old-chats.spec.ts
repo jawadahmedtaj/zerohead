@@ -10,7 +10,7 @@ for (const { name, width, height } of VIEWPORTS) {
       await page.setViewportSize({ width, height });
       const csp = await installLoopbackConnectCspSimulation(page, site.dir, site.baseUrl);
       const computer = await answer(page, company());
-      computer.level = 76;
+      computer.level = 77;
       const chat = {
         id: "trip", title: "Packing list", adapter: "claude_code", archived_at: 3,
         company_id: null, company_name: null, last_preview: "Map and compass", last_message_at: Date.now(),
@@ -21,7 +21,22 @@ for (const { name, width, height } of VIEWPORTS) {
         { id: "one", chat_id: chat.id, role: "user", status: "complete", content: "What do I need?", created_at: 1 },
         { id: "two", chat_id: chat.id, role: "assistant", status: "complete", content: "Map and compass", created_at: 2 },
       ] });
-      computer.rest["standalone_chat.ui_blocks"] = () => [];
+      const saved = { chat_id: chat.id, turn_id: "two", status: "active", created_at: 2 };
+      computer.rest["standalone_chat.ui_blocks"] = () => [
+        { ...saved, id: "metrics", kind: "metric_table", payload: {
+          kind: "metric_table", title: "Standalone latency matrix",
+          columns: ["Endpoint Path", "Environment", "P50 Latency", "P99 Latency", "Error Rate"],
+          rows: [["/api/v1/checkout/confirm", "production-primary", "14.2ms", "52.9ms", "0.01%"]],
+          footnote: "Local measurement",
+        } },
+        { ...saved, id: "steps", kind: "checklist_card", payload: {
+          kind: "checklist_card", title: "Standalone steps", interactive: true,
+          items: [
+            { label: "Run local verification", checked: false, note: "Before push" },
+            { label: "Check bundle size", checked: true, note: null },
+          ],
+        } },
+      ];
       computer.rest["standalone_chat.attachments"] = () => ({ attachments: [
         { id: "file", chat_id: chat.id, message_id: "two", kind: "link", title: "Map", url: "https://example.org/map" },
       ] });
@@ -41,6 +56,11 @@ for (const { name, width, height } of VIEWPORTS) {
       await expect(page).toHaveURL(/\/chat\/trip$/);
       await expect(page.getByTestId("chat-messages")).toContainText("Map and compass");
       await expect(page.getByTestId("chat-messages").getByRole("link", { name: /Map/ })).toHaveAttribute("href", "https://example.org/map");
+      await expect(page.getByText("Standalone latency matrix")).toBeVisible();
+      const checklist = page.locator('[data-kind="checklist_card"]');
+      await expect(checklist).toContainText("Run local verification");
+      await expect(checklist.getByRole("checkbox")).toHaveCount(0);
+      expect(computer.asked).not.toContain("standalone_chat.resolve_ui_block");
       await expect(page.getByTestId("chat-composer")).toHaveCount(0);
       expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
       await page.getByRole("button", { name: "Continue with a bot" }).click();

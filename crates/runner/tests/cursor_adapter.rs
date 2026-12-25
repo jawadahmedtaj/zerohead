@@ -253,14 +253,14 @@ async fn a_failing_exit_is_a_failed_run() {
 }
 
 #[tokio::test]
-async fn unknown_and_malformed_lines_survive_as_text_and_do_not_fail_the_run() {
+async fn unknown_and_malformed_lines_stay_in_the_log_and_do_not_fail_the_run() {
     let place = Place::new();
     let events = all_events(start(place.spec("cursor_unknown", PATIENCE)).await).await;
     for wanted in ["future_v9_event", "not-json malformed {line"] {
         assert!(
             events
                 .iter()
-                .any(|event| matches!(event, RunEvent::Text { text } if text.contains(wanted))),
+                .any(|event| matches!(event, RunEvent::Stderr { line } if line.contains(wanted))),
             "{wanted}: {events:?}"
         );
     }

@@ -142,7 +142,7 @@ impl RpcError {
 }
 
 /// Every method name, in the order of the design's table.
-pub const METHODS: [&str; 273] = [
+pub const METHODS: [&str; 280] = [
     "auth.login",
     "events.subscribe",
     "events.unsubscribe",
@@ -187,6 +187,7 @@ pub const METHODS: [&str; 273] = [
     "runs.mark_seen",
     "activity.list",
     "memory.list",
+    "memory.graph",
     "memory.read",
     "memory.write",
     "memory.delete",
@@ -349,6 +350,12 @@ pub const METHODS: [&str; 273] = [
     "bot_chats.clear",
     "bot_chats.live",
     "bot_chats.looking",
+    "handoffs.settings",
+    "handoffs.configure",
+    "handoffs.revoke",
+    "handoffs.decide",
+    "handoffs.get",
+    "handoffs.stop",
     "skills.scan",
     "skills.import",
     "skills.sources.list",
@@ -1171,6 +1178,19 @@ pub struct MemoryListResult {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[ts(export)]
+pub struct MemoryGraphParams {
+    pub company_id: CompanyId,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct MemoryGraphResult {
+    pub pages: Vec<MemoryGraphPage>,
+    pub links: Vec<MemoryGraphLink>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
 pub struct MemoryReadParams {
     pub company_id: CompanyId,
     /// Work on this agent's own memory instead of the company's (`plan/14`).
@@ -1662,6 +1682,8 @@ pub struct Methods {
     pub activity_list: MethodDef<ActivityListParams, ActivityListResult>,
     #[ts(rename = "memory.list")]
     pub memory_list: MethodDef<MemoryListParams, MemoryListResult>,
+    #[ts(rename = "memory.graph")]
+    pub memory_graph: MethodDef<MemoryGraphParams, MemoryGraphResult>,
     #[ts(rename = "memory.read")]
     pub memory_read: MethodDef<MemoryReadParams, MemoryPageResult>,
     #[ts(rename = "memory.write")]
@@ -2048,6 +2070,18 @@ pub struct Methods {
     pub bot_chats_live: MethodDef<crate::BotChatsLiveParams, crate::BotChatsLiveResult>,
     #[ts(rename = "bot_chats.looking")]
     pub bot_chats_looking: MethodDef<crate::BotChatsLookingParams, Empty>,
+    #[ts(rename = "handoffs.settings")]
+    pub handoffs_settings: MethodDef<crate::HandoffsSettingsParams, crate::HandoffSettings>,
+    #[ts(rename = "handoffs.configure")]
+    pub handoffs_configure: MethodDef<crate::HandoffsConfigureParams, crate::HandoffSettings>,
+    #[ts(rename = "handoffs.revoke")]
+    pub handoffs_revoke: MethodDef<crate::HandoffsRevokeParams, crate::HandoffSettings>,
+    #[ts(rename = "handoffs.decide")]
+    pub handoffs_decide: MethodDef<crate::HandoffsDecideParams, crate::HandoffsDecideResult>,
+    #[ts(rename = "handoffs.get")]
+    pub handoffs_get: MethodDef<crate::HandoffParams, crate::HandoffView>,
+    #[ts(rename = "handoffs.stop")]
+    pub handoffs_stop: MethodDef<crate::HandoffParams, crate::HandoffResult>,
     #[ts(rename = "skills.run_context")]
     pub skills_run_context:
         MethodDef<crate::skills::SkillsRunContextParams, crate::skills::SkillsRunContextResult>,

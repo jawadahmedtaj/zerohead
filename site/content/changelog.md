@@ -1,11 +1,31 @@
 ---
 title: Changelog
-description: Shipped releases of zerohead through v0.30.0, including updates to the local server, web app, terminal UI, adapters, and safety controls.
+description: Shipped releases of zerohead through v0.31.0, including updates to the local server, web app, terminal UI, adapters, and safety controls.
 seo:
   title: Changelog · zerohead
 ---
 
 Every shipped release of zerohead is signed and published at zerohead.app. By default, zerohead checks once a day for a newer release and installs it between runs without cutting active work short. Read [Updates](/docs/using-zerohead/updates) to switch to notify-only or turn checks off, or follow the [Install guide](/docs/get-started/install) to install the latest release.
+
+## 0.31.0 — 2026-12-25
+
+### Added
+
+- **Interactive constellation Graph with Company Memory:** [Company graph](/docs/using-zerohead/company-graph) now draws the company and its company memory (decisions, knowledge, skills, notes, people, and team memory) as an interactive force-directed network of circular nodes and links. Hover or click any node to spotlight its direct connections while dimming the rest, drag nodes to rearrange them, or switch to a 1-hop or 2-hop local view.
+- **Memory link indexing (`memory.graph`):** Company memory resolves `[[wikilinks]]`, Markdown links, memory paths, and note-to-person mentions into live graph edges without exposing page bodies or contact details.
+- **Chats for bots (web and terminal):** Every chatting agent now has a main chat and threads with live thread lines, search, results, and terminal Chats support.
+- **Per-bot files and memory:** Every agent now has its own `soul.md`, `memory.md`, and private memory alongside company memory.
+- **Run limits and automation gates:** Runs track their root cause, pause at the run limit with Continue in Inbox, and ask the owner before changing automated work.
+- **Multi-run visibility and browser leasing:** Each active run of an agent is shown and can be stopped individually, and each company's managed browser is leased to one run at a time.
+
+### Changed
+
+- **Unified ticket dialogs:** Every web dialog now uses the shared ticket sheet layout.
+
+### Fixed
+
+- Avoid killing any process tree that zerohead itself belongs to.
+- Fix Windows stack size and git merge behaviour when no git user name is configured.
 
 ## 0.30.0 — 2026-12-24
 

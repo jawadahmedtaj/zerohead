@@ -7,6 +7,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.31.0] - 2026-12-25
+
+### Added
+
+- **Interactive constellation Graph with Company Memory:** `/graph` now renders the company and its company memory (decisions, knowledge, skills, notes, people, and team memory) as an interactive force-directed network of circular nodes and links. Nodes scale with connection count, hovering or clicking a node spotlights its direct links and neighbours while dimming the rest, mouse-dragging repositions nodes, and the details panel supports 1-hop and 2-hop local neighbourhood views.
+- **Memory link indexing (`memory.graph`, API level 74):** Company memory indexes `[[wikilinks]]`, Markdown page links, inline memory paths, and note-to-person mentions into a rebuildable read-only graph without exposing page bodies or contact details.
+- **Chats for bots (web and terminal, API level 73):** Every agent that talks now has a main chat and threads with live thread lines, search, results, and terminal Chats support.
+- **Per-bot files and own memory (API level 72):** Agents now carry their own `soul.md`, `memory.md`, and private memory alongside company memory.
+- **Run limits and automation gates (API level 71):** Runs track their root cause, pause cleanly at the run limit with Continue in Inbox, and ask the owner before changing automated work.
+- **Multi-run visibility and browser leasing:** Every active run of an agent is shown and can be stopped individually, and each company's managed browser is leased to one run at a time.
+
+### Changed
+
+- **Unified ticket dialogs:** Every web dialog now uses the shared ticket sheet layout.
+
+### Fixed
+
+- Avoid killing any process tree that zerohead itself belongs to.
+- Fix Windows stack size and git merge behaviour when no git user name is configured.
+
 ## [0.30.0] - 2026-12-24
 
 ### Added

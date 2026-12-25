@@ -59,10 +59,10 @@ start?: BotStart,
  */
 summary?: BotSummary, 
 /**
- * What the bot started this thread for (API level 74).
+ * What the bot started this thread for (API level 75).
  */
 work?: BotWork, 
 /**
- * The final answer of a thread this bot starts goes to its main chat by itself (level 74).
+ * The final answer of a thread this bot starts goes to its main chat by itself (level 75).
  */
 returns_by_itself?: boolean, };

@@ -114,7 +114,7 @@ export function useAgentsState(companyId: CompanyId | null) {
     openRouterKeySet === false &&
       (agents.data ?? []).some((a) => a.status === "active" && needsInstallKey(a.adapter, a.adapter_config)),
   );
-  // Used to surface expired Composio accounts (API level 11+) and signed-out apps (75); never holds the rest of the state back.
+  // Used to surface expired Composio accounts (API level 11+) and signed-out apps (76); never holds the rest of the state back.
   const connectors = useConnectors(hasComposio(connection.server) ? companyId : null);
   // Triggers held at their cap (API level 12; `useTriggers` asks nothing below it).
   const triggers = useTriggers(companyId);

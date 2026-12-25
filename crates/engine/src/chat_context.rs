@@ -6,10 +6,10 @@
 
 use std::fmt::Write;
 
-use zerohead_core::{Agent, Approval, CompanyId, TaskComment, TaskStatus, now_ms};
+use zerohead_core::{Agent, Approval, CompanyId, HandoffReply, TaskComment, TaskStatus, now_ms};
 use zerohead_runner::{PromptPlatform, check_prompt_size};
 use zerohead_store::{
-    BotEntryKind, ChatForRun, ChatLine, ChatStart, CompanyDb, ContextSource, OpenWork,
+    AskLine, BotEntryKind, ChatForRun, ChatLine, ChatStart, CompanyDb, ContextSource, OpenWork,
     START_MAX_CHARS, SummaryKind, SummaryWork, ThreadStatus, ThreadView, WINDOW_CHARS,
 };
 
@@ -87,6 +87,9 @@ pub(crate) struct Conversation<'a> {
     pub teams: &'a [TeamBrief],
     pub has_reports: bool,
     pub full_subagent_control: bool,
+    /// The bots it asked from this chat, and whether it can ask any now.
+    pub asks: &'a [AskLine],
+    pub can_ask: bool,
 }
 
 /// What gives way when a tool takes less, in this order.
@@ -118,6 +121,11 @@ fn when(at: i64) -> String {
     prompt::format_utc_timestamp(at)
 }
 
+fn agent_name(db: &CompanyDb, line: &ChatLine) -> Option<String> {
+    let agent = db.get_agent(line.agent.as_ref()?).ok()?;
+    Some(one_line(&agent.name))
+}
+
 /// Who said it, for the line above the words. A thread is named by its number only.
 fn speaker(db: &CompanyDb, line: &ChatLine) -> String {
     let at = when(line.entry.created_at);
@@ -135,18 +143,28 @@ fn speaker(db: &CompanyDb, line: &ChatLine) -> String {
             }
             None => format!("The owner brought this over from a thread, as notes ({at})"),
         },
-        BotEntryKind::Result => match line.work_number {
-            Some(number) => format!("Result of task #{number}, your own work ({at})"),
-            None => format!("Result of work from this chat ({at})"),
+        BotEntryKind::Result => match (line.reply, line.work_number) {
+            // Another bot's words, and never the owner's.
+            (Some(reply), number) => {
+                let name = agent_name(db, line).unwrap_or_else(|| "another bot".to_owned());
+                let what = if reply == HandoffReply::Advice {
+                    "Advice"
+                } else {
+                    "What came back"
+                };
+                let task = number.map_or_else(String::new, |number| format!(", task #{number}"));
+                format!("{what} from {name}, whom you asked{task} ({at})")
+            }
+            (None, Some(number)) => format!("Result of task #{number}, your own work ({at})"),
+            (None, None) => format!("Result of work from this chat ({at})"),
         },
+        BotEntryKind::Failure => {
+            format!("You, in a reply that was stopped before it finished ({at})")
+        }
         BotEntryKind::Message if line.own => format!("You, from your main chat ({at})"),
         _ if line.own => format!("You ({at})"),
         _ => {
-            let name = line
-                .agent
-                .as_ref()
-                .and_then(|id| db.get_agent(id).ok())
-                .map_or_else(|| "Another agent".to_owned(), |agent| one_line(&agent.name));
+            let name = agent_name(db, line).unwrap_or_else(|| "Another agent".to_owned());
             format!("{name}, another agent ({at})")
         }
     }
@@ -346,7 +364,9 @@ impl Conversation<'_> {
             }
         }
         match self.memory {
-            Some(memory) if kept.memory => prompt::memory_section(&mut prompt, memory),
+            Some(memory) if kept.memory => {
+                prompt::chat_memory_section(&mut prompt, memory, self.answer_only)
+            }
             // The bot's own notes and the skill the owner asked for are no pages to choose from.
             Some(memory) => prompt::memory_section(
                 &mut prompt,
@@ -360,6 +380,11 @@ impl Conversation<'_> {
             None => {}
         }
         prompt::thread_notes_section(&mut prompt, self.notes);
+        if self.can_ask && !self.answer_only {
+            prompt.push_str(prompt::ASK_NOTE);
+        }
+        // What came back is among the messages.
+        prompt::asks_section(&mut prompt, self.asks, false);
         if kept.lists && !self.answer_only {
             self.lists(&mut prompt);
         }
@@ -379,7 +404,9 @@ impl Conversation<'_> {
             let _ = write!(prompt, "\n## Earlier messages\n\n{OLDER_NOTICE}\n\n");
         }
         if read.left_out || kept.older < read.older.len() || !kept.summary {
-            prompt.push_str(if older.is_empty() {
+            prompt.push_str(if self.answer_only {
+                "\n(Earlier messages are left out.)\n"
+            } else if older.is_empty() {
                 "\n(Earlier messages are left out. Look them up with chat_search.)\n"
             } else {
                 "(Messages before these are left out. Look them up with chat_search.)\n\n"
@@ -395,7 +422,7 @@ impl Conversation<'_> {
         }
         prompt::task_attachments_section(&mut prompt, self.files);
         // The owner's own words: zerohead's part of the prompt, never inside a quote.
-        prompt::approval_section(&mut prompt, self.approvals);
+        prompt::chat_approval_section(&mut prompt, self.approvals, self.answer_only);
         self.inputs(&mut prompt, db);
         prompt
     }

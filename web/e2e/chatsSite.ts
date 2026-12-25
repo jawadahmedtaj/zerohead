@@ -187,7 +187,7 @@ export async function answer(page: Page, fake: FakeBotChats): Promise<Computer> 
     },
     asked: [],
     delay: 0,
-    level: 74,
+    level: 75,
     rest: {},
     cut: async () => {
       down = true;
@@ -211,7 +211,7 @@ export async function answer(page: Page, fake: FakeBotChats): Promise<Computer> 
         return reply({ ok: true, result: { device: { id: "dev-1", name: "Test", created_at: 1, last_seen_at: 1, revoked_at: null }, server: { version: "0.9.0", api_level: computer.level, min_app_level: 1 } } });
       }
       try {
-        const result = method.startsWith("bot_chats.") ? computer.fake.answer(method, params) : (computer.rest[method] ?? REST[method])?.(params);
+        const result = method.startsWith("bot_chats.") ? computer.fake.answer(method, params) : await (computer.rest[method] ?? REST[method])?.(params);
         if (result === undefined) return reply({ ok: false, error: { code: "not_found", message: `The test does not answer ${method}.` } });
         reply({ ok: true, result });
       } catch (error) {

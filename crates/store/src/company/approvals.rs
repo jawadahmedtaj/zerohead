@@ -373,6 +373,15 @@ impl CompanyDb {
         {
             return Err(super::automation::needs_owner());
         }
+        if request
+            .kind
+            .trim()
+            .eq_ignore_ascii_case(zerohead_core::ASK_BOT_KIND)
+        {
+            return Err(StoreError::Invalid(
+                "Ask another bot with the tool ask_bot.".into(),
+            ));
+        }
         Ok(self.insert_approval(request, None, None)?.0)
     }
 
@@ -945,6 +954,12 @@ impl CompanyDb {
                 enum_str(&current.status)
             )));
         }
+        if current.kind == zerohead_core::ASK_BOT_KIND {
+            // Approve and Reject cannot say what is meant, so no screen decides it by accident.
+            return Err(StoreError::Invalid(
+                "Answer this one with Allow once, Always allow or No.".into(),
+            ));
+        }
         let mut status = decision.status();
         let mut reason = reason.map(str::to_owned);
         let mut effect = None;
@@ -1230,6 +1245,9 @@ pub(super) fn retire_in(
             ],
         )?;
         super::inbox::close_approval_inbox(tx, &approval.id, now)?;
+        if approval.kind == zerohead_core::ASK_BOT_KIND {
+            super::asks::question_closed(tx, &approval.id, now)?;
+        }
         if approval.blocked_task
             && let Some(task_id) = &approval.task_id
         {
@@ -1323,6 +1341,12 @@ pub(super) fn approval_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<App
         handoff: match row.get::<_, Option<String>>("handoff")? {
             Some(text) => {
                 Some(serde_json::from_str(&text).map_err(|_| bad_value("handoff", "not JSON"))?)
+            }
+            None => None,
+        },
+        ask: match row.get::<_, Option<String>>("ask")? {
+            Some(text) => {
+                Some(serde_json::from_str(&text).map_err(|_| bad_value("ask", "not JSON"))?)
             }
             None => None,
         },

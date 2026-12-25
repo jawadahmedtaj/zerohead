@@ -60,13 +60,9 @@ test("picks skills at the caret on every message box", async ({ page }) => {
     const { thread } = await rpc<{ thread: { id: string } }>(page, "assistants.create_thread", {
       company_id, agent_id: agent.id, message: "Hello",
     });
-    const { chat } = await rpc<{ chat: { id: string } }>(page, "standalone_chat.create", {
-      adapter: "claude_code", title: "Notes",
-    });
     const { task } = await rpc<{ task: { id: string } }>(page, "tasks.create", { company_id, title: "Plan the week" });
 
     const surfaces = [
-      { name: "Chat", path: `/chat/${chat.id}`, label: "Chat message", write: "standalone_chat.send", body: "content" },
       { name: "Chats", path: `/chats/${agent.id}/${thread.id}`, label: /^(Message Sol|Write in this thread)/,
         write: "bot_chats.send", body: "body" },
       { name: "New task", path: "/", label: "New task", write: "tasks.create", body: "title" },

@@ -3,6 +3,6 @@ import type { CompanyId } from "./CompanyId";
 
 export type OperatorPromoteParams = { 
 /**
- * Level 76. Return a thread with the lead bot. Omit for old Chat.
+ * Level 77. Return a thread with the lead bot. Omit for old Chat.
  */
 with_bot?: boolean, session_id: string, company_id: CompanyId, };

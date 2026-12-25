@@ -827,7 +827,8 @@ impl CompanyDb {
         }
         let nothing_pending = tx
             .query_row(
-                "SELECT 1 FROM tasks t
+                &format!(
+                    "SELECT 1 FROM tasks t
                  WHERE t.id = ?1 AND t.assignee_agent_id = ?2
                    AND t.kind NOT IN ('chat', 'personal')
                    AND t.status IN ('backlog', 'todo', 'in_progress')
@@ -841,7 +842,8 @@ impl CompanyDb {
                        JOIN tasks o ON o.id = b.blocked_by_task_id
                        WHERE b.task_id = t.id AND o.status NOT IN ('done', 'cancelled'))
                    AND NOT EXISTS (SELECT 1 FROM tasks c
-                       WHERE c.parent_task_id = t.id AND c.status NOT IN ('done', 'cancelled'))
+                       WHERE c.parent_task_id = t.id AND c.status NOT IN ('done', 'cancelled')
+                         AND NOT {})
                    AND NOT EXISTS (SELECT 1 FROM wakeups w
                        WHERE w.agent_id = ?2 AND w.task_id = t.id
                          AND w.status IN ('pending', 'claimed'))
@@ -852,6 +854,8 @@ impl CompanyDb {
                    AND NOT EXISTS (SELECT 1 FROM runs r
                        WHERE r.task_id = t.id AND r.id != ?5
                          AND (r.created_at >= ?4 OR r.finished_at IS NULL))",
+                    super::asks::part_is_over("c.id")
+                ),
                 params![
                     task_id.as_str(),
                     run.agent_id.as_str(),
@@ -1819,12 +1823,19 @@ fn emit_closure_wakeups_batch(
         let Some(parent_id) = &after.parent_task_id else {
             continue;
         };
-        if !seen_parents.insert(parent_id) {
+        if super::asks::is_told(tx, &after.id)? || !seen_parents.insert(parent_id) {
+            continue;
+        }
+        if super::asks::has_untold(tx, parent_id)? {
+            // It asked other bots too. It is woken once, when all of that is over and settled, and
+            // then their answers exist.
+            super::asks::return_to_task(tx, parent_id, now)?;
             continue;
         }
         let parent: Option<WakeTargetRow> = tx
             .query_row(
-                "SELECT p.id, p.assignee_agent_id, p.assignee_team_id, p.asked_agent_id
+                &format!(
+                    "SELECT p.id, p.assignee_agent_id, p.assignee_team_id, p.asked_agent_id
                  FROM tasks p
                  WHERE p.id = ?1
                    AND p.kind NOT IN ('chat', 'personal')
@@ -1833,7 +1844,10 @@ fn emit_closure_wakeups_batch(
                        SELECT 1 FROM tasks c
                        WHERE c.parent_task_id = p.id
                          AND c.status NOT IN ('done', 'cancelled')
+                         AND NOT {}
                    )",
+                    super::asks::part_is_over("c.id")
+                ),
                 [parent_id.as_str()],
                 WakeTargetRow::from_row,
             )

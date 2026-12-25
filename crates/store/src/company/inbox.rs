@@ -1500,6 +1500,33 @@ pub(super) fn close_approval_inbox(
     close_by_cause(tx, &format!("approval:{approval_id}"), now)
 }
 
+/// Says once that work one bot asked another for from a task takes more than a day.
+pub(super) fn note_late_work(
+    tx: &Transaction<'_>,
+    work: &str,
+    bot: &str,
+    task: &TaskId,
+    now: i64,
+) -> Result<InboxItem> {
+    let number = super::tasks::get_task(tx, task)?.number;
+    upsert_system_item(
+        tx,
+        SystemInboxDraft {
+            cause_key: format!("late_work:{work}"),
+            kind: InboxItemKind::Note,
+            title: format!("Task #{number} of {bot} has not ended after a day"),
+            body: "Another bot waits for it. You can leave it or stop it.".into(),
+            agent_id: None,
+            task_id: Some(task.clone()),
+            run_id: None,
+            routine_id: None,
+            approval_id: None,
+            connector_id: None,
+        },
+        now,
+    )
+}
+
 /// Records an Inbox item when a routine pauses itself (its agent was archived or deleted).
 pub(super) fn record_routine_paused_inbox(
     tx: &Transaction<'_>,
@@ -3112,6 +3139,7 @@ mod tests {
             hire: None,
             delete: None,
             handoff: None,
+            ask: None,
             created_at: 102,
             updated_at: 102,
         };
@@ -3161,6 +3189,7 @@ mod tests {
                 }),
                 delete: None,
                 handoff: None,
+                ask: None,
                 created_at: 103,
                 updated_at: 103,
             };

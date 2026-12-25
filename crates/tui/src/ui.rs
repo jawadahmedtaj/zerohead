@@ -427,7 +427,7 @@ fn render_sidebar(
         )));
     }
     let more_label = if app.screen.is_more() {
-        format!("m More ({})", app.screen.label())
+        format!("m More ({})", app.screen_label(app.screen))
     } else {
         "m More".into()
     };
@@ -1446,8 +1446,12 @@ fn render_first_company_keybar(frame: &mut Frame, area: Rect, app: &AppState, pa
     } else {
         parts.push("Enter Create company");
     }
-    if app.api_level >= crate::standalone_chat::STANDALONE_CHAT_API_LEVEL {
-        parts.push("Ctrl-H Chat");
+    if app.shows_history() {
+        parts.push(if app.api_level >= zerohead_core::CHAT_PARITY_API_LEVEL {
+            "Ctrl-H Old chats"
+        } else {
+            "Ctrl-H Chat"
+        });
     }
     if app.api_level >= crate::skills::PERSONAL_SKILLS_API_LEVEL {
         parts.push("Ctrl-K Skills");
@@ -2566,7 +2570,11 @@ fn render_more_overlay(frame: &mut Frame, area: Rect, app: &AppState, palette: &
                     .bg(palette.raised_bg)
             };
             Line::from(Span::styled(
-                format!("{marker}{} {}", screen.shortcut(), screen.label()),
+                format!(
+                    "{marker}{} {}",
+                    screen.shortcut(),
+                    app.screen_label(*screen)
+                ),
                 style,
             ))
         })
@@ -2789,6 +2797,7 @@ mod tests {
             hire: None,
             delete: None,
             handoff: None,
+            ask: None,
             created_at: 1_000,
             updated_at: 1_000,
         };
@@ -7290,6 +7299,7 @@ mod tests {
             hire: None,
             delete: None,
             handoff: None,
+            ask: None,
             created_at: NOW_2026 - 5_000,
             updated_at: NOW_2026 - 5_000,
         };

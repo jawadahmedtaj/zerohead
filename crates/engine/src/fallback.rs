@@ -656,11 +656,12 @@ impl Engine {
     pub(crate) fn resolve_target(
         &self,
         db: &CompanyDb,
-        agent: &Agent,
+        tools: &crate::chat_options::AgentTools<'_>,
         task: Option<&Task>,
         attempted: &[String],
         now: i64,
     ) -> Result<Resolution> {
+        let agent = tools.selected.as_ref();
         let (effective_config, task_overridden) = overlay_task_overrides(agent, task);
         // Deliberately disconnected primary harness or missing primary OpenRouter key:
         // never route around an owner stop.
@@ -777,10 +778,21 @@ impl Engine {
         let reason_for_fallback = primary_skip_reason.unwrap_or(FallbackReason::QuotaOverloaded);
 
         for (i, target) in chain.iter().enumerate() {
-            if !is_harness_adapter(target.adapter) {
+            if !is_harness_adapter(target.adapter)
+                || (tools.answer_only
+                    && zerohead_runner::policy_support(
+                        target.adapter,
+                        zerohead_runner::RunPolicy::BotAnswerOnly,
+                    )
+                    .is_err())
+            {
                 continue;
             }
-            let cfg = target_config_for_agent_with_primary(agent, target, &effective_config);
+            let cfg = if target.adapter == tools.bot.adapter && target.adapter != agent.adapter {
+                target_config_for_agent(tools.bot, target)
+            } else {
+                target_config_for_agent_with_primary(agent, target, &effective_config)
+            };
             // Skip inherited company default entry that matches this agent's primary.
             if target_identity(target.adapter, &cfg) == primary_id {
                 continue;
