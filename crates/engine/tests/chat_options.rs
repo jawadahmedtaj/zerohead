@@ -50,7 +50,7 @@ fn chat_choices_are_local_and_only_answer_only_is_inherited() {
         adapter_override: None,
         answer_only: Some(true),
     };
-    for adapter in [AdapterKind::Http, AdapterKind::Process] {
+    for adapter in [AdapterKind::Http, AdapterKind::Process,AdapterKind::Cursor, AdapterKind::Antigravity] {
         p.adapter_override = Some(Some(adapter));
         assert!(engine.set_chat_options(&p).is_err());
         assert!(!db.bot_chat(&p.task_id).unwrap().answer_only);

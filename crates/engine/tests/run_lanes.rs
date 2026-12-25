@@ -1486,7 +1486,7 @@ async fn a_chats_tool_and_permission_do_not_change_the_bots_work_lane() {
             (
                 &reply,
                 AdapterKind::Codex,
-                zerohead_runner::RunPolicy::AnswerOnly,
+                zerohead_runner::RunPolicy::BotAnswerOnly,
             ),
         ] {
             let (spec, _) = going
@@ -1496,7 +1496,7 @@ async fn a_chats_tool_and_permission_do_not_change_the_bots_work_lane() {
             assert_eq!((spec.adapter, spec.policy), (tool, policy));
             assert_eq!(
                 f.db.answer_only(&run.id).unwrap(),
-                policy == zerohead_runner::RunPolicy::AnswerOnly
+                policy == zerohead_runner::RunPolicy::BotAnswerOnly
             );
         }
     }

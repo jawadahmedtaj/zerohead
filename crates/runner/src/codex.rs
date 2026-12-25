@@ -181,10 +181,13 @@ fn arguments(spec: &RunSpec, config: &Config) -> Result<Vec<String>, RunnerError
     }
     let resume = spec.resume_session.as_deref();
     let mut args = vec!["exec".to_owned()];
+    if spec.policy.answer_only() {
+        args.push("--ignore-user-config".into());
+    }
     if resume.is_some() {
         // The sandbox flag belongs to exec, before the resume subcommand. Reassert
         // the chat sandbox even if the saved session or local defaults differ.
-        if spec.policy == RunPolicy::AnswerOnly {
+        if spec.policy.answer_only() {
             args.extend(["--sandbox".to_owned(), "read-only".to_owned()]);
         }
         args.push("resume".to_owned());
@@ -211,7 +214,7 @@ fn arguments(spec: &RunSpec, config: &Config) -> Result<Vec<String>, RunnerError
             format!("model_reasoning_effort={}", toml_basic(wire)),
         ]);
     }
-    if spec.policy == RunPolicy::AnswerOnly {
+    if spec.policy.answer_only() {
         if resume.is_none() {
             args.extend(["--sandbox".to_owned(), "read-only".to_owned()]);
         }
@@ -354,7 +357,7 @@ mod tests {
         });
         let args = line(&chat, serde_json::json!({"sandbox":"read-only"}));
         assert!(args.iter().any(|arg| arg == "features.shell_tool=false"));
-        assert_eq!(&args[..4], ["exec", "--sandbox", "read-only", "resume"]);
+        assert_eq!(&args[..5], ["exec","--ignore-user-config", "--sandbox", "read-only", "resume"]);
         assert!(
             args.iter()
                 .any(|arg| arg.starts_with("mcp_servers.zerohead.url="))
@@ -370,6 +373,7 @@ mod tests {
             ),
             [
                 "exec",
+                "--ignore-user-config",
                 "--json",
                 "--color",
                 "never",

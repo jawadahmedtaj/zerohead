@@ -165,7 +165,7 @@ async fn tool_change_discards_incompatible_model_and_never_resumes_a_session() {
     w.send("b", "Second").await;
     let second = next_run(&mut w.specs).await;
     assert_eq!(second.adapter, AdapterKind::Codex);
-    assert_eq!(second.policy, RunPolicy::AnswerOnly);
+    assert_eq!(second.policy, RunPolicy::BotAnswerOnly);
     assert!(second.resume_session.is_none());
     assert!(!second.config.to_string().contains("opus"));
     w.stop().await;

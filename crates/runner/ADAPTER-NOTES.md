@@ -909,6 +909,13 @@ load hooks and plugin servers under strict MCP configuration. `codex` and
 configuration and plugins. `cursor` uses shared MCP settings and ask mode.
 `http` and `process` delegate tool control to the configured endpoint or program.
 
+## Answer only in bot conversations
+
+`BotAnswerOnly` adds `message_file` to the four memory reads in the Claude Code and OpenCode
+allowlists. Pi and Codex use the server list. Codex ignores user configuration in both chat modes.
+Cursor shares the owner's approved servers. Antigravity's sandbox does not establish isolation
+from those servers either. Both refuse this policy before launch.
+
 ## Summary runs (`RunPolicy::Summary`)
 
 Summary runs (`src/restricted.rs`) enforce a tool-free model boundary: the model

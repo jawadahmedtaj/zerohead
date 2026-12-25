@@ -181,7 +181,7 @@ shutdown or a restart once the page is open again. Test with
 `cargo test -p zerohead-server --test managed_browser`.
 
 Launch policies (`crates/runner/src/restricted.rs`): `RunSpec.policy` is `Normal`, `AnswerOnly`
-(Standalone Chat) or `Summary` (no tools at all, a new empty folder, no session). Never key a lock on
+(Standalone Chat), `BotAnswerOnly` (also allows `message_file`, refuses Cursor and Antigravity) or `Summary` (no tools at all, a new empty folder, no session). Never key a lock on
 an agent ID. `Summary` works with Claude Code, Codex, OpenCode and Pi 1.7.0 or newer; the others refuse
 before they start. `SummaryStreamGuard` stops the run at the first tool event. Check text for OpenCode
 and Pi with `check_prompt_size` (20,000 bytes).

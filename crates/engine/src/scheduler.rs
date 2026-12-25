@@ -1127,7 +1127,7 @@ impl Engine {
                 disable_slash_commands,
                 invoked_skill_ref,
                 policy: if answer_only {
-                    RunPolicy::AnswerOnly
+                    RunPolicy::BotAnswerOnly
                 } else {
                     RunPolicy::Normal
                 },

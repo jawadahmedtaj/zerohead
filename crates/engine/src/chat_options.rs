@@ -133,10 +133,9 @@ impl Engine {
         {
             return Err(EngineError::Conflict(words));
         }
-        if answer && policy_support(tool, RunPolicy::AnswerOnly).is_err() {
-            return Err(EngineError::Invalid(
-                "Choose another tool for Answer only.".into(),
-            ));
+        if answer {
+            policy_support(tool, RunPolicy::BotAnswerOnly)
+                .map_err(|error| EngineError::Invalid(error.to_string()))?;
         }
         let changed = tool != before.adapter_override.unwrap_or(agent.adapter);
         let clear = if changed && (task.model_override.is_some() || task.effort_override.is_some())
