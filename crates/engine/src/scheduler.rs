@@ -1054,6 +1054,10 @@ impl Engine {
                     String::new()
                 })
         });
+        let can_ask = chats_on && !context.cause.final_answer && {
+            let settings = db.handoff_settings()?;
+            settings.mode != zerohead_core::HandoffMode::Off && !settings.paused
+        };
         if let (Some(talk), Some(brief)) = (&talk, &brief) {
             let main = talk.chat.is_main;
             let (threads, work) = if main {
@@ -1094,6 +1098,8 @@ impl Engine {
                 full_subagent_control: db
                     .effective_full_subagent_control(&agent.id)
                     .unwrap_or(false),
+                asks: &db.asks_of_chat(&talk.chat.task_id)?,
+                can_ask,
             }
             .prompt(db, effective_adapter);
             let Some(prompt) = prompt else {
@@ -1145,6 +1151,16 @@ impl Engine {
         );
         // Work a thread made. There is none while chats are off.
         prompt::thread_notes_section(&mut prompt, &notes);
+        if chats_on && let Some(brief) = &brief {
+            if let Some(asked) = db.asked_for(&brief.task.id)? {
+                prompt::asked_section(&mut prompt, &asked);
+            }
+            if can_ask {
+                prompt.push_str(prompt::ASK_NOTE);
+            }
+            // Its only place: a task has no timeline that could hold the answers.
+            prompt::asks_section(&mut prompt, &db.asks_of_task(&brief.task.id)?, true);
+        }
         Ok(Brief {
             prompt,
             cwd,

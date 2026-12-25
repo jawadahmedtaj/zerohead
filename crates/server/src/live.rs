@@ -741,6 +741,14 @@ fn work_news(
             let notice = bot.filter(|_| !seen && !alert.muted).map(|bot| {
                 let name = &bot.name;
                 let (title, body) = match alert.ended {
+                    Some(_) if alert.asked => (
+                        "Work failed",
+                        format!("A bot that {name} asked could not do it."),
+                    ),
+                    None if alert.asked => (
+                        "Work takes long",
+                        format!("A bot that {name} asked is not finished after a day."),
+                    ),
                     Some(WorkEnd::Done) => (
                         "Work finished",
                         format!("{name} finished work from your chat."),
@@ -754,7 +762,7 @@ fn work_news(
                         format!("Work from your chat with {name} has not ended after a day."),
                     ),
                 };
-                let place = if alert.thread {
+                let place = if alert.thread || in_thread(db, &alert) {
                     format!("/{}", alert.open)
                 } else {
                     String::new()
@@ -768,6 +776,11 @@ fn work_news(
             (alert.id, notice)
         })
         .collect()
+}
+
+/// Whether a bot was asked from a thread, which is the place to open then.
+fn in_thread(db: &zerohead_store::CompanyDb, alert: &zerohead_store::WorkAlert) -> bool {
+    alert.asked && db.bot_chat(&alert.chat).is_ok_and(|chat| !chat.is_main)
 }
 
 /// What a notification says of something in a chat that needs the owner, and where it leads. `None`

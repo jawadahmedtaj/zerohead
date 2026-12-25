@@ -290,6 +290,15 @@ impl CompanyDb {
         )
     }
 
+    /// Whether a row still names this file on disk.
+    pub fn names_file(&self, file_name: &str) -> Result<bool> {
+        Ok(self.conn().query_row(
+            "SELECT EXISTS (SELECT 1 FROM attachments WHERE file_name = ?1)",
+            [file_name],
+            |row| row.get(0),
+        )?)
+    }
+
     /// Deletes an attachment row, returning the deleted record if it existed.
     pub fn delete_attachment(&self, id: &AttachmentId) -> Result<Option<StoredAttachment>> {
         let conn = self.conn();

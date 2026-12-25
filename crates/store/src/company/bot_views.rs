@@ -13,6 +13,7 @@ use zerohead_core::{
     ENTRY_TEXT_BYTES, InboxItem, Run, RunId, RunStatus, TaskId, enum_str, parse_enum,
 };
 
+use super::asks::{self, AskView};
 use super::bot_chats::{
     self, Bot, BotChat, BotChatEntry, BotEntryKind, BotEntryRef, chat_from_row, chat_in,
 };
@@ -85,6 +86,8 @@ pub struct EntryView {
     /// The lines of a card about work, each with its thread as it is now. One whose thread was
     /// deleted is left out.
     pub work: Vec<(WorkView, Option<ChatView>)>,
+    /// `entry.handoff` waits for something the engine knows.
+    pub asked_waits: bool,
 }
 
 /// A main chat has the name of its bot, whatever its task was called when it was made.
@@ -434,6 +437,16 @@ fn task_view(conn: &Connection, task: &TaskId) -> Result<Option<BotTask>> {
         .optional()?)
 }
 
+/// The files the runs of a task attached.
+fn files_made_for(conn: &Connection, task: &TaskId) -> Result<Vec<StoredAttachment>> {
+    let mut statement = conn.prepare_cached(
+        "SELECT * FROM attachments WHERE task_id = ?1 AND run_id IS NOT NULL
+         ORDER BY created_at, id LIMIT 20",
+    )?;
+    let rows = statement.query_map([task.as_str()], super::attachments::read_stored_attachment)?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
+
 /// Puts an entry together with everything its screen draws.
 fn entry_view(
     conn: &Connection,
@@ -491,6 +504,7 @@ fn entry_view(
         attachments: Vec::new(),
     };
     let mut work = Vec::new();
+    let mut asked = None;
     let mut files = Vec::new();
     let mut files_of = |column: &str, id: &str| -> Result<()> {
         let mut statement = conn.prepare_cached(&format!(
@@ -528,6 +542,11 @@ fn entry_view(
                 && let Some(task) = &run.task_id
             {
                 out.task = task_view(conn, task)?;
+                asked = asks::view_of_result(conn, task, id)?;
+                if asked.is_some() {
+                    // What the other bot made for it.
+                    files = files_made_for(conn, task)?;
+                }
             }
             out.run = Some(run_view(conn, &run)?);
         }
@@ -574,7 +593,14 @@ fn entry_view(
                 }
             }
         }
+        Some(BotEntryRef::Other(kind, id))
+            if entry.kind == BotEntryKind::Handoff
+                || (entry.kind == BotEntryKind::Result && kind == asks::ASK) =>
+        {
+            asked = asks::view_of_entry(conn, id)?;
+        }
         Some(BotEntryRef::Other(_, id)) if entry.kind == BotEntryKind::Result => {
+            asked = asks::view_of_entry(conn, id)?;
             // Work without words. Its ID has the try it was.
             let id = id.rsplit_once(':').map_or(id.as_str(), |(id, _)| id);
             let about = BotEntryRef::Other("handoff".into(), id.to_owned());
@@ -583,6 +609,13 @@ fn entry_view(
                 .and_then(|line| line.task);
         }
         _ => {}
+    }
+    let mut asked_waits = false;
+    if let Some(AskView { ask, waits }) = asked {
+        out.from_agent_id = Some(ask.bot.clone());
+        out.task = ask.task.clone();
+        out.handoff = Some(Box::new(ask));
+        asked_waits = waits;
     }
     if let Some(seq) = entry.reply_to_seq {
         out.reply_to = conn
@@ -606,6 +639,7 @@ fn entry_view(
         entry: out,
         files,
         work,
+        asked_waits,
     })
 }
 

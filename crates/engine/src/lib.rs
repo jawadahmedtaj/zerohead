@@ -15,6 +15,7 @@ mod chat_context;
 mod chat_work;
 pub use chat_work::{ThreadLine, WorkRequest};
 pub mod fallback;
+mod handoffs;
 mod harness;
 pub mod hiring;
 pub mod managers;

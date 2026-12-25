@@ -6,7 +6,7 @@
 use std::collections::HashMap;
 
 use rusqlite::{Connection, OptionalExtension, Row, params};
-use zerohead_core::{AgentId, RunId, SlashInvocation, TaskId, TaskStatus};
+use zerohead_core::{AgentId, HandoffReply, RunId, SlashInvocation, TaskId, TaskStatus};
 
 use super::attachments::{StoredAttachment, read_stored_attachment};
 use super::bot_chats::{BotChat, BotChatEntry, ContextSource, chat_in, entry_from_row};
@@ -32,6 +32,8 @@ pub struct ChatLine {
     pub source_number: Option<i64>,
     /// The number of the task a result is from.
     pub work_number: Option<i64>,
+    /// Another bot was asked for this result, and what for.
+    pub reply: Option<HandoffReply>,
     /// The `/` command the owner sent it with.
     pub invocation: Option<SlashInvocation>,
 }
@@ -126,7 +128,8 @@ fn said_sql(columns: &str) -> String {
          LEFT JOIN runs r ON e.ref_type = 'run' AND r.id = e.ref_id
          WHERE e.kind IN {SAID}
            AND (e.kind = 'owner' OR trim({WORDS}, ' ' || char(9, 10, 13)) <> '')
-           AND (e.low_trust = 0 OR (e.kind IN ('reply', 'message', 'result') AND {AGENT} IS c.agent_id))
+           AND (e.low_trust = 0 OR e.kind = 'result'
+               OR (e.kind IN ('reply', 'message') AND {AGENT} IS c.agent_id))
            AND NOT EXISTS (SELECT 1 FROM wake_causes w
                WHERE w.source_kind IN ('comment', 'report') AND w.source_id = m.id
                  AND (w.state = 'pending' OR EXISTS (SELECT 1 FROM run_causes rc
@@ -136,7 +139,11 @@ fn said_sql(columns: &str) -> String {
     )
 }
 
-const WORDS: &str = "coalesce(e.text, m.body, r.result_text, '')";
+/// Of another bot with low trust only that it has finished. Otherwise the bot that asked would wait
+/// for an answer that is there.
+const WORDS: &str = "iif(e.kind = 'result' AND e.low_trust AND r.agent_id IS NOT c.agent_id,
+    'It is done. The answer is not given to you, because that bot has low trust. The owner sees it in this chat.',
+    coalesce(e.text, m.body, r.result_text, ''))";
 /// A message a bot sent into its thread has only the run it was sent from.
 const AGENT: &str = "coalesce(r.agent_id, iif(m.author LIKE 'agent:%', substr(m.author, 7), NULL),
     iif(e.kind = 'message', (SELECT agent_id FROM runs WHERE id = e.run_id), NULL))";
@@ -147,7 +154,12 @@ fn line_columns() -> String {
          m.invocation_json AS invocation, (SELECT number FROM tasks WHERE id = e.source_chat_id)
          AS source_number,
          iif(e.kind = 'result', (SELECT t.number FROM runs w JOIN tasks t ON t.id = w.task_id
-             WHERE w.id = e.run_id), NULL) AS work_number"
+             WHERE w.id = e.run_id), NULL) AS work_number,
+         iif(e.kind = 'result', (SELECT a.reply FROM handoff_asks a WHERE a.id = CASE e.ref_type
+             WHEN 'run' THEN (SELECT h.id FROM handoffs h WHERE h.task_id = r.task_id
+                 AND h.kind = 'ask' AND h.state != 'replaced')
+             WHEN 'handoff' THEN substr(e.ref_id, 1, instr(e.ref_id, ':') - 1)
+             WHEN 'ask' THEN e.ref_id END), NULL) AS asked_reply"
     )
 }
 
@@ -160,6 +172,10 @@ fn line_from_row(row: &Row<'_>) -> rusqlite::Result<ChatLine> {
         text: row.get("words")?,
         source_number: row.get("source_number")?,
         work_number: row.get("work_number")?,
+        reply: row
+            .get::<_, Option<String>>("asked_reply")?
+            .as_deref()
+            .and_then(zerohead_core::parse_enum),
         invocation: tasks::parse_invocation(row.get("invocation")?, "invocation")?,
         agent,
         entry,

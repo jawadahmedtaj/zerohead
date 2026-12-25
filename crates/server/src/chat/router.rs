@@ -393,6 +393,8 @@ pub(crate) fn format_inbox_outbound(
 /// can show. That is also what goes outside in work another bot asked for (`plan/51` §5).
 fn needs_zerohead(approval: &Approval) -> bool {
     approval.kind == zerohead_core::AUTOMATION_CHANGE_KIND
+        // Allow once, Always allow and No are three answers, and the whole brief has to be read.
+        || approval.kind == zerohead_core::ASK_BOT_KIND
         || (approval.handoff.is_some() && approval.external.is_some())
         || approval
             .hire

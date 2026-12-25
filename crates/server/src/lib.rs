@@ -14,6 +14,7 @@ mod connect;
 mod connectors;
 mod fs;
 mod governance;
+mod handoffs;
 pub mod harness;
 mod http;
 mod instance_settings;
