@@ -451,7 +451,7 @@ fn stopped_work_ends_everything_below_it_and_is_tried_again_only_by_a_press() {
     ask(&c.db, &run, &c.ada, Some(&party.task.id));
     let id = c.work(&party).id.unwrap();
     let ended = c.db.stop_work(&id).unwrap();
-    assert_eq!(ended.runs, [run.clone()]);
+    assert_eq!(ended.runs, std::slice::from_ref(&run));
     assert_eq!(ended.approvals.len(), 1);
     assert_eq!(ended.tasks[0].status, TaskStatus::Cancelled);
     assert!(c.db.stop_work(&id).unwrap().runs.is_empty(), "once");
@@ -632,7 +632,7 @@ fn the_main_chat_looks_after_the_threads_and_both_say_so() {
     assert_eq!(c.db.run_cause(&talk).unwrap().rate_class, "automatic");
 
     let (_, ended) = act(ThreadControl::Stop).unwrap().unwrap();
-    assert_eq!(ended.runs, [talk.clone()]);
+    assert_eq!(ended.runs, std::slice::from_ref(&talk));
     c.end(&talk, RunStatus::Cancelled, "");
     act(ThreadControl::Rename("Cake")).unwrap().unwrap();
     assert_eq!(c.db.get_task(thread(&party)).unwrap().title, "Cake");
