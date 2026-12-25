@@ -717,6 +717,16 @@ export function hasBotChats(server: ServerInfo | null): boolean {
   return (server?.apiLevel ?? 0) >= BOT_CHATS_API_LEVEL;
 }
 
+/**
+ * From this level the owner signs in to an app from zerohead instead of pasting a key
+ * (`app_sign_in.*`, `app_sign_in.changed`, `sign_in` on a connector; `plan/52`).
+ */
+export const APP_SIGN_IN_API_LEVEL = 75;
+
+export function hasAppSignIn(server: ServerInfo | null): boolean {
+  return (server?.apiLevel ?? 0) >= APP_SIGN_IN_API_LEVEL;
+}
+
 export const RUN_LIMIT_API_LEVEL = 71;
 
 export function hasRunLimits(server: ServerInfo | null): boolean {

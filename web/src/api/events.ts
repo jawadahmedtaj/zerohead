@@ -197,6 +197,8 @@ export const queryKeys = {
     ["trigger-types", companyId, connectorId] as const,
   connectorPresets: () => ["connector-presets"] as const,
   connectors: (companyId: CompanyId) => ["connectors", companyId] as const,
+  signInApps: (companyId: CompanyId) => ["sign-in-apps", companyId] as const,
+  appSignIn: (companyId: CompanyId, id: string) => ["app-sign-in", companyId, id] as const,
   connectorGrantsAll: (companyId: CompanyId) =>
     ["connector-grants", companyId] as const,
   connectorGrants: (
@@ -817,6 +819,7 @@ export function applyEventToQueryCache(
 
     case "connector.created":
     case "connector.updated": {
+      void queryClient.invalidateQueries({ queryKey: queryKeys.signInApps(companyId) });
       void queryClient.invalidateQueries({ queryKey: queryKeys.slashCatalog });
       const connector: Connector = frame.data.connector;
       queryClient.setQueryData<Connector[]>(queryKeys.connectors(companyId), (prev) =>
@@ -830,7 +833,15 @@ export function applyEventToQueryCache(
       return;
     }
 
+    case "app_sign_in.changed": {
+      const signIn = frame.data.sign_in;
+      queryClient.setQueryData(queryKeys.appSignIn(companyId, signIn.id), signIn);
+      void queryClient.invalidateQueries({ queryKey: queryKeys.signInApps(companyId) });
+      return;
+    }
+
     case "connector.deleted": {
+      void queryClient.invalidateQueries({ queryKey: queryKeys.signInApps(companyId) });
       void queryClient.invalidateQueries({ queryKey: queryKeys.slashCatalog });
       const id = frame.data.connector_id;
       queryClient.setQueryData<Connector[]>(queryKeys.connectors(companyId), (prev) =>

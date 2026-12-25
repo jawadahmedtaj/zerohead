@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 use zeroize::Zeroizing;
 
+use crate::app_sign_in::ConnectorSignIn;
 use crate::composio::ConnectorComposio;
 use crate::ids::*;
 
@@ -190,6 +191,10 @@ pub struct Connector {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub composio: Option<ConnectorComposio>,
+    /// Present when the owner signed in to the app instead of pasting a key (API level 75).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub sign_in: Option<ConnectorSignIn>,
     pub created_at: i64,
     pub updated_at: i64,
 }

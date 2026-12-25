@@ -905,6 +905,7 @@ fn stored_from_row(row: &Row<'_>) -> rusqlite::Result<StoredConnector> {
             preset: row.get("preset")?,
             credential_set: sealed.is_some(),
             composio,
+            sign_in: None,
             created_at: row.get("created_at")?,
             updated_at: row.get("updated_at")?,
         },

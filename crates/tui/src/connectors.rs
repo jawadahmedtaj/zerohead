@@ -2682,6 +2682,7 @@ pub(crate) mod tests {
             preset: None,
             credential_set: true,
             composio: None,
+            sign_in: None,
             created_at: 1,
             updated_at: 1,
         }

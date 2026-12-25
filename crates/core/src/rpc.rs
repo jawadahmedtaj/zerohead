@@ -142,7 +142,7 @@ impl RpcError {
 }
 
 /// Every method name, in the order of the design's table.
-pub const METHODS: [&str; 259] = [
+pub const METHODS: [&str; 263] = [
     "auth.login",
     "events.subscribe",
     "events.unsubscribe",
@@ -221,6 +221,10 @@ pub const METHODS: [&str; 259] = [
     "connectors.revoke",
     "connectors.grants",
     "connectors.calls",
+    "app_sign_in.apps",
+    "app_sign_in.start",
+    "app_sign_in.get",
+    "app_sign_in.cancel",
     "push.public_key",
     "push.subscribe",
     "push.unsubscribe",
@@ -1716,6 +1720,14 @@ pub struct Methods {
     pub connectors_grants: MethodDef<ConnectorsGrantsParams, ConnectorsGrantsResult>,
     #[ts(rename = "connectors.calls")]
     pub connectors_calls: MethodDef<ConnectorsCallsParams, ConnectorsCallsResult>,
+    #[ts(rename = "app_sign_in.apps")]
+    pub app_sign_in_apps: MethodDef<crate::AppSignInAppsParams, crate::AppSignInAppsResult>,
+    #[ts(rename = "app_sign_in.start")]
+    pub app_sign_in_start: MethodDef<crate::AppSignInStartParams, crate::AppSignInResult>,
+    #[ts(rename = "app_sign_in.get")]
+    pub app_sign_in_get: MethodDef<crate::AppSignInParams, crate::AppSignInResult>,
+    #[ts(rename = "app_sign_in.cancel")]
+    pub app_sign_in_cancel: MethodDef<crate::AppSignInParams, crate::AppSignInResult>,
     #[ts(rename = "push.public_key")]
     pub push_public_key: MethodDef<Empty, PushPublicKeyResult>,
     #[ts(rename = "push.subscribe")]

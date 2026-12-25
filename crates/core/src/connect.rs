@@ -183,7 +183,10 @@ use crate::ids::{AttachmentId, DeviceId, RemoteId, StandaloneChatId, StandaloneC
 /// 73: chats with bots (`bot_chats.*`, `bot_chat.changed`; `plan/51` §4). Every agent that talks has
 /// a main chat and threads, `assistants.*` shows the same ones, and `runs.list` always holds the
 /// runs that are going.
-pub const API_LEVEL: u32 = 73;
+/// 75: signing in to an app from zerohead (`app_sign_in.*`, `app_sign_in.changed`, `sign_in` on a
+/// connector; `plan/52`).
+pub const API_LEVEL: u32 = 75;
+pub const APP_SIGN_IN_API_LEVEL: u32 = 75;
 pub const BOT_CHATS_API_LEVEL: u32 = 73;
 pub const BOT_FILES_API_LEVEL: u32 = 72;
 pub const RUN_LIMIT_API_LEVEL: u32 = 71;
