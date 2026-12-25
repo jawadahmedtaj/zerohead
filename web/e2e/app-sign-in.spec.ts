@@ -122,7 +122,7 @@ class Computer {
         this.asked.push(method);
         const reply = (frame: object) => this.#open.has(socket) && socket.send(JSON.stringify({ id, ...frame }));
         if (method === "auth.login") {
-          return reply({ ok: true, result: { device: { id: "dev-1", name: "Test", created_at: 1, last_seen_at: 1, revoked_at: null }, server: { version: "0.9.0", api_level: 75, min_app_level: 1 } } });
+          return reply({ ok: true, result: { device: { id: "dev-1", name: "Test", created_at: 1, last_seen_at: 1, revoked_at: null }, server: { version: "0.9.0", api_level: 76, min_app_level: 1 } } });
         }
         try {
           const result = method.startsWith("app_sign_in.") || method === "connectors.list"

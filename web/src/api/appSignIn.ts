@@ -11,7 +11,7 @@ import type {
 } from "./types";
 
 /**
- * Signing in to an app (`app_sign_in.*`, `plan/52`, API level 75).
+ * Signing in to an app (`app_sign_in.*`, `plan/52`, API level 76).
  *
  * Start answers a sign-in with the app's page in `url`. Draw that as a normal link that opens in
  * a new window (`target="_blank" rel="noopener noreferrer"`): a window opened by a script after

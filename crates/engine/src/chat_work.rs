@@ -1,4 +1,4 @@
-//! Work a bot starts from a chat (`plan/51` §4.2 and §5, API level 74): the threads of its main
+//! Work a bot starts from a chat (`plan/51` §4.2 and §5, API level 75): the threads of its main
 //! chat, longer work inside a thread, and what the owner does with them. The store decides
 //! everything in one transaction. This checks the bot's tool and project, cancels runs that ended,
 //! and tells the apps.

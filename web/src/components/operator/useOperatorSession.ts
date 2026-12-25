@@ -123,7 +123,7 @@ export interface OperatorSessionState {
   dismissPlan: (blockId: UiBlockId) => void;
   getPlanState: (blockId: UiBlockId) => ActionProposalDraftState | undefined;
   setPlanSelection: (blockId: UiBlockId, selectedOpIndices: number[]) => void;
-  /** From API level 76 it goes on in a thread with a bot, below that in Chat. */
+  /** From API level 77 it goes on in a thread with a bot, below that in Chat. */
   promotesToBot: boolean;
   /** Where it goes on. */
   promote: () => Promise<{ path: string } | null>;

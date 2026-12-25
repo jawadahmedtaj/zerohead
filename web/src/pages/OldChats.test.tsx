@@ -74,7 +74,7 @@ const button = (name: string) => screen.findByRole("button", { name }, { timeout
 const settings = () => screen.findByRole("heading", { name: "Appearance" }, { timeout: 5000 });
 
 describe("the computer decides whether Chat still takes messages", () => {
-  for (const level of [73, 75, 76]) {
+  for (const level of [73, 76, 77]) {
     for (const history of [false, true]) {
       it(`routes links and navigation at level ${level}, history ${history}`, async () => {
         const { go, router } = await open("/settings/general", level, history ? [old] : []);
@@ -82,15 +82,15 @@ describe("the computer decides whether Chat still takes messages", () => {
         const side = within(screen.getByRole("complementary", { name: "Sidebar" }));
         const tabs = within(screen.getByRole("navigation", { name: "Primary navigation" }));
         for (const nav of [side, tabs]) {
-          expect(Boolean(nav.queryByRole("link", { name: "Chat" }))).toBe(level < 76);
+          expect(Boolean(nav.queryByRole("link", { name: "Chat" }))).toBe(level < 77);
         }
         expect(side.getByRole("link", { name: "Skills" })).toHaveAttribute("href", "/skills");
-        expect(Boolean(tabs.queryByRole("link", { name: "Team" }))).toBe(level === 76);
+        expect(Boolean(tabs.queryByRole("link", { name: "Team" }))).toBe(level === 77);
         const link = () => screen.queryByRole("link", { name: "Old chats" });
-        if (level === 76 && history) await waitFor(() => expect(link()).toHaveAttribute("href", "/chat"));
+        if (level === 77 && history) await waitFor(() => expect(link()).toHaveAttribute("href", "/chat"));
         else expect(link()).toBeNull();
         await go("/chat");
-        if (level < 76) {
+        if (level < 77) {
           expect(await button("New chat")).toBeInTheDocument();
           if (history) await go("/chat/old");
           expect(await screen.findByLabelText("Chat message")).toBeInTheDocument();
@@ -102,7 +102,7 @@ describe("the computer decides whether Chat still takes messages", () => {
         await go("/chats");
         await userEvent.click(await button("Menu of Acme"));
         const menu = within(await screen.findByRole("menu"));
-        expect(Boolean(menu.queryByRole("menuitem", { name: "Old chats" }))).toBe(level < 76 || history);
+        expect(Boolean(menu.queryByRole("menuitem", { name: "Old chats" }))).toBe(level < 77 || history);
       });
     }
   }

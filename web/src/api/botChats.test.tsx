@@ -181,7 +181,7 @@ it("resumes live text by byte offset, ignoring duplicate and other-chat pieces",
   const { emit } = await renderInShell({
     entry: "/probe",
     routes: [{ path: "probe", element: <LiveProbe /> }],
-    serverApiLevel: 76,
+    serverApiLevel: 77,
     handlers: {
       "bot_chats.live": ({ offset }) => {
         offsets.push(offset as number);

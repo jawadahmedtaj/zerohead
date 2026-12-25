@@ -1,5 +1,5 @@
 //! Bots that ask each other for work, over the protocol and the bots' own tools (`plan/51` §5, API
-//! level 77): what the owner sees and can press, and that only he lets a bot ask another team. What
+//! level 78): what the owner sees and can press, and that only he lets a bot ask another team. What
 //! may go outside in such work is in `handoff_policy.rs`.
 
 mod common;

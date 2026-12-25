@@ -10,7 +10,7 @@ for (const { name, width, height } of VIEWPORTS) {
       await page.setViewportSize({ width, height });
       const csp = await installLoopbackConnectCspSimulation(page, site.dir, site.baseUrl);
       const computer = await answer(page, company());
-      computer.level = 76;
+      computer.level = 77;
       const chat = {
         id: "trip", title: "Packing list", adapter: "claude_code", archived_at: 3,
         company_id: null, company_name: null, last_preview: "Map and compass", last_message_at: Date.now(),

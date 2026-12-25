@@ -187,7 +187,7 @@ export async function answer(page: Page, fake: FakeBotChats): Promise<Computer> 
     },
     asked: [],
     delay: 0,
-    level: 74,
+    level: 75,
     rest: {},
     cut: async () => {
       down = true;

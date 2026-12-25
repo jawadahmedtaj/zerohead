@@ -33,7 +33,7 @@ export interface ChatBoxProps {
   onShow: (byKeyboard: boolean) => void;
   /** Files that were dropped on the chat, or that a message brings back. A new list is added once. */
   added?: readonly File[];
-  /** From API level 76: a refused message comes back into the box, and its length is counted. */
+  /** From API level 77: a refused message comes back into the box, and its length is counted. */
   parity?: boolean;
   /** What this chat answers with, for the choices of `/model` and `/effort`. */
   model?: BotModel;
