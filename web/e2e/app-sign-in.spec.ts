@@ -1,11 +1,9 @@
-import fs from "node:fs";
 import http from "node:http";
-import path from "node:path";
 import { expect, test, type Browser, type Page, type WebSocketRoute } from "@playwright/test";
 import { FakeAppSignIn, isFailure, signedInConnector } from "../src/test/appSignIn";
 import { ADA, COMPANY, serveApp } from "./chatsSite";
 import { installLoopbackConnectCspSimulation } from "./connectCsp";
-import { APPEARANCES, assertScreenLayout, setAppearance, VIEWPORTS, watchPage, type Viewport } from "./helpers";
+import { APPEARANCES, assertScreenLayout, ensureScreenshotDirs, saveScreenshot, setAppearance, VIEWPORTS, watchPage, type Viewport } from "./helpers";
 
 /**
  * Signing in to an app in the built app (`plan/52`, package S2), under the hosted app's policy. The
@@ -13,7 +11,6 @@ import { APPEARANCES, assertScreenLayout, setAppearance, VIEWPORTS, watchPage, t
  * page is a stand-in on loopback, so nothing outside this computer is asked for anything.
  */
 
-const SHOTS = process.env.ZEROHEAD_E2E_SCREENSHOT_COPY_DIR ?? "/tmp/opencode/s2-shots";
 const TECHNICAL = /\b(API|keys?|tokens?|OAuth|MCP|webhooks?|servers?|credentials?|slug)\b/i;
 
 let site: Awaited<ReturnType<typeof serveApp>>;
@@ -23,7 +20,7 @@ let decide: (answer: string) => void = () => {};
 
 test.beforeAll(async () => {
   site = await serveApp();
-  fs.mkdirSync(SHOTS, { recursive: true });
+  ensureScreenshotDirs();
   const asked: { url: string; referer?: string }[] = [];
   const server = http.createServer((request, response) => {
     asked.push({ url: request.url!, referer: request.headers.referer });
@@ -244,7 +241,7 @@ for (const vp of [desktop, phone]) {
           if (plain) expect(await page.locator("main").evaluate(withoutDetails), full).not.toMatch(TECHNICAL);
         }
         await csp.assertNoCspViolations(full);
-        await page.screenshot({ path: path.join(SHOTS, `${full}.png`), animations: "disabled", fullPage: (await sheet(page).count()) === 0 });
+        await saveScreenshot(page, `app-sign-in-${full}.png`);
       }
     }
     watch.assertClean();
@@ -347,7 +344,7 @@ for (const vp of [desktop, phone]) {
     }
     await expect(sheet(page).getByRole("link", { name: "Sign in to Notion" })).toBeInViewport({ ratio: 1 });
     await assertSheet(page, `large-${vp.name}`, vp.isPhone);
-    await page.screenshot({ path: path.join(SHOTS, `large-dialog-${vp.name}.png`) });
+    await saveScreenshot(page, `app-sign-in-large-dialog-${vp.name}.png`);
     await context.close();
   });
 }

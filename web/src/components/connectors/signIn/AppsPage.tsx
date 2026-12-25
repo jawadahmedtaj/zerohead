@@ -143,13 +143,21 @@ export function AppsPage() {
           ) : null}
           {shownApps.length + shownComposio.length > 0 ? (
             <ul className="apps-list" aria-label="Apps to connect">
-              {shownApps.map((app) => (
-                <AppRow key={app.id} name={app.name} onPress={() => open({ through: "zerohead", id: app.id })}>
-                  <p>{app.summary}</p>
-                  {app.sign_in?.state === "waiting" && target === null ? <p>Waiting for you to sign in</p> : null}
-                  {app.connector_ids.length > 0 ? <p>Connected</p> : null}
-                </AppRow>
-              ))}
+              {shownApps.map((app) => {
+                // Signing in again belongs to the connection there is, not to a second one.
+                const out = connectors.find((c) => c.sign_in?.app_id === app.id && c.sign_in.needs_sign_in);
+                return (
+                  <AppRow
+                    key={app.id}
+                    name={app.name}
+                    {...(out ? { to: `/connectors/${out.id}` } : { onPress: () => open({ through: "zerohead", id: app.id }) })}
+                  >
+                    <p>{app.summary}</p>
+                    {app.sign_in?.state === "waiting" && target === null ? <p>Waiting for you to sign in</p> : null}
+                    {out ? <p>Signed out</p> : app.connector_ids.length > 0 ? <p>Connected</p> : null}
+                  </AppRow>
+                );
+              })}
               {shownComposio.map((app) => (
                 <AppRow key={app.slug} name={app.name} onPress={() => open({ through: "composio", slug: app.slug })}>
                   {app.description ? <p>{capOutsideText(app.description, 120)}</p> : null}

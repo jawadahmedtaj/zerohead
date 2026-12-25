@@ -131,6 +131,9 @@ describe("the list of apps", () => {
     const rows = within(await main().findByRole("list", { name: "Connected apps" })).getAllByRole("listitem");
     expect(rows[0]).toHaveTextContent("Signed out. Your bots cannot use it.");
     expect(within(rows[0]!).getByRole("button", { name: "Sign in to Linear again" })).toBeInTheDocument();
+    // The same app further down leads to that connection, not to a second one.
+    const apps = main().getByRole("list", { name: "Apps to connect" });
+    expect(within(apps).getByRole("link", { name: "Linear" })).toHaveAttribute("href", "/connectors/c-1");
     expect(rows[1]).toHaveTextContent("Connected as Acme");
     expect(rows[1]).toHaveTextContent("Who may use it: All your bots");
     expect(within(rows[1]!).getByRole("link", { name: "ClickUp" })).toHaveAttribute("href", "/connectors/c-0");
@@ -160,6 +163,7 @@ describe("the dialog of an app", () => {
     expect(await within(box).findByText(/Go on in the window that opened/)).toBeInTheDocument();
     expect(within(box).getByRole("link", { name: "Open the page again" })).toHaveAttribute("target", "_blank");
     expect(within(box).getByRole("status")).toHaveTextContent("Waiting for you to sign in to Linear");
+    expect(within(box).getByRole("button", { name: "Cancel sign-in" })).toHaveFocus();
     // Only its ID is kept, and its address is nowhere to be read.
     expect(JSON.stringify([{ ...sessionStorage }, { ...localStorage }, router.state.location])).not.toContain("secret");
     expect(document.body.textContent).not.toContain("secret");
@@ -171,6 +175,7 @@ describe("the dialog of an app", () => {
     expect(box).toHaveTextContent("Acme");
     expect(box).toHaveTextContent("All your bots");
     expect(read(box)).not.toMatch(TECHNICAL);
+    expect(within(box).getByRole("button", { name: "Done" })).toHaveFocus();
     await user.click(within(box).getByRole("button", { name: "Done" }));
     expect(screen.queryByRole("dialog")).toBeNull();
     expect(fake.asked("app_sign_in.start")).toHaveLength(1);
@@ -387,7 +392,7 @@ describe("a connected app's page", () => {
   it("is signed in to again from its page, with the same connector", async () => {
     fake.connectors = [clickup({ sign_in: { app_id: "clickup", needs_sign_in: true, signed_in_at: 1 } })];
     const { user } = await open(fake, "/connectors/c-1");
-    expect(await main().findByText("Signed out.")).toBeInTheDocument();
+    expect(await main().findByText("Signed out of Acme.")).toBeInTheDocument();
     await user.click(main().getByRole("button", { name: "Sign in to ClickUp again" }));
     const go = await link("Sign in to ClickUp");
     expect(fake.asked("app_sign_in.start")[0]!.params).toEqual({ company_id: "comp-1", connector_id: "c-1" });
@@ -456,6 +461,7 @@ describe("an app that goes through Composio", () => {
     state = cli({ phase: "signed_in", calls: "cli" });
     const next = await within(box).findByRole("button", { name: "Continue" }, { timeout: 5000 });
     expect(calls.some((c) => c.method === "composio.connect")).toBe(false);
+    await waitFor(() => expect(next).toBeEnabled());
     await user.click(next);
     await press(user, await within(box).findByRole("link", { name: "Sign in to Gmail" }));
     expect(await within(box).findByText(/Go on in the window that opened/)).toBeInTheDocument();

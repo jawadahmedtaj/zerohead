@@ -23,6 +23,7 @@ import { ComposioApiKeyFields } from "../AddConnectorForm";
 import { Sheet, SheetStub } from "../../Sheet";
 import { Button } from "../../ui";
 import { ConnectedFacts, PageLink } from "./SignInSheet";
+import { useKeepFocus } from "./useKeepFocus";
 import "./signIn.css";
 
 /** Whether apps can be connected through Composio now, however it was set up. */
@@ -97,6 +98,7 @@ export function ComposioSheet({
     }
   }
 
+  useKeepFocus([ready, toolkits.isLoading, connected, failed, pressed, made?.url].join());
   const already = connectors.data?.some((c) => c.composio?.toolkit === app.slug && c.composio.account_status === "active");
 
   const close = (
@@ -227,6 +229,8 @@ function SetUpComposio({ app, close }: { app: ComposioApp; close: React.ReactNod
     if (byHand && here) settings.current?.focus();
   }, [byHand, here]);
 
+  useKeepFocus(`${cli?.phase}`);
+
   async function run(step: () => Promise<unknown>, words: string) {
     if (sending.current) return;
     sending.current = true;
@@ -272,7 +276,7 @@ function SetUpComposio({ app, close }: { app: ComposioApp; close: React.ReactNod
     const going = cli.phase === "installing" || install.isPending;
     return (
       <>
-        <p className="tk-say app-why">First, zerohead installs a small program from Composio on this computer.</p>
+        <p className="tk-say app-why">First, a small program from Composio is installed on the computer that runs zerohead.</p>
         {installs ? (
           <details className="app-setup-command">
             <summary>What will be run</summary>

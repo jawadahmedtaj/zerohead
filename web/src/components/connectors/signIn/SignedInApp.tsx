@@ -71,13 +71,15 @@ export function SignedInApp({
         <div className="app-head-text">
           <ConnectorNameHeading companyId={companyId} connector={connector} onError={setProblem} className="say" />
           <p className="app-state" data-testid="app-state">
-            {signIn.account ? (
+            {signIn.account && !signIn.needs_sign_in ? (
               <>
                 Signed in as <b>{capOutsideText(signIn.account, 80)}</b>.{" "}
               </>
             ) : null}
             {signIn.needs_sign_in ? (
-              <span className="app-you">Signed out.</span>
+              <span className="app-you">
+                Signed out{signIn.account ? ` of ${capOutsideText(signIn.account, 80)}` : ""}.
+              </span>
             ) : connector.enabled ? (
               signIn.account ? null : "Connected."
             ) : (

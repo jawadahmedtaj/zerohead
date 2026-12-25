@@ -8,6 +8,7 @@ import { capOutsideText } from "../../../lib/connectors";
 import { Sheet, SheetStub } from "../../Sheet";
 import { Facts } from "../../ticket";
 import { Button } from "../../ui";
+import { useKeepFocus } from "./useKeepFocus";
 import { useSignInFlow, type SignInPhase } from "./useSignInFlow";
 import "./signIn.css";
 
@@ -91,6 +92,7 @@ export function SignInSheet({ companyId, appId, appName, connectorId, onClose }:
     appId,
     ...(connectorId ? { connectorId } : {}),
   });
+  useKeepFocus(phase.at);
   const [problem, setProblem] = useState<string | null>(null);
   const name = app?.name ?? appName;
   const again = connectorId !== undefined;
