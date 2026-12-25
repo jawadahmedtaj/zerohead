@@ -646,13 +646,14 @@ async function scenario(tmp: string, cleanups: Array<() => Promise<void>>): Prom
       await page.getByRole("dialog").waitFor();
       await page.keyboard.press("Escape");
       await page.getByRole("dialog").waitFor({ state: "hidden" });
-      // The connectors screens, with their sheet for adding one (the presets come through the channel).
+      // The apps, with the sheet for a server of the owner's own. Opening an app would start a real
+      // sign-in at its company, so none is opened here.
       await page.goto("/connectors");
       await page.locator("h1", { hasText: "Connectors" }).waitFor({ timeout: 30_000 });
       await shot("07e-connectors");
-      await page.getByRole("button", { name: "Add connector" }).first().click();
-      await page.getByRole("dialog").waitFor();
-      await page.getByRole("dialog").getByText(/GitHub|Slack|Google/).first().waitFor({ timeout: 30_000 });
+      await page.locator("summary", { hasText: "Advanced" }).click();
+      await page.getByRole("button", { name: "Any other MCP server" }).click();
+      await page.getByRole("dialog", { name: "Any other MCP server" }).getByText("Give its address.").waitFor({ timeout: 30_000 });
       await shot("07f-add-connector-sheet");
       await page.keyboard.press("Escape");
       await page.getByRole("dialog").waitFor({ state: "hidden" });

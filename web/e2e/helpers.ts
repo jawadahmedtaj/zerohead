@@ -206,8 +206,8 @@ export function watchPage(page: Page) {
     }
   });
   page.on("requestfailed", (req) => {
-    // A page that is left while a font is on its way ends the request itself.
-    const left = req.resourceType() === "font" && req.failure()?.errorText === "net::ERR_ABORTED";
+    // A page that is left while a font or a script is on its way ends the request itself.
+    const left = ["font", "script"].includes(req.resourceType()) && req.failure()?.errorText === "net::ERR_ABORTED";
     if (!state.paused && !left) {
       failedRequests.push(`${req.method()} ${req.url()} (${req.failure()?.errorText ?? "failed"})`);
     }
