@@ -283,6 +283,8 @@ fn open_keybar(chats: &Chats, open: &Open, app: &AppState) -> String {
             if let Some(entry) = open.entry(seq) {
                 if entry.more && !open.whole.contains_key(&seq) {
                     keys.push("e All of it".into());
+                } else if facts.work() && !entry.work.is_empty() {
+                    keys.push("Enter Work".into());
                 } else if let Some(words) = enter_words(entry) {
                     keys.push(format!("Enter {words}"));
                 }
@@ -839,9 +841,19 @@ fn head_lines(
         width,
     )];
     let mut parts = Vec::new();
+    if facts.parity() && open.chat.as_ref().is_some_and(|chat| chat.answer_only) {
+        parts.push("Answer only".to_owned());
+    }
     if let (Some(chat), Some(bot)) = (&open.chat, bot) {
         let model = chat.model.model.as_deref().unwrap_or("");
-        parts.push(words::model_name(bot.adapter, model, facts.catalogs));
+        let adapter = chat
+            .adapter_override
+            .filter(|_| facts.parity())
+            .unwrap_or(bot.adapter);
+        if facts.parity() {
+            parts.push(crate::team::adapter_label(adapter).to_owned());
+        }
+        parts.push(words::model_name(adapter, model, facts.catalogs));
         if let Some(effort) = chat
             .model
             .effort
@@ -851,7 +863,7 @@ fn head_lines(
             parts.push(format!("Thinking {}", effort.to_lowercase()));
         }
         let own = zerohead_core::ChatSettingFrom::Chat;
-        if chat.model.model_from == own || chat.model.effort_from == own {
+        if chat.model.model_from == own || chat.model.effort_from == own || adapter != bot.adapter {
             parts.push("only this chat".into());
         }
     }
@@ -861,7 +873,17 @@ fn head_lines(
         parts.push(cost);
     }
     lines.push(muted_line(fit(&clean(&parts.join(" · ")), width), palette));
-    lines.push(Line::default());
+    if facts.work() && thread.is_some_and(|chat| chat.returns_by_itself) {
+        lines.extend(wrap(
+            &muted_line(
+                "The final answer goes to the main chat by itself. Press a then i to turn it off.",
+                palette,
+            ),
+            width,
+        ));
+    } else {
+        lines.push(Line::default());
+    }
     lines
 }
 
@@ -1123,14 +1145,52 @@ fn blocks(
     {
         let unfolded = open.unfolded.contains(&ItemId::Start);
         let changed = open.changed_at.is_some_and(|at| at == open.last_seq()) && written;
+        let mut lines = start_lines(&start, &name, unfolded, changed, palette);
+        if facts.parity()
+            && open
+                .chat
+                .as_ref()
+                .and_then(|c| c.start.as_ref())
+                .is_some_and(|s| {
+                    s.source == zerohead_core::ContextSource::Summary && s.source_task_id.is_none()
+                })
+            && let Some(first) = lines.first_mut()
+        {
+            *first = muted_line(
+                match start {
+                    Start::Ready(_) if unfolded => "Starts from an old chat.".to_owned(),
+                    Start::Ready(_) => "Starts from an old chat. e reads it.".to_owned(),
+                    Start::Unsent => {
+                        "Your first message starts a summary of the old chat.".to_owned()
+                    }
+                    Start::Failed(problem) => {
+                        format!("The old chat could not be summarised. {problem}.")
+                    }
+                    _ => "Summing up an old chat…".to_owned(),
+                },
+                palette,
+            );
+        }
+        if facts.work()
+            && let Some(task) = open
+                .chat
+                .as_ref()
+                .and_then(|c| c.work.as_ref())
+                .and_then(|w| w.task.as_ref())
+        {
+            lines.insert(
+                0,
+                text_line(
+                    format!("Task {} · {}", task.number, one_line(&task.title)),
+                    palette,
+                ),
+            );
+        }
         blocks.push(Block {
             id: ItemId::Start,
             seq: None,
             lead: Vec::new(),
-            lines: wrap_all(
-                start_lines(&start, &name, unfolded, changed, palette),
-                width,
-            ),
+            lines: wrap_all(lines, width),
         });
     }
     let mut before: Option<&BotEntry> = None;
@@ -1213,7 +1273,12 @@ fn blocks(
             tone_mark(Tone::Working, palette),
             Span::styled(name.clone(), strong(palette)),
         ])];
-        lines.extend(render_markdown(&live.text, palette));
+        let text = if facts.parity() {
+            &open.live.text
+        } else {
+            &live.text
+        };
+        lines.extend(render_markdown(text, palette));
         lines.push(muted_line(
             format!("{}…", live.step.unwrap_or_else(|| "Writing".into())),
             palette,
@@ -1467,6 +1532,14 @@ fn entry_lines(
                 || "You brought this over".into(),
                 |source| format!("You brought this over from “{}”", one_line(&source.title)),
             );
+            let from = if facts.work() && entry.by_itself {
+                entry.source.as_ref().map_or_else(
+                    || "Brought over automatically".into(),
+                    |s| format!("Brought over automatically from “{}”", one_line(&s.title)),
+                )
+            } else {
+                from
+            };
             lines.push(who(&from, &at, entry.starred, palette));
             lines.extend(cached(laid, entry.seq, text, width, true, palette));
         }
@@ -1580,6 +1653,64 @@ fn entry_lines(
             });
         }
     }
+    if facts.work() {
+        for row in &entry.work {
+            let row = app.chats.current_work(row);
+            let tone = if row.thread.is_none() && row.state == zerohead_core::ThreadState::Done {
+                Tone::Still
+            } else {
+                words::thread_tone(row.state)
+            };
+            let mut parts = vec![words::thread_word(row.state, 0).to_owned()];
+            if row.archived {
+                parts.push("Archived".into());
+            }
+            if let Some(step) = row.step {
+                parts.push(super::work::step_words(step).into());
+            }
+            parts.extend(words::cost_words(Some(row.cost_e7), row.unpriced, false));
+            lines.push(Line::from(vec![
+                tone_mark(tone, palette),
+                Span::styled(one_line(&super::work::title(&row)), strong(palette)),
+                Span::styled(
+                    format!(" · {}", parts.join(" · ")),
+                    tone_style(tone, palette),
+                ),
+            ]));
+            if let Some(wait) = &row.wait {
+                lines.push(text_line(
+                    words::wait_hold(wait, name, facts.clock).words,
+                    palette,
+                ));
+            }
+            if let Some(failed) = &row.failed {
+                lines.push(text_line(clean(&words::failure_words(failed)), palette));
+            }
+            use zerohead_core::WorkAnswer;
+            let answer = match row.answer {
+                Some(WorkAnswer::Ready) => "Ready to bring over.",
+                Some(WorkAnswer::TooLong) => {
+                    "Shorten the answer to 2,000 characters to bring it over."
+                }
+                Some(WorkAnswer::Brought) => "Brought over.",
+                Some(WorkAnswer::Dismissed) => "Dismissed.",
+                None if row.held => "The bot is waiting. Bring something over or dismiss it.",
+                None if row.thread.is_some() && row.state == zerohead_core::ThreadState::Done => {
+                    "Nothing brought over yet."
+                }
+                None => "",
+            };
+            if !answer.is_empty() {
+                lines.push(muted_line(answer, palette));
+            }
+        }
+        if !entry.work.is_empty() {
+            lines.push(muted_line("Enter opens the work and its choices.", palette));
+        }
+        if entry.as_work {
+            lines.push(text_line("Press a, then C to continue as work.", palette));
+        }
+    }
     if entry.more && !open.whole.contains_key(&entry.seq) {
         lines.push(muted_line(
             "This is only the start. e shows all of it.",
@@ -1596,11 +1727,10 @@ fn entry_lines(
             palette,
         ));
     }
-    if let Some(run) = entry
-        .run
-        .as_ref()
-        .filter(|run| open.steps.as_ref() == Some(&run.id))
-    {
+    if let Some(run) = entry.run.as_ref().filter(|run| {
+        open.steps.as_ref() == Some(&run.id)
+            || (facts.parity() && matches!(entry.kind, BotEntryKind::Reply | BotEntryKind::Failure))
+    }) {
         let mut parts = Vec::new();
         let model = words::run_model(run, facts.catalogs);
         if !model.is_empty() {
@@ -1610,7 +1740,12 @@ fn entry_lines(
         if let (Some(from), Some(to)) = (run.started_at, run.finished_at) {
             parts.push(words::duration(to - from));
         }
-        lines.push(muted_line(parts.join(" · "), palette));
+        if !parts.is_empty() {
+            lines.push(muted_line(parts.join(" · "), palette));
+        }
+        if open.steps.as_ref() != Some(&run.id) {
+            return wrap_all(lines, width);
+        }
         match facts.run_logs.get(&run.id) {
             None => lines.push(muted_line("Loading what it did…", palette)),
             Some(log) => {

@@ -27,6 +27,8 @@ pub(crate) enum Act {
     Archived(AgentId),
     Whole(i64, WhyWhole),
     Bring,
+    OpenThread(AgentId, TaskId),
+    Outside(Box<super::Outside>),
     ReadStart,
 }
 
@@ -139,11 +141,13 @@ enum What {
     Bring {
         task: TaskId,
         expected: Option<i64>,
+        result_id: Option<String>,
         key: String,
     },
     Start(TaskId),
     Answer(TaskId, InboxItemId),
     Task(TaskId),
+    OldChat(AgentId, String),
     PerHour(AgentId),
     /// The thinking levels of each model, in the order of the models.
     Model(TaskId, Vec<Choices>),
@@ -215,6 +219,16 @@ impl Form {
             }
         };
         Ok(match &self.what {
+            What::OldChat(agent, key) => Ask::NewThread {
+                agent: agent.clone(),
+                key: key.clone(),
+                from: ThreadFrom::OldChat {
+                    chat_id: self.fields[0]
+                        .picked()
+                        .ok_or("Choose a chat first.")?
+                        .into(),
+                },
+            },
             What::Rename(task) => Ask::Rename {
                 task: task.clone(),
                 title: need("Give it a name.")?,
@@ -222,6 +236,7 @@ impl Form {
             What::Bring {
                 task,
                 expected,
+                result_id,
                 key,
             } => Ask::Bring(BotChatsBringParams {
                 company_id: company_id.clone(),
@@ -230,7 +245,7 @@ impl Form {
                 key: key.clone(),
                 to_memory: self.fields[1].is_on().then_some(true),
                 expected_last_seq: *expected,
-                result_id: None,
+                result_id: result_id.clone(),
             }),
             What::Start(task) => Ask::SetStart {
                 task: task.clone(),
@@ -474,6 +489,49 @@ impl Over {
         })
     }
 
+    pub fn old_chats(
+        agent: AgentId,
+        name: &str,
+        list: &[zerohead_core::StandaloneChatSummary],
+        facts: &super::Facts<'_>,
+    ) -> Option<Self> {
+        let mut choices = vec![(None, "Choose a chat".into())];
+        for chat in list.iter().filter(|c| {
+            c.company_id
+                .as_ref()
+                .is_none_or(|id| id == facts.company_id)
+        }) {
+            let scope = if chat.company_id.is_none() {
+                "Independent"
+            } else {
+                "This company"
+            };
+            let when = facts.clock.point(chat.last_message_at);
+            choices.push((
+                Some(chat.id.to_string()),
+                format!("{scope} · {when} · {}", chat.title),
+            ));
+        }
+        (choices.len() > 1).then(|| Self::Form(Box::new(
+            Form::new(What::OldChat(agent, super::new_key()), "New thread from an old chat",
+                format!("With your first message, {name} gets a summary of the chat you choose, even if it was independent. Its tools stay behind."), "Make thread")
+                .with(Field::pick("Old chat", choices, 0))
+        )))
+    }
+
+    pub fn clear(chat: &BotConversation) -> Self {
+        Self::confirm(
+            Ask::Clear {
+                task: chat.task_id.clone(),
+                generation: chat.generation,
+            },
+            "Delete the messages?",
+            "This permanently removes the messages and files in this conversation. It stops the work and closes open requests. The conversation and its spending stay.",
+            "Delete messages",
+            "Deleting…",
+        )
+    }
+
     pub fn fresh(task: TaskId, generation: i64, bot: &str) -> Self {
         Self::confirm(
             Ask::Fresh {
@@ -528,12 +586,19 @@ impl Over {
     }
 
     /// `expected` is the last entry the owner saw, so he never sends what he has not read.
-    pub fn bring(task: TaskId, text: String, expected: Option<i64>) -> Self {
+    pub fn bring(
+        task: TaskId,
+        text: String,
+        expected: Option<i64>,
+        result_id: Option<String>,
+    ) -> Self {
         let cut = text.trim().chars().count() > BRING_CHARS;
         let text: String = text.trim().chars().take(BRING_CHARS).collect();
-        let mut note = String::from(
-            "Exactly this text goes to the main chat. The bot reads it with your next message there, and nothing starts now.",
-        );
+        let mut note = String::from(if result_id.is_some() {
+            "Exactly this text goes to the main chat. The bot is waiting for it and will answer once. To send future answers automatically, choose Always do this in the bot’s menu (.)."
+        } else {
+            "Exactly this text goes to the main chat. The bot reads it with your next message there, and nothing starts now."
+        });
         if cut {
             note.push_str(&format!(
                 " Only the first {} characters fit, so read it before you send it.",
@@ -545,6 +610,7 @@ impl Over {
                 What::Bring {
                     task,
                     expected,
+                    result_id,
                     key: super::new_key(),
                 },
                 "Bring over to the main chat",

@@ -2019,6 +2019,9 @@ impl AppState {
                 self.team = crate::team::Team::default();
                 self.memory = crate::memory::Memory::default();
                 self.inbox = crate::inbox::InboxState::default();
+                self.chats = crate::chats::Chats::default();
+                self.chat_calls.clear();
+                self.attachments_overlay.close();
                 self.skills.reset_company();
                 self.slash.invalidate();
                 self.ui_blocks_overlay.close();
@@ -2052,6 +2055,9 @@ impl AppState {
                 self.team = crate::team::Team::default();
                 self.memory = crate::memory::Memory::default();
                 self.inbox = crate::inbox::InboxState::default();
+                self.chats = crate::chats::Chats::default();
+                self.chat_calls.clear();
+                self.attachments_overlay.close();
                 self.skills.reset_company();
                 self.slash.invalidate();
                 self.ui_blocks_overlay.close();
@@ -3574,6 +3580,12 @@ impl AppState {
             return KeyAction::None;
         }
 
+        if self.screen == Screen::Chats
+            && (self.attachments_overlay.open || self.ui_blocks_overlay.open)
+            && self.chats.held_overlay_key(key.code)
+        {
+            return KeyAction::None;
+        }
         if self.ui_blocks_overlay.open {
             match self.ui_blocks_overlay.on_key(key) {
                 crate::ui_blocks::UiBlockOverlayEffect::Call(call) => {
@@ -5541,8 +5553,10 @@ impl AppState {
         static NONE: std::sync::LazyLock<CompanyId> =
             std::sync::LazyLock::new(|| CompanyId::from(""));
         crate::chats::Facts {
+            api_level: self.api_level,
             company_id: self.active_company_id.as_ref().unwrap_or(&NONE),
             agents: &self.company_data.agents,
+            harnesses: self.harnesses.as_deref().unwrap_or(&[]),
             catalogs: &self.model_catalogs,
             run_logs: &self.company_data.run_logs,
             connected: self.connection == ConnectionStatus::Connected,
@@ -5577,7 +5591,22 @@ impl AppState {
         self.chat_calls.extend(calls);
     }
 
-    /// The program's clock: tells the computer what was read on the screen.
+    pub(crate) fn chat_visibility(&mut self, focused: bool) {
+        if self.api_level < zerohead_core::CHAT_WORK_API_LEVEL
+            || self.connection != ConnectionStatus::Connected
+        {
+            return;
+        }
+        let shown = focused && self.screen == Screen::Chats;
+        let asks = self.chats.looking(
+            shown,
+            self.api_level >= zerohead_core::CHAT_PARITY_API_LEVEL,
+            zerohead_core::now_ms(),
+        );
+        self.ask_chats(asks);
+    }
+
+    /// Tell the computer what was read on the screen.
     pub fn poll_chats(&mut self) {
         if self.screen == Screen::Chats && self.connection == ConnectionStatus::Connected {
             let asks = self.chats.poll();
@@ -5604,6 +5633,14 @@ impl AppState {
         }
         let shown = self.screen == Screen::Chats;
         let asks = match event {
+            Event::BotChatDelta {
+                task_id,
+                run_id,
+                seq,
+                text,
+            } if shown && self.api_level >= zerohead_core::CHAT_PARITY_API_LEVEL => {
+                self.chats.delta(task_id, run_id, *seq, text)
+            }
             Event::BotChatChanged {
                 agent_id,
                 task_id,
@@ -5642,9 +5679,13 @@ impl AppState {
     pub fn chat_picker(&self) -> crate::slash::PickerContext<'_> {
         let open = self.chats.open.as_ref();
         crate::slash::PickerContext {
-            adapter: open
-                .and_then(|open| self.chats.bot(&open.agent))
-                .map(|bot| bot.adapter),
+            adapter: open.and_then(|open| {
+                open.chat
+                    .as_ref()
+                    .and_then(|chat| chat.adapter_override)
+                    .filter(|_| self.api_level >= zerohead_core::CHAT_PARITY_API_LEVEL)
+                    .or_else(|| self.chats.bot(&open.agent).map(|bot| bot.adapter))
+            }),
             active_model: open
                 .and_then(|open| open.chat.as_ref())
                 .and_then(|chat| chat.model.model.as_deref()),
@@ -5656,6 +5697,11 @@ impl AppState {
 
     fn chats_key(&mut self, key: KeyEvent) -> Option<KeyAction> {
         let writing = self.chats.over.is_none() && self.chats.writing;
+        if key.code != KeyCode::Enter || crate::chats::is_new_line(key) {
+            self.chats.sent_by_enter = false;
+        } else if writing && self.chats.sent_by_enter {
+            return Some(KeyAction::None);
+        }
         if writing && !crate::chats::is_new_line(key) {
             let text = self
                 .chats
@@ -5667,6 +5713,7 @@ impl AppState {
             match result {
                 crate::slash::SlashKeyResult::Consumed => return Some(KeyAction::None),
                 crate::slash::SlashKeyResult::UpdateBuffer(next) => {
+                    self.chats.sent_by_enter = key.code == KeyCode::Enter;
                     self.chats.set_composer(next);
                     return Some(KeyAction::None);
                 }
@@ -6963,7 +7010,13 @@ impl AppState {
                     agent_id: Some(agent.id.clone()),
                     team_id: agent.team_id.clone(),
                     chat_id: None,
-                    adapter: Some(agent.adapter),
+                    adapter: Some(
+                        open.chat
+                            .as_ref()
+                            .and_then(|chat| chat.adapter_override)
+                            .filter(|_| self.api_level >= zerohead_core::CHAT_PARITY_API_LEVEL)
+                            .unwrap_or(agent.adapter),
+                    ),
                 })
             }
             Screen::Assistants => {

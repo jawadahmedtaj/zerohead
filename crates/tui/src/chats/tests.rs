@@ -904,9 +904,9 @@ fn bring_over_shows_the_exact_text_and_asks_about_memory() {
     answer(
         &mut app,
         ask,
-        Ok(Got::Words {
+        Ok(Got::Preview {
             text: "We chose blue".into(),
-            last_seq: Some(4),
+            chat: Box::new(serde_json::from_value(chat("t1", false, 4, json!({}))).unwrap()),
         }),
     );
     let seen = see(&app);
@@ -1263,3 +1263,5 @@ fn a_model_command_opens_the_form_and_changes_only_this_chat() {
         "{asks:?}"
     );
 }
+
+mod parity;
