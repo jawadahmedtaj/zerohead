@@ -1337,6 +1337,7 @@ impl Chats {
             (Ask::LastReply { task }, Got::Preview { text, chat }) => {
                 self.busy = false;
                 if task == chat.task_id
+                    && !self.is_capturing_text()
                     && !chat.is_main
                     && self.open.as_ref().is_some_and(|o| {
                         o.agent == chat.agent_id && (o.is_main() || o.task.as_ref() == Some(&task))
@@ -1469,11 +1470,15 @@ impl Chats {
             }
             (Ask::Options(_), Got::Options(result)) => {
                 self.busy = false;
-                self.over = None;
+                if self.active_task() != Some(&result.chat.task_id) {
+                    return Step::default();
+                }
                 self.trouble = None;
                 self.said = Some(if result.model_cleared {
                     "The new tool does not have the previous model. Press M to choose another."
                         .into()
+                } else if result.chat.answer_only {
+                    "Answer only. The bot can read memory and your files, but cannot make changes or use your apps.".into()
                 } else {
                     "Saved for this chat from the next answer on.".into()
                 });
@@ -1482,6 +1487,10 @@ impl Chats {
             }
             (Ask::OldChats(agent), Got::OldChats(list)) => {
                 self.busy = false;
+                if self.is_capturing_text() || self.open.as_ref().is_some_and(|o| o.agent != agent)
+                {
+                    return Step::default();
+                }
                 let name = self.bot_name(&agent);
                 self.over = Over::old_chats(agent, &name, &list, facts);
                 if self.over.is_none() {

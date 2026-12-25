@@ -636,6 +636,24 @@ fn an_old_chat_requires_a_choice_and_never_offers_another_company() {
 }
 
 #[test]
+fn a_late_list_of_old_chats_leaves_a_new_draft_alone() {
+    let mut app = current(json!({}), vec![]);
+    key(&mut app, 'a');
+    let ask = key(&mut app, 'L');
+    key(&mut app, 'c');
+    app.paste("Keep writing");
+    let old = serde_json::from_value(json!({
+        "id":"old","title":"Personal plans","adapter":"codex","created_at":1,"updated_at":2,
+        "last_message_at":NOW,"is_running":false
+    }))
+    .unwrap();
+    answer(&mut app, ask[0].clone(), Ok(Got::OldChats(vec![old])));
+    assert!(app.chats.over.is_none());
+    assert!(!see(&app).contains("Personal plans"));
+    assert_eq!(app.chats.composer().unwrap().1, "Keep writing");
+}
+
+#[test]
 fn fixed_words_wide_text_and_reply_costs_at_all_terminal_sizes() {
     let mut app = current(
         json!({"answer_only":true}),

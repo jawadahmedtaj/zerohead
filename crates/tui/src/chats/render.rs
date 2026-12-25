@@ -876,7 +876,7 @@ fn head_lines(
     if facts.work() && thread.is_some_and(|chat| chat.returns_by_itself) {
         lines.extend(wrap(
             &muted_line(
-                "The final answer goes to the main chat by itself. a turns this off.",
+                "The final answer goes to the main chat by itself. Press a then i to turn it off.",
                 palette,
             ),
             width,
