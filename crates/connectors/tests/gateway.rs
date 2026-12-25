@@ -101,6 +101,7 @@ fn config(slug: &str, url: &str) -> ConnectorConfig {
         enabled: true,
         approval: ApprovalRule::Never,
         disabled_tools: Default::default(),
+        known_tools: None,
     }
 }
 
@@ -1950,6 +1951,7 @@ fn a_failure_is_an_error_that_works_with_question_marks() {
             kind: FailureKind::Protocol,
             stage: Stage::List,
             detail: "the server's answer was not the protocol".to_owned(),
+            http_status: None,
         })?
     }
     assert_eq!(

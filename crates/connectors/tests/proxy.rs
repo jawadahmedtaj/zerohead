@@ -61,6 +61,7 @@ async fn the_environments_proxy_is_never_used() {
             enabled: true,
             approval: ApprovalRule::Never,
             disabled_tools: Default::default(),
+            known_tools: None,
         },
         Some(Secret::new("zh-canary-9f8e7d6c5b4a39281706f5e4d3c2b1a0")),
     )

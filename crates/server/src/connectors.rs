@@ -271,6 +271,7 @@ fn crate_config(connector: &Connector) -> zc::ConnectorConfig {
         enabled: connector.enabled,
         approval: crate_approval(&connector.approval),
         disabled_tools: connector.disabled_tools.clone(),
+        known_tools: None,
     }
 }
 
@@ -432,6 +433,7 @@ pub(crate) fn create(
                 enabled: true,
                 approval: p.approval.as_ref().map(crate_approval).unwrap_or_default(),
                 disabled_tools: BTreeSet::new(),
+                known_tools: None,
             }
         }
     };

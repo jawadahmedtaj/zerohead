@@ -31,6 +31,7 @@ use crate::catalog::{
 use crate::composio::ComposioClient;
 use crate::config::{Access, Connector, Limits, exposed_name, split_exposed};
 use crate::secret::{Redactor, Shape};
+use crate::sign_in::SignInClient;
 use crate::upstream::{Failure, FailureKind, Stage, Upstream};
 
 const MAX_SHOWN_NAME: usize = 64;
@@ -238,6 +239,20 @@ impl Gateway {
         Ok(Self { upstream, limits })
     }
 
+    /// Every app zerohead signs in to is at `<address>/<app>/mcp` instead, over plain `http` on
+    /// this computer: a stand-in for tests.
+    #[cfg(feature = "test-support")]
+    pub fn with_app_standin(limits: Limits, address: String) -> Result<Self, GatewayError> {
+        let upstream =
+            Upstream::with_app_standin(limits.clone(), address).map_err(GatewayError::Setup)?;
+        Ok(Self { upstream, limits })
+    }
+
+    /// Signing in to an app and keeping it signed in.
+    pub fn sign_in(&self) -> SignInClient {
+        SignInClient::new(self.upstream.clone())
+    }
+
     pub fn composio_client(&self) -> ComposioClient {
         self.upstream.composio_client()
     }
@@ -306,8 +321,18 @@ impl Gateway {
             } else {
                 None
             };
-            self.upstream
-                .catalog_filtered(connector, filter, None, &redactor, cancel)
+            let redactor = &redactor;
+            async move {
+                match (connector.unavailable(), connector.stored_catalog()) {
+                    (Some(failure), _) => Err(failure.clone()),
+                    (None, Some(stored)) => Ok(stored.as_ref().clone()),
+                    (None, None) => {
+                        self.upstream
+                            .catalog_filtered(connector, filter, None, redactor, cancel)
+                            .await
+                    }
+                }
+            }
         }))
         .await;
 
@@ -460,6 +485,7 @@ impl Gateway {
                 kind: FailureKind::Cancelled,
                 stage: Stage::Connect,
                 detail: "the call was cancelled".to_owned(),
+                http_status: None,
             });
         }
         if !claim().await {
@@ -514,6 +540,10 @@ impl Gateway {
                 Denial::BadArguments,
                 "the arguments repeat a connector's credential",
             )));
+        }
+        // Before the owner is asked, and before an approval is spent.
+        if let Some(failure) = call.connector.unavailable() {
+            return Err(Box::new(attempt.failed(failure.clone())));
         }
         if !call.approved
             && access.outside_calls_need_approval()

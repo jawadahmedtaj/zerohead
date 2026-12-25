@@ -142,6 +142,11 @@ impl Standin {
         Heard(self.shared.clone())
     }
 
+    /// Answers one request that arrived at another address (`app_standin`).
+    pub async fn answer(&self, headers: HeaderMap, body: Bytes) -> Response {
+        handle(State(self.shared.clone()), headers, body).await
+    }
+
     pub fn trick(&self, change: impl FnOnce(&mut Tricks)) {
         change(&mut self.shared.tricks.lock().unwrap());
     }
@@ -255,6 +260,13 @@ pub fn tool(name: &str, description: &str) -> Value {
         "description": description,
         "inputSchema": {"type": "object", "properties": {"text": {"type": "string"}}},
     })
+}
+
+/// A tool that says of itself whether it only reads.
+pub fn hinted(name: &str, reads: bool) -> Value {
+    let mut tool = tool(name, "Says what it does.");
+    tool["annotations"] = json!({"readOnlyHint": reads});
+    tool
 }
 
 pub fn default_tools() -> Vec<Value> {
