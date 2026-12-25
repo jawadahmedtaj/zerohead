@@ -184,7 +184,7 @@ export function homeGraph() {
       'Built-in adapters for Claude Code, Antigravity, Codex, OpenCode, Cursor, Pi, Process scripts, and HTTP services',
       'Scheduled Routines and Composio event Triggers with per-tool enable switches and per-call owner approvals',
       'Per-task Git worktrees with diff review, merge, and pull request actions, plus optional Docker or SSH project sandboxes',
-      'Personal Assistants with private memory and Standalone Chat (/chat) with optional read-only company context',
+      'Chats with every agent, threads for separate subjects, and Standalone Chat (/chat) with optional read-only company context',
       'Built-in starter templates and secret-stripped portable company export and paused-first import',
       'Optional end-to-end encrypted phone access via zerohead Connect and single-owner Telegram, Slack, or WhatsApp Chat bridge'
     ],

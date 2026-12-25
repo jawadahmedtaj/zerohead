@@ -24,7 +24,7 @@ Every imported template or bundle starts **paused-first with zero spend**. You m
 Founders switch constantly between durable product tasks and quick 1-on-1 thinking. zerohead keeps those lanes separate so your task board stays clean:
 
 - **Company tasks and org tree:** Assign work to a lead agent or specialist from the bottom task dock on Home, Tasks, or an agent's page. Agents work in finite runs that always end, and managers can create subtasks for direct reports.
-- **[Personal Assistants](/docs/using-zerohead/assistants):** Ongoing 1-on-1 threads with independent agents inside a company, backed by private agent memory. Any useful reply can be promoted into a tracked company task in one click.
+- **[Chats](/docs/using-zerohead/chats):** One lasting chat with each of your agents, and threads for separate subjects. Any message can become a tracked task.
 - **[Standalone Chat](/docs/using-zerohead/chat) (`/chat`):** Chat independently or connect a company to ask about its memory. The chat has read-only access, and disconnecting starts a fresh session.
 
 ## Build institutional memory that survives across sessions
@@ -42,7 +42,7 @@ Instead of scrolling through logs across five terminals, zerohead's **Home** and
 - **Needs you** surfaces only pending approvals, questions, 2-to-4-option decisions, and unassigned team tasks.
 - **Employee escalation (`report_up`)** sends questions from sub-agents to their manager agent first, waking the manager without interrupting your Inbox.
 - **Scheduled [Routines](/docs/using-zerohead/routines)** run recurring checks (daily, chosen weekdays, or every few hours) one open task at a time, with per-routine notification controls (`Each time`, `Only when it needs me`, or `Never`).
-- **Inline [media attachments](/docs/using-zerohead/media-attachments)** let agents attach screenshots, short videos, or links directly to a task answer or assistant reply so you inspect visual work without hunting through `/tmp`.
+- **Inline [media attachments](/docs/using-zerohead/media-attachments)** let agents attach screenshots, short videos, or links directly to a task answer or a chat reply so you inspect visual work without hunting through `/tmp`.
 
 ## Practical boundaries to keep in mind
 
