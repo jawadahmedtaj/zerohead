@@ -8,6 +8,7 @@ import {
   assertScreenLayout,
   blockPushSubscribe,
   ensureScreenshotDirs,
+  chatToAgentPage,
   openSection,
   rpc,
   saveScreenshot,
@@ -135,8 +136,9 @@ for (const { vp, scheme } of CASES) {
       await saveScreenshot(page, `openrouter-new-agent-${vp.name}-${scheme}.png`);
       await flow.getByRole("button", { name: "Create" }).click();
       await expect(flow.getByRole("heading", { name: "Meet Ada" })).toBeVisible();
-      await flow.getByRole("button", { name: "Open Ada" }).click();
+      await flow.getByRole("button", { name: "Talk to Ada" }).click();
       await expect(flow).toBeHidden();
+      await chatToAgentPage(page, vp.isPhone, "Ada");
 
       // The agent's page names the model and says it waits.
       await expect(page.getByText("Waiting for an OpenRouter key.")).toBeVisible();

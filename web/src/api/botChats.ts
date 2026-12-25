@@ -54,17 +54,21 @@ function inOrder(bots: BotChatsListResult["bots"]): BotChatsListResult["bots"] {
 async function readList(client: Client, queryClient: QueryClient, companyId: CompanyId, signal: AbortSignal): Promise<BotChatsListResult> {
   const key = queryKeys.botChats(companyId);
   let list = queryClient.getQueryData<BotChatsListResult>(key);
+  let whole = false;
   for (;;) {
     const stale = staleBotsOf(queryClient, companyId);
-    const part = list?.ready && stale.length > 0;
+    const part = !whole && list?.ready && stale.length > 0;
     const answer = await client.rpc("bot_chats.list", { company_id: companyId, ...(part ? { agent_ids: stale } : {}) });
     // The next change cut this one short. Its request asks for these bots too.
     if (signal.aborted) return answer;
     const now = queryClient.getQueryData<BotChatsListResult>(key) ?? list;
     if (!part || !now) list = answer;
-    // An answer that was overtaken says less than what is there, so these bots are asked for again.
-    else if (answer.revision < now.revision) continue;
-    else {
+    else if (answer.revision < now.revision) {
+      // It was overtaken and says less than what is there. The whole list is taken as it is, so a
+      // computer whose numbers went back is not asked without end.
+      whole = true;
+      continue;
+    } else {
       const others = now.bots.filter((bot) => !stale.includes(bot.agent_id));
       const lead = answer.bots.some((bot) => bot.lead);
       list = {

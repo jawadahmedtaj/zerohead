@@ -47,6 +47,8 @@ export async function serveBotsSite(): Promise<BotsSite> {
     pageDir: path.join(site, "e2e/bots"),
     baseUrl,
     async open(page, query) {
+      // A font that still loads would count as a failed request once the page is left.
+      await page.evaluate(() => document.fonts.ready.then(() => undefined));
       await page.goto(`${baseUrl}/e2e/bots/?${query}`);
       // Not by its role: an open sheet hides the page behind it from the accessibility tree.
       await expect(page.locator(".page")).toBeVisible();

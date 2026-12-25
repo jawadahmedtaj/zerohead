@@ -9,6 +9,14 @@ export async function onlyCompany(page: Page): Promise<void> {
   await expect(page.getByText("Create your first company")).toBeVisible();
 }
 
+/** From an open chat to the page of its agent. On a phone the panel with the link is behind a button. */
+export async function chatToAgentPage(page: Page, isPhone: boolean, name: string): Promise<void> {
+  await expect(page.getByRole("main").getByRole("heading", { level: 1, name })).toBeVisible({ timeout: 30_000 });
+  if (isPhone) await page.getByRole("button", { name: `${name}’s work and files` }).click();
+  await page.getByRole("link", { name: "Open in Workspace" }).click();
+  await expect(page).toHaveURL(/\/agents\//);
+}
+
 export const VIEWPORTS = [
   { name: "phone", width: 360, height: 740, isPhone: true },
   { name: "desktop", width: 1280, height: 800, isPhone: false },

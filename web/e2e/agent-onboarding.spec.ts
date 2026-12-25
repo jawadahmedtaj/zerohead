@@ -11,6 +11,7 @@ import {
   assertScreenLayout,
   assertToolNamesWhole,
   ensureScreenshotDirs,
+  chatToAgentPage,
   openSection,
   rpc,
   saveScreenshot,
@@ -174,20 +175,13 @@ for (const vp of VIEWPORTS) {
       await expect(dialog.getByRole("button", { name: "Done" })).toBeVisible();
       await shoot(page, vp, "onboard-meet");
 
-      // On a phone the panel with the way to Workspace is behind a button.
-      const toItsPage = async (name: string) => {
-        const link = page.getByRole("link", { name: "Open in Workspace" });
-        if (vp.isPhone) await page.getByRole("button", { name: `${name}’s work and files` }).click();
-        await link.click();
-      };
-
       // Talk to Bo goes to Bo's chat, where its introduction happens, and from there to its page.
       await dialog.getByRole("button", { name: "Talk to Bo" }).click();
       await expect(dialog).toBeHidden();
       await expect(page).toHaveURL(/\/chats\//);
       await expect(page.getByRole("main").getByRole("heading", { level: 1, name: "Bo" })).toBeVisible({ timeout: 30_000 });
       await expect(page.getByRole("main").getByText("What Bo did").first()).toBeVisible({ timeout: 30_000 });
-      await toItsPage("Bo");
+      await chatToAgentPage(page, vp.isPhone, "Bo");
 
       // Wait for the introduction run to write Bo's instructions.
       const instructionsSection = page.getByTestId("agent-instructions");
@@ -222,7 +216,7 @@ for (const vp of VIEWPORTS) {
       ).toBeVisible();
       await own.getByRole("button", { name: "Talk to Cy" }).click();
       await expect(own).toBeHidden();
-      await toItsPage("Cy");
+      await chatToAgentPage(page, vp.isPhone, "Cy");
       await expect(page.getByTestId("agent-instructions")).toContainText(/Written by Cy on /, {
         timeout: 30_000,
       });

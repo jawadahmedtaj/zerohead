@@ -196,7 +196,7 @@ for (const vp of VIEWPORTS) {
 
       // 1. Open /pair#code=… and verify auto-pairing strips the code and lands on FirstCompanyPage
       await page.goto(`${server.baseUrl}/pair#code=${server.pairingCode}`);
-      await onlyCompany(page);
+      await expect(page.getByLabel("Company name")).toBeVisible();
       expect(page.url()).not.toContain(server.pairingCode);
 
       // Verify manifest, theme-color metas & icons load with 200

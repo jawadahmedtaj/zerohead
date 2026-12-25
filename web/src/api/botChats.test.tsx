@@ -148,6 +148,19 @@ describe("the hooks", () => {
     await screen.findByText("bots Ada 0, Bo 0, Cy 0, Dot 0");
   });
 
+  it("ask once for the whole list when an answer is older than what is there", async () => {
+    const { asked, emit, state } = await show(BOT_CHATS_API_LEVEL);
+    await screen.findByText("bots Ada 0, Bo 0");
+    const before = asked("bot_chats.list").length;
+    // As after a restart of a computer whose clock was set back.
+    state.last = 0;
+    state.unread = 1;
+    await emit("agent.updated", { agent: ADA });
+    await screen.findByText("bots Ada 1, Bo 0");
+    const since = asked("bot_chats.list").slice(before).map((call) => call.params.agent_ids);
+    expect(since).toEqual([[ADA.id], undefined]);
+  });
+
   it("show the chosen model, and the bot's own when the bot changes", async () => {
     const { emit, state } = await show(BOT_CHATS_API_LEVEL);
     await screen.findByText("model sonnet");
