@@ -707,8 +707,8 @@ fn execute_inner(
     remote: bool,
     allow_controls: bool,
 ) -> Outcome<ExecuteStep> {
-    if p.surface == SlashSurface::Chat && !crate::standalone_chat::accepts_messages() {
-        return Err(RpcError::conflict("Continue this conversation with a bot in Chats.").into());
+    if p.surface == SlashSurface::Chat {
+        state.standalone_chat.require_writer()?;
     }
     let ctx = Context::load(
         state,

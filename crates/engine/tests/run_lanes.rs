@@ -442,6 +442,27 @@ async fn with_chats_off_an_agent_has_one_run_and_one_limit_as_before() {
 }
 
 #[tokio::test]
+async fn a_script_chat_waiting_at_upgrade_and_another_bot_run_in_the_same_pass() {
+    let f = switched_off(|_| {});
+    let script = f.db.create_agent(NewAgent {
+        adapter: AdapterKind::Process,
+        adapter_config: json!({"command":"unused-by-stage"}),
+        ..new_agent("Script")
+    }).unwrap();
+    let (legacy, _) = f.db.create_chat_thread(&script.id, "Waiting", None).unwrap();
+    f.db.reconcile_bot_chats(true).unwrap();
+    assert!(matches!(f.db.bot_chat(&legacy.id), Err(zerohead_store::StoreError::NotFound(_))));
+    let chat = f.main(&f.bot("Ada"));
+    f.say(&chat);
+
+    f.tick().await;
+    assert!(f.run_of(&chat.task_id).is_some(), "planning reached the bot");
+    assert!(f.run_of(&legacy.id).is_some(), "admission accepted the script");
+    assert_eq!(f.going().len(), 2);
+    f.stop_all().await;
+}
+
+#[tokio::test]
 async fn a_switch_that_cannot_be_read_starts_nothing() {
     let f = fixture(|_| {});
     let ada = f.bot("Ada");
