@@ -608,7 +608,10 @@ kept sealed in the install's settings and with the tokens it was used for.
 **The way back.** `127.0.0.1` when the owner's page was itself opened under a loopback name,
 otherwise through Connect. With neither, the owner is told what to do and nothing is started.
 A sign-in waits ten minutes, belongs to one company and one start, works once, and is only in
-memory, so a restart ends it. The answer must come the way it was sent.
+memory, so a restart ends it. The answer must come the way it was sent. Before anything is stored
+the sign-in is claimed, in one step that a cancel, the ten minutes and a newer start compete with:
+whoever is first counts. A cancel that comes after the claim waits a moment and says what became
+of it. Signing in again is one transaction, and tokens that were stored are never given back.
 
 **Renewal.** An access token with less than two minutes left is renewed before it is used,
 under one lock per connector.
@@ -618,11 +621,20 @@ under one lock per connector.
 2. `renewing` is stored, then the refresh token is sent.
 3. The new tokens are stored, which clears the mark, and only then used.
 
-- A time limit, a 5xx or no connection changes nothing, and the next use tries again. The app
-  may have used the refresh token up all the same. It then refuses the next one, which ends
-  the sign-in.
-- `renewing` found set means the process ended between 2 and 3. The old token may be spent,
-  and an app that sees it twice takes it for stolen, so the sign-in ends without asking.
+- **No refresh token is sent twice unless it is certain that the first time did nothing.** The
+  apps give a new one with every renewal, and RFC 9700 (4.14.2) has them take the use of an old
+  one for theft and end the sign-in. Notion says so in its guide for clients: an old one that is
+  used after a short while "can revoke the entire connection". Linear takes one again for 30
+  minutes. Granola says nothing. zerohead may come back hours later, so it goes by the strictest.
+- So a renewal that was sent and got no answer is **lost**: a time limit after connecting, a
+  connection that broke, and a gateway's word that the app did not answer (502, 504, 520, 524).
+  The sign-in ends without asking again. `renewing` found set is the same case: the process ended
+  between 2 and 3.
+- A connection that was never made, a 429, a 500 or 503, a redirect and a firewall's page change
+  nothing, and the next use tries again: the app did not get the token, or answered that it did
+  not renew. Step 1 comes just before, so an app that is down is noticed before the token is sent.
+- The new tokens are given back to the app when the connector is gone by the time they come.
+  Removing a connector takes the same lock, so it waits for a renewal and ends the last tokens.
 - A refusal ends the sign-in: `needs_sign_in`, one Inbox item, and no further try by itself.
 - A 401 in the middle of a token's life renews it once. A renewed token that is refused before
   it ever worked ends the sign-in, so this cannot go round. A 403 is about the account's
@@ -634,11 +646,17 @@ under one lock per connector.
 when it says nothing (**Owner's call:** the app is trusted to say which of its tools only
 read). Everything else asks. The names the owner was shown are kept, and one the app adds
 later is switched off (`disabled_tools`) until the owner switches it on. Before it has been
-stored it is hidden and refused all the same.
+stored it is hidden and refused all the same. What a test hears is taken in only for the sign-in
+it was made with (`signed_in_at`), and a call proves only the tokens it carried: the owner may
+have signed in to another account meanwhile.
 
 **An app that counts calls** (ClickUp, 100 in 24 hours on its free plan). Agents are told of
 its tools from what was stored at the sign-in or at the owner's last test, so listing contacts
-nobody. The connector says how many calls were made in the last 24 hours. The app may count
+nobody, also while the access token has ended: the call is what renews it. ClickUp gives no
+refresh token, so its sign-in is over when the token is, and the listing says so to the owner,
+because no agent would see a tool to find it out. The connector says how many calls were sent in
+the last 24 hours. One that ended before (out of use, turned away while connecting) is not
+counted. The app may count
 the requests around a call (connecting, listing) as well; its own page says only "calls".
 
 **Removing it** revokes the tokens where the app has a way, on a task of its own, and never

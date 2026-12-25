@@ -52,7 +52,7 @@ A linked computer that turns Composio triggers on asks for a hook address (`POST
 
 ## Signing in to an app
 
-A computer signs in to Linear, ClickUp, Notion and Granola itself (`plan/52`). The service has two small parts in it (PROTOCOL.md §14): it publishes who zerohead is (`src/app-sign-in/client.ts`, at a final address), and it takes the browser back when it is not on the computer (`src/app-sign-in/db.ts`, `src/pages/app-sign-in.ts`), sealing the answer to the computer as a hook delivery. It never has a token and cannot use the answer. D1 migration `0008_app_sign_ins.sql`; tests in `test/app-sign-in.test.ts`.
+A computer signs in to Linear, ClickUp, Notion and Granola itself (`plan/52`). The service has two small parts in it (PROTOCOL.md §14): it publishes who zerohead is (`src/app-sign-in/client.ts`, at a final address), and it takes the browser back when it is not on the computer (`src/app-sign-in/db.ts`, `src/pages/app-sign-in.ts`), sealing the answer to the computer as a hook delivery. The Cron Trigger removes sign-ins nobody finished. It never has a token and cannot use the answer. D1 migration `0008_app_sign_ins.sql`; tests in `test/app-sign-in.test.ts`.
 
 ## Email about zerohead
 

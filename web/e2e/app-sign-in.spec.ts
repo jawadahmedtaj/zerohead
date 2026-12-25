@@ -1,9 +1,12 @@
+import { readFileSync } from "node:fs";
 import http from "node:http";
+import path from "node:path";
 import { expect, test, type Browser, type Page, type WebSocketRoute } from "@playwright/test";
 import { FakeAppSignIn, isFailure, SAID, signedInConnector } from "../src/test/appSignIn";
 import { ADA, COMPANY, serveApp } from "./chatsSite";
 import { installLoopbackConnectCspSimulation } from "./connectCsp";
 import { APPEARANCES, assertScreenLayout, ensureScreenshotDirs, saveScreenshot, setAppearance, VIEWPORTS, watchPage, type Viewport } from "./helpers";
+import { REPO_ROOT } from "./server";
 
 /**
  * Signing in to an app in the built app (`plan/52`, package S2), under the hosted app's policy. The
@@ -35,6 +38,23 @@ test.beforeAll(async () => {
 test.afterAll(() => {
   site?.close();
   appPage?.close();
+});
+
+test("the stand-in for the computer says the words the computer says", () => {
+  // The strings of a Rust file, with a line that goes on after a backslash put together again.
+  const rust = (file: string) => readFileSync(path.join(REPO_ROOT, file), "utf8").replace(/\\\n\s*/g, "");
+  const listed = rust("crates/connectors/src/apps.rs").split("pub fn apps()")[0]!;
+  const { apps } = new FakeAppSignIn();
+  const words = apps.flatMap((app) => [app.id, app.name, app.summary, ...app.can, ...(app.note ? [app.note] : [])]);
+  for (const text of words) expect(listed).toContain(`"${text}"`);
+  const strings = [...listed.matchAll(/"([^"]+)"/g)].map(([, text]) => text!).filter((text) => !text.startsWith("https://"));
+  expect([...new Set(strings)].sort()).toEqual([...new Set(words)].sort());
+
+  const server = rust("crates/server/src/app_sign_in.rs") + rust("crates/connectors/src/sign_in.rs");
+  for (const said of Object.values(SAID)) {
+    // Rust leaves a hole where the app's name goes.
+    for (const part of typeof said === "string" ? [said] : said("|").split("|")) expect(server).toContain(part);
+  }
 });
 
 const EMPTY: Record<string, unknown> = {

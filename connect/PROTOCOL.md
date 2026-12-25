@@ -1120,7 +1120,7 @@ Who zerohead is, as a client ID metadata document. **In production its address i
 
 - **Request body:** `{"state_hash": "<64 lowercase hex characters>"}`: the SHA-256 of the `state` the computer made (32 random bytes, `base64url`). Anything else is `400 invalid_request`.
 - **Response `201`** (`Cache-Control: no-store`): `{"app_sign_in": {"return_url": "<CONNECT_URL>/app-sign-in/return", "expires_at": 1764350000000}}`.
-- The service keeps the hash, the computer's ID and the time (D1 `app_sign_ins`, migration `0008_app_sign_ins.sql`) for **10 minutes**, at most **20** for one computer (a new one ends the oldest). It is not told which app it is for. Unlinking the computer removes them.
+- The service keeps the hash, the computer's ID and the time (D1 `app_sign_ins`, migration `0008_app_sign_ins.sql`). It counts for **10 minutes**. The row goes when its answer comes, or with the Cron Trigger (every 5 minutes) after its time is up, so it is kept for at most about 15 minutes. At most **20** wait for one computer (a new one ends the oldest). It is not told which app it is for. Unlinking the computer removes them.
 - **Errors:** `401 unauthenticated`. A service of an earlier revision answers `404`.
 
 ### 14.3 `GET /app-sign-in/return` (public)

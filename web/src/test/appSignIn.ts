@@ -3,7 +3,7 @@ import type { AppSignIn, Connector, SignInApp } from "../api/types";
 /*
  * A small stand-in for `app_sign_in.*` and the connectors it makes (`plan/52`, API level 75), for
  * component tests and for browser tests that answer the page's socket themselves. Plain TypeScript.
- * It says what the server says, word for word: `appSignIn.words.test.ts` compares the two.
+ * It says what the server says, word for word: `web/e2e/app-sign-in.spec.ts` compares the two.
  */
 
 export interface Failure {
