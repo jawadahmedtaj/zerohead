@@ -1,8 +1,8 @@
 -- Work a chat hands off, and what comes back (plan 51 §4, §4.2 and §5, appendices C and D).
 --
--- One row is one hand-off and one `generation`. A generation is over when its result was given
--- back, or when nobody waits for it any more. The owner's Retry makes the next one, so a result can
--- come back once for each of his presses and never twice.
+-- One row is one hand-off and one `generation`, which is one try. It is over when its result was
+-- given back, or when nobody waits for it any more. The owner's Retry makes the next one, and so
+-- does opening the task again before its result went back. A result comes back once for each.
 --
 -- `kind` is 'self_work' for work a bot gives itself (`start_thread`, `start_work`, Continue as
 -- work). 'ask' is for another bot, which comes later and needs no second table.
@@ -14,8 +14,9 @@
 --   held       it is over, and waits until the owner brings it over or dismisses it.
 --   released   the result is in the conversation that asked, with the wake-up for one reply.
 --   dismissed  nobody waits for it: the owner said so, or it was stopped.
---   replaced   the owner tried it again, and the next generation is what counts.
+--   replaced   it was tried or opened again, and the next generation is what counts.
 -- `ended` says how it ended. `result_run_id` is the run whose words are the result.
+-- `after_run_id` is the newest run of the task when this try began. Only newer ones belong to it.
 CREATE TABLE handoffs (
     id                TEXT NOT NULL,
     generation        INTEGER NOT NULL DEFAULT 1,
@@ -32,6 +33,7 @@ CREATE TABLE handoffs (
         ('open', 'ended', 'held', 'released', 'dismissed', 'replaced')),
     ended             TEXT CHECK (ended IN ('done', 'failed', 'stopped')),
     result_run_id     TEXT,
+    after_run_id      TEXT,
     ended_at          INTEGER,
     stalled_at        INTEGER,
     created_at        INTEGER NOT NULL,
@@ -40,7 +42,11 @@ CREATE TABLE handoffs (
 CREATE UNIQUE INDEX handoffs_of_task ON handoffs (task_id) WHERE state != 'replaced';
 CREATE INDEX handoffs_of_run ON handoffs (asking_run_id);
 CREATE INDEX handoffs_of_thread ON handoffs (thread_id) WHERE thread_id IS NOT NULL;
-CREATE INDEX handoffs_open ON handoffs (created_at) WHERE state IN ('open', 'ended');
+-- The scheduler looks at these in every pass, so it must find only what could be over.
+CREATE INDEX handoffs_open ON handoffs (created_at) WHERE state = 'open';
+CREATE INDEX handoffs_ended ON handoffs (asking_run_id) WHERE state = 'ended';
+CREATE INDEX wakeups_task ON wakeups (task_id) WHERE task_id IS NOT NULL;
+CREATE INDEX approvals_waiting ON approvals (task_id) WHERE status = 'pending';
 CREATE INDEX handoffs_news ON handoffs (ended_at) WHERE ended_at IS NOT NULL;
 
 -- Conversations that changed in a transaction about something else, as `changed_roots` keeps for

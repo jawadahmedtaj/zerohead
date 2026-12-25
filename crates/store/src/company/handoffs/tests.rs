@@ -765,3 +765,134 @@ fn a_thread_of_the_owner_has_a_card_and_returns_nothing() {
     assert_eq!(kinds(&c.db, &c.main), [BotEntryKind::Work]);
     assert!(c.db.work_of_thread(&made).unwrap().is_none());
 }
+
+fn set(c: &Company, task: &TaskId, status: TaskStatus) {
+    let patch = TaskPatch {
+        status: Some(status),
+        ..TaskPatch::default()
+    };
+    c.db.update_task_with_side_effects(task, patch, &Actor::User)
+        .unwrap();
+}
+
+#[test]
+fn opened_and_closed_again_without_a_run_is_a_new_try_without_words() {
+    let c = company();
+    let party = c.threads(&["Party"]).remove(0);
+    c.run(&party.task.id, DONE, "Booked");
+    let first = c.work(&party).id.unwrap();
+    set(&c, &party.task.id, TaskStatus::Todo);
+    assert_eq!(c.work(&party).ended, None);
+    set(&c, &party.task.id, TaskStatus::Done);
+    let again = c.work(&party);
+    assert!(again.held && again.answer.is_none());
+    assert_ne!(again.id.as_ref(), Some(&first));
+    conflict(c.db.dismiss_result(&first));
+    let results = kinds(&c.db, thread(&party));
+    let results = results.iter().filter(|kind| **kind == BotEntryKind::Result);
+    assert_eq!(results.count(), 2);
+
+    // Once more, and this time it is done again: only the new words count.
+    set(&c, &party.task.id, TaskStatus::Todo);
+    c.run(&party.task.id, DONE, "Another room");
+    let conn = c.db.conn();
+    let words: String = conn
+        .query_row(
+            "SELECT r.result_text FROM handoffs h JOIN runs r ON r.id = h.result_run_id
+             WHERE h.state = 'held'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(words, "Another room");
+}
+
+#[test]
+fn an_agent_that_opens_a_task_again_ends_nothing() {
+    let c = company();
+    let party = c.threads(&["Party"]).remove(0);
+    c.run(&party.task.id, DONE, "Booked");
+    let patch = TaskPatch {
+        status: Some(TaskStatus::Todo),
+        ..TaskPatch::default()
+    };
+    let by = Actor::Agent(c.ada.clone());
+    c.db.update_task_with_side_effects(&party.task.id, patch, &by)
+        .unwrap();
+    assert!(c.waiting().is_empty(), "it woke nobody");
+    c.db.sweep_work(now_ms()).unwrap();
+    assert_eq!(c.work(&party).ended, None);
+}
+
+#[test]
+fn the_words_of_an_earlier_run_are_no_result_when_the_last_one_failed() {
+    let c = company();
+    let party = c.threads(&["Party"]).remove(0);
+    let first = start(&c.db, &party.task.id);
+    set(&c, &party.task.id, TaskStatus::InReview);
+    c.end(&first, DONE, "A draft");
+    assert_eq!(c.work(&party).ended, None);
+    c.db.request_owner_run(&c.ada, Some(&party.task.id))
+        .unwrap();
+    let last = start(&c.db, &party.task.id);
+    set(&c, &party.task.id, TaskStatus::Done);
+    c.end(&last, FAILED, "");
+    let done = c.work(&party);
+    assert_eq!(done.ended, Some(WorkEnd::Done));
+    assert_eq!(done.answer, None);
+}
+
+#[test]
+fn a_thread_that_started_fresh_gets_only_a_line_about_its_old_work() {
+    let c = company();
+    c.sql("INSERT INTO bots (agent_id, threads_return) SELECT id, 'always' FROM agents");
+    let party = c.threads(&["Party"]).remove(0);
+    c.db.start_chat_fresh(thread(&party), 1, "fresh").unwrap();
+    c.run(&party.task.id, DONE, "The secret is zebra");
+    let entries = c.entries(thread(&party));
+    assert_eq!(entries.last().unwrap().text.as_deref(), Some(FORGOTTEN));
+    assert!(entries.iter().all(|e| e.kind != BotEntryKind::Result));
+    let main = kinds(&c.db, &c.main);
+    assert!(!main.contains(&BotEntryKind::Brought), "not by itself");
+    assert!(c.waiting().is_empty());
+    assert!(c.work(&party).held, "the main chat still waits for him");
+}
+
+#[test]
+fn a_hand_off_that_cannot_be_settled_keeps_no_run_and_no_task_open() {
+    let c = company();
+    let made = c.threads(&["Party", "Print"]);
+    c.sql(
+        "CREATE TRIGGER broken BEFORE INSERT ON bot_chat_entries
+         WHEN NEW.kind = 'result' BEGIN SELECT RAISE(ABORT, 'broken'); END",
+    );
+    let run = c.run(&made[0].task.id, DONE, "Booked");
+    set(&c, &made[1].task.id, TaskStatus::Done);
+    assert_eq!(c.db.get_run(&run).unwrap().status, DONE);
+    for one in &made {
+        let task = c.db.get_task(&one.task.id).unwrap();
+        assert_eq!(task.status, TaskStatus::Done);
+        assert_eq!(c.work(one).ended, None, "nothing half done");
+    }
+    assert!(c.db.sweep_work(now_ms()).is_err(), "it is said");
+    c.sql("DROP TRIGGER broken");
+    c.db.sweep_work(now_ms()).unwrap();
+    assert_eq!(c.work(&made[0]).answer, Some(WorkAnswer::Ready));
+    assert!(c.work(&made[1]).held);
+}
+
+#[test]
+fn a_pass_reads_only_work_that_is_over_and_not_all_of_it_at_once() {
+    let c = company();
+    let made = c.threads(&["A", "B", "C"]);
+    let found = |most| due(&c.db.conn(), most).unwrap().0.len();
+    assert_eq!(found(-1), 0, "all of it still waits for its turn");
+    let run = start(&c.db, &made[0].task.id);
+    ask(&c.db, &run, &c.ada, Some(&made[0].task.id));
+    c.end(&run, DONE, "Asked");
+    assert_eq!(found(-1), 0, "nor what waits for the owner");
+    c.sql("UPDATE tasks SET status = 'done' WHERE id IN (SELECT task_id FROM handoffs)");
+    assert_eq!((found(2), found(-1)), (2, 3));
+    c.db.sweep_work(now_ms()).unwrap();
+    assert_eq!(found(-1), 0);
+}

@@ -37,6 +37,8 @@ pub const MAX_BRIEF_CHARS: usize = 8_000;
 const WORK_TITLE_CHARS: usize = 120;
 /// How long work may go on before the owner is told, once.
 const STALL_MS: i64 = 24 * 60 * 60 * 1000;
+/// How many pieces of work one pass of the scheduler settles, at most.
+const SETTLED_AT_ONCE: i64 = 100;
 /// How long the end of work is news for a notification.
 const NEWS_MS: i64 = 60 * 60 * 1000;
 
@@ -105,6 +107,8 @@ struct Handoff {
     state: State,
     ended: Option<WorkEnd>,
     result_run: Option<RunId>,
+    /// Runs up to this one belong to an earlier try.
+    after: Option<RunId>,
 }
 
 /// One thread or piece of work, for its line on a card.
@@ -166,6 +170,7 @@ fn from_row(row: &Row<'_>) -> rusqlite::Result<Handoff> {
         state: get_enum(row, "state")?,
         ended: ended.as_deref().and_then(parse_enum),
         result_run: get_opt_id(row, "result_run_id")?,
+        after: get_opt_id(row, "after_run_id")?,
     })
 }
 
@@ -246,6 +251,22 @@ impl Handoff {
         )?;
         self.ended = Some(ended);
         self.result_run = run;
+        Ok(())
+    }
+
+    /// Begins the next try of it, which counts only the runs from now on. The caller has replaced
+    /// this one.
+    fn again(&self, tx: &Transaction<'_>, root: &str, now: i64) -> Result<()> {
+        tx.execute(
+            "INSERT INTO handoffs (id, generation, kind, asking_run_id, asking_agent_id,
+                 source_chat_id, source_generation, target_agent_id, thread_id, task_id,
+                 root_id, after_run_id, created_at)
+             SELECT id, generation + 1, kind, asking_run_id, asking_agent_id, source_chat_id,
+                 source_generation, target_agent_id, thread_id, task_id, ?3,
+                 (SELECT id FROM runs WHERE task_id = handoffs.task_id ORDER BY id DESC LIMIT 1), ?4
+             FROM handoffs WHERE id = ?1 AND generation = ?2",
+            params![self.id, self.generation, root, now],
+        )?;
         Ok(())
     }
 
@@ -578,10 +599,19 @@ fn insert_row(
     Ok(())
 }
 
-/// Whether work is over, and the run whose words are its result. Waiting for the owner, for money,
-/// for a review or for its turn is not an end.
+/// Whether work is over, and the run whose words are its result: the last one of this try, and only
+/// when that one succeeded. Waiting for the owner, for money, for a review or for its turn is not
+/// an end. `DUE` finds the same work with a query.
 fn end_of(conn: &Connection, work: &Handoff) -> Result<Option<(WorkEnd, Option<RunId>)>> {
-    let (status, theirs, going, waits, asks): (TaskStatus, bool, bool, bool, bool) = conn
+    struct Facts {
+        status: TaskStatus,
+        theirs: bool,
+        going: bool,
+        waits: bool,
+        asks: bool,
+        woken: bool,
+    }
+    let facts = conn
         .prepare_cached(
             "SELECT t.status, t.assignee_agent_id IS ?2 AS theirs,
                  EXISTS (SELECT 1 FROM runs WHERE task_id = t.id
@@ -589,63 +619,99 @@ fn end_of(conn: &Connection, work: &Handoff) -> Result<Option<(WorkEnd, Option<R
                  EXISTS (SELECT 1 FROM wakeups WHERE task_id = t.id AND status = 'pending') AS waits,
                  EXISTS (SELECT 1 FROM approvals WHERE task_id = t.id AND status = 'pending')
                      OR EXISTS (SELECT 1 FROM inbox_items WHERE task_id = t.id AND done_at IS NULL
-                         AND kind IN ('question', 'action_needed', 'decision')) AS asks
+                         AND kind IN ('question', 'action_needed', 'decision')) AS asks,
+                 EXISTS (SELECT 1 FROM wakeups w JOIN handoffs h ON h.task_id = w.task_id
+                     WHERE w.task_id = t.id AND h.id = ?3 AND h.generation = ?4
+                       AND w.created_at >= h.created_at) AS woken
              FROM tasks t WHERE t.id = ?1",
         )?
-        .query_row(params![work.task.as_str(), work.agent.as_str()], |row| {
-            Ok((
-                get_enum(row, "status")?,
-                row.get("theirs")?,
-                row.get("going")?,
-                row.get("waits")?,
-                row.get("asks")?,
-            ))
-        })?;
-    if going {
+        .query_row(
+            params![
+                work.task.as_str(),
+                work.agent.as_str(),
+                work.id,
+                work.generation
+            ],
+            |row| {
+                Ok(Facts {
+                    status: get_enum(row, "status")?,
+                    theirs: row.get("theirs")?,
+                    going: row.get("going")?,
+                    waits: row.get("waits")?,
+                    asks: row.get("asks")?,
+                    woken: row.get("woken")?,
+                })
+            },
+        )?;
+    if facts.going {
         return Ok(None);
     }
-    let last = last_run(conn, &work.task, None)?;
-    let failed = last.clone().map(|(run, _)| run);
-    if status == TaskStatus::Done {
-        let done = last_run(conn, &work.task, Some(RunStatus::Succeeded))?.map(|(run, _)| run);
-        return Ok(Some((WorkEnd::Done, done)));
+    let last = last_run(conn, &work.task, work.after.as_ref())?;
+    let run = last.clone().map(|(run, _)| run);
+    if facts.status == TaskStatus::Done {
+        // The words of an earlier run are no result when the last one failed.
+        let good = last.filter(|(_, status)| *status == RunStatus::Succeeded);
+        return Ok(Some((WorkEnd::Done, good.map(|(run, _)| run))));
     }
-    if status == TaskStatus::Cancelled || !theirs {
-        return Ok(Some((WorkEnd::Stopped, failed)));
+    if facts.status == TaskStatus::Cancelled || !facts.theirs {
+        return Ok(Some((WorkEnd::Stopped, run)));
     }
-    if waits || asks {
+    if facts.waits || facts.asks {
         return Ok(None);
     }
     Ok(match last {
-        // Its wake-up was dropped before it ran, so nothing will ever do it.
-        None => Some((WorkEnd::Failed, None)),
-        Some((_, RunStatus::Failed | RunStatus::TimedOut)) => Some((WorkEnd::Failed, failed)),
-        Some((_, RunStatus::Cancelled)) => Some((WorkEnd::Stopped, failed)),
+        // Its wake-up was dropped before it ran, so nothing will ever do it. Opened again by
+        // somebody who woke nobody, it waits.
+        None => facts.woken.then_some((WorkEnd::Failed, None)),
+        Some((_, RunStatus::Failed | RunStatus::TimedOut)) => Some((WorkEnd::Failed, run)),
+        Some((_, RunStatus::Cancelled)) => Some((WorkEnd::Stopped, run)),
         Some(_) => None,
     })
 }
 
+/// The newest run of a task, of those after `after`.
 fn last_run(
     conn: &Connection,
     task: &TaskId,
-    status: Option<RunStatus>,
+    after: Option<&RunId>,
 ) -> Result<Option<(RunId, RunStatus)>> {
     Ok(conn
         .prepare_cached(
-            "SELECT id, status FROM runs WHERE task_id = ?1 AND (?2 IS NULL OR status = ?2)
-             ORDER BY id DESC LIMIT 1",
+            "SELECT id, status FROM runs WHERE task_id = ?1 AND id > ?2 ORDER BY id DESC LIMIT 1",
         )?
         .query_row(
-            params![task.as_str(), status.map(|status| enum_str(&status))],
+            params![task.as_str(), after.map_or("", RunId::as_str)],
             |row| Ok((get_id(row, "id")?, get_enum(row, "status")?)),
         )
         .optional()?)
 }
 
+/// Does something about a hand-off next to a change that must not fail because of it, such as the
+/// end of a run. When it fails, only its own writes are taken back and the error is returned
+/// inside. The work stays open, so the next pass of the scheduler does it and says what is wrong.
+fn apart(
+    tx: &Transaction<'_>,
+    act: impl FnOnce() -> Result<()>,
+) -> Result<std::result::Result<(), StoreError>> {
+    tx.execute_batch("SAVEPOINT handoff")?;
+    let done = act();
+    tx.execute_batch(if done.is_ok() {
+        "RELEASE handoff"
+    } else {
+        "ROLLBACK TO handoff; RELEASE handoff"
+    })?;
+    Ok(done)
+}
+
 /// Looks whether the work on this task is over, and does what follows. Call it in the transaction
-/// of anything that can end work. A task nobody handed off, and one that is settled, changes
-/// nothing.
+/// of anything that can end work, which never fails because of it. A task nobody handed off, and
+/// one that is settled, changes nothing.
 pub(super) fn settle(tx: &Transaction<'_>, task: &TaskId, now: i64) -> Result<()> {
+    let _ = apart(tx, || settle_in(tx, task, now))?;
+    Ok(())
+}
+
+fn settle_in(tx: &Transaction<'_>, task: &TaskId, now: i64) -> Result<()> {
     let Some(mut work) = of_task(tx, task)?.filter(|work| work.state == State::Open) else {
         return Ok(());
     };
@@ -658,8 +724,26 @@ pub(super) fn settle(tx: &Transaction<'_>, task: &TaskId, now: i64) -> Result<()
         return give_back(tx, &work.asking_run, now);
     }
     work.swap(tx, State::Open, State::Held)?;
+    if !still_known(tx, &work)? {
+        // The thread was told to forget this. The main chat was not, so the owner decides.
+        note(tx, work.home(), FORGOTTEN, None, Some(&work.task), now)?;
+        return Ok(());
+    }
     show_result(tx, &work, now)?;
     give_over_by_itself(tx, work, now)
+}
+
+const FORGOTTEN: &str = "Work from before the fresh start is over.";
+
+/// Whether the conversation the work belongs to is the one it was given in, and did not start
+/// fresh since.
+fn still_known(conn: &Connection, work: &Handoff) -> Result<bool> {
+    Ok(conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM tasks t JOIN bot_chats c ON c.task_id = t.origin_chat_id
+             WHERE t.id = ?1 AND c.task_id = ?2 AND c.generation = t.origin_chat_generation)",
+        params![work.task.as_str(), work.home().as_str()],
+        |row| row.get(0),
+    )?)
 }
 
 /// The run has ended: its own work may be over, and what it asked for can come back now.
@@ -667,39 +751,69 @@ pub(super) fn after_run(tx: &Transaction<'_>, run: &Run, now: i64) -> Result<()>
     if let Some(task) = &run.task_id {
         settle(tx, task, now)?;
     }
-    give_back(tx, &run.id, now)
+    let _ = apart(tx, || give_back(tx, &run.id, now))?;
+    Ok(())
+}
+
+/// The tasks of open work that is over, the oldest first. The same conditions as in `end_of`: a
+/// row it finds in vain would keep its place in every pass.
+const DUE: &str = "SELECT h.task_id FROM handoffs h JOIN tasks t ON t.id = h.task_id
+    WHERE h.state = 'open'
+      AND NOT EXISTS (SELECT 1 FROM runs WHERE task_id = t.id AND status IN ('queued', 'running'))
+      AND (t.status IN ('done', 'cancelled') OR t.assignee_agent_id IS NOT h.target_agent_id
+        OR (NOT EXISTS (SELECT 1 FROM wakeups WHERE task_id = t.id AND status = 'pending')
+          AND NOT EXISTS (SELECT 1 FROM approvals WHERE task_id = t.id AND status = 'pending')
+          AND NOT EXISTS (SELECT 1 FROM inbox_items WHERE task_id = t.id AND done_at IS NULL
+              AND kind IN ('question', 'action_needed', 'decision'))
+          AND coalesce(
+              (SELECT status IN ('failed', 'timed_out', 'cancelled') FROM runs
+                   WHERE task_id = t.id AND id > coalesce(h.after_run_id, '')
+                   ORDER BY id DESC LIMIT 1),
+              EXISTS (SELECT 1 FROM wakeups w WHERE w.task_id = t.id
+                  AND w.created_at >= h.created_at))))
+    ORDER BY h.created_at LIMIT ?1";
+
+/// The runs whose work is all over and was not given back.
+const DUE_GROUPS: &str = "SELECT DISTINCT h.asking_run_id FROM handoffs h WHERE h.state = 'ended'
+      AND NOT EXISTS (SELECT 1 FROM handoffs o WHERE o.asking_run_id = h.asking_run_id
+          AND o.thread_id IS NULL AND o.state = 'open')
+      AND NOT EXISTS (SELECT 1 FROM runs WHERE id = h.asking_run_id
+          AND status IN ('queued', 'running'))
+    ORDER BY h.asking_run_id LIMIT ?1";
+
+/// Up to `most` of what ended and is not settled. -1 is all of it.
+fn due(conn: &Connection, most: i64) -> Result<(Vec<TaskId>, Vec<RunId>)> {
+    let tasks = conn
+        .prepare_cached(DUE)?
+        .query_map([most], |row| get_id(row, "task_id"))?
+        .collect::<rusqlite::Result<_>>()?;
+    let groups = conn
+        .prepare_cached(DUE_GROUPS)?
+        .query_map([most], |row| get_id(row, "asking_run_id"))?
+        .collect::<rusqlite::Result<_>>()?;
+    Ok((tasks, groups))
 }
 
 /// Settles whatever ended without anybody noticing. Repeating it changes nothing.
 pub(super) fn settle_all(tx: &Transaction<'_>, now: i64) -> Result<()> {
-    for work in read(tx, "state IN ('open', 'ended')", &[])? {
-        if work.state == State::Open {
-            settle(tx, &work.task, now)?;
-        } else {
-            give_back(tx, &work.asking_run, now)?;
-        }
-    }
-    Ok(())
+    settle_due(tx, -1, now).map(|_| ())
 }
 
-/// Whether something ended and is not settled, or is late.
-fn needs_sweep(conn: &Connection, now: i64) -> Result<bool> {
-    for work in read(conn, "state = 'open'", &[])? {
-        if end_of(conn, &work)?.is_some() {
-            return Ok(true);
-        }
+/// Returns what went wrong first. The other work is settled all the same.
+fn settle_due(tx: &Transaction<'_>, most: i64, now: i64) -> Result<Option<StoreError>> {
+    let (tasks, _) = due(tx, most)?;
+    let mut wrong = None;
+    for task in tasks {
+        let done = apart(tx, || settle_in(tx, &task, now))?;
+        wrong = wrong.or(done.err());
     }
-    Ok(conn
-        .prepare_cached(
-            "SELECT EXISTS (SELECT 1 FROM handoffs h WHERE state = 'ended'
-                 AND NOT EXISTS (SELECT 1 FROM handoffs o WHERE o.asking_run_id = h.asking_run_id
-                     AND o.thread_id IS NULL AND o.state = 'open')
-                 AND NOT EXISTS (SELECT 1 FROM runs WHERE id = h.asking_run_id
-                     AND status IN ('queued', 'running')))
-             OR EXISTS (SELECT 1 FROM handoffs WHERE state = 'open' AND stalled_at IS NULL
-                 AND created_at <= ?1)",
-        )?
-        .query_row([now - STALL_MS], |row| row.get(0))?)
+    // After the tasks, because their ends can complete a group.
+    let (_, groups) = due(tx, most)?;
+    for run in groups {
+        let done = apart(tx, || give_back(tx, &run, now))?;
+        wrong = wrong.or(done.err());
+    }
+    Ok(wrong)
 }
 
 /// The words of a result, when there are any.
@@ -811,14 +925,7 @@ fn give_back(tx: &Transaction<'_>, asking_run: &RunId, now: i64) -> Result<()> {
             }
         } else if work.swap(tx, State::Ended, State::Dismissed)? {
             // The bot was told to forget what it asked for. Its work is there for the owner.
-            note(
-                tx,
-                &source,
-                "Work from before the fresh start is over.",
-                None,
-                Some(&work.task),
-                now,
-            )?;
+            note(tx, &source, FORGOTTEN, None, Some(&work.task), now)?;
         }
     }
     if shown
@@ -929,8 +1036,8 @@ pub(super) fn bring_in(
     Ok(seq)
 }
 
-/// A task was opened again after it was closed. A result that is still here waits for the new end.
-/// One that went back stays there, and only a line says so.
+/// A task was opened again after it was closed. While its result is still here, a new try begins
+/// and the bot waits for that one's result. One that went back stays there, and only a line says so.
 pub(super) fn opened_again(tx: &Transaction<'_>, task: &TaskId, now: i64) -> Result<()> {
     let Some(mut work) = of_task(tx, task)? else {
         return Ok(());
@@ -938,12 +1045,9 @@ pub(super) fn opened_again(tx: &Transaction<'_>, task: &TaskId, now: i64) -> Res
     match work.state {
         State::Held | State::Ended => {
             let from = work.state;
-            tx.execute(
-                "UPDATE handoffs SET ended = NULL, result_run_id = NULL, ended_at = NULL
-                 WHERE id = ?1 AND generation = ?2",
-                params![work.id, work.generation],
-            )?;
-            work.swap(tx, from, State::Open)?;
+            if work.swap(tx, from, State::Replaced)? {
+                work.again(tx, &work.root, now)?;
+            }
         }
         State::Released | State::Dismissed => {
             let number = get_task(tx, task)?.number;
@@ -1069,7 +1173,7 @@ fn view(conn: &Connection, work: Handoff) -> Result<WorkView> {
     Ok(WorkView {
         id: Some(work.name()),
         can_retry: can_retry(conn, &work)?,
-        last: last_run(conn, &work.task, None)?,
+        last: last_run(conn, &work.task, work.after.as_ref())?,
         thread: work.thread,
         ended: work.ended,
         held: work.state == State::Held,
@@ -1445,15 +1549,7 @@ impl CompanyDb {
                 "UPDATE task_causes SET root_id = ?2, revision = revision + 1 WHERE task_id = ?1",
                 params![task.id.as_str(), root],
             )?;
-            tx.execute(
-                "INSERT INTO handoffs (id, generation, kind, asking_run_id, asking_agent_id,
-                     source_chat_id, source_generation, target_agent_id, thread_id, task_id,
-                     root_id, created_at)
-                 SELECT id, generation + 1, kind, asking_run_id, asking_agent_id, source_chat_id,
-                     source_generation, target_agent_id, thread_id, task_id, ?3, ?4
-                 FROM handoffs WHERE id = ?1 AND generation = ?2",
-                params![work.id, work.generation, root, now],
-            )?;
+            work.again(tx, &root, now)?;
             remember_send(tx, &work.agent, key, &payload, (work.home(), 0), now)?;
             Ok(true)
         })
@@ -1565,20 +1661,34 @@ impl CompanyDb {
     }
 
     /// Settles what ended without being noticed, and tells the owner once about work that has not
-    /// ended after a day. It starts no run by itself.
+    /// ended after a day. It starts no run by itself. What it cannot settle is an error after
+    /// everything else is stored.
     pub fn sweep_work(&self, now: i64) -> Result<()> {
         // Every pass asks this, so nothing is locked for writing while there is nothing to do.
-        if !needs_sweep(&self.conn(), now)? {
-            return Ok(());
+        {
+            let conn = self.conn();
+            let (tasks, groups) = due(&conn, 1)?;
+            let late = conn
+                .prepare_cached(
+                    "SELECT 1 FROM handoffs WHERE state = 'open' AND stalled_at IS NULL
+                         AND created_at <= ?1 LIMIT 1",
+                )?
+                .exists([now - STALL_MS])?;
+            if tasks.is_empty() && groups.is_empty() && !late {
+                return Ok(());
+            }
         }
-        self.chat_tx(|tx, _| {
-            settle_all(tx, now)?;
+        let wrong = self.chat_tx(|tx, _| {
+            let wrong = settle_due(tx, SETTLED_AT_ONCE, now)?;
             let late: Vec<Handoff> = {
                 let mut statement = tx.prepare(
-                    "UPDATE handoffs SET stalled_at = ?1 WHERE state = 'open'
-                         AND stalled_at IS NULL AND created_at <= ?2 RETURNING *",
+                    "UPDATE handoffs SET stalled_at = ?1 WHERE (id, generation) IN
+                         (SELECT id, generation FROM handoffs WHERE state = 'open'
+                              AND stalled_at IS NULL AND created_at <= ?2
+                              ORDER BY created_at LIMIT ?3) RETURNING *",
                 )?;
-                let rows = statement.query_map(params![now, now - STALL_MS], from_row)?;
+                let limits = params![now, now - STALL_MS, SETTLED_AT_ONCE];
+                let rows = statement.query_map(limits, from_row)?;
                 rows.collect::<rusqlite::Result<_>>()?
             };
             for work in late {
@@ -1592,8 +1702,9 @@ impl CompanyDb {
                     now,
                 )?;
             }
-            Ok(())
-        })
+            Ok(wrong)
+        })?;
+        wrong.map_or(Ok(()), Err)
     }
 
     /// The conversations that changed with something else, each once.
@@ -1628,8 +1739,11 @@ impl CompanyDb {
             "SELECT h.*, t.title, coalesce(b.muted, 0) AS muted, h.ended_at IS NULL AS stalled
              FROM handoffs h JOIN tasks t ON t.id = h.task_id
              LEFT JOIN bots b ON b.agent_id = h.target_agent_id
-             WHERE (h.ended_at > ?1 AND h.ended IN ('done', 'failed'))
-                 OR (h.ended_at IS NULL AND h.stalled_at > ?1)
+             WHERE (h.id, h.generation) IN (
+                 SELECT id, generation FROM handoffs
+                     WHERE ended_at > ?1 AND ended IN ('done', 'failed')
+                 UNION ALL SELECT id, generation FROM handoffs
+                     WHERE state = 'open' AND stalled_at > ?1)
              ORDER BY h.created_at, h.id",
         )?;
         let alerts = statement.query_map([now - NEWS_MS], |row| {
