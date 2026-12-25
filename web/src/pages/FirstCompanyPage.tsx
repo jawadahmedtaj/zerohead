@@ -2,7 +2,7 @@ import { ArrowLeft, ArrowRight, Building2 } from "lucide-react";
 import { useState } from "react";
 import { Link, useLocation, useNavigate } from "react-router";
 import { useApi } from "../api/provider";
-import { hasBotChats, hasPersonalSkills, hasStandaloneChat, hasTemplates } from "../api/serverInfo";
+import { hasBotChats, hasPersonalSkills, hasChatWriter, hasTemplates } from "../api/serverInfo";
 import { FirstStartForm } from "../components/FirstStartForm";
 import { NewCompanyFlow, type TabMode } from "../components/NewCompanyFlow";
 import { WorkspaceBar } from "../components/WorkspaceBar";
@@ -63,7 +63,7 @@ export function FirstCompanyPage() {
           <nav className="first-other" aria-label="Without a company">
             {hasPersonalSkills(connection.server) ? <Link to="/skills" className={linkClass}>Skills</Link> : null}
             <Link to="/settings" className={linkClass}>Settings</Link>
-            <Link to="/chat" className={linkClass}>Just chat without a company</Link>
+            {hasChatWriter(connection.server) && <Link to="/chat" className={linkClass}>Just chat without a company</Link>}
           </nav>
           {switchBack}
         </main>
@@ -131,18 +131,18 @@ export function FirstCompanyPage() {
           </button>
         ) : null}
 
-        {hasStandaloneChat(connection.server) ? (
+        {hasChatWriter(connection.server) || hasPersonalSkills(connection.server) ? (
           <div className="flex flex-wrap items-center justify-center gap-x-5">
             {hasPersonalSkills(connection.server) && <Link to="/skills" className="inline-flex min-h-11 items-center gap-1.5 text-sm text-[var(--text-secondary)] hover:text-[var(--text)]">
               Personal skills <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
             </Link>}
-            <Link
+            {hasChatWriter(connection.server) && <Link
               to="/chat"
               className="inline-flex items-center gap-1.5 text-sm text-[var(--text-secondary)] hover:text-[var(--text)] transition-colors"
             >
               Just chat without a company
               <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
-            </Link>
+            </Link>}
           </div>
         ) : null}
 

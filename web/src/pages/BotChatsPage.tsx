@@ -3,9 +3,9 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import { Navigate, useLocation, useNavigate, useNavigationType, useParams, useSearchParams } from "react-router";
 import { newChatKey, useBotChats, useCreateThread, useOpenBotChat } from "../api/botChats";
 import { hearBot } from "../api/events";
-import { useAgents, useCompanies, useCreateAgent, useHarnesses, useHarnessModels, useInbox, useKnownAgents, useMarkInboxReadForTarget } from "../api/hooks";
+import { useAgents, useCompanies, useCreateAgent, useHarnesses, useHarnessModels, useInbox, useKnownAgents, useMarkInboxReadForTarget, useStandaloneChats } from "../api/hooks";
 import { useApi } from "../api/provider";
-import { hasBotChats, hasStandaloneChat } from "../api/serverInfo";
+import { hasBotChats, hasChatParity, hasChatWriter } from "../api/serverInfo";
 import type { AgentId, CompanyId, TaskId } from "../api/types";
 import { BotRail } from "../components/bots/BotRail";
 import { NewBotSheet } from "../components/bots/NewBotSheet";
@@ -146,6 +146,7 @@ function Chats({ companyId }: { companyId: CompanyId }) {
 
   const [newBot, setNewBot] = useState(false);
 
+  const oldChats = useStandaloneChats(true, hasChatParity(connection.server));
   function railLink(place: RailPlace): Go {
     switch (place.to) {
       case "bot":
@@ -157,7 +158,7 @@ function Chats({ companyId }: { companyId: CompanyId }) {
       case "company_memory":
         return linkTo(go, "/memory");
       case "old_chats":
-        return hasStandaloneChat(connection.server) ? linkTo(go, "/chat") : {};
+        return hasChatWriter(connection.server) || oldChats.data?.length ? linkTo(go, "/chat") : {};
       case "routines":
         return linkTo(go, "/routines");
       case "spending":

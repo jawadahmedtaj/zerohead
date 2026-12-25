@@ -1,8 +1,8 @@
-import { lazy, Suspense, useEffect, useRef, type RefObject } from "react";
-import { Navigate, useLocation, useNavigate, useParams, type RouteObject } from "react-router";
+import { lazy, Suspense, useEffect, useRef, useState, type RefObject } from "react";
+import { Link, Navigate, useLocation, useNavigate, useParams, type RouteObject } from "react-router";
 import { useCompanies } from "./api/hooks";
 import { useApi } from "./api/provider";
-import { hasBotChats, hasPersonalSkills, hasStandaloneChat } from "./api/serverInfo";
+import { hasBotChats, hasChatParity, hasCompanyFreeSettings, hasPersonalSkills, hasStandaloneChat } from "./api/serverInfo";
 import { AppShell } from "./components/AppShell";
 import { RemoteProblemView } from "./components/RemoteProblemView";
 import { Button, ErrorState, LoadingState } from "./components/ui";
@@ -26,6 +26,7 @@ const HomePage = lazy(() =>
 const InboxPage = lazy(() =>
   import("./pages/InboxPage").then((m) => ({ default: m.InboxPage })),
 );
+const OldChatsPage = lazy(() => import("./pages/OldChatsPage"));
 const StandaloneChatPage = lazy(() =>
   import("./pages/StandaloneChatPage").then((m) => ({ default: m.StandaloneChatPage })),
 );
@@ -234,6 +235,26 @@ function AssistantsRoute() {
   return <Navigate to={chatPath({ agentId, taskId: threadId })} replace />;
 }
 
+function ChatRoute() {
+  const { connection } = useApi();
+  const [server, setServer] = useState(connection.server);
+  const [draft, setDraft] = useState("");
+  if (connection.server && connection.server !== server) setServer(connection.server);
+  if (!server) return <RouteFallback />;
+  if (!hasChatParity(server)) return <StandaloneChatPage onDraft={setDraft} />;
+  // A second window may have been writing when this computer updated. Keep its words here only.
+  if (draft) {
+    return (
+      <div className="space-y-3 overflow-auto p-4">
+        <p role="status">Old chats no longer take messages. Copy your draft to continue in Chats.</p>
+        <p className="whitespace-pre-wrap [overflow-wrap:anywhere]">{draft}</p>
+        <Link className="btn" to="/chats">Open Chats</Link>
+      </div>
+    );
+  }
+  return <OldChatsPage />;
+}
+
 function AuthenticatedShell({ opened }: { opened: RefObject<boolean> }) {
   const {
     connection,
@@ -391,11 +412,8 @@ function AuthenticatedShell({ opened }: { opened: RefObject<boolean> }) {
 
   const zeroCompanyShellRoute =
     (hasPersonalSkills(connection.server) && /^\/skills(?:\/|$)/.test(location.pathname)) ||
-    (hasStandaloneChat(connection.server) &&
-      (location.pathname === "/chat" ||
-        location.pathname.startsWith("/chat/") ||
-        location.pathname === "/settings" ||
-        location.pathname.startsWith("/settings/")));
+    (hasCompanyFreeSettings(connection.server) && /^\/settings(?:\/|$)/.test(location.pathname)) ||
+    (hasStandaloneChat(connection.server) && /^\/chat(?:\/|$)/.test(location.pathname));
 
   // A first start that made its company and not yet its bot goes on there (`lib/firstStart.ts`).
   if (companies && (companies.length === 0 || starting) && !zeroCompanyShellRoute) {
@@ -452,7 +470,7 @@ export const appRoutes: RouteObject[] = [
         path: "chat",
         element: (
           <Suspense fallback={<RouteFallback />}>
-            <StandaloneChatPage />
+            <ChatRoute />
           </Suspense>
         ),
       },
@@ -460,7 +478,7 @@ export const appRoutes: RouteObject[] = [
         path: "chat/:chatId",
         element: (
           <Suspense fallback={<RouteFallback />}>
-            <StandaloneChatPage />
+            <ChatRoute />
           </Suspense>
         ),
       },
