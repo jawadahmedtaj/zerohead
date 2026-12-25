@@ -778,7 +778,14 @@ impl Engine {
         let reason_for_fallback = primary_skip_reason.unwrap_or(FallbackReason::QuotaOverloaded);
 
         for (i, target) in chain.iter().enumerate() {
-            if !is_harness_adapter(target.adapter) {
+            if !is_harness_adapter(target.adapter)
+                || (tools.answer_only
+                    && zerohead_runner::policy_support(
+                        target.adapter,
+                        zerohead_runner::RunPolicy::BotAnswerOnly,
+                    )
+                    .is_err())
+            {
                 continue;
             }
             let cfg = if target.adapter == tools.bot.adapter && target.adapter != agent.adapter {

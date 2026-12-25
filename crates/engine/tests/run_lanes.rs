@@ -1532,14 +1532,22 @@ async fn a_chats_tool_and_permission_do_not_change_the_bots_work_lane() {
 #[tokio::test]
 async fn a_fallback_from_a_chat_tool_back_to_the_bot_keeps_its_restrictions() {
     let f = fixture(|_| {});
-    let bot = f.db.create_agent(NewAgent {
-        adapter_config: json!({"permission_mode":"plan", "disallowed_tools":"Bash", "env":{"CUSTOM_MODE":"safe"},"model":"opus"}),
-        fallback_chain:vec![zerohead_core::FallbackTarget {
-            adapter:AdapterKind::ClaudeCode, model:Some("sonnet".into()), provider:None, effort:None,
-        }],
-        fallback_mode:Some(zerohead_core::FallbackMode::Custom),
-        ..new_agent("Ada")
-    }).unwrap();
+    let bot =
+        f.db.create_agent(NewAgent {
+            adapter_config: json!({
+               "permission_mode":"plan", "disallowed_tools":"Bash",
+               "env":{"CUSTOM_MODE":"safe"}, "model":"opus"
+            }),
+            fallback_chain: vec![zerohead_core::FallbackTarget {
+                adapter: AdapterKind::ClaudeCode,
+                model: Some("sonnet".into()),
+                provider: None,
+                effort: None,
+            }],
+            fallback_mode: Some(zerohead_core::FallbackMode::Custom),
+            ..new_agent("Ada")
+        })
+        .unwrap();
     let chat = f.main(&bot);
     f.engine
         .set_chat_options(&zerohead_core::BotChatsOptionsParams {
@@ -1580,5 +1588,51 @@ async fn one_unreadable_chat_choice_leaves_its_input_waiting_and_the_next_runs()
     assert!(f.run_of(&chat.task_id).is_none());
     assert!(f.db.pending_wakeup_of(&chat.task_id).unwrap().is_some());
     assert!(f.run_of(&work.id).is_some());
+    f.stop_all().await;
+}
+
+#[tokio::test]
+async fn answer_only_skips_a_fallback_that_could_start_other_servers() {
+    let f = fixture(|_| {});
+    let bot =
+        f.db.create_agent(NewAgent {
+            fallback_chain: [AdapterKind::Cursor, AdapterKind::Codex]
+                .into_iter()
+                .map(|adapter| zerohead_core::FallbackTarget {
+                    adapter,
+                    model: None,
+                    provider: None,
+                    effort: None,
+                })
+                .collect(),
+            fallback_mode: Some(zerohead_core::FallbackMode::Custom),
+            ..new_agent("Ada")
+        })
+        .unwrap();
+    let chat = f.main(&bot);
+    f.engine
+        .set_chat_options(&zerohead_core::BotChatsOptionsParams {
+            company_id: f.company.id.clone(),
+            task_id: chat.task_id.clone(),
+            adapter_override: None,
+            answer_only: Some(true),
+        })
+        .unwrap();
+    let now = now_ms();
+    f.store
+        .upsert_usage_window(
+            AdapterKind::ClaudeCode,
+            "5-hour",
+            100.0,
+            Some(now + HOUR),
+            now,
+        )
+        .unwrap();
+    f.say(&chat);
+    f.tick().await;
+    assert_eq!(
+        f.run_of(&chat.task_id).unwrap().effective_adapter,
+        Some(AdapterKind::Codex)
+    );
     f.stop_all().await;
 }

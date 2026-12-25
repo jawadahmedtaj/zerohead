@@ -1610,6 +1610,10 @@ async fn files_come_with_their_message() {
     let (run, prompt) = f.start(&chat).await;
     assert!(section(&prompt, "Task attachments").contains("FILE one"));
     send("two");
+    let mut draft = f.chat(&chat);
+    assert_eq!(f.db.chat_files_for_draft(&draft).unwrap().len(), 2);
+    draft.answer_only = true;
+    assert!(f.db.chat_files_for_draft(&draft).unwrap().is_empty());
     assert_eq!(f.db.chat_files_for_run(&run.id).unwrap().len(), 1);
     f.end(&run.id, RunOutcome::Succeeded, "Ok").await;
     let (_, prompt) = f.start(&chat).await;

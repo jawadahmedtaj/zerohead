@@ -873,3 +873,32 @@ fn clearing_preserves_a_separate_tasks_question_and_erases_handoff_details() {
             .unwrap()
     );
 }
+
+#[test]
+fn a_stopped_low_trust_reply_stays_in_its_own_chat() {
+    let c = company();
+    c.db.conn()
+        .execute("UPDATE agents SET trust='low'", [])
+        .unwrap();
+    c.say(&c.main, "Start");
+    let run = start(&c.db, &c.main);
+    c.db.end_chat_work(&c.main).unwrap();
+    c.db.finish_run(&run, finish(RunStatus::Cancelled, "Private partial"))
+        .unwrap();
+    let page = c.db.chat_entries(&c.main, ChatCursor::Newest, 50).unwrap();
+    let stopped = page
+        .entries
+        .iter()
+        .find(|e| e.kind == BotEntryKind::Failure)
+        .unwrap();
+    assert!(stopped.low_trust);
+    c.say(&c.main, "Go on");
+    let next = start(&c.db, &c.main);
+    assert!(
+        c.db.chat_for_run(&next)
+            .unwrap()
+            .older
+            .iter()
+            .any(|line| line.text == "Private partial")
+    );
+}

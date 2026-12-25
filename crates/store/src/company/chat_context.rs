@@ -476,14 +476,35 @@ impl CompanyDb {
     /// The files of a conversation that a run of it may know: those of its generation, and none
     /// that came with a message for a later run.
     pub fn chat_files_for_run(&self, run: &RunId) -> Result<Vec<StoredAttachment>> {
+        self.chat_files(Some(run), None)
+    }
+
+    /// An ordinary reply also sees earlier files from the same generation.
+    /// Answer only gets just the new uploads, still staged on the server.
+    pub fn chat_files_for_draft(&self, chat: &BotChat) -> Result<Vec<StoredAttachment>> {
+        if chat.answer_only {
+            return Ok(Vec::new());
+        }
+        self.chat_files(None, Some(&chat.task_id))
+    }
+
+    fn chat_files(
+        &self,
+        run: Option<&RunId>,
+        draft: Option<&TaskId>,
+    ) -> Result<Vec<StoredAttachment>> {
         let conn = self.conn();
         let mut statement = conn.prepare(
-            "SELECT a.* FROM runs own JOIN bot_chats c ON c.task_id = own.task_id
+            "WITH own AS (
+                SELECT id, task_id, answer_only, chat_through_seq FROM runs WHERE id=?1
+                UNION ALL SELECT NULL, ?2, 0, NULL WHERE ?1 IS NULL
+             )
+             SELECT a.* FROM own JOIN bot_chats c ON c.task_id = own.task_id
              JOIN attachments a ON a.task_id = c.task_id
              LEFT JOIN bot_chat_entries e ON e.chat_task_id = c.task_id
                  AND e.ref_type = 'comment' AND e.ref_id = a.comment_id
              LEFT JOIN runs r ON r.id = a.run_id
-             WHERE own.id = ?1 AND (NOT own.answer_only OR EXISTS (
+             WHERE (NOT own.answer_only OR EXISTS (
                  SELECT 1 FROM bot_chat_run_inputs i WHERE i.run_id = own.id
                     AND i.chat_task_id = c.task_id AND i.seq = e.seq)) AND CASE
                  WHEN a.comment_id IS NOT NULL THEN e.generation = c.generation
@@ -494,7 +515,10 @@ impl CompanyDb {
                      WHERE chat_task_id = c.task_id AND seq = c.context_from_seq), 0) END
              ORDER BY a.created_at, a.id",
         )?;
-        let files = statement.query_map([run.as_str()], read_stored_attachment)?;
+        let files = statement.query_map(
+            params![run.map(RunId::as_str), draft.map(TaskId::as_str)],
+            read_stored_attachment,
+        )?;
         Ok(files.collect::<rusqlite::Result<_>>()?)
     }
 

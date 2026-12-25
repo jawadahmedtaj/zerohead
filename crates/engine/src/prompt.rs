@@ -422,9 +422,7 @@ pub(crate) fn chat_memory_section(prompt: &mut String, memory: &MemoryBrief, ans
         }
     }
     skills_section(prompt, &memory.skills);
-    if !answer_only {
-        team_pages_section(prompt, &memory.team_pages);
-    }
+    team_pages_section(prompt, &memory.team_pages, answer_only);
     for (heading, notice, summary) in [
         ("Your memory", OWN_MEMORY_NOTICE, &memory.own_summary),
         ("Company memory", MEMORY_NOTICE, &memory.summary),
@@ -471,15 +469,21 @@ fn last_run_section(prompt: &mut String, last: &LastRun) {
 
 /// The team folders of company memory the agent reaches, with their pages, so it knows where
 /// its teams keep what they know. Only their people and the agent above them see these.
-fn team_pages_section(prompt: &mut String, teams: &[(String, String, Vec<String>)]) {
+fn team_pages_section(
+    prompt: &mut String,
+    teams: &[(String, String, Vec<String>)],
+    answer_only: bool,
+) {
     if teams.is_empty() {
         return;
     }
-    prompt.push_str(
+    prompt.push_str(if answer_only {
+        "\n## Your teams' memory\n\nRead your teams' pages with memory_read.\n\n"
+    } else {
         "\n## Your teams' memory\n\nEach of your teams has a folder in company memory that only \
          its people and the agent above it read. Read its pages with memory_read and write there \
-         with memory_write, as anywhere in memory.\n\n",
-    );
+         with memory_write, as anywhere in memory.\n\n"
+    });
     for (name, id, pages) in teams {
         let pages = if pages.is_empty() {
             "no pages yet".to_owned()

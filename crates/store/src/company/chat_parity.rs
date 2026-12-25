@@ -225,7 +225,9 @@ impl CompanyDb {
                 "UPDATE bot_chat_entries SET ref_type=NULL,ref_id=NULL WHERE ref_type='summary'
                     AND CAST(ref_id AS INTEGER) IN (SELECT id FROM chat_summaries WHERE source_chat_id=?1)",
                 "UPDATE bot_chats SET context_text=NULL WHERE source_chat_id=?1
-                    AND context_source IN ('summary','none') AND NOT EXISTS
+                    AND (context_source='summary' OR (context_source='none' AND EXISTS (
+                        SELECT 1 FROM chat_summaries s WHERE s.source_chat_id=?1 AND s.text=bot_chats.context_text)))
+                    AND NOT EXISTS
                     (SELECT 1 FROM bot_chat_entries e WHERE e.chat_task_id=bot_chats.task_id
                      AND e.kind IN ('owner','message','reply'))",
                 "UPDATE bot_chats SET source_chat_id=NULL,source_generation=NULL,source_through_seq=NULL,

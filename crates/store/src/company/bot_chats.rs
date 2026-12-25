@@ -1533,19 +1533,22 @@ pub(super) fn stop_in(
     let ended = end_epoch_in(tx, chat, End::Stop, tell, now)?;
     for run in &ended.runs {
         // Its late end does not make this line any more.
-        let reply: bool = tx.query_row(
-            "SELECT EXISTS (SELECT 1 FROM runs WHERE id = ?1 AND task_id = ?2
-                 AND purpose IS NOT 'summary')",
-            params![run.as_str(), chat.as_str()],
-            |row| row.get(0),
-        )?;
-        if reply {
+        let trust = tx
+            .query_row(
+                "SELECT a.trust = 'low' FROM runs r JOIN agents a ON a.id = r.agent_id
+             WHERE r.id = ?1 AND r.task_id = ?2 AND r.purpose IS NOT 'summary'",
+                params![run.as_str(), chat.as_str()],
+                |row| row.get::<_, bool>(0),
+            )
+            .optional()?;
+        if let Some(low_trust) = trust {
             append_in(
                 tx,
                 chat,
                 &NewEntry {
                     points_to: Some(BotEntryRef::Run(run.clone())),
                     run_id: Some(run),
+                    low_trust,
                     ..NewEntry::of(BotEntryKind::Failure)
                 },
                 now,

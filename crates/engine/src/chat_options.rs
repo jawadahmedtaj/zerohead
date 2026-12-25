@@ -17,6 +17,7 @@ fn select(agent: &mut Agent, adapter: AdapterKind) {
 /// must still inherit its permissions, environment and command.
 pub(crate) struct AgentTools<'a> {
     pub bot: &'a Agent,
+    pub answer_only: bool,
     pub selected: std::borrow::Cow<'a, Agent>,
 }
 
@@ -24,6 +25,7 @@ impl<'a> AgentTools<'a> {
     pub fn new(bot: &'a Agent) -> Self {
         Self {
             bot,
+            answer_only: false,
             selected: std::borrow::Cow::Borrowed(bot),
         }
     }
@@ -40,6 +42,7 @@ pub(crate) fn for_task<'a>(
     {
         match db.bot_chat(&task.id) {
             Ok(chat) => {
+                tools.answer_only = chat.answer_only;
                 if let Some(tool) = chat.adapter_override {
                     select(tools.selected.to_mut(), tool);
                 }
@@ -72,6 +75,11 @@ impl Engine {
     ) -> Result<()> {
         use crate::{chat_context::Conversation, prompt::MemoryBrief};
         let agent = self.chat_agent(db, send.chat)?;
+        if let Err(error) = policy_support(agent.adapter, RunPolicy::BotAnswerOnly)
+            && db.bot_chat(send.chat)?.answer_only
+        {
+            return Err(EngineError::Invalid(error.to_string()));
+        }
         if let Some(reason) = self.too_long_for(&agent, send.body) {
             return Err(EngineError::Invalid(reason));
         }
@@ -100,21 +108,28 @@ impl Engine {
             None
         };
         let dir = self.inner.store.company_attachments_dir(company);
-        let files: Vec<_> = send
-            .uploads
-            .iter()
-            .map(|file| crate::prompt::PromptAttachment {
-                kind: file.kind,
-                title: file.title.clone(),
-                caption: file.caption.clone(),
-                mime_type: Some(file.mime_type.clone()),
-                bytes: Some(file.bytes),
-                local_path: Some(dir.join(&file.file_name).display().to_string()),
-                attached_by_owner: true,
-                agent_name: None,
-                url: None,
-            })
-            .collect();
+        let mut files = crate::scheduler::load_task_attachments(
+            self,
+            company,
+            db,
+            db.chat_files_for_draft(&read.chat)?,
+            false,
+        );
+        files.extend(
+            send.uploads
+                .iter()
+                .map(|file| crate::prompt::PromptAttachment {
+                    kind: file.kind,
+                    title: file.title.clone(),
+                    caption: file.caption.clone(),
+                    mime_type: Some(file.mime_type.clone()),
+                    bytes: Some(file.bytes),
+                    local_path: Some(dir.join(&file.file_name).display().to_string()),
+                    attached_by_owner: true,
+                    agent_name: None,
+                    url: None,
+                }),
+        );
         let memory = MemoryBrief {
             invoked_skill,
             notes,

@@ -2254,7 +2254,7 @@ fn team_briefs(
 
 /// Attachments already on the task. Local runs include the on-disk path; a Docker or SSH
 /// sandbox does not, because that run cannot read the host data directory.
-fn load_task_attachments(
+pub(crate) fn load_task_attachments(
     engine: &Engine,
     company_id: &CompanyId,
     db: &CompanyDb,
