@@ -945,6 +945,7 @@ async fn a_reservation_holds_the_other_lane_and_shows_there() {
         f.why(&chat.task_id),
         Some(RunWait::BudgetReached { budget: Some(_) })
     ));
+    f.store.upsert_usage_window(AdapterKind::Codex,"5-hour",10.0,Some(now+HOUR),now+1).unwrap();
     f.budget(1_000, 60);
     f.tick().await;
     assert!(f.run_of(&chat.task_id).is_some(), "it answers by itself");

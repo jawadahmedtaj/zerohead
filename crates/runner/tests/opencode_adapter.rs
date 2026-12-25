@@ -158,13 +158,13 @@ async fn failing_exit_is_a_failed_run() {
 }
 
 #[tokio::test]
-async fn unknown_and_malformed_lines_survive_as_text_events() {
+async fn unknown_and_malformed_lines_stay_in_the_log() {
     let events = all_events(start(spec("opencode_unknown", PATIENCE)).await).await;
     assert!(events.iter().any(|event| {
-        matches!(event, RunEvent::Text { text } if text.contains("future_v2_event"))
+        matches!(event, RunEvent::Stderr { line } if line.contains("future_v2_event"))
     }));
     assert!(events.iter().any(|event| {
-        matches!(event, RunEvent::Text { text } if text == "not-json malformed {line")
+        matches!(event, RunEvent::Stderr { line } if line == "not-json malformed {line")
     }));
     assert!(
         events.iter().any(|event| {
