@@ -25,6 +25,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Graph on a phone:** The filters stay on the screen, and **Reset** shows the first view again.
 - A double click on **Confirm approval** sends one answer.
 - No agent starts any more while zerohead is shutting down.
+- A usage limit you clear in **Spending** stays cleared.
 
 ## [0.31.0] - 2026-12-25
 
