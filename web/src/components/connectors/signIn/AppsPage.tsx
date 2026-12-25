@@ -64,6 +64,8 @@ export function AppsPage() {
 
   const apps = useMemo(() => appsQuery.data?.apps ?? [], [appsQuery.data]);
   const connectors = connectorsQuery.data;
+  // Also while it is tried again: the page must not fall back to loading and lose what is open.
+  const appsFailed = appsQuery.data === undefined && appsQuery.errorUpdateCount > 0;
   const target = readAppTarget(params.get("app"));
   const open = (next: AppTarget) => setParams({ app: appTargetParam(next) });
   const close = () => setParams({}, { replace: true });
@@ -104,7 +106,7 @@ export function AppsPage() {
     body = null;
   } else if (connectors === undefined && connection.state !== "connected") {
     body = <OfflineState resource="your apps" onReconnect={reconnectNow} />;
-  } else if (connectorsQuery.isError) {
+  } else if (connectorsQuery.isError && connectors === undefined) {
     body = (
       <div className="apps-part">
         <ErrorState
@@ -114,7 +116,7 @@ export function AppsPage() {
         />
       </div>
     );
-  } else if (connectors === undefined || (appsQuery.data === undefined && !appsQuery.isError)) {
+  } else if (connectors === undefined || (appsQuery.data === undefined && !appsFailed)) {
     body = <LoadingState label="Loading your apps…" />;
   } else {
     body = (
@@ -133,7 +135,7 @@ export function AppsPage() {
         <Connected connectors={connectors.filter((c) => matches(c.name, c.composio?.toolkit ?? "", c.sign_in?.account ?? ""))} />
         <section className="apps-part" aria-labelledby="apps-connect">
           <h2 id="apps-connect">Connect an app</h2>
-          {appsQuery.isError && appsQuery.data === undefined ? (
+          {appsFailed ? (
             <p className="apps-note" role="status">
               The apps zerohead signs in to by itself could not be loaded.{" "}
               <button type="button" onClick={() => void appsQuery.refetch()}>

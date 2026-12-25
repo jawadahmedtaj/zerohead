@@ -319,7 +319,7 @@ for (const vp of VIEWPORTS) {
 
       // 10. The list, with its summary line, and the confirmation before removing.
       await openConnectors(page, vp);
-      await expect(page.getByRole("main").getByRole("list").first()).toContainText("every agent may use it");
+      await expect(page.getByRole("main").getByRole("list").first()).toContainText("Who may use it: All your bots");
       await assertScreenLayout(page, `${vp.name}-connectors-list`, vp);
       await saveScreenshot(page, `${vp.name}-connectors-list-light.png`);
       await saveDarkScreenshot(page, `${vp.name}-connectors-list-dark.png`);

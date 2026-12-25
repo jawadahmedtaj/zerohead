@@ -116,6 +116,23 @@ describe("the list of apps", () => {
     expect(screen.queryByRole("dialog")).toBeNull();
   });
 
+  it("keeps the rest of the page, and what is open in it, when the apps cannot be loaded", async () => {
+    const { user, calls } = await open(fake, "/connectors", {
+      "app_sign_in.apps": () => {
+        throw new RpcFailure("internal", "no answer");
+      },
+    });
+    expect(await main().findByText(/could not be loaded/)).toBeInTheDocument();
+    await user.click(screen.getByText("Advanced"));
+    const asked = () => calls.filter((c) => c.method === "app_sign_in.apps").length;
+    const before = asked();
+    // A new connector makes the list ask again, and it fails again.
+    await act(async () => fake.onEvent("connector.created", { connector: signedInConnector("c-9", "x", "Slack") }));
+    await waitFor(() => expect(asked()).toBeGreaterThan(before));
+    expect(screen.getByText("Advanced").closest("details")).toHaveAttribute("open");
+    expect(main().getByRole("button", { name: "Gmail" })).toBeInTheDocument();
+  });
+
   it("is today's form on a computer that cannot sign in yet", async () => {
     const { calls, user } = await open(fake, "/connectors", {}, APP_SIGN_IN_API_LEVEL - 1);
     await user.click((await screen.findAllByRole("button", { name: "Add connector" }))[0]!);
