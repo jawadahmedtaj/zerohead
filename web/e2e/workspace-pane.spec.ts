@@ -1,5 +1,5 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
-import { openSection, VIEWPORTS, rpc } from "./helpers";
+import { openSection, VIEWPORTS, rpc, onlyCompany } from "./helpers";
 import { FAKE_AGENT_BIN, startZeroheadServer } from "./server";
 import { assertLinksRailWheelBehavior } from "./workspacePaneRail";
 
@@ -110,7 +110,7 @@ test("Workspace pane scrolling stays isolated across shell routes", async ({ pag
   const server = await startZeroheadServer({ fakeScenario: "busy_log" });
   try {
     await page.goto(`${server.baseUrl}/pair#code=${server.pairingCode}`);
-    await expect(page.getByText("Create your first company")).toBeVisible();
+    await onlyCompany(page);
     const { company } = await rpc<{ company: { id: string } }>(page, "companies.create", {
       name: "North",
     });
@@ -712,7 +712,7 @@ test.describe("Phone touch scrolling", () => {
     const server = await startZeroheadServer({ fakeScenario: "text_only" });
     try {
       await page.goto(`${server.baseUrl}/pair#code=${server.pairingCode}`);
-      await expect(page.getByText("Create your first company")).toBeVisible();
+      await onlyCompany(page);
       const { company } = await rpc<{ company: { id: string } }>(page, "companies.create", {
         name: "Touch Co",
       });

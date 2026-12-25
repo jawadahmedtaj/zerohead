@@ -2,11 +2,11 @@ import fs from "node:fs";
 import path from "node:path";
 import { expect, test, type Page } from "@playwright/test";
 import { FAKE_AGENT_BIN, startZeroheadServer, type RunningServer } from "./server";
-import { createAgent, rpc, watchPage } from "./helpers";
+import { createAgent, rpc, watchPage, onlyCompany } from "./helpers";
 
 async function pairAndCreateCompany(page: Page, server: RunningServer, name: string) {
   await page.goto(`${server.baseUrl}/pair#code=${server.pairingCode}`);
-  await expect(page.getByText("Create your first company")).toBeVisible();
+  await onlyCompany(page);
   await page.getByLabel("Company name").fill(name);
   await page.getByRole("button", { name: "Create company" }).click();
   await expect(page.getByRole("heading", { level: 1, name: "All quiet." })).toBeVisible();
@@ -156,7 +156,7 @@ test.describe("Editorial Instrument Sheet model and effort selector", () => {
     await page.setViewportSize({ width: 1280, height: 800 });
 
     await page.goto(`${server.baseUrl}/pair#code=${server.pairingCode}`);
-    await expect(page.getByText("Create your first company")).toBeVisible();
+    await onlyCompany(page);
     await page.goto(`${server.baseUrl}/chat`);
 
     // Split-Cap Trigger left segment opens Full Model Sheet with readable named tabs.
@@ -286,7 +286,7 @@ test.describe("Editorial Instrument Sheet model and effort selector", () => {
     await page.setViewportSize({ width: 390, height: 844 });
 
     await page.goto(`${server.baseUrl}/pair#code=${server.pairingCode}`);
-    await expect(page.getByText("Create your first company")).toBeVisible();
+    await onlyCompany(page);
     await page.goto(`${server.baseUrl}/chat`);
 
     const newChatBtn = page.getByRole("button", { name: /New chat/i });
@@ -563,7 +563,7 @@ test.describe("Editorial Instrument Sheet model and effort selector", () => {
     //    for BOTH Full Model Sheet and Compact Tuning Sheet.
     await page.setViewportSize({ width: 390, height: 844 });
     await page.goto(`${server.baseUrl}/pair#code=${server.pairingCode}`);
-    await expect(page.getByText("Create your first company")).toBeVisible();
+    await onlyCompany(page);
 
     await page.goto(`${server.baseUrl}/chat`);
     const newChatBtn = page.getByRole("button", { name: /New chat/i });

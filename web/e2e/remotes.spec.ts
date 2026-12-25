@@ -7,6 +7,7 @@ import {
   saveDarkScreenshot,
   saveScreenshot,
   watchPage,
+  onlyCompany,
 } from "./helpers";
 import { startZeroheadServer, type RunningServer } from "./server";
 
@@ -42,6 +43,7 @@ for (const vp of VIEWPORTS) {
       watch.setAllowedHost(new URL(server.baseUrl).host);
 
       await page.goto(`${server.baseUrl}/pair#code=${server.pairingCode}`);
+      await onlyCompany(page);
       await page.getByLabel("Company name").fill("Work Co");
       await page.getByRole("button", { name: "Create company" }).click();
       await expect(page.getByRole("heading", { level: 1, name: "All quiet." })).toBeVisible();
@@ -106,6 +108,7 @@ test("ComputerSwitcher, remote Settings guards, and RemoteProblemView in both th
 
     // Pair and create a local company first on the real server.
     await page.goto(`${server.baseUrl}/pair#code=${server.pairingCode}`);
+    await onlyCompany(page);
     await page.getByLabel("Company name").fill("Work Co");
     await page.getByRole("button", { name: "Create company" }).click();
     await expect(page.getByRole("heading", { level: 1, name: "All quiet." })).toBeVisible();

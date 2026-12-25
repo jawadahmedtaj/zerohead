@@ -1,6 +1,6 @@
 import { expect, test } from "@playwright/test";
 import { startZeroheadServer, type RunningServer } from "./server";
-import { VIEWPORTS, assertScreenLayout, ensureScreenshotDirs, saveScreenshot, watchPage } from "./helpers";
+import { VIEWPORTS, assertScreenLayout, ensureScreenshotDirs, saveScreenshot, watchPage, onlyCompany } from "./helpers";
 
 // The Remote access screen in the app the computer serves, against the real server that was
 // never linked to Connect: it says so, and shows the exact command that links it. (The hosted
@@ -17,6 +17,7 @@ for (const vp of VIEWPORTS) {
       server = await startZeroheadServer();
       watch.setAllowedHost(new URL(server.baseUrl).host);
       await page.goto(`${server.baseUrl}/pair#code=${server.pairingCode}`);
+      await onlyCompany(page);
       await page.getByLabel("Company name").fill("Remote Co");
       await page.getByRole("button", { name: "Create company" }).click();
       await expect(page.getByRole("heading", { level: 1, name: "All quiet." })).toBeVisible();

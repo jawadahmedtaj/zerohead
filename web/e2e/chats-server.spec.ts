@@ -1,6 +1,6 @@
 import { expect, test, type Page } from "@playwright/test";
 import { box, pane } from "./chatChecks";
-import { createAgent, rpc, watchPage } from "./helpers";
+import { createAgent, rpc, watchPage, onlyCompany } from "./helpers";
 import { FAKE_AGENT_BIN, startZeroheadServer } from "./server";
 
 /**
@@ -31,6 +31,7 @@ test("a chat, a thread, a stop, a retry and a fresh start with a real server", a
     const watch = watchPage(page);
     watch.setAllowedHost(new URL(server.baseUrl).host);
     await page.goto(`${server.baseUrl}/pair#code=${server.pairingCode}`);
+    await onlyCompany(page);
     await page.getByLabel("Company name").fill("Fieldnotes");
     await page.getByRole("button", { name: "Create company" }).click();
     await expect(page.getByRole("heading", { name: "All quiet." })).toBeVisible();

@@ -1,6 +1,6 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
 import { installLoopbackConnectCspSimulation } from "./connectCsp";
-import { rpc, VIEWPORTS } from "./helpers";
+import { rpc, VIEWPORTS, onlyCompany } from "./helpers";
 import { startZeroheadServer } from "./server";
 
 type Call = { method: string; params: Record<string, unknown> };
@@ -42,6 +42,7 @@ test("picks skills at the caret on every message box", async ({ page }) => {
   try {
     const csp = await installLoopbackConnectCspSimulation(page, server.webDir, server.baseUrl);
     await page.goto(`${server.baseUrl}/pair#code=${server.pairingCode}`);
+    await onlyCompany(page);
     await page.getByLabel("Company name").fill("Studio");
     await page.getByRole("button", { name: "Create company" }).click();
     await expect(page.getByRole("heading", { name: "All quiet." })).toBeVisible();

@@ -100,7 +100,7 @@ export function company(now = Date.now()): FakeBotChats {
   return fake;
 }
 
-const task = (id: string, title: string, status: string, ago: number) => ({
+export const task = (id: string, title: string, status: string, ago: number) => ({
   id, number: 1, title, description: "", status, kind: "work", priority: "medium", project_id: null, assignee_agent_id: "ada", parent_task_id: null,
   created_by: "user", checkout_run_id: null, status_version: 1, blocked_by: [], created_at: 1, updated_at: Date.now() - ago * MIN,
 });
@@ -134,6 +134,8 @@ const REST: Record<string, (params: Record<string, unknown>) => unknown> = {
   "triggers.list": () => ({ triggers: [] }),
   "voice.status": () => ({ mode: "local", provider: "whisper_cli", api_key_set: false, whisper_detected: true, ready: true, checks: [], model_presets: [] }),
   "standalone_chat.list": () => ({ chats: [] }),
+  "assistants.list_threads": () => ({ threads: [] }),
+  "inbox.mark_read": () => ({ items: [] }),
   "slash.catalog": () => ({ entries: [] }),
   "skills.list": () => ({ skills: [] }),
   "bot_files.get": () => ({ agent_id: "ada", revision: 1, company_read: false, files: [{ path: "soul.md", approved: "Be kind.", state: "saved" }, { path: "memory.md", approved: "", state: "saved" }] }),
@@ -150,6 +152,10 @@ export interface Computer {
   back: () => void;
   /** Answers wait this long. */
   delay: number;
+  /** What it says of itself when the page signs in. */
+  level: number;
+  /** Answers in place of the ones above, by method. */
+  rest: Record<string, (params: Record<string, unknown>) => unknown>;
   /** Tells the page something that is no change of a chat. */
   tell: (event: string, data: unknown) => void;
 }
@@ -167,6 +173,8 @@ export async function answer(page: Page, fake: FakeBotChats): Promise<Computer> 
     },
     asked: [],
     delay: 0,
+    level: 73,
+    rest: {},
     cut: async () => {
       down = true;
       await open?.close({ code: 1006 }).catch(() => open?.close());
@@ -186,10 +194,10 @@ export async function answer(page: Page, fake: FakeBotChats): Promise<Computer> 
       if (computer.delay) await new Promise((done) => setTimeout(done, computer.delay));
       const reply = (frame: object) => open === socket && !down && socket.send(JSON.stringify({ id, ...frame }));
       if (method === "auth.login") {
-        return reply({ ok: true, result: { device: { id: "dev-1", name: "Test", created_at: 1, last_seen_at: 1, revoked_at: null }, server: { version: "0.9.0", api_level: 73, min_app_level: 1 } } });
+        return reply({ ok: true, result: { device: { id: "dev-1", name: "Test", created_at: 1, last_seen_at: 1, revoked_at: null }, server: { version: "0.9.0", api_level: computer.level, min_app_level: 1 } } });
       }
       try {
-        const result = method.startsWith("bot_chats.") ? computer.fake.answer(method, params) : REST[method]?.(params);
+        const result = method.startsWith("bot_chats.") ? computer.fake.answer(method, params) : (computer.rest[method] ?? REST[method])?.(params);
         if (result === undefined) return reply({ ok: false, error: { code: "not_found", message: `The test does not answer ${method}.` } });
         reply({ ok: true, result });
       } catch (error) {

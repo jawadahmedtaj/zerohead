@@ -1,6 +1,6 @@
 import { expect, test } from "@playwright/test";
 import { startZeroheadServer, type RunningServer } from "./server";
-import { DARK_PAGES, LIGHT_PAGES, ensureScreenshotDirs } from "./helpers";
+import { DARK_PAGES, LIGHT_PAGES, ensureScreenshotDirs, onlyCompany } from "./helpers";
 
 // The page colours of @zerohead/design/tokens.css, in any of the agents' states.
 const DARK_PAGE = DARK_PAGES;
@@ -73,6 +73,7 @@ test("a theme picked in Settings wins over the system's, both ways", async ({ br
   const page = await context.newPage();
   try {
     await page.goto(`${server.baseUrl}/pair#code=${server.pairingCode}`);
+    await onlyCompany(page);
     await page.getByLabel("Company name").fill("Theme Co");
     await page.getByRole("button", { name: "Create company" }).click();
     await expect(page.getByRole("heading", { level: 1, name: "All quiet." })).toBeVisible();

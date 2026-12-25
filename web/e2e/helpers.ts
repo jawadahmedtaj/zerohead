@@ -3,6 +3,12 @@ import path from "node:path";
 import { expect, type Locator, type Page } from "@playwright/test";
 import { WEB_DIR } from "./server";
 
+/** On the first screen: a company without a bot, for a test that makes its own agents. */
+export async function onlyCompany(page: Page): Promise<void> {
+  await page.getByRole("button", { name: "Only a company" }).click();
+  await expect(page.getByText("Create your first company")).toBeVisible();
+}
+
 export const VIEWPORTS = [
   { name: "phone", width: 360, height: 740, isPhone: true },
   { name: "desktop", width: 1280, height: 800, isPhone: false },

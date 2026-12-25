@@ -16,6 +16,7 @@ import {
   saveScreenshot,
   watchPage,
   type Viewport,
+  onlyCompany,
 } from "./helpers";
 
 const WRITTEN_INSTRUCTIONS =
@@ -57,6 +58,7 @@ for (const vp of VIEWPORTS) {
       watch.setAllowedHost(new URL(server.baseUrl).host);
 
       await page.goto(`${server.baseUrl}/pair#code=${server.pairingCode}`);
+      await onlyCompany(page);
       await page.getByLabel("Company name").fill("Acme Robotics");
       await page.getByRole("button", { name: "Create company" }).click();
       await expect(page.getByRole("heading", { level: 1, name: "All quiet." })).toBeVisible();
@@ -377,6 +379,7 @@ test("records a short desktop video of the full-screen New agent flow", async ({
     watch.setAllowedHost(new URL(server.baseUrl).host);
 
     await page.goto(`${server.baseUrl}/pair#code=${server.pairingCode}`);
+    await onlyCompany(page);
     await page.getByLabel("Company name").fill("Acme Robotics");
     await page.getByRole("button", { name: "Create company" }).click();
     await expect(page.getByRole("heading", { level: 1, name: "All quiet." })).toBeVisible();
@@ -469,6 +472,7 @@ test("the plus beside Agents in the sidebar opens the New agent flow from any sc
     server = await startZeroheadServer({ fakeScenario: "introduce" });
     watch.setAllowedHost(new URL(server.baseUrl).host);
     await page.goto(`${server.baseUrl}/pair#code=${server.pairingCode}`);
+    await onlyCompany(page);
     await page.getByLabel("Company name").fill("Acme Robotics");
     await page.getByRole("button", { name: "Create company" }).click();
     await expect(page.getByRole("heading", { level: 1, name: "All quiet." })).toBeVisible();

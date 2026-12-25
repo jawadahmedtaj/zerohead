@@ -17,6 +17,7 @@ import {
   openSection,
   watchPage,
   createAgent,
+  onlyCompany,
 } from "./helpers";
 
 // Composio triggers (`plan/11` milestones 5–6) end to end: a real `zerohead serve` built with
@@ -87,6 +88,7 @@ async function deliver(standinUrl: string, webhookId: string, data: Record<strin
 
 async function setUp(page: Page, server: RunningServer, isPhone: boolean) {
   await page.goto(`${server.baseUrl}/pair#code=${server.pairingCode}`);
+  await onlyCompany(page);
   await page.getByLabel("Company name").fill("Trigger Co");
   await page.getByRole("button", { name: "Create company" }).click();
   await expect(page.getByRole("heading", { level: 1, name: "All quiet." })).toBeVisible();

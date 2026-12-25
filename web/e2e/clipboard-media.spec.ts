@@ -1,7 +1,7 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
 import { encodeWav16kMono } from "../src/lib/wavEncode";
 import { installLoopbackConnectCspSimulation } from "./connectCsp";
-import { openNewTaskForm, VIEWPORTS } from "./helpers";
+import { openNewTaskForm, VIEWPORTS, onlyCompany } from "./helpers";
 import { startZeroheadServer } from "./server";
 
 // Generate actual decodable media without touching the system clipboard, camera or microphone.
@@ -89,6 +89,7 @@ for (const design of ["classic", "alpine"]) {
           await page.goto(server.baseUrl + "/pair");
           await page.getByLabel("Pairing code").fill(server.pairingCode);
           await page.getByLabel("Pairing code").press("Enter");
+          await onlyCompany(page);
           await page.getByLabel("Company name").fill("Studio");
           await page.getByRole("button", { name: "Create company" }).click();
           await expect(page.getByRole("heading", { name: "All quiet." })).toBeVisible();

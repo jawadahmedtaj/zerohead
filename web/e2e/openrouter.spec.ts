@@ -12,6 +12,7 @@ import {
   rpc,
   saveScreenshot,
   watchPage,
+  onlyCompany,
 } from "./helpers";
 
 // OpenRouter (`plan/15` milestone 4) end to end against a real `zerohead serve` built with
@@ -111,6 +112,7 @@ for (const { vp, scheme } of CASES) {
       watch.setAllowedHost(new URL(server.baseUrl).host);
 
       await page.goto(`${server.baseUrl}/pair#code=${server.pairingCode}`);
+      await onlyCompany(page);
       await page.getByLabel("Company name").fill("Router Co");
       await page.getByRole("button", { name: "Create company" }).click();
       await expect(page.getByRole("heading", { level: 1, name: "All quiet." })).toBeVisible();
