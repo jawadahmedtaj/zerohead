@@ -871,15 +871,18 @@ mod tests {
 
     #[test]
     fn normalize_display_path_handles_roots_and_verbatim_strings() {
-        assert_eq!(normalize_display_path(Path::new("/")), "/");
-        assert_eq!(
-            normalize_display_path(Path::new("/home/jawad/code/")),
-            "/home/jawad/code"
-        );
-        assert_eq!(
-            normalize_display_path(Path::new("/home/jawad/a/../b")),
-            "/home/jawad/b"
-        );
+        #[cfg(not(windows))]
+        {
+            assert_eq!(normalize_display_path(Path::new("/")), "/");
+            assert_eq!(
+                normalize_display_path(Path::new("/home/jawad/code/")),
+                "/home/jawad/code"
+            );
+            assert_eq!(
+                normalize_display_path(Path::new("/home/jawad/a/../b")),
+                "/home/jawad/b"
+            );
+        }
         #[cfg(windows)]
         {
             assert_eq!(

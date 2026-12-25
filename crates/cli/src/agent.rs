@@ -2210,7 +2210,19 @@ mod tests {
             let (mut stream, _) = listener.accept().unwrap();
             let mut seen = Vec::new();
             let mut buffer = [0u8; 4096];
-            while !String::from_utf8_lossy(&seen).contains("\r\n\r\n") {
+            // The whole request with its body: Windows drops an answer whose sender closes with
+            // something unread.
+            loop {
+                let text = String::from_utf8_lossy(&seen).to_lowercase();
+                if let Some((head, body)) = text.split_once("\r\n\r\n") {
+                    let length = head
+                        .lines()
+                        .find_map(|line| line.strip_prefix("content-length:"))
+                        .map_or(0, |length| length.trim().parse::<usize>().unwrap());
+                    if body.len() >= length {
+                        break;
+                    }
+                }
                 let read = stream.read(&mut buffer).unwrap();
                 if read == 0 {
                     break;

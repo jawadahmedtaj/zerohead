@@ -3044,8 +3044,9 @@ mod tests {
             Some(&key),
             &cancel,
         );
+        let took = started.elapsed();
         assert!(matches!(res, Err(VoiceError::Cancelled)), "{res:?}");
-        assert!(started.elapsed() < Duration::from_secs(5));
+        assert!(took < Duration::from_secs(5), "it took {took:?}");
         drop(server_thread);
     }
 

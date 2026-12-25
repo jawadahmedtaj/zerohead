@@ -23,7 +23,8 @@ jobs:
   rust:
     name: Rust tests (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 40
+    # Windows builds and runs them slowest.
+    timeout-minutes: 90
     strategy:
       fail-fast: false
       matrix:
