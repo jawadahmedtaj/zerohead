@@ -5,6 +5,7 @@ import { holdWords } from "../../components/bots/chatWords";
 import { botEntry, botRun, wireBot } from "../../test/botChats";
 import { assistantsPath, chatPath, isChatsPath, readChatAddress } from "./address";
 import { chatKey, Drafts } from "./drafts";
+import { forgetBotChats } from "./forget";
 import { aroundMapper, chatEntry, entryMapper, failureWords, retryable, stillOut, type Around, type EntryFacts } from "./entries";
 import { liveReply, replySteps } from "./live";
 import { isLost, Outbox, type OutMessage } from "./outbox";
@@ -357,6 +358,27 @@ describe("drafts", () => {
     drafts.set("x", { text: "newer" });
     drafts.putBack("x", "older");
     expect(drafts.get("x").text).toBe("older\n\nnewer");
+  });
+});
+
+describe("signing out", () => {
+  it("leaves no unsent word in the browser, not even one that was about to be written", async () => {
+    vi.useFakeTimers();
+    const { drafts, forgetStores } = await import("./useStores");
+    localStorage.clear();
+    forgetStores();
+    localStorage.setItem("zerohead.bot_outbox.local", "[]");
+    localStorage.setItem("zerohead.theme", "dark");
+    drafts().set("local/co/a", { text: "Private" });
+    vi.advanceTimersByTime(400);
+    drafts().set("local/co/b", { text: "Just typed" });
+    expect(localStorage.getItem("zerohead.bot_draft.local/co/a")).toContain("Private");
+    forgetBotChats();
+    vi.advanceTimersByTime(400);
+    window.dispatchEvent(new Event("pagehide"));
+    expect(Object.keys(localStorage)).toEqual(["zerohead.theme"]);
+    expect(drafts().get("local/co/a")).toEqual({ text: "" });
+    vi.useRealTimers();
   });
 });
 

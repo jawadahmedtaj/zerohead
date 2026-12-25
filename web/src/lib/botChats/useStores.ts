@@ -4,6 +4,7 @@ import { useApi } from "../../api/provider";
 import type { ZeroheadClient } from "../../api/ws";
 import { abortAttachmentUpload, stageTaskAttachment } from "../attachmentUpload";
 import { Drafts, type Draft } from "./drafts";
+import { onForget } from "./forget";
 import { Outbox, type OutMessage } from "./outbox";
 
 /* The drafts and the outbox of this browser, for the screens. */
@@ -21,9 +22,16 @@ export const drafts = () => (allDrafts ??= new Drafts(storage()));
 
 /** One for each connection, so a message never goes to another computer than it was written for. */
 let outboxes = new WeakMap<ZeroheadClient, Outbox>();
+let latestOutbox: Outbox | undefined;
 
 /** Files that were added and not sent, for coming back to a conversation. A reload loses them. */
 export const heldFiles = new Map<string, File[]>();
+
+onForget(() => {
+  allDrafts?.drop();
+  latestOutbox?.drop();
+  forgetStores();
+});
 
 /** For tests: as after a reload. */
 export function forgetStores() {
@@ -66,6 +74,7 @@ export function useOutbox(): Outbox {
     }
     const made = new Outbox(ports, storage(), activeRemoteId ?? "local");
     outboxes.set(client, made);
+    latestOutbox = made;
     return made;
   }, [activeRemoteId, client, mutateAsync]);
   const connected = connection.state === "connected";

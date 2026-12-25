@@ -2,6 +2,7 @@ import type { BotChatsSendParams, CompanyId, TaskId } from "../../api/types";
 import { isApiError } from "../../api/types";
 import type { Quote } from "../../components/bots/chatTypes";
 import { formatErrorMessage } from "../errors";
+import { OUTBOX_PREFIX as STORE } from "./forget";
 
 /*
  * The owner's messages on their way to the computer. A message is on the screen from the press on. It
@@ -40,7 +41,6 @@ export interface OutboxPorts {
   connected: () => boolean;
 }
 
-const STORE = "zerohead.bot_outbox.";
 /** How often a message is sent again by itself while the connection says that it is there. */
 const TRIES = 3;
 
@@ -97,6 +97,12 @@ export class Outbox {
     this.patch(key, { state: this.ports.connected() ? "sending" : "offline", error: undefined });
     const message = this.messages.find((m) => m.key === key);
     if (message) void this.run(message.chat);
+  }
+
+  /** Forgets every message, and stops what is on its way. */
+  drop() {
+    this.stop.forEach((controller) => controller.abort());
+    this.change([]);
   }
 
   /** Takes one out, as to change it. */

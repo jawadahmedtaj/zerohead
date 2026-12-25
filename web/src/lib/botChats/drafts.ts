@@ -1,4 +1,5 @@
 import type { Quote } from "../../components/bots/chatTypes";
+import { DRAFT_PREFIX as PREFIX } from "./forget";
 
 /*
  * What the owner wrote and did not send, one for each conversation. It is kept outside React, so a
@@ -10,7 +11,6 @@ export interface Draft {
   quote?: Quote;
 }
 
-const PREFIX = "zerohead.bot_draft.";
 const SAVE_MS = 300;
 const NONE: Draft = { text: "" };
 
@@ -93,6 +93,15 @@ export class Drafts {
       text: now.text.trim() ? `${text}\n\n${now.text}` : text,
       quote: now.quote ?? quote,
     });
+  }
+
+  /** Nothing of it is written any more, not even what waits to be. */
+  drop() {
+    this.saving.forEach((timer) => clearTimeout(timer));
+    this.saving.clear();
+    this.known.clear();
+    this.held = new Set();
+    this.listeners.forEach((listener) => listener());
   }
 
   flush() {
