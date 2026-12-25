@@ -293,6 +293,8 @@ describe("what waits for the owner", () => {
   it.each<[string, Partial<WorkRow>, string, string[]]>([
     ["working", { state: "working", step: "Reading", cost_e7: 500_000 }, "Reading · $0.05", ["stop"]],
     ["failed", { state: "failed", step: "It lost its connection." }, "Failed: It lost its connection.", ["retry"]],
+    ["failed for good, the bot waits", { state: "failed", by_bot: true, can_retry: false }, "Failed", ["dismiss"]],
+    ["stopped", { state: "stopped", can_retry: true }, "Stopped", ["retry"]],
     ["done, the owner's own", { answer: "ready" }, "Done. Nothing brought over yet.", ["bring"]],
     ["done, the bot waits", { answer: "ready", by_bot: true }, "Done. Nothing brought over yet.", ["bring", "dismiss"]],
     ["too long", { answer: "too_long", by_bot: true, cost_e7: null }, "Done. The answer is too long to come over · Price not known", ["bring", "dismiss"]],

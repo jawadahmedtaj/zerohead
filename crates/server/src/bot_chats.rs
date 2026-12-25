@@ -441,7 +441,11 @@ fn entry(
     entry.work = view
         .work
         .into_iter()
-        .map(|(line, thread)| work_row(state, db, company, line, thread))
+        .map(|(line, thread)| {
+            // In the thread itself the card is about the task it was started for.
+            let thread = thread.filter(|thread| thread.chat.task_id != entry.task_id);
+            work_row(state, db, company, line, thread)
+        })
         .collect();
     entry.approval = entry
         .approval

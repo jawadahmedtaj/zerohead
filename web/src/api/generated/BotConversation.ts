@@ -5,6 +5,7 @@ import type { BotRun } from "./BotRun";
 import type { BotStart } from "./BotStart";
 import type { BotSummary } from "./BotSummary";
 import type { BotWait } from "./BotWait";
+import type { BotWork } from "./BotWork";
 import type { ChatClosed } from "./ChatClosed";
 import type { InboxItem } from "./InboxItem";
 import type { TaskId } from "./TaskId";
@@ -47,4 +48,12 @@ start?: BotStart,
 /**
  * The newest summary of its older messages.
  */
-summary?: BotSummary, };
+summary?: BotSummary, 
+/**
+ * What the bot started this thread for (API level 74).
+ */
+work?: BotWork, 
+/**
+ * The final answer of a thread this bot starts goes to its main chat by itself (level 74).
+ */
+returns_by_itself?: boolean, };

@@ -255,7 +255,7 @@ impl Handoff {
     }
 }
 
-fn changed(tx: &Transaction<'_>, chat: &TaskId) -> Result<()> {
+pub(super) fn changed(tx: &Transaction<'_>, chat: &TaskId) -> Result<()> {
     tx.execute(
         "INSERT OR IGNORE INTO changed_chats (id) VALUES (?1)",
         [chat.as_str()],

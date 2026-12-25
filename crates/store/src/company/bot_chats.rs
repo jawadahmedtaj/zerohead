@@ -1518,6 +1518,14 @@ pub(super) fn stop_in(
     Ok(ended)
 }
 
+/// The card in the main chat says whether the thread is archived.
+fn tell_main(tx: &Transaction<'_>, thread: &TaskId) -> Result<()> {
+    match chat_in(tx, thread)?.main_task_id {
+        Some(main) => super::handoffs::changed(tx, &main),
+        None => Ok(()),
+    }
+}
+
 /// Ends a thread's work and takes it off the list.
 pub(super) fn archive_in(
     tx: &Transaction<'_>,
@@ -1528,6 +1536,7 @@ pub(super) fn archive_in(
 ) -> Result<(Task, EndedWork)> {
     let ended = end_epoch_in(tx, thread, ARCHIVED, tell, now)?;
     let task = set_thread_status(tx, thread, TaskStatus::Done, actor, now)?;
+    tell_main(tx, thread)?;
     Ok((task, ended))
 }
 
@@ -2203,6 +2212,7 @@ impl CompanyDb {
     pub fn restore_thread(&self, thread: &TaskId) -> Result<Task> {
         self.chat_tx(|tx, now| {
             thread_in(tx, thread)?;
+            tell_main(tx, thread)?;
             set_thread_status(tx, thread, TaskStatus::InProgress, &Actor::User, now)
         })
     }

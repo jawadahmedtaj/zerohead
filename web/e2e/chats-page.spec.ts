@@ -1,6 +1,6 @@
 import { expect, test, type Browser, type Page } from "@playwright/test";
 import { botEntry, botRun, type FakeBotChats } from "../src/test/botChats";
-import { answer, company, serveApp, type Computer } from "./chatsSite";
+import { answer, company, serveApp, working, type Computer } from "./chatsSite";
 import { assertNothingCut, assertTouch, box, drag, entry, fromEnd, jump, pane, reading, settle, top, wheelBack } from "./chatChecks";
 import { installLoopbackConnectCspSimulation } from "./connectCsp";
 import { APPEARANCES, ensureScreenshotDirs, saveScreenshot, setAppearance, watchPage } from "./helpers";
@@ -54,10 +54,14 @@ function long(count: number, unread = 0): FakeBotChats {
 const readTo = ({ fake }: Computer) =>
   fake.calls.filter((call) => call.method === "bot_chats.read").map((call) => call.params.through_seq as number);
 
-const SCREENS: { name: string; path: string; set?: (fake: FakeBotChats) => void; then?: (page: Page, phone: boolean) => Promise<void> }[] = [
+const SCREENS: { name: string; path: string; from?: () => FakeBotChats; set?: (fake: FakeBotChats) => void; then?: (page: Page, phone: boolean) => Promise<void> }[] = [
   { name: "list", path: "/chats" },
   { name: "chat", path: "/chats/ada" },
   { name: "thread", path: "/chats/ada/t-email" },
+  { name: "work", path: "/chats/ada", from: working },
+  { name: "own-thread", path: "/chats/ada/t-prices", from: working, then: (page) => page.getByRole("button", { name: /^Ada started this thread/ }).click() },
+  { name: "bring", path: "/chats/ada/t-prices", from: working, then: (page) => page.locator(".chat-status").getByRole("button", { name: "Bring over" }).click() },
+  { name: "stop-work", path: "/chats/ada/t-guests", from: working, then: (page) => page.getByRole("button", { name: "Stop Write the guest list" }).click() },
   { name: "working", path: "/chats/ada/t-printer" },
   { name: "question", path: "/chats/ada/t-party" },
   { name: "failed", path: "/chats/ada/t-form" },
@@ -89,8 +93,8 @@ for (const vp of [DESKTOP, PHONE]) {
     await open("/chats");
     for (const look of APPEARANCES) {
       await setAppearance(page, look);
-      for (const { name, path, set, then } of SCREENS) {
-        computer.use(company());
+      for (const { name, path, from, set, then } of SCREENS) {
+        computer.use((from ?? company)());
         set?.(computer.fake);
         await open(path);
         await expect(page.locator('.chats [role="status"]', { hasText: /^(Loading|Opening)/ })).toHaveCount(0);
@@ -112,6 +116,41 @@ for (const vp of [DESKTOP, PHONE]) {
 }
 
 test.describe("on a computer", () => {
+  test("work the bot started: its state changes in place, and its result goes over once", async ({ browser }) => {
+    const { page, context, watch, computer, open } = await start(browser, DESKTOP, working());
+    // The screens above left the hosted app's policy in the page, which a dialog needs its nonce for.
+    const csp = await installLoopbackConnectCspSimulation(page, site.dir, site.baseUrl);
+    await open("/chats/ada");
+    const card = page.locator(".chat-fleet", { hasText: "Ask for the hall" });
+    await expect(card.getByText("Using an app · $0.03")).toBeVisible();
+    await expect(card.getByText("Failed: Claude Code lost its connection.")).toBeVisible();
+    await settle(page);
+    const before = await top(card);
+    computer.fake.setWork("t-guests-task", { step: "writing" });
+    await expect(card.getByText("Writing · $0.03")).toBeVisible();
+    await settle(page);
+    expect(Math.abs((await top(card)) - before)).toBeLessThanOrEqual(1);
+
+    await card.getByRole("button", { name: "Try Ask for the hall again" }).click();
+    await expect(card.getByText("Working", { exact: true })).toBeVisible();
+    await card.getByRole("button", { name: "Bring over the result of Compare five printers for the posters" }).click();
+    const sheet = page.getByRole("dialog");
+    await expect(sheet.getByRole("textbox", { name: "Text" })).toHaveValue(/Blue Press/);
+    await sheet.getByRole("button", { name: "Bring over" }).dblclick();
+    await expect(sheet).toHaveCount(0);
+    await expect(page.getByText(/You brought this from the thread/).last()).toBeVisible();
+    await expect(card.getByText("Done. The result is in this chat · $0.12")).toBeVisible();
+    await page.getByRole("button", { name: "Continue as work" }).click();
+    await expect(page.getByRole("list", { name: "Work of Ada" })).toBeVisible();
+    const calls = (method: string) => computer.fake.calls.filter((call) => call.method === `bot_chats.${method}`);
+    expect(calls("bring").map((call) => call.params.result_id)).toEqual(["t-prices-task:1"]);
+    expect([calls("retry_work").length, calls("continue_as_work").length]).toEqual([1, 1]);
+    expect(calls("looking")[0]?.params.task_id).toBe("chat-ada");
+    await csp.assertNoCspViolations("work");
+    watch.assertClean();
+    await context.close();
+  });
+
   test("older messages come by themselves, the line stays, and new ones wait behind a button", async ({ browser }) => {
     const { page, context, computer, open } = await start(browser, DESKTOP, long(240));
     await open("/chats/ada");

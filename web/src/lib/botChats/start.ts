@@ -33,7 +33,10 @@ export function threadStart(chat: BotConversation, { written, changed }: StartFa
   const { start } = chat;
   if (!start || chat.is_main) return undefined;
   const text = start.text?.trim() ?? "";
-  if (start.source === "brief") return { from: "bot", brief: text };
+  if (start.source === "brief") {
+    const number = chat.work?.task?.number;
+    return { from: "bot", brief: text, ...(number !== undefined ? { task_number: number } : {}) };
+  }
   const base = { from: "main", up_to: start.up_to ?? null } as const;
   if (start.source === "none") return start.can_return ? { ...base, state: "without" } : undefined;
   if (text) return { ...base, state: "ready", points: startPoints(text), changed };

@@ -5,7 +5,7 @@ import { modelLabel } from "../models";
 import { errorWords } from "../whatHappened";
 import type { LiveReply } from "./live";
 import type { OutMessage } from "./outbox";
-import { threadWork } from "./rows";
+import { threadWork, workRow } from "./rows";
 import { SUMMARY_PROBLEMS } from "./start";
 import { toolName } from "./wait";
 
@@ -86,7 +86,9 @@ function replyEntry(entry: BotEntry, run: BotRun | undefined, body: string, fact
         }
       : {}),
     ...(state === "failed" && run ? { error: failureWords(run) } : {}),
-    ...(state !== "done" ? { retry: facts.retry === entry.seq } : {}),
+    // It goes on as a task instead of once more from the start.
+    ...(state !== "done" ? { retry: facts.retry === entry.seq && !entry.as_work } : {}),
+    ...(entry.as_work ? { as_work: true } : {}),
   };
 }
 
@@ -154,7 +156,7 @@ export function chatEntry(entry: BotEntry, facts: EntryFacts): ChatEntry | null 
     case "message":
       return { ...base, kind: "from_main", body, ...(who ? { from: who } : {}) };
     case "brought":
-      return { ...base, kind: "brought", body, title: source?.title ?? "a deleted thread", ...(source ? { task_id: source.task_id } : {}) };
+      return { ...base, kind: "brought", body, title: source?.title ?? "a deleted thread", ...(source ? { task_id: source.task_id } : {}), ...(entry.by_itself ? { by_itself: true } : {}) };
     case "request": {
       const { approval } = entry;
       const id = entry.approval_id ?? approval?.id;
@@ -171,9 +173,14 @@ export function chatEntry(entry: BotEntry, facts: EntryFacts): ChatEntry | null 
     case "card":
       return { ...base, kind: "card" };
     case "work": {
+      if (entry.work?.length) {
+        const rows = entry.work.flatMap((work) => workRow(work, threads, bot, facts.now, failureWords) ?? []);
+        if (rows.length > 0) return { ...base, kind: "work", rows };
+      }
+      // A computer below API level 74 names only the thread.
       const thread = source && threads.get(source.task_id);
       const row: WorkRow | null = thread
-        ? threadWork(thread, bot, facts.now)
+        ? threadWork(thread, bot, facts.now, failureWords)
         : source
           ? // Not in the list any more, so it was archived.
             { task_id: source.task_id, title: source.title, state: "done", archived: true }
@@ -194,6 +201,10 @@ export function chatEntry(entry: BotEntry, facts: EntryFacts): ChatEntry | null 
       };
     case "result":
       if (!task) return body ? { ...base, kind: "note", body } : null;
+      // Without words of the work the text is zerohead's own, and says how it ended.
+      if (entry.run?.status !== "succeeded" && !who) {
+        return body ? { ...base, kind: "note", body, place: { to: "work", id: task.id }, place_label: "Open" } : null;
+      }
       return { ...base, kind: "result", task_id: task.id, who: who ?? task.title, body, ended: endedOf(task.status) };
     case "summary":
       if (body) return { ...base, kind: "summary", body };
@@ -245,10 +256,11 @@ export function entryMapper(): (entries: readonly BotEntry[], facts: EntryFacts)
         facts.retry === wire.seq,
         wire.from_agent_id && facts.names.get(wire.from_agent_id),
         wire.kind === "work" && wire.source ? facts.threads.get(wire.source.task_id) : null,
+        ...(wire.kind === "work" ? (wire.work ?? []) : []).map((work) => work.thread && facts.threads.get(work.thread.task_id)),
       ];
       const old = known.get(wire.seq);
       const made =
-        old && old.deps.every((dep, i) => dep === deps[i]) ? old : { deps, entry: chatEntry(wire, facts) };
+        old && old.deps.length === deps.length && old.deps.every((dep, i) => dep === deps[i]) ? old : { deps, entry: chatEntry(wire, facts) };
       next.set(wire.seq, made);
       if (made.entry) out.push(made.entry);
     }

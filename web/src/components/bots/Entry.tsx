@@ -143,15 +143,7 @@ function body(entry: ChatEntry, tools: EntryTools, main: boolean, now: number): 
           <p className="chat-line-text" dir="auto">{entry.body}</p>
           {entry.retry || entry.as_work ? (
             <div className="chat-acts">
-              {entry.as_work ? (
-                <button
-                  type="button"
-                  className="btn btn-plain"
-                  onClick={() => tools.onAct({ do: "continue_as_work", seq: entry.seq })}
-                >
-                  Continue as work
-                </button>
-              ) : null}
+              {entry.as_work ? <AsWork tools={tools} seq={entry.seq} /> : null}
               {entry.retry ? <Retry tools={tools} seq={entry.seq} /> : null}
             </div>
           ) : null}
@@ -179,6 +171,14 @@ function Retry({ tools, seq }: { tools: EntryTools; seq: number }) {
   return (
     <button type="button" className="btn btn-plain" onClick={() => tools.onAct({ do: "retry_reply", seq })}>
       Retry
+    </button>
+  );
+}
+
+function AsWork({ tools, seq }: { tools: EntryTools; seq: number }) {
+  return (
+    <button type="button" className="btn btn-plain" onClick={() => tools.onAct({ do: "continue_as_work", seq })}>
+      Continue as work
     </button>
   );
 }
@@ -315,6 +315,7 @@ function Reply({ entry, tools }: { entry: EntryOf<"reply">; tools: EntryTools })
               <span dir="auto">
                 {entry.state === "stopped" ? "You stopped this reply." : `This reply failed${entry.error ? `: ${entry.error}` : "."}`}
               </span>
+              {entry.as_work ? <AsWork tools={tools} seq={entry.seq} /> : null}
               {entry.retry === false ? null : <Retry tools={tools} seq={entry.seq} />}
             </p>
           ) : null}

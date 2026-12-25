@@ -232,7 +232,7 @@ fn chat_views(
                  WHERE n.chat_task_id = c.task_id AND n.kind = 'note'
                    AND n.source_chat_id = c.main_task_id
                    AND n.seq > coalesce((SELECT max(seq) FROM bot_chat_entries
-                       WHERE chat_task_id = c.task_id AND kind = 'reply'), 0)) AS brought
+                       WHERE chat_task_id = c.task_id AND kind IN ('reply', 'result')), 0)) AS brought
          FROM bot_chats c JOIN tasks t ON t.id = c.task_id
          WHERE c.deleted_at IS NULL AND {filter} ORDER BY last_at DESC, c.task_id DESC"
     ))?;

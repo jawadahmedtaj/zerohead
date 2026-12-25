@@ -100,6 +100,20 @@ export function company(now = Date.now()): FakeBotChats {
   return fake;
 }
 
+/** Ada started three threads in one reply, one of them is done, and a reply ran out of time. */
+export function working(now = Date.now()): FakeBotChats {
+  const fake = company(now);
+  fake.startThreads("ada", [
+    { id: "t-prices", title: "Compare five printers for the posters", brief: "Compare **five printers** in town.\n\n- price of 200 posters\n- how fast they are", state: "done", held: true, answer: "ready", cost_e7: 1_200_000 },
+    { id: "t-guests", title: "Write the guest list", brief: "Write the list.", step: "using_app", cost_e7: 300_000 },
+    { id: "t-hall", title: "Ask for the hall", brief: "Ask.", state: "failed", held: true, can_retry: true, failed: botRun("r-h", { status: "failed", error: "Claude Code lost its connection" }) },
+  ]);
+  fake.add("t-prices", "result", { text: "**Blue Press** is the cheapest: $40 for 200 posters, in two days.", run: botRun("r-w"), task: fake.works.get("t-prices-task")!.work.task });
+  fake.end("chat-ada", "I have the first half of the plan.", { status: "timed_out", ended_by_time: 600_000, started_at: now - 600_000 });
+  fake.of("chat-ada").entries.at(-1)!.as_work = true;
+  return fake;
+}
+
 const task = (id: string, title: string, status: string, ago: number) => ({
   id, number: 1, title, description: "", status, kind: "work", priority: "medium", project_id: null, assignee_agent_id: "ada", parent_task_id: null,
   created_by: "user", checkout_run_id: null, status_version: 1, blocked_by: [], created_at: 1, updated_at: Date.now() - ago * MIN,
@@ -186,7 +200,7 @@ export async function answer(page: Page, fake: FakeBotChats): Promise<Computer> 
       if (computer.delay) await new Promise((done) => setTimeout(done, computer.delay));
       const reply = (frame: object) => open === socket && !down && socket.send(JSON.stringify({ id, ...frame }));
       if (method === "auth.login") {
-        return reply({ ok: true, result: { device: { id: "dev-1", name: "Test", created_at: 1, last_seen_at: 1, revoked_at: null }, server: { version: "0.9.0", api_level: 73, min_app_level: 1 } } });
+        return reply({ ok: true, result: { device: { id: "dev-1", name: "Test", created_at: 1, last_seen_at: 1, revoked_at: null }, server: { version: "0.9.0", api_level: 74, min_app_level: 1 } } });
       }
       try {
         const result = method.startsWith("bot_chats.") ? computer.fake.answer(method, params) : REST[method]?.(params);

@@ -91,12 +91,15 @@ export function ApproveIn({
 /** What Stop stops: the reply alone, or everything this conversation started. */
 export function StopSheet({
   bot,
+  main,
   replying,
   onReply,
   onAll,
   onClose,
 }: {
   bot: string;
+  /** The main chat. Its threads are stopped each on its own. */
+  main: boolean;
   /** A reply is being written. Else only what it started is left to stop. */
   replying: boolean;
   onReply: () => Promise<unknown>;
@@ -125,6 +128,7 @@ export function StopSheet({
       <p className="tk-say">
         {replying ? `${bot} keeps what it has written so far. ` : ""}
         Stop everything also ends the work and the hand-offs that this chat started, and answers no message that still waits.
+        {main ? " Its threads go on." : ""}
       </p>
       <SheetStub
         error={error}

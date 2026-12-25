@@ -12,6 +12,7 @@ const BO: Agent = { ...ADA, id: "agent-2", name: "Bo", title: "Designer" };
 const METHODS = [
   "list", "open", "entries", "content", "send", "retry", "read", "star", "settings", "stop", "take_back", "start_fresh",
   "create_thread", "set_start", "set_model", "ask_summary", "rename", "archive", "restore", "delete", "archived_threads", "bring", "search", "results",
+  "stop_work", "retry_work", "dismiss_result", "continue_as_work", "looking",
 ];
 const source = { task_id: "t-email", number: 7, title: "Launch email", is_main: false };
 
@@ -47,7 +48,7 @@ async function open(entry = "/chats", options: { level?: number; handlers?: RpcH
   );
   const shell = await renderInShell({
     entry,
-    serverApiLevel: options.level ?? 73,
+    serverApiLevel: options.level ?? 74,
     handlers,
     routes: [
       { path: "/chats/:agentId?/:taskId?", element: page },
@@ -628,6 +629,118 @@ describe("threads", () => {
     expect(await screen.findByText(/Ada no longer uses the messages above/)).toBeInTheDocument();
     await send("New start");
     expect(asked("send")[0]).toMatchObject({ generation: 2 });
+  });
+});
+
+describe("work a bot starts", () => {
+  // The list of bots names its threads the same, so it is not asked by name.
+  const card = () => waitFor(() => document.querySelector<HTMLElement>(".chat-fleet") ?? expect.fail("no card"));
+  const result = "The posters cost $40.";
+
+  it("shows what a thread does, and gives its result back once", async () => {
+    fake.startThread(ADA.id, "t-print", "Find a printer", "Compare five printers.", { step: "browsing" });
+    const { news } = await open("/chats/agent-1");
+    expect(await within(await card()).findByText("Using the browser")).toBeInTheDocument();
+    fake.setWork("t-print-task", { state: "done", held: true, answer: "ready", step: undefined, cost_e7: 400_000 });
+    fake.add("t-print", "result", { text: result, run: botRun("run-p"), task: fake.works.get("t-print-task")!.work.task });
+    await news();
+    expect(await within(await card()).findByText("Done. Nothing brought over yet · $0.04")).toBeInTheDocument();
+    await userEvent.click(within(await card()).getByRole("button", { name: "Bring over the result of Find a printer" }));
+    const sheet = await screen.findByRole("dialog");
+    expect(within(sheet).getByRole("textbox", { name: "Text" })).toHaveValue(result);
+    expect(within(sheet).getByText(/Ada waits for it and answers once/)).toBeInTheDocument();
+    await userEvent.click(within(sheet).getByRole("checkbox", { name: /Always do this/ }));
+    await userEvent.dblClick(within(sheet).getByRole("button", { name: "Bring over" }));
+    await news();
+    expect(asked("bring")).toMatchObject([{ task_id: "t-print", text: result, result_id: "t-print-task:1" }]);
+    expect(asked("settings")).toMatchObject([{ threads_return: "always" }]);
+    expect(await screen.findByText(/Ada is answering/)).toBeInTheDocument();
+    expect(within(await card()).queryByRole("button", { name: /Bring over|Dismiss/ })).toBeNull();
+  });
+
+  it("stops waiting for a result when it is dismissed, and he can still bring it over", async () => {
+    fake.startThread(ADA.id, "t-print", "Find a printer", "Compare.", { state: "done", held: true, answer: "ready" });
+    fake.add("t-print", "result", { text: result, run: botRun("run-p"), task: fake.works.get("t-print-task")!.work.task });
+    const { news } = await open("/chats/agent-1");
+    await userEvent.click(await screen.findByRole("button", { name: "Dismiss the result of Find a printer" }));
+    await news();
+    expect(asked("dismiss_result")).toEqual([{ company_id: "comp-1", work_id: "t-print-task:1" }]);
+    expect(await screen.findByText(/You kept the result in the thread/)).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "Bring over the result of Find a printer" }));
+    const sheet = await screen.findByRole("dialog");
+    expect(within(sheet).getByText(/Nothing runs now/)).toBeInTheDocument();
+    await userEvent.click(within(sheet).getByRole("button", { name: "Bring over" }));
+    expect(asked("bring")[0]).not.toHaveProperty("result_id");
+  });
+
+  it("tries work again that failed, and says why it did", async () => {
+    fake.startThread(ADA.id, "t-print", "Find a printer", "Compare.", {
+      state: "failed", held: true, can_retry: true, failed: botRun("run-p", { status: "failed", error: "The connection broke" }),
+    });
+    const { news } = await open("/chats/agent-1");
+    expect(await screen.findByText("Failed: The connection broke.")).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "Try Find a printer again" }));
+    await news();
+    expect(asked("retry_work")).toEqual([{ company_id: "comp-1", work_id: "t-print-task:1", key: expect.any(String) }]);
+    expect(asked("retry")).toEqual([]);
+    expect(await within(await card()).findByText("Working")).toBeInTheDocument();
+  });
+
+  it("begins a thread of the bot with its request and its task, and stops only that task", async () => {
+    fake.startThread(ADA.id, "t-print", "Find a printer", "Compare five printers.");
+    const { news } = await open("/chats/agent-1/t-print");
+    await userEvent.click(await screen.findByRole("button", { name: "Ada started this thread · Task 70 · The request" }));
+    expect(screen.getByText("Compare five printers.")).toBeVisible();
+    await userEvent.click(screen.getByRole("button", { name: "Stop Find a printer" }));
+    await userEvent.click(within(await screen.findByRole("dialog")).getByRole("button", { name: "Stop" }));
+    await news();
+    expect(asked("stop_work")).toEqual([{ company_id: "comp-1", work_id: "t-print-task:1" }]);
+    expect(asked("stop")).toEqual([]);
+    expect(await screen.findByRole("button", { name: "Try Find a printer again" })).toBeInTheDocument();
+  });
+
+  it("says that a final answer goes over by itself, unless it waits for him", async () => {
+    fake.startThread(ADA.id, "t-print", "Find a printer", "Compare.", { state: "done", held: true, answer: "too_long" });
+    fake.add("t-print", "result", { text: result, run: botRun("run-p"), task: fake.works.get("t-print-task")!.work.task });
+    fake.change("t-print", { returns_by_itself: true });
+    const { news } = await open("/chats/agent-1/t-print");
+    expect(await screen.findByText("This stays in the thread.")).toBeInTheDocument();
+    fake.setWork("t-print-task", { held: false, answer: "brought" });
+    await news();
+    expect(await screen.findByText("The final answer goes to the main chat by itself.")).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "Turn off" }));
+    expect(asked("settings")).toEqual([{ company_id: "comp-1", agent_id: "agent-1", threads_return: "ask" }]);
+  });
+
+  it("goes on as work after ten minutes, once", async () => {
+    fake.end("chat-ada", "I have half of it.", { status: "timed_out", ended_by_time: 600_000 });
+    fake.of("chat-ada").entries.at(-1)!.as_work = true;
+    const { news } = await open("/chats/agent-1");
+    expect(await screen.findByText(/reached 10 minutes/)).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+    await userEvent.click(screen.getByRole("button", { name: "Continue as work" }));
+    await news();
+    expect(asked("continue_as_work")).toEqual([{ company_id: "comp-1", task_id: "chat-ada", seq: 3 }]);
+    expect(await screen.findByRole("list", { name: "Work of Ada" })).toBeInTheDocument();
+    await waitFor(() => expect(screen.queryByRole("button", { name: "Continue as work" })).toBeNull());
+  });
+
+  it("tells the computer which chat is looked at, and when none is", async () => {
+    const { router } = await open("/chats/agent-1");
+    await said("Hello Ada");
+    expect(asked("looking")).toEqual([{ company_id: "comp-1", task_id: "chat-ada" }]);
+    await act(async () => router.navigate("/chats/agent-1/t-email"));
+    await said("The email is ready.");
+    expect(asked("looking").at(-1)).toEqual({ company_id: "comp-1", task_id: "t-email" });
+    const hidden = vi.spyOn(document, "visibilityState", "get").mockReturnValue("hidden");
+    fireEvent(document, new Event("visibilitychange"));
+    expect(asked("looking").at(-1)).toEqual({ company_id: "comp-1" });
+    hidden.mockRestore();
+    cleanup();
+    fake.calls = [];
+    await open("/chats/agent-1", { level: 73 });
+    await said("Hello Ada");
+    expect(asked("looking")).toEqual([]);
   });
 });
 

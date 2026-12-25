@@ -1,20 +1,23 @@
-import { useCallback } from "react";
+import { useCallback, useEffect } from "react";
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import type { QueryClient } from "@tanstack/react-query";
 import { queryKeys, takeStaleBots } from "./events";
 import { useApi } from "./provider";
-import { hasBotChats } from "./serverInfo";
+import { hasBotChats, hasChatWork } from "./serverInfo";
 import type {
   AgentId,
   BotChatsBringParams,
+  BotChatsContinueAsWorkParams,
   BotChatsCreateThreadParams,
   BotChatsListResult,
   BotChatsOpenResult,
   BotChatsResultsResult,
+  BotChatsRetryWorkParams,
   BotChatsSearchResult,
   BotChatsSendParams,
   BotChatsSetModelParams,
   BotChatsSettingsParams,
+  BotChatsWorkParams,
   BotConversation,
   BotEntriesPage,
   BotEntry,
@@ -477,7 +480,70 @@ export function useDeleteThread() {
   });
 }
 
-/** Writes a text of a thread into the main chat. Nothing runs. */
+/** Ends work a bot started, and everything that work started. */
+export function useStopWork() {
+  return useChatCall((client, params: BotChatsWorkParams) => client.rpc("bot_chats.stop_work", params), (r) => r.chat);
+}
+
+/** Runs failed or stopped work once more. Make `key` once for each press. */
+export function useRetryWork() {
+  return useChatCall(
+    (client, params: BotChatsRetryWorkParams) => client.rpc("bot_chats.retry_work", params),
+    (r) => r.chat,
+  );
+}
+
+/** The bot stops waiting for this result. Nothing runs. */
+export function useDismissResult() {
+  return useChatCall(
+    (client, params: BotChatsWorkParams) => client.rpc("bot_chats.dismiss_result", params),
+    (r) => r.chat,
+  );
+}
+
+/** A reply that reached its ten minutes goes on as a task, once. */
+export function useContinueAsWork() {
+  return useChatCall(
+    (client, params: BotChatsContinueAsWorkParams) => client.rpc("bot_chats.continue_as_work", params),
+    (r) => r.chat,
+  );
+}
+
+/** The computer keeps it for a minute, so a hidden or closed app is soon forgotten. */
+const LOOKING_MS = 25_000;
+
+/**
+ * Tells the computer that this conversation is on the screen, so the owner gets no notification
+ * about work he can see. `looking` is false while something lies over it.
+ */
+export function useLooking(companyId: CompanyId, taskId: TaskId, looking: boolean) {
+  const { client, connection } = useApi();
+  const can = connection.state === "connected" && hasChatWork(connection.server);
+  useEffect(() => {
+    if (!can || !looking) return;
+    let told = false;
+    const tell = (here: boolean) => {
+      if (!here && !told) return;
+      told = here;
+      // Without an answer he gets a notification too many, and that is all.
+      client.rpc("bot_chats.looking", { company_id: companyId, ...(here ? { task_id: taskId } : {}) }).catch(() => {});
+    };
+    const look = () => tell(document.visibilityState === "visible");
+    look();
+    const timer = setInterval(look, LOOKING_MS);
+    document.addEventListener("visibilitychange", look);
+    return () => {
+      clearInterval(timer);
+      document.removeEventListener("visibilitychange", look);
+      tell(false);
+    };
+  }, [can, client, companyId, looking, taskId]);
+}
+
+/**
+ * Writes a text of a thread into the main chat. Nothing runs, unless it is the result the bot
+ * waits for (`result_id`): then it answers once.
+ */
 export function useBringOver() {
   const { client } = useApi();
   const queryClient = useQueryClient();
