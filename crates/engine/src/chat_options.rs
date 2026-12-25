@@ -180,7 +180,11 @@ impl Engine {
                 std::thread::sleep(std::time::Duration::from_millis(20));
             }
         }
-        for attachment_id in db.clear_messages(&before)? {
+        let (attachments, removed) = db.clear_messages(&before)?;
+        for item in removed {
+            self.publish(company, Event::InboxUpdated { item: Box::new(item) });
+        }
+        for attachment_id in attachments {
             self.publish(
                 company,
                 Event::AttachmentDeleted {

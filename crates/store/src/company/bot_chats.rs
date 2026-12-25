@@ -827,7 +827,7 @@ fn settle_marker(tx: &Transaction<'_>, marker: &str, now: i64) -> Result<()> {
 
 /// Closes the input that asks for a thread's starting summary while no run has it, and forgets
 /// that it was asked for. The next message can ask for it again.
-fn withdraw_start_summary(tx: &Transaction<'_>, thread: &TaskId) -> Result<()> {
+pub(super) fn withdraw_start_summary(tx: &Transaction<'_>, thread: &TaskId) -> Result<()> {
     let waiting: Vec<(i64, String)> = {
         let mut statement = tx.prepare(
             "SELECT i.id, i.wakeup_id FROM wake_causes i JOIN wakeups w ON w.id = i.wakeup_id
@@ -1185,7 +1185,7 @@ fn close_waiting(
     let questions = ids(&format!(
         "SELECT id FROM inbox_items WHERE done_at IS NULL
          AND kind IN ('question', 'action_needed', 'decision')
-         AND (task_id IN {its_tasks} OR run_id IN {its_runs})"
+         AND (task_id IN {its_tasks} OR (task_id IS NULL AND run_id IN {its_runs}))"
     ))?;
     for id in questions {
         ended

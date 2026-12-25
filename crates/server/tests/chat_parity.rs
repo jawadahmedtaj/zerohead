@@ -214,6 +214,14 @@ async fn star_quote_and_confirmed_deletion_are_scoped_to_one_thread() {
     w.main = w.thread("thread", json!({"at":"nothing"})).await;
     let sent = w.send("words", "zqprivate\nsecond").await;
     let spec = next_run(&mut w.specs).await;
+    let note = w.server.server.store().company(&CompanyId::from(w.company.as_str().unwrap())).unwrap()
+        .flag_for_owner(zerohead_store::AgentNoticeParams {
+            agent_id: w.bot.as_str().unwrap().into(),
+            run_id: Some(spec.run_id.as_str().into()),
+            task_id: Some(w.main.as_str().unwrap().into()),
+            kind: zerohead_core::AgentFlagKind::Note, title: "zqprivate".into(),
+            body: "Private note".into(), options:vec![], wait:false,
+        }, zerohead_core::now_ms()).unwrap().item;
     let seq = &sent["entry"]["seq"];
     w.ok("bot_chats.star", json!({"seq":seq,"starred":true}))
         .await;
@@ -242,6 +250,10 @@ async fn star_quote_and_confirmed_deletion_are_scoped_to_one_thread() {
         .ok("bot_chats.clear", json!({"generation":1,"confirm":true}))
         .await;
     assert_eq!(cleared["chat"]["generation"], 2);
+    let removed = w.c.event_named("inbox.updated").await;
+    assert_eq!(removed["data"]["item"]["id"],note.id.as_str());
+    assert!(removed["data"]["item"]["done_at"].is_number());
+    assert!(!removed.to_string().contains("zqprivate"));
     assert!(
         !w.ok("bot_chats.entries", json!({}))
             .await
