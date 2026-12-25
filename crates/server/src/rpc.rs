@@ -341,9 +341,10 @@ pub(crate) fn dispatch(
         "bot_chats.retry_work" => call(raw, |p| crate::bot_chats::retry_work(state, p)),
         "bot_chats.dismiss_result" => call(raw, |p| crate::bot_chats::dismiss_result(state, p)),
         "bot_chats.continue_as_work" => call(raw, |p| crate::bot_chats::continue_as_work(state, p)),
-        "bot_chats.options" | "bot_chats.clear" | "bot_chats.make_task" | "bot_chats.live" => {
-            Err(RpcError::invalid("Not yet available.").into())
-        }
+        "bot_chats.options" => call(raw, |p| crate::bot_chats::options(state, p)),
+        "bot_chats.make_task" => call(raw, |p| crate::bot_chats::make_task(state, p)),
+        "bot_chats.live" => call(raw, |p| Ok(state.engine.live_reply(&p)?)),
+        "bot_chats.clear" => call(raw, |p| crate::bot_chats::clear(state, p)),
         "bot_chats.looking" => call(raw, |p| crate::bot_chats::looking(state, device, p)),
         "bot_files.get" => call(raw, |p| crate::bot_files::get(state, p)),
         "bot_files.resolve" => call(raw, |p| crate::bot_files::resolve(state, p)),

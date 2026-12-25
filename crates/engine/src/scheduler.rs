@@ -588,6 +588,7 @@ impl Engine {
             let Some(slot) = self.slot(input.for_owner()) else {
                 continue;
             };
+            let agent = crate::chat_options::for_task(db, agent, task.as_ref())?;
             let check =
                 self.check_start(company_id, db, &agent, task.as_ref(), &wakeup, &input, now);
             if let Some(kind) = input.summary
@@ -670,7 +671,19 @@ impl Engine {
                 if faults.contains_key(company_id) {
                     return Ok(());
                 }
-                if last_run {
+                if let Some(chat) = task
+                    .as_ref()
+                    .filter(|t| chats_on && t.kind == zerohead_core::TaskKind::Chat)
+                {
+                    db.admit_chat(
+                        &wakeup,
+                        &target_info,
+                        &admission,
+                        last_run,
+                        agent.adapter,
+                        chat,
+                    )?
+                } else if last_run {
                     db.admit_final_answer(&wakeup, &target_info, &admission)?
                 } else {
                     db.admit_run(&wakeup, &target_info, &admission)?
@@ -721,6 +734,8 @@ impl Engine {
             lock(&self.inner.active).insert(
                 context.run_id.clone(),
                 ActiveRun {
+                    reply: (chats_on && context.cause.purpose == "chat")
+                        .then(crate::chat_stream::Reply::default),
                     context: context.clone(),
                     token: token.clone(),
                     cancel: cancel.clone(),
@@ -1038,7 +1053,7 @@ impl Engine {
             brief.as_ref().map_or(&[], |b| b.comments.as_slice()),
             team_memory.as_ref(),
             last_consumed_run_at,
-            said.as_deref(),
+            said.as_ref(),
         );
         let invoked_skill_ref = memory.as_ref().and_then(|m| m.invoked_skill_ref.clone());
         let disable_slash_commands = memory.as_ref().is_some_and(|m| m.invoked_skill.is_some());
@@ -1055,7 +1070,8 @@ impl Engine {
                 })
         });
         if let (Some(talk), Some(brief)) = (&talk, &brief) {
-            let main = talk.chat.is_main;
+            let answer_only = db.answer_only(run_id)?;
+            let main = talk.chat.is_main && !answer_only;
             let (threads, work) = if main {
                 (
                     self.threads_for_prompt(company_id, db, talk)?,
@@ -1077,6 +1093,7 @@ impl Engine {
                 Vec::new()
             };
             let prompt = chat_context::Conversation {
+                answer_only,
                 agent,
                 read: talk,
                 last_run: context.cause.final_answer,
@@ -1109,7 +1126,11 @@ impl Engine {
                 sandbox_project: project,
                 disable_slash_commands,
                 invoked_skill_ref,
-                policy: RunPolicy::Normal,
+                policy: if answer_only {
+                    RunPolicy::AnswerOnly
+                } else {
+                    RunPolicy::Normal
+                },
             });
         }
         // The teams it is the agent above of (`plan/22`), so it knows whom it may move. Read
@@ -1730,6 +1751,7 @@ impl Engine {
             && let Some(event) = events.blocking_recv()
         {
             match &event {
+                RunEvent::Text { text } => self.reply_piece(context, text),
                 RunEvent::HarnessMeta { slash_commands } => {
                     if let Some(observe) = &self.inner.config.harness_commands {
                         observe(target.adapter, slash_commands);
@@ -1827,6 +1849,13 @@ impl Engine {
                 .then(|| crate::update::Ending::begin(&self.inner));
             (active, ending)
         };
+        let mut finish = finish;
+        if let Some(reply) = active.as_ref().and_then(|a| a.reply.as_ref()) {
+            self.flush_reply(context, reply);
+            if finish.status == RunStatus::Cancelled && !reply.text.is_empty() {
+                finish.result_text = Some(reply.text.clone());
+            }
+        }
         let started = active.as_ref().is_some_and(|active| active.started);
         let clock = active
             .as_ref()
@@ -1892,19 +1921,15 @@ impl Engine {
                 if !had_successful_tool
                     && !db.has_handed_off(&context.run_id).unwrap_or(true)
                     && let Ok(agent) = db.get_agent(&context.agent_id)
+                    && let Ok(task) = context
+                        .task_id
+                        .as_ref()
+                        .map(|id| db.get_task(id))
+                        .transpose()
+                    && let Ok(agent) = crate::chat_options::for_task(db, agent, task.as_ref())
                     && let Ok(attempted) = db.wakeup_attempted_for_run(&context.run_id)
                     && matches!(
-                        self.resolve_target(
-                            db,
-                            &agent,
-                            context
-                                .task_id
-                                .as_ref()
-                                .and_then(|id| db.get_task(id).ok())
-                                .as_ref(),
-                            &attempted,
-                            clock,
-                        ),
+                        self.resolve_target(db, &agent, task.as_ref(), &attempted, clock,),
                         Ok(Resolution::Use(_))
                     )
                 {

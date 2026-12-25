@@ -4086,7 +4086,7 @@ export function useOperatorApplyPlan() {
   });
 }
 
-export type OperatorPromoteVariables = OperatorPromoteParams & {
+export type OperatorPromoteVariables = Omit<OperatorPromoteParams, "with_bot"> & {
   rpcOptions?: RpcCallOptions;
 };
 

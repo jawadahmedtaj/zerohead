@@ -1,0 +1,201 @@
+//! Use the chosen tool for one conversation, including its summaries and fallbacks.
+use zerohead_core::{AdapterKind, Agent, BotChatsOptionsParams, Task, TaskId, TaskKind, enum_str};
+use zerohead_runner::{RunPolicy, policy_support};
+use zerohead_store::CompanyDb;
+
+use crate::{Engine, EngineError, Result};
+
+/// Never carry a command, environment or model from one adapter to another.
+fn select(agent: &mut Agent, adapter: AdapterKind) {
+    if agent.adapter != adapter {
+        agent.adapter = adapter;
+        agent.adapter_config = serde_json::json!({});
+    }
+}
+
+pub(crate) fn for_task(db: &CompanyDb, mut agent: Agent, task: Option<&Task>) -> Result<Agent> {
+    if let Some(task) = task.filter(|t| t.kind == TaskKind::Chat)
+        && db.bot_chats_on()?
+    {
+        match db.bot_chat(&task.id) {
+            Ok(chat) => {
+                if let Some(tool) = chat.adapter_override {
+                    select(&mut agent, tool);
+                }
+            }
+            // An old conversation with a script or a web service is no bot chat. An error here
+            // would keep every other agent of the company waiting too.
+            Err(zerohead_store::StoreError::NotFound(_)) => {}
+            Err(error) => return Err(error.into()),
+        }
+    }
+    Ok(agent)
+}
+
+impl Engine {
+    pub fn chat_agent(&self, db: &CompanyDb, chat: &TaskId) -> Result<Agent> {
+        let view = db.bot_chat(chat)?;
+        let mut agent = db.get_agent(&view.agent_id)?;
+        if let Some(tool) = view.adapter_override {
+            select(&mut agent, tool);
+        }
+        Ok(agent)
+    }
+
+    /// Check the message in its prompt before consuming uploads or waking a bot.
+    pub fn check_chat_message(
+        &self,
+        db: &CompanyDb,
+        send: &zerohead_store::ChatSend<'_>,
+    ) -> Result<()> {
+        use crate::{chat_context::Conversation, prompt::MemoryBrief};
+        let agent = self.chat_agent(db, send.chat)?;
+        if let Some(reason) = self.too_long_for(&agent, send.body) {
+            return Err(EngineError::Invalid(reason));
+        }
+        if !matches!(agent.adapter, AdapterKind::Pi | AdapterKind::Opencode) {
+            return Ok(());
+        }
+        let read = db.chat_draft(send)?;
+        let task = db.get_task(send.chat)?;
+        let (notes, notes_cut) = crate::bot_files::notes_for_prompt(&db.bot_notes(&agent.id)?);
+        let memory = MemoryBrief {
+            notes,
+            notes_cut,
+            ..Default::default()
+        };
+        let draft = Conversation {
+            answer_only: read.chat.answer_only,
+            agent: &agent,
+            read: &read,
+            last_run: false,
+            named: &[],
+            about: if read.chat.generation == 1 && read.chat.summary.is_none() {
+                &task.description
+            } else {
+                ""
+            },
+            approvals: &[],
+            memory: Some(&memory),
+            connectors: !db.effective_connector_grants(Some(&agent.id))?.is_empty(),
+            notes: "",
+            files: &[],
+            work: &[],
+            threads: &[],
+            teams: &[],
+            has_reports: false,
+            full_subagent_control: false,
+        };
+        if draft.prompt(db, agent.adapter).is_none() {
+            return Err(EngineError::Invalid(crate::chat_context::too_long(
+                agent.adapter,
+            )));
+        }
+        Ok(())
+    }
+
+    fn incompatible_settings(&self, adapter: AdapterKind, task: &Task) -> Result<(bool, bool)> {
+        let models = self
+            .inner
+            .store
+            .model_catalog(&enum_str(&adapter))?
+            .map_or_else(
+                || zerohead_runner::models::fallback_catalog(adapter).models,
+                |c| c.models,
+            );
+        let found = models.iter().find(|m| {
+            task.model_override.as_ref().map_or(m.is_default, |id| {
+                m.id == *id || m.resolved_id.as_ref() == Some(id)
+            })
+        });
+        let clear_model = task.model_override.is_some() && found.is_none();
+        let clear_effort = task.effort_override.as_ref().is_some_and(|level| {
+            !found.is_some_and(|m| m.effort_levels.iter().any(|e| enum_str(e) == *level))
+        });
+        Ok((clear_model, clear_effort))
+    }
+
+    pub fn set_chat_options(&self, p: &BotChatsOptionsParams) -> Result<bool> {
+        let db = self.inner.store.company(&p.company_id)?;
+        let before = db.bot_chat(&p.task_id)?;
+        let agent = db.get_working_agent(&before.agent_id)?;
+        let task = db.get_task(&p.task_id)?;
+        let adapter = p.adapter_override.unwrap_or(before.adapter_override);
+        let tool = adapter.unwrap_or(agent.adapter);
+        let answer = p.answer_only.unwrap_or(before.answer_only);
+        if !zerohead_runner::harness::is_harness(tool) {
+            return Err(EngineError::Invalid(
+                "Choose a connected agent tool.".into(),
+            ));
+        }
+        if p.adapter_override.is_some()
+            && let Some(words) = self.harness_block(tool)?
+        {
+            return Err(EngineError::Conflict(words));
+        }
+        if answer && policy_support(tool, RunPolicy::AnswerOnly).is_err() {
+            return Err(EngineError::Invalid(
+                "Choose another tool for Answer only.".into(),
+            ));
+        }
+        let changed = tool != before.adapter_override.unwrap_or(agent.adapter);
+        let clear = if changed && (task.model_override.is_some() || task.effort_override.is_some())
+        {
+            self.incompatible_settings(tool, &task)?
+        } else {
+            (false, false)
+        };
+        db.change_chat_options(&before, &task, agent.adapter, adapter, answer, clear)?;
+        self.announce_chat(&p.company_id, &db.bot_chat(&p.task_id)?);
+        self.inner.wake_scheduler.notify_one();
+        Ok(clear.0
+            || (changed
+                && before.adapter_override.unwrap_or(agent.adapter) == agent.adapter
+                && task.model_override.is_none()
+                && agent.adapter_config["model"].is_string()))
+    }
+}
+
+impl Engine {
+    pub fn clear_chat(&self, p: &zerohead_core::BotChatsClearParams) -> Result<()> {
+        use zerohead_core::Event;
+        if !p.confirm {
+            return Err(EngineError::Invalid(
+                "Confirm deletion of the messages and files first.".into(),
+            ));
+        }
+        let company = &p.company_id;
+        let db = self.inner.store.company(company)?;
+        let (before, ended) = db.stop_for_clear(&p.task_id, p.generation)?;
+        let runs = ended.runs.clone();
+        self.announce_ended(company, &db, ended);
+        // Do not unlink a log the pump could still create or write on another thread.
+        let start = std::time::Instant::now();
+        for run in runs {
+            while db.get_run(&run)?.finished_at.is_none() {
+                if start.elapsed() > std::time::Duration::from_secs(10) {
+                    return Err(EngineError::Conflict(
+                        "Work is still stopping. Try again in a moment.".into(),
+                    ));
+                }
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+        }
+        for attachment_id in db.clear_messages(&before)? {
+            self.publish(
+                company,
+                Event::AttachmentDeleted {
+                    attachment_id,
+                    task_id: p.task_id.clone(),
+                },
+            );
+        }
+        self.publish(
+            company,
+            Event::TaskUpdated {
+                task: db.get_task(&p.task_id)?,
+            },
+        );
+        Ok(())
+    }
+}

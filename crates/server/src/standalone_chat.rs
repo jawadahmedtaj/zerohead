@@ -14,7 +14,6 @@ use std::time::Duration;
 use serde_json::{Map, Value, json};
 use tokio::sync::{Mutex as AsyncMutex, Notify, broadcast};
 use tokio::task::JoinSet;
-use tokio::time::MissedTickBehavior;
 use tokio_util::sync::CancellationToken;
 use zerohead_core::{
     AdapterKind, CompanyId, EffortLevel, HarnessState, InstallEvent, RpcError, RunEvent,
@@ -28,6 +27,9 @@ use zerohead_core::{
     StandaloneChatUpdateParams, StandaloneChatUpdateResult, enum_str,
 };
 use zerohead_engine::agent_config;
+use zerohead_engine::chat_stream::{
+    assemble_transcript_with_summary, flush, ticker, truncate_utf8_bytes,
+};
 use zerohead_engine::openrouter::{KEY_VAR as OPENROUTER_KEY_VAR, needs_install_key};
 use zerohead_engine::quote_memory;
 use zerohead_runner::{CancelHandle, McpEndpoint, RunSpec, redact_text};
@@ -55,14 +57,14 @@ const OPENCODE_WRAPPER_OVERHEAD_BYTES: usize =
 const PI_WRAPPER_OVERHEAD_BYTES: usize = "--append-system-prompt".len() + 4;
 const MAX_COMPACTION_FOCUS_BYTES: usize = 512;
 const MAX_CLI_ARG_SYSTEM_BYTES: usize = 12_000;
-const OMITTED_NOTICE: &str = "(Earlier messages omitted.)\n\n";
+
 const COMPACTION_INSTRUCTION: &str = "Summarize the conversation above into a concise checkpoint.";
 const MAX_TITLE_CHARS: usize = 120;
 const MAX_TRANSCRIPT_TURNS: u32 = 24;
 const MAX_TRANSCRIPT_CHARS: usize = 24_000;
 const MAX_COMPANY_CONTEXT_BYTES: usize = 20 * 1024;
 const MAX_COMPANY_ROSTER_ENTRIES: usize = 40;
-const DELTA_FLUSH_INTERVAL: Duration = Duration::from_millis(60);
+
 const DELETE_WAIT_TIMEOUT: Duration = Duration::from_secs(10);
 
 const CLAUDE_CHAT_DISALLOWED_TOOLS: &str = "Bash,Edit,Write,NotebookEdit,MultiEdit,Read,Glob,Grep";
@@ -304,6 +306,11 @@ impl StandaloneChatRuntime {
     }
 }
 
+/// X1 switches off new turns and edits here, keeping old conversations readable.
+pub(crate) fn accepts_messages() -> bool {
+    true
+}
+
 /// Dispatches a `standalone_chat.*` RPC method. Allowed on both local and remote Connect sessions.
 pub(crate) async fn dispatch(
     state: &AppState,
@@ -311,6 +318,17 @@ pub(crate) async fn dispatch(
     raw: Value,
     remote: bool,
 ) -> Outcome<Value> {
+    if !accepts_messages()
+        && matches!(
+            method,
+            "standalone_chat.create"
+                | "standalone_chat.update"
+                | "standalone_chat.send"
+                | "standalone_chat.resolve_ui_block"
+        )
+    {
+        return Err(RpcError::conflict("Continue this conversation with a bot in Chats.").into());
+    }
     match method {
         "standalone_chat.ui_blocks" => {
             let p: zerohead_core::StandaloneChatUiBlocksParams = rpc::params(raw)?;
@@ -414,17 +432,6 @@ fn cli_prompt_overhead_bytes(adapter: AdapterKind, system_append: &str) -> usize
         AdapterKind::Pi => system_append.len() + PI_WRAPPER_OVERHEAD_BYTES,
         _ => 0,
     }
-}
-
-fn truncate_utf8_bytes(s: &str, max_bytes: usize) -> &str {
-    if s.len() <= max_bytes {
-        return s;
-    }
-    let mut end = max_bytes;
-    while !s.is_char_boundary(end) {
-        end -= 1;
-    }
-    &s[..end]
 }
 
 async fn validate_content_for_adapter(
@@ -1849,11 +1856,22 @@ async fn run_turn(
     let mut output_tokens: Option<u64> = None;
     let mut cost_e7: Option<i64> = None;
     let mut final_outcome: Option<(RunOutcome, Option<String>, Option<String>)> = None;
+    let mut emit = |piece: &str, activity: Option<String>| {
+        delta_seq += 1;
+        state
+            .standalone_chat
+            .emit(InstallEvent::StandaloneChatDelta {
+                chat_id: chat_id.clone(),
+                message_id: assistant_message_id.clone(),
+                seq: delta_seq,
+                delta: piece.to_owned(),
+                activity,
+            });
+    };
     let mut shutdown_sent = false;
     let mut cancel_sent = false;
 
-    let mut ticker = tokio::time::interval(DELTA_FLUSH_INTERVAL);
-    ticker.set_missed_tick_behavior(MissedTickBehavior::Skip);
+    let mut ticker = ticker();
 
     loop {
         tokio::select! {
@@ -1870,16 +1888,9 @@ async fn run_turn(
                     && !turn.is_cancelled()
                     && !state.shutdown.is_cancelled()
                 {
-                    delta_seq += 1;
-                    let delta = std::mem::take(&mut pending_delta);
-                    let activity = pending_activity.take();
-                    state.standalone_chat.emit(InstallEvent::StandaloneChatDelta {
-                        chat_id: chat_id.clone(),
-                        message_id: assistant_message_id.clone(),
-                        seq: delta_seq,
-                        delta,
-                        activity,
-                    });
+                    if pending_delta.is_empty() { emit("", pending_activity.take()); }
+                    else { flush(&pending_delta, |piece| emit(piece, pending_activity.take())); }
+                    pending_delta.clear();
                 }
             }
             ev = handle.events.recv() => {
@@ -1941,20 +1952,6 @@ async fn run_turn(
                         error,
                         ..
                     } => {
-                        if !pending_delta.is_empty()
-                            && !turn.is_cancelled()
-                            && !state.shutdown.is_cancelled()
-                        {
-                            delta_seq += 1;
-                            let delta = std::mem::take(&mut pending_delta);
-                            state.standalone_chat.emit(InstallEvent::StandaloneChatDelta {
-                                chat_id: chat_id.clone(),
-                                message_id: assistant_message_id.clone(),
-                                seq: delta_seq,
-                                delta,
-                                activity: None,
-                            });
-                        }
                         final_outcome = Some((outcome, result_text, error));
                         break;
                     }
@@ -1968,17 +1965,7 @@ async fn run_turn(
 
     // Flush any remaining buffered delta if not cancelled.
     if !pending_delta.is_empty() && !turn.is_cancelled() && !state.shutdown.is_cancelled() {
-        delta_seq += 1;
-        let delta = std::mem::take(&mut pending_delta);
-        state
-            .standalone_chat
-            .emit(InstallEvent::StandaloneChatDelta {
-                chat_id: chat_id.clone(),
-                message_id: assistant_message_id.clone(),
-                seq: delta_seq,
-                delta,
-                activity: None,
-            });
+        flush(&pending_delta, |piece| emit(piece, None));
     }
 
     let (outcome, result_text, raw_error) = final_outcome.unwrap_or((
@@ -2510,132 +2497,6 @@ fn assemble_turn_prompt_and_system(
         )?
     };
     Ok((prompt, system_append))
-}
-
-fn assemble_transcript_with_summary(
-    compaction_summary: Option<&str>,
-    prior: &[StandaloneChatMessage],
-    current_user_message: &str,
-    max_chars: usize,
-    max_bytes: Option<usize>,
-) -> std::result::Result<String, String> {
-    let blocks: Vec<String> = prior
-        .iter()
-        .filter_map(|msg| {
-            let trimmed = msg.content.trim();
-            if trimmed.is_empty() {
-                return None;
-            }
-            let speaker = match msg.role {
-                StandaloneChatRole::User => "User",
-                StandaloneChatRole::Assistant => "Assistant",
-            };
-            Some(format!("{speaker}:\n{trimmed}"))
-        })
-        .collect();
-
-    let raw_summary = compaction_summary.map(str::trim).filter(|s| !s.is_empty());
-    if blocks.is_empty() && raw_summary.is_none() {
-        if let Some(limit) = max_bytes
-            && current_user_message.len() > limit
-        {
-            return Err("Message exceeds this tool's prompt byte limit.".to_owned());
-        }
-        return Ok(current_user_message.to_owned());
-    }
-
-    let current_block = format!("User:\n{}", current_user_message.trim());
-    let current_chars = current_block.chars().count();
-    let current_bytes = current_block.len();
-    if let Some(limit) = max_bytes
-        && current_bytes > limit
-    {
-        // Current message itself fits without transcript framing; drop history/summary so we
-        // never exceed the CLI byte ceiling.
-        if current_user_message.len() <= limit {
-            return Ok(current_user_message.to_owned());
-        }
-        return Err("Message exceeds this tool's prompt byte limit.".to_owned());
-    }
-
-    // Reserve room for prior compaction summary (truncating safely on UTF-8 boundaries if tight).
-    let summary_prefix = raw_summary.and_then(|s| {
-        const HEADER: &str = "Earlier conversation summary:\n";
-        const TAIL: &str = "\n\n";
-        let min_overhead_bytes = HEADER.len() + TAIL.len();
-        let min_overhead_chars = HEADER.chars().count() + TAIL.chars().count();
-        let avail_chars = max_chars
-            .saturating_sub(current_chars)
-            .saturating_sub(min_overhead_chars);
-        let avail_bytes = max_bytes.map(|limit| {
-            limit
-                .saturating_sub(current_bytes)
-                .saturating_sub(min_overhead_bytes)
-        });
-        if avail_chars == 0 || avail_bytes == Some(0) {
-            return None;
-        }
-        let mut body = s.to_owned();
-        if let Some(b_limit) = avail_bytes
-            && body.len() > b_limit
-        {
-            body = truncate_utf8_bytes(&body, b_limit).to_owned();
-        }
-        if body.chars().count() > avail_chars {
-            body = body.chars().take(avail_chars).collect();
-        }
-        if body.trim().is_empty() {
-            None
-        } else {
-            Some(format!("{HEADER}{body}{TAIL}"))
-        }
-    });
-
-    let summary_chars = summary_prefix.as_deref().map_or(0, |s| s.chars().count());
-    let summary_bytes = summary_prefix.as_deref().map_or(0, str::len);
-    let omitted_chars = OMITTED_NOTICE.chars().count();
-    let omitted_bytes = OMITTED_NOTICE.len();
-
-    let mut kept: Vec<String> = Vec::new();
-    let mut total_chars = summary_chars + current_chars;
-    let mut total_bytes = summary_bytes + current_bytes;
-    let mut omitted = false;
-    let total_blocks = blocks.len();
-
-    for (idx, block) in blocks.into_iter().rev().enumerate() {
-        let has_older = idx + 1 < total_blocks;
-        let reserve_chars = if has_older { omitted_chars } else { 0 };
-        let reserve_bytes = if has_older { omitted_bytes } else { 0 };
-        let len_chars = block.chars().count() + 2;
-        let len_bytes = block.len() + 2;
-        if total_chars + len_chars + reserve_chars > max_chars
-            || max_bytes.is_some_and(|limit| total_bytes + len_bytes + reserve_bytes > limit)
-        {
-            omitted = true;
-            break;
-        }
-        total_chars += len_chars;
-        total_bytes += len_bytes;
-        kept.push(block);
-    }
-    kept.reverse();
-
-    let mut out = String::new();
-    if let Some(prefix) = summary_prefix {
-        out.push_str(&prefix);
-    }
-    if omitted
-        && max_bytes.is_none_or(|limit| total_bytes + omitted_bytes <= limit)
-        && total_chars + omitted_chars <= max_chars
-    {
-        out.push_str(OMITTED_NOTICE);
-    }
-    for block in kept {
-        out.push_str(&block);
-        out.push_str("\n\n");
-    }
-    out.push_str(&current_block);
-    Ok(out)
 }
 
 fn sanitize_prompt_label(raw: &str) -> String {

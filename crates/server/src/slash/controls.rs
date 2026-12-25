@@ -31,6 +31,17 @@ const COMMANDS: &[(&str, &[&str], &str)] = &[
     ("skills", &["help"], "List skills and commands"),
 ];
 
+pub(crate) fn is_control(body: &str) -> bool {
+    let name = body
+        .split_whitespace()
+        .next()
+        .unwrap_or("")
+        .trim_start_matches('/');
+    COMMANDS
+        .iter()
+        .any(|(command, _, _)| *command == canonical(name))
+}
+
 fn canonical(name: &str) -> &str {
     COMMANDS
         .iter()
@@ -117,7 +128,7 @@ fn mode(adapter: AdapterKind, arg: &str) -> Outcome<(&'static str, &str)> {
     Ok((key, value))
 }
 
-fn validate_model(
+pub(crate) fn validate_model(
     state: &AppState,
     adapter: AdapterKind,
     config: &Value,
@@ -708,6 +719,39 @@ pub(super) fn resolve(
     }
     if cmd == "mode" && remote {
         return Err(RpcError::conflict("Change execution mode on the computer itself.").into());
+    }
+    if ctx.bots
+        && let Some(task) = ctx
+            .task
+            .as_ref()
+            .filter(|t| t.kind == zerohead_core::TaskKind::Chat)
+    {
+        if cmd == "mode" {
+            return Err(RpcError::invalid(
+                "Use Answer only in this chat, or change the bot's settings in Workspace.",
+            )
+            .into());
+        }
+        config[key] = json!(value);
+        validate_model(state, adapter, &config, cmd)?;
+        let company = ctx
+            .company
+            .as_ref()
+            .ok_or_else(|| RpcError::invalid("Choose a company first."))?;
+        let model = if cmd == "model" {
+            Some(value)
+        } else {
+            task.model_override.as_deref()
+        };
+        let effort = if cmd == "effort" {
+            Some(value)
+        } else {
+            task.effort_override.as_deref()
+        };
+        state
+            .engine
+            .set_chat_model(company, &task.id, model, effort)?;
+        return Ok(plain_notice(format!("Chat {cmd} set to {}.", line(value))));
     }
     // A confirmed action targets the agent default. A task's own overrides stay in force.
     if let Some(agent) = &ctx.agent {

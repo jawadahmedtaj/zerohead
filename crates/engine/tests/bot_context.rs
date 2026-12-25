@@ -867,6 +867,8 @@ async fn pages_from_memory_are_chosen_by_what_the_owner_just_wrote() {
         pages.contains("knowledge/giraffe.md") && !pages.contains("zebra"),
         "{pages}"
     );
+    let prompt = f.turn(&chat.id, "Continue?", "Yes").await;
+    assert!(section(&prompt, "Your memory").contains("knowledge/giraffe.md"));
 }
 
 #[tokio::test]

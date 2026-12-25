@@ -127,6 +127,15 @@ pub(crate) async fn handle(
         _ => {}
     }
     match method.as_str() {
+        "tools/list" if offer.answer_only => {
+            let tools: Vec<_> = TOOLS
+                .iter()
+                .chain(std::iter::once(&conversation::MESSAGE_FILE))
+                .filter(|t| offer.has(t.name))
+                .map(|t| described(t, false))
+                .collect();
+            success(id, json!({"tools":tools})).into_response()
+        }
         "tools/list" => {
             let store = state.store.clone();
             let company_id = context.company_id.clone();
@@ -153,6 +162,38 @@ pub(crate) async fn handle(
             let Some(name) = params["name"].as_str().map(str::to_owned) else {
                 return failure(id, INVALID_PARAMS, "no tool name").into_response();
             };
+            if !offer.has(&name) {
+                return failure(id, INVALID_PARAMS, &format!("unknown tool `{name}`"))
+                    .into_response();
+            }
+            if name == conversation::MESSAGE_FILE.name {
+                // Never accept a path, attachment id, or company id from the model.
+                let args = &params["arguments"];
+                let file = args["number"]
+                    .as_u64()
+                    .and_then(|n| usize::try_from(n).ok())
+                    .and_then(|n| n.checked_sub(1))
+                    .and_then(|n| offer.message_files.get(n));
+                let Some(file) = file else {
+                    return success(
+                        id,
+                        tool_result(Err("Choose a file on this message.".into())),
+                    )
+                    .into_response();
+                };
+                let params = zerohead_core::AttachmentsReadParams {
+                    company_id: Some(context.company_id.clone()),
+                    chat_id: None,
+                    attachment_id: file.clone(),
+                    offset: args["offset"].as_u64(),
+                    limit: Some(48 * 1024),
+                };
+                let outcome = crate::attachments::rpc_read(&state, params)
+                    .await
+                    .map(|data| data.to_string())
+                    .map_err(|_| "Cannot read this file.".to_owned());
+                return success(id, tool_result(outcome)).into_response();
+            }
             // The reserved space `x_` is the connectors'. Whatever happens to such a call, the
             // agent gets a tool result, never a protocol error that tells it what exists.
             if zerohead_connectors::is_connector_tool(&name) {
@@ -206,7 +247,7 @@ pub(crate) async fn handle(
                 let result = call_async_trigger_tool(state, context, name, arguments).await;
                 return success(id, result).into_response();
             }
-            if !TOOL_NAMES.contains(&name.as_str()) || !offer.has(&name) {
+            if !TOOL_NAMES.contains(&name.as_str()) {
                 let message = format!("unknown tool `{name}`");
                 return failure(id, INVALID_PARAMS, &message).into_response();
             }

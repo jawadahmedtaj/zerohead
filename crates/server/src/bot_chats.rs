@@ -367,8 +367,8 @@ fn conversation(
         })
     };
     Ok(BotConversation {
-        adapter_override: None,
-        answer_only: false,
+        adapter_override: chat.adapter_override,
+        answer_only: chat.answer_only,
         state: state_of(&view, wait.as_ref()),
         wait,
         reply: match &view.reply {
@@ -736,6 +736,12 @@ pub(crate) fn say(state: &AppState, said: Said<'_>) -> Outcome<SentToChat> {
             }
         });
     }
+    if !said.uploads.is_empty()
+        && said.body.trim_start().starts_with('/')
+        && crate::slash::is_control(said.body)
+    {
+        return Err(RpcError::invalid("Send files separately from commands.").into());
+    }
     let invocation = match resolve_comment_slash(
         state,
         SlashSurface::Assistants,
@@ -755,12 +761,9 @@ pub(crate) fn say(state: &AppState, said: Said<'_>) -> Outcome<SentToChat> {
             return Ok(state.engine.answer_chat_command(company, &send, &notice)?);
         }
     };
-    let agent = db.get_agent(&chat.agent_id)?;
-    if let Some(problem) = state.engine.too_long_for(&agent, said.body) {
-        return Err(RpcError::invalid(problem).into());
-    }
-    let staged = StagedUploads::prepare(state, company, Some(said.uploads.clone()))?;
     send.invocation = invocation.as_ref();
+    state.engine.check_chat_message(&db, &send)?;
+    let staged = StagedUploads::prepare(state, company, Some(said.uploads.clone()))?;
     send.uploads = &staged.uploads;
     let sent = state.engine.send_to_chat(company, &send)?;
     // Another request with the same key was first. Its files are there, and these go.
@@ -983,6 +986,7 @@ pub(crate) fn create_thread(
         )
         .into());
     }
+    let old;
     let thread = db.make_thread(&NewThread {
         agent_id: &p.agent_id,
         title,
@@ -991,8 +995,21 @@ pub(crate) fn create_thread(
             ThreadFrom::Entry { seq } => ThreadStart::Summary {
                 through_seq: Some(seq),
             },
-            ThreadFrom::OldChat { .. } => {
-                return Err(RpcError::invalid("Not yet available.").into());
+            ThreadFrom::OldChat { ref chat_id } => {
+                let (summary, messages) = state.store.thread_reference(&p.company_id, chat_id)?;
+                let words = zerohead_engine::chat_stream::assemble_transcript_with_summary(
+                    summary.as_deref(),
+                    &messages,
+                    "",
+                    zerohead_store::WINDOW_CHARS,
+                    Some(16_000),
+                )
+                .map_err(RpcError::invalid)?;
+                old = (chat_id.to_string(), words);
+                ThreadStart::Reference {
+                    key: &old.0,
+                    words: &old.1,
+                }
             }
             ThreadFrom::Nothing => ThreadStart::Without,
         },
@@ -1017,6 +1034,10 @@ pub(crate) fn set_start(state: &AppState, p: BotChatsSetStartParams) -> Outcome<
 
 pub(crate) fn set_model(state: &AppState, p: BotChatsSetModelParams) -> Outcome<BotChatResult> {
     let db = ready(state, &p.company_id)?;
+    if let Some(adapter) = db.bot_chat(&p.task_id)?.adapter_override {
+        let config = serde_json::json!({"model":p.model,"effort":p.effort});
+        crate::slash::validate_model(state, adapter, &config, "model")?;
+    }
     state.engine.set_chat_model(
         &p.company_id,
         &p.task_id,
@@ -1214,4 +1235,118 @@ pub(crate) fn update_thread(
         _ => {}
     }
     Ok(task)
+}
+
+pub(crate) fn options(
+    state: &AppState,
+    p: zerohead_core::BotChatsOptionsParams,
+) -> Outcome<zerohead_core::BotChatsOptionsResult> {
+    let db = ready(state, &p.company_id)?;
+    let model_cleared = state.engine.set_chat_options(&p)?;
+    Ok(zerohead_core::BotChatsOptionsResult {
+        chat: conversation(state, &db, &p.company_id, &p.task_id)?,
+        model_cleared,
+    })
+}
+
+pub(crate) fn make_task(
+    state: &AppState,
+    p: zerohead_core::BotChatsMakeTaskParams,
+) -> Outcome<zerohead_core::rpc::TaskResult> {
+    let db = ready(state, &p.company_id)?;
+    let (task, created) = db.make_chat_task(&p.task_id, p.seq, &p.key)?;
+    if created {
+        state
+            .engine
+            .publish(&p.company_id, Event::TaskCreated { task: task.clone() });
+    }
+    Ok(zerohead_core::rpc::TaskResult { task })
+}
+
+pub(crate) fn promote(
+    state: &AppState,
+    company: &CompanyId,
+    key: &str,
+    words: &str,
+    existing: Option<&TaskId>,
+) -> Outcome<BotChatResult> {
+    let db = ready(state, company)?;
+    if let Some(id) = existing {
+        return result(state, &db, company, id);
+    }
+    let bot = db
+        .bot_views(None)?
+        .into_iter()
+        .filter(|b| b.closed.is_none())
+        .min_by_key(|b| {
+            (
+                !b.bot.lead,
+                !b.bot.pinned,
+                b.agent.created_at,
+                b.agent.id.to_string(),
+            )
+        })
+        .ok_or_else(|| RpcError::conflict("Choose or create a bot in Chats first."))?;
+    let id = db
+        .make_thread(&NewThread {
+            agent_id: &bot.agent.id,
+            title: Some("Operator discussion"),
+            key: Some(key),
+            start: ThreadStart::Reference { key, words },
+        })?
+        .task_id;
+    state.engine.publish(
+        company,
+        Event::TaskCreated {
+            task: db.get_task(&id)?,
+        },
+    );
+    result(state, &db, company, &id)
+}
+
+pub(crate) fn clear(
+    state: &AppState,
+    p: zerohead_core::BotChatsClearParams,
+) -> Outcome<BotChatResult> {
+    let db = ready(state, &p.company_id)?;
+    state.engine.clear_chat(&p)?;
+    if !remove_chat_files(&state.store, &p.company_id)? {
+        return Err(RpcError::conflict("Messages were cleared. Some files could not be removed. zerohead will try again at startup.").into());
+    }
+    result(state, &db, &p.company_id, &p.task_id)
+}
+
+pub(crate) fn remove_chat_files(
+    store: &zerohead_store::Store,
+    company: &CompanyId,
+) -> zerohead_store::Result<bool> {
+    let db = store.company(company)?;
+    let dir = store.company_attachments_dir(company);
+    let mut done = true;
+    for (kind, name) in db.pending_chat_files()? {
+        let path = if kind == "log" {
+            (!name.is_empty()
+                && name
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"-_".contains(&b)))
+            .then(|| {
+                store
+                    .company_dir(company)
+                    .join("runs")
+                    .join(format!("{name}.ndjson"))
+            })
+        } else {
+            zerohead_core::parse_enum(&kind).and_then(|k| stored_path(&dir, k, &name))
+        };
+        if let Some(path) = path
+            && std::fs::remove_file(path)
+                .err()
+                .is_none_or(|e| e.kind() == std::io::ErrorKind::NotFound)
+        {
+            db.removed_chat_file(&kind, &name)?;
+        } else {
+            done = false;
+        }
+    }
+    Ok(done)
 }

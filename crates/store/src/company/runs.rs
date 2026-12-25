@@ -347,7 +347,7 @@ impl CompanyDb {
         target: Option<&RunTargetInfo>,
     ) -> Result<Option<Run>> {
         Ok(self
-            .admit(wakeup, target, false, None)?
+            .admit(wakeup, target, false, None, None)?
             .map(|admitted| admitted.run))
     }
 
@@ -360,7 +360,7 @@ impl CompanyDb {
         target: &RunTargetInfo,
         admission: &Admission<'_>,
     ) -> Result<Option<Admitted>> {
-        self.admit(wakeup, Some(target), false, Some(admission))
+        self.admit(wakeup, Some(target), false, Some(admission), None)
     }
 
     /// As [`Self::admit_run`], for the last run of a start ([`Self::ready_final_answers`]). It may
@@ -371,7 +371,7 @@ impl CompanyDb {
         target: &RunTargetInfo,
         admission: &Admission<'_>,
     ) -> Result<Option<Admitted>> {
-        self.admit(wakeup, Some(target), true, Some(admission))
+        self.admit(wakeup, Some(target), true, Some(admission), None)
     }
 
     /// Results that returned to the conversation the owner wrote in, when their start has one run
@@ -388,8 +388,27 @@ impl CompanyDb {
     /// The same without a clock or a target, for tests.
     pub fn claim_final_answer(&self, wakeup: &Wakeup) -> Result<Option<Run>> {
         Ok(self
-            .admit(wakeup, None, true, None)?
+            .admit(wakeup, None, true, None, None)?
             .map(|admitted| admitted.run))
+    }
+
+    /// Reject a stale tool selection, including a fallback selected for the previous tool.
+    pub fn admit_chat(
+        &self,
+        wakeup: &Wakeup,
+        target: &RunTargetInfo,
+        admission: &Admission<'_>,
+        final_answer: bool,
+        tool: AdapterKind,
+        task: &zerohead_core::Task,
+    ) -> Result<Option<Admitted>> {
+        self.admit(
+            wakeup,
+            Some(target),
+            final_answer,
+            Some(admission),
+            Some((tool, task)),
+        )
     }
 
     fn admit(
@@ -398,6 +417,7 @@ impl CompanyDb {
         target: Option<&RunTargetInfo>,
         final_answer: bool,
         admission: Option<&Admission<'_>>,
+        chat: Option<(AdapterKind, &zerohead_core::Task)>,
     ) -> Result<Option<Admitted>> {
         let run_id = RunId::new();
         let now = now_ms();
@@ -412,6 +432,25 @@ impl CompanyDb {
                 AND (t.assignee_agent_id=a.id OR (t.assignee_team_id IS NOT NULL AND t.asked_agent_id=a.id))))",
             [wid],wakeup_from_row,
         ).optional()?;
+        if let Some((tool, task)) = chat {
+            // Without a row it is an old conversation with a script or a web service.
+            let options = super::bot_chats::chat_opt(&tx, &task.id)?;
+            if options
+                .as_ref()
+                .is_some_and(|chat| chat.deleted_at.is_some())
+            {
+                return Ok(None);
+            }
+            let agent = super::get_working_agent_in(&tx, &wakeup.agent_id)?;
+            let fresh = super::tasks::get_task(&tx, &task.id)?;
+            let own = options.and_then(|chat| chat.adapter_override);
+            if own.unwrap_or(agent.adapter) != tool
+                || task.model_override != fresh.model_override
+                || task.effort_override != fresh.effort_override
+            {
+                return Ok(None);
+            }
+        }
         if current.as_ref() != Some(wakeup) {
             return Ok(None);
         }

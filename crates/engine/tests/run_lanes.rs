@@ -1456,3 +1456,50 @@ async fn another_model_takes_over_in_the_same_lane() {
     assert!(f.run_of(&task.id).is_some());
     f.stop_all().await;
 }
+
+#[tokio::test]
+async fn a_chats_tool_and_permission_do_not_change_the_bots_work_lane() {
+    let f = fixture(|_| {});
+    let bot = f.bot("Ada");
+    let chat = f.main(&bot);
+    f.engine
+        .set_chat_options(&zerohead_core::BotChatsOptionsParams {
+            company_id: f.company.id.clone(),
+            task_id: chat.task_id.clone(),
+            adapter_override: Some(Some(AdapterKind::Codex)),
+            answer_only: Some(true),
+        })
+        .unwrap();
+    let task = f.task("Work", &bot, None);
+    f.say(&chat);
+    f.tick().await;
+    let work = f.run_of(&task.id).unwrap();
+    let reply = f.run_of(&chat.task_id).unwrap();
+    {
+        let going = f.stage.going.lock().unwrap();
+        for (run, tool, policy) in [
+            (
+                &work,
+                AdapterKind::ClaudeCode,
+                zerohead_runner::RunPolicy::Normal,
+            ),
+            (
+                &reply,
+                AdapterKind::Codex,
+                zerohead_runner::RunPolicy::AnswerOnly,
+            ),
+        ] {
+            let (spec, _) = going
+                .iter()
+                .find(|(spec, _)| spec.run_id == run.id.as_str())
+                .unwrap();
+            assert_eq!((spec.adapter, spec.policy), (tool, policy));
+            assert_eq!(
+                f.db.answer_only(&run.id).unwrap(),
+                policy == zerohead_runner::RunPolicy::AnswerOnly
+            );
+        }
+    }
+    f.end(&reply.id, RunOutcome::Succeeded).await;
+    f.end(&work.id, RunOutcome::Succeeded).await;
+}

@@ -176,6 +176,26 @@ async fn private_inspection_review_and_promotion() {
     }
     c.fails("operator.ask", json!({"session_id":s,"prompt":"again"}))
         .await;
+    let bot = c
+        .ok(
+            "agents.create",
+            json!({"company_id":id,"name":"Ada","title":"Helper","adapter":"pi"}),
+        )
+        .await["agent"]["id"]
+        .clone();
+    c.ok(
+        "bot_chats.settings",
+        json!({"company_id":id,"agent_id":bot,"lead":true}),
+    )
+    .await;
+    let as_thread = json!({"company_id":id,"session_id":s,"with_bot":true});
+    let thread = c.ok("operator.promote", as_thread.clone()).await;
+    assert_eq!(thread["chat"]["agent_id"], bot);
+    assert_eq!(thread["chat"]["is_main"], false);
+    assert_eq!(
+        c.ok("operator.promote", as_thread).await["chat"]["task_id"],
+        thread["chat"]["task_id"]
+    );
     let chat = c.ok("operator.promote", promote.clone()).await;
     assert_eq!(chat["company_id"], id);
     assert_eq!(c.ok("operator.promote", promote).await, chat);

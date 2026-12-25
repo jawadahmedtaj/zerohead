@@ -66,6 +66,7 @@ the text first. After approval, send it with approval_run.
 
 /// What a run of a conversation says in its prompt besides the agent's own settings.
 pub(crate) struct Conversation<'a> {
+    pub answer_only: bool,
     pub agent: &'a Agent,
     pub read: &'a ChatForRun,
     /// The last run of its start: it answers and starts nothing.
@@ -330,12 +331,19 @@ impl Conversation<'_> {
         } else {
             prompt::TWO_MEMORIES
         };
-        prompt::how_to_chat(&mut prompt, whose, more, agent.adapter != AdapterKind::Http);
-        if self.connectors {
-            prompt.push_str(prompt::CONNECTORS_NOTE);
-        }
-        if agent.browser_enabled {
-            prompt.push_str(prompt::MANAGED_BROWSER_NOTE);
+        if self.answer_only {
+            if !self.files.is_empty() {
+                prompt.push_str("\nRead only the attached files using message_file in the order shown, starting at 1.\n");
+            }
+            prompt.push_str("\nAnswer only. You can read your memory, allowed company memory and files sent with this message. Do not act, change anything or start work.\n");
+        } else {
+            prompt::how_to_chat(&mut prompt, whose, more, agent.adapter != AdapterKind::Http);
+            if self.connectors {
+                prompt.push_str(prompt::CONNECTORS_NOTE);
+            }
+            if agent.browser_enabled {
+                prompt.push_str(prompt::MANAGED_BROWSER_NOTE);
+            }
         }
         match self.memory {
             Some(memory) if kept.memory => prompt::memory_section(&mut prompt, memory),
@@ -352,7 +360,7 @@ impl Conversation<'_> {
             None => {}
         }
         prompt::thread_notes_section(&mut prompt, self.notes);
-        if kept.lists {
+        if kept.lists && !self.answer_only {
             self.lists(&mut prompt);
         }
 
@@ -503,8 +511,12 @@ fn start_section(prompt: &mut String, db: &CompanyDb, start: &ChatStart) {
                      wrote it or changed it himself.",
                     until(*at)
                 ),
-                _ => format!(
+                ContextSource::Summary if at.is_some() => format!(
                     "The quoted text is a short summary of your main chat{}.",
+                    until(*at)
+                ),
+                _ => format!(
+                    "The quoted text is context from an earlier conversation{}.",
                     until(*at)
                 ),
             },
@@ -529,19 +541,22 @@ pub(crate) fn fits(adapter: AdapterKind, prompt: &str) -> bool {
 }
 
 /// What chooses the pages from memory: the owner's newest words, or what came in for this run.
-pub(crate) fn what_was_said(read: &ChatForRun) -> String {
+pub(crate) fn what_was_said(read: &ChatForRun) -> (String, String) {
     let words = |lines: &mut dyn Iterator<Item = &ChatLine>| {
         lines
             .map(|line| line.text.trim())
             .collect::<Vec<_>>()
             .join("\n")
     };
-    let mut said = words(&mut read.inputs.iter().rev());
-    if said.is_empty() {
-        let owner = |line: &&ChatLine| line.entry.kind == BotEntryKind::Owner;
-        said = words(&mut read.older.iter().rev().filter(owner).take(1));
-    }
-    truncate_chars(&said, QUERY_CHARS)
+    let owner =
+        |line: &&ChatLine| line.entry.kind == BotEntryKind::Owner && !line.text.trim().is_empty();
+    let newest = words(&mut read.inputs.iter().rev().filter(owner));
+    let recent = words(&mut read.older.iter().rev().filter(owner).take(3));
+    let first = if newest.is_empty() { &recent } else { &newest };
+    (
+        truncate_chars(first, QUERY_CHARS),
+        truncate_chars(&recent, QUERY_CHARS),
+    )
 }
 
 /// What the owner wrote for this run, to find the threads he names.

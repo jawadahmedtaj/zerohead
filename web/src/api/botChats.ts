@@ -10,6 +10,7 @@ import type {
   BotChatsClearParams,
   BotChatsMakeTaskParams,
   BotChatsOptionsParams,
+  OperatorPromoteParams,
   RunId,
   BotChatsContinueAsWorkParams,
   BotChatsCreateThreadParams,
@@ -119,7 +120,7 @@ export function joinPages(known: BotEntriesPage | undefined, page: BotEntriesPag
   const last = page.entries.at(-1);
   const from = known?.entries[0];
   const to = known?.entries.at(-1);
-  if (!known || !from || !to || !first || !last || first.seq > to.seq + 1 || last.seq < from.seq - 1) return page;
+  if (!known || !from || !to || !first || !last || (!page.has_before && first.kind === "reset") || first.seq > to.seq + 1 || last.seq < from.seq - 1) return page;
   const newer = page.revision >= known.revision ? page : known;
   return {
     chat: newer.chat,
@@ -137,7 +138,7 @@ async function readNewest(client: Client, queryClient: QueryClient, companyId: C
   let page = await client.rpc("bot_chats.entries", { ...params, limit: PAGE });
   const known = queryClient.getQueryData<BotEntriesPage>(key);
   const to = known?.entries.at(-1);
-  if (!known || !to) return page;
+  if (!known || !to || (!page.has_before && page.entries[0]?.kind === "reset")) return page;
   if (known.has_after) {
     const overlap = page.entries.filter((entry) => entry.seq <= to.seq);
     return { ...known, chat: page.chat, revision: page.revision, entries: mergeEntries(known.entries, overlap) };
@@ -583,6 +584,20 @@ export function useChatOptions() {
   );
 }
 
+/** Continue the operator discussion in a bot thread without starting a run. */
+export function usePromoteToBot() {
+  const { connection } = useApi();
+  return useChatCall(
+    async (client, params: Omit<OperatorPromoteParams, "with_bot">) => {
+      if (!hasChatParity(connection.server)) throw new Error("Update zerohead to continue in Chats.");
+      const result = await client.rpc("operator.promote", { ...params, with_bot: true });
+      if (!("chat" in result)) throw new Error("This computer could not open a bot thread.");
+      return result;
+    },
+    (result) => result.chat,
+  );
+}
+
 export function useClearChat() {
   const { client } = useApi();
   const cache = useQueryClient();
@@ -626,7 +641,15 @@ export function useLiveReply(companyId: CompanyId, taskId: TaskId, runId?: RunId
           const part = await client.rpc("bot_chats.live", {
             company_id: companyId, task_id: taskId, run_id: id, offset,
           });
-          if (closed || part.seq <= offset) break;
+          if (closed) break;
+          // A delta may have arrived while the server's empty first answer was in flight.
+          if (part.seq <= offset) {
+            if (wanted > offset) {
+              wanted = 0;
+              continue;
+            }
+            break;
+          }
           offset = part.seq;
           text += part.text;
           show({ runId: id, text });
@@ -642,7 +665,7 @@ export function useLiveReply(companyId: CompanyId, taskId: TaskId, runId?: RunId
       if (frame.company_id !== companyId || frame.event !== "bot_chat.delta") return;
       const d = frame.data;
       if (d.task_id !== taskId || d.run_id !== runId || d.seq <= offset) return;
-      wanted = d.seq;
+      wanted = Math.max(wanted, d.seq);
       if (reading || offset + new TextEncoder().encode(d.text).length !== d.seq) {
         void read(runId);
         return;
