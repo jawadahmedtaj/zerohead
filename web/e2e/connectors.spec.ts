@@ -330,7 +330,8 @@ for (const vp of VIEWPORTS) {
       await assertScreenLayout(page, `${vp.name}-connector-remove`, vp);
       await saveScreenshot(page, `${vp.name}-connector-remove-light.png`);
       await confirm.getByRole("button", { name: "Remove it" }).click();
-      await expect(page.getByText("No connectors yet")).toBeVisible();
+      await expect(page.getByRole("list", { name: "Apps to connect" })).toBeVisible();
+      await expect(page.getByRole("list", { name: "Connected apps" })).toHaveCount(0);
 
       // No secret anywhere: not in the page, not in storage, and not in one message the server
       // sent this app.
