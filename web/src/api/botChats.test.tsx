@@ -82,9 +82,9 @@ async function show(serverApiLevel: number) {
   const state = { unread: 0, last: 1, model: "sonnet" };
   const rows = () =>
     [
-      { agent_id: ADA.id, name: "Ada", unread: state.unread },
-      { agent_id: "bo", name: "Bo", unread: 0 },
-    ] as BotRow[];
+      { agent_id: ADA.id, name: "Ada", unread: state.unread, threads: [] },
+      { agent_id: "bo", name: "Bo", unread: 0, threads: [] },
+    ] as unknown as BotRow[];
   const shown = await renderInShell({
     entry: "/probe",
     routes: [{ path: "probe", element: <Probe /> }],

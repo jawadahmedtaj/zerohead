@@ -449,14 +449,13 @@ export function AgentDetailPage() {
             ) : (
             <div className="top-acts">
               {talks ? (
-                <Link to={chatPath({ agentId: agent.id })} className="btn" data-testid="talk-to">
+                <Link
+                  to={chatPath({ agentId: agent.id })}
+                  className="btn"
+                  aria-label={bot?.unread ? `Talk to ${agent.name}, ${countWords(bot.unread)} new` : undefined}
+                >
                   Talk to {agent.name}
-                  {bot && bot.unread > 0 ? (
-                    <>
-                      <span className="view-unread" aria-hidden="true">{countWords(bot.unread)}</span>
-                      <span className="sr-only">, {bot.unread} new</span>
-                    </>
-                  ) : null}
+                  {bot?.unread ? <span className="view-unread">{countWords(bot.unread)}</span> : null}
                 </Link>
               ) : null}
               <button

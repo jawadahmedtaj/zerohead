@@ -1,5 +1,7 @@
+import { useQueryClient } from "@tanstack/react-query";
 import { useEffect, useId, useRef, useState, type FormEvent } from "react";
 import { Link, useNavigate } from "react-router";
+import { queryKeys } from "../api/events";
 import { useCreateAgent, useCreateCompany, useHarnesses } from "../api/hooks";
 import { useApi } from "../api/provider";
 import type { CompanyId } from "../api/types";
@@ -21,6 +23,7 @@ import { Button, Field, Input, Textarea } from "./ui";
 export function FirstStartForm() {
   const id = useId();
   const navigate = useNavigate();
+  const queryClient = useQueryClient();
   const { client, activeRemoteId, setActiveCompanyId } = useApi();
   const start = useFirstStart();
   const harnesses = useHarnesses();
@@ -46,7 +49,11 @@ export function FirstStartForm() {
     // Asked each time: the answer of an earlier press may have been lost after the company was made.
     const { companies } = await client.rpc("companies.list");
     const known = companies.find((one) => one.id === start.company_id) ?? (start.tried ? companies.find((one) => one.name === start.tried) : undefined);
-    if (known) return known.id;
+    if (known) {
+      // The app's own list may not have heard of it either.
+      queryClient.setQueryData(queryKeys.companies(), companies);
+      return known.id;
+    }
     changeFirstStart({ tried: name, company_id: undefined });
     return (await createCompany.mutateAsync({ name })).id;
   }

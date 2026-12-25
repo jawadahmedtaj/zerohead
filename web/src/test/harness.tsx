@@ -242,6 +242,8 @@ export async function renderInShell(options: {
   /** The computer's `api_level` in its answer to `auth.login` (default: 7; 8 has `update.*`). */
   serverApiLevel?: number;
   companies?: Company[];
+  /** The whole tree of routes in place of the shell with `routes`: `appRoutes` for the app itself. */
+  root?: RouteObject[];
 }) {
   window.localStorage.setItem("zerohead.device_token", "tok-1");
   const companies = options.companies ?? [COMPANY];
@@ -293,7 +295,7 @@ export async function renderInShell(options: {
     defaultOptions: { queries: { retry: false, staleTime: 30_000 } },
   });
   const router = createMemoryRouter(
-    [{ element: <AppShell companies={companies} />, children: options.routes }],
+    options.root ?? [{ element: <AppShell companies={companies} />, children: options.routes }],
     { initialEntries: [options.entry] },
   );
 

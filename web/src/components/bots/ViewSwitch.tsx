@@ -26,17 +26,13 @@ export function ViewSwitch({
           key={item.view}
           type="button"
           aria-pressed={item.view === view}
+          aria-label={item.view === "chats" && unread > 0 ? `Chats, ${countWords(unread)} with something new` : undefined}
           onClick={() => {
             if (item.view !== view) onView(item.view);
           }}
         >
           {item.label}
-          {item.view === "chats" && unread > 0 ? (
-            <>
-              <span className="view-unread" aria-hidden="true">{countWords(unread)}</span>
-              <span className="sr-only">{`, ${unread} with something new`}</span>
-            </>
-          ) : null}
+          {item.view === "chats" && unread > 0 ? <span className="view-unread">{countWords(unread)}</span> : null}
         </button>
       ))}
     </div>
