@@ -115,7 +115,7 @@ describe("entries", () => {
     for (const words of [
       "Older messages summarised",
       "Fresh start. Ada no longer uses the messages above.",
-      "You stopped this reply.",
+      "This reply was stopped.",
       "This reply failed: Claude Code lost its connection",
       "From Ada’s main chat · 9:00",
       "This chat has cost $0.24 so far.",

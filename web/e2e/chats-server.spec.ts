@@ -251,7 +251,9 @@ test("the first start, files, questions, two windows and a restart with a real s
     await expect(said(page, HELLO)).toHaveCount(1);
     await page.goto(`${server.baseUrl}/chats`);
     await expect(rail.getByRole("link", { name: /^Cy/ })).toBeVisible();
-    await expect(rail.getByRole("link", { name: /^(Pat|Old)/ })).toHaveCount(0);
+    // With something said in it, an archived one stays at the end of the list. A program is never in it.
+    await expect(rail.getByRole("link", { name: /^Old, Archived/ })).toBeVisible();
+    await expect(rail.getByRole("link", { name: /^Pat/ })).toHaveCount(0);
     await page.goto(`${server.baseUrl}/agents/${pat}`);
     await expect(page.getByRole("heading", { name: "Pat", level: 1 })).toBeVisible();
     await expect(page.getByRole("link", { name: "Talk to Pat" })).toHaveCount(0);
@@ -292,7 +294,7 @@ test("the first start, files, questions, two windows and a restart with a real s
     await expect.poll(() => runs(sol)).toEqual(["succeeded"]);
     await rpc(page, "agents.update", { company_id, agent_id: sol, adapter_config: { command: FAKE_AGENT_BIN, env: { ZEROHEAD_FAKE_SCENARIO: "text_only" } } });
     await request.getByRole("button", { name: /^Approve/ }).click();
-    await page.getByRole("dialog").getByRole("button", { name: /^Approve/ }).last().click();
+    await page.getByRole("dialog").getByRole("button", { name: "Confirm approval" }).click();
     await expect(request.getByRole("button", { name: /^Approve/ })).toHaveCount(0);
     await expect.poll(() => runs(sol)).toEqual(["succeeded", "succeeded"]);
 
@@ -308,7 +310,8 @@ test("the first start, files, questions, two windows and a restart with a real s
     await expect(mine(page, "Written in the second")).toHaveCount(1);
     await expect.poll(() => runs(sol)).toEqual(Array(4).fill("succeeded"));
     const lines = (at: Page) => pane(at).locator("[data-seq]").evaluateAll((els) => els.map((el) => (el as HTMLElement).dataset.seq));
-    await expect.poll(async () => (await lines(page)).join()).toBe((await lines(second)).join());
+    await expect.poll(async () => (await lines(second)).join()).toBe("1,2,3,4,5,6,7,8");
+    expect((await lines(page)).join()).toBe("1,2,3,4,5,6,7,8");
     await second.close();
 
     // ---- The server starts again in the middle of a reply: it says so, and answers once asked again ----
@@ -323,10 +326,12 @@ test("the first start, files, questions, two windows and a restart with a real s
     await expect(again).toHaveCount(1, { timeout: 60_000 });
     await expect(mine(page, "Take your time")).toHaveCount(1);
     await expect(page.locator(".chat-status").getByRole("button", { name: "Stop" })).toHaveCount(0);
-    expect((await runs(sol))[0], "nothing answers by itself").toBe("failed");
+    await expect(pane(page).getByText("This reply was stopped.")).toBeVisible();
+    await page.waitForTimeout(1_000);
+    expect((await runs(sol))[0], "nothing answers by itself").toBe("cancelled");
     await rpc(page, "agents.update", { company_id, agent_id: sol, adapter_config: { command: FAKE_AGENT_BIN, env: { ZEROHEAD_FAKE_SCENARIO: "text_only" } } });
     await again.click();
-    await expect.poll(async () => (await runs(sol)).slice(0, 2)).toEqual(["succeeded", "failed"]);
+    await expect.poll(async () => (await runs(sol)).slice(0, 2)).toEqual(["succeeded", "cancelled"]);
     await expect(mine(page, "Take your time")).toHaveCount(1);
 
     // ---- To Workspace and back, with the count of what he has not read ----
