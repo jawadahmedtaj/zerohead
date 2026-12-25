@@ -733,7 +733,9 @@ async fn a_thread_has_a_start_a_name_and_an_end() {
     w.answer(reply, Ok("Cake for 20")).await;
     let ask = json!({"task_id": thread, "summary_id": failed["id"]});
     let asked = w.ok("bot_chats.ask_summary", ask.clone()).await;
-    assert_eq!(asked["chat"]["start"]["summary"]["state"], "waiting");
+    // The scheduler may have taken it before the answer was read.
+    let state = asked["chat"]["start"]["summary"]["state"].as_str().unwrap();
+    assert!(["waiting", "running"].contains(&state), "{state}");
     let elsewhere = json!({"task_id": main, "summary_id": failed["id"]});
     assert_eq!(
         w.fails("bot_chats.ask_summary", elsewhere).await,

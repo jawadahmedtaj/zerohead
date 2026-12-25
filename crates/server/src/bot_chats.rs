@@ -605,7 +605,6 @@ pub(crate) fn say(state: &AppState, said: Said<'_>) -> Outcome<SentToChat> {
         return Ok(state.engine.send_to_chat(said.company_id, &send)?);
     }
     let company = said.company_id;
-    let invocation;
     if let Some(command) = crate::slash::chat_command(said.body) {
         if !said.uploads.is_empty() {
             return Err(
@@ -621,7 +620,7 @@ pub(crate) fn say(state: &AppState, said: Said<'_>) -> Outcome<SentToChat> {
             }
         });
     }
-    match resolve_comment_slash(
+    let invocation = match resolve_comment_slash(
         state,
         SlashSurface::Assistants,
         company,
@@ -630,7 +629,7 @@ pub(crate) fn say(state: &AppState, said: Said<'_>) -> Outcome<SentToChat> {
         said.body,
         said.remote,
     )? {
-        CommentSlash::Send(found) => invocation = found,
+        CommentSlash::Send(found) => found,
         CommentSlash::ControlNotice { notice } => {
             if !said.uploads.is_empty() {
                 return Err(
@@ -639,7 +638,7 @@ pub(crate) fn say(state: &AppState, said: Said<'_>) -> Outcome<SentToChat> {
             }
             return Ok(state.engine.answer_chat_command(company, &send, &notice)?);
         }
-    }
+    };
     let agent = db.get_agent(&chat.agent_id)?;
     if let Some(problem) = state.engine.too_long_for(&agent, said.body) {
         return Err(RpcError::invalid(problem).into());
