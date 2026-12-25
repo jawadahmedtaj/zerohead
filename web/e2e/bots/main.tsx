@@ -24,12 +24,14 @@ import {
 import { HITS } from "../../src/test/botChat";
 import "../../src/styles/app.css";
 import { TestChat } from "./chat";
+import { TestHandoffs } from "./handoffs";
 import "./page.css";
 
 /*
  * The parts of Chats with made-up data, for the browser test and for looking at them. The address
  * says what to show: ?scene=list | many | empty | loading | failed, and &panel, &sheet=tools | none |
- * failed | loading, and &state= the agents' state. &chat= opens a chat beside the list (chat.tsx). It is not part of the app.
+ * failed | loading, and &state= the agents' state. &chat= opens a chat beside the list (chat.tsx),
+ * &handoffs= bots that ask each other (handoffs.tsx). It is not part of the app.
  */
 
 const nonce = document.querySelector('meta[name="csp-nonce"]')?.getAttribute("content");
@@ -59,7 +61,7 @@ function Page() {
   const tools = params.get("sheet");
   const hits = params.get("hits");
   return (
-    <main className="page" data-panel={panel || undefined} data-chat={params.get("chat") || undefined}>
+    <main className="page" data-panel={panel || undefined} data-chat={params.get("chat") || params.get("handoffs") || undefined}>
       <BotRail
         bots={scene === "list" || many ? bots : []}
         state={scene === "loading" || scene === "failed" ? scene : undefined}
@@ -90,7 +92,9 @@ function Page() {
         openThreads={open}
         onToggleThreads={(id) => setOpen(open.includes(id) ? open.filter((x) => x !== id) : [...open, id])}
       />
-      {params.has("chat") ? (
+      {params.has("handoffs") ? (
+        <TestHandoffs />
+      ) : params.has("chat") ? (
         <TestChat panel={panel} onPanel={() => setPanel(!panel)} />
       ) : (
         <section className="page-chat">

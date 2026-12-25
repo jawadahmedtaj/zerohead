@@ -76,7 +76,7 @@ export function WorkDetail(props: WorkDetailProps) {
   );
 }
 
-function Detail({ view, now, onAct, link, needs, resultFiles, task, base = "/memory" }: WorkDetailProps & { view: AskedView }) {
+function Detail({ view, now, onAct, link, needs, resultFiles, task, base = "/memory" }: Omit<WorkDetailProps, "view"> & { view: AskedView }) {
   const { asker, bot, above, files, story, result } = view;
   const line = askedLine(view, asker, now);
   const cost = detailCost(view, line.live);

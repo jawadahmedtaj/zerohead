@@ -60,7 +60,8 @@ export function HandoffsCard({ settings, onRetry, nameOf, held = 0, onMode, onPa
   // `busy` arrives a render late, and one press sends one change.
   const going = useRef(false);
   const heading = useRef<HTMLHeadingElement>(null);
-  const gone = useRef(false);
+  /** How many pairs there were before one was removed. */
+  const before = useRef(0);
 
   async function send(what: "mode" | "paused", work: () => Promise<unknown>) {
     if (going.current) return;
@@ -84,11 +85,11 @@ export function HandoffsCard({ settings, onRetry, nameOf, held = 0, onMode, onPa
   // The button that opened the question goes with its line, so the focus goes to the list's name.
   const pairs = ready?.pairs.length;
   useEffect(() => {
-    if (!gone.current || removing) return;
+    if (removing || pairs === undefined || pairs >= before.current) return;
+    before.current = 0;
+    // After the dialog has given the focus back to a button that may be gone.
     const timer = setTimeout(() => {
-      if (document.activeElement !== document.body) return;
-      gone.current = false;
-      heading.current?.focus({ preventScroll: true });
+      if (document.activeElement === document.body) heading.current?.focus({ preventScroll: true });
     });
     return () => clearTimeout(timer);
   }, [pairs, removing]);
@@ -189,10 +190,13 @@ export function HandoffsCard({ settings, onRetry, nameOf, held = 0, onMode, onPa
         body={`${removed?.from ?? ""} may no longer ask ${removed?.to ?? ""} by itself. Work that was started already goes on.`}
         action="Remove"
         calm
-        onClose={() => setRemoving(null)}
+        onClose={() => {
+          before.current = 0;
+          setRemoving(null);
+        }}
         onConfirm={async () => {
+          before.current = pairs ?? 0;
           await onRemove(removing!);
-          gone.current = true;
           setRemoving(null);
         }}
       />

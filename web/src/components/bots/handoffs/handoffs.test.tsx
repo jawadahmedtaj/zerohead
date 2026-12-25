@@ -340,7 +340,8 @@ describe("the limit and Stop", () => {
     await userEvent.dblClick(screen.getByRole("button", { name: "Continue" }));
     expect(onContinue).toHaveBeenCalledTimes(1);
     call.resolve();
-    expect(await screen.findByText("You let the work go on, up to 12 more times.")).toHaveFocus();
+    const said = await screen.findByText("You let the work go on, up to 12 more times.");
+    await waitFor(() => expect(said).toHaveFocus());
   });
 
   it("says that it was continued elsewhere, or that it is over", () => {
