@@ -787,3 +787,94 @@ fn the_chosen_card_and_files_open_without_acting_on_a_held_key() {
     press(&mut app, KeyCode::Esc);
     assert!(!app.attachments_overlay.open);
 }
+
+fn history() -> AppState {
+    let mut app = app();
+    app.api_level = CHAT_PARITY_API_LEVEL;
+    assert!(!app.visible_more_screens().contains(&Screen::StandaloneChat));
+    key(&mut app, 'H');
+    assert_eq!(app.screen, Screen::Home);
+    assert_eq!(app.standalone_chat.ensure_loaded(app.api_level), vec![crate::standalone_chat::StandaloneChatCall::List { include_archived: true }]);
+    let list = serde_json::from_value(json!({"chats":[
+        {"id":"first","title":"Books","adapter":"pi","created_at":1,"updated_at":1,"last_message_at":1,"is_running":false},
+        {"id":"old","title":"Trip","last_preview":"North","adapter":"codex","model":"hidden-model","archived_at":2,"created_at":1,"updated_at":2,"last_message_at":1,"is_running":false}
+    ]})).unwrap();
+    app.apply_action_result(ActionResult::StandaloneChat(Box::new(crate::standalone_chat::StandaloneChatResult::Listed(Ok(list)))));
+    key(&mut app, 'm');
+    assert!(see(&app).contains("H Old chats"));
+    key(&mut app, 'H');
+    assert!(see(&app).contains("Books"));
+    key(&mut app, '/');
+    write(&mut app, "north");
+    enter(&mut app);
+    assert!(!see(&app).contains("Books"));
+    assert!(see(&app).contains("Archived · Trip"));
+    app
+}
+
+#[test]
+fn history_reads_cards_and_files_then_opens_a_thread_without_sending() {
+    use crate::standalone_chat::StandaloneChatCall;
+    let mut app = history();
+    let KeyAction::Calls(calls) = app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE)) else { panic!("expected history calls") };
+    assert!(matches!(&calls[..], [
+        Call::StandaloneChat(StandaloneChatCall::Get {chat_id,..}),
+        Call::StandaloneChat(StandaloneChatCall::LoadAttachments {..}),
+        Call::StandaloneChat(StandaloneChatCall::LoadUiBlocks {..}),
+    ] if chat_id.as_str() == "old"));
+    app.standalone_chat.messages = serde_json::from_value(json!([{
+        "id":"reply","chat_id":"old","role":"assistant","content":"Go north","status":"complete","created_at":1
+    }])).unwrap();
+    app.standalone_chat.ui_blocks = serde_json::from_value(json!([{
+        "id":"card","chat_id":"old","turn_id":"reply","kind":"checklist_card","status":"active","created_at":1,
+        "payload":{"kind":"checklist_card","title":"Packing","items":[{"label":"Hat","checked":false}],"interactive":true}
+    }])).unwrap();
+    app.standalone_chat.attachments = serde_json::from_value(json!([{
+        "id":"map","chat_id":"old","message_id":"reply","kind":"image","title":"Route map","created_at":1
+    }])).unwrap();
+    let text = see(&app);
+    for word in ["Go north","Packing","Hat","Route map","Continue with a bot"] {
+        assert!(text.contains(word),"{word}: {text}");
+    }
+    for word in ["hidden-model","Press `u`","m Msg"] { assert!(!text.contains(word)); }
+    key(&mut app,'u');
+    assert!(!app.ui_blocks_overlay.open);
+    key(&mut app,'v');
+    assert!(app.attachments_overlay.open);
+    press(&mut app,KeyCode::Esc);
+    assert_eq!(key(&mut app,'b'), [Ask::List(None)]);
+    answer(&mut app,Ask::List(None),Ok(list(ada())));
+    assert!(see(&app).contains("Ada"));
+    key(&mut app,'j');
+    let asks = enter(&mut app);
+    assert!(matches!(&asks[..], [Ask::NewThread {agent, from:ThreadFrom::OldChat{chat_id}, ..}] if agent.as_str()=="ada" && chat_id.as_str()=="old"));
+    assert_eq!(app.screen,Screen::Chats);
+    let made = serde_json::from_value(chat("new",false,0,json!({}))).unwrap();
+    assert_eq!(answer(&mut app,asks[0].clone(),Ok(Got::Chat(Box::new(made)))),[]);
+    assert_eq!(app.chats.active_task().unwrap().as_str(),"new");
+    assert!(app.chats.writing);
+}
+
+#[test]
+fn history_delete_defaults_to_go_back_and_stays_bound_to_the_filtered_chat() {
+    let mut app = history();
+    key(&mut app,'d');
+    assert!(see(&app).contains("▸ [ Go back ]"));
+    assert_eq!(app.handle_key(KeyEvent::new(KeyCode::Enter,KeyModifiers::NONE)),KeyAction::None);
+    assert_eq!(app.standalone_chat.chats.len(),2);
+    key(&mut app,'d');
+    tab(&mut app,1);
+    assert_eq!(app.handle_key(KeyEvent::new(KeyCode::Enter,KeyModifiers::NONE)),KeyAction::Calls(vec![
+        Call::StandaloneChat(crate::standalone_chat::StandaloneChatCall::Delete { chat_id:"old".into() })
+    ]));
+}
+
+#[test]
+fn history_keeps_the_old_writer_only_below_parity() {
+    let mut app = app();
+    app.api_level = CHAT_PARITY_API_LEVEL-1;
+    key(&mut app,'H');
+    assert!(see(&app).contains("n New"));
+    key(&mut app,'n');
+    assert!(app.standalone_chat.is_capturing_text());
+}

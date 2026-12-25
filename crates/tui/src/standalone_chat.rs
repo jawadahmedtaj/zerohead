@@ -79,6 +79,7 @@ pub enum StandaloneChatView {
 
 #[derive(Debug, Clone, Default)]
 pub struct StandaloneChatState {
+    pub(crate) history: crate::old_chats::History,
     pub loaded: bool,
     pub loading: bool,
     pub include_archived: bool,
@@ -403,13 +404,14 @@ impl StandaloneChatState {
     }
 
     pub fn is_capturing_text(&self) -> bool {
-        matches!(self.view, StandaloneChatView::Compose { .. })
+        self.history.modal() || matches!(self.view, StandaloneChatView::Compose { .. })
     }
 
     pub fn ensure_loaded(&mut self, api_level: u32) -> Vec<StandaloneChatCall> {
         if api_level < STANDALONE_CHAT_API_LEVEL || self.loaded || self.loading {
             return Vec::new();
         }
+        self.include_archived |= api_level >= zerohead_core::CHAT_PARITY_API_LEVEL;
         self.loading = true;
         vec![StandaloneChatCall::List {
             include_archived: self.include_archived,
@@ -418,6 +420,7 @@ impl StandaloneChatState {
 
     /// Calls to issue after a WebSocket reconnect while the user is on the Standalone Chat screen.
     pub fn reload_calls(&mut self, api_level: u32) -> Vec<StandaloneChatCall> {
+        self.include_archived |= api_level >= zerohead_core::CHAT_PARITY_API_LEVEL;
         self.loading = true;
         let mut calls = vec![StandaloneChatCall::List {
             include_archived: self.include_archived,
@@ -451,6 +454,9 @@ impl StandaloneChatState {
                 self.loading = false;
                 self.error = None;
                 self.chats = res.chats;
+                if self.include_archived && self.active_chat.as_ref().is_some_and(|active| !self.chats.iter().any(|c| c.id == active.id)) {
+                    self.close_chat();
+                }
                 if self.selected >= self.chats.len() {
                     self.selected = self.chats.len().saturating_sub(1);
                 }
@@ -622,15 +628,12 @@ impl StandaloneChatState {
                     if self.selected >= self.chats.len() {
                         self.selected = self.chats.len().saturating_sub(1);
                     }
+                    self.history.deleted(&chat_id);
                     if self.active_chat.as_ref().is_some_and(|c| c.id == chat_id) {
-                        self.bump_nav_gen();
-                        self.active_chat = None;
-                        self.messages.clear();
-                        self.attachments.clear();
-                        self.ui_blocks.clear();
-                        self.has_more = false;
+                        self.close_chat();
+                    } else if self.active_chat.is_none() {
+                        self.view = StandaloneChatView::List;
                     }
-                    self.view = StandaloneChatView::List;
                 }
                 Err(err) => {
                     self.error = Some(err);
@@ -657,6 +660,17 @@ impl StandaloneChatState {
             }
         }
         Vec::new()
+    }
+
+    fn close_chat(&mut self) {
+        self.bump_nav_gen();
+        self.active_chat = None;
+        self.messages.clear();
+        self.attachments.clear();
+        self.ui_blocks.clear();
+        self.has_more = false;
+        self.view = StandaloneChatView::List;
+        self.history.close();
     }
 
     pub fn apply_install_event(&mut self, event: &InstallEvent) {
@@ -698,14 +712,9 @@ impl StandaloneChatState {
                 if self.selected >= self.chats.len() {
                     self.selected = self.chats.len().saturating_sub(1);
                 }
+                self.history.deleted(chat_id);
                 if self.active_chat.as_ref().is_some_and(|c| c.id == *chat_id) {
-                    self.bump_nav_gen();
-                    self.active_chat = None;
-                    self.messages.clear();
-                    self.attachments.clear();
-                    self.ui_blocks.clear();
-                    self.has_more = false;
-                    self.view = StandaloneChatView::List;
+                    self.close_chat();
                 }
             }
             InstallEvent::StandaloneChatAttachmentCreated {
@@ -944,13 +953,7 @@ impl StandaloneChatState {
                 let max_scroll = self.last_render_max_scroll.get();
                 match key.code {
                     KeyCode::Esc | KeyCode::Backspace => {
-                        self.bump_nav_gen();
-                        self.active_chat = None;
-                        self.messages.clear();
-                        self.attachments.clear();
-                        self.ui_blocks.clear();
-                        self.has_more = false;
-                        self.view = StandaloneChatView::List;
+                        self.close_chat();
                         Some(StandaloneChatEffect::Handled)
                     }
                     KeyCode::Down | KeyCode::Char('j') => {
@@ -1410,6 +1413,9 @@ pub fn keybar(app: &AppState) -> &'static str {
     if app.attachments_overlay.open {
         return "j/k Move  o Open  Esc Close";
     }
+    if app.api_level >= zerohead_core::CHAT_PARITY_API_LEVEL {
+        return crate::old_chats::keybar(app);
+    }
     match app.standalone_chat.view {
         StandaloneChatView::List => "j/k Move  Enter Open  n New  a Archived  d Delete  r Refresh",
         StandaloneChatView::Chat { .. } => {
@@ -1451,12 +1457,17 @@ pub fn render(frame: &mut Frame, area: Rect, app: &AppState, _now_ms: i64, palet
     }
 
     let state = &app.standalone_chat;
+    let history = app.api_level >= zerohead_core::CHAT_PARITY_API_LEVEL;
+    if history && crate::old_chats::render(frame, area, app, palette) {
+        return;
+    }
     let chunks = Layout::default()
         .direction(Direction::Vertical)
         .constraints([Constraint::Length(2), Constraint::Min(3)])
         .split(area);
 
     let header_text = match &state.view {
+        _ if history => format!("Old chats · {}", state.active_chat.as_ref().map(|chat| clean(&chat.title)).unwrap_or_default()),
         StandaloneChatView::List => {
             if state.include_archived {
                 "Standalone Chat (including archived)".to_owned()
@@ -1564,7 +1575,7 @@ pub fn render(frame: &mut Frame, area: Rect, app: &AppState, _now_ms: i64, palet
             }
             if state.messages.is_empty() {
                 lines.push(Line::from(Span::styled(
-                    "No messages yet. Press `m` to send a message.",
+                    if history { "No messages." } else { "No messages yet. Press `m` to send a message." },
                     Style::default().fg(palette.text_muted),
                 )));
             } else {
@@ -1658,7 +1669,7 @@ pub fn render(frame: &mut Frame, area: Rect, app: &AppState, _now_ms: i64, palet
                         .filter(|b| b.chat_id == *chat_id && b.turn_id == msg.id)
                     {
                         lines.extend(crate::ui_blocks::render_standalone_block_lines(
-                            block, palette,
+                            block, palette, history,
                         ));
                     }
                     for att in state
@@ -1701,6 +1712,12 @@ pub fn render(frame: &mut Frame, area: Rect, app: &AppState, _now_ms: i64, palet
                 (*scroll).min(max_scroll)
             };
             frame.render_widget(body.scroll((effective_scroll, 0)), chunks[1]);
+            if app.attachments_overlay.open {
+                crate::attachments::draw_overlay(frame, area, &app.attachments_overlay, &state.attachments, app.computers.is_remote(), palette);
+            }
+            if !history && app.ui_blocks_overlay.open {
+                crate::ui_blocks::draw_overlay(frame, area, &app.ui_blocks_overlay, None, palette);
+            }
             return;
         }
         StandaloneChatView::Compose {

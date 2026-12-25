@@ -1942,7 +1942,7 @@ impl Chats {
         }
     }
 
-    fn new_thread(&mut self, agent: AgentId, from: ThreadFrom) -> Step {
+    pub(crate) fn new_thread(&mut self, agent: AgentId, from: ThreadFrom) -> Step {
         self.small(Ask::NewThread {
             agent,
             from,

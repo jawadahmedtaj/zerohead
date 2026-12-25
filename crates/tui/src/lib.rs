@@ -36,6 +36,7 @@ pub mod skills_ui;
 pub mod slash;
 pub mod spending;
 pub mod spending_ui;
+mod old_chats;
 pub mod standalone_chat;
 pub mod state;
 pub mod tasks_model;
@@ -492,6 +493,9 @@ async fn event_loop(
                             app.assistants = crate::assistants::AssistantsState::default();
                             app.chats = crate::chats::Chats::default();
                             app.chat_calls.clear();
+                            if app.standalone_chat.history.choosing_bot() {
+                                app.load_history_bots();
+                            }
                             app.skills.reset_company();
                             app.invalidate_slash();
                             app.ui_blocks_overlay.close();
