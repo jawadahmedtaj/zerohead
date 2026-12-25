@@ -47,6 +47,9 @@ const SHOWN: i64 = 20;
 const BLOCKS: &str = "a.reply != 'none' AND (a.state = 'waiting' OR (a.state = 'sent'
     AND EXISTS (SELECT 1 FROM handoffs o WHERE o.id = a.id AND o.state = 'open')))";
 
+/// The approval as it is now, the task that was made, and the task that asked when it is done now.
+pub type DecidedAsk = (Approval, Option<Task>, Option<(Task, TaskComment)>);
+
 /// What a bot asks another one for.
 #[derive(Debug, Clone)]
 pub struct NewAsk<'a> {
@@ -1871,7 +1874,7 @@ impl CompanyDb {
         id: &ApprovalId,
         decision: AskDecision,
         decided_by: &str,
-    ) -> Result<Within<(Approval, Option<Task>, Option<(Task, TaskComment)>)>> {
+    ) -> Result<Within<DecidedAsk>> {
         self.chat_tx(|tx, now| {
             let approval = get_approval(tx, id)?;
             let ask = read(tx, "approval_id = ?1", &[id.as_str()])?.pop();

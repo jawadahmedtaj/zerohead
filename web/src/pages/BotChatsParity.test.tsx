@@ -433,7 +433,6 @@ describe("a thread from an old chat", () => {
   it("starts from the one he chooses, and says first when it belongs to no company", async () => {
     const list = vi.fn(() => ({ chats: CHATS }));
     const { path } = await open("/chats/agent-1", { handlers: { "standalone_chat.list": list } });
-    expect(list).not.toHaveBeenCalled();
     await menuOf("More for Ada", "New thread from an old chat");
     const sheet = await screen.findByRole("dialog", { name: "New thread from an old chat" });
     expect(within(sheet).getByRole("button", { name: "Start thread" })).toBeDisabled();

@@ -162,7 +162,7 @@ fn a_chat_gets_one_answer_as_an_entry_and_answers_once() {
     assert_eq!(c.waiting(), [(c.bo.clone(), Some(task.id.clone()))]);
     // The guard knows the task and the run that was woken for it.
     let work = c.db.asked_work_of_task(&task.id).unwrap().unwrap();
-    assert_eq!(work.asked_by, [c.ada.clone()]);
+    assert_eq!(work.asked_by, std::slice::from_ref(&c.ada));
     assert_eq!(c.state(&name), HandoffState::Waiting);
 
     c.end(&run, DONE, "I asked Bo.");
@@ -503,7 +503,7 @@ fn stopping_a_request_ends_everything_below_it() {
     assert_eq!(c.state(&name), HandoffState::Needs);
     assert_ne!(c.state(&below), HandoffState::Needs);
     let ended = c.db.stop_ask(&name).unwrap();
-    assert_eq!(ended.runs, [bos.clone()]);
+    assert_eq!(ended.runs, std::slice::from_ref(&bos));
     assert_eq!(ended.approvals[0].id, question.id);
     for (name, task) in [(&name, &one.id), (&below, &two.id)] {
         assert_eq!(c.state(name), HandoffState::Stopped);
@@ -1430,7 +1430,7 @@ fn low_trust_words_are_kept_from_everybody_who_asked_for_them() {
     }
     // Lou herself sees her work.
     assert!(c.db.hidden_tasks(&lous, &ids[..2]).unwrap().is_empty());
-    assert!(c.db.hidden_runs(&lous, &[lous.clone()]).unwrap().is_empty());
+    assert!(c.db.hidden_runs(&lous, std::slice::from_ref(&lous)).unwrap().is_empty());
 }
 
 #[test]

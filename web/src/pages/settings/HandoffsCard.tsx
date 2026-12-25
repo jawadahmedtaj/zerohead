@@ -112,6 +112,7 @@ export function HandoffsCard({ settings, onRetry, nameOf, held = 0, onMode, onPa
                 <input
                   type="radio"
                   name={`${id}-mode`}
+                  aria-labelledby={`${id}-${option.mode}-name`}
                   aria-describedby={`${id}-${option.mode}`}
                   checked={mode === option.mode}
                   aria-disabled={busy !== null || undefined}
@@ -122,7 +123,7 @@ export function HandoffsCard({ settings, onRetry, nameOf, held = 0, onMode, onPa
                   }}
                 />
                 <span>
-                  <span className="handoffs-name">{option.label}</span>
+                  <span id={`${id}-${option.mode}-name`} className="handoffs-name">{option.label}</span>
                   <span id={`${id}-${option.mode}`} className="handoffs-small">{option.detail}</span>
                 </span>
               </label>

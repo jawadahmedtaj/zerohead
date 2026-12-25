@@ -50,8 +50,8 @@ async function open(entry: string, options: { level?: number; handlers?: RpcHand
     "tasks.list": () => ({ tasks: [TASK] }),
     "tasks.get": () => ({ task: TASK }),
     "tasks.comments": () => ({ comments: [] }),
-    "ui_blocks.list": () => ({ blocks: [] }),
-    "lenses.list": () => ({ lenses: [] }),
+    "ui_blocks.list": () => [],
+    "lenses.list": () => [],
     ...Object.fromEntries(["list", "open", "entries", "content", "read", "looking", "live", "settings", "send"].map((name) => answer(`bot_chats.${name}`, chats))),
     ...Object.fromEntries(
       [

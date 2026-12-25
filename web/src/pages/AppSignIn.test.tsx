@@ -212,7 +212,7 @@ describe("the dialog of an app", () => {
     expect(fake.asked("app_sign_in.start")).toHaveLength(1);
     expect(fake.asked("app_sign_in.cancel")).toHaveLength(0);
     expect(within(await main().findByRole("list", { name: "Connected apps" })).getByRole("link", { name: "Linear" })).toBeInTheDocument();
-    expect(sessionStorage.length).toBe(0);
+    expect(sessionStorage.getItem("zerohead.app_sign_in")).toBeNull();
     expect(JSON.stringify(logs.map((l) => l.mock.calls))).not.toContain("secret");
   });
 

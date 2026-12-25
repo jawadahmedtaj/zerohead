@@ -387,7 +387,7 @@ fn a_question_of_the_other_bot_is_answered_on_its_own_line() {
         item: "i1".into(),
         bot: "bo".into(),
     };
-    assert_eq!(sent, [find.clone()]);
+    assert_eq!(sent, std::slice::from_ref(&find));
     let item: InboxItem = serde_json::from_value(json!({
         "id": "i1", "kind": "decision", "source": "agent", "title": "Which list?", "body": "",
         "options": ["Old", "New"], "agent_id": "bo", "created_at": NOW, "updated_at": NOW,
