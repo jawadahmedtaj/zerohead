@@ -51,6 +51,7 @@ export function ApproveIn({
   id,
   approval,
   agentName,
+  names,
   now,
   onClose,
   onDecided,
@@ -59,6 +60,8 @@ export function ApproveIn({
   id: string;
   approval?: Approval;
   agentName: string;
+  /** The bot that asks can be another one than the one of this chat. */
+  names?: ReadonlyMap<string, string>;
   now: number;
   onClose: () => void;
   onDecided: (words: string) => void;
@@ -70,7 +73,7 @@ export function ApproveIn({
       <ApproveSheet
         companyId={companyId}
         approval={found}
-        agentName={agentName}
+        agentName={names?.get(found.agent_id) ?? agentName}
         task={undefined}
         now={now}
         onClose={onClose}

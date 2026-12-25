@@ -1,7 +1,8 @@
 /**
  * The addresses of Chats (`plan/51` §3): `/chats`, `/chats/:agentId` and `/chats/:agentId/:taskId`
  * for a thread. What Back should close is in the address too: `?at=` one message, `?view=` a list in
- * place of the chat, `?panel=1` the panel where it covers the chat, and `?q=` the search.
+ * place of the chat, `?work=` what one bot asked another, `?panel=1` the panel where it covers the
+ * chat, and `?q=` the search.
  */
 
 export type ChatView = "results" | "archived";
@@ -13,17 +14,20 @@ export interface ChatAddress {
   /** The place of one entry. */
   at?: number;
   view?: ChatView;
+  /** Work one bot asked another for, by its ID (`BotAsk.id`). */
+  work?: string;
   panel?: boolean;
   search?: string;
 }
 
-export function chatPath({ agentId, taskId, at, view, panel, search }: ChatAddress): string {
+export function chatPath({ agentId, taskId, at, view, work, panel, search }: ChatAddress): string {
   const path = ["/chats", ...(agentId ? [agentId, ...(taskId ? [taskId] : [])] : [])]
     .map((part, i) => (i === 0 ? part : encodeURIComponent(part)))
     .join("/");
   const query = new URLSearchParams();
   if (at !== undefined) query.set("at", String(at));
   if (view) query.set("view", view);
+  if (work) query.set("work", work);
   if (panel) query.set("panel", "1");
   if (search?.trim()) query.set("q", search);
   const words = query.toString();
@@ -41,6 +45,7 @@ export function readChatAddress(
     ...(params.agentId && params.taskId ? { taskId: params.taskId } : {}),
     ...(query.has("at") && Number.isInteger(at) && at > 0 ? { at } : {}),
     ...(view === "results" || view === "archived" ? { view } : {}),
+    ...(params.agentId && query.get("work") ? { work: query.get("work")! } : {}),
     ...(query.get("panel") === "1" ? { panel: true } : {}),
     ...(query.get("q") ? { search: query.get("q")! } : {}),
   };

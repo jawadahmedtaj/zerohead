@@ -30,6 +30,10 @@ pub(crate) enum Act {
     OpenThread(AgentId, TaskId),
     Outside(Box<super::Outside>),
     ReadStart,
+    /// What one bot asked another, by its ID.
+    OpenAsk(String),
+    AnswerAsk(String),
+    FixAsk(String),
 }
 
 #[derive(Debug, Clone)]

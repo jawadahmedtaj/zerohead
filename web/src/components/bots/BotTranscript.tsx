@@ -335,12 +335,13 @@ function Messages(props: BotTranscriptProps & { entries: readonly ChatEntry[] })
           day ? <p key={`${entry.seq}-day`} className="chat-day">{day}</p> : null,
           first_new ? <p key={`${entry.seq}-new`} className="chat-new"><span>New</span></p> : null,
           <Entry
-            key={entry.seq}
+            // A group keeps its place on the screen while it grows.
+            key={(entry.kind === "handoff" && entry.seqs?.[0]) || entry.seq}
             entry={entry}
             tools={tools}
             main={entry.kind === "request" && entry.id === main}
             marked={entry.seq === marked}
-            now={entry.kind === "work" ? now : 0}
+            now={entry.kind === "work" || entry.kind === "handoff" ? now : 0}
           />,
         ])}
         {newer?.failed ? (
@@ -374,6 +375,7 @@ function useStableTools(props: BotTranscriptProps, onQuote: (seq: number) => voi
     files: Boolean(props.files),
     cards: Boolean(props.cards),
     steps: Boolean(props.steps),
+    request: Boolean(props.request),
   };
   const link = useCallback<EntryTools["link"]>((to) => {
     const go = latest.current.props.link(to);
@@ -389,8 +391,9 @@ function useStableTools(props: BotTranscriptProps, onQuote: (seq: number) => voi
       files: has.files ? (entry) => latest.current.props.files?.(entry) : undefined,
       cards: has.cards ? (entry) => latest.current.props.cards?.(entry) : undefined,
       steps: has.steps ? (entry) => latest.current.props.steps?.(entry) : undefined,
+      request: has.request ? (entry, main, plain) => latest.current.props.request?.(entry, main, plain) : undefined,
     }),
-    [bot, link, has.menu, has.files, has.cards, has.steps],
+    [bot, link, has.menu, has.files, has.cards, has.steps, has.request],
   );
 }
 

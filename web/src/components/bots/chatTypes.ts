@@ -1,4 +1,5 @@
 import type { SlashInvocation } from "../../api/types";
+import type { AskedAct, AskedRow, ReturnedRow } from "./handoffs/handoffTypes";
 import type { ThreadState } from "./types";
 
 /*
@@ -13,6 +14,10 @@ export type ChatPlace =
   | { to: "thread"; task_id: string }
   /** What was sent, the work and its result. */
   | { to: "work"; id: string }
+  /** What one bot asked another, beside the chat: the exact words, the work and the result. */
+  | { to: "handoff"; id: string }
+  /** Settings → Company, "Agents that ask each other". */
+  | { to: "handoff_settings" }
   /** "Look first" of an approval. */
   | { to: "request"; id: string }
   /** The log of the run behind a reply. */
@@ -32,6 +37,8 @@ export type ChatAct =
   | { do: "answer"; id: string; answer: string }
   /** A change to a file, or a line suggested for the main chat. */
   | { do: "accept" | "ignore"; id: string }
+  /** Work one bot asked another for. */
+  | { do: "asked"; act: AskedAct }
   /** Work or a thread, by the ID of its task. */
   | { do: "stop" | "retry" | "dismiss"; task_id: string }
   /** Twelve more runs. With the ID of a card, or of a thread on one. Else: the reason above the message box. */
@@ -92,6 +99,8 @@ export interface WorkRow {
 export type Request =
   /** A step outside. Only this and `change` take the one main button. */
   | { type: "approval"; title: string; detail?: string }
+  /** Something another bot needs in work this one asked it for. The screen's `request` draws it. */
+  | { type: "need"; bot: string; title: string; /** An approval, which can have the main button. */ approval: boolean }
   | { type: "question"; question: string; detail?: string; options: readonly string[] }
   | { type: "change"; file: string; added?: string; removed?: string }
   | { type: "bring"; text: string }
@@ -164,17 +173,9 @@ export type ChatEntry = Base &
     | { kind: "request"; id: string; request: Request; closed?: string }
     /** The live card of threads or of `start_work`. */
     | { kind: "work"; rows: readonly WorkRow[] }
-    | {
-        kind: "handoff";
-        task_id: string;
-        bot: string;
-        what: string;
-        state: "waiting" | "working" | "needs" | "held" | "review" | "done" | "failed" | "stopped";
-        /** What it waits for, or why it failed. */
-        detail?: string;
-        seconds?: number;
-      }
-    | { kind: "result"; task_id: string; who: string; body: string; ended: "done" | "failed" | "stopped" }
+    /** One bot this one asked. `group`: all it asked in one reply, when that is more than one. */
+    | ({ kind: "handoff"; group?: readonly AskedRow[]; /** The places it stands for. */ seqs?: readonly number[] } & AskedRow)
+    | ({ kind: "result" } & Omit<ReturnedRow, "created_at">)
     /** Older messages in short, for the bot. */
     | { kind: "summary"; body: string }
     | { kind: "reset" }

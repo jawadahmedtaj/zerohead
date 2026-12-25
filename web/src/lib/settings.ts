@@ -28,6 +28,7 @@ export const OPERATOR_SETTINGS_PATH = `${SETTINGS_PATHS.tools}#operator`;
 export const TRACKERS_SETTINGS_PATH = `${SETTINGS_PATHS.tools}#trackers`;
 export const COMPOSIO_SETTINGS_PATH = `${SETTINGS_PATHS.tools}#composio`;
 export const CONNECTORS_SETTINGS_PATH = `${SETTINGS_PATHS.company}#connectors`;
+export const HANDOFFS_SETTINGS_PATH = `${SETTINGS_PATHS.company}#handoffs`;
 export const NOTIFICATIONS_SETTINGS_PATH = SETTINGS_PATHS.notifications;
 export const CHAT_BRIDGE_SETTINGS_PATH = `${SETTINGS_PATHS.notifications}#chat-bridge`;
 export const REMOTE_ACCESS_SETTINGS_PATH = `${SETTINGS_PATHS.devices}#remote-access`;
@@ -85,6 +86,7 @@ export const SETTINGS_HASH_SECTIONS: Readonly<Record<string, SettingsSection>> =
   "company-skills": "company",
   "subagent-control": "company",
   "outside-tools": "company",
+  handoffs: "company",
   connectors: "company",
   worktrees: "company",
   "fallback-models": "company",

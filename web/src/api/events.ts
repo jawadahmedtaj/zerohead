@@ -248,6 +248,9 @@ export const queryKeys = {
     ["bot-search", companyId, agentId ?? "all", query] as const,
   /** Who may ask whom, and what was paused. */
   handoffSettings: (companyId: CompanyId) => ["handoff-settings", companyId] as const,
+  /** Everything an approval would send, word for word. It is asked for only where it is read. */
+  approvalPayload: (companyId: CompanyId, approvalId: string, whole: boolean) =>
+    ["approval-payload", companyId, approvalId, whole] as const,
   handoffsAll: (companyId: CompanyId) => ["handoff", companyId] as const,
   handoff: (companyId: CompanyId, handoffId: string) => ["handoff", companyId, handoffId] as const,
   uiBlocksAll: (companyId: CompanyId) => ["ui-blocks", companyId] as const,

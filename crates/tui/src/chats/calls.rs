@@ -107,6 +107,18 @@ pub enum Ask {
         task: TaskId,
         seq: i64,
     },
+    /// Everything about what one bot asked another. `stop`: for the question before Stop.
+    Handoff {
+        id: String,
+        stop: bool,
+    },
+    /// The work one bot asked another for, and what it asked others for in turn.
+    StopAsk(String),
+    /// The question of a bot that was asked, with its choices.
+    Need {
+        item: InboxItemId,
+        bot: AgentId,
+    },
     /// Everything the conversation started.
     Stop(TaskId),
     StopWork(String),
@@ -209,6 +221,9 @@ pub enum Got {
         chat: Box<BotConversation>,
     },
     Approval(Box<Approval>),
+    Handoff(Box<zerohead_core::HandoffView>),
+    Asked(Box<zerohead_core::BotAsk>),
+    Need(Option<Box<zerohead_core::InboxItem>>),
     Read(BotChatsReadResult),
     Sent(Box<BotChatsSendResult>),
     Options(Box<zerohead_core::BotChatsOptionsResult>),
@@ -396,6 +411,46 @@ async fn call(client: &RpcClient, company_id: CompanyId, ask: Ask) -> Result<Got
                 )
                 .await?;
             Ok(Got::Approval(Box::new(found.approval)))
+        }
+        Ask::Handoff { id, .. } => client
+            .call(
+                "handoffs.get",
+                &zerohead_core::HandoffParams {
+                    company_id,
+                    handoff_id: id,
+                },
+            )
+            .await
+            .map(|view| Got::Handoff(Box::new(view))),
+        Ask::StopAsk(id) => {
+            let stopped: zerohead_core::HandoffResult = client
+                .call(
+                    "handoffs.stop",
+                    &zerohead_core::HandoffParams {
+                        company_id,
+                        handoff_id: id,
+                    },
+                )
+                .await?;
+            Ok(Got::Asked(Box::new(stopped.handoff)))
+        }
+        Ask::Need { item, .. } => {
+            let found: zerohead_core::InboxListResult = client
+                .call(
+                    "inbox.list",
+                    &zerohead_core::InboxListParams {
+                        company_id,
+                        include_earlier: None,
+                    },
+                )
+                .await?;
+            Ok(Got::Need(
+                found
+                    .items
+                    .into_iter()
+                    .find(|known| known.id == item)
+                    .map(Box::new),
+            ))
         }
         Ask::Read { task, through } => client
             .call(

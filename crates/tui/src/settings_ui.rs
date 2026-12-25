@@ -106,6 +106,7 @@ pub fn render(frame: &mut Frame, area: Rect, app: &AppState, now_ms: i64, palett
         Section::Browser => managed_browser(&mut lines, s, &view, width, palette),
         Section::Trackers => project_trackers(&mut lines, s, &view, width, now_ms, palette),
         Section::Operator => operator(&mut lines, s, &view, width, palette),
+        Section::Handoffs => crate::handoffs::draw_rules(&mut lines, app, width, palette),
     };
     if matches!(s.section, Section::Operator) {
         let max_scroll = lines.len().saturating_sub(usize::from(area.height));
@@ -212,6 +213,13 @@ pub fn keybar(app: &AppState) -> String {
         }
         Section::Trackers => "j/k Move  s Sync now  t Test  r Reload  Esc Back".into(),
         Section::Operator => "j/k Scroll  PgUp/PgDn Page  r Reload  Esc Back".into(),
+        Section::Handoffs => {
+            let paused = s.handoffs.load.data.as_ref().is_some_and(|now| now.paused);
+            format!(
+                "o Off  t Its team  n Anyone  p {}  j/k Pairs  x Remove  r Reload  Esc Back",
+                if paused { "Resume" } else { "Pause all" }
+            )
+        }
     }
 }
 
@@ -389,6 +397,19 @@ fn overview(
                         )
                     } else {
                         "off".into()
+                    }
+                })
+                .unwrap_or_default(),
+            Section::Handoffs => s
+                .handoffs
+                .load
+                .data
+                .as_ref()
+                .map(|now| {
+                    if now.paused {
+                        "paused".into()
+                    } else {
+                        crate::handoffs::mode_words(now.mode).0.to_lowercase()
                     }
                 })
                 .unwrap_or_default(),

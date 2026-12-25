@@ -5,7 +5,7 @@ import { newChatKey, useBotChats, useCreateThread, useOpenBotChat } from "../api
 import { hearBot } from "../api/events";
 import { useAgents, useCompanies, useCreateAgent, useHarnesses, useHarnessModels, useInbox, useKnownAgents, useMarkInboxReadForTarget, useStandaloneChats } from "../api/hooks";
 import { useApi } from "../api/provider";
-import { hasBotChats, hasChatParity, hasChatWriter } from "../api/serverInfo";
+import { hasBotChats, hasChatParity, hasChatWriter, hasHandoffs } from "../api/serverInfo";
 import type { AgentId, CompanyId, TaskId } from "../api/types";
 import { BotRail } from "../components/bots/BotRail";
 import { NewBotSheet } from "../components/bots/NewBotSheet";
@@ -28,6 +28,7 @@ import { useNow } from "../lib/useNow";
 import { usePhone } from "../lib/usePhone";
 import { useSwitchCompany } from "../lib/useSwitchCompany";
 import { useSwitchView } from "../lib/useSwitchView";
+import { AskedOpen } from "./chats/AskedOpen";
 import { Conversation, Gone } from "./chats/Conversation";
 import { ArchivedOver, ResultsOver } from "./chats/Over";
 import { Panel } from "./chats/Panel";
@@ -202,9 +203,11 @@ function Chats({ companyId }: { companyId: CompanyId }) {
   );
 
   const [panelChoice, setPanelChoice] = usePanelChoice();
-  const panelOpen = Boolean(bot) && (narrow ? address.panel === true : panelChoice);
+  // The work of another bot stands where the panel does, and that one comes back with Back.
+  const work = bot && chatId && hasHandoffs(connection.server) ? address.work : undefined;
+  const panelOpen = Boolean(bot) && !work && (narrow ? address.panel === true : panelChoice);
   const panelOver = narrow && panelOpen;
-  const covered = panelOver || view !== undefined;
+  const covered = panelOver || view !== undefined || (narrow && work !== undefined);
   const here = { agentId, ...(isMain ? {} : { taskId: threadId }), search: searched };
 
   /** Back to the chat: where he came from when that was it, else its own address. */
@@ -316,7 +319,14 @@ function Chats({ companyId }: { companyId: CompanyId }) {
         said={from.said}
         search={searched}
         panelOpen={panelOpen}
-        onPanel={() => (narrow ? openPanel() : setPanelChoice(!panelChoice))}
+        onPanel={() => {
+          if (narrow) openPanel();
+          else if (work) {
+            setPanelChoice(true);
+            go(chatPath(here), { replace: true });
+          }
+          else setPanelChoice(!panelChoice);
+        }}
         onBack={() => go(chatPath({ search: searched }))}
         go={go}
       />
@@ -330,6 +340,7 @@ function Chats({ companyId }: { companyId: CompanyId }) {
       className="chats"
       data-chat={agentId ? "" : undefined}
       data-panel={panelOver ? "over" : undefined}
+      data-work={work && narrow ? "over" : undefined}
     >
       <BotRail
         bots={rows}
@@ -377,6 +388,21 @@ function Chats({ companyId }: { companyId: CompanyId }) {
           {bot && view === "results" ? <ResultsOver {...over} bot={bot} /> : null}
           {bot && view === "archived" ? <ArchivedOver {...over} bot={bot} /> : null}
         </div>
+        {bot && work ? (
+          <AskedOpen
+            companyId={companyId}
+            agentId={bot.agent_id}
+            threadId={isMain ? undefined : threadId}
+            handoffId={work}
+            agents={known ?? []}
+            names={names}
+            from={isMain ? `${bot.name}’s chat` : (bot.threads.find((one) => one.task_id === threadId)?.title ?? "the thread")}
+            covers={narrow}
+            search={searched}
+            go={go}
+            onBack={uncover}
+          />
+        ) : null}
         {bot && panelOpen ? (
           <Panel
             key={bot.agent_id}

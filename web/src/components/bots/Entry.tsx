@@ -5,9 +5,11 @@ import { WorkFold } from "../conversation/WorkFold";
 import { SafeMarkdown } from "../memory/SafeMarkdown";
 import { clockWords } from "./botList";
 import type { ChatEntry, EntryOf, Quote } from "./chatTypes";
-import { costWords, handoffWords, requestTitle, secondsWords } from "./chatWords";
+import { costWords, requestTitle, secondsWords } from "./chatWords";
 import { MessageMenu } from "./ChatMenu";
 import { GoTo } from "./GoTo";
+import { HandoffCard, HandoffResult } from "./handoffs/HandoffCard";
+import { idOf } from "./handoffs/handoffWords";
 import { StateDot, WorkCard, type CardContext } from "./ThreadCards";
 import type { Go, MenuChoice } from "./types";
 
@@ -21,6 +23,12 @@ export interface EntryTools extends Omit<CardContext, "now"> {
    */
   files?: (entry: ChatEntry) => ReactNode;
   cards?: (entry: ChatEntry) => ReactNode;
+  /**
+   * An approval, or what another bot needs, drawn by the screen, which knows more of it: the card of
+   * a question whether one bot may ask another, or of a step outside in such work. `plain` is the
+   * card for everything else. It loads and updates itself.
+   */
+  request?: (entry: EntryOf<"request">, main: boolean, plain: ReactNode) => ReactNode;
   /** What a reply did, for one without `steps`. Asked for when its fold is opened, not before. */
   steps?: (entry: EntryOf<"reply">) => ReactNode;
   onQuote: (seq: number) => void;
@@ -64,7 +72,15 @@ function body(entry: ChatEntry, tools: EntryTools, main: boolean, now: number): 
     case "work":
       return <WorkCard rows={entry.rows} bot={bot} now={now} onAct={tools.onAct} link={link} />;
     case "handoff":
-      return <Handoff entry={entry} tools={tools} />;
+      return (
+        <HandoffCard
+          bot={bot}
+          rows={entry.group ?? [entry]}
+          now={now}
+          onAct={(act) => tools.onAct({ do: "asked", act })}
+          link={askedLink(tools, entry.group ?? [entry])}
+        />
+      );
     case "from_main":
       return (
         <Line note={`From ${entry.from ?? `${bot}’s main chat`} · ${clockWords(entry.created_at)}`}>
@@ -96,24 +112,7 @@ function body(entry: ChatEntry, tools: EntryTools, main: boolean, now: number): 
         </Line>
       );
     case "result":
-      return (
-        <Line
-          note={clockWords(entry.created_at)}
-          actions={
-            <GoTo
-              go={link({ to: "work", id: entry.task_id })}
-              className="btn btn-plain"
-              aria-label={`Open the result of ${entry.who}`}
-            >
-              Open
-            </GoTo>
-          }
-        >
-          <b className="chat-lead"><bdi>{entry.who}</bdi> {RESULT_WORDS[entry.ended]}</b>{" "}
-          <SafeMarkdown content={entry.body} className="chat-prose" />
-          {tools.files?.(entry)}
-        </Line>
-      );
+      return <HandoffResult row={entry} link={askedLink(tools, [entry])} files={tools.files?.(entry)} />;
     case "card":
       return tools.cards?.(entry);
     case "note":
@@ -152,7 +151,13 @@ function body(entry: ChatEntry, tools: EntryTools, main: boolean, now: number): 
   }
 }
 
-const RESULT_WORDS = { done: "finished:", failed: "failed:", stopped: "was stopped:" } as const;
+/** A hand-off is opened beside the chat, by its own ID. Work of an older computer is a task. */
+function askedLink(tools: EntryTools, rows: readonly { id?: string; task_id?: string }[]): EntryTools["link"] {
+  return (place) =>
+    place.to === "work" && rows.some((row) => row.id && idOf(row) === place.id)
+      ? tools.link({ to: "handoff", id: place.id })
+      : tools.link(place);
+}
 
 /** A box with a line: what was said or done, a quieter line under it, and its buttons. */
 function Line({ note, actions, children }: { note: ReactNode; actions?: ReactNode; children: ReactNode }) {
@@ -343,9 +348,27 @@ function Did({ entry, tools, children }: { entry: EntryOf<"reply">; tools: Entry
 }
 
 function RequestCard({ entry, tools, main }: { entry: EntryOf<"request">; tools: EntryTools; main: boolean }) {
-  const { id, request, closed } = entry;
-  const { bot, onAct } = tools;
+  const { request, closed } = entry;
   if (closed) return <p className="chat-note" dir="auto">{closed}</p>;
+  if (request.type === "need") return tools.request?.(entry, main, null);
+  if (request.type === "approval" && tools.request) {
+    return tools.request(entry, main, <PlainRequest entry={entry} request={request} tools={tools} main={main} />);
+  }
+  return <PlainRequest entry={entry} request={request} tools={tools} main={main} />;
+}
+
+function PlainRequest({
+  entry: { id },
+  request,
+  tools,
+  main,
+}: {
+  entry: EntryOf<"request">;
+  request: Exclude<EntryOf<"request">["request"], { type: "need" }>;
+  tools: EntryTools;
+  main: boolean;
+}) {
+  const { bot, onAct } = tools;
   const title = requestTitle(request, bot);
   const plain = (word: string, act: Parameters<typeof onAct>[0]) => (
     <button key={word} type="button" className="btn btn-plain" onClick={() => onAct(act)}>{word}</button>
@@ -437,43 +460,6 @@ function Changed({ sign, word, text }: { sign: string; word: string; text: strin
       <span className="sr-only">{word}: </span>
       <span dir="auto">{text}</span>
     </p>
-  );
-}
-
-function Handoff({ entry, tools }: { entry: EntryOf<"handoff">; tools: EntryTools }) {
-  const { words, tone, live } = handoffWords(entry);
-  return (
-    <Line
-      note={
-        <>
-          <StateDot tone={tone} />
-          {words}
-        </>
-      }
-      actions={
-        <>
-          <GoTo
-            go={tools.link({ to: "work", id: entry.task_id })}
-            className="btn btn-plain"
-            aria-label={`Open what ${tools.bot} asked ${entry.bot}`}
-          >
-            Open
-          </GoTo>
-          {live ? (
-            <button
-              type="button"
-              className="btn btn-plain"
-              aria-label={`Stop the work of ${entry.bot}`}
-              onClick={() => tools.onAct({ do: "stop", task_id: entry.task_id })}
-            >
-              Stop
-            </button>
-          ) : null}
-        </>
-      }
-    >
-      <b>{tools.bot} asked <bdi>{entry.bot}</bdi>:</b> <span dir="auto">{entry.what}</span>
-    </Line>
   );
 }
 

@@ -251,6 +251,9 @@ impl Chats {
             Act::Whole(seq, why) => self.whole(seq, why, facts),
             Act::Bring => self.bring(),
             Act::ReadStart => Step::asks(self.read_start()),
+            act @ (Act::OpenAsk(_) | Act::AnswerAsk(_) | Act::FixAsk(_)) => {
+                self.act_on_ask(act, facts)
+            }
         }
     }
 
@@ -574,6 +577,9 @@ impl Chats {
     // ---- One conversation ----
 
     fn chat_key(&mut self, code: KeyCode, facts: &Facts<'_>) -> Option<Step> {
+        if !self.asked.is_empty() {
+            return self.page_key(code, facts);
+        }
         if code == KeyCode::Esc {
             self.said = None;
             return Some(Step::asks(self.go_back()));
@@ -752,6 +758,17 @@ impl Chats {
         let closed = self.is_closed();
         let task = chat.task_id.clone();
         let mut items = Vec::new();
+        if facts.handoffs()
+            && let Some(ask) = self
+                .chosen_entry()
+                .and_then(|entry| entry.handoff.as_deref())
+        {
+            items.push(item(
+                'W',
+                format!("What {} was asked…", facts.name(&ask.bot)),
+                Act::Show(Box::new(self.ask_menu(ask, facts))),
+            ));
+        }
         if facts.work()
             && let Some(entry) = self.chosen_entry()
         {
@@ -1109,6 +1126,11 @@ impl Chats {
         let Some(entry) = self.chosen_entry() else {
             return Step::default();
         };
+        if facts.handoffs()
+            && let Some(ask) = entry.handoff.as_deref().cloned()
+        {
+            return self.enter_ask(&ask, facts);
+        }
         if facts.work() && !entry.work.is_empty() {
             self.over = self.work_menu(&entry.work, facts);
             return Step::default();
@@ -1211,9 +1233,24 @@ impl Chats {
         };
         let agent = open.agent.clone();
         let task = chat.task_id.clone();
+        let wait = chat.wait.clone();
         match fix {
             None => Step::default(),
-            Some(Fix::Continue) => match &chat.wait {
+            Some(fix) => self.press_fix(fix, &agent, task, wait.as_ref()),
+        }
+    }
+
+    /// What a line offers, for this bot and what it waits for.
+    pub(super) fn press_fix(
+        &mut self,
+        fix: Fix,
+        agent: &AgentId,
+        task: zerohead_core::TaskId,
+        wait: Option<&BotWait>,
+    ) -> Step {
+        let agent = agent.clone();
+        match fix {
+            Fix::Continue => match wait {
                 Some(BotWait::RunLimit { root }) => {
                     let ask = Ask::Continue {
                         task,
@@ -1224,17 +1261,18 @@ impl Chats {
                 }
                 _ => Step::default(),
             },
-            Some(Fix::Resume) => self.small(Ask::Resume(agent)),
-            Some(Fix::Restore) => self.small(Ask::Restore(task)),
-            Some(Fix::Budget(scope, budget)) => Step::go(Outside::Budget {
+            Fix::Resume => self.small(Ask::Resume(agent)),
+            Fix::Restore => self.small(Ask::Restore(task)),
+            Fix::Budget(scope, budget) => Step::go(Outside::Budget {
                 scope,
                 budget,
                 agent,
             }),
-            Some(Fix::Spending) => Step::go(Outside::Spending),
-            Some(Fix::AgentTools) => Step::go(Outside::AgentTools),
-            Some(Fix::OpenRouter) => Step::go(Outside::OpenRouter),
-            Some(Fix::PerHour) => {
+            Fix::Spending => Step::go(Outside::Spending),
+            Fix::AgentTools => Step::go(Outside::AgentTools),
+            Fix::OpenRouter => Step::go(Outside::OpenRouter),
+            Fix::Handoffs => Step::go(Outside::Handoffs),
+            Fix::PerHour => {
                 let now = self.bot(&agent).map_or(0, |bot| bot.owner_per_hour);
                 self.over = Some(Over::per_hour(agent.clone(), &self.bot_name(&agent), now));
                 Step::default()

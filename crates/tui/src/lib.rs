@@ -19,6 +19,7 @@ pub mod connectors_ui;
 pub mod fallback;
 pub mod follow;
 pub mod follow_ui;
+pub mod handoffs;
 pub mod inbox;
 pub mod keys;
 mod lenses;
@@ -1017,6 +1018,15 @@ pub(crate) fn spawn_browse_call(
             tokio::spawn(async move {
                 let answer = crate::chats::execute(&c, *request).await;
                 let _ = tx.send(ActionResult::Chats(Box::new(answer)));
+            });
+        }
+        Call::Handoffs(call) => {
+            let company_id = call.company_id().clone();
+            let c = client.clone();
+            let tx = action_tx.clone();
+            tokio::spawn(async move {
+                let result = crate::handoffs::execute(&c, call).await;
+                let _ = tx.send(ActionResult::Handoffs { company_id, result });
             });
         }
         Call::Assistants { company_id, call } => {

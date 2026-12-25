@@ -181,6 +181,7 @@ export const HANDOFF_SETTINGS: HandoffSettings = {
     { from_id: "dee", to_id: "bo" },
   ],
   revision: 3,
+  held: 0,
 };
 export const AGENT_NAMES: Record<string, string> = { ada: "Ada", bo: "Bo", cy: "Cy", dee: "Dee", long: LONG };
 export { NOW };

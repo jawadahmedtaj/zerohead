@@ -64,6 +64,7 @@ import { VoiceCard } from "./settings/VoiceCard";
 import { BrowserCard } from "./settings/BrowserCard";
 import { OperatorCard } from "./settings/OperatorCard";
 import { TrackersCard } from "./settings/TrackersCard";
+import { CompanyHandoffsCard } from "./settings/HandoffsCard";
 import { AgentToolsSummaryCard } from "./settings/AgentToolsSummaryCard";
 import {
   ConnectionCard,
@@ -291,6 +292,7 @@ export function SettingsPage({ section: propSection }: SettingsPageProps = {}) {
                         <SubAgentControlCard />
                         <ConnectorsForAgentsCard />
                         <OutsideToolsCard />
+                        <CompanyHandoffsCard />
                       </div>
                     </section>
                   ) : null}

@@ -160,11 +160,11 @@ pub(super) fn wrap(line: &Line<'static>, width: usize) -> Vec<Line<'static>> {
     rows
 }
 
-fn wrap_all(lines: Vec<Line<'static>>, width: usize) -> Vec<Line<'static>> {
+pub(super) fn wrap_all(lines: Vec<Line<'static>>, width: usize) -> Vec<Line<'static>> {
     lines.iter().flat_map(|line| wrap(line, width)).collect()
 }
 
-fn tone_style(tone: Tone, palette: &Palette) -> Style {
+pub(super) fn tone_style(tone: Tone, palette: &Palette) -> Style {
     match tone {
         Tone::Needs => amber_style(palette),
         Tone::Done if !palette.is_plain => Style::default().fg(palette.done),
@@ -175,7 +175,7 @@ fn tone_style(tone: Tone, palette: &Palette) -> Style {
 }
 
 /// The mark in front of a line. Its shape says it too, for a terminal without colour.
-fn tone_mark(tone: Tone, palette: &Palette) -> Span<'static> {
+pub(super) fn tone_mark(tone: Tone, palette: &Palette) -> Span<'static> {
     match tone {
         Tone::Needs => Span::styled("▲ ", amber_style(palette)),
         Tone::Working if palette.is_plain => {
@@ -187,7 +187,7 @@ fn tone_mark(tone: Tone, palette: &Palette) -> Span<'static> {
     }
 }
 
-fn strong(palette: &Palette) -> Style {
+pub(super) fn strong(palette: &Palette) -> Style {
     text_style(palette).add_modifier(Modifier::BOLD)
 }
 
@@ -258,6 +258,9 @@ pub fn keybar(app: &AppState) -> String {
 
 fn open_keybar(chats: &Chats, open: &Open, app: &AppState) -> String {
     let facts = app.chat_facts(0);
+    if let Some(keys) = chats.page_keybar(&facts) {
+        return keys;
+    }
     let mut keys = Vec::new();
     if open.gone.is_some() {
         return "Esc Back".into();
@@ -283,6 +286,17 @@ fn open_keybar(chats: &Chats, open: &Open, app: &AppState) -> String {
             if let Some(entry) = open.entry(seq) {
                 if entry.more && !open.whole.contains_key(&seq) {
                     keys.push("e All of it".into());
+                } else if facts.handoffs()
+                    && let Some(ask) = &entry.handoff
+                {
+                    keys.push(
+                        if ask.state.is_over() && !ask.result_held {
+                            "Enter Open"
+                        } else {
+                            "Enter Choices"
+                        }
+                        .into(),
+                    );
                 } else if facts.work() && !entry.work.is_empty() {
                     keys.push("Enter Work".into());
                 } else if let Some(words) = enter_words(entry) {
@@ -757,6 +771,10 @@ fn draw_chat(
         return;
     };
     let area = Rect::new(area.x, area.y, area.width.min(WORDS_WIDTH), area.height);
+    if let Some(page) = chats.asked.last() {
+        super::asked::draw_page(frame, area, chats, page, facts, palette);
+        return;
+    }
     let width = usize::from(area.width);
     let head = head_lines(chats, open, facts, width, palette);
     if let Some(gone) = &open.gone {
@@ -1194,11 +1212,39 @@ fn blocks(
         });
     }
     let mut before: Option<&BotEntry> = None;
-    for entry in &open.entries {
+    // What was asked of several bots in one reply comes right after another, and stands together.
+    let shown: Vec<&BotEntry> = open
+        .entries
+        .iter()
+        .filter(|entry| {
+            !facts.handoffs() || !super::asked::is_question_of_a_line(&open.entries, entry)
+        })
+        .collect();
+    let asked = |at: usize| {
+        shown
+            .get(at)
+            .filter(|entry| facts.handoffs() && entry.kind == BotEntryKind::Handoff)
+            .and_then(|entry| entry.handoff.as_deref())
+    };
+    for (at, entry) in shown.iter().copied().enumerate() {
         let mut lead = Vec::new();
-        let lines = entry_lines(app, open, entry, &name, facts, width, palette, laid);
+        let mut lines = entry_lines(app, open, entry, &name, facts, width, palette, laid);
+        let goes_on = at > 0 && asked(at).is_some() && asked(at - 1).is_some();
+        if asked(at).is_some() {
+            let first = (0..at).rev().take_while(|at| asked(*at).is_some()).last();
+            let first = first.unwrap_or(at);
+            let group: Vec<_> = (first..).map_while(asked).collect();
+            if group.len() > 1 && (at == first || at + 1 == first + group.len()) {
+                let (head, note) = super::asked::group_rows(&group, facts, palette);
+                if at == first {
+                    lines.splice(0..0, wrap(&head, width));
+                } else {
+                    lines.extend(note.iter().flat_map(|note| wrap(note, width)));
+                }
+            }
+        }
         if !lines.is_empty() {
-            if !blocks.is_empty() {
+            if !blocks.is_empty() && !goes_on {
                 lead.push(Line::default());
             }
             let day = facts.clock.day(entry.at);
@@ -1543,6 +1589,29 @@ fn entry_lines(
             lines.push(who(&from, &at, entry.starred, palette));
             lines.extend(cached(laid, entry.seq, text, width, true, palette));
         }
+        BotEntryKind::Request
+            if facts.handoffs()
+                && entry
+                    .approval
+                    .as_ref()
+                    .is_some_and(|approval| approval.ask.is_some()) =>
+        {
+            if let Some(approval) = &entry.approval {
+                let asker = agent_name(&approval.agent_id);
+                match crate::handoffs::question_settled(approval, &asker) {
+                    Some(settled) => lines.push(muted_line(settled, palette)),
+                    None => lines.push(Line::from(vec![
+                        Span::styled("▲ ", amber_style(palette)),
+                        Span::styled(asker, strong(palette)),
+                        Span::raw(format!(
+                            " {}",
+                            crate::handoffs::wants_to_ask(approval).unwrap_or_default()
+                        )),
+                        Span::styled(format!(" · {at}"), muted_style(palette)),
+                    ])),
+                }
+            }
+        }
         BotEntryKind::Request => match &entry.approval {
             Some(approval) => match words::approval_closed(approval) {
                 Some(closed) => lines.push(muted_line(clean(&closed), palette)),
@@ -1572,6 +1641,18 @@ fn entry_lines(
                     palette,
                 )),
                 None => lines.push(muted_line("This card is not there any more.", palette)),
+            }
+        }
+        BotEntryKind::Handoff if facts.handoffs() && entry.handoff.is_some() => {
+            if let Some(ask) = &entry.handoff {
+                lines.extend(super::asked::line_rows(ask, &at, facts, palette));
+            }
+        }
+        BotEntryKind::Result if facts.handoffs() && entry.handoff.is_some() => {
+            if let Some(ask) = &entry.handoff {
+                let who = agent_name(entry.from_agent_id.as_ref().unwrap_or(&ask.bot));
+                lines.push(super::asked::returned_row(ask, &who, &at, palette));
+                lines.extend(cached(laid, entry.seq, text, width, true, palette));
             }
         }
         BotEntryKind::Work | BotEntryKind::Handoff | BotEntryKind::Result => {
