@@ -170,7 +170,13 @@ impl CompanyDb {
         })
     }
 
-    pub fn clear_messages(&self, before: &BotChat) -> Result<(Vec<zerohead_core::AttachmentId>, Vec<zerohead_core::InboxItem>)> {
+    pub fn clear_messages(
+        &self,
+        before: &BotChat,
+    ) -> Result<(
+        Vec<zerohead_core::AttachmentId>,
+        Vec<zerohead_core::InboxItem>,
+    )> {
         use super::bot_chats::{NewEntry, append_in};
         self.chat_tx(|tx,now| {
             let chat = &before.task_id;

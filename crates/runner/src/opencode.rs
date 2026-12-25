@@ -430,7 +430,8 @@ mod tests {
             token: "private".into(),
         };
         for endpoint in [None, Some(&mcp)] {
-            let config: Value = serde_json::from_str(&run_config(endpoint, RunPolicy::AnswerOnly)).unwrap();
+            let config: Value =
+                serde_json::from_str(&run_config(endpoint, RunPolicy::AnswerOnly)).unwrap();
             let rules = config["permissions"].as_array().unwrap();
             assert_eq!(
                 rules[0],
@@ -442,11 +443,15 @@ mod tests {
                 assert!(rule["action"].as_str().unwrap().starts_with("zerohead_"));
             }
         }
-        let bot: Value = serde_json::from_str(&run_config(Some(&mcp), RunPolicy::BotAnswerOnly)).unwrap();
+        let bot: Value =
+            serde_json::from_str(&run_config(Some(&mcp), RunPolicy::BotAnswerOnly)).unwrap();
         let rules = bot["permissions"].as_array().unwrap();
-        assert_eq!(rules.len(),6);
+        assert_eq!(rules.len(), 6);
         assert_eq!(rules[0]["effect"], "deny");
-        assert_eq!(rules[5],json!({"action":"zerohead_message_file","resource":"*","effect":"allow"}));
+        assert_eq!(
+            rules[5],
+            json!({"action":"zerohead_message_file","resource":"*","effect":"allow"})
+        );
         // Normal run with no MCP writes no permissions array.
         let normal_cfg: Value = serde_json::from_str(&run_config(None, RunPolicy::Normal)).unwrap();
         assert_eq!(normal_cfg, json!({}));

@@ -153,8 +153,8 @@ impl Parser {
 
         if step_type.eq_ignore_ascii_case("agent_response")
             || step_type.eq_ignore_ascii_case("text")
-            || (step_type.is_empty() && (step["text_delta"].is_string()
-            || step["agent_response"].is_object()))
+            || (step_type.is_empty()
+                && (step["text_delta"].is_string() || step["agent_response"].is_object()))
         {
             if let Some(delta) = step["text_delta"]
                 .as_str()

@@ -916,12 +916,18 @@ async fn a_reservation_holds_the_other_lane_and_shows_there() {
     assert!(agent.holds.is_empty(), "nothing waits: {:?}", agent.holds);
 
     let chat = f.main(&ada);
-    f.engine.set_chat_options(&zerohead_core::BotChatsOptionsParams {
-        company_id: f.company.id.clone(), task_id:chat.task_id.clone(),
-        adapter_override:Some(Some(AdapterKind::Codex)), answer_only:None,
-    }).unwrap();
+    f.engine
+        .set_chat_options(&zerohead_core::BotChatsOptionsParams {
+            company_id: f.company.id.clone(),
+            task_id: chat.task_id.clone(),
+            adapter_override: Some(Some(AdapterKind::Codex)),
+            answer_only: None,
+        })
+        .unwrap();
     let now = now_ms();
-    f.store.upsert_usage_window(AdapterKind::Codex,"5-hour",100.0,Some(now+HOUR),now).unwrap();
+    f.store
+        .upsert_usage_window(AdapterKind::Codex, "5-hour", 100.0, Some(now + HOUR), now)
+        .unwrap();
     f.say(&chat);
     f.tick().await;
     assert_eq!(f.going().len(), 1, "two reservations do not fit");
@@ -936,7 +942,10 @@ async fn a_reservation_holds_the_other_lane_and_shows_there() {
         agent.holds
     );
     assert!(!agent.budget_blocked);
-    assert_eq!(agent.usage_limited_until,None, "Codex is full, the bot's Claude Code isn't");
+    assert_eq!(
+        agent.usage_limited_until, None,
+        "Codex is full, the bot's Claude Code isn't"
+    );
     // The run ends with no report, so it is charged 60. Then the budget is used up for both.
     f.end(&work.id, RunOutcome::Succeeded).await;
     f.tick().await;
@@ -945,7 +954,15 @@ async fn a_reservation_holds_the_other_lane_and_shows_there() {
         f.why(&chat.task_id),
         Some(RunWait::BudgetReached { budget: Some(_) })
     ));
-    f.store.upsert_usage_window(AdapterKind::Codex,"5-hour",10.0,Some(now+HOUR),now+1).unwrap();
+    f.store
+        .upsert_usage_window(
+            AdapterKind::Codex,
+            "5-hour",
+            10.0,
+            Some(now + HOUR),
+            now + 1,
+        )
+        .unwrap();
     f.budget(1_000, 60);
     f.tick().await;
     assert!(f.run_of(&chat.task_id).is_some(), "it answers by itself");
@@ -1524,23 +1541,29 @@ async fn a_fallback_from_a_chat_tool_back_to_the_bot_keeps_its_restrictions() {
         ..new_agent("Ada")
     }).unwrap();
     let chat = f.main(&bot);
-    f.engine.set_chat_options(&zerohead_core::BotChatsOptionsParams {
-        company_id: f.company.id.clone(), task_id:chat.task_id.clone(),
-        adapter_override:Some(Some(AdapterKind::Codex)), answer_only:None,
-    }).unwrap();
+    f.engine
+        .set_chat_options(&zerohead_core::BotChatsOptionsParams {
+            company_id: f.company.id.clone(),
+            task_id: chat.task_id.clone(),
+            adapter_override: Some(Some(AdapterKind::Codex)),
+            answer_only: None,
+        })
+        .unwrap();
     let now = now_ms();
-    f.store.upsert_usage_window(AdapterKind::Codex,"5-hour",100.0,Some(now+HOUR),now).unwrap();
+    f.store
+        .upsert_usage_window(AdapterKind::Codex, "5-hour", 100.0, Some(now + HOUR), now)
+        .unwrap();
     f.say(&chat);
-    assert_eq!(f.why(&chat.task_id),Some(RunWait::NextPass));
+    assert_eq!(f.why(&chat.task_id), Some(RunWait::NextPass));
     f.tick().await;
     {
         let going = f.stage.going.lock().unwrap();
         let spec = &going[0].0;
-        assert_eq!(spec.adapter,AdapterKind::ClaudeCode);
-        assert_eq!(spec.config["model"],"sonnet");
-        assert_eq!(spec.config["permission_mode"],"plan");
-        assert_eq!(spec.config["disallowed_tools"],"Bash");
-        assert_eq!(spec.config["env"]["CUSTOM_MODE"],"safe");
+        assert_eq!(spec.adapter, AdapterKind::ClaudeCode);
+        assert_eq!(spec.config["model"], "sonnet");
+        assert_eq!(spec.config["permission_mode"], "plan");
+        assert_eq!(spec.config["disallowed_tools"], "Bash");
+        assert_eq!(spec.config["env"]["CUSTOM_MODE"], "safe");
     }
     f.stop_all().await;
 }

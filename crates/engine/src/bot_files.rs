@@ -447,6 +447,18 @@ impl Engine {
             .to_owned())
     }
 
+    /// Only the owner’s send path, using the thread and bot from the same stored row.
+    pub(crate) fn draft_notes(
+        &self,
+        company: &CompanyId,
+        chat: &zerohead_store::BotChat,
+    ) -> Result<String> {
+        if chat.is_main {
+            return Ok(String::new());
+        }
+        self.thread_notes(company, &chat.agent_id, &RunThread(chat.task_id.clone()))
+    }
+
     /// Adds to the notes of the thread a run is in. What is there stays.
     pub fn append_thread_notes(
         &self,

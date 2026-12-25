@@ -1648,3 +1648,93 @@ async fn another_model_that_tries_again_gets_the_same_message_once() {
     assert!(section(&prompt, "New message").contains("Try this"));
     assert!(section(&prompt, "Earlier messages").contains("Before"));
 }
+
+#[tokio::test]
+async fn answer_only_never_suggests_searching_left_out_history() {
+    let f = fixture(|_| {});
+    let bot = f.bot_with("Ada", |agent| agent.adapter = AdapterKind::Opencode);
+    let chat = f.main(&bot);
+    f.engine
+        .set_chat_options(&zerohead_core::BotChatsOptionsParams {
+            company_id: f.company.id.clone(),
+            task_id: chat.clone(),
+            adapter_override: None,
+            answer_only: Some(true),
+        })
+        .unwrap();
+    f.talk(&chat, 24, 900);
+    let prompt = f.turn(&chat, "What did we say?", "OK").await;
+    assert!(prompt.contains("Earlier messages are left out."));
+    for tool in [
+        "chat_search",
+        "memory_write",
+        "approval_run",
+        "message_file",
+    ] {
+        assert!(!prompt.contains(tool), "{tool}");
+    }
+}
+
+#[test]
+fn drafts_count_files_thread_notes_and_the_skill_body_before_accepting_a_message() {
+    use zerohead_core::{SkillScope, SlashExecutionMode, SlashInvocation, SlashKind, SlashSurface};
+    let f = fixture(|_| {});
+    let bot = f.bot_with("Ada", |agent| agent.adapter = AdapterKind::Pi);
+    let chat = f.thread(&bot, ThreadStart::Without, None);
+    f.engine
+        .set_chat_options(&zerohead_core::BotChatsOptionsParams {
+            company_id: f.company.id.clone(),
+            task_id: chat.clone(),
+            adapter_override: None,
+            answer_only: Some(true),
+        })
+        .unwrap();
+    let body = "a".repeat(17_000);
+    let check = |uploads: &[zerohead_store::OwnerUpload], invocation: Option<&SlashInvocation>| {
+        let draft = ChatSend {
+            chat: &chat,
+            generation: 1,
+            key: "check",
+            body: &body,
+            reply_to_seq: None,
+            invocation,
+            upload_ids: &[],
+            uploads,
+        };
+        f.engine.check_chat_message(&f.company.id, &f.db, &draft)
+    };
+    check(&[], None).unwrap();
+    let file = zerohead_store::OwnerUpload {
+        id: zerohead_core::AttachmentId::new(),
+        kind: zerohead_core::AttachmentKind::Image,
+        title: "Photo".into(),
+        caption: Some("p".repeat(4_000)),
+        mime_type: "image/png".into(),
+        file_name: "image/photo.png".into(),
+        bytes: 128,
+        sha256: "".into(),
+    };
+    assert!(check(&[file], None).is_err());
+    f.page(
+        Some(&bot),
+        "skills/intro.md",
+        &format!("# Intro\n\n{}", "x".repeat(5_000)),
+    );
+    let invocation = SlashInvocation {
+        kind: SlashKind::Skill,
+        execution_mode: SlashExecutionMode::SkillExpansion,
+        command: "/intro".into(),
+        label: "Intro".into(),
+        surface: Some(SlashSurface::Assistants),
+        args: None,
+        skill_path: Some("skills/intro.md".into()),
+        skill_scope: Some(SkillScope::Agent),
+        scope_agent_id: Some(bot.id.clone()),
+        harness: None,
+    };
+    assert!(check(&[], Some(&invocation)).is_err());
+    check(&[], None).unwrap();
+    f.notes(&bot, &chat, &"n".repeat(4_000));
+    assert!(check(&[], None).is_err());
+    assert!(f.db.pending_wakeups().unwrap().is_empty());
+}

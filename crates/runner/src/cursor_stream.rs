@@ -389,7 +389,7 @@ mod tests {
             })
             .collect();
         assert!(parser.result_text().is_none());
-        assert!(!events.iter().any(|e|matches!(e,RunEvent::Text{..})));
+        assert!(!events.iter().any(|e| matches!(e, RunEvent::Text { .. })));
         assert_eq!(texts.len(), 5, "{texts:?}");
         assert!(texts[0].contains("future_v9_event"));
         assert!(texts[1].starts_with("not json at all"));

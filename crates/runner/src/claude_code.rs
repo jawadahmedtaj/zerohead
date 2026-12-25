@@ -220,7 +220,11 @@ fn arguments(
         // Nobody is there to allow the read-only memory tools of a connected company. The
         // owner's own allowed tools never apply here.
         if spec.mcp.is_some() {
-            let tools = spec.policy.chat_tools().map(|name| format!("mcp__zerohead__{name}")).collect::<Vec<_>>();
+            let tools = spec
+                .policy
+                .chat_tools()
+                .map(|name| format!("mcp__zerohead__{name}"))
+                .collect::<Vec<_>>();
             args.extend(["--allowedTools".to_owned(), tools.join(",")]);
         }
     } else if let Some(tools) = &config.allowed_tools {
@@ -547,7 +551,10 @@ mod tests {
         );
         answer_only.policy = RunPolicy::BotAnswerOnly;
         let bot = line(&answer_only, json!({"allowed_tools": "Bash"}));
-        assert_eq!(bot[at + 1], format!("{},mcp__zerohead__message_file",args[at+1]));
+        assert_eq!(
+            bot[at + 1],
+            format!("{},mcp__zerohead__message_file", args[at + 1])
+        );
         assert!(bot.contains(&"--strict-mcp-config".to_string()));
     }
 }

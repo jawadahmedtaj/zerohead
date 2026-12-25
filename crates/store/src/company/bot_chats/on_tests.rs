@@ -796,26 +796,35 @@ fn clearing_forgets_reusable_summaries_but_keeps_a_started_threads_own_text() {
     let unused = c.thread();
     c.say(&used, "Continue");
     answer(&c.db, &used, "private summary");
-    assert_eq!(c.db.bot_chat(&used).unwrap().context_text.as_deref(),Some("private summary"));
-    answer(&c.db,&used,"OK");
+    assert_eq!(
+        c.db.bot_chat(&used).unwrap().context_text.as_deref(),
+        Some("private summary")
+    );
+    answer(&c.db, &used, "OK");
     let withdrawn = c.thread();
-    let seq = c.say(&withdrawn,"Go on");
-    c.db.take_back(&withdrawn,seq).unwrap();
-    c.say(&c.main,"More");
-    answer(&c.db,&c.main,"OK");
+    let seq = c.say(&withdrawn, "Go on");
+    c.db.take_back(&withdrawn, seq).unwrap();
+    c.say(&c.main, "More");
+    answer(&c.db, &c.main, "OK");
     let pending = c.thread();
-    c.say(&pending,"Continue");
+    c.say(&pending, "Continue");
     assert!(!c.db.chat_summaries(&pending).unwrap().is_empty());
-    let (before,_) = c.db.stop_for_clear(&c.main,1).unwrap();
+    let (before, _) = c.db.stop_for_clear(&c.main, 1).unwrap();
     c.db.clear_messages(&before).unwrap();
-    assert_eq!(c.db.bot_chat(&used).unwrap().context_text.as_deref(),Some("private summary"));
+    assert_eq!(
+        c.db.bot_chat(&used).unwrap().context_text.as_deref(),
+        Some("private summary")
+    );
     assert!(c.db.chat_summaries(&used).unwrap().is_empty());
     for thread in [pending.clone(), unused, withdrawn, c.thread()] {
-        if thread != pending { c.say(&thread,"Continue"); }
+        if thread != pending {
+            c.say(&thread, "Continue");
+        }
         assert!(c.db.chat_summaries(&thread).unwrap().is_empty());
-        let run = start(&c.db,&thread);
+        let run = start(&c.db, &thread);
         assert!(c.db.chat_for_run(&run).unwrap().start.is_none());
-        c.db.finish_run(&run,finish(RunStatus::Succeeded,"OK")).unwrap();
+        c.db.finish_run(&run, finish(RunStatus::Succeeded, "OK"))
+            .unwrap();
     }
 }
 
@@ -824,18 +833,43 @@ fn clearing_preserves_a_separate_tasks_question_and_erases_handoff_details() {
     let c = company();
     let work = c.db.create_task(new_task("Work", Some(&c.ada))).unwrap().id;
     c.say(&c.main, "Discuss work");
-    let run = start(&c.db,&c.main);
-    let item = c.db.flag_for_owner(crate::AgentNoticeParams {
-        agent_id:c.ada.clone(),run_id:Some(run.clone()),task_id:Some(work),
-        kind:zerohead_core::AgentFlagKind::Question,title:"Which one?".into(),
-        body:String::new(), options:vec![], wait:false
-    }, now_ms()).unwrap().item;
+    let run = start(&c.db, &c.main);
+    let item =
+        c.db.flag_for_owner(
+            crate::AgentNoticeParams {
+                agent_id: c.ada.clone(),
+                run_id: Some(run.clone()),
+                task_id: Some(work),
+                kind: zerohead_core::AgentFlagKind::Question,
+                title: "Which one?".into(),
+                body: String::new(),
+                options: vec![],
+                wait: false,
+            },
+            now_ms(),
+        )
+        .unwrap()
+        .item;
     let approval = ask(&c.db, &run, &c.ada, Some(&c.main));
-    c.db.finish_run(&run,finish(RunStatus::Succeeded,"OK")).unwrap();
-    let (before,_) = c.db.stop_for_clear(&c.main,1).unwrap();
-    c.db.conn().execute("UPDATE approvals SET handoff='private' WHERE id=?", [approval.id.as_str()]).unwrap();
-    let (_,removed) = c.db.clear_messages(&before).unwrap();
-    assert!(removed.iter().all(|i| i.id!=item.id));
+    c.db.finish_run(&run, finish(RunStatus::Succeeded, "OK"))
+        .unwrap();
+    let (before, _) = c.db.stop_for_clear(&c.main, 1).unwrap();
+    c.db.conn()
+        .execute(
+            "UPDATE approvals SET handoff='private' WHERE id=?",
+            [approval.id.as_str()],
+        )
+        .unwrap();
+    let (_, removed) = c.db.clear_messages(&before).unwrap();
+    assert!(removed.iter().all(|i| i.id != item.id));
     assert!(c.db.get_inbox_item(&item.id).unwrap().done_at.is_none());
-    assert!(c.db.conn().query_row("SELECT handoff IS NULL FROM approvals WHERE id=?", [approval.id.as_str()],|row|row.get::<_,bool>(0)).unwrap());
+    assert!(
+        c.db.conn()
+            .query_row(
+                "SELECT handoff IS NULL FROM approvals WHERE id=?",
+                [approval.id.as_str()],
+                |row| row.get::<_, bool>(0)
+            )
+            .unwrap()
+    );
 }

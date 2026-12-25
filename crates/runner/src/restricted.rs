@@ -55,9 +55,9 @@ impl RunPolicy {
     }
 
     pub(crate) fn chat_tools(self) -> impl Iterator<Item = &'static str> {
-        crate::CHAT_MEMORY_TOOLS.into_iter().chain(
-            (self == Self::BotAnswerOnly).then_some("message_file")
-        )
+        crate::CHAT_MEMORY_TOOLS
+            .into_iter()
+            .chain((self == Self::BotAnswerOnly).then_some("message_file"))
     }
 }
 
@@ -1116,7 +1116,7 @@ mod tests {
             let summary = policy_support(adapter, RunPolicy::Summary);
             let bot = policy_support(adapter, RunPolicy::BotAnswerOnly);
             assert_eq!(bot.is_ok(), summary.is_ok());
-            if let Err(RunnerError::PolicyUnsupported {reason, ..}) = bot {
+            if let Err(RunnerError::PolicyUnsupported { reason, .. }) = bot {
                 assert_plain_english(&reason);
                 assert!(reason.contains("Choose Claude Code"));
             }

@@ -139,6 +139,9 @@ fn speaker(db: &CompanyDb, line: &ChatLine) -> String {
             Some(number) => format!("Result of task #{number}, your own work ({at})"),
             None => format!("Result of work from this chat ({at})"),
         },
+        BotEntryKind::Failure => {
+            format!("You, in a reply that was stopped before it finished ({at})")
+        }
         BotEntryKind::Message if line.own => format!("You, from your main chat ({at})"),
         _ if line.own => format!("You ({at})"),
         _ => {
@@ -346,7 +349,9 @@ impl Conversation<'_> {
             }
         }
         match self.memory {
-            Some(memory) if kept.memory => prompt::memory_section(&mut prompt, memory),
+            Some(memory) if kept.memory => {
+                prompt::chat_memory_section(&mut prompt, memory, self.answer_only)
+            }
             // The bot's own notes and the skill the owner asked for are no pages to choose from.
             Some(memory) => prompt::memory_section(
                 &mut prompt,
@@ -379,7 +384,9 @@ impl Conversation<'_> {
             let _ = write!(prompt, "\n## Earlier messages\n\n{OLDER_NOTICE}\n\n");
         }
         if read.left_out || kept.older < read.older.len() || !kept.summary {
-            prompt.push_str(if older.is_empty() {
+            prompt.push_str(if self.answer_only {
+                "\n(Earlier messages are left out.)\n"
+            } else if older.is_empty() {
                 "\n(Earlier messages are left out. Look them up with chat_search.)\n"
             } else {
                 "(Messages before these are left out. Look them up with chat_search.)\n\n"
@@ -395,7 +402,7 @@ impl Conversation<'_> {
         }
         prompt::task_attachments_section(&mut prompt, self.files);
         // The owner's own words: zerohead's part of the prompt, never inside a quote.
-        prompt::approval_section(&mut prompt, self.approvals);
+        prompt::chat_approval_section(&mut prompt, self.approvals, self.answer_only);
         self.inputs(&mut prompt, db);
         prompt
     }

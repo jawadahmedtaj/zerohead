@@ -113,6 +113,11 @@ async fn open_chat_streams_and_stop_keeps_the_text_and_price_facts() {
     assert_eq!(reply["run"]["status"], "cancelled");
     assert_eq!(reply["run"]["adapter"], "claude_code");
     assert!(reply["run"]["cost_e7"].is_number() || reply["run"]["unpriced"] == true);
+    w.send("continue", "Go on").await;
+    let next = next_run(&mut w.specs).await;
+    assert!(next.prompt.contains("reply that was stopped"));
+    assert!(next.prompt.contains("> holding"));
+    w.stop().await;
     w.server.stop().await;
 }
 
@@ -214,14 +219,27 @@ async fn star_quote_and_confirmed_deletion_are_scoped_to_one_thread() {
     w.main = w.thread("thread", json!({"at":"nothing"})).await;
     let sent = w.send("words", "zqprivate\nsecond").await;
     let spec = next_run(&mut w.specs).await;
-    let note = w.server.server.store().company(&CompanyId::from(w.company.as_str().unwrap())).unwrap()
-        .flag_for_owner(zerohead_store::AgentNoticeParams {
-            agent_id: w.bot.as_str().unwrap().into(),
-            run_id: Some(spec.run_id.as_str().into()),
-            task_id: Some(w.main.as_str().unwrap().into()),
-            kind: zerohead_core::AgentFlagKind::Note, title: "zqprivate".into(),
-            body: "Private note".into(), options:vec![], wait:false,
-        }, zerohead_core::now_ms()).unwrap().item;
+    let note = w
+        .server
+        .server
+        .store()
+        .company(&CompanyId::from(w.company.as_str().unwrap()))
+        .unwrap()
+        .flag_for_owner(
+            zerohead_store::AgentNoticeParams {
+                agent_id: w.bot.as_str().unwrap().into(),
+                run_id: Some(spec.run_id.as_str().into()),
+                task_id: Some(w.main.as_str().unwrap().into()),
+                kind: zerohead_core::AgentFlagKind::Note,
+                title: "zqprivate".into(),
+                body: "Private note".into(),
+                options: vec![],
+                wait: false,
+            },
+            zerohead_core::now_ms(),
+        )
+        .unwrap()
+        .item;
     let seq = &sent["entry"]["seq"];
     w.ok("bot_chats.star", json!({"seq":seq,"starred":true}))
         .await;
@@ -251,7 +269,7 @@ async fn star_quote_and_confirmed_deletion_are_scoped_to_one_thread() {
         .await;
     assert_eq!(cleared["chat"]["generation"], 2);
     let removed = w.c.event_named("inbox.updated").await;
-    assert_eq!(removed["data"]["item"]["id"],note.id.as_str());
+    assert_eq!(removed["data"]["item"]["id"], note.id.as_str());
     assert!(removed["data"]["item"]["done_at"].is_number());
     assert!(!removed.to_string().contains("zqprivate"));
     assert!(

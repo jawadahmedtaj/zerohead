@@ -27,10 +27,15 @@ pub struct Parser {
 
 // Some versions wrap reasoning or a copy of the prompt in a message event.
 fn answer_part(message: &Value) -> bool {
-    message["part"]["type"].as_str().is_none_or(|kind| kind == "text")
-        && message["message"]["type"].as_str().is_none_or(|kind| matches!(kind, "assistant" | "text" | "message"))
-        && [message, &message["message"]].iter().all(|part|
-            part["role"].as_str().is_none_or(|role| role == "assistant"))
+    message["part"]["type"]
+        .as_str()
+        .is_none_or(|kind| kind == "text")
+        && message["message"]["type"]
+            .as_str()
+            .is_none_or(|kind| matches!(kind, "assistant" | "text" | "message"))
+        && [message, &message["message"]]
+            .iter()
+            .all(|part| part["role"].as_str().is_none_or(|role| role == "assistant"))
 }
 
 impl Parser {
@@ -89,7 +94,9 @@ impl Parser {
     }
 
     fn parse_text(&mut self, message: &Value, events: &mut Vec<RunEvent>) -> bool {
-        if !answer_part(message) { return false; }
+        if !answer_part(message) {
+            return false;
+        }
         let text = message["part"]["text"]
             .as_str()
             .or_else(|| message["text"].as_str())
@@ -213,10 +220,11 @@ impl Parser {
         events: &mut Vec<RunEvent>,
     ) -> bool {
         let mut understood = false;
-        if answer_part(message) && let Some(result) = message["result"]
-            .as_str()
-            .or_else(|| message["part"]["text"].as_str())
-            .or_else(|| message["text"].as_str())
+        if answer_part(message)
+            && let Some(result) = message["result"]
+                .as_str()
+                .or_else(|| message["part"]["text"].as_str())
+                .or_else(|| message["text"].as_str())
         {
             self.parsed_result = Some(result.to_owned());
             understood = true;
@@ -438,10 +446,10 @@ mod tests {
             r#"{"type":"assistant","message":{"type":"thinking","text":"secret"}}"#,
             r#"{"type":"message","role":"user","text":"prompt"}"#,
             r#"{"type":"result","part":{"type":"thinking","text":"secret"}}"#,
-            "not JSON"
+            "not JSON",
         ] {
-            assert_eq!(parser.line(raw),[RunEvent::Stderr {line:raw.into()}]);
-            assert_eq!(parser.result_text().as_deref(),Some("visible"));
+            assert_eq!(parser.line(raw), [RunEvent::Stderr { line: raw.into() }]);
+            assert_eq!(parser.result_text().as_deref(), Some("visible"));
         }
     }
 

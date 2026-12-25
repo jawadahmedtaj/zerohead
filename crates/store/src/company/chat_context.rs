@@ -124,9 +124,9 @@ fn said_sql(columns: &str) -> String {
          JOIN bot_chats c ON c.task_id = e.chat_task_id
          LEFT JOIN task_comments m ON e.ref_type = 'comment' AND m.id = e.ref_id
          LEFT JOIN runs r ON e.ref_type = 'run' AND r.id = e.ref_id
-         WHERE e.kind IN {SAID}
+         WHERE (e.kind IN {SAID} OR (e.kind = 'failure' AND r.status = 'cancelled'))
            AND (e.kind = 'owner' OR trim({WORDS}, ' ' || char(9, 10, 13)) <> '')
-           AND (e.low_trust = 0 OR (e.kind IN ('reply', 'message', 'result') AND {AGENT} IS c.agent_id))
+           AND (e.low_trust = 0 OR (e.kind IN ('reply', 'message', 'result', 'failure') AND {AGENT} IS c.agent_id))
            AND NOT EXISTS (SELECT 1 FROM wake_causes w
                WHERE w.source_kind IN ('comment', 'report') AND w.source_id = m.id
                  AND (w.state = 'pending' OR EXISTS (SELECT 1 FROM run_causes rc

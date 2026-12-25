@@ -22,11 +22,18 @@ pub(crate) struct AgentTools<'a> {
 
 impl<'a> AgentTools<'a> {
     pub fn new(bot: &'a Agent) -> Self {
-        Self { bot, selected: std::borrow::Cow::Borrowed(bot) }
+        Self {
+            bot,
+            selected: std::borrow::Cow::Borrowed(bot),
+        }
     }
 }
 
-pub(crate) fn for_task<'a>(db: &CompanyDb, bot: &'a Agent, task: Option<&Task>) -> Result<AgentTools<'a>> {
+pub(crate) fn for_task<'a>(
+    db: &CompanyDb,
+    bot: &'a Agent,
+    task: Option<&Task>,
+) -> Result<AgentTools<'a>> {
     let mut tools = AgentTools::new(bot);
     if let Some(task) = task.filter(|t| t.kind == TaskKind::Chat)
         && db.bot_chats_on()?
@@ -59,6 +66,7 @@ impl Engine {
     /// Check the message in its prompt before consuming uploads or waking a bot.
     pub fn check_chat_message(
         &self,
+        company: &zerohead_core::CompanyId,
         db: &CompanyDb,
         send: &zerohead_store::ChatSend<'_>,
     ) -> Result<()> {
@@ -73,7 +81,42 @@ impl Engine {
         let read = db.chat_draft(send)?;
         let task = db.get_task(send.chat)?;
         let (notes, notes_cut) = crate::bot_files::notes_for_prompt(&db.bot_notes(&agent.id)?);
+        let thread_notes = self.draft_notes(company, &read.chat)?;
+        let invoked_skill = if send.invocation.is_some() {
+            let teams = crate::memory::TeamMemory::for_agent(db, &agent)?;
+            self.memory_brief(
+                company,
+                db,
+                &agent,
+                agent.adapter,
+                Some(&task),
+                &crate::chat_context::commands(&read),
+                Some(&teams),
+                Some(i64::MIN),
+                Some(&crate::chat_context::what_was_said(&read)),
+            )
+            .and_then(|memory| memory.invoked_skill)
+        } else {
+            None
+        };
+        let dir = self.inner.store.company_attachments_dir(company);
+        let files: Vec<_> = send
+            .uploads
+            .iter()
+            .map(|file| crate::prompt::PromptAttachment {
+                kind: file.kind,
+                title: file.title.clone(),
+                caption: file.caption.clone(),
+                mime_type: Some(file.mime_type.clone()),
+                bytes: Some(file.bytes),
+                local_path: Some(dir.join(&file.file_name).display().to_string()),
+                attached_by_owner: true,
+                agent_name: None,
+                url: None,
+            })
+            .collect();
         let memory = MemoryBrief {
+            invoked_skill,
             notes,
             notes_cut,
             ..Default::default()
@@ -92,8 +135,8 @@ impl Engine {
             approvals: &[],
             memory: Some(&memory),
             connectors: !db.effective_connector_grants(Some(&agent.id))?.is_empty(),
-            notes: "",
-            files: &[],
+            notes: &thread_notes,
+            files: &files,
             work: &[],
             threads: &[],
             teams: &[],
@@ -196,7 +239,12 @@ impl Engine {
         }
         let (attachments, removed) = db.clear_messages(&before)?;
         for item in removed {
-            self.publish(company, Event::InboxUpdated { item: Box::new(item) });
+            self.publish(
+                company,
+                Event::InboxUpdated {
+                    item: Box::new(item),
+                },
+            );
         }
         for attachment_id in attachments {
             self.publish(

@@ -357,7 +357,16 @@ mod tests {
         });
         let args = line(&chat, serde_json::json!({"sandbox":"read-only"}));
         assert!(args.iter().any(|arg| arg == "features.shell_tool=false"));
-        assert_eq!(&args[..5], ["exec","--ignore-user-config", "--sandbox", "read-only", "resume"]);
+        assert_eq!(
+            &args[..5],
+            [
+                "exec",
+                "--ignore-user-config",
+                "--sandbox",
+                "read-only",
+                "resume"
+            ]
+        );
         assert!(
             args.iter()
                 .any(|arg| arg.starts_with("mcp_servers.zerohead.url="))

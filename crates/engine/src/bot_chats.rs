@@ -547,11 +547,11 @@ impl Engine {
         let agent = |db: &CompanyDb| -> Result<Option<zerohead_core::Agent>> {
             let task = db.get_task(task)?;
             Ok(match &task.assignee_agent_id {
-                Some(id) => Some(crate::chat_options::for_task(
-                    db,
-                    &db.get_agent(id)?,
-                    Some(&task),
-                )?.selected.into_owned()),
+                Some(id) => Some(
+                    crate::chat_options::for_task(db, &db.get_agent(id)?, Some(&task))?
+                        .selected
+                        .into_owned(),
+                ),
                 None => None,
             })
         };

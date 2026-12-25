@@ -762,7 +762,9 @@ pub(crate) fn say(state: &AppState, said: Said<'_>) -> Outcome<SentToChat> {
         }
     };
     send.invocation = invocation.as_ref();
-    state.engine.check_chat_message(&db, &send)?;
+    let preview = state.uploads.chat_draft_files(company, &said.uploads)?;
+    send.uploads = &preview;
+    state.engine.check_chat_message(company, &db, &send)?;
     let staged = StagedUploads::prepare(state, company, Some(said.uploads.clone()))?;
     send.uploads = &staged.uploads;
     let sent = state.engine.send_to_chat(company, &send)?;

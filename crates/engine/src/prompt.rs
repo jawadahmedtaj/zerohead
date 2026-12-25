@@ -402,6 +402,10 @@ pub fn quote_memory(text: &str) -> String {
 }
 
 pub(crate) fn memory_section(prompt: &mut String, memory: &MemoryBrief) {
+    chat_memory_section(prompt, memory, false);
+}
+
+pub(crate) fn chat_memory_section(prompt: &mut String, memory: &MemoryBrief, answer_only: bool) {
     if let Some(invoked) = &memory.invoked_skill {
         prompt.push('\n');
         prompt.push_str(invoked);
@@ -418,7 +422,9 @@ pub(crate) fn memory_section(prompt: &mut String, memory: &MemoryBrief) {
         }
     }
     skills_section(prompt, &memory.skills);
-    team_pages_section(prompt, &memory.team_pages);
+    if !answer_only {
+        team_pages_section(prompt, &memory.team_pages);
+    }
     for (heading, notice, summary) in [
         ("Your memory", OWN_MEMORY_NOTICE, &memory.own_summary),
         ("Company memory", MEMORY_NOTICE, &memory.summary),
@@ -562,6 +568,14 @@ pub(crate) fn full_subagent_control_section(prompt: &mut String) {
 }
 
 pub(crate) fn approval_section(prompt: &mut String, approvals: &[Approval]) {
+    chat_approval_section(prompt, approvals, false);
+}
+
+pub(crate) fn chat_approval_section(
+    prompt: &mut String,
+    approvals: &[Approval],
+    answer_only: bool,
+) {
     let decided: Vec<_> = approvals
         .iter()
         .filter(|approval| approval.status != ApprovalStatus::Pending)
@@ -594,7 +608,10 @@ pub(crate) fn approval_section(prompt: &mut String, approvals: &[Approval]) {
         // zerohead's and the owner's words; the arguments are the agent's own, so they are
         // quoted as data, like memory. An approval that was used, retired or has expired
         // authorises nothing, and the agent is told so.
-        if let (ApprovalStatus::Approved, Some(external)) = (approval.status, &approval.external) {
+        if !answer_only
+            && let (ApprovalStatus::Approved, Some(external)) =
+                (approval.status, &approval.external)
+        {
             let usable =
                 external.used_at.is_none() && external.expires_at.is_none_or(|at| at > now_ms());
             if usable {
