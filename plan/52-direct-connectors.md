@@ -1,6 +1,6 @@
 # 52. Sign in to your apps directly, Composio second
 
-Status: requested by the owner on 2026-12-24, to be built after `plan/51`. The list in §2 is proposed and waits for his answer. Nothing is built.
+Status: requested by the owner on 2026-12-24. He confirmed the five apps of §2 on 2026-12-25. Built on 2026-12-25: the sign-in for Linear, Notion, Granola and ClickUp on the computer's and Connect's side (API level 75; how it works is in `crates/connectors/DESIGN.md` §14 and `connect/PROTOCOL.md` §14). It was tested against a stand-in, and no real sign-in was made. Not built: the screens, task sync over MCP (§4), one list of apps (§3), Google Calendar.
 
 ## 1. What the owner asked for
 

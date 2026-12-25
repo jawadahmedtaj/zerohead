@@ -1,6 +1,6 @@
-# zerohead Connect Protocol Specification (v1, revision 3)
+# zerohead Connect Protocol Specification (v1, revision 5)
 
-Revision 2 adds pairing by code (§10); revision 3 adds hook deliveries for Composio triggers (§12). Each only adds: a client written for an earlier revision keeps working unchanged (§11).
+Revision 2 adds pairing by code (§10), revision 3 hook deliveries for Composio triggers (§12), revision 4 email about zerohead (§13), and revision 5 signing in to an app (§14). Each only adds: a client written for an earlier revision keeps working unchanged (§11).
 
 This document specifies the complete wire protocol for **zerohead Connect**: the hosted account service, WebSocket relay, offline-verifiable access passes, end-to-end encryption (E2EE), and Web Push relay.
 
@@ -1104,9 +1104,44 @@ The email service calls this when a contact changes there, which is how an unsub
 
 ---
 
+## 14. Signing In to an App (revision 5)
+
+A computer signs in to an app's own MCP server with OAuth 2.1 and PKCE (`plan/52`). When the owner's browser is on the computer, it comes back to the computer's own address and Connect has no part in the way back. From any other device it comes back here, and the service passes the answer on, sealed. **The service cannot use an answer**: the PKCE verifier is made on the computer and never sent here.
+
+### 14.1 `GET /app-sign-in/client.json` (public)
+
+Who zerohead is, as a client ID metadata document. **In production its address is `https://connect.zerohead.app/app-sign-in/client.json`, and that address is the client ID. It is final**: apps keep sign-ins under it, so it can never move or be answered by anything else, and it must be live before a computer can sign in with it.
+
+- **Response `200`** (`Cache-Control: public, max-age=3600`): `client_id` (its own address), `client_name`, `client_uri`, `logo_uri`, `policy_uri`, `redirect_uris`, `application_type: "native"`, `grant_types: ["authorization_code", "refresh_token"]`, `response_types: ["code"]`, `token_endpoint_auth_method: "none"`.
+- `redirect_uris` holds `<CONNECT_URL>/app-sign-in/return` and the computer's own `/api/app-sign-in/return` under `127.0.0.1`, `localhost` and `[::1]`, each with no port (RFC 8252 §7.3: an app accepts any port) and with zerohead's usual port. A return address may be added, never removed.
+- An app that does not take such a document is introduced to by dynamic registration (RFC 7591), which the computer does itself.
+
+### 14.2 `POST /v1/computers/me/app-sign-ins` (Computer Credential)
+
+- **Request body:** `{"state_hash": "<64 lowercase hex characters>"}`: the SHA-256 of the `state` the computer made (32 random bytes, `base64url`). Anything else is `400 invalid_request`.
+- **Response `201`** (`Cache-Control: no-store`): `{"app_sign_in": {"return_url": "<CONNECT_URL>/app-sign-in/return", "expires_at": 1764350000000}}`.
+- The service keeps the hash, the computer's ID and the time (D1 `app_sign_ins`, migration `0008_app_sign_ins.sql`) for **10 minutes**, at most **20** for one computer (a new one ends the oldest). It is not told which app it is for. Unlinking the computer removes them.
+- **Errors:** `401 unauthenticated`. A service of an earlier revision answers `404`.
+
+### 14.3 `GET /app-sign-in/return` (public)
+
+- The app's page sends the browser here with `state` and either `code` or `error`. The service reads only `state`, and uses the waiting sign-in up in one statement, so an answer is passed on once. Then it seals the **whole query as it came** (at most 8,192 characters) as a hook delivery (§12.3) whose header has one more field, `"kind": "app_sign_in"`, with the three webhook fields `null`. It goes through the same queue and relay (§12.4).
+- **Only the service sets `kind`.** Whoever may post to a hook address cannot make a delivery look like an answer, and the computer never treats one with a `kind` as a webhook. A computer acknowledges a `kind` it does not know.
+- The answer is a small page with no script, under `default-src 'none'`, `no-store` and `Referrer-Policy: no-referrer`: "You can close this window" (`200`), "Your computer is not connected" (`200`, the answer waits in the queue), "This page is no longer open" (`400`: no `state`, an unknown, used or old one), or "Your computer could not take the answer" (`429`, the queue is full). It never repeats anything of the query.
+- Any other method is `405`, so a link check does not use a sign-in up.
+
+### 14.4 What this does and does not protect against
+
+- **The service** sees, for the length of one request, an app's one-time code and the `state`. The code needs the verifier, which only the computer has. It could keep an answer back, or put another in its place, but the computer accepts only one with the `state` it made, checks the `iss` where the app sends it, and trades the code with its own verifier. The service never sees a token.
+- **Logs.** Cloudflare's request logs of the service can hold the address with the code in it. It is worth nothing without the verifier, works once and ends in minutes.
+- **An answer from the wrong person.** Somebody who can start a sign-in on their own computer can send its page to another person. If that person agrees at the app, the sender's zerohead is connected to that person's account. Any sign-in that ends on another device has this, a device code included. The app's page names zerohead and asks before it agrees; nothing here can tell the two people apart. The loopback way back does not have it.
+
+---
+
 ## 11. Revisions
 
 - **Revision 1:** the protocol as of §1–§9: accounts, device-code linking, devices registered from an account session, access passes, the relay, end-to-end encryption, Web Push.
 - **Revision 2:** pairing by code (§10). Only additions: the Device Credential, the routes of §10, a `computer_id` field on device records (always `null` for a device an account session registered), the codes `invalid_pairing_code`, `pairing_not_found`, `too_many_paired_devices` and `rate_limited`, and the device cookie. Nothing a revision-1 client sends or reads changes: it ignores `computer_id`, never meets a credential, and `GET /v1/devices` and plan counts are what they were for its devices. The service reports no revision number; a client finds out by calling the route (a service without it answers `404`). The computer's `API_LEVEL` 5 (the server's own, not this protocol's) is what tells an app that the computer can show a code.
 - **Revision 3:** hook deliveries (§12). Only additions: the routes of §12.1 and §12.2, the codes `hook_not_found`, `payload_too_large` and `queue_full`, the `X-Zerohead-Hooks` header and the frame types `HOOK` and `HOOK_ACK`, which only a computer that sent that header ever sees. A revision 1 or 2 computer sends no such header and sees nothing new.
 - **Revision 4:** email about zerohead (§13). Only additions: the optional `marketing_opt_in` on the sign-up, the routes of §13.2–§13.4, and the codes `not_pending` and `invalid_signature`. A client of an earlier revision sends no such field and calls no such route, and its accounts are `off`. The computer's `API_LEVEL` 15 (the server's own) tells an app that the computer passes the field on.
+- **Revision 5:** signing in to an app (§14). Only additions: the routes of §14 and the `kind` field in a sealed delivery's header, which is left out for a webhook. Only a computer that called §14.2 is ever sent a delivery with a `kind`. The computer's `API_LEVEL` 75 (the server's own) tells an app that the computer can sign in to apps.
