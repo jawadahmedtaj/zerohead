@@ -75,7 +75,7 @@ test("one bot asks another, an outside step waits for the owner, and the result 
     await expect(pane(page).getByText(/^Ada asked Bo/)).toHaveCount(1);
 
     // ---- The step outside, word for word ----
-    const step = pane(page).getByRole("region").filter({ hasText: "Bo, for Ada" });
+    const step = pane(page).locator(".chat-card").filter({ hasText: "Bo, for Ada" });
     await expect(step).toHaveCount(1, { timeout: 60_000 });
     await expect(step.locator(".chat-as-typed").first()).toHaveText(WORDS, { useInnerText: true });
     expect(outside.calls.filter((call) => call.startsWith("echo")), "nothing went out").toEqual([]);
