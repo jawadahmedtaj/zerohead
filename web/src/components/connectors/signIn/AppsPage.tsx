@@ -102,22 +102,19 @@ export function AppsPage() {
   let body;
   if (!companyId) {
     body = null;
-  } else if ((connectors === undefined || appsQuery.data === undefined) && connection.state !== "connected") {
+  } else if (connectors === undefined && connection.state !== "connected") {
     body = <OfflineState resource="your apps" onReconnect={reconnectNow} />;
-  } else if (connectorsQuery.isError || appsQuery.isError) {
+  } else if (connectorsQuery.isError) {
     body = (
       <div className="apps-part">
         <ErrorState
           title="Could not load your apps"
           message="Try again. What is connected keeps working meanwhile."
-          onRetry={() => {
-            void connectorsQuery.refetch();
-            void appsQuery.refetch();
-          }}
+          onRetry={() => void connectorsQuery.refetch()}
         />
       </div>
     );
-  } else if (connectors === undefined || appsQuery.data === undefined) {
+  } else if (connectors === undefined || (appsQuery.data === undefined && !appsQuery.isError)) {
     body = <LoadingState label="Loading your apps…" />;
   } else {
     body = (
@@ -136,6 +133,14 @@ export function AppsPage() {
         <Connected connectors={connectors.filter((c) => matches(c.name, c.composio?.toolkit ?? "", c.sign_in?.account ?? ""))} />
         <section className="apps-part" aria-labelledby="apps-connect">
           <h2 id="apps-connect">Connect an app</h2>
+          {appsQuery.isError && appsQuery.data === undefined ? (
+            <p className="apps-note" role="status">
+              The apps zerohead signs in to by itself could not be loaded.{" "}
+              <button type="button" onClick={() => void appsQuery.refetch()}>
+                Try again
+              </button>
+            </p>
+          ) : null}
           {shownApps.length + shownComposio.length > 0 ? (
             <ul className="apps-list" aria-label="Apps to connect">
               {shownApps.map((app) => (
@@ -258,7 +263,11 @@ function Connected({ connectors }: { connectors: readonly Connector[] }) {
             );
           })}
       </ul>
-      {connectors.some((c) => c.composio) || calls > 0 ? <p className="apps-note">{describeMonthlyCalls(calls)}</p> : null}
+      {connectors.some((c) => c.composio) || calls > 0 ? (
+        <p className="apps-note" data-testid="composio-monthly-calls">
+          {describeMonthlyCalls(calls)}
+        </p>
+      ) : null}
     </section>
   );
 }
@@ -310,7 +319,7 @@ function Advanced({
     try {
       setSaid({ tone: "success", text: describeComposioImport(await bringIn.mutateAsync({ company_id: companyId })) });
     } catch (error) {
-      setSaid({ tone: "error", text: formatErrorMessage(error, "Could not bring in the apps from Composio.") });
+      setSaid({ tone: "error", text: formatErrorMessage(error, "Could not import accounts from Composio.") });
     }
   }
 
@@ -350,7 +359,7 @@ function Advanced({
         {keySet ? (
           <>
             <button type="button" disabled={bringIn.isPending} onClick={() => void importAll()}>
-              {bringIn.isPending ? "Bringing in…" : "Bring in what is connected at Composio"}
+              {bringIn.isPending ? "Importing…" : "Import from Composio"}
             </button>
             {" · "}
           </>

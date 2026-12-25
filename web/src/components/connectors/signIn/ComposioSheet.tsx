@@ -129,7 +129,8 @@ export function ComposioSheet({
         </SheetStub>
       </>
     );
-  } else if (ready === undefined) {
+  } else if (ready === undefined || (ready && toolkits.isLoading)) {
+    // What the app asks for is not known yet.
     body = (
       <>
         {passes}
