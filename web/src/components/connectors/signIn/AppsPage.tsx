@@ -249,6 +249,8 @@ function Connected({ connectors }: { connectors: readonly Connector[] }) {
   const { activeCompanyId } = useApi();
   const who = useWhoMayUse(activeCompanyId);
   const calls = useComposioAccounts(activeCompanyId).data?.calls_this_month ?? 0;
+  // The dialog lives in the button, which stays until the owner has read that it worked.
+  const [signingIn, setSigningIn] = useState<string | null>(null);
   if (connectors.length === 0) return null;
   const out = new Set(connectorsToSignIn(connectors).map((c) => c.id));
   const first = (c: Connector) => (out.has(c.id) || c.composio?.account_status === "expired" ? 0 : 1);
@@ -265,7 +267,15 @@ function Connected({ connectors }: { connectors: readonly Connector[] }) {
                 key={c.id}
                 name={c.name}
                 to={`/connectors/${c.id}`}
-                act={activeCompanyId && c.sign_in?.needs_sign_in ? <SignInAgain companyId={activeCompanyId} connectorId={c.id} /> : undefined}
+                act={
+                  activeCompanyId && (c.sign_in?.needs_sign_in || signingIn === c.id) ? (
+                    <SignInAgain
+                      companyId={activeCompanyId}
+                      connectorId={c.id}
+                      onOpenChange={(open) => setSigningIn(open ? c.id : null)}
+                    />
+                  ) : undefined
+                }
               >
                 <ConnectorState connector={c} />
                 {may && c.enabled ? <p>Who may use it: {may}</p> : null}

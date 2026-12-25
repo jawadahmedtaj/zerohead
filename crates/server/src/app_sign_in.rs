@@ -906,7 +906,7 @@ enum Look {
     /// It is about to be used.
     Use,
     /// The app just turned this connector's token away.
-    Refused(zc::Connector),
+    Refused(Box<zc::Connector>),
     /// Its stored tools are about to be listed. The app is not asked for anything, and a sign-in
     /// that no call could bring back is over: no agent would see it to find that out.
     Listed,
@@ -924,7 +924,7 @@ pub(crate) async fn keep_signed_in(
         state,
         company_id,
         id,
-        refused.map_or(Look::Use, Look::Refused),
+        refused.map_or(Look::Use, |used| Look::Refused(Box::new(used))),
     )
     .await;
 }

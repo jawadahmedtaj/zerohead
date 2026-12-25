@@ -155,6 +155,20 @@ describe("the list of apps", () => {
     expect(rows[1]).toHaveTextContent("Who may use it: All your bots");
     expect(within(rows[1]!).getByRole("link", { name: "ClickUp" })).toHaveAttribute("href", "/connectors/c-0");
   });
+
+  it("still says that it worked when an app is signed in to again from its line", async () => {
+    fake.connectors = [signedInConnector("c-1", "linear", "Linear")];
+    fake.connectors[0]!.sign_in!.needs_sign_in = true;
+    const { user } = await open(fake);
+    await user.click(await main().findByRole("button", { name: "Sign in to Linear again" }));
+    await press(user, await link());
+    await act(async () => void fake.finish());
+    const box = await dialog();
+    expect(await within(box).findByRole("heading", { name: "Linear is connected" })).toBeInTheDocument();
+    await user.click(within(box).getByRole("button", { name: "Done" }));
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(main().queryByRole("button", { name: /again/ })).toBeNull();
+  });
 });
 
 describe("the dialog of an app", () => {
