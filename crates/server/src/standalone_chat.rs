@@ -1,9 +1,4 @@
-//! Standalone continuous chat runtime and RPC handlers (`plan/42`, API level 42).
-//!
-//! Runs directly against the 6 connected harnesses via `crates/runner` with optional memory-only MCP,
-//! an isolated `<data dir>/chats/<chat-id>/` working directory, locked-down read-only/plan
-//! harness permissions, bounded transcript / session resume, optional read-only quoted company
-//! context, and coalesced streaming deltas.
+//! Old chats stay readable. Keep the writer for compatibility tests until X2.
 
 use std::collections::HashMap;
 use std::path::Path;
@@ -331,7 +326,10 @@ pub(crate) fn accepts_messages() -> bool {
 #[cfg(feature = "test-old-chat")]
 impl crate::Server {
     pub fn enable_old_chat_for_test(&self) {
-        self.state.standalone_chat.test_writer.store(true, Ordering::Relaxed);
+        self.state
+            .standalone_chat
+            .test_writer
+            .store(true, Ordering::Relaxed);
     }
 }
 
@@ -2692,7 +2690,16 @@ mod tests {
             events.clone(),
         ));
         let turn = ActiveTurn::new(StandaloneChatMessageId::new());
-        assert!(runtime.grant_memory(&turn, AdapterKind::ClaudeCode, Some(&CompanyId::new()), false).is_none());
+        assert!(
+            runtime
+                .grant_memory(
+                    &turn,
+                    AdapterKind::ClaudeCode,
+                    Some(&CompanyId::new()),
+                    false
+                )
+                .is_none()
+        );
         runtime.test_writer.store(true, Ordering::Relaxed);
         let no_url = StandaloneChatRuntime::new(None, Duration::from_secs(5), events);
         no_url.test_writer.store(true, Ordering::Relaxed);

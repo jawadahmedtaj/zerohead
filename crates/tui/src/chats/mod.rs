@@ -247,7 +247,9 @@ pub struct Open {
 
 impl Open {
     fn has_messages(&self) -> bool {
-        self.entries.iter().any(|entry| entry.kind != BotEntryKind::Reset)
+        self.entries
+            .iter()
+            .any(|entry| entry.kind != BotEntryKind::Reset)
     }
 
     fn new(agent: AgentId, task: Option<TaskId>, at: Option<i64>) -> Self {

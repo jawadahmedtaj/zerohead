@@ -99,7 +99,7 @@ scope and surface restrictions.
 
 Slash runtime dispatch (API level 59, `SLASH_DISPATCH_API_LEVEL = 59`, 206 RPCs, company migration
 `0036_skill_invocations.sql`, 0 instance migrations, memory index 6) executes control-plane
-commands, `/compact`, `skill_expansion`, and safe `native_passthrough` across Assistants, Tasks (`## Invoked skill` injected in
+commands and skill expansions across Assistants, Tasks (`## Invoked skill` injected in
 `Engine::memory_brief` / `prompt.rs` with `SKILLS_NOTICE`, 16 KiB cap, and `skill_uses` /
 `personal_skill_uses` logging; `confirm_agent_update: true` gate for default config updates;
 remote `/mode` rejected), and Chat Bridge (`/skills` and active-company `/<skill-slug>`
@@ -202,8 +202,7 @@ mirrored Inbox deliveries when `titles_only` is off, bounding per-platform messa
 preserving web-review footers, refusing generic Inbox fallback on multi-field decisions, and keeping
 `ActionProposal` review web-only). Snapshots and proposals treat personal todos as missing, including during forced apply.
 Only the proposing agent can manage a proposed hire. Only task decisions can wait through Inbox.
-Old chats display saved decision cards, tables and checklists. Bot chats
-support `zerohead-attach` and `zerohead-ui` without granting `present_ui`. Decision submissions must
+Old chats display saved decision cards, tables and checklists. Decision submissions must
 come from the current context. Proposal steps commit separately after a durable claim. Interrupted claims expire at
 restart and must never be replayed. Run `cargo test -p zerohead-server --test ui_blocks`,
 `cargo test -p zerohead-server --test chat_bridge`, `cargo test -p zerohead-tui`, and

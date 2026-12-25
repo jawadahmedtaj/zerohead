@@ -1447,7 +1447,11 @@ fn render_first_company_keybar(frame: &mut Frame, area: Rect, app: &AppState, pa
         parts.push("Enter Create company");
     }
     if app.shows_history() {
-        parts.push(if app.api_level >= zerohead_core::CHAT_PARITY_API_LEVEL { "Ctrl-H Old chats" } else { "Ctrl-H Chat" });
+        parts.push(if app.api_level >= zerohead_core::CHAT_PARITY_API_LEVEL {
+            "Ctrl-H Old chats"
+        } else {
+            "Ctrl-H Chat"
+        });
     }
     if app.api_level >= crate::skills::PERSONAL_SKILLS_API_LEVEL {
         parts.push("Ctrl-K Skills");
@@ -2566,7 +2570,11 @@ fn render_more_overlay(frame: &mut Frame, area: Rect, app: &AppState, palette: &
                     .bg(palette.raised_bg)
             };
             Line::from(Span::styled(
-                format!("{marker}{} {}", screen.shortcut(), app.screen_label(*screen)),
+                format!(
+                    "{marker}{} {}",
+                    screen.shortcut(),
+                    app.screen_label(*screen)
+                ),
                 style,
             ))
         })

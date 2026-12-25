@@ -1564,7 +1564,9 @@ impl Chats {
     /// Enter in the message box, or a command picked from the `/` menu.
     pub fn submit(&mut self, text: &str, facts: &Facts<'_>) -> Step {
         if facts.parity() && text.trim().eq_ignore_ascii_case("/clear") {
-            if let Some(open) = &self.open && let Some(chat) = &open.chat {
+            if let Some(open) = &self.open
+                && let Some(chat) = &open.chat
+            {
                 if open.has_messages() {
                     self.over = Some(Over::clear(chat));
                     self.held = true;

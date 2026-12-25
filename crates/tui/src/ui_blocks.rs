@@ -2076,7 +2076,14 @@ pub fn render_standalone_block_lines(
     palette: &Palette,
     history: bool,
 ) -> Vec<Line<'static>> {
-    payload_lines(&block.payload, block.status, block.resolution.as_ref(), None, palette, history)
+    payload_lines(
+        &block.payload,
+        block.status,
+        block.resolution.as_ref(),
+        None,
+        palette,
+        history,
+    )
 }
 
 pub(crate) fn render_payload_lines(
@@ -2116,7 +2123,11 @@ fn payload_lines(
         } => {
             if status == UiBlockStatus::Active {
                 lines.push(Line::from(vec![
-                    if history { Span::styled("Decision · ", bold_text) } else { Span::styled("● Decision needed: ", amber_bold) },
+                    if history {
+                        Span::styled("Decision · ", bold_text)
+                    } else {
+                        Span::styled("● Decision needed: ", amber_bold)
+                    },
                     Span::styled(sanitize_terminal_text(title), bold_text),
                 ]));
                 if let Some(sum) = summary {
@@ -2165,10 +2176,10 @@ fn payload_lines(
                     lines.push(Line::from(Span::styled(label, secondary)));
                 }
                 if !history {
-                lines.push(Line::from(Span::styled(
-                    "  Press `u` to answer or dismiss",
-                    muted,
-                )));
+                    lines.push(Line::from(Span::styled(
+                        "  Press `u` to answer or dismiss",
+                        muted,
+                    )));
                 }
             } else {
                 let summary_line = match status {
@@ -2223,10 +2234,10 @@ fn payload_lines(
                     )));
                 }
                 if !history {
-                lines.push(Line::from(Span::styled(
-                    "  Press `u` to review and apply",
-                    muted,
-                )));
+                    lines.push(Line::from(Span::styled(
+                        "  Press `u` to review and apply",
+                        muted,
+                    )));
                 }
             } else {
                 let receipt = match (status, resolution) {

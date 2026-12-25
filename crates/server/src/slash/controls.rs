@@ -65,7 +65,11 @@ pub(super) fn entries(surface: SlashSurface, bots: bool) -> Vec<SlashEntry> {
         }
         for name in std::iter::once(cmd).chain(aliases.iter().copied()) {
             if bots && name == "clear" {
-                let mut clear = basic(name, SlashKind::SessionCommand, SlashExecutionMode::ControlPlane);
+                let mut clear = basic(
+                    name,
+                    SlashKind::SessionCommand,
+                    SlashExecutionMode::ControlPlane,
+                );
                 clear.description = "Delete the messages of this chat".into();
                 entries.push(clear);
                 continue;
@@ -354,18 +358,24 @@ pub(crate) fn chat_command(body: &str) -> Option<ChatCommand> {
     }
 }
 
+const NOTHING_TO_DELETE: &str = "There are no messages to delete.";
+
 /// A slash command carries no confirmation. Only bot_chats.clear can delete messages.
 pub(crate) fn clear_notice(db: &zerohead_store::CompanyDb, task: &TaskId) -> Outcome<&'static str> {
     use zerohead_store::ChatCursor;
     let mut cursor = ChatCursor::Newest;
     loop {
         let page = db.chat_entries(task, cursor, 32)?;
-        if page.entries.iter().any(|e| e.kind != zerohead_core::BotEntryKind::Reset) {
-            return Ok("The app must ask you first before deleting the messages of this chat.");
+        if page
+            .entries
+            .iter()
+            .any(|e| e.kind != zerohead_core::BotEntryKind::Reset)
+        {
+            return Ok("To delete the messages of this chat, the app must ask you first.");
         }
         match page.entries.first() {
             Some(first) if page.has_before => cursor = ChatCursor::Before(first.seq),
-            _ => return Ok("There are no messages to delete."),
+            _ => return Ok(NOTHING_TO_DELETE),
         }
     }
 }
@@ -382,6 +392,10 @@ fn in_bot_chat(state: &AppState, ctx: &Context, command: ChatCommand) -> Outcome
     }
     let chat = match (&ctx.task, &ctx.agent) {
         (Some(task), _) => task.id.clone(),
+        (None, Some(agent)) if command == ChatCommand::Clear => match db.main_chat(&agent.id)? {
+            Some(chat) => chat.task_id,
+            None => return Ok(plain_notice(NOTHING_TO_DELETE.into())),
+        },
         (None, Some(agent)) => db.open_main_chat(&agent.id)?.task_id,
         _ => return Err(RpcError::invalid("Choose a bot first.").into()),
     };

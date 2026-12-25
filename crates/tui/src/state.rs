@@ -2971,7 +2971,14 @@ impl AppState {
                     .active_chat
                     .as_ref()
                     .map(|c| c.id.clone());
+                let refreshed = matches!(
+                    *result,
+                    crate::standalone_chat::StandaloneChatResult::Listed(Ok(_))
+                );
                 let follow_up = self.standalone_chat.apply(*result);
+                if refreshed && self.api_level >= zerohead_core::CHAT_PARITY_API_LEVEL {
+                    self.standalone_chat.check_selection();
+                }
                 self.check_history();
                 let chat_after = self
                     .standalone_chat
@@ -5528,7 +5535,9 @@ impl AppState {
     }
 
     fn check_history(&mut self) {
-        if self.api_level >= zerohead_core::CHAT_PARITY_API_LEVEL && self.screen == Screen::StandaloneChat {
+        if self.api_level >= zerohead_core::CHAT_PARITY_API_LEVEL
+            && self.screen == Screen::StandaloneChat
+        {
             if self.standalone_chat.active_chat.is_none() {
                 self.attachments_overlay.close();
             }
@@ -5540,11 +5549,15 @@ impl AppState {
 
     pub(crate) fn shows_history(&self) -> bool {
         self.api_level >= crate::standalone_chat::STANDALONE_CHAT_API_LEVEL
-            && (self.api_level < zerohead_core::CHAT_PARITY_API_LEVEL || !self.standalone_chat.chats.is_empty())
+            && (self.api_level < zerohead_core::CHAT_PARITY_API_LEVEL
+                || !self.standalone_chat.chats.is_empty()
+                || self.standalone_chat.error.is_some())
     }
 
     pub(crate) fn screen_label(&self, screen: Screen) -> &'static str {
-        if screen == Screen::StandaloneChat && self.api_level >= zerohead_core::CHAT_PARITY_API_LEVEL {
+        if screen == Screen::StandaloneChat
+            && self.api_level >= zerohead_core::CHAT_PARITY_API_LEVEL
+        {
             "Old chats"
         } else {
             screen.label()
@@ -5926,13 +5939,16 @@ impl AppState {
         calls_action(browse::open_task(&mut self.browse, &view, task))
     }
 
-    pub(crate) fn load_history_bots(&mut self) -> KeyAction {
+    pub(crate) fn load_history_bots(&mut self) {
         let asks = self.chats.enter();
         self.ask_chats(asks);
-        KeyAction::None
     }
 
-    pub(crate) fn continue_old_chat(&mut self, agent: AgentId, from: zerohead_core::ThreadFrom) -> KeyAction {
+    pub(crate) fn continue_old_chat(
+        &mut self,
+        agent: AgentId,
+        from: zerohead_core::ThreadFrom,
+    ) -> KeyAction {
         let asks = self.chats.show_list();
         self.ask_chats(asks);
         let step = self.chats.new_thread(agent, from);

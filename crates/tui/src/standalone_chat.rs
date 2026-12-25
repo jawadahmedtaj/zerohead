@@ -454,9 +454,6 @@ impl StandaloneChatState {
                 self.loading = false;
                 self.error = None;
                 self.chats = res.chats;
-                if self.include_archived && self.active_chat.as_ref().is_some_and(|active| !self.chats.iter().any(|c| c.id == active.id)) {
-                    self.close_chat();
-                }
                 if self.selected >= self.chats.len() {
                     self.selected = self.chats.len().saturating_sub(1);
                 }
@@ -660,6 +657,16 @@ impl StandaloneChatState {
             }
         }
         Vec::new()
+    }
+
+    pub(crate) fn check_selection(&mut self) {
+        if self
+            .active_chat
+            .as_ref()
+            .is_some_and(|active| !self.chats.iter().any(|c| c.id == active.id))
+        {
+            self.close_chat();
+        }
     }
 
     fn close_chat(&mut self) {
@@ -1467,7 +1474,17 @@ pub fn render(frame: &mut Frame, area: Rect, app: &AppState, _now_ms: i64, palet
         .split(area);
 
     let header_text = match &state.view {
-        _ if history => format!("Old chats · {}", state.active_chat.as_ref().map(|chat| clean(&chat.title)).unwrap_or_default()),
+        _ if history && state.notice.is_some() => {
+            clean(state.notice.as_deref().unwrap_or_default())
+        }
+        _ if history => format!(
+            "Old chats · {}",
+            state
+                .active_chat
+                .as_ref()
+                .map(|chat| clean(&chat.title))
+                .unwrap_or_default()
+        ),
         StandaloneChatView::List => {
             if state.include_archived {
                 "Standalone Chat (including archived)".to_owned()
@@ -1521,7 +1538,7 @@ pub fn render(frame: &mut Frame, area: Rect, app: &AppState, _now_ms: i64, palet
         )));
         lines.push(Line::from(""));
     }
-    if let Some(note) = &state.notice {
+    if !history && let Some(note) = &state.notice {
         lines.push(Line::from(Span::styled(
             clean(note),
             Style::default().fg(palette.text_muted),
@@ -1575,7 +1592,11 @@ pub fn render(frame: &mut Frame, area: Rect, app: &AppState, _now_ms: i64, palet
             }
             if state.messages.is_empty() {
                 lines.push(Line::from(Span::styled(
-                    if history { "No messages." } else { "No messages yet. Press `m` to send a message." },
+                    if history {
+                        "No messages."
+                    } else {
+                        "No messages yet. Press `m` to send a message."
+                    },
                     Style::default().fg(palette.text_muted),
                 )));
             } else {
@@ -1713,7 +1734,14 @@ pub fn render(frame: &mut Frame, area: Rect, app: &AppState, _now_ms: i64, palet
             };
             frame.render_widget(body.scroll((effective_scroll, 0)), chunks[1]);
             if app.attachments_overlay.open {
-                crate::attachments::draw_overlay(frame, area, &app.attachments_overlay, &state.attachments, app.computers.is_remote(), palette);
+                crate::attachments::draw_overlay(
+                    frame,
+                    area,
+                    &app.attachments_overlay,
+                    &state.attachments,
+                    app.computers.is_remote(),
+                    palette,
+                );
             }
             if !history && app.ui_blocks_overlay.open {
                 crate::ui_blocks::draw_overlay(frame, area, &app.ui_blocks_overlay, None, palette);

@@ -2500,23 +2500,34 @@ async fn chat_commands_affect_only_this_conversation_and_both_skill_surfaces_run
     let say = |generation: i64, body: &str| json!({"company_id":id,"task_id":task,"generation":generation,"key":body,"body":body});
     let mut ctx = json!({"surface":"assistants","company_id":id,"agent_id":bot});
     let catalog = c.ok("slash.catalog", ctx.clone()).await;
-    let clear: Vec<_> = catalog["entries"].as_array().unwrap().iter().filter(|e| e["name"]=="clear").collect();
-    assert_eq!(clear.len(),1);
+    let clear: Vec<_> = catalog["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|e| e["qualified_name"] == "clear")
+        .collect();
+    assert_eq!(clear.len(), 1);
     assert_eq!(clear[0]["description"], "Delete the messages of this chat");
     ctx["task_id"] = task.clone();
-    assert_eq!(run(&mut c,&ctx,"/clear").await["notice"], "There are no messages to delete.");
+    assert_eq!(
+        run(&mut c, &ctx, "/clear").await["notice"],
+        "There are no messages to delete."
+    );
     let model = c.ok("bot_chats.send", say(1, "/model opus")).await;
     assert_eq!(model["chat"]["model"]["model"], "opus");
     let effort = c.ok("bot_chats.send", say(1, "/effort high")).await;
     assert_eq!(effort["chat"]["model"]["effort"], "high");
     c.ok("bot_chats.send", say(1, "/cost")).await;
     let get = json!({"company_id":id,"task_id":task});
-    let before = c.ok("bot_chats.entries",get.clone()).await;
+    let before = c.ok("bot_chats.entries", get.clone()).await;
     let notice = run(&mut c, &ctx, "/clear").await;
-    let refused = c.call("bot_chats.send",say(1,"/clear")).await.unwrap_err();
+    let refused = c
+        .call("bot_chats.send", say(1, "/clear"))
+        .await
+        .unwrap_err();
     assert!(refused.message.contains("ask you first"));
-    assert_eq!(notice["notice"],refused.message);
-    assert_eq!(c.ok("bot_chats.entries",get).await,before);
+    assert_eq!(notice["notice"], refused.message);
+    assert_eq!(c.ok("bot_chats.entries", get).await, before);
     assert_eq!(
         c.ok("bot_chats.send", say(1, "/new")).await["chat"]["generation"],
         2

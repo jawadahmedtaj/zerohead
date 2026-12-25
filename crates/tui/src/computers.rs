@@ -554,7 +554,8 @@ pub fn state_for(prev: &AppState, opened: &Opened, target: Option<RemoteId>) -> 
     app.api_level = opened.api_level;
     if app.api_level >= zerohead_core::CHAT_PARITY_API_LEVEL {
         let list = app.standalone_chat.ensure_loaded(app.api_level);
-        app.chat_calls.extend(list.into_iter().map(crate::browse::Call::StandaloneChat));
+        app.chat_calls
+            .extend(list.into_iter().map(crate::browse::Call::StandaloneChat));
     }
     if let Some((id, data)) = &opened.first {
         app.active_company_id = Some(id.clone());
