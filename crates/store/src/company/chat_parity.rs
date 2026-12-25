@@ -247,6 +247,7 @@ impl CompanyDb {
                     source_chat_id=NULL,source_generation=NULL,source_through_seq=NULL,summary=NULL,brief=NULL,
                     starting_words=NULL WHERE task_id=?1",
             ] { tx.execute(sql,[id])?; }
+            super::asks::forget_words(tx,chat)?;
             let title=(current.title_source==super::TitleSource::Auto)
                 .then_some(if current.is_main {"Chat"} else {"New thread"});
             tx.execute("UPDATE tasks SET description='', invocation_json=NULL,

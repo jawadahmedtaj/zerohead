@@ -78,7 +78,7 @@ pub(crate) fn step_of(tool: &str) -> WorkStep {
     }
 }
 
-fn limit_reached(root: &zerohead_store::RunRoot) -> EngineError {
+pub(crate) fn limit_reached(root: &zerohead_store::RunRoot) -> EngineError {
     EngineError::Conflict(format!(
         "The owner's message has used {} of its {} runs, and the last one is kept for the answer, \
          so nothing new starts. Tell the owner what is left. He can continue it.",

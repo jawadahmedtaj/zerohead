@@ -74,7 +74,7 @@ pub(super) fn read_agent_opt(conn: &Connection, id: &AgentId) -> Result<Option<A
 }
 
 /// Agents that are neither archived nor deleted.
-fn live_agents(conn: &Connection) -> Result<Vec<Agent>> {
+pub(super) fn live_agents(conn: &Connection) -> Result<Vec<Agent>> {
     let mut statement = conn.prepare(
         "SELECT * FROM agents WHERE archived_at IS NULL AND deleted_at IS NULL ORDER BY id",
     )?;

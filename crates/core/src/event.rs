@@ -92,6 +92,10 @@ pub enum Event {
         last_read_seq: i64,
         revision: i64,
     },
+    /// Who may ask whom changed, or results that waited went back (API level 77). Ask
+    /// `handoffs.settings` again.
+    #[serde(rename = "handoffs.settings_changed")]
+    HandoffsSettingsChanged { revision: i64 },
     /// `agent_id` is set when the change is in that agent's own memory (an agent that works on
     /// its own), and left out for company memory. The same holds for the two events below.
     #[serde(rename = "memory.changed")]

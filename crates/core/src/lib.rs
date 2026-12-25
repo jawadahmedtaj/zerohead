@@ -19,6 +19,7 @@ pub mod event;
 pub mod fallback;
 pub mod fs;
 pub mod governance;
+pub mod handoffs;
 pub mod harness;
 pub mod ids;
 pub mod inbox;
@@ -61,6 +62,7 @@ pub use fs::*;
 pub use governance::*;
 // The catalog's model source (`harness::ModelSource`) is re-exported above under the name
 // `CatalogModelSource`, so the run-level `model::ModelSource` does not clash with it (`plan/49`).
+pub use handoffs::*;
 pub use harness::{
     EffortLevel, HarnessCheck, HarnessConnection, HarnessInfo, HarnessInstall, HarnessInstallRun,
     HarnessModels, HarnessModelsParams, HarnessModelsResult, HarnessState, InstallState,

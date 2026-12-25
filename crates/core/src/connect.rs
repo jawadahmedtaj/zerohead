@@ -189,7 +189,11 @@ use crate::ids::{AttachmentId, DeviceId, RemoteId, StandaloneChatId, StandaloneC
 /// 75: signing in to an app from zerohead (`app_sign_in.*`, `app_sign_in.changed`, `sign_in` on a
 /// connector; `plan/52`).
 /// 76: per-chat tools, Answer only, live text, clear, make_task and old chat starts.
-pub const API_LEVEL: u32 = 76;
+/// 77: bots that ask each other (`plan/51` §5). `handoffs.*`, `handoffs.settings_changed`,
+/// `BotEntry.handoff`, and approvals of kind `ask_bot` with `ask`, which only `handoffs.decide`
+/// answers.
+pub const API_LEVEL: u32 = 77;
+pub const HANDOFFS_API_LEVEL: u32 = 77;
 pub const CHAT_PARITY_API_LEVEL: u32 = 76;
 pub const CHAT_WORK_API_LEVEL: u32 = 74;
 pub const APP_SIGN_IN_API_LEVEL: u32 = 75;

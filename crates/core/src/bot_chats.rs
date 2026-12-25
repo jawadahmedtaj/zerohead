@@ -801,6 +801,10 @@ pub struct BotEntry {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     #[ts(as = "Option<Vec<BotWork>>")]
     pub work: Vec<BotWork>,
+    /// One bot that was asked, in an entry of kind `handoff`, and in one of kind `result` that says
+    /// what came back from it (API level 77).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub handoff: Option<Box<crate::handoffs::BotAsk>>,
     /// A final answer that came over without a press (API level 74).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     #[ts(as = "Option<bool>")]

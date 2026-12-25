@@ -26,7 +26,7 @@ use zerohead_core::{
 };
 use zerohead_engine::agent_config::mask_approval;
 use zerohead_store::{
-    BotChatHit, BotPatch, BotView, ChatCursor, ChatSearch, ChatSend, ChatView, CompanyDb,
+    AskView, BotChatHit, BotPatch, BotView, ChatCursor, ChatSearch, ChatSend, ChatView, CompanyDb,
     EntryView, NewThread, SentToChat, StoredAttachment, ThreadStart, TitleSource, WorkEnd,
     WorkView,
 };
@@ -53,7 +53,10 @@ fn size(value: &impl Serialize) -> usize {
 }
 
 /// Until chats are on in a company nothing here can be used. Its other screens work as before.
-fn ready(state: &AppState, company_id: &CompanyId) -> Outcome<std::sync::Arc<CompanyDb>> {
+pub(crate) fn ready(
+    state: &AppState,
+    company_id: &CompanyId,
+) -> Outcome<std::sync::Arc<CompanyDb>> {
     let db = state.store.company(company_id)?;
     if !db.bot_chats_on()? {
         return Err(RpcError::conflict(
@@ -64,7 +67,11 @@ fn ready(state: &AppState, company_id: &CompanyId) -> Outcome<std::sync::Arc<Com
     Ok(db)
 }
 
-fn wait_of(state: &AppState, company: &CompanyId, place: Option<&TaskId>) -> Option<BotWait> {
+pub(crate) fn wait_of(
+    state: &AppState,
+    company: &CompanyId,
+    place: Option<&TaskId>,
+) -> Option<BotWait> {
     let place = place?;
     // Not being able to tell is an answer of its own. It must not look like nothing waits.
     state
@@ -419,7 +426,7 @@ fn result(
 }
 
 /// Only an app on the computer itself is told where a file is.
-fn file(
+pub(crate) fn file(
     state: &AppState,
     company: &CompanyId,
     stored: StoredAttachment,
@@ -449,6 +456,14 @@ fn entry(
             work_row(state, db, company, line, thread)
         })
         .collect();
+    entry.handoff = entry.handoff.map(|ask| {
+        let waits = view.asked_waits;
+        Box::new(crate::handoffs::asked(
+            state,
+            company,
+            AskView { ask: *ask, waits },
+        ))
+    });
     entry.approval = entry
         .approval
         .map(|approval| Box::new(mask_approval(*approval)));

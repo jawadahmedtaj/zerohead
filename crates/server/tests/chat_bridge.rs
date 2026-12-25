@@ -2847,6 +2847,70 @@ async fn an_outside_action_another_bot_asked_for_is_not_answered_from_a_message(
     server.stop().await;
 }
 
+/// Whether one bot may ask another has three answers and a whole brief to read, so a message only
+/// points to zerohead (`plan/51` §5).
+#[tokio::test]
+async fn whether_a_bot_may_ask_another_is_not_answered_from_a_message() {
+    let token = "777:ASK-TOKEN";
+    let standin = TelegramStandin::start(token).await;
+    let server = TestServer::start().await;
+    server.server.point_telegram_at(&standin.url, 1);
+    let mut client = server.client().await;
+    let acme = client.ok("companies.create", json!({"name": "Acme"})).await;
+    let acme = CompanyId::from(acme["company"]["id"].as_str().unwrap());
+    let db = server.server.store().company(&acme).unwrap();
+    let mut agents = Vec::new();
+    for name in ["Ada", "Dee"] {
+        let made = json!({"company_id": acme, "name": name, "title": "Helper",
+                          "adapter": "process", "paused": true});
+        let made = client.ok("agents.create", made).await;
+        agents.push(zerohead_core::AgentId::from(
+            made["agent"]["id"].as_str().unwrap(),
+        ));
+    }
+    let bridge = json!({"platform": "telegram", "bot_token": token,
+        "config": {"enabled": true, "default_company_id": acme, "default_agent_id": agents[0],
+                   "confirm_approvals": true}});
+    client.ok("chat.configure", bridge).await;
+    pair_telegram(&mut client, &standin, 1).await;
+    let task = json!({"company_id": acme, "title": "Launch", "assignee_agent_id": agents[0]});
+    let task = client.ok("tasks.create", task).await["task"]["id"].clone();
+    let task = zerohead_core::TaskId::from(task.as_str().unwrap());
+    let run = server.seed_run(&db, &agents[0], Some(&task), None).await;
+    db.ask_bot(
+        &run.id,
+        &zerohead_store::NewAsk {
+            bot: &agents[1],
+            brief: "Look it up",
+            done_when: None,
+            reply: zerohead_core::HandoffReply::Result,
+            files: &[],
+        },
+    )
+    .unwrap()
+    .unwrap();
+    for item in db.list_inbox_items(false, now_ms()).unwrap().items {
+        let item = Box::new(item);
+        let engine = server.server.engine();
+        engine.publish(&acme, Event::InboxUpdated { item });
+    }
+    let shown = || {
+        let mut sent = standin.sent().into_iter();
+        sent.find(|m| {
+            m["text"]
+                .as_str()
+                .unwrap_or("")
+                .contains("wants to ask Dee")
+        })
+    };
+    wait_for(|| shown().is_some()).await;
+    let shown = shown().unwrap();
+    let text = shown["text"].as_str().unwrap();
+    assert!(text.contains("Review this change in zerohead"), "{text}");
+    assert!(!shown.to_string().contains("callback_data"), "{shown}");
+    server.stop().await;
+}
+
 #[tokio::test]
 async fn telegram_voice_rejects_approvals_decisions_and_cross_platform_legacy_fallback() {
     let token = "777:VOICE-SECURITY-TOKEN";

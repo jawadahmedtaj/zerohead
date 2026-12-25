@@ -1039,8 +1039,9 @@ macro_rules! below {
           SELECT id FROM below)"
     };
 }
+pub(super) const BELOW: &str = below!();
 const ONE_TASK: Reach = Reach {
-    tasks: below!(),
+    tasks: BELOW,
     runs: concat!("(SELECT id FROM runs WHERE task_id IN ", below!(), ")"),
     // A request to hire, and the input that tells of its decision, have no task. Only their run
     // says where they came from.
@@ -2098,7 +2099,9 @@ impl CompanyDb {
                AND a.deleted_at IS NULL
                AND e.kind IN ('owner', 'reply', 'message', 'brought', 'result')
                AND (?2 IS NULL OR (e.generation = c.generation AND e.seq > c.context_from_seq
-                   AND (e.low_trust = 0 OR e.kind IN ('reply', 'result')
+                   AND (e.low_trust = 0 OR e.kind = 'reply'
+                       OR (e.kind = 'result' AND EXISTS (SELECT 1 FROM runs own
+                           WHERE own.id = e.run_id AND own.agent_id = c.agent_id))
                        OR (e.kind = 'message' AND e.run_id IS NOT NULL))))
                AND (?3 IS NULL OR (e.created_at, e.chat_task_id, e.seq) < (?3, ?4, ?5))
              ORDER BY e.created_at DESC, e.chat_task_id DESC, e.seq DESC",
@@ -2301,6 +2304,7 @@ impl CompanyDb {
                 tx.execute(&format!("DELETE FROM {table} = ?1"), [id])?;
             }
             tx.execute("DELETE FROM task_comments WHERE task_id = ?1", [id])?;
+            super::asks::forget_words(tx, thread)?;
             tx.execute(
                 "DELETE FROM ui_blocks WHERE coalesce(assistant_thread_id, task_id) = ?1",
                 [id],
@@ -2483,7 +2487,10 @@ impl CompanyDb {
             return Ok(if chat { Sight::State } else { Sight::All });
         };
         let mine = assignee.as_ref() == Some(&agent);
-        let here = from.as_ref() == Some(&of);
+        // A bot that works for this conversation because another bot asked it sees what belongs to
+        // its own request, and not what else the conversation does.
+        let here = from.as_ref() == Some(&of)
+            && (bot.as_ref() == Some(&agent) || super::guard::same_request(&conn, run, task)?);
         let seen = if chat {
             here && mine
         } else {

@@ -91,6 +91,28 @@ pub(super) fn chain_of_task(conn: &Connection, task: &TaskId) -> Result<Option<S
         .flatten())
 }
 
+/// Whether a run and a task belong to the same request of one bot to another, or both to none. A
+/// part of a task belongs to what that task belongs to, also when another bot was asked for it.
+pub(super) fn same_request(conn: &Connection, run: &RunId, task: &TaskId) -> Result<bool> {
+    Ok(conn
+        .prepare_cached(&format!(
+            "SELECT {} FROM tasks t, runs r WHERE t.id = ?1 AND r.id = ?2",
+            of_same_request("t", &run_chain("r"))
+        ))?
+        .query_row([task.as_str(), run.as_str()], |row| row.get(0))
+        .optional()?
+        .unwrap_or(false))
+}
+
+/// The same for the task in the row `task`, as SQL. `chain` is that of the run.
+pub(super) fn of_same_request(task: &str, chain: &str) -> String {
+    format!(
+        "((SELECT chain_id FROM task_causes WHERE task_id = {task}.id) IS {chain}
+          OR ({task}.parent_task_id IS NOT NULL AND
+              (SELECT chain_id FROM task_causes WHERE task_id = {task}.parent_task_id) IS {chain}))"
+    )
+}
+
 /// The chain an input of a task runs under. A task's own always counts. That another task closed
 /// asks for nothing, so it brings none along: a result does not put the work of the bot that
 /// asked under the guard.
@@ -170,11 +192,13 @@ pub(super) fn hold_tracker_edits(tx: &Transaction<'_>, run: &RunId, task: &TaskI
     Ok(())
 }
 
-struct Link {
-    handoff: String,
-    generation: i64,
-    asker: AgentId,
-    task: TaskId,
+pub(super) struct Link {
+    pub(super) handoff: String,
+    pub(super) generation: i64,
+    pub(super) asker: AgentId,
+    /// The bot that was asked.
+    pub(super) asked: AgentId,
+    pub(super) task: TaskId,
     asking_run: RunId,
     replaced: bool,
     stopped_at: Option<i64>,
@@ -182,7 +206,7 @@ struct Link {
 }
 
 /// The hand-off of a chain and those it came from, the nearest first.
-fn links(conn: &Connection, chain: &str) -> Result<Vec<Link>> {
+pub(super) fn links(conn: &Connection, chain: &str) -> Result<Vec<Link>> {
     let unread =
         || StoreError::Conflict("It cannot be told who asked for this work, so it stops.".into());
     let mut links: Vec<Link> = Vec::new();
@@ -195,7 +219,7 @@ fn links(conn: &Connection, chain: &str) -> Result<Vec<Link>> {
         }
         let link = conn
             .prepare_cached(
-                "SELECT h.asking_agent_id, h.task_id, h.asking_run_id, h.state = 'replaced' AS replaced,
+                "SELECT h.asking_agent_id, h.target_agent_id, h.task_id, h.asking_run_id, h.state = 'replaced' AS replaced,
                      iif(h.ended = 'stopped', coalesce(h.ended_at, 0), NULL) AS stopped_at, t.status
                  FROM handoffs h JOIN tasks t ON t.id = h.task_id
                  WHERE h.id = ?1 AND h.generation = ?2 AND h.kind = 'ask'",
@@ -206,6 +230,7 @@ fn links(conn: &Connection, chain: &str) -> Result<Vec<Link>> {
                     handoff: id.to_owned(),
                     generation,
                     asker: get_id(row, "asking_agent_id")?,
+                    asked: get_id(row, "target_agent_id")?,
                     task: get_id(row, "task_id")?,
                     asking_run: get_id(row, "asking_run_id")?,
                     replaced: row.get("replaced")?,
@@ -223,7 +248,7 @@ fn links(conn: &Connection, chain: &str) -> Result<Vec<Link>> {
 
 /// Why something that was `born` in this work goes nowhere any more. Work the owner opened again
 /// after a stop goes on, with nothing from before.
-fn over(links: &[Link], born: i64) -> Option<&'static str> {
+pub(super) fn over(links: &[Link], born: i64) -> Option<&'static str> {
     links.iter().find_map(|link| {
         let stopped = link.stopped_at.is_some_and(|at| link.closed || born <= at);
         if link.replaced {
@@ -250,7 +275,7 @@ fn asked_work(conn: &Connection, chain: Option<String>, born: i64) -> Result<Opt
     }))
 }
 
-fn run_born(conn: &Connection, run: &RunId) -> Result<i64> {
+pub(super) fn run_born(conn: &Connection, run: &RunId) -> Result<i64> {
     Ok(conn.query_row(
         "SELECT created_at FROM runs WHERE id = ?1",
         [run.as_str()],

@@ -1977,7 +1977,9 @@ pub(crate) async fn rpc_delete(
                 .delete_attachment(&attachment_id)
                 .map_err(Failure::from)?;
             if let Some(stored) = removed {
+                // Work another bot was asked for can have the same file.
                 if let Some(file_name) = stored.file_name
+                    && !db.names_file(&file_name).map_err(Failure::from)?
                     && let Some(path) = stored_path(
                         &store.company_attachments_dir(&company_id),
                         stored.attachment.kind,

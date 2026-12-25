@@ -3,6 +3,7 @@ import type { AgentId } from "./AgentId";
 import type { Approval } from "./Approval";
 import type { ApprovalId } from "./ApprovalId";
 import type { Attachment } from "./Attachment";
+import type { BotAsk } from "./BotAsk";
 import type { BotEntryKind } from "./BotEntryKind";
 import type { BotQuote } from "./BotQuote";
 import type { BotRun } from "./BotRun";
@@ -48,6 +49,11 @@ task?: BotTask,
  * The lines of a card about work (API level 74): everything one reply started, or one thread.
  */
 work?: Array<BotWork>, 
+/**
+ * One bot that was asked, in an entry of kind `handoff`, and in one of kind `result` that says
+ * what came back from it (API level 77).
+ */
+handoff?: BotAsk, 
 /**
  * A final answer that came over without a press (API level 74).
  */

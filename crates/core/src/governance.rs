@@ -338,6 +338,11 @@ pub struct Approval {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub handoff: Option<Box<ApprovalHandoff>>,
+    /// Set for an approval of kind `ask_bot` (API level 77): the request it is about. Only
+    /// `handoffs.decide` answers it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub ask: Option<Box<crate::handoffs::AskRequest>>,
     pub created_at: i64,
     pub updated_at: i64,
 }
