@@ -1028,12 +1028,22 @@ macro_rules! below {
 const ONE_TASK: Reach = Reach {
     tasks: below!(),
     runs: concat!("(SELECT id FROM runs WHERE task_id IN ", below!(), ")"),
+    // A request to hire, and the input that tells of its decision, have no task. Only their run
+    // says where they came from.
     inputs: concat!(
-        "wakeup_id IN (SELECT id FROM wakeups WHERE task_id IN ",
+        "(wakeup_id IN (SELECT id FROM wakeups WHERE task_id IN ",
         below!(),
-        ")"
+        ") OR (parent_run_id IN (SELECT id FROM runs WHERE task_id IN ",
+        below!(),
+        ") AND wakeup_id IN (SELECT id FROM wakeups WHERE task_id IS NULL)))"
     ),
-    approvals: concat!("task_id IN ", below!()),
+    approvals: concat!(
+        "(task_id IN ",
+        below!(),
+        " OR (task_id IS NULL AND run_id IN (SELECT id FROM runs WHERE task_id IN ",
+        below!(),
+        ")))"
+    ),
 };
 
 /// Closes what a conversation still waits for and wakes nobody: inputs no run took yet, questions,
@@ -1171,7 +1181,8 @@ fn close_waiting(
     tx.execute(
         &format!(
             "UPDATE agent_reports SET answered_at = ?2, updated_at = ?2
-             WHERE answered_at IS NULL AND source_task_id IN {its_tasks}"
+             WHERE answered_at IS NULL
+               AND (source_task_id IN {its_tasks} OR source_run_id IN {its_runs})"
         ),
         params![of.as_str(), now],
     )?;
