@@ -38,8 +38,11 @@ export interface ThreadRow {
   unread: number;
 }
 
-/** `needs`: a question, an approval or a change to accept. `held`: a budget or a limit stops it. */
-export type BotState = "idle" | "working" | "needs" | "held" | "paused" | "archived";
+/**
+ * `needs`: a question, an approval or a change to accept. `held`: a budget or a limit stops it until
+ * the owner does something. `waiting`: something else does, and it goes on by itself.
+ */
+export type BotState = "idle" | "working" | "needs" | "held" | "waiting" | "paused" | "archived";
 
 export interface BotRow {
   agent_id: string;

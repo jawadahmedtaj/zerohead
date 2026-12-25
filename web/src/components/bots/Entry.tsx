@@ -1,5 +1,5 @@
 import { CornerDownRight, FileText, Star } from "lucide-react";
-import { memo, type ReactNode } from "react";
+import { memo, useState, type ReactNode } from "react";
 import { Message } from "../conversation/Message";
 import { WorkFold } from "../conversation/WorkFold";
 import { SafeMarkdown } from "../memory/SafeMarkdown";
@@ -21,6 +21,8 @@ export interface EntryTools extends Omit<CardContext, "now"> {
    */
   files?: (entry: ChatEntry) => ReactNode;
   cards?: (entry: ChatEntry) => ReactNode;
+  /** What a reply did, for one without `steps`. Asked for when its fold is opened, not before. */
+  steps?: (entry: EntryOf<"reply">) => ReactNode;
   onQuote: (seq: number) => void;
 }
 
@@ -65,7 +67,7 @@ function body(entry: ChatEntry, tools: EntryTools, main: boolean, now: number): 
       return <Handoff entry={entry} tools={tools} />;
     case "from_main":
       return (
-        <Line note={`From ${bot}’s main chat · ${clockWords(entry.created_at)}`}>
+        <Line note={`From ${entry.from ?? `${bot}’s main chat`} · ${clockWords(entry.created_at)}`}>
           <span className="chat-as-typed" dir="auto">{entry.body}</span>
         </Line>
       );
@@ -79,13 +81,15 @@ function body(entry: ChatEntry, tools: EntryTools, main: boolean, now: number): 
             </>
           }
           actions={
-            <GoTo
-              go={link({ to: "thread", task_id: entry.task_id })}
-              className="btn btn-plain"
-              aria-label={`Open the thread ${entry.title}`}
-            >
-              Open
-            </GoTo>
+            entry.task_id ? (
+              <GoTo
+                go={link({ to: "thread", task_id: entry.task_id })}
+                className="btn btn-plain"
+                aria-label={`Open the thread ${entry.title}`}
+              >
+                Open
+              </GoTo>
+            ) : null
           }
         >
           <SafeMarkdown content={entry.body} className="chat-prose" />
@@ -110,6 +114,8 @@ function body(entry: ChatEntry, tools: EntryTools, main: boolean, now: number): 
           {tools.files?.(entry)}
         </Line>
       );
+    case "card":
+      return tools.cards?.(entry);
     case "note":
       return (
         <p className="chat-note">
@@ -146,7 +152,7 @@ function body(entry: ChatEntry, tools: EntryTools, main: boolean, now: number): 
                   Continue as work
                 </button>
               ) : null}
-              {entry.retry ? <Retry tools={tools} /> : null}
+              {entry.retry ? <Retry tools={tools} seq={entry.seq} /> : null}
             </div>
           ) : null}
         </div>
@@ -169,9 +175,9 @@ function Line({ note, actions, children }: { note: ReactNode; actions?: ReactNod
   );
 }
 
-function Retry({ tools }: { tools: EntryTools }) {
+function Retry({ tools, seq }: { tools: EntryTools; seq: number }) {
   return (
-    <button type="button" className="btn btn-plain" onClick={() => tools.onAct({ do: "retry_reply" })}>
+    <button type="button" className="btn btn-plain" onClick={() => tools.onAct({ do: "retry_reply", seq })}>
       Retry
     </button>
   );
@@ -202,10 +208,13 @@ function Time({ entry, children }: { entry: ChatEntry; children?: ReactNode }) {
   );
 }
 
+const DELIVERY = { sending: "Sending", offline: "Waiting for the connection", failed: "Not sent" } as const;
+
 function Owner({ entry, tools }: { entry: EntryOf<"owner">; tools: EntryTools }) {
-  return (
+  const { delivery } = entry;
+  const message = (
     <div className="chat-mine">
-      {tools.messageMenu ? (
+      {tools.messageMenu && !delivery ? (
         <MessageMenu label="More for your message" items={() => tools.messageMenu!(entry)} />
       ) : null}
       <Message
@@ -222,9 +231,41 @@ function Owner({ entry, tools }: { entry: EntryOf<"owner">; tools: EntryTools })
         }
         files={tools.files?.(entry)}
       >
-        <Time entry={entry}>{entry.waiting ? "Waiting · " : ""}</Time>
+        {delivery ? (
+          <span className="chat-time">
+            {DELIVERY[delivery.state]}
+            {delivery.state === "sending" && delivery.percent !== undefined ? (
+              <>
+                <span>{delivery.percent}%</span>
+                <button
+                  type="button"
+                  className="btn btn-plain"
+                  onClick={() => tools.onAct({ do: "cancel_upload", key: delivery.key })}
+                >
+                  Cancel
+                </button>
+              </>
+            ) : null}
+          </span>
+        ) : (
+          <Time entry={entry}>{entry.waiting ? "Waiting · " : ""}</Time>
+        )}
       </Message>
     </div>
+  );
+  if (delivery?.state !== "failed") return message;
+  const press = (word: string, act: "send_again" | "take_out") => (
+    <button type="button" className="btn btn-plain" onClick={() => tools.onAct({ do: act, key: delivery.key })}>{word}</button>
+  );
+  return (
+    <>
+      {message}
+      <p className="chat-ended chat-unsent" role="alert">
+        <span dir="auto">{delivery.error ?? "It could not be sent."}</span>
+        {press("Send again", "send_again")}
+        {press("Edit", "take_out")}
+      </p>
+    </>
   );
 }
 
@@ -260,15 +301,10 @@ function Reply({ entry, tools }: { entry: EntryOf<"reply">; tools: EntryTools })
         <>
           <div className="chat-under">
             {steps.length > 0 || facts ? (
-              <WorkFold
-                summary={[`What ${bot} did`, entry.seconds !== undefined && secondsWords(entry.seconds)]
-                  .filter(Boolean)
-                  .join(" · ")}
-                steps={steps.length > 0 ? [...steps] : ["Answered without other steps"]}
-              >
+              <Did entry={entry} tools={tools}>
                 {facts ? <span>{facts}</span> : null}
                 {log.href || log.onPress ? <GoTo go={log} className="chat-log">Show the raw log</GoTo> : null}
-              </WorkFold>
+              </Did>
             ) : null}
             {tools.messageMenu ? (
               <MessageMenu label="More for this message" items={() => tools.messageMenu!(entry)} />
@@ -279,12 +315,28 @@ function Reply({ entry, tools }: { entry: EntryOf<"reply">; tools: EntryTools })
               <span dir="auto">
                 {entry.state === "stopped" ? "You stopped this reply." : `This reply failed${entry.error ? `: ${entry.error}` : "."}`}
               </span>
-              <Retry tools={tools} />
+              {entry.retry === false ? null : <Retry tools={tools} seq={entry.seq} />}
             </p>
           ) : null}
         </>
       )}
     </>
+  );
+}
+
+/** What the bot did for a reply. Its log is read only once the fold is opened. */
+function Did({ entry, tools, children }: { entry: EntryOf<"reply">; tools: EntryTools; children: ReactNode }) {
+  const [opened, setOpened] = useState(false);
+  const { steps, seconds } = entry;
+  const later = steps ? undefined : tools.steps;
+  return (
+    <WorkFold
+      summary={[`What ${tools.bot} did`, seconds !== undefined && secondsWords(seconds)].filter(Boolean).join(" · ")}
+      steps={later ? (opened ? later(entry) : null) : steps?.length ? [...steps] : ["Answered without other steps"]}
+      onOpen={later ? () => setOpened(true) : undefined}
+    >
+      {children}
+    </WorkFold>
   );
 }
 
@@ -344,6 +396,7 @@ function RequestCard({ entry, tools, main }: { entry: EntryOf<"request">; tools:
         };
       case "question":
         return {
+          detail: request.detail,
           buttons: request.options.map((answer) => (
             <button key={answer} type="button" className="btn" dir="auto" onClick={() => onAct({ do: "answer", id, answer })}>
               {answer}

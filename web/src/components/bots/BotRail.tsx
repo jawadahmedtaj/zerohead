@@ -36,6 +36,8 @@ export interface BotRailProps {
   /** Unset: the bots are there. */
   state?: "loading" | "failed";
   onRetry?: () => void;
+  /** Said in place of the bots, when there is a reason why none can be shown. */
+  notice?: ReactNode;
   /** Now, in epoch milliseconds: decides between a time, a day and a date. */
   now: number;
   /** What is open beside the list. */
@@ -105,6 +107,8 @@ export function BotRail(props: BotRailProps) {
               <button type="button" className="btn" onClick={props.onRetry}>Try again</button>
             ) : null}
           </div>
+        ) : props.notice ? (
+          <div className="bot-say">{props.notice}</div>
         ) : searching ? (
           <Found {...props} />
         ) : bots.length === 0 ? (

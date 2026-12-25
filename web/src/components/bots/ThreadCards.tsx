@@ -58,7 +58,7 @@ export function WorkCard({ rows, bot, now, onAct, link }: CardContext & { rows: 
                     return press("Dismiss", { do: "dismiss", task_id }, `Dismiss the result of ${title}`);
                   case "hold":
                     return hold?.act ? (
-                      press(hold.button!, hold.act, `${hold.button} for ${title}`)
+                      press(hold.button!, hold.act.do === "continue" ? { ...hold.act, task_id } : hold.act, `${hold.button} for ${title}`)
                     ) : (
                       <GoTo key={action} go={link(hold!.place!)} className="btn btn-plain">{hold!.button}</GoTo>
                     );

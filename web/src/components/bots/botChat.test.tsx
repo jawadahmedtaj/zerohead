@@ -168,6 +168,56 @@ describe("entries", () => {
     expect(within(fold).getByRole("link", { name: "Show the raw log" })).toHaveAttribute("href", "#log/r1");
   });
 
+  it("says how a message gets out, and what to do when it did not", async () => {
+    const onAct = vi.fn();
+    const mine = (delivery: Extract<ChatEntry, { kind: "owner" }>["delivery"]): ChatEntry[] => [
+      { seq: 1.6, kind: "owner", created_at: NOW, body: "Hello", delivery },
+    ];
+    const { again, container } = transcript({ entries: mine({ key: "k", state: "sending" }), onAct, messageMenu: () => [] });
+    expect(screen.getByText("Sending")).toBeInTheDocument();
+    // Nothing can be done with it before the computer has it.
+    expect(screen.queryByRole("button", { name: "More for your message" })).toBeNull();
+    again({ entries: mine({ key: "k", state: "sending", percent: 40 }) });
+    expect(container.querySelector(".chat-time")).toHaveTextContent("Sending40%");
+    await userEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(onAct).toHaveBeenLastCalledWith({ do: "cancel_upload", key: "k" });
+    again({ entries: mine({ key: "k", state: "offline" }) });
+    expect(screen.getByText("Waiting for the connection")).toBeInTheDocument();
+    again({ entries: mine({ key: "k", state: "failed", error: "The disk is full." }) });
+    expect(screen.getByRole("alert")).toHaveTextContent("The disk is full.");
+    await userEvent.click(screen.getByRole("button", { name: "Send again" }));
+    expect(onAct).toHaveBeenLastCalledWith({ do: "send_again", key: "k" });
+    await userEvent.click(screen.getByRole("button", { name: "Edit" }));
+    expect(onAct).toHaveBeenLastCalledWith({ do: "take_out", key: "k" });
+  });
+
+  it("asks for what a reply did only when its fold is opened", () => {
+    const steps = vi.fn(() => <span>Read the plan</span>);
+    const { container } = transcript({ entries: [reply(1, { cost_e7: 200_000 })], steps });
+    expect(steps).not.toHaveBeenCalled();
+    const fold = container.querySelector("details")!;
+    fold.open = true;
+    fireEvent(fold, new Event("toggle"));
+    expect(within(fold).getByText("Read the plan")).toBeInTheDocument();
+    expect(within(fold).getByText(/\$0\.02/)).toBeInTheDocument();
+  });
+
+  it("draws a card by itself, and offers Retry only where the screen says so", async () => {
+    const onAct = vi.fn();
+    transcript({
+      entries: [
+        { seq: 1, kind: "card", created_at: NOW },
+        reply(2, { state: "failed", body: "", error: "It broke.", retry: false }),
+        reply(3, { state: "stopped" }),
+      ],
+      cards: (entry) => (entry.kind === "card" ? <p>Three prices</p> : null),
+      onAct,
+    });
+    expect(screen.getByText("Three prices")).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "Retry" }));
+    expect(onAct).toHaveBeenCalledExactlyOnceWith({ do: "retry_reply", seq: 3 });
+  });
+
   it("goes to a quoted message, or asks for it when it is not here", async () => {
     const onFind = vi.fn();
     const quoting = (seq: number): ChatEntry[] => [reply(1), reply(2, { quote: { seq, from: "owner", text: "Before" } })];
@@ -249,7 +299,7 @@ describe("what waits for the owner", () => {
     ["brought", { answer: "brought", by_bot: true }, "Done. The result is in this chat.", []],
     ["archived", { state: "working", archived: true }, "Archived", []],
     ["a task", { is_task: true }, "Done", []],
-    ["at the limit", { state: "needs", hold: { why: "limit", runs: 12 } }, "Ada stopped after 12 runs for one message. Continue allows 12 more.", ["hold"]],
+    ["at the limit", { state: "needs", hold: { why: "limit", runs: 12 } }, "Ada worked 12 times on one message, which is the limit. Continue allows 12 more.", ["hold"]],
     ["waiting for room", { state: "waiting", hold: { why: "room", limit: "threads" } }, "Waiting: three threads are working already. It starts by itself.", ["stop"]],
   ])("says the state of a thread on the card: %s", (_, over, words, actions) => {
     expect(rowWords(row(over), "Ada", NOW)).toEqual({ words, actions });
@@ -267,6 +317,14 @@ describe("what waits for the owner", () => {
       { do: "stop", task_id: "printer" },
     ]);
     expect(within(card).getByRole("link", { name: "Open Find a printer" })).toHaveAttribute("href", "#thread/printer");
+  });
+
+  it("goes on with the thread whose card was pressed", async () => {
+    const onAct = vi.fn();
+    const rows: WorkRow[] = [{ task_id: "t1", title: "Launch email", state: "needs", hold: { why: "limit", runs: 12 } }];
+    transcript({ entries: [{ seq: 1, kind: "work", created_at: NOW, rows }], onAct });
+    await userEvent.click(screen.getByRole("button", { name: "Continue for Launch email" }));
+    expect(onAct).toHaveBeenCalledWith({ do: "continue", task_id: "t1" });
   });
 
   it("stops a hand-off only while it goes on", () => {
@@ -460,7 +518,7 @@ describe("the message box", () => {
   it.each<[Hold, string, string | undefined]>([
     [{ why: "budget" }, "Ada’s monthly budget is used up. Your message is kept.", "Raise budget"],
     [{ why: "usage", tool: "Claude Code", resets_at: at(2026, 11, 24, 14, 0) }, "Claude Code has no usage left until 14:00. Your message is kept and answered then.", undefined],
-    [{ why: "limit", runs: 12 }, "Ada stopped after 12 runs for one message. Continue allows 12 more.", "Continue"],
+    [{ why: "limit", runs: 12 }, "Ada worked 12 times on one message, which is the limit. Continue allows 12 more.", "Continue"],
     [{ why: "room", limit: "computer" }, "Waiting: this computer already runs as much at once as you allow. It starts by itself.", "Change the limit"],
     [{ why: "messages", per_hour: 60, again_at: at(2026, 11, 24, 10, 5) }, "You sent Ada 60 messages in an hour, which is the limit. Your message is kept and answered after 10:05.", undefined],
     [{ why: "archived" }, "Ada is archived. You can read this chat, but not write in it.", undefined],

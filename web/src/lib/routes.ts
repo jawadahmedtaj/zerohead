@@ -9,6 +9,7 @@ export function listRouteForDetailPath(pathname: string): string | null {
   if (pathname.startsWith("/skills/")) return "/skills";
   if (pathname.startsWith("/memory/skills/")) return "/memory/skills";
   if (pathname.startsWith("/chat/")) return "/chat";
+  if (pathname.startsWith("/chats/")) return "/chats";
   if (pathname.startsWith("/assistants/")) return "/assistants";
   if (pathname.startsWith("/tasks/")) return "/tasks";
   if (pathname.startsWith("/agents/")) return "/agents";

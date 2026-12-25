@@ -76,6 +76,8 @@
 }
 .chat-menu-text {
   min-width: 0;
+  /* An item that is a button would stand in the middle. */
+  text-align: start;
   padding: 5px 0;
   overflow-wrap: anywhere;
 }

@@ -5,6 +5,7 @@ import { appRoutes } from "../App";
 import { ApiProvider } from "../api/provider";
 import { setStoredCompanyId } from "../api/storage";
 import { clearAttachmentMediaCache } from "../lib/useAttachmentMedia";
+import { forgetBotChats } from "../lib/botChats/forget";
 import { ZeroheadClient } from "../api/ws";
 import { Button, ErrorState, LoadingState } from "../components/ui";
 import { HostedContext, type HostedSession } from "./context";
@@ -220,6 +221,7 @@ function HostedSessionApp() {
     await dropBrowserPushSubscription(deviceId ? () => removePushSubscription(deviceId) : undefined);
     await signOutAtService();
     clearAttachmentMediaCache();
+    forgetBotChats();
     queryClient.clear();
     writeLastComputer(null);
     setStoredCompanyId(null);
@@ -233,6 +235,7 @@ function HostedSessionApp() {
       await forgetDeviceAtService(deviceId, pairedRef.current);
       deviceClientRef.current = createDeviceClient();
       clearAttachmentMediaCache();
+      forgetBotChats();
       queryClient.clear();
       writeLastComputer(null);
       setStoredCompanyId(null);

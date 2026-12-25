@@ -78,13 +78,14 @@ const BOT_WORDS: Record<Exclude<BotState, "idle">, string> = {
   working: "Working",
   needs: "Waiting on you",
   held: "Held, budget used up",
+  waiting: "Waiting",
   paused: "Paused",
   archived: "Archived",
 };
 
 /** The line under a bot's name: what it does or waits for, or else the last thing said. */
 export function botLine(bot: BotRow): string {
-  if (bot.state === "working" || bot.state === "needs" || bot.state === "held") {
+  if (bot.state === "working" || bot.state === "needs" || bot.state === "held" || bot.state === "waiting") {
     return bot.doing || BOT_WORDS[bot.state];
   }
   const words = bot.state !== "idle" ? BOT_WORDS[bot.state] : bot.read_only ? "Read only" : null;

@@ -1,0 +1,121 @@
+/*
+ * The page of Chats: the list, the chat and the panel side by side. Below 1000 px the panel takes the
+ * place of the chat, and on a phone (below 600 px) there is one of the three at a time. The parts
+ * themselves are drawn in components/bots.
+ */
+.chats {
+  flex: 1;
+  display: flex;
+  min-width: 0;
+  min-height: 0;
+}
+.chats-main {
+  position: relative;
+  flex: 1;
+  display: flex;
+  min-width: 0;
+  min-height: 0;
+}
+.chats-middle {
+  position: relative;
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+}
+.chats-chat {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  outline: none;
+}
+/* Not taken away: its place, its draft and a recording stay. */
+.chats-chat[data-covered] {
+  visibility: hidden;
+}
+.chats-panel {
+  display: flex;
+  flex-direction: column;
+  flex: none;
+  min-height: 0;
+}
+.chats-panel > .bot-panel {
+  flex: 1;
+}
+.chats-panel > .chat-problem {
+  margin: 0;
+  padding: 10px 14px 0;
+  border-left: 1px solid var(--line);
+}
+.chats-over {
+  position: absolute;
+  inset: 0;
+  overflow-y: auto;
+  background: var(--page);
+  outline: none;
+}
+/* They take the focus so that it is not lost. Nothing in them is pressed by that. */
+:is(.chats-chat, .chats-over):focus-visible {
+  outline: none;
+}
+.chats-over-top {
+  padding: 12px 20px 0;
+}
+.chats-over > .chat-results {
+  padding: 0 20px 24px;
+}
+.chats-empty,
+.chats-gone {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  padding: 20px;
+  text-align: center;
+  color: var(--text-secondary);
+}
+.chats-said {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 0 8px;
+  padding: 4px 20px;
+  font-size: 13px;
+  color: var(--text-secondary);
+  overflow-wrap: anywhere;
+}
+.chats-more {
+  justify-self: start;
+}
+
+@media (max-width: 999.98px) {
+  .chats[data-panel="over"] .chats-panel {
+    position: absolute;
+    inset: 0;
+    background: var(--page);
+  }
+  .chats[data-panel="over"] .bot-panel {
+    width: 100%;
+    border-left: 0;
+  }
+}
+
+@media (max-width: 599.98px) {
+  .chats[data-chat] > .bot-rail,
+  .chats:not([data-chat]) > .chats-main,
+  .chats-chat[data-reading] > .chat-top {
+    display: none;
+  }
+  .chats-over-top {
+    padding: 8px 4px 0;
+  }
+  .chats-over > .chat-results {
+    padding-inline: 16px;
+  }
+}
