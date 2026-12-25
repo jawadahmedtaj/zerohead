@@ -116,7 +116,7 @@ fn work_state_step_wait_and_cost_fit_in_words() {
             "working",
             json!({"step":step,"unpriced":true,"cost_e7":0}),
         )]);
-        let seen = see(&app);
+        let seen = said(&app);
         assert!(
             seen.contains(word) && seen.contains("Price not known") && !seen.contains("$0."),
             "{seen}"

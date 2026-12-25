@@ -86,7 +86,8 @@ fn outside() -> Approval {
             },
             "external": {
                 "connector_id": "k1", "connector_name": "Google Drive", "tool": "upload",
-                "arguments_summary": "CUT SHORT",
+                "exposed_name": "x_drive_upload", "arguments_summary": "CUT SHORT",
+                "arguments_digest": "d1",
             },
         }),
     )
@@ -392,7 +393,10 @@ fn approve_waits_for_the_exact_words() {
         },
     );
     let seen = see(&app);
-    assert!(seen.contains("can’t approve it yet"), "{seen}");
+    assert!(
+        seen.contains("could not be loaded, so you can’t approve it"),
+        "{seen}"
+    );
     assert_eq!(hand(&mut app, KeyCode::Enter), []);
     // Cancel, then Try again.
     hand(&mut app, KeyCode::Tab);
