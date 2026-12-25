@@ -648,7 +648,11 @@ export function InboxPage() {
                     aria-label="Filter inbox by kind"
                   >
                     <option value="all">All kinds</option>
-                    {INBOX_KIND_FILTER_OPTIONS.filter(([kind]) => kind !== "run_limit" || canContinue).map(([kind, label]) => (
+                    {INBOX_KIND_FILTER_OPTIONS.filter(
+                      ([kind]) =>
+                        (kind !== "run_limit" || canContinue) &&
+                        (kind !== "bot_file" || hasBotFiles(connection.server)),
+                    ).map(([kind, label]) => (
                       <option key={kind} value={kind}>
                         {label}
                       </option>

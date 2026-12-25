@@ -1230,4 +1230,50 @@ describe("Inbox screen and routine Tell me", () => {
       });
     });
   });
+
+  it("renders bot_file under Needs you without inline reply and opens the agent page at that file", async () => {
+    const user = userEvent.setup();
+    const marked: Array<Record<string, unknown>> = [];
+    const fileItem = inboxItem({
+      id: "bf-1",
+      kind: "bot_file",
+      source: "system",
+      title: "Ada's instructions were changed outside zerohead",
+      body: "Ada keeps using the text saved in zerohead until you decide.",
+      task_id: undefined,
+      bot_file_path: "soul.md",
+    });
+
+    const { router } = await renderInShell({
+      entry: "/inbox",
+      routes: [
+        { path: "inbox", element: <InboxPage /> },
+        { path: "agents/:agentId", element: <div>Agent target</div> },
+      ],
+      serverApiLevel: 72,
+      handlers: {
+        "agents.list": () => ({ agents: [ADA] }),
+        "inbox.list": () => ({ items: [fileItem], unread_count: 1, needs_count: 1 }),
+        "inbox.mark_read": (params) => {
+          marked.push(params);
+          return { items: [{ ...fileItem, read_at: Date.now() }] };
+        },
+      },
+    });
+
+    const needsList = await screen.findByTestId("inbox-needs-list");
+    expect(within(needsList).getByText("Agent file")).toBeInTheDocument();
+    expect(
+      within(needsList).getByText("Ada's instructions were changed outside zerohead"),
+    ).toBeInTheDocument();
+    expect(within(needsList).queryByRole("textbox")).toBeNull();
+    expect(screen.getByRole("option", { name: "Agent file" })).toBeInTheDocument();
+
+    await user.click(within(needsList).getByRole("button", { name: "Look at it" }));
+    await waitFor(() => {
+      expect(marked).toHaveLength(1);
+      expect(router.state.location.pathname).toBe(`/agents/${ADA.id}`);
+      expect(router.state.location.search).toBe("?file=soul.md");
+    });
+  });
 });

@@ -91,7 +91,7 @@ pub struct ReportReplyPropagation {
     pub copied_comment: TaskComment,
 }
 
-fn clip_chars(text: &str, max: usize) -> String {
+pub(super) fn clip_chars(text: &str, max: usize) -> String {
     if text.chars().count() <= max {
         return text.to_owned();
     }
@@ -106,15 +106,35 @@ fn first_non_empty_line(text: &str) -> Option<&str> {
     text.lines().map(str::trim).find(|line| !line.is_empty())
 }
 
+pub(super) fn bot_file_cause_key(agent_id: &AgentId, path: &str) -> String {
+    format!("bot_file:{agent_id}:{path}")
+}
+
+fn bot_file_path_from_cause_key(cause_key: &str) -> Option<&str> {
+    let rest = cause_key.strip_prefix("bot_file:")?;
+    let (_, path) = rest.rsplit_once(':')?;
+    matches!(path, "soul.md" | "memory.md").then_some(path)
+}
+
 pub(super) fn inbox_item_from_row(row: &Row<'_>) -> rusqlite::Result<InboxItem> {
     let options_raw: String = row.get("options_json")?;
     let options: Vec<String> =
         serde_json::from_str(&options_raw).map_err(|_| bad_value("options_json", &options_raw))?;
+    let kind: InboxItemKind = get_enum(row, "kind")?;
+    let cause_key: Option<String> = row.get("cause_key")?;
+    let bot_file_path = (kind == InboxItemKind::BotFile)
+        .then(|| {
+            cause_key
+                .as_deref()
+                .and_then(bot_file_path_from_cause_key)
+                .map(str::to_owned)
+        })
+        .flatten();
     Ok(InboxItem {
         root_id: get_opt_id(row, "root_id")?,
         root_revision: row.get("root_revision")?,
         id: get_id(row, "id")?,
-        kind: get_enum(row, "kind")?,
+        kind,
         source: get_enum(row, "source")?,
         title: row.get("title")?,
         body: row.get("body")?,
@@ -126,6 +146,7 @@ pub(super) fn inbox_item_from_row(row: &Row<'_>) -> rusqlite::Result<InboxItem> 
         approval_id: get_opt_id(row, "approval_id")?,
         connector_id: get_opt_id(row, "connector_id")?,
         proposal_id: row.get("proposal_id")?,
+        bot_file_path,
         read_at: row.get("read_at")?,
         done_at: row.get("done_at")?,
         created_at: row.get("created_at")?,
@@ -1865,7 +1886,7 @@ impl CompanyDb {
         )?;
         let needs_count: u32 = conn.query_row(
             "SELECT COUNT(*) FROM inbox_items
-             WHERE done_at IS NULL AND kind IN ('question', 'action_needed', 'decision', 'approval', 'team_task', 'skill_proposal','run_limit')",
+             WHERE done_at IS NULL AND kind IN ('question', 'action_needed', 'decision', 'approval', 'team_task', 'skill_proposal', 'run_limit', 'bot_file')",
             [],
             |row| row.get(0),
         )?;
@@ -2011,14 +2032,14 @@ impl CompanyDb {
         } else if let Some(tid) = task_id {
             let mut stmt = tx.prepare(
                 "SELECT * FROM inbox_items
-                  WHERE task_id = ?1 AND (read_at IS NULL OR (done_at IS NULL AND kind NOT IN ('question', 'action_needed', 'decision', 'approval', 'team_task', 'skill_proposal','run_limit')))",
+                  WHERE task_id = ?1 AND (read_at IS NULL OR (done_at IS NULL AND kind NOT IN ('question', 'action_needed', 'decision', 'approval', 'team_task', 'skill_proposal', 'run_limit', 'bot_file')))",
             )?;
             let rows = stmt.query_map([tid.as_str()], inbox_item_from_row)?;
             rows.collect::<rusqlite::Result<_>>()?
         } else if let Some(rid) = run_id {
             let mut stmt = tx.prepare(
                 "SELECT * FROM inbox_items
-                  WHERE run_id = ?1 AND (read_at IS NULL OR (done_at IS NULL AND kind NOT IN ('question', 'action_needed', 'decision', 'approval', 'team_task', 'skill_proposal','run_limit')))",
+                  WHERE run_id = ?1 AND (read_at IS NULL OR (done_at IS NULL AND kind NOT IN ('question', 'action_needed', 'decision', 'approval', 'team_task', 'skill_proposal', 'run_limit', 'bot_file')))",
             )?;
             let rows = stmt.query_map([rid.as_str()], inbox_item_from_row)?;
             rows.collect::<rusqlite::Result<_>>()?
@@ -2091,14 +2112,14 @@ impl CompanyDb {
              SET read_at = COALESCE(read_at, ?1),
                  done_at = COALESCE(done_at, ?1),
                  updated_at = ?1
-              WHERE kind NOT IN ('question', 'action_needed', 'decision', 'approval', 'team_task', 'skill_proposal','run_limit')
+              WHERE kind NOT IN ('question', 'action_needed', 'decision', 'approval', 'team_task', 'skill_proposal', 'run_limit', 'bot_file')
                AND (read_at IS NULL OR done_at IS NULL)",
             [now],
         )?;
         let needs = tx.execute(
             "UPDATE inbox_items
              SET read_at = ?1, updated_at = ?1
-              WHERE kind IN ('question', 'action_needed', 'decision', 'approval', 'team_task', 'skill_proposal','run_limit')
+              WHERE kind IN ('question', 'action_needed', 'decision', 'approval', 'team_task', 'skill_proposal', 'run_limit', 'bot_file')
                AND read_at IS NULL AND done_at IS NULL",
             [now],
         )?;

@@ -925,6 +925,37 @@ fn inbox_summary(
                     },
                 });
             }
+            (_, InboxItemKind::BotFile) => {
+                let nav = item
+                    .agent_id
+                    .as_ref()
+                    .map(|aid| match item.bot_file_path.as_deref() {
+                        Some(path) => format!("/agents/{aid}?file={path}"),
+                        None => format!("/agents/{aid}"),
+                    })
+                    .unwrap_or_else(|| "/inbox".into());
+                let alert_id = item
+                    .agent_id
+                    .as_ref()
+                    .and_then(|aid| {
+                        let path = item.bot_file_path.as_deref()?;
+                        db.bot_file_reviews(aid)
+                            .ok()?
+                            .into_iter()
+                            .filter(|r| r.path == path)
+                            .max_by_key(|r| r.created_at)
+                            .map(|r| format!("bot_file:{}", r.id))
+                    })
+                    .unwrap_or_else(|| format!("inbox:{}", item.id));
+                alerts.push(Alert {
+                    id: alert_id,
+                    notice: Notice {
+                        title: "Agent file".into(),
+                        body: clip(&one_line(&item.title), 200),
+                        navigate: nav,
+                    },
+                });
+            }
             (_, InboxItemKind::SpendAnomaly) => {
                 if item.read_at.is_none() {
                     to_read += 1;

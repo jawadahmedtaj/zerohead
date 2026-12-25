@@ -3,8 +3,8 @@
 use rusqlite::{Transaction, TransactionBehavior, params};
 use serde_json::json;
 use zerohead_core::{
-    Actor, Agent, AgentId, Approval, ConnectorId, RoutineId, Task, TaskComment, TaskId, Team,
-    WakeupId, now_ms,
+    Actor, Agent, AgentId, Approval, ConnectorId, InboxItem, RoutineId, Task, TaskComment, TaskId,
+    Team, WakeupId, now_ms,
 };
 
 use super::approvals::approval_from_row;
@@ -33,6 +33,8 @@ pub struct Archived {
     pub teams: Vec<Team>,
     /// What its conversations still had open, also with other agents. The caller cancels the runs.
     pub ended: super::bot_chats::EndedWork,
+    /// Open bot-file Inbox items closed with the agent.
+    pub inbox_items: Vec<InboxItem>,
 }
 
 /// What deleting removed.
@@ -43,6 +45,8 @@ pub struct Deleted {
     pub grants: Vec<ConnectorId>,
     /// Its routines that were still running, now paused (`plan/20`).
     pub routines: Vec<RoutineId>,
+    /// Open bot-file Inbox items closed with the agent.
+    pub inbox_items: Vec<InboxItem>,
 }
 
 /// An agent as it stands, deleted ones included.
@@ -324,6 +328,7 @@ pub(super) fn archive_in(
     }
 
     let routines = pause_agent_routines(tx, id, &because, now)?;
+    let inbox_items = super::bot_files::close_agent_bot_file_questions(tx, id, now)?;
     insert_activity(
         tx,
         actor,
@@ -356,6 +361,7 @@ pub(super) fn archive_in(
         routines,
         teams,
         ended,
+        inbox_items,
     })
 }
 
@@ -501,6 +507,7 @@ pub(super) fn delete_in_with_reason(
              WHERE id = ?1",
         params![id.as_str(), now],
     )?;
+    let inbox_items = super::bot_files::close_agent_bot_file_questions(tx, id, now)?;
     tx.execute(
         "DELETE FROM bot_file_reviews WHERE agent_id = ?1",
         [id.as_str()],
@@ -547,6 +554,7 @@ pub(super) fn delete_in_with_reason(
         agent,
         grants: grants.into_iter().map(ConnectorId::from).collect(),
         routines,
+        inbox_items,
     })
 }
 

@@ -118,6 +118,7 @@ fn kind_label(kind: InboxItemKind) -> &'static str {
         InboxItemKind::SkillProposal => "Skill proposal",
         InboxItemKind::SpendAnomaly => "Spend spike",
         InboxItemKind::RunLimit => "Run limit",
+        InboxItemKind::BotFile => "Agent file",
     }
 }
 
@@ -163,6 +164,7 @@ pub(crate) fn should_mirror_inbox_item(
         | InboxItemKind::ExpiredAccount
         | InboxItemKind::SkillProposal
         | InboxItemKind::RunLimit
+        | InboxItemKind::BotFile
         | InboxItemKind::SpendAnomaly => true,
     }
 }
@@ -246,6 +248,9 @@ pub(crate) fn format_inbox_outbound(
 
     match item.kind {
         InboxItemKind::RunLimit => text.push_str("\n\nOpen Inbox in zerohead to continue."),
+        InboxItemKind::BotFile => {
+            action_footer = Some("Open zerohead to decide about this file.".into());
+        }
         InboxItemKind::Approval => {
             let approval = item
                 .approval_id
@@ -2761,6 +2766,7 @@ mod tests {
         assert_eq!(kind_label(InboxItemKind::Question), "Question");
         assert_eq!(kind_label(InboxItemKind::ActionNeeded), "Action needed");
         assert_eq!(kind_label(InboxItemKind::SpendAnomaly), "Spend spike");
+        assert_eq!(kind_label(InboxItemKind::BotFile), "Agent file");
         for kind in [
             InboxItemKind::ActionNeeded,
             InboxItemKind::Decision,
@@ -2775,6 +2781,8 @@ mod tests {
             InboxItemKind::ExpiredAccount,
             InboxItemKind::SkillProposal,
             InboxItemKind::SpendAnomaly,
+            InboxItemKind::RunLimit,
+            InboxItemKind::BotFile,
         ] {
             assert_ne!(kind_label(kind), "Question", "{kind:?} mislabeled");
         }
@@ -3035,6 +3043,113 @@ mod tests {
             note_reply.link_task.is_none() && note_reply.text.contains("Saved note:"),
             "built-in /note must save a note instead of invoking skill `note`: {}",
             note_reply.text
+        );
+
+        server.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn bot_file_mirrors_without_answer_button() {
+        let dir = tempfile::tempdir().unwrap();
+        let server = crate::Server::start(crate::Config {
+            home: dir.path().to_path_buf(),
+            bind: std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST),
+            port: 0,
+            web_dir: None,
+            allowed_hosts: Vec::new(),
+            engine: zerohead_engine::EngineConfig::default(),
+            max_runs_override: None,
+            runs_per_hour_override: None,
+            push: None,
+            connect_url: None,
+            harness: crate::harness::HarnessOptions::default(),
+            update: crate::update::UpdateOptions::default(),
+            composio_cli: crate::ComposioCliOptions::default(),
+        })
+        .await
+        .unwrap();
+        let state = &server.state;
+        let device = zerohead_core::DeviceId::from("local");
+
+        let co = crate::rpc::dispatch(
+            state,
+            &device,
+            "companies.create",
+            json!({"name":"Acme"}),
+            false,
+        )
+        .ok()
+        .unwrap();
+        let co_id = CompanyId::from(co["company"]["id"].as_str().unwrap());
+        let ada = crate::rpc::dispatch(
+            state,
+            &device,
+            "agents.create",
+            json!({"company_id":co_id,"name":"Ada","title":"Dev","adapter":"claude_code","paused":true}),
+            false,
+        )
+        .ok()
+        .unwrap();
+        let ada_id = AgentId::from(ada["agent"]["id"].as_str().unwrap());
+        let bridge = StoredChatBridge {
+            platform: ChatPlatform::Telegram,
+            enabled: true,
+            config: ChatBridgeConfig {
+                enabled: true,
+                default_company_id: Some(co_id.clone()),
+                ..Default::default()
+            },
+            secrets_sealed: None,
+            bot_label: Some("test".into()),
+            paired_chat_id: Some("c1".into()),
+            paired_user_id: Some("u1".into()),
+            paired_label: Some("Owner".into()),
+            paired_at: Some(1),
+            pair_code_hash: None,
+            pair_code_expires_at: None,
+            cursor: None,
+            hook_url: None,
+            voice_api_key_sealed: None,
+            last_connected_at: None,
+            last_error: None,
+            updated_at: 1,
+        };
+        let item = InboxItem {
+            root_id: None,
+            root_revision: None,
+            id: InboxItemId::from("bf-1"),
+            kind: InboxItemKind::BotFile,
+            source: InboxItemSource::System,
+            title: "Ada's instructions were changed outside zerohead".into(),
+            body: "Ada keeps using the text saved in zerohead until you decide.".into(),
+            options: Vec::new(),
+            agent_id: Some(ada_id),
+            task_id: None,
+            run_id: None,
+            routine_id: None,
+            approval_id: None,
+            connector_id: None,
+            proposal_id: None,
+            bot_file_path: Some("soul.md".into()),
+            read_at: None,
+            done_at: None,
+            created_at: 10,
+            updated_at: 10,
+        };
+        assert!(should_mirror_inbox_item(state, &bridge, &co_id, &item));
+        let (text, buttons) = format_inbox_outbound(state, &bridge, &co_id, &item);
+        assert!(text.contains("Agent file (Ada):"), "{text}");
+        assert!(
+            text.contains("Ada's instructions were changed outside zerohead"),
+            "{text}"
+        );
+        assert!(
+            text.contains("Open zerohead to decide about this file."),
+            "{text}"
+        );
+        assert!(
+            buttons.is_empty(),
+            "bot_file must mirror without answer buttons: {buttons:?}"
         );
 
         server.shutdown().await;
