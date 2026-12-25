@@ -19,7 +19,7 @@ pub(super) fn assistant(db: &CompanyDb, name: &str) -> AgentId {
     db.create_agent(new).unwrap().id
 }
 
-pub(super) fn finish(status: RunStatus, text: &str) -> RunFinish {
+pub(in crate::company) fn finish(status: RunStatus, text: &str) -> RunFinish {
     RunFinish {
         status,
         exit_code: None,
@@ -29,7 +29,7 @@ pub(super) fn finish(status: RunStatus, text: &str) -> RunFinish {
 }
 
 /// Starts the run of the oldest waiting input of `task`.
-pub(super) fn start(db: &CompanyDb, task: &TaskId) -> RunId {
+pub(in crate::company) fn start(db: &CompanyDb, task: &TaskId) -> RunId {
     let wakeup = db
         .ready_wakeups()
         .unwrap()
@@ -39,14 +39,14 @@ pub(super) fn start(db: &CompanyDb, task: &TaskId) -> RunId {
     db.claim_wakeup(&wakeup).unwrap().expect("admitted").id
 }
 
-pub(super) fn answer(db: &CompanyDb, task: &TaskId, text: &str) -> RunId {
+pub(in crate::company) fn answer(db: &CompanyDb, task: &TaskId, text: &str) -> RunId {
     let run = start(db, task);
     db.finish_run(&run, finish(RunStatus::Succeeded, text))
         .unwrap();
     run
 }
 
-pub(super) fn kinds(db: &CompanyDb, chat: &TaskId) -> Vec<BotEntryKind> {
+pub(in crate::company) fn kinds(db: &CompanyDb, chat: &TaskId) -> Vec<BotEntryKind> {
     let page = db.chat_entries(chat, ChatCursor::Newest, 1_000).unwrap();
     let seqs: Vec<i64> = page.entries.iter().map(|e| e.seq).collect();
     assert_eq!(
@@ -57,7 +57,12 @@ pub(super) fn kinds(db: &CompanyDb, chat: &TaskId) -> Vec<BotEntryKind> {
     page.entries.iter().map(|e| e.kind).collect()
 }
 
-pub(super) fn ask(db: &CompanyDb, run: &RunId, agent: &AgentId, task: Option<&TaskId>) -> Approval {
+pub(in crate::company) fn ask(
+    db: &CompanyDb,
+    run: &RunId,
+    agent: &AgentId,
+    task: Option<&TaskId>,
+) -> Approval {
     db.request_approval(&request(run, agent, task)).unwrap()
 }
 

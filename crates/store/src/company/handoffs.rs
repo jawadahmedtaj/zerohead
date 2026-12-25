@@ -1,0 +1,1636 @@
+//! Work a chat hands off, and what comes back (`plan/51` §4.2 and §5, appendices C and D, company
+//! migration `0049`).
+//!
+//! A bot starts threads from its main chat and work from a thread. Each is a normal task of the
+//! same bot. Its end is settled in the transaction of whatever ended it: a run, the owner, an
+//! archive. The state only moves by compare and swap, so a result comes back once, however many
+//! presses, devices and restarts there are.
+//!
+//! Every wake-up made here belongs to the start of the message that asked for the work, so its 12
+//! runs end a circle. Nothing here wakes a bot that was told to start fresh or was stopped.
+
+use rusqlite::{Connection, OptionalExtension, Row, Transaction, params};
+use zerohead_core::{
+    Actor, AgentId, AgentTrust, BRING_CHARS, BotTask, ProjectId, Purpose, Run, RunId, RunStatus,
+    THREAD_TITLE_CHARS, Task, TaskId, TaskKind, TaskPriority, TaskStatus, ThreadsReturn,
+    TitleSource, WakeReason, WorkAnswer, enum_str, parse_enum,
+};
+
+use super::CompanyDb;
+use super::bot_chats::{
+    self, BotChat, BotEntryKind, BotEntryRef, EndedWork, NewEntry, NewThread, ThreadStart,
+    append_in, chat_in, chat_opt, digest, end_task_in, remember_send, sent_before,
+    set_thread_status,
+};
+use super::roots::{self, RunRoot, Start};
+use super::run_lanes::TALK_LIMIT_MS;
+use super::tasks::{NewTask, get_task};
+use super::wakeups::Input;
+use crate::db::{get_enum, get_id, get_opt_id};
+use crate::{Result, StoreError};
+
+/// How many threads and how many pieces of work one reply may start.
+pub const MAX_THREADS_PER_RUN: usize = 3;
+pub const MAX_WORK_PER_RUN: usize = 4;
+/// The longest brief, and the longest message a bot sends into one of its threads.
+pub const MAX_BRIEF_CHARS: usize = 8_000;
+const WORK_TITLE_CHARS: usize = 120;
+/// How long work may go on before the owner is told, once.
+const STALL_MS: i64 = 24 * 60 * 60 * 1000;
+/// How long the end of work is news for a notification.
+const NEWS_MS: i64 = 60 * 60 * 1000;
+
+/// What a bot asks of itself. It was checked against the bot's tool and projects before.
+#[derive(Debug, Clone, Default)]
+pub struct NewWork<'a> {
+    pub title: &'a str,
+    pub brief: &'a str,
+    pub project: Option<&'a ProjectId>,
+    pub model: Option<&'a str>,
+    pub effort: Option<&'a str>,
+}
+
+#[derive(Debug, Clone)]
+pub struct StartedWork {
+    pub id: String,
+    pub task: Task,
+    /// The thread that was made for it.
+    pub thread: Option<Task>,
+}
+
+/// What a bot can do with one of its threads from its main chat.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ThreadControl<'a> {
+    Send(&'a str),
+    Stop,
+    Archive,
+    Restore,
+    Rename(&'a str),
+}
+
+/// The bot's request, or its start when that one has no runs left. Then only the hold was stored.
+pub type Within<T> = std::result::Result<T, RunRoot>;
+
+/// How work ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WorkEnd {
+    Done,
+    Failed,
+    Stopped,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum State {
+    Open,
+    Ended,
+    Held,
+    Released,
+    Dismissed,
+    Replaced,
+}
+
+#[derive(Debug, Clone)]
+struct Handoff {
+    id: String,
+    generation: i64,
+    asking_run: RunId,
+    source: TaskId,
+    source_generation: i64,
+    agent: AgentId,
+    thread: Option<TaskId>,
+    task: TaskId,
+    root: String,
+    state: State,
+    ended: Option<WorkEnd>,
+    result_run: Option<RunId>,
+}
+
+/// One thread or piece of work, for its line on a card.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WorkView {
+    /// Names this try of it. Empty for a thread the owner started.
+    pub id: Option<String>,
+    /// The work itself. A thread the owner started has none.
+    pub task: Option<BotTask>,
+    pub thread: Option<TaskId>,
+    pub ended: Option<WorkEnd>,
+    /// The bot waits until the owner brings the result over or dismisses it.
+    pub held: bool,
+    pub answer: Option<WorkAnswer>,
+    /// It failed or was stopped, and can be tried again.
+    pub can_retry: bool,
+    /// Its run that is going.
+    pub running: Option<RunId>,
+    /// Something in it waits for the owner.
+    pub asks: bool,
+    /// An input of it waits to run.
+    pub waits: bool,
+    /// How its last run ended, and which one that was.
+    pub last: Option<(RunId, RunStatus)>,
+    pub cost_e7: i64,
+    pub unpriced: bool,
+}
+
+/// The end of work the owner may be told about on his phone.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WorkAlert {
+    /// The same for the same end, so it is said once.
+    pub id: String,
+    pub agent_id: AgentId,
+    /// The conversation it is told in, and the one it can be read in.
+    pub chat: TaskId,
+    pub open: TaskId,
+    /// Whether `open` is a thread.
+    pub thread: bool,
+    pub task_id: TaskId,
+    pub title: String,
+    /// `None`: it has not ended after a day.
+    pub ended: Option<WorkEnd>,
+    pub muted: bool,
+}
+
+fn from_row(row: &Row<'_>) -> rusqlite::Result<Handoff> {
+    let ended: Option<String> = row.get("ended")?;
+    Ok(Handoff {
+        id: row.get("id")?,
+        generation: row.get("generation")?,
+        asking_run: get_id(row, "asking_run_id")?,
+        source: get_id(row, "source_chat_id")?,
+        source_generation: row.get("source_generation")?,
+        agent: get_id(row, "target_agent_id")?,
+        thread: get_opt_id(row, "thread_id")?,
+        task: get_id(row, "task_id")?,
+        root: row.get("root_id")?,
+        state: get_enum(row, "state")?,
+        ended: ended.as_deref().and_then(parse_enum),
+        result_run: get_opt_id(row, "result_run_id")?,
+    })
+}
+
+fn read(conn: &Connection, filter: &str, values: &[&str]) -> Result<Vec<Handoff>> {
+    let mut statement = conn.prepare_cached(&format!(
+        "SELECT * FROM handoffs WHERE {filter} ORDER BY created_at, id"
+    ))?;
+    let rows = statement.query_map(rusqlite::params_from_iter(values), from_row)?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
+
+/// The row that counts for a task.
+fn of_task(conn: &Connection, task: &TaskId) -> Result<Option<Handoff>> {
+    Ok(read(
+        conn,
+        "task_id = ?1 AND state != 'replaced'",
+        &[task.as_str()],
+    )?
+    .pop())
+}
+
+impl Handoff {
+    /// Its ID with the try, so an old screen cannot settle a newer one.
+    fn name(&self) -> String {
+        format!("{}:{}", self.id, self.generation)
+    }
+
+    fn named(conn: &Connection, name: &str) -> Result<Self> {
+        let known = name.rsplit_once(':').and_then(|(id, generation)| {
+            let generation: i64 = generation.parse().ok()?;
+            Some((id, generation))
+        });
+        let Some((id, generation)) = known else {
+            return Err(StoreError::NotFound(format!("work {name}")));
+        };
+        conn.query_row(
+            "SELECT * FROM handoffs WHERE id = ?1 AND generation = ?2",
+            params![id, generation],
+            from_row,
+        )
+        .optional()?
+        .ok_or_else(|| StoreError::NotFound(format!("work {name}")))
+    }
+
+    /// Moves it on. `false`: somebody else was first.
+    fn swap(&mut self, tx: &Transaction<'_>, from: State, to: State) -> Result<bool> {
+        let moved = tx.execute(
+            "UPDATE handoffs SET state = ?4 WHERE id = ?1 AND generation = ?2 AND state = ?3",
+            params![self.id, self.generation, enum_str(&from), enum_str(&to)],
+        )? == 1;
+        if moved {
+            self.state = to;
+            changed(tx, &self.source)?;
+            if let Some(thread) = &self.thread {
+                changed(tx, thread)?;
+            }
+        }
+        Ok(moved)
+    }
+
+    fn end(
+        &mut self,
+        tx: &Transaction<'_>,
+        ended: WorkEnd,
+        run: Option<RunId>,
+        now: i64,
+    ) -> Result<()> {
+        tx.execute(
+            "UPDATE handoffs SET ended = ?3, result_run_id = ?4, ended_at = ?5
+             WHERE id = ?1 AND generation = ?2",
+            params![
+                self.id,
+                self.generation,
+                enum_str(&ended),
+                run.as_ref().map(RunId::as_str),
+                now
+            ],
+        )?;
+        self.ended = Some(ended);
+        self.result_run = run;
+        Ok(())
+    }
+
+    /// The conversation the work belongs to.
+    fn home(&self) -> &TaskId {
+        self.thread.as_ref().unwrap_or(&self.source)
+    }
+}
+
+fn changed(tx: &Transaction<'_>, chat: &TaskId) -> Result<()> {
+    tx.execute(
+        "INSERT OR IGNORE INTO changed_chats (id) VALUES (?1)",
+        [chat.as_str()],
+    )?;
+    Ok(())
+}
+
+/// A line about another conversation. No bot is ever given it.
+fn note(
+    tx: &Transaction<'_>,
+    chat: &TaskId,
+    words: &str,
+    about: Option<&TaskId>,
+    task: Option<&TaskId>,
+    now: i64,
+) -> Result<()> {
+    if chat_opt(tx, chat)?.is_none_or(|chat| chat.deleted_at.is_some()) {
+        return Ok(());
+    }
+    // A task can have several lines, and the same reference cannot be there twice.
+    let points_to = match task {
+        Some(task)
+            if !tx.query_row(
+                "SELECT EXISTS (SELECT 1 FROM bot_chat_entries WHERE chat_task_id = ?1
+                     AND ref_type = 'task' AND ref_id = ?2 AND kind = 'note')",
+                [chat.as_str(), task.as_str()],
+                |row| row.get::<_, bool>(0),
+            )? =>
+        {
+            Some(BotEntryRef::Task(task.clone()))
+        }
+        _ => None,
+    };
+    append_in(
+        tx,
+        chat,
+        &NewEntry {
+            text: Some(words),
+            source_chat: about,
+            points_to,
+            ..NewEntry::of(BotEntryKind::Note)
+        },
+        now,
+    )?;
+    changed(tx, chat)
+}
+
+/// Puts the card about work into a conversation, once for each thing it is about.
+fn card(
+    tx: &Transaction<'_>,
+    chat: &TaskId,
+    about: (&str, &str),
+    run: Option<&RunId>,
+    source: Option<&TaskId>,
+    now: i64,
+) -> Result<()> {
+    let there: bool = tx.query_row(
+        "SELECT EXISTS (SELECT 1 FROM bot_chat_entries WHERE chat_task_id = ?1 AND ref_type = ?2
+             AND ref_id = ?3 AND kind = 'work')",
+        params![chat.as_str(), about.0, about.1],
+        |row| row.get(0),
+    )?;
+    if !there {
+        append_in(
+            tx,
+            chat,
+            &NewEntry {
+                points_to: Some(BotEntryRef::Other(about.0.into(), about.1.into())),
+                run_id: run,
+                source_chat: source,
+                ..NewEntry::of(BotEntryKind::Work)
+            },
+            now,
+        )?;
+    }
+    changed(tx, chat)
+}
+
+/// What a card points to: everything one run started, one piece of work, or a thread of the owner.
+const OF_RUN: &str = "handoffs";
+const ONE: &str = "handoff";
+const THREAD: &str = "thread";
+
+/// The owner's first message in a thread of his own puts its card into the main chat, where he
+/// started it. He did it himself, so it is not new to him.
+pub(super) fn show_thread_in_main(tx: &Transaction<'_>, thread: &BotChat, now: i64) -> Result<()> {
+    let (Some(main), None) = (&thread.main_task_id, &thread.started_by_run_id) else {
+        return Ok(());
+    };
+    let first: bool = tx.query_row(
+        "SELECT NOT EXISTS (SELECT 1 FROM bot_chat_entries WHERE chat_task_id = ?1
+             AND kind IN ('owner', 'reply', 'failure'))",
+        [thread.task_id.as_str()],
+        |row| row.get(0),
+    )?;
+    if !first {
+        return Ok(());
+    }
+    let before = chat_in(tx, main)?.last_seq;
+    let id = thread.task_id.as_str();
+    card(tx, main, (THREAD, id), None, Some(&thread.task_id), now)?;
+    tx.execute(
+        "UPDATE bot_chats SET last_read_seq = last_seq WHERE task_id = ?1 AND last_read_seq >= ?2",
+        params![main.as_str(), before],
+    )?;
+    Ok(())
+}
+
+/// The conversation a run may start work from, and what the run is.
+struct Asking {
+    chat: BotChat,
+    agent: AgentId,
+    root: String,
+}
+
+/// The run must still be going and talk in the conversation as it is now.
+fn asking(conn: &Connection, run: &RunId) -> Result<Asking> {
+    let gone = || {
+        StoreError::Conflict(
+            "This conversation was started fresh or ended, so nothing new starts from it.".into(),
+        )
+    };
+    let (agent, task, root, purpose, generation, going, last): (
+        AgentId,
+        Option<TaskId>,
+        Option<String>,
+        Option<String>,
+        Option<i64>,
+        bool,
+        bool,
+    ) = conn
+        .query_row(
+            "SELECT agent_id, task_id, root_id, purpose, origin_chat_generation,
+                 status IN ('queued', 'running') AS going, final_answer FROM runs WHERE id = ?1",
+            [run.as_str()],
+            |row| {
+                Ok((
+                    get_id(row, "agent_id")?,
+                    get_opt_id(row, "task_id")?,
+                    row.get("root_id")?,
+                    row.get("purpose")?,
+                    row.get("origin_chat_generation")?,
+                    row.get("going")?,
+                    row.get("final_answer")?,
+                ))
+            },
+        )
+        .optional()?
+        .ok_or_else(|| StoreError::NotFound(format!("run {run}")))?;
+    if last {
+        return Err(StoreError::Conflict(
+            "A final answer cannot start work.".into(),
+        ));
+    }
+    let root = root.ok_or_else(|| {
+        StoreError::Conflict("What started this run is unknown, so it starts nothing.".into())
+    })?;
+    let chat = match &task {
+        Some(task) if purpose.as_deref() == Some("chat") => chat_opt(conn, task)?,
+        _ => None,
+    };
+    let chat = chat
+        .filter(|chat| chat.agent_id == agent)
+        .ok_or_else(|| StoreError::Invalid("This works only in a chat with the owner.".into()))?;
+    if !super::run_lanes::chats_on(conn)?
+        || !going
+        || chat.archived_at.is_some()
+        || chat.deleted_at.is_some()
+        || generation != Some(chat.generation)
+        || bot_chats::was_ended(conn, run)?
+    {
+        return Err(gone());
+    }
+    Ok(Asking { chat, agent, root })
+}
+
+fn checked<'a>(work: &NewWork<'a>, title_chars: usize) -> Result<(&'a str, &'a str)> {
+    let (title, brief) = (work.title.trim(), work.brief.trim());
+    if title.is_empty() || title.chars().count() > title_chars {
+        return Err(StoreError::Invalid(format!(
+            "The title has 1 to {title_chars} characters."
+        )));
+    }
+    if brief.is_empty() || brief.chars().count() > MAX_BRIEF_CHARS {
+        return Err(StoreError::Invalid(format!(
+            "The brief has 1 to {MAX_BRIEF_CHARS} characters."
+        )));
+    }
+    Ok((title, brief))
+}
+
+/// Refuses more than one reply may start, and the same request twice.
+fn check_more(
+    conn: &Connection,
+    run: &RunId,
+    title: &str,
+    brief: &str,
+    most: usize,
+    what: &str,
+) -> Result<()> {
+    let mut statement = conn.prepare(
+        "SELECT t.number, t.title, t.description FROM handoffs h JOIN tasks t ON t.id = h.task_id
+         WHERE h.asking_run_id = ?1 AND h.generation = 1",
+    )?;
+    let started = statement
+        .query_map([run.as_str()], |row| {
+            Ok((
+                row.get::<_, i64>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+            ))
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    if let Some((number, ..)) = started.iter().find(|(_, t, b)| t == title && b == brief) {
+        return Err(StoreError::Conflict(format!(
+            "You started exactly this already, as task #{number}."
+        )));
+    }
+    if started.len() >= most {
+        return Err(StoreError::Conflict(format!(
+            "One reply starts at most {most} {what}. Tell the owner what is left."
+        )));
+    }
+    Ok(())
+}
+
+/// Writes the task of work a bot gave itself, its one wake-up and its row. The caller has bound
+/// the start and says which conversation it belongs to.
+fn hand_off(
+    tx: &Transaction<'_>,
+    run: &RunId,
+    from: &Asking,
+    work: &NewWork<'_>,
+    (title, brief): (&str, &str),
+    thread: Option<&TaskId>,
+    now: i64,
+) -> Result<(String, Task)> {
+    let actor = Actor::Agent(from.agent.clone());
+    let own = work.model.is_some() || work.effort.is_some();
+    let (task, _) = super::tasks::insert_task_bundle_with_uploads(
+        tx,
+        &NewTask {
+            title: title.to_owned(),
+            description: brief.to_owned(),
+            status: TaskStatus::Todo,
+            kind: TaskKind::Work,
+            priority: TaskPriority::Medium,
+            project_id: work.project.cloned(),
+            // The brief says where the work is done, and a default could be another project.
+            inherit_default_project: false,
+            assignee_agent_id: Some(from.agent.clone()),
+            assignee_team_id: None,
+            parent_task_id: None,
+            created_by: actor.clone(),
+            blocked_by: Vec::new(),
+            workspace_mode: None,
+            model_override: work.model.map(ToOwned::to_owned),
+            effort_override: work.effort.map(ToOwned::to_owned),
+            model_override_set_by: own.then_some(actor),
+            invoked_skill_path: None,
+            invocation: None,
+        },
+        Some(run),
+        Start::Run(run),
+        now,
+        &[],
+    )?;
+    let home = thread.unwrap_or(&from.chat.task_id);
+    bot_chats::adopt_task(tx, home, &task.id)?;
+    let id = TaskId::new().to_string();
+    // A task an agent gives itself wakes nobody, so this one is asked for by itself.
+    super::tasks::insert_wakeup(
+        tx,
+        &from.agent,
+        Some(&task.id),
+        WakeReason::Assignment,
+        now,
+        Input::new(Start::Run(run), "handoff", &id),
+    )?;
+    insert_row(tx, &id, run, &from.chat, thread, &task.id, &from.root, now)?;
+    Ok((id, get_task(tx, &task.id)?))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn insert_row(
+    tx: &Transaction<'_>,
+    id: &str,
+    run: &RunId,
+    source: &BotChat,
+    thread: Option<&TaskId>,
+    task: &TaskId,
+    root: &str,
+    now: i64,
+) -> Result<()> {
+    tx.execute(
+        "INSERT INTO handoffs (id, kind, asking_run_id, asking_agent_id, source_chat_id,
+             source_generation, target_agent_id, thread_id, task_id, root_id, created_at)
+         VALUES (?1, 'self_work', ?2, ?3, ?4, ?5, ?3, ?6, ?7, ?8, ?9)",
+        params![
+            id,
+            run.as_str(),
+            source.agent_id.as_str(),
+            source.task_id.as_str(),
+            source.generation,
+            thread.map(TaskId::as_str),
+            task.as_str(),
+            root,
+            now
+        ],
+    )?;
+    Ok(())
+}
+
+/// Whether work is over, and the run whose words are its result. Waiting for the owner, for money,
+/// for a review or for its turn is not an end.
+fn end_of(conn: &Connection, work: &Handoff) -> Result<Option<(WorkEnd, Option<RunId>)>> {
+    let (status, theirs, going, waits, asks): (TaskStatus, bool, bool, bool, bool) = conn
+        .prepare_cached(
+            "SELECT t.status, t.assignee_agent_id IS ?2 AS theirs,
+                 EXISTS (SELECT 1 FROM runs WHERE task_id = t.id
+                     AND status IN ('queued', 'running')) AS going,
+                 EXISTS (SELECT 1 FROM wakeups WHERE task_id = t.id AND status = 'pending') AS waits,
+                 EXISTS (SELECT 1 FROM approvals WHERE task_id = t.id AND status = 'pending')
+                     OR EXISTS (SELECT 1 FROM inbox_items WHERE task_id = t.id AND done_at IS NULL
+                         AND kind IN ('question', 'action_needed', 'decision')) AS asks
+             FROM tasks t WHERE t.id = ?1",
+        )?
+        .query_row(params![work.task.as_str(), work.agent.as_str()], |row| {
+            Ok((
+                get_enum(row, "status")?,
+                row.get("theirs")?,
+                row.get("going")?,
+                row.get("waits")?,
+                row.get("asks")?,
+            ))
+        })?;
+    if going {
+        return Ok(None);
+    }
+    let last = last_run(conn, &work.task, None)?;
+    let failed = last.clone().map(|(run, _)| run);
+    if status == TaskStatus::Done {
+        let done = last_run(conn, &work.task, Some(RunStatus::Succeeded))?.map(|(run, _)| run);
+        return Ok(Some((WorkEnd::Done, done)));
+    }
+    if status == TaskStatus::Cancelled || !theirs {
+        return Ok(Some((WorkEnd::Stopped, failed)));
+    }
+    if waits || asks {
+        return Ok(None);
+    }
+    Ok(match last {
+        // Its wake-up was dropped before it ran, so nothing will ever do it.
+        None => Some((WorkEnd::Failed, None)),
+        Some((_, RunStatus::Failed | RunStatus::TimedOut)) => Some((WorkEnd::Failed, failed)),
+        Some((_, RunStatus::Cancelled)) => Some((WorkEnd::Stopped, failed)),
+        Some(_) => None,
+    })
+}
+
+fn last_run(
+    conn: &Connection,
+    task: &TaskId,
+    status: Option<RunStatus>,
+) -> Result<Option<(RunId, RunStatus)>> {
+    Ok(conn
+        .prepare_cached(
+            "SELECT id, status FROM runs WHERE task_id = ?1 AND (?2 IS NULL OR status = ?2)
+             ORDER BY id DESC LIMIT 1",
+        )?
+        .query_row(
+            params![task.as_str(), status.map(|status| enum_str(&status))],
+            |row| Ok((get_id(row, "id")?, get_enum(row, "status")?)),
+        )
+        .optional()?)
+}
+
+/// Looks whether the work on this task is over, and does what follows. Call it in the transaction
+/// of anything that can end work. A task nobody handed off, and one that is settled, changes
+/// nothing.
+pub(super) fn settle(tx: &Transaction<'_>, task: &TaskId, now: i64) -> Result<()> {
+    let Some(mut work) = of_task(tx, task)?.filter(|work| work.state == State::Open) else {
+        return Ok(());
+    };
+    let Some((ended, run)) = end_of(tx, &work)? else {
+        return Ok(());
+    };
+    work.end(tx, ended, run, now)?;
+    if work.thread.is_none() {
+        work.swap(tx, State::Open, State::Ended)?;
+        return give_back(tx, &work.asking_run, now);
+    }
+    work.swap(tx, State::Open, State::Held)?;
+    show_result(tx, &work, now)?;
+    give_over_by_itself(tx, work, now)
+}
+
+/// The run has ended: its own work may be over, and what it asked for can come back now.
+pub(super) fn after_run(tx: &Transaction<'_>, run: &Run, now: i64) -> Result<()> {
+    if let Some(task) = &run.task_id {
+        settle(tx, task, now)?;
+    }
+    give_back(tx, &run.id, now)
+}
+
+/// Settles whatever ended without anybody noticing. Repeating it changes nothing.
+pub(super) fn settle_all(tx: &Transaction<'_>, now: i64) -> Result<()> {
+    for work in read(tx, "state IN ('open', 'ended')", &[])? {
+        if work.state == State::Open {
+            settle(tx, &work.task, now)?;
+        } else {
+            give_back(tx, &work.asking_run, now)?;
+        }
+    }
+    Ok(())
+}
+
+/// The words of a result, when there are any.
+fn words_of(conn: &Connection, work: &Handoff) -> Result<Option<String>> {
+    let Some(run) = &work.result_run else {
+        return Ok(None);
+    };
+    if work.ended != Some(WorkEnd::Done) {
+        return Ok(None);
+    }
+    let words: Option<String> = conn.query_row(
+        "SELECT result_text FROM runs WHERE id = ?1",
+        [run.as_str()],
+        |row| row.get(0),
+    )?;
+    Ok(words.filter(|words| !words.trim().is_empty()))
+}
+
+/// Whether an agent's words are kept to its own conversation.
+fn low_trust(conn: &Connection, agent: &AgentId) -> Result<bool> {
+    Ok(super::teams::read_agent(conn, agent)?.trust == AgentTrust::Low)
+}
+
+/// Writes how the work ended into the conversation it belongs to, as information for the bot.
+fn show_result(tx: &Transaction<'_>, work: &Handoff, now: i64) -> Result<i64> {
+    let number = get_task(tx, &work.task)?.number;
+    let has_words = words_of(tx, work)?.is_some();
+    let text = match work.ended {
+        Some(WorkEnd::Done) if has_words => None,
+        Some(WorkEnd::Done) => Some(format!("Task #{number} is done. It left no answer.")),
+        Some(WorkEnd::Stopped) => Some(format!("Task #{number} was stopped. It has no result.")),
+        _ => Some(format!(
+            "Task #{number} failed. It has no result, and only the owner can try it again."
+        )),
+    };
+    let points_to = match (&text, &work.result_run) {
+        (None, Some(run)) => BotEntryRef::Run(run.clone()),
+        _ => BotEntryRef::Other(ONE.into(), work.name()),
+    };
+    let seq = append_in(
+        tx,
+        work.home(),
+        &NewEntry {
+            points_to: Some(points_to),
+            // What zerohead says about the end is not the bot's own word.
+            low_trust: has_words && low_trust(tx, &work.agent)?,
+            text: text.as_deref(),
+            run_id: work.result_run.as_ref(),
+            ..NewEntry::of(BotEntryKind::Result)
+        },
+        now,
+    )?;
+    tx.execute(
+        "UPDATE tasks SET last_message_at = ?2, updated_at = ?2 WHERE id = ?1",
+        params![work.home().as_str(), now],
+    )?;
+    changed(tx, work.home())?;
+    Ok(seq)
+}
+
+/// Asks the bot for one reply about an entry of its chat, under the start of the request.
+fn wake(
+    tx: &Transaction<'_>,
+    agent: &AgentId,
+    chat: &TaskId,
+    seq: i64,
+    start: Start<'_>,
+    now: i64,
+) -> Result<()> {
+    super::tasks::insert_wakeup(
+        tx,
+        agent,
+        Some(chat),
+        WakeReason::Comment,
+        now,
+        Input::new(start, "entry", &format!("{chat}:{seq}")),
+    )
+}
+
+/// Gives all work one run asked for back to its conversation, once that run and all of the work
+/// are over. It makes one reply. Work that was only stopped makes none.
+fn give_back(tx: &Transaction<'_>, asking_run: &RunId, now: i64) -> Result<()> {
+    let mut group = read(
+        tx,
+        "asking_run_id = ?1 AND thread_id IS NULL AND state IN ('open', 'ended')",
+        &[asking_run.as_str()],
+    )?;
+    if group.is_empty() || group.iter().any(|work| work.state == State::Open) {
+        return Ok(());
+    }
+    let going: bool = tx.query_row(
+        "SELECT EXISTS (SELECT 1 FROM runs WHERE id = ?1 AND status IN ('queued', 'running'))",
+        [asking_run.as_str()],
+        |row| row.get(0),
+    )?;
+    if going {
+        return Ok(());
+    }
+    let source = group[0].source.clone();
+    let chat = chat_opt(tx, &source)?.filter(|chat| chat.deleted_at.is_none());
+    let current = chat.is_some_and(|chat| {
+        chat.generation == group[0].source_generation && chat.archived_at.is_none()
+    });
+    let mut shown = Vec::new();
+    for work in &mut group {
+        if current {
+            if work.swap(tx, State::Ended, State::Released)? {
+                shown.push((show_result(tx, work, now)?, work.ended, work.root.clone()));
+            }
+        } else if work.swap(tx, State::Ended, State::Dismissed)? {
+            // The bot was told to forget what it asked for. Its work is there for the owner.
+            note(
+                tx,
+                &source,
+                "Work from before the fresh start is over.",
+                None,
+                Some(&work.task),
+                now,
+            )?;
+        }
+    }
+    if shown
+        .iter()
+        .all(|(_, ended, _)| *ended == Some(WorkEnd::Stopped))
+    {
+        return Ok(());
+    }
+    for (seq, _, root) in shown {
+        wake(tx, &group[0].agent, &source, seq, Start::Root(&root), now)?;
+    }
+    Ok(())
+}
+
+/// Takes the final answer of a thread over when the owner chose "always". Only whole answers he
+/// would not have to shorten go, never the words of a bot with low trust, and never to a main chat
+/// that started fresh since.
+fn give_over_by_itself(tx: &Transaction<'_>, mut work: Handoff, now: i64) -> Result<()> {
+    if bot_chats::read_bot(tx, &work.agent)?.threads_return != ThreadsReturn::Always
+        || low_trust(tx, &work.agent)?
+    {
+        return Ok(());
+    }
+    let main = chat_in(tx, &work.source)?;
+    let (Some(thread), Some(words)) = (work.thread.clone(), words_of(tx, &work)?) else {
+        return Ok(());
+    };
+    let words = words.trim();
+    if main.generation != work.source_generation
+        || words.chars().count() > BRING_CHARS
+        || !work.swap(tx, State::Held, State::Released)?
+    {
+        return Ok(());
+    }
+    let seq = hand_over(tx, &main, &thread, words, work.result_run.as_ref(), now)?;
+    wake(
+        tx,
+        &work.agent,
+        &main.task_id,
+        seq,
+        Start::Root(&work.root),
+        now,
+    )
+}
+
+/// Writes words of a thread into the main chat, and a line about it into the thread. `by_itself`
+/// is the run whose answer went over without a press.
+fn hand_over(
+    tx: &Transaction<'_>,
+    main: &BotChat,
+    thread: &TaskId,
+    words: &str,
+    by_itself: Option<&RunId>,
+    now: i64,
+) -> Result<i64> {
+    let seq = append_in(
+        tx,
+        &main.task_id,
+        &NewEntry {
+            text: Some(words),
+            source_chat: Some(thread),
+            run_id: by_itself,
+            ..NewEntry::of(BotEntryKind::Brought)
+        },
+        now,
+    )?;
+    let line = if by_itself.is_some() {
+        "The final answer went to the main chat by itself."
+    } else {
+        "Brought over to the main chat."
+    };
+    note(tx, thread, line, Some(&main.task_id), None, now)?;
+    changed(tx, &main.task_id)?;
+    Ok(seq)
+}
+
+/// The owner brings words of a thread over. With the result the bot waits for, they answer it: the
+/// entry, the end of the waiting and the one reply are one step.
+pub(super) fn bring_in(
+    tx: &Transaction<'_>,
+    main: &BotChat,
+    thread: &TaskId,
+    words: &str,
+    result: Option<&str>,
+    now: i64,
+) -> Result<i64> {
+    let Some(result) = result else {
+        return hand_over(tx, main, thread, words, None, now);
+    };
+    let mut work = Handoff::named(tx, result)?;
+    if work.thread.as_ref() != Some(thread) || !work.swap(tx, State::Held, State::Released)? {
+        return Err(StoreError::Conflict(
+            "This result went over already, or was dismissed.".into(),
+        ));
+    }
+    let seq = hand_over(tx, main, thread, words, None, now)?;
+    // A bot that started fresh reads it with the owner's next message, as anything else.
+    if work.source == main.task_id && work.source_generation == main.generation {
+        wake(
+            tx,
+            &work.agent,
+            &main.task_id,
+            seq,
+            Start::Root(&work.root),
+            now,
+        )?;
+    }
+    Ok(seq)
+}
+
+/// A task was opened again after it was closed. A result that is still here waits for the new end.
+/// One that went back stays there, and only a line says so.
+pub(super) fn opened_again(tx: &Transaction<'_>, task: &TaskId, now: i64) -> Result<()> {
+    let Some(mut work) = of_task(tx, task)? else {
+        return Ok(());
+    };
+    match work.state {
+        State::Held | State::Ended => {
+            let from = work.state;
+            tx.execute(
+                "UPDATE handoffs SET ended = NULL, result_run_id = NULL, ended_at = NULL
+                 WHERE id = ?1 AND generation = ?2",
+                params![work.id, work.generation],
+            )?;
+            work.swap(tx, from, State::Open)?;
+        }
+        State::Released | State::Dismissed => {
+            let number = get_task(tx, task)?.number;
+            note(
+                tx,
+                &work.source,
+                &format!("Task #{number} was opened again."),
+                work.thread.as_ref(),
+                Some(task),
+                now,
+            )?;
+        }
+        State::Open | State::Replaced => {}
+    }
+    Ok(())
+}
+
+/// What becomes of the work of a conversation that is stopped or closed. Its own tasks end with
+/// it. Work of its threads goes on when the main chat is stopped. Closed, a result that waited is
+/// not waited for any more. Returns the tasks that were ended.
+pub(super) fn end_of_chat(
+    tx: &Transaction<'_>,
+    chat: &TaskId,
+    end: bot_chats::End<'_>,
+    because: &str,
+    tell: bool,
+    now: i64,
+) -> Result<Vec<Task>> {
+    let (close, end_tasks) = match end {
+        bot_chats::End::Stop => (false, true),
+        bot_chats::End::Close(_) => (true, true),
+        bot_chats::End::AgentGone(_) => (true, false),
+    };
+    let mut tasks = Vec::new();
+    let mut told = false;
+    for mut work in read(
+        tx,
+        "coalesce(thread_id, source_chat_id) = ?1 AND state IN ('open', 'ended', 'held')",
+        &[chat.as_str()],
+    )? {
+        let from = work.state;
+        if from == State::Held && !close {
+            continue;
+        }
+        if from == State::Open {
+            work.end(tx, WorkEnd::Stopped, None, now)?;
+        }
+        if !work.swap(tx, from, State::Dismissed)? {
+            continue;
+        }
+        if from == State::Open && end_tasks {
+            tasks.extend(cancel(tx, &work.task, now)?);
+        }
+        if work.thread.is_some() && tell && !told {
+            note(tx, &work.source, because, work.thread.as_ref(), None, now)?;
+            told = true;
+        }
+    }
+    Ok(tasks)
+}
+
+fn cancel(tx: &Transaction<'_>, task: &TaskId, now: i64) -> Result<Option<Task>> {
+    if get_task(tx, task)?.status.is_closed() {
+        return Ok(None);
+    }
+    set_thread_status(tx, task, TaskStatus::Cancelled, &Actor::System, now).map(Some)
+}
+
+fn cost_of(conn: &Connection, task: &TaskId) -> Result<(i64, bool)> {
+    Ok(conn
+        .prepare_cached(
+            "SELECT coalesce(sum(coalesce(cost_e7, estimated_cost_e7, 0)), 0),
+                 coalesce(max(started_at IS NOT NULL AND finished_at IS NOT NULL
+                     AND cost_e7 IS NULL AND estimated_cost_e7 IS NULL), 0)
+             FROM runs WHERE task_id = ?1",
+        )?
+        .query_row([task.as_str()], |row| Ok((row.get(0)?, row.get(1)?)))?)
+}
+
+fn view(conn: &Connection, work: Handoff) -> Result<WorkView> {
+    let id = work.task.as_str();
+    let task = conn
+        .prepare_cached("SELECT id, number, title, kind, status FROM tasks WHERE id = ?1")?
+        .query_row([id], |row| {
+            Ok(BotTask {
+                id: get_id(row, "id")?,
+                number: row.get("number")?,
+                title: row.get("title")?,
+                kind: get_enum(row, "kind")?,
+                status: get_enum(row, "status")?,
+            })
+        })?;
+    let running = conn
+        .prepare_cached(
+            "SELECT id FROM runs WHERE task_id = ?1 AND status IN ('queued', 'running')
+             ORDER BY id LIMIT 1",
+        )?
+        .query_row([id], |row| get_id(row, "id"))
+        .optional()?;
+    let (asks, waits): (bool, bool) = conn
+        .prepare_cached(
+            "SELECT t.status IN ('in_review', 'blocked')
+                 OR EXISTS (SELECT 1 FROM approvals WHERE task_id = t.id AND status = 'pending')
+                 OR EXISTS (SELECT 1 FROM inbox_items WHERE task_id = t.id AND done_at IS NULL
+                     AND kind IN ('question', 'action_needed', 'decision')),
+                 EXISTS (SELECT 1 FROM wakeups WHERE task_id = t.id AND status = 'pending')
+             FROM tasks t WHERE t.id = ?1",
+        )?
+        .query_row([id], |row| Ok((row.get(0)?, row.get(1)?)))?;
+    let answer = match work.state {
+        State::Released => Some(WorkAnswer::Brought),
+        State::Dismissed if work.ended == Some(WorkEnd::Done) => Some(WorkAnswer::Dismissed),
+        State::Held => words_of(conn, &work)?.map(|words| {
+            if words.trim().chars().count() > BRING_CHARS {
+                WorkAnswer::TooLong
+            } else {
+                WorkAnswer::Ready
+            }
+        }),
+        _ => None,
+    };
+    let (cost_e7, unpriced) = cost_of(conn, &work.task)?;
+    Ok(WorkView {
+        id: Some(work.name()),
+        can_retry: can_retry(conn, &work)?,
+        last: last_run(conn, &work.task, None)?,
+        thread: work.thread,
+        ended: work.ended,
+        held: work.state == State::Held,
+        task: Some(task),
+        answer,
+        running,
+        asks: asks && work.ended.is_none(),
+        waits,
+        cost_e7,
+        unpriced,
+    })
+}
+
+/// Work that failed or was stopped, in a conversation that is still there, that nobody opened
+/// again meanwhile.
+fn can_retry(conn: &Connection, work: &Handoff) -> Result<bool> {
+    if !matches!(work.ended, Some(WorkEnd::Failed | WorkEnd::Stopped))
+        || work.state == State::Replaced
+    {
+        return Ok(false);
+    }
+    let theirs: bool = conn.query_row(
+        "SELECT assignee_agent_id IS ?2 AND NOT EXISTS (SELECT 1 FROM runs WHERE task_id = t.id
+             AND status IN ('queued', 'running'))
+             AND NOT EXISTS (SELECT 1 FROM wakeups WHERE task_id = t.id AND status = 'pending')
+         FROM tasks t WHERE id = ?1",
+        params![work.task.as_str(), work.agent.as_str()],
+        |row| row.get(0),
+    )?;
+    let home = chat_opt(conn, work.home())?;
+    Ok(theirs && home.is_some_and(|c| c.archived_at.is_none() && c.deleted_at.is_none()))
+}
+
+/// The lines of a card, by what it points to.
+pub(super) fn views(conn: &Connection, about: &BotEntryRef) -> Result<Vec<WorkView>> {
+    let BotEntryRef::Other(kind, id) = about else {
+        return Ok(Vec::new());
+    };
+    match kind.as_str() {
+        OF_RUN => read(conn, "asking_run_id = ?1 AND state != 'replaced'", &[id])?,
+        ONE => read(conn, "id = ?1 AND state != 'replaced'", &[id])?,
+        THREAD => {
+            return Ok(vec![WorkView {
+                id: None,
+                task: None,
+                thread: Some(id.as_str().into()),
+                ended: None,
+                held: false,
+                answer: None,
+                can_retry: false,
+                running: None,
+                asks: false,
+                waits: false,
+                last: None,
+                cost_e7: 0,
+                unpriced: false,
+            }]);
+        }
+        _ => Vec::new(),
+    }
+    .into_iter()
+    .map(|work| view(conn, work))
+    .collect()
+}
+
+/// The work a thread was started for.
+pub(super) fn of_thread(conn: &Connection, thread: &TaskId) -> Result<Option<WorkView>> {
+    read(
+        conn,
+        "thread_id = ?1 AND state != 'replaced'",
+        &[thread.as_str()],
+    )?
+    .into_iter()
+    .next()
+    .map(|work| view(conn, work))
+    .transpose()
+}
+
+/// Whether the reply of this run ran out of its ten minutes and can go on as a task.
+pub(super) fn can_go_on_as_work(conn: &Connection, run: &RunId) -> Result<bool> {
+    Ok(conn
+        .prepare_cached(
+            "SELECT EXISTS (SELECT 1 FROM runs r JOIN bot_chats c ON c.task_id = r.task_id
+                 WHERE r.id = ?1 AND r.status = 'timed_out' AND r.time_limit_ms = ?2
+                   AND r.purpose = ?3 AND r.origin_chat_generation = c.generation
+                   AND c.archived_at IS NULL AND c.deleted_at IS NULL)
+                 AND NOT EXISTS (SELECT 1 FROM handoffs WHERE id = ?1)",
+        )?
+        .query_row(
+            params![run.as_str(), TALK_LIMIT_MS, enum_str(&Purpose::Chat)],
+            |row| row.get(0),
+        )?)
+}
+
+fn plain_name(conn: &Connection, agent: &AgentId) -> Result<String> {
+    Ok(super::teams::read_agent(conn, agent)?.name)
+}
+
+impl CompanyDb {
+    /// A bot starts a thread from its main chat, with the task that is its work. The bot is waiting
+    /// for the result until the owner brings it over or dismisses it.
+    pub fn start_thread(&self, run: &RunId, work: &NewWork<'_>) -> Result<Within<StartedWork>> {
+        self.chat_tx(|tx, now| {
+            let from = asking(tx, run)?;
+            if !from.chat.is_main {
+                return Err(StoreError::Invalid(
+                    "A thread cannot start threads. Use start_work for longer work here.".into(),
+                ));
+            }
+            let words = checked(work, THREAD_TITLE_CHARS)?;
+            check_more(tx, run, words.0, words.1, MAX_THREADS_PER_RUN, "threads")?;
+            if let Err(held) = roots::bound_in(tx, &from.root)? {
+                return Ok(Err(held));
+            }
+            let thread = bot_chats::make_thread_in(
+                tx,
+                &NewThread {
+                    agent_id: &from.agent,
+                    title: Some(words.0),
+                    start: ThreadStart::Brief {
+                        run,
+                        brief: words.1,
+                    },
+                    key: None,
+                },
+                now,
+            )?
+            .task_id;
+            let (id, task) = hand_off(tx, run, &from, work, words, Some(&thread), now)?;
+            card(tx, &thread, (ONE, &id), Some(run), None, now)?;
+            let main = &from.chat.task_id;
+            card(tx, main, (OF_RUN, run.as_str()), Some(run), None, now)?;
+            Ok(Ok(StartedWork {
+                id,
+                task,
+                thread: Some(get_task(tx, &thread)?),
+            }))
+        })
+    }
+
+    /// A bot starts longer work in one of its threads. The result comes back there by itself.
+    pub fn start_work(&self, run: &RunId, work: &NewWork<'_>) -> Result<Within<StartedWork>> {
+        self.chat_tx(|tx, now| {
+            let from = asking(tx, run)?;
+            if from.chat.is_main {
+                return Err(StoreError::Invalid(
+                    "start_work is for threads. In your main chat use start_thread.".into(),
+                ));
+            }
+            let words = checked(work, WORK_TITLE_CHARS)?;
+            check_more(
+                tx,
+                run,
+                words.0,
+                words.1,
+                MAX_WORK_PER_RUN,
+                "pieces of work",
+            )?;
+            if let Err(held) = roots::bound_in(tx, &from.root)? {
+                return Ok(Err(held));
+            }
+            let (id, task) = hand_off(tx, run, &from, work, words, None, now)?;
+            let chat = &from.chat.task_id;
+            card(tx, chat, (OF_RUN, run.as_str()), Some(run), None, now)?;
+            Ok(Ok(StartedWork {
+                id,
+                task,
+                thread: None,
+            }))
+        })
+    }
+
+    /// The main chat a run may look after threads from.
+    pub fn threads_from(&self, run: &RunId) -> Result<TaskId> {
+        let from = asking(&self.conn(), run)?;
+        if !from.chat.is_main {
+            return Err(StoreError::Invalid(
+                "Threads are looked after from your main chat.".into(),
+            ));
+        }
+        Ok(from.chat.task_id)
+    }
+
+    /// A bot does something with one of its threads, named by its number, from its main chat. Both
+    /// conversations get a line. The caller cancels the runs that end with it.
+    pub fn control_thread(
+        &self,
+        run: &RunId,
+        number: i64,
+        control: &ThreadControl<'_>,
+    ) -> Result<Within<(Task, EndedWork)>> {
+        self.chat_tx(|tx, now| {
+            let from = asking(tx, run)?;
+            if !from.chat.is_main {
+                return Err(StoreError::Invalid(
+                    "Threads are looked after from your main chat.".into(),
+                ));
+            }
+            let main = &from.chat.task_id;
+            let id: TaskId = tx
+                .query_row(
+                    "SELECT c.task_id FROM bot_chats c JOIN tasks t ON t.id = c.task_id
+                     WHERE t.number = ?1 AND c.main_task_id = ?2 AND c.deleted_at IS NULL",
+                    params![number, main.as_str()],
+                    |row| get_id(row, "task_id"),
+                )
+                .optional()?
+                .ok_or_else(|| StoreError::NotFound(format!("Thread {number} of yours")))?;
+            let thread = chat_in(tx, &id)?;
+            let archived = thread.archived_at.is_some();
+            if archived != (*control == ThreadControl::Restore)
+                && !matches!(control, ThreadControl::Rename(_))
+            {
+                return Err(StoreError::Conflict(if archived {
+                    format!("Thread {number} is archived. Restore it first.")
+                } else {
+                    format!("Thread {number} is not archived.")
+                }));
+            }
+            let actor = Actor::Agent(from.agent.clone());
+            let name = plain_name(tx, &from.agent)?;
+            let mut ended = EndedWork::default();
+            let did = match control {
+                ThreadControl::Send(text) => {
+                    let text = text.trim();
+                    if text.is_empty() || text.chars().count() > MAX_BRIEF_CHARS {
+                        return Err(StoreError::Invalid(format!(
+                            "A message to a thread has 1 to {MAX_BRIEF_CHARS} characters."
+                        )));
+                    }
+                    if let Err(held) = roots::bound_in(tx, &from.root)? {
+                        return Ok(Err(held));
+                    }
+                    let seq = append_in(
+                        tx,
+                        &id,
+                        &NewEntry {
+                            text: Some(text),
+                            source_chat: Some(main),
+                            run_id: Some(run),
+                            low_trust: low_trust(tx, &from.agent)?,
+                            ..NewEntry::of(BotEntryKind::Message)
+                        },
+                        now,
+                    )?;
+                    tx.execute(
+                        "UPDATE tasks SET last_message_at = ?2, updated_at = ?2 WHERE id = ?1",
+                        params![id.as_str(), now],
+                    )?;
+                    wake(tx, &from.agent, &id, seq, Start::Run(run), now)?;
+                    changed(tx, &id)?;
+                    note(
+                        tx,
+                        main,
+                        &format!("{name} wrote to this thread."),
+                        Some(&id),
+                        None,
+                        now,
+                    )?;
+                    return Ok(Ok((get_task(tx, &id)?, ended)));
+                }
+                ThreadControl::Stop => {
+                    ended = bot_chats::stop_in(tx, &id, false, now)?;
+                    "stopped"
+                }
+                ThreadControl::Archive => {
+                    if super::bot_views::open_in(tx, &id)?.asks > 0 {
+                        return Err(StoreError::Conflict(format!(
+                            "Thread {number} waits for the owner's answer. Only the owner can \
+                             archive it now."
+                        )));
+                    }
+                    ended = bot_chats::archive_in(tx, &id, &actor, false, now)?.1;
+                    "archived"
+                }
+                ThreadControl::Restore => {
+                    set_thread_status(tx, &id, TaskStatus::InProgress, &actor, now)?;
+                    "restored"
+                }
+                ThreadControl::Rename(title) => {
+                    bot_chats::rename_in(tx, &id, title, TitleSource::Bot, now)?;
+                    "renamed"
+                }
+            };
+            let line = format!("{name} {did} this thread.");
+            note(tx, main, &line, Some(&id), None, now)?;
+            note(tx, &id, &line, Some(main), None, now)?;
+            Ok(Ok((get_task(tx, &id)?, ended)))
+        })
+    }
+
+    /// The conversation a piece of work belongs to, and its task.
+    pub fn work_place(&self, work: &str) -> Result<(TaskId, TaskId)> {
+        let work = Handoff::named(&self.conn(), work)?;
+        Ok((work.home().clone(), work.task))
+    }
+
+    /// The owner stops one piece of work and everything it started. Its conversation goes on. The
+    /// caller cancels the runs. Work that is over already changes nothing.
+    pub fn stop_work(&self, work: &str) -> Result<EndedWork> {
+        self.chat_tx(|tx, now| {
+            let mut work = Handoff::named(tx, work)?;
+            if work.state != State::Open {
+                return Ok(EndedWork::default());
+            }
+            let mut ended = end_task_in(tx, &work.task, "This work was stopped.", now)?;
+            work.end(tx, WorkEnd::Stopped, None, now)?;
+            // The bot of a thread still waits for an answer of that thread, and gets none.
+            work.swap(tx, State::Open, State::Dismissed)?;
+            ended.keep_tasks(cancel(tx, &work.task, now)?);
+            give_back(tx, &work.asking_run, now)?;
+            Ok(ended)
+        })
+    }
+
+    /// The owner tries failed or stopped work once more. It is his press, so it has a start of its
+    /// own, and its result comes back once more. `false`: this press was there already.
+    pub fn retry_work(&self, work: &str, key: &str) -> Result<bool> {
+        self.chat_tx(|tx, now| {
+            let mut work = Handoff::named(tx, work)?;
+            let payload = digest(&["retry_work", &work.name()]);
+            if sent_before(tx, &work.agent, key, &payload)?.is_some() {
+                return Ok(false);
+            }
+            let before = work.state;
+            if !can_retry(tx, &work)? || !work.swap(tx, before, State::Replaced)? {
+                return Err(StoreError::Conflict(
+                    "This work cannot be tried again now. Look at it again.".into(),
+                ));
+            }
+            super::get_working_agent_in(tx, &work.agent)?;
+            let last = last_run(tx, &work.task, None)?;
+            let task = set_thread_status(tx, &work.task, TaskStatus::Todo, &Actor::User, now)?;
+            let marker = format!("{}:{key}", work.name());
+            let (start, kind) = match &last {
+                // The messages of the run that failed are the messages of this one.
+                Some((run, _)) => (Start::Again(run, key), "retry"),
+                None => (Start::Instruction, "request"),
+            };
+            super::tasks::insert_wakeup(
+                tx,
+                &work.agent,
+                Some(&task.id),
+                WakeReason::Manual,
+                now,
+                Input::new(start, kind, &marker),
+            )?;
+            let root: String = tx
+                .query_row(
+                    "SELECT root_id FROM wake_causes WHERE source_kind = ?1 AND source_id = ?2
+                         AND state = 'pending'",
+                    params![kind, marker],
+                    |row| row.get(0),
+                )
+                .optional()?
+                .ok_or_else(|| {
+                    StoreError::Conflict("This bot cannot be woken for it now.".into())
+                })?;
+            if roots::bound_in(tx, &root)?.is_err() {
+                return Err(StoreError::Conflict("This work has no runs left.".into()));
+            }
+            // What the task starts from now on belongs to this press.
+            tx.execute(
+                "UPDATE task_causes SET root_id = ?2, revision = revision + 1 WHERE task_id = ?1",
+                params![task.id.as_str(), root],
+            )?;
+            tx.execute(
+                "INSERT INTO handoffs (id, generation, kind, asking_run_id, asking_agent_id,
+                     source_chat_id, source_generation, target_agent_id, thread_id, task_id,
+                     root_id, created_at)
+                 SELECT id, generation + 1, kind, asking_run_id, asking_agent_id, source_chat_id,
+                     source_generation, target_agent_id, thread_id, task_id, ?3, ?4
+                 FROM handoffs WHERE id = ?1 AND generation = ?2",
+                params![work.id, work.generation, root, now],
+            )?;
+            remember_send(tx, &work.agent, key, &payload, (work.home(), 0), now)?;
+            Ok(true)
+        })
+    }
+
+    /// The owner does not want this result in the main chat. The bot stops waiting for it, and
+    /// nothing runs. Doing it again changes nothing.
+    pub fn dismiss_result(&self, result: &str) -> Result<()> {
+        self.chat_tx(|tx, _| {
+            let mut work = Handoff::named(tx, result)?;
+            if work.state != State::Dismissed && !work.swap(tx, State::Held, State::Dismissed)? {
+                return Err(StoreError::Conflict(
+                    "This result is not waiting any more. Look at it again.".into(),
+                ));
+            }
+            Ok(())
+        })
+    }
+
+    /// Whether the reply at this place can go on as a task, and its run.
+    pub fn reply_out_of_time(&self, chat: &TaskId, seq: i64) -> Result<Option<RunId>> {
+        let conn = self.conn();
+        chat_in(&conn, chat)?;
+        let run: Option<RunId> = conn
+            .query_row(
+                "SELECT ref_id FROM bot_chat_entries WHERE chat_task_id = ?1 AND seq = ?2
+                     AND kind = 'failure' AND ref_type = 'run'",
+                params![chat.as_str(), seq],
+                |row| get_id(row, "ref_id"),
+            )
+            .optional()?;
+        Ok(match run {
+            Some(run) if can_go_on_as_work(&conn, &run)? => Some(run),
+            _ => None,
+        })
+    }
+
+    /// The owner lets a reply that reached its ten minutes go on as a task, once. It is his press,
+    /// so it has a start of its own. `brief` holds the messages and what was written so far.
+    /// `None`: it was done before.
+    pub fn continue_as_work(
+        &self,
+        run: &RunId,
+        title: &str,
+        brief: &str,
+    ) -> Result<Option<StartedWork>> {
+        self.chat_tx(|tx, now| {
+            let id = run.as_str();
+            let there: bool = tx.query_row(
+                "SELECT EXISTS (SELECT 1 FROM handoffs WHERE id = ?1)",
+                [id],
+                |row| row.get(0),
+            )?;
+            if there {
+                return Ok(None);
+            }
+            if !can_go_on_as_work(tx, run)? {
+                return Err(StoreError::Conflict(
+                    "This reply cannot go on as a task now. Look at the chat again.".into(),
+                ));
+            }
+            let chat: TaskId =
+                tx.query_row("SELECT task_id FROM runs WHERE id = ?1", [id], |row| {
+                    get_id(row, "task_id")
+                })?;
+            let chat = chat_in(tx, &chat)?;
+            super::assistants::ensure_can_chat(tx, &chat.agent_id)?;
+            let (task, _) = super::tasks::insert_task_bundle_with_uploads(
+                tx,
+                &NewTask {
+                    title: title.to_owned(),
+                    description: brief.to_owned(),
+                    status: TaskStatus::Todo,
+                    kind: TaskKind::Work,
+                    priority: TaskPriority::Medium,
+                    project_id: None,
+                    inherit_default_project: false,
+                    assignee_agent_id: Some(chat.agent_id.clone()),
+                    assignee_team_id: None,
+                    parent_task_id: None,
+                    created_by: Actor::User,
+                    blocked_by: Vec::new(),
+                    workspace_mode: None,
+                    model_override: None,
+                    effort_override: None,
+                    model_override_set_by: None,
+                    invoked_skill_path: None,
+                    invocation: None,
+                },
+                None,
+                Start::GoOn(run),
+                now,
+                &[],
+            )?;
+            bot_chats::adopt_task(tx, &chat.task_id, &task.id)?;
+            let root = roots::root_of(tx, Start::TaskEdge(&task.id))?
+                .ok_or_else(|| StoreError::Conflict("This work has no start.".into()))?;
+            if roots::bound_in(tx, &root)?.is_err() {
+                return Err(StoreError::Conflict("This work has no runs left.".into()));
+            }
+            insert_row(tx, id, run, &chat, None, &task.id, &root, now)?;
+            card(tx, &chat.task_id, (ONE, id), None, None, now)?;
+            Ok(Some(StartedWork {
+                id: id.to_owned(),
+                task: get_task(tx, &task.id)?,
+                thread: None,
+            }))
+        })
+    }
+
+    /// Settles what ended without being noticed, and tells the owner once about work that has not
+    /// ended after a day. It starts no run by itself.
+    pub fn sweep_work(&self, now: i64) -> Result<()> {
+        {
+            let conn = self.conn();
+            let open: bool = conn
+                .prepare_cached(
+                    "SELECT EXISTS (SELECT 1 FROM handoffs WHERE state IN ('open', 'ended'))",
+                )?
+                .query_row([], |row| row.get(0))?;
+            if !open {
+                return Ok(());
+            }
+        }
+        self.chat_tx(|tx, _| {
+            settle_all(tx, now)?;
+            let late: Vec<Handoff> = {
+                let mut statement = tx.prepare(
+                    "UPDATE handoffs SET stalled_at = ?1 WHERE state = 'open'
+                         AND stalled_at IS NULL AND created_at <= ?2 RETURNING *",
+                )?;
+                let rows = statement.query_map(params![now, now - STALL_MS], from_row)?;
+                rows.collect::<rusqlite::Result<_>>()?
+            };
+            for work in late {
+                let number = get_task(tx, &work.task)?.number;
+                note(
+                    tx,
+                    &work.source,
+                    &format!("Task #{number} has not ended after a day."),
+                    work.thread.as_ref(),
+                    work.thread.is_none().then_some(&work.task),
+                    now,
+                )?;
+            }
+            Ok(())
+        })
+    }
+
+    /// The conversations that changed with something else, each once.
+    pub fn take_changed_chats(&self) -> Result<Vec<BotChat>> {
+        {
+            let conn = self.conn();
+            if !conn
+                .prepare_cached("SELECT 1 FROM changed_chats LIMIT 1")?
+                .exists([])?
+            {
+                return Ok(Vec::new());
+            }
+        }
+        self.chat_tx(|tx, _| {
+            let mut statement = tx.prepare("DELETE FROM changed_chats RETURNING id")?;
+            let ids = statement
+                .query_map([], |row| get_id(row, "id"))?
+                .collect::<rusqlite::Result<Vec<TaskId>>>()?;
+            let mut chats = Vec::new();
+            for id in ids {
+                chats.extend(chat_opt(tx, &id)?.filter(|chat| chat.deleted_at.is_none()));
+            }
+            Ok(chats)
+        })
+    }
+
+    /// Work whose end or whose first day without one is news now. What the owner stopped himself
+    /// is not among them.
+    pub fn work_alerts(&self, now: i64) -> Result<Vec<WorkAlert>> {
+        let conn = self.conn();
+        let mut statement = conn.prepare_cached(
+            "SELECT h.*, t.title, coalesce(b.muted, 0) AS muted, h.ended_at IS NULL AS stalled
+             FROM handoffs h JOIN tasks t ON t.id = h.task_id
+             LEFT JOIN bots b ON b.agent_id = h.target_agent_id
+             WHERE (h.ended_at > ?1 AND h.ended IN ('done', 'failed'))
+                 OR (h.ended_at IS NULL AND h.stalled_at > ?1)
+             ORDER BY h.created_at, h.id",
+        )?;
+        let alerts = statement.query_map([now - NEWS_MS], |row| {
+            let title: String = row.get("title")?;
+            let muted: bool = row.get("muted")?;
+            let stalled: bool = row.get("stalled")?;
+            let work = from_row(row)?;
+            Ok(WorkAlert {
+                id: format!("{}:{}", work.name(), if stalled { "late" } else { "end" }),
+                ended: work.ended.filter(|_| !stalled),
+                open: work.home().clone(),
+                thread: work.thread.is_some(),
+                agent_id: work.agent,
+                chat: work.source,
+                task_id: work.task,
+                title,
+                muted,
+            })
+        })?;
+        Ok(alerts.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Whether a run belongs to work a bot handed off, whose end is told as that.
+    pub fn is_handed_off(&self, task: &TaskId) -> Result<bool> {
+        Ok(of_task(&self.conn(), task)?.is_some())
+    }
+
+    /// The work a thread was started for.
+    pub fn work_of_thread(&self, thread: &TaskId) -> Result<Option<WorkView>> {
+        of_thread(&self.conn(), thread)
+    }
+}
+
+#[cfg(test)]
+mod tests;

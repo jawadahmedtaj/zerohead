@@ -183,7 +183,11 @@ use crate::ids::{AttachmentId, DeviceId, RemoteId, StandaloneChatId, StandaloneC
 /// 73: chats with bots (`bot_chats.*`, `bot_chat.changed`; `plan/51` §4). Every agent that talks has
 /// a main chat and threads, `assistants.*` shows the same ones, and `runs.list` always holds the
 /// runs that are going.
-pub const API_LEVEL: u32 = 73;
+/// 74: a bot starts threads and work from a chat (`plan/51` §4.2). `BotEntry.work`,
+/// `BotThread.work`, `bot_chats.stop_work`, `retry_work`, `dismiss_result`, `continue_as_work` and
+/// `looking`, and `result_id` of `bot_chats.bring`.
+pub const API_LEVEL: u32 = 74;
+pub const CHAT_WORK_API_LEVEL: u32 = 74;
 pub const BOT_CHATS_API_LEVEL: u32 = 73;
 pub const BOT_FILES_API_LEVEL: u32 = 72;
 pub const RUN_LIMIT_API_LEVEL: u32 = 71;

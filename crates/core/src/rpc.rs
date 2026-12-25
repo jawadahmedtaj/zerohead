@@ -142,7 +142,7 @@ impl RpcError {
 }
 
 /// Every method name, in the order of the design's table.
-pub const METHODS: [&str; 259] = [
+pub const METHODS: [&str; 264] = [
     "auth.login",
     "events.subscribe",
     "events.unsubscribe",
@@ -335,6 +335,11 @@ pub const METHODS: [&str; 259] = [
     "bot_chats.restore",
     "bot_chats.delete",
     "bot_chats.bring",
+    "bot_chats.stop_work",
+    "bot_chats.retry_work",
+    "bot_chats.dismiss_result",
+    "bot_chats.continue_as_work",
+    "bot_chats.looking",
     "skills.scan",
     "skills.import",
     "skills.sources.list",
@@ -2005,6 +2010,17 @@ pub struct Methods {
     pub bot_chats_delete: MethodDef<crate::BotChatParams, Empty>,
     #[ts(rename = "bot_chats.bring")]
     pub bot_chats_bring: MethodDef<crate::BotChatsBringParams, crate::BotChatsBringResult>,
+    #[ts(rename = "bot_chats.stop_work")]
+    pub bot_chats_stop_work: MethodDef<crate::BotChatsWorkParams, crate::BotChatsStopResult>,
+    #[ts(rename = "bot_chats.retry_work")]
+    pub bot_chats_retry_work: MethodDef<crate::BotChatsRetryWorkParams, crate::BotChatResult>,
+    #[ts(rename = "bot_chats.dismiss_result")]
+    pub bot_chats_dismiss_result: MethodDef<crate::BotChatsWorkParams, crate::BotChatResult>,
+    #[ts(rename = "bot_chats.continue_as_work")]
+    pub bot_chats_continue_as_work:
+        MethodDef<crate::BotChatsContinueAsWorkParams, crate::BotChatResult>,
+    #[ts(rename = "bot_chats.looking")]
+    pub bot_chats_looking: MethodDef<crate::BotChatsLookingParams, Empty>,
     #[ts(rename = "skills.run_context")]
     pub skills_run_context:
         MethodDef<crate::skills::SkillsRunContextParams, crate::skills::SkillsRunContextResult>,

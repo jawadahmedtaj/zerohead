@@ -66,6 +66,10 @@ pub use company::{
     IncomingTriggerEvent, NewTrigger, TRIGGER_EVENTS_KEPT_MS, TRIGGER_NOTES_PER_TASK, TriggerPatch,
     TriggerRecord, TriggerWords,
 };
+pub use company::{
+    MAX_BRIEF_CHARS, MAX_THREADS_PER_RUN, MAX_WORK_PER_RUN, NewWork, StartedWork, ThreadControl,
+    WorkAlert, WorkEnd, WorkView,
+};
 pub use company::{StoredTracker, TrackerEdit, TrackerImport, TrackerImportResult};
 pub use composio::StoredComposioConfig;
 pub use connect::{StoredConnectDevice, UNNAMED_CONNECT_DEVICE};

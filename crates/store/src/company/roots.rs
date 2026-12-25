@@ -62,6 +62,8 @@ pub(super) enum Start<'a> {
     Root(&'a str),
     /// The owner asks for the messages of this run once more, with the key of his press.
     Again(&'a RunId, &'a str),
+    /// The owner lets a reply that ran out of time go on as a task, once.
+    GoOn(&'a RunId),
     Unknown,
 }
 
@@ -128,6 +130,7 @@ impl Start<'_> {
             }
             Self::Unknown => return Ok(Lineage::default()),
             Self::Again(run, key) => ("owner_instruction", format!("again:{run}:{key}")),
+            Self::GoOn(run) => ("owner_instruction", format!("go_on:{run}")),
             Self::OwnerTask => (
                 "owner_task",
                 task.ok_or_else(|| StoreError::Invalid("Missing task.".into()))?
@@ -145,11 +148,14 @@ impl Start<'_> {
         };
         // What the owner writes or asks for in a bot's chat may start 12 runs, counted from the
         // first (`plan/51` appendix B). It is bounded when it is made, so no run of it was free.
-        let bounded: bool = matches!(self, Self::Message(_) | Self::Instruction | Self::Again(..))
+        // So is work that came from a chat and is tried again.
+        let of_chat = matches!(self, Self::Again(..));
+        let bounded: bool = (of_chat || matches!(self, Self::Message(_) | Self::Instruction))
             && db.query_row(
                 "SELECT EXISTS (SELECT 1 FROM tasks t JOIN company_settings s ON s.id=1
-                     WHERE t.id=? AND t.kind='chat' AND s.bot_chats_on=1)",
-                [task],
+                     WHERE t.id=? AND s.bot_chats_on=1
+                       AND (t.kind='chat' OR (? AND t.origin_chat_id IS NOT NULL)))",
+                params![task, of_chat],
                 |r| r.get(0),
             )?;
         db.execute(
