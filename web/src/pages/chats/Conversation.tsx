@@ -1,5 +1,5 @@
 import { useQueryClient } from "@tanstack/react-query";
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type DragEvent, type ReactNode } from "react";
 import {
   newChatKey,
   useArchiveThread,
@@ -7,31 +7,39 @@ import {
   useBotChat,
   useBotSettings,
   useBringOver,
+  useContinueAsWork,
   useCreateThread,
   useDeleteThread,
+  useDismissResult,
   useEntryText,
+  useLooking,
   useReadBotChat,
   useRenameThread,
   useRestoreThread,
   useRetryReply,
+  useRetryWork,
   useSetThreadStart,
   useStarEntry,
   useStartFresh,
   useStopBotChat,
+  useStopWork,
   useTakeBack,
 } from "../../api/botChats";
 import { useBotFiles, useResolveBotFile } from "../../api/botFiles";
 import { queryKeys } from "../../api/events";
 import { useAnswerInbox, useCancelRun, useRunLog, useUpdateAgent } from "../../api/hooks";
 import { useApi } from "../../api/provider";
+import { hasHandoffs } from "../../api/serverInfo";
 import {
   isApiError,
   type AdapterKind,
   type Agent,
   type AgentId,
+  type Approval,
   type BotEntry,
   type BotOpenWork,
   type BotWait,
+  type BotWork,
   type CompanyId,
   type RunId,
   type TaskId,
@@ -43,7 +51,7 @@ import { BotTranscript } from "../../components/bots/BotTranscript";
 import { BringOverSheet, type Bring } from "../../components/bots/BringOverSheet";
 import { threadWord } from "../../components/bots/botList";
 import { ChatHead } from "../../components/bots/ChatHead";
-import type { ChatAct, ChatEntry, ChatPlace, ChatStatus } from "../../components/bots/chatTypes";
+import type { ChatAct, ChatEntry, ChatPlace, ChatStatus, EntryOf } from "../../components/bots/chatTypes";
 import { hasOpenRequest } from "../../components/bots/chatWords";
 import type { EntryTools } from "../../components/bots/Entry";
 import { GoTo as GoLink } from "../../components/bots/GoTo";
@@ -52,10 +60,12 @@ import { ConfirmSheet } from "../../components/ConfirmSheet";
 import { UiBlockStream } from "../../components/ui-blocks";
 import { fileOf, fileQuestions, textDiff, type FileQuestion } from "../../lib/botFiles";
 import { chatPath } from "../../lib/botChats/address";
-import { aroundMapper, closedHold, entryMapper, stillOut, type FileAsk } from "../../lib/botChats/entries";
-import { liveReply, replySteps } from "../../lib/botChats/live";
+import { aroundMapper, closedHold, entryMapper, stillOut, type FileAsk, type NeedAsk } from "../../lib/botChats/entries";
+import { askGrouper, drawnSeq, nameIn, withoutQuestions } from "../../lib/botChats/handoffs";
+import { keptPlace } from "../../lib/botChats/kept";
+import { replySteps } from "../../lib/botChats/live";
 import type { Outbox } from "../../lib/botChats/outbox";
-import { botState, doingWords, threadAsBot, type WireBot } from "../../lib/botChats/rows";
+import { botState, doingWords, threadAsBot, workKey, type WireBot } from "../../lib/botChats/rows";
 import { threadStart } from "../../lib/botChats/start";
 import { drafts, useOutMessages } from "../../lib/botChats/useStores";
 import { waitHold, waitLine } from "../../lib/botChats/wait";
@@ -63,9 +73,13 @@ import { formatErrorMessage } from "../../lib/errors";
 import { usePhone } from "../../lib/usePhone";
 import { useReadingMode } from "../../lib/useReadingMode";
 import { ChatBox } from "./ChatBox";
+import { LiveWords, useLive } from "./Live";
 import { linkOver, linkTo, outsidePath, type GoTo } from "./places";
 import { ApproveIn, LineSheet, ModelSheet, openWords, StopSheet, TaskSheet } from "./sheets";
 import { useBotModel, type BotModel } from "./useBotModel";
+import { ApprovalCard, NeedOf, useNeeds, type AskedRequestProps } from "./AskedRequest";
+import { useAsked } from "./useAsked";
+import { useHasParity, useParity } from "./useParity";
 
 export interface ConversationProps {
   companyId: CompanyId;
@@ -86,6 +100,8 @@ export interface ConversationProps {
   covered: boolean;
   /** The message box gets the focus, as after New thread. */
   focusBox: boolean;
+  /** He comes back to this chat, so it is where he left it. */
+  back: boolean;
   /** What was done on the way here, as archiving a thread. */
   said?: string;
   /** The search stays in the address while other chats are opened. */
@@ -99,11 +115,16 @@ export interface ConversationProps {
 type Open =
   | { what: "approve"; id: string }
   | { what: "stop"; task_id: TaskId; run_id?: RunId }
+  | { what: "stop_work"; id: string; title: string }
   | { what: "fresh" | "rename" | "delete" | "model" }
   | { what: "archive"; open: BotOpenWork }
-  | { what: "bring"; task_id: TaskId; text: string; key: string; seen?: number; by_bot: boolean }
+  | { what: "bring"; task_id: TaskId; text: string; key: string; seen?: number; /** The bot waits for it. */ result_id?: string }
   | { what: "task"; text: string }
   | { what: "file"; question: FileQuestion };
+
+/** The finished answers of a thread: what was said in it, and what work in it came to. */
+const isAnswer = (entry: BotEntry) =>
+  entry.kind === "reply" || (entry.kind === "result" && entry.run?.status === "succeeded");
 
 /** How long what was read is gathered before the computer is told. */
 const READ_MS = 400;
@@ -134,26 +155,28 @@ export function Conversation(props: ConversationProps) {
 
   // ---- What is drawn ----
 
+  // Only of this chat: an entry of another one can have the same number.
   const [whole, setWhole] = useState<ReadonlyMap<number, string>>(() => new Map());
   const threads = useMemo(() => new Map(bot.threads.map((thread) => [thread.task_id, thread])), [bot.threads]);
-  const model = useBotModel(agent, chat?.model);
+  const model = useBotModel(agent, chat?.model, chat?.adapter_override);
   // A message the tool can't take fails the same way again.
   const retry = wire?.some((entry) => entry.seq === chat?.retry_seq && entry.run?.refusal) ? undefined : chat?.retry_seq;
   const [mapEntries] = useState(entryMapper);
   const [mapAround] = useState(aroundMapper);
+  const [group] = useState(askGrouper);
+  const canAsk = hasHandoffs(connection.server);
+  const lines = useMemo(() => (wire && canAsk ? withoutQuestions(wire) : wire), [canAsk, wire]);
   const mapped = useMemo(
-    () => (wire ? mapEntries(wire, { bot: name, now, names: props.names, threads, whole, ...(retry !== undefined ? { retry } : {}) }) : undefined),
+    () => (lines ? group(mapEntries(lines, { bot: name, now, names: props.names, threads, whole, ...(retry !== undefined ? { retry } : {}) })) : undefined),
     // `now` is only for a time that a waiting thread names, and that thread changes when it comes.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [mapEntries, wire, name, props.names, threads, whole, retry],
+    [group, mapEntries, lines, name, props.names, threads, whole, retry],
   );
 
   const reply = chat?.reply;
   const log = useRunLog(companyId, reply?.id ?? null).data;
-  const live = useMemo(
-    () => (reply ? { ...liveReply(log, reply.adapter), at: reply.started_at ?? reply.created_at } : null),
-    [log, reply],
-  );
+  const hasParity = useHasParity();
+  const { live, onWords } = useLive(hasParity, { reply, log, wire, generation: chat?.generation });
 
   const messages = useOutMessages(outbox, chatKey);
   useEffect(() => {
@@ -163,12 +186,31 @@ export function Conversation(props: ConversationProps) {
   const files = useBotFiles(companyId, agentId, !bot.closed).data ?? undefined;
   const fileAsks = useMemo(() => suggestions(files, wire, isMain), [files, isMain, wire]);
 
+  // What the bots it asked need from the owner stands here too. It is the same request as in Needs you.
+  const asks = useMemo(() => (canAsk ? (wire ?? []).flatMap((entry) => (entry.kind === "handoff" && entry.handoff ? [entry.handoff] : [])) : []), [canAsk, wire]);
+  const needs = useNeeds(companyId, asks, props.names, canAsk);
+  const needAsks = useMemo<readonly NeedAsk[]>(
+    () => [
+      ...needs.map(({ item, bot: who, ask }) => ({
+        item,
+        bot: who,
+        after: drawnSeq(mapped ?? [], wire?.findLast((entry) => entry.kind === "handoff" && entry.handoff?.id === ask.id)?.seq ?? 0),
+      })),
+      // Asked deeper down in the work: this chat's message box does not answer another bot.
+      ...(canAsk ? (chat?.asks ?? []) : [])
+        .filter((item) => item.agent_id && item.agent_id !== agentId && !item.done_at && !needs.some((need) => need.item.id === item.id))
+        .map((item) => ({ item, bot: nameIn(props.names, item.agent_id!) })),
+    ],
+    [agentId, canAsk, chat?.asks, mapped, needs, props.names, wire],
+  );
+
   const limitShown = chat?.wait?.why === "run_limit";
   const entries = useMemo(
     () =>
-      mapped && wire && chat
-        ? mapAround(mapped, wire, name, {
+      mapped && lines && chat
+        ? mapAround(mapped, lines, name, {
             asks: chat.asks,
+            needs: needAsks,
             files: fileAsks,
             limitShown,
             live,
@@ -177,7 +219,7 @@ export function Conversation(props: ConversationProps) {
             has_after: page.data!.has_after,
           })
         : undefined,
-    [chat, fileAsks, limitShown, live, mapAround, mapped, messages, name, page.data, wire],
+    [chat, fileAsks, limitShown, lines, live, mapAround, mapped, messages, name, needAsks, page.data],
   );
 
   // ---- Where it is read ----
@@ -203,6 +245,9 @@ export function Conversation(props: ConversationProps) {
     },
     [showAround],
   );
+  // A message in a group is found at the place of the group.
+  const targetSeq = target && drawnSeq(mapped ?? [], target.seq);
+  const shownTarget = useMemo(() => (target && targetSeq !== undefined ? { seq: targetSeq } : undefined), [target, targetSeq]);
   const { at } = props;
   const [found, setFound] = useState<typeof at>(undefined);
   useEffect(() => {
@@ -246,15 +291,18 @@ export function Conversation(props: ConversationProps) {
     [tellRead],
   );
 
+  useLooking(companyId, taskId, !covered);
+
   const paneRef = useRef<HTMLDivElement>(null);
   const boxRef = useRef<HTMLDivElement>(null);
   const rootRef = useRef<HTMLElement>(null);
+  const [kept] = useState(() => keptPlace(chatKey, props.back));
   const reading = useReadingMode({
     enabled: phone && Boolean(entries) && !covered,
     blocked: false,
     paneRef,
     composerRef: boxRef,
-    chromeAbove: () => [rootRef.current?.querySelector<HTMLElement>(":scope > .chat-top") ?? null],
+    chromeAbove: () => [".chat-top", ".chat-only"].map((part) => rootRef.current?.querySelector<HTMLElement>(`:scope > ${part}`) ?? null),
   });
   const focusBox = () => boxRef.current?.querySelector("textarea")?.focus();
   const wantsBox = props.focusBox;
@@ -283,6 +331,10 @@ export function Conversation(props: ConversationProps) {
   const star = useStarEntry();
   const takeBack = useTakeBack();
   const stop = useStopBotChat();
+  const stopWork = useStopWork();
+  const retryWork = useRetryWork();
+  const dismissResult = useDismissResult();
+  const continueAsWork = useContinueAsWork();
   const cancelRun = useCancelRun();
   const again = useRetryReply();
   const fresh = useStartFresh();
@@ -298,6 +350,7 @@ export function Conversation(props: ConversationProps) {
   const updateAgent = useUpdateAgent();
   const resolveFile = useResolveBotFile();
   const entryText = useEntryText();
+  const asked = useAsked({ companyId, names: props.names, go });
   const here = { company_id: companyId, task_id: taskId };
   const mainPath = chatPath({ agentId, search });
 
@@ -313,11 +366,26 @@ export function Conversation(props: ConversationProps) {
         starting.current = false;
       }
     }, "The thread could not be started.");
+  const agentsById = useMemo(() => new Map(props.agents.map((one) => [one.id, one])), [props.agents]);
   const canStart = isMain && !bot.closed;
+  const parity = useParity({
+    on: hasParity, companyId, taskId, chatKey, name, agent, own: props.model, model, chat, wire, canStart, now, search, go, act,
+    closed: Boolean(bot.closed), onSaid: setSaid,
+  });
+  /** For the message box: what was dropped anywhere on the chat, and the files of a message he takes out. */
+  const [added, setAdded] = useState<readonly File[]>();
+  const drop = {
+    onDragOver: (event: DragEvent) => event.dataTransfer.types.includes("Files") && event.preventDefault(),
+    onDrop: (event: DragEvent) => {
+      if (event.dataTransfer.files.length === 0) return;
+      event.preventDefault();
+      if (chat && !chat.closed && !bot.closed && chat.archived_at === undefined) setAdded([...event.dataTransfer.files]);
+    },
+  };
 
   /** All the words of an entry, also when only its start is here. */
   const wordsOf = async (entry: BotEntry): Promise<string> => {
-    const known = whole.get(entry.seq);
+    const known = entry.task_id === taskId ? whole.get(entry.seq) : undefined;
     if (known !== undefined || !entry.more) return known ?? entry.text ?? "";
     return entryText.mutateAsync({ company_id: companyId, task_id: entry.task_id, seq: entry.seq });
   };
@@ -327,19 +395,31 @@ export function Conversation(props: ConversationProps) {
       setWhole((old) => new Map(old).set(entry.seq, text));
     }, "The rest could not be loaded.");
 
+  /** The work behind a line of a card, as it is now. */
+  const workOf = (id: string): BotWork | undefined =>
+    threads.get(id)?.work ?? wire?.flatMap((entry) => entry.work ?? []).findLast((work) => workKey(work) === id);
+
   /** Opens the sheet with one message, or with the last finished reply of a thread. */
   const bring = (from: TaskId, seq?: number) =>
     act(async () => {
       let list = from === taskId ? (wire ?? []) : [];
-      let last = chat?.last_seq;
+      let now = chat;
       if (from !== taskId || page.data?.has_after) {
         const newestPage = await client.rpc("bot_chats.entries", { company_id: companyId, task_id: from, limit: PAGE });
         list = newestPage.entries;
-        last = newestPage.chat.last_seq;
+        now = newestPage.chat;
       }
       const entry =
-        seq !== undefined ? wire?.find((one) => one.seq === seq) : list.findLast((one) => one.kind === "reply");
-      setOpen({ what: "bring", task_id: from, text: entry ? await wordsOf(entry) : "", key: newChatKey(), seen: last, by_bot: (from === taskId ? chat?.by_bot : threads.get(from)?.by_bot) ?? false });
+        seq !== undefined ? wire?.find((one) => one.seq === seq) : list.findLast((one) => isAnswer(one) && one.generation === now?.generation);
+      const work = now?.work;
+      setOpen({
+        what: "bring",
+        task_id: from,
+        text: entry ? await wordsOf(entry) : "",
+        key: newChatKey(),
+        seen: now?.last_seq,
+        ...(work?.held && work.id ? { result_id: work.id } : {}),
+      });
     }, "The answer could not be loaded.");
 
   const onBring = async ({ text, to_memory, always }: Bring) => {
@@ -351,6 +431,7 @@ export function Conversation(props: ConversationProps) {
       key: open.key,
       ...(to_memory ? { to_memory } : {}),
       ...(open.seen !== undefined ? { expected_last_seq: open.seen } : {}),
+      ...(open.result_id ? { result_id: open.result_id } : {}),
     });
     setSaid({
       words: result.memory_problem
@@ -393,6 +474,11 @@ export function Conversation(props: ConversationProps) {
     switch (action.do) {
       case "approve":
         return setOpen({ what: "approve", id: action.id });
+      case "asked":
+        return void act(
+          async () => asked.onAct(action.act, asks.find((one) => one.id === action.act.id)),
+          "That did not work. Try again.",
+        );
       case "answer": {
         const item = chat?.asks.find((one) => one.id === action.id);
         return void act(async () => {
@@ -423,14 +509,22 @@ export function Conversation(props: ConversationProps) {
           setSaid({ words: `Nothing changed in ${question.path}.` });
         }, "It could not be ignored. Look at it again.");
       }
-      case "stop":
-        // A task is stopped on its own page, where it says what is running.
-        return threads.has(action.task_id)
-          ? setOpen({ what: "stop", task_id: action.task_id })
+      case "stop": {
+        if (threads.has(action.task_id)) return setOpen({ what: "stop", task_id: action.task_id });
+        const work = workOf(action.task_id);
+        // On an older computer a task is stopped on its own page.
+        return work?.id
+          ? setOpen({ what: "stop_work", id: work.id, title: work.task?.title ?? "this work" })
           : go(`/tasks/${action.task_id}`);
+      }
       case "stop_reply":
         return setOpen({ what: "stop", task_id: taskId, ...(reply ? { run_id: reply.id } : {}) });
       case "retry": {
+        const work = workOf(action.task_id);
+        if (work?.id && work.can_retry) {
+          const params = { company_id: companyId, work_id: work.id, key: newChatKey() };
+          return void act(() => retryWork.mutateAsync(params), "It could not be tried again.");
+        }
         const thread = threads.get(action.task_id);
         if (!thread) return;
         return void act(
@@ -451,6 +545,7 @@ export function Conversation(props: ConversationProps) {
         if (action.do === "send_again" && !message?.lost_files) return outbox.sendAgain(action.key);
         const out = outbox.take(action.key);
         if (out) drafts().putBack(chatKey, out.body, out.quote);
+        if (hasParity && out?.files.length) setAdded([...out.files]);
         return focusBox();
       }
       case "cancel_upload":
@@ -481,15 +576,27 @@ export function Conversation(props: ConversationProps) {
         );
       case "restore":
         return void act(() => restore.mutateAsync(here), "The thread could not be restored.");
-      // Work a bot starts by itself, and its answers, come with a later version of the computer.
-      case "dismiss":
+      case "dismiss": {
+        const work_id = workOf(action.task_id)?.id;
+        if (!work_id) return;
+        return void act(
+          () => dismissResult.mutateAsync({ company_id: companyId, work_id }),
+          "It could not be dismissed.",
+        );
+      }
       case "continue_as_work":
-        return;
+        return void act(
+          () => continueAsWork.mutateAsync({ ...here, seq: action.seq }),
+          "It could not go on as work.",
+        );
     }
   }
 
   function link(place: ChatPlace): Go {
     if (place.to === "main") return linkTo(go, mainPath);
+    if (place.to === "handoff") {
+      return linkOver(go, chatPath({ agentId, ...(isMain ? {} : { taskId }), work: place.id, search }));
+    }
     if (place.to === "thread") return linkTo(go, chatPath({ agentId, taskId: place.task_id, search }));
     const path = outsidePath(place);
     return path ? linkTo(go, path) : {};
@@ -522,7 +629,7 @@ export function Conversation(props: ConversationProps) {
         ? [{ id: "thread", label: "Start a thread here", note: "It starts from a short summary", onPress: () => void newThread({ at: "entry", seq: entry.seq }) }]
         : []),
       ...(!isMain && text ? [{ id: "bring", label: "Bring over", note: "To the main chat", onPress: () => void bring(taskId, entry.seq) }] : []),
-      ...(text ? [{ id: "task", label: "Turn into a task", onPress: withWords((words) => setOpen({ what: "task", text: words }), "The message could not be loaded.") }] : []),
+      ...(text ? [{ id: "task", label: "Turn into a task", onPress: parity.makeTask ? () => parity.makeTask!(entry.seq) : withWords((words) => setOpen({ what: "task", text: words }), "The message could not be loaded.") }] : []),
       {
         id: "star",
         label: entry.starred ? "Remove star" : "Star",
@@ -539,6 +646,7 @@ export function Conversation(props: ConversationProps) {
                 void act(async () => {
                   const { body } = await takeBack.mutateAsync({ ...here, seq: entry.seq });
                   drafts().putBack(chatKey, body);
+                  if (hasParity && from.attachments?.length) setSaid({ words: "The files of this message are gone. Add them again to send them." });
                   focusBox();
                 }, "It could not be taken back."),
             },
@@ -584,8 +692,9 @@ export function Conversation(props: ConversationProps) {
     }
     if (bot.state === "paused") return { is: "held", hold: { why: "paused" } };
     if (isMain && summing) return { is: "held", hold: { why: "other", words: `${name} sums up older messages. You can keep writing.` } };
-    if (isMain || !wire?.some((entry) => entry.kind === "reply")) return null;
-    return chat.by_bot && bot.threads_return === "always" ? { is: "always" } : { is: "stays" };
+    if (isMain || !wire?.some(isAnswer)) return null;
+    // One that failed or is too long waits for him all the same.
+    return chat.returns_by_itself && !chat.work?.held ? { is: "always" } : { is: "stays" };
   })();
 
   /** The last entry when he changed what the thread starts from. */
@@ -655,6 +764,7 @@ export function Conversation(props: ConversationProps) {
     <section
       ref={rootRef}
       className="chats-chat"
+      {...(hasParity ? drop : {})}
       data-reading={reading.reading || undefined}
       data-covered={covered || undefined}
       inert={covered}
@@ -667,13 +777,24 @@ export function Conversation(props: ConversationProps) {
         doing={headDoing}
         role={isMain ? (bot.lead ? "Lead" : bot.title) || undefined : undefined}
         thread={isMain ? undefined : { title: chat?.title ?? thread?.title ?? "Thread", main: linkTo(go, mainPath) }}
-        model={{ name: model.name, effort: model.effort, onPress: () => agent && setOpen({ what: "model" }) }}
+        model={{
+          name: [parity.tool, model.name].filter(Boolean).join(" · "),
+          effort: model.effort,
+          onPress: parity.picker ? parity.onPick : () => agent && setOpen({ what: "model" }),
+        }}
+        picker={parity.picker}
+        only={parity.only}
+        answerOnly={parity.line !== null}
         onNewThread={canStart ? () => void newThread() : undefined}
-        menu={menu}
+        menu={() => [...menu(), ...parity.menu()]}
         panelOpen={props.panelOpen}
         onPanel={props.onPanel}
         onBack={props.onBack}
       />
+      {parity.line}
+      {hasParity && reply && !covered ? (
+        <LiveWords key={reply.id} companyId={companyId} taskId={taskId} runId={reply.id} onWords={onWords} />
+      ) : null}
       <BotTranscript
         chatId={taskId}
         bot={name}
@@ -689,7 +810,8 @@ export function Conversation(props: ConversationProps) {
         }}
         older={page.data?.has_before ? older : undefined}
         newer={page.data?.has_after ? { ...newer, onNewest: newest.onLoad } : undefined}
-        target={target}
+        target={shownTarget}
+        kept={kept}
         sent={sent}
         onRead={noteRead}
         onFind={(seq) => void find(Math.floor(seq))}
@@ -701,6 +823,25 @@ export function Conversation(props: ConversationProps) {
           const card = bySeq.get(entry.seq)?.card;
           return card ? <UiBlockStream blocks={[card]} scope={{ kind: "company", companyId }} /> : null;
         }}
+        request={
+          canAsk
+            ? (entry, main, plain) => (
+                <ChatRequest
+                  request={entry}
+                  known={bySeq.get(entry.seq)?.approval}
+                  item={needAsks.find(({ item }) => (item.approval_id ?? item.id) === entry.id)}
+                  plain={plain}
+                  companyId={companyId}
+                  names={props.names}
+                  agentsById={agentsById}
+                  now={now}
+                  main={main}
+                  go={go}
+                  onApprove={(id) => setOpen({ what: "approve", id })}
+                />
+              )
+            : undefined
+        }
         steps={(entry) => (
           <Steps companyId={companyId} runId={entry.run_id} adapter={bySeq.get(entry.seq)?.run?.adapter} />
         )}
@@ -737,7 +878,14 @@ export function Conversation(props: ConversationProps) {
         link={link}
         reading={reading.reading}
         onShow={reading.restore}
+        added={added}
+        parity={hasParity}
+        model={hasParity ? model : undefined}
+        saving={parity.saving}
+        onClear={parity.onClear}
       />
+      {parity.sheets}
+      {asked.sheet}
 
       {open?.what === "approve" ? (
         <ApproveIn
@@ -746,6 +894,7 @@ export function Conversation(props: ConversationProps) {
           id={open.id}
           approval={wire?.find((entry) => entry.approval?.id === open.id)?.approval}
           agentName={name}
+          names={props.names}
           now={now}
           onClose={close}
           onDecided={(words) => {
@@ -758,12 +907,26 @@ export function Conversation(props: ConversationProps) {
       {open?.what === "stop" ? (
         <StopSheet
           bot={name}
+          main={open.task_id === bot.task_id}
           replying={open.run_id !== undefined && reply?.id === open.run_id}
           onReply={() => cancelRun.mutateAsync({ company_id: companyId, run_id: open.run_id! })}
           onAll={() => stop.mutateAsync({ company_id: companyId, task_id: open.task_id })}
           onClose={close}
         />
       ) : null}
+      <ConfirmSheet
+        open={open?.what === "stop_work"}
+        title={`Stop “${open?.what === "stop_work" ? open.title : ""}”?`}
+        body={`${name} stops this work and everything it started. What was written is kept, and you can try it again.`}
+        action="Stop"
+        calm
+        onClose={close}
+        onConfirm={async () => {
+          if (open?.what !== "stop_work") return;
+          await stopWork.mutateAsync({ company_id: companyId, work_id: open.id });
+          close();
+        }}
+      />
       {open?.what === "file" && files ? (
         <BotFileSheet
           companyId={companyId}
@@ -816,7 +979,7 @@ export function Conversation(props: ConversationProps) {
         onOpenChange={(next) => !next && close()}
         bot={name}
         text={open?.what === "bring" ? open.text : ""}
-        byBot={open?.what === "bring" && open.by_bot}
+        byBot={open?.what === "bring" && open.result_id !== undefined}
         onBring={onBring}
       />
       <ConfirmSheet
@@ -856,6 +1019,21 @@ export function Conversation(props: ConversationProps) {
       />
     </section>
   );
+}
+
+/** A request with everything that is known of it. `item`: another bot asks it. */
+function ChatRequest({
+  request,
+  known,
+  item,
+  plain,
+  ...rest
+}: { request: EntryOf<"request">; known?: Approval; item?: NeedAsk; plain: ReactNode } & AskedRequestProps) {
+  if (item) return <NeedOf {...rest} item={item.item} bot={item.bot} />;
+  const { request: what } = request;
+  // The mapper gives a new place to one that was just settled.
+  if (what.type !== "approval") return null;
+  return <ApprovalCard {...rest} id={request.id} title={what.title} known={known} plain={plain} />;
 }
 
 const HEAD_WORDS = {

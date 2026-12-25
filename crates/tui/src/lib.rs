@@ -19,12 +19,14 @@ pub mod connectors_ui;
 pub mod fallback;
 pub mod follow;
 pub mod follow_ui;
+pub mod handoffs;
 pub mod inbox;
 pub mod keys;
 mod lenses;
 pub mod memory;
 pub mod memory_ui;
 pub mod models;
+mod old_chats;
 pub mod openrouter;
 pub mod problems;
 pub mod screens;
@@ -152,6 +154,7 @@ pub async fn run(options: TuiOptions) -> Result<(), TuiError> {
 
     let mode = ColorMode::detect();
     let mut terminal = ratatui::init();
+    let _ = crossterm::execute!(std::io::stdout(), crossterm::event::EnableFocusChange);
     let result = event_loop(
         &mut terminal,
         opened,
@@ -163,6 +166,7 @@ pub async fn run(options: TuiOptions) -> Result<(), TuiError> {
         addr,
     )
     .await;
+    let _ = crossterm::execute!(std::io::stdout(), crossterm::event::DisableFocusChange);
     set_paste(false);
     ratatui::restore();
     result
@@ -247,7 +251,9 @@ async fn event_loop(
     let mut s = Session::new(opened, control, control_rx);
 
     let mut pasting = false;
+    let mut focused = true;
     loop {
+        app.chat_visibility(focused);
         for call in std::mem::take(&mut app.chat_calls) {
             spawn_browse_call(
                 &s.client,
@@ -272,7 +278,7 @@ async fn event_loop(
                 if !app.reduce_motion {
                     app.running_line_tick = app.running_line_tick.wrapping_add(1);
                 }
-                app.poll_chats();
+                if focused { app.poll_chats(); }
                 if s.flags.overflow.swap(false, Ordering::Relaxed) {
                     app.reload_chats();
                     request_refresh(
@@ -388,6 +394,9 @@ async fn event_loop(
             }
             maybe_action = s.action_rx.recv() => {
                 if let Some(result) = maybe_action {
+                    if matches!(&result, ActionResult::CreateCompany(Ok(_)) | ActionResult::ImportCompany(Ok(_))) {
+                        leave_chats(app, &s.client).await;
+                    }
                     match app.apply_action_result(result) {
                         ActionPostEffect::None => {}
                         ActionPostEffect::SubscribeAndLoad(_) => {
@@ -418,7 +427,10 @@ async fn event_loop(
                                 );
                             }
                         }
-                        ActionPostEffect::SwitchComputer(target) => s.switch(app, target, &home, addr),
+                        ActionPostEffect::SwitchComputer(target) => {
+                            leave_chats(app, &s.client).await;
+                            s.switch(app, target, &home, addr);
+                        }
                     }
                 }
             }
@@ -426,6 +438,11 @@ async fn event_loop(
                 let Some(Ok(event)) = maybe_event else {
                     break;
                 };
+                match &event {
+                    CrosstermEvent::FocusLost => focused = false,
+                    CrosstermEvent::FocusGained => focused = true,
+                    _ => {}
+                }
                 if let CrosstermEvent::Paste(text) = &event {
                     app.paste(text);
                 }
@@ -437,6 +454,7 @@ async fn event_loop(
                         KeyAction::None => {}
                         KeyAction::SwitchComputer(target) => {
                             if target != app.computers.active || app.computers.blocked() {
+                                leave_chats(app, &s.client).await;
                                 s.switch(app, target, &home, addr);
                             }
                         }
@@ -450,6 +468,7 @@ async fn event_loop(
                             RefreshIntent::Wait => {}
                         },
                         KeyAction::SwitchCompany(next_id) => {
+                            leave_chats(app, &s.client).await;
                             s.generation = s.generation.wrapping_add(1);
                             if let Some(prev_id) = app.active_company_id.clone() {
                                 let old = s.client.clone();
@@ -475,6 +494,9 @@ async fn event_loop(
                             app.assistants = crate::assistants::AssistantsState::default();
                             app.chats = crate::chats::Chats::default();
                             app.chat_calls.clear();
+                            if app.standalone_chat.history.choosing_bot() {
+                                app.load_history_bots();
+                            }
                             app.skills.reset_company();
                             app.invalidate_slash();
                             app.ui_blocks_overlay.close();
@@ -728,9 +750,24 @@ async fn event_loop(
         }
     }
 
+    leave_chats(app, &s.client).await;
     s.client.close();
     s.control.close();
     Ok(())
+}
+
+// The old screen and its reply channel are about to go away. Give the notice
+// a chance to reach that computer before closing its socket.
+async fn leave_chats(app: &AppState, client: &RpcClient) {
+    if let Some(company) = &app.active_company_id
+        && let Some(params) = app.chats.end_looking(company)
+    {
+        let _ = tokio::time::timeout(
+            Duration::from_millis(500),
+            client.call::<_, zerohead_core::rpc::Empty>("bot_chats.looking", &params),
+        )
+        .await;
+    }
 }
 
 /// The name a computer is shown under while it opens.
@@ -981,6 +1018,15 @@ pub(crate) fn spawn_browse_call(
             tokio::spawn(async move {
                 let answer = crate::chats::execute(&c, *request).await;
                 let _ = tx.send(ActionResult::Chats(Box::new(answer)));
+            });
+        }
+        Call::Handoffs(call) => {
+            let company_id = call.company_id().clone();
+            let c = client.clone();
+            let tx = action_tx.clone();
+            tokio::spawn(async move {
+                let result = crate::handoffs::execute(&c, call).await;
+                let _ = tx.send(ActionResult::Handoffs { company_id, result });
             });
         }
         Call::Assistants { company_id, call } => {

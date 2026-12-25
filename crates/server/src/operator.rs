@@ -50,6 +50,7 @@ struct Session {
     history: Vec<Value>,
     plans: Vec<Plan>,
     promoted: Option<StandaloneChatId>,
+    promoted_thread: Option<TaskId>,
 }
 impl Drop for Session {
     fn drop(&mut self) {
@@ -168,6 +169,9 @@ impl Drawer {
             }
             "operator.promote" => {
                 let p: OperatorPromoteParams = params(raw)?;
+                if !p.with_bot {
+                    state.standalone_chat.require_writer()?;
+                }
                 let s = self
                     .sessions
                     .get_mut(&p.session_id)
@@ -175,6 +179,18 @@ impl Drawer {
                         s.company == p.company_id && s.active.is_none() && !s.history.is_empty()
                     })
                     .ok_or_else(unavailable)?;
+                if p.with_bot {
+                    let words = history(&s.history);
+                    let result = crate::bot_chats::promote(
+                        state,
+                        &p.company_id,
+                        &format!("operator:{}", p.session_id),
+                        zerohead_engine::chat_stream::truncate_utf8_bytes(&words, 16_000),
+                        s.promoted_thread.as_ref(),
+                    )?;
+                    s.promoted_thread = Some(result.chat.task_id.clone());
+                    return rpc::result(result);
+                }
                 if let Some(id) = &s.promoted {
                     return rpc::result(state.store.get_standalone_chat_summary(id)?);
                 }
@@ -276,6 +292,7 @@ impl Drawer {
                 history: vec![],
                 plans: vec![],
                 promoted: None,
+                promoted_thread: None,
             });
         session.turns += 1;
         session.last = Instant::now();

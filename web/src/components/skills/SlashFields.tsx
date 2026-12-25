@@ -1,4 +1,6 @@
 import { useState } from "react";
+import { useApi } from "../../api/provider";
+import { hasBotChats } from "../../api/serverInfo";
 import type { SkillArgument, SkillFrontmatter } from "../../api/types";
 import "../../styles/skills.css";
 
@@ -59,6 +61,8 @@ export function SlashFields({
   personal: boolean;
 }) {
   const [args, setArgs] = useState("");
+  // The saved word stays "assistants", the screen it names became Chats.
+  const chats = hasBotChats(useApi().connection.server);
   const alias = value.slash || slug;
   const selected = value.surfaces?.filter((s) => s !== "all") ?? [];
   const update = (patch: SlashFieldsValue) => onChange({ ...value, ...patch });
@@ -125,7 +129,7 @@ export function SlashFields({
                   })
                 }
               />
-              {s[0]!.toUpperCase() + s.slice(1)}
+              {s === "assistants" && chats ? "Chats with bots" : s[0]!.toUpperCase() + s.slice(1)}
             </label>
           ))}
         </div>

@@ -12,14 +12,15 @@ use std::sync::{Arc, Mutex};
 
 use zerohead_core::{
     Actor, Agent, AgentId, BotFileDecision, BotFileInfo, BotFileProposal, BotFileReviewId,
-    BotFileState, BotFilesResolveParams, BotFilesView, CompanyId, Event, RunId, TaskId,
+    BotFileState, BotFilesResolveParams, BotFilesView, CompanyId, Event, InboxItem, RunId, TaskId,
 };
 use zerohead_memory::{
     Author, BotFile, BotFileView, Found, MAX_PAGE_BYTES, MemoryError, MemoryRepo, Standing,
     ThreadIdentity, Unusable, content_hash,
 };
 use zerohead_store::{
-    BotFileReview, BotFileRow, BotReviewSource, BotReviewState, BotText, CompanyDb, StoreError,
+    BotFileProblem, BotFileReview, BotFileRow, BotReviewSource, BotReviewState, BotText, CompanyDb,
+    StoreError,
 };
 
 use crate::memory::{
@@ -259,7 +260,16 @@ impl Engine {
         check_bot_text(file, text)?;
         let db = self.inner.store.company(company_id)?;
         db.get_working_agent(agent_id)?;
-        let id = db.propose_bot_text(agent_id, run_id, text_of(file), text, message)?;
+        let (id, inbox_item) =
+            db.propose_bot_text(agent_id, run_id, text_of(file), text, message)?;
+        if let Some(item) = inbox_item {
+            self.publish(
+                company_id,
+                Event::InboxUpdated {
+                    item: Box::new(item),
+                },
+            );
+        }
         self.announce_bot_files(company_id, &db, agent_id);
         Ok(id)
     }
@@ -279,7 +289,7 @@ impl Engine {
             })?;
         let file = BotFile::from_path(&review.path)
             .ok_or_else(|| EngineError::Internal(format!("review of {}", review.path)))?;
-        let agent = match (review.source, p.decision) {
+        let (agent, inbox_item) = match (review.source, p.decision) {
             (BotReviewSource::Bot, BotFileDecision::Use) => {
                 let text = review.proposal_text.as_deref().unwrap_or_default();
                 db.resolve_bot_file(
@@ -315,6 +325,14 @@ impl Engine {
                 ));
             }
         };
+        if let Some(item) = inbox_item {
+            self.publish(
+                &p.company_id,
+                Event::InboxUpdated {
+                    item: Box::new(item),
+                },
+            );
+        }
         let view = self.view_locked(&p.company_id, &db, &p.agent_id)?;
         self.announce_bot_text(&p.company_id, &db, file, &agent);
         Ok(view)
@@ -326,7 +344,7 @@ impl Engine {
         db: &CompanyDb,
         review: &BotFileReview,
         file: BotFile,
-    ) -> Result<Agent> {
+    ) -> Result<(Agent, Option<InboxItem>)> {
         let text = text_of(file);
         let repo = self.memory_in(&p.company_id, &MemoryScope::Agent(p.agent_id.clone()))?;
         let found = repo.bot_file(file)?.found;
@@ -427,6 +445,18 @@ impl Engine {
             .text()
             .unwrap_or_default()
             .to_owned())
+    }
+
+    /// Only the owner’s send path, using the thread and bot from the same stored row.
+    pub(crate) fn draft_notes(
+        &self,
+        company: &CompanyId,
+        chat: &zerohead_store::BotChat,
+    ) -> Result<String> {
+        if chat.is_main {
+            return Ok(String::new());
+        }
+        self.thread_notes(company, &chat.agent_id, &RunThread(chat.task_id.clone()))
     }
 
     /// Adds to the notes of the thread a run is in. What is there stays.
@@ -572,18 +602,36 @@ impl Engine {
             }
         };
         let mut asked = false;
+        let mut inbox_items = Vec::new();
         let mut out = Vec::new();
         for file in BotFile::ALL {
-            let (checked, changed) = match compare_one(&repo, db, agent, file, read_only) {
+            let (checked, changed, inbox_item) = match compare_one(
+                &repo, db, agent, file, read_only,
+            ) {
                 Ok(done) => done,
                 Err(EngineError::Memory(error)) => {
                     tracing::warn!(company = %company_id, agent = %agent.id, file = file.path(), %error, "could not compare or write a bot's file");
-                    (Checked::new(file, BotFileState::Unavailable, None), false)
+                    (
+                        Checked::new(file, BotFileState::Unavailable, None),
+                        false,
+                        None,
+                    )
                 }
                 Err(error) => return Err(error),
             };
             asked |= changed;
+            if let Some(item) = inbox_item {
+                inbox_items.push(item);
+            }
             out.push(checked);
+        }
+        for item in inbox_items {
+            self.publish(
+                company_id,
+                Event::InboxUpdated {
+                    item: Box::new(item),
+                },
+            );
         }
         if asked {
             self.announce_bot_files(company_id, db, &agent.id);
@@ -593,21 +641,29 @@ impl Engine {
 }
 
 /// Compares one file and writes the approved text where that needs no question. Also returns
-/// whether what the owner is asked has changed.
+/// whether what the owner is asked has changed, and any Inbox item updated in the transaction.
 fn compare_one(
     repo: &MemoryRepo,
     db: &CompanyDb,
     agent: &Agent,
     file: BotFile,
     read_only: bool,
-) -> Result<(Checked, bool)> {
+) -> Result<(Checked, bool, Option<InboxItem>)> {
     let text = text_of(file);
     // A file that changes between the look and the write is looked at again.
     for _ in 0..3 {
         let mut row = db.bot_file(&agent.id, text)?;
         if row.text.len() > MAX_PAGE_BYTES {
-            let changed = !read_only && db.close_bot_file_question(&agent.id, text)?;
-            return Ok((Checked::new(file, BotFileState::TooLarge, None), changed));
+            let res = if !read_only {
+                Some(db.close_bot_file_question(&agent.id, text)?)
+            } else {
+                None
+            };
+            return Ok((
+                Checked::new(file, BotFileState::TooLarge, None),
+                res.as_ref().is_some_and(|r| r.changed),
+                res.and_then(|r| r.inbox_item),
+            ));
         }
         // A write that was cut short after the file was there. It has to be recorded before
         // another text is written, or the file would look like somebody else's.
@@ -645,7 +701,7 @@ fn compare_one(
                         "{} could not be written on the computer. The approved text is still used.",
                         file.path()
                     ));
-                    return Ok((waiting, false));
+                    return Ok((waiting, false, None));
                 }
             }
         }
@@ -655,16 +711,32 @@ fn compare_one(
             } else {
                 BotFileState::Saved
             };
-            let changed = !read_only && db.close_bot_file_question(&agent.id, text)?;
-            return Ok((Checked::new(file, state, Some(check.view)), changed));
+            let res = if !read_only {
+                Some(db.close_bot_file_question(&agent.id, text)?)
+            } else {
+                None
+            };
+            return Ok((
+                Checked::new(file, state, Some(check.view)),
+                res.as_ref().is_some_and(|r| r.changed),
+                res.and_then(|r| r.inbox_item),
+            ));
         }
-        let changed = !read_only && db.ask_about_bot_file(&agent.id, text, found.hash())?;
-        let state = match found {
-            Found::Missing => BotFileState::Deleted,
-            Found::Text { .. } => BotFileState::Changed,
-            Found::Unusable { .. } => BotFileState::Unusable,
+        let (state, problem) = match found {
+            Found::Missing => (BotFileState::Deleted, BotFileProblem::Deleted),
+            Found::Text { .. } => (BotFileState::Changed, BotFileProblem::Changed),
+            Found::Unusable { .. } => (BotFileState::Unusable, BotFileProblem::Unusable),
         };
-        return Ok((Checked::new(file, state, Some(check.view)), changed));
+        let res = if !read_only {
+            Some(db.ask_about_bot_file(&agent.id, text, found.hash(), problem)?)
+        } else {
+            None
+        };
+        return Ok((
+            Checked::new(file, state, Some(check.view)),
+            res.as_ref().is_some_and(|r| r.changed),
+            res.and_then(|r| r.inbox_item),
+        ));
     }
     Err(MemoryError::RevisionConflict.into())
 }
@@ -794,5 +866,122 @@ mod tests {
         assert_eq!(run_in(&second), None);
         assert_eq!(run_in(&first), Some(RunThread(first.clone())));
         assert!(RunThread::of_run(&db, &RunId::new()).unwrap().is_none());
+    }
+
+    #[test]
+    fn outside_file_changes_emit_inbox_events_without_file_words_or_wakeups() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(zerohead_store::Store::open(dir.path()).unwrap());
+        let engine = Engine::new(store.clone(), crate::EngineConfig::default());
+        let mut events = engine.subscribe();
+        let company = store.create_company("Acme").unwrap().id;
+        let db = store.company(&company).unwrap();
+        let ada = db
+            .create_agent(zerohead_store::NewAgent {
+                name: "Ada".into(),
+                title: String::new(),
+                reports_to: None,
+                adapter: zerohead_core::AdapterKind::ClaudeCode,
+                adapter_config: serde_json::json!({}),
+                trust: zerohead_core::AgentTrust::Trusted,
+                heartbeat_interval_s: None,
+                instructions: "Be brief.".into(),
+                independent: false,
+                paused: false,
+                project_ids: Vec::new(),
+                default_project_id: None,
+                fallback_chain: Vec::new(),
+                fallback_mode: None,
+                workspace_mode: None,
+                full_subagent_control: None,
+            })
+            .unwrap();
+
+        let drain_inbox = |rx: &mut tokio::sync::broadcast::Receiver<crate::Published>| {
+            let mut out = Vec::new();
+            while let Ok(pub_ev) = rx.try_recv() {
+                if let Event::InboxUpdated { item } = pub_ev.event {
+                    out.push(*item);
+                }
+            }
+            out
+        };
+
+        // Initial comparison writes the files and opens no Inbox item.
+        let view = engine.bot_files(&company, &ada.id).unwrap();
+        assert!(drain_inbox(&mut events).is_empty());
+        assert_eq!(
+            db.list_inbox_items(false, zerohead_core::now_ms())
+                .unwrap()
+                .needs_count,
+            0
+        );
+
+        // Edit soul.md outside zerohead with a secret sentinel.
+        let folder = store
+            .company_dir(&company)
+            .join("agents")
+            .join(ada.id.as_str())
+            .join("memory");
+        std::fs::write(folder.join("soul.md"), "SECRET_OUTSIDE_TEXT_999").unwrap();
+        engine.compare_bot_files(&company, &ada.id);
+
+        let opened = drain_inbox(&mut events);
+        assert_eq!(opened.len(), 1);
+        assert_eq!(opened[0].kind, zerohead_core::InboxItemKind::BotFile);
+        assert_eq!(opened[0].bot_file_path.as_deref(), Some("soul.md"));
+        assert_eq!(
+            opened[0].title,
+            "Ada's instructions were changed outside zerohead"
+        );
+        assert!(!opened[0].title.contains("SECRET_OUTSIDE_TEXT_999"));
+        assert!(!opened[0].body.contains("SECRET_OUTSIDE_TEXT_999"));
+        assert!(opened[0].done_at.is_none());
+
+        // Comparing again with the same file emits no second InboxUpdated event.
+        engine.compare_bot_files(&company, &ada.id);
+        assert!(drain_inbox(&mut events).is_empty());
+
+        // Resolving closes the Inbox item and announces it.
+        let open_view = engine.bot_files(&company, &ada.id).unwrap();
+        let soul_info = open_view
+            .files
+            .iter()
+            .find(|f| f.path == "soul.md")
+            .unwrap();
+        engine
+            .resolve_bot_file(&BotFilesResolveParams {
+                company_id: company.clone(),
+                agent_id: ada.id.clone(),
+                review_id: soul_info.review_id.clone().unwrap(),
+                expected_revision: open_view.revision,
+                observed_hash: soul_info.observed_hash.clone(),
+                decision: BotFileDecision::Restore,
+            })
+            .unwrap();
+        let closed = drain_inbox(&mut events);
+        assert!(closed.iter().any(|item| item.done_at.is_some()));
+        assert_eq!(
+            db.list_inbox_items(false, zerohead_core::now_ms())
+                .unwrap()
+                .needs_count,
+            0
+        );
+
+        // Archiving closes an open memory.md question and announces it.
+        std::fs::write(folder.join("memory.md"), "SECRET_NOTES_888").unwrap();
+        engine.compare_bot_files(&company, &ada.id);
+        assert_eq!(drain_inbox(&mut events).len(), 1);
+        engine.archive_agent(&company, &ada.id).unwrap();
+        let archived = drain_inbox(&mut events);
+        assert!(archived.iter().any(|item| item.done_at.is_some()));
+        assert_eq!(
+            db.list_inbox_items(false, zerohead_core::now_ms())
+                .unwrap()
+                .needs_count,
+            0
+        );
+        assert!(db.pending_wakeups().unwrap().is_empty());
+        let _ = view;
     }
 }

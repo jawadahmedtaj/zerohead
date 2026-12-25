@@ -115,6 +115,13 @@ describe("Media", () => {
     expect(screen.getByAltText("Tile 6")).toBeInTheDocument();
   });
 
+  it("links bot files to Chats and old files to their original conversation at parity", async () => {
+    await setup({ "attachments.list_company": () => ({ items: [assistant, movie], total_count: 2 }) }, 77);
+    expect(await screen.findByText("Drawings")).toHaveAttribute("href", `/chats/${ADA.id}/t`);
+    expect(screen.getByText("Planning")).toHaveAttribute("href", "/chat/ch");
+    expect(screen.getByRole("option", { name: "Old chats" })).toHaveValue("standalone_chat");
+  });
+
   it("appends pages, links back to sources and navigates previews across scopes", async () => {
     const user = userEvent.setup();
     const list = vi.fn(({ cursor }) => cursor

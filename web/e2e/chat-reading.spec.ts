@@ -1,14 +1,13 @@
-import { chromium, expect, test, type Browser, type BrowserContext, type Locator, type Page } from "@playwright/test";
+import { chromium, expect, test, type Browser, type Locator, type Page } from "@playwright/test";
 import { installLoopbackConnectCspSimulation } from "./connectCsp";
-import { APPEARANCES, rpc, saveViewport, setAppearance, TOUCH_PHONES } from "./helpers";
-import { FAKE_MICROPHONE, mockVoice } from "./mockVoice";
-import { startZeroheadServer, type RunningServer } from "./server";
+import { APPEARANCES, saveViewport, setAppearance, TOUCH_PHONES } from "./helpers";
+import { FAKE_MICROPHONE } from "./mockVoice";
+import { answer, company, serveApp } from "./chatsSite";
 
-let server: RunningServer;
+let server: Awaited<ReturnType<typeof serveApp>>;
 let browser: Browser;
-let signedIn: Awaited<ReturnType<BrowserContext["storageState"]>>;
-let longChat: string;
-let shortChat: string;
+const longChat = "itinerary";
+const shortChat = "packing";
 
 const PNG = Buffer.from(
   "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==",
@@ -16,42 +15,47 @@ const PNG = Buffer.from(
 );
 
 test.beforeAll(async () => {
-  server = await startZeroheadServer({ fakeScenario: "text_only" });
+  server = await serveApp();
   browser = await chromium.launch({ args: FAKE_MICROPHONE });
-  const context = await browser.newContext();
-  const page = await context.newPage();
-  await page.goto(`${server.baseUrl}/pair#code=${server.pairingCode}`);
-  await expect(page.getByText("Create your first company")).toBeVisible();
-  await rpc(page, "companies.create", { name: "North" });
-  async function chat(title: string, messages: string[]): Promise<string> {
-    const { chat } = await rpc<{ chat: { id: string } }>(page, "standalone_chat.create", { adapter: "claude_code", title });
-    for (const content of messages) {
-      await rpc(page, "standalone_chat.send", { chat_id: chat.id, content });
-      await expect.poll(async () =>
-        (await rpc<{ chat: { is_running: boolean } }>(page, "standalone_chat.get", { chat_id: chat.id })).chat.is_running,
-      ).toBe(false);
-    }
-    return chat.id;
-  }
-  longChat = await chat("Itinerary", Array.from({ length: 8 }, (_, day) =>
-    `Day ${day + 1}\n` + "Walk the ridge, note the weather and pack for the next stop.\n\n".repeat(6)));
-  shortChat = await chat("Packing", ["One rope."]);
-  await page.goto(`${server.baseUrl}/chat`);
-  signedIn = await context.storageState();
-  await context.close();
 });
 
 test.afterAll(async () => {
   await browser?.close();
-  await server?.stop();
-  server?.cleanup();
+  server?.close();
 });
+
+// The message box and reading mode belong to computers before Old chats.
+async function olderComputer(page: Page) {
+  const computer = await answer(page, company());
+  computer.level = 76;
+  const chats = [longChat, shortChat].map((id) => ({
+    id, title: id === longChat ? "Itinerary" : "Packing", adapter: "claude_code",
+    company_id: null, company_name: null, is_running: false, last_message_at: Date.now(), archived_at: null,
+  }));
+  computer.rest["standalone_chat.list"] = () => ({ chats });
+  computer.rest["standalone_chat.get"] = ({ chat_id }) => ({
+    chat: chats.find((chat) => chat.id === chat_id), has_more: false,
+    messages: Array.from({ length: chat_id === longChat ? 8 : 1 }, (_, day) => ({
+      id: String(day), chat_id, role: "user", status: "complete", created_at: day + 1,
+      content: chat_id === shortChat ? "One rope." : `Day ${day + 1}\n` +
+        "Walk the ridge, note the weather and pack for the next stop.\n\n".repeat(6),
+    })),
+  });
+  computer.rest["standalone_chat.ui_blocks"] = () => [];
+  computer.rest["standalone_chat.attachments"] = () => ({ attachments: [] });
+  return computer;
+}
 
 async function phonePage(size: { width: number; height: number }): Promise<Page> {
   const context = await browser.newContext({
-    storageState: signedIn, viewport: size, isMobile: true, hasTouch: true, serviceWorkers: "block",
+    viewport: size, isMobile: true, hasTouch: true, serviceWorkers: "block",
   });
-  return context.newPage();
+  const page = await context.newPage();
+  const computer = await olderComputer(page);
+  computer.rest["attachments.upload_start"] = () => ({ upload_id: "photo", chunk_size: 65_536 });
+  computer.rest["attachments.upload_chunk"] = () => ({ received_bytes: PNG.length });
+  computer.rest["attachments.upload_abort"] = () => ({ aborted: true });
+  return page;
 }
 
 const pane = (page: Page) => page.getByTestId("chat-messages");
@@ -127,7 +131,7 @@ const shifts = (page: Page) =>
 for (const size of TOUCH_PHONES) {
   test(`reading back gives the messages the screen at ${size.width}px`, async () => {
     const page = await phonePage(size);
-    const csp = await installLoopbackConnectCspSimulation(page, server.webDir, server.baseUrl);
+    const csp = await installLoopbackConnectCspSimulation(page, server.dir, server.baseUrl);
     await openChat(page);
     for (const look of APPEARANCES) {
       await test.step(`${look.design} ${look.theme}`, async () => {
@@ -258,8 +262,18 @@ test("the keyboard can start and leave reading", async () => {
 });
 
 test("dictation carries on while the owner reads back", async () => {
-  const page = await phonePage(TOUCH_PHONES[0]);
-  const voice = await mockVoice(page);
+  const context = await browser.newContext({ viewport: TOUCH_PHONES[0], isMobile: true, hasTouch: true });
+  const page = await context.newPage();
+  const computer = await olderComputer(page);
+  const voice = Promise.withResolvers<void>();
+  computer.rest["capture.audio_start"] = () => ({ upload_id: "audio", chunk_size: 65_536 });
+  computer.rest["capture.audio_chunk"] = ({ offset, data_base64 }) => ({
+    received_bytes: Number(offset) + Buffer.from(String(data_base64), "base64").length,
+  });
+  computer.rest["capture.audio_finish"] = async () => {
+    await voice.promise;
+    return { transcript: "spoken words", duration_s: 1, people_matches: [] };
+  };
   await openChat(page);
   await box(page).fill("Note:");
   await composer(page).getByRole("button", { name: "Dictate" }).tap();
@@ -271,13 +285,12 @@ test("dictation carries on while the owner reads back", async () => {
   await restore(page).tap();
   await expect(composer(page).getByRole("timer")).not.toHaveText("0:00");
 
-  voice.hold = true;
   await composer(page).getByRole("button", { name: "Stop dictation" }).tap();
   await expect(composer(page).getByRole("button", { name: "Cancel transcription" })).toBeVisible();
   await box(page).blur();
   await readBack(page);
   await expect(restore(page)).toHaveText(/Transcribing.*Show message box/);
-  voice.release();
+  voice.resolve();
   await expect(restore(page).getByText(/Transcribing/)).toBeHidden();
   await restore(page).tap();
   await expect(box(page)).toHaveValue("Note: spoken words");
@@ -285,8 +298,9 @@ test("dictation carries on while the owner reads back", async () => {
 });
 
 test("a computer keeps every control while reading back", async () => {
-  const context = await browser.newContext({ storageState: signedIn, viewport: { width: 1280, height: 800 } });
+  const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
   const page = await context.newPage();
+  await olderComputer(page);
   await openChat(page);
   for (const look of APPEARANCES) {
     await setAppearance(page, look);

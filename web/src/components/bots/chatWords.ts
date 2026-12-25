@@ -1,7 +1,7 @@
 import { formatMoneyE7 } from "../../lib/money";
 import { spanWords } from "../../lib/whatHappened";
 import type { ChatAct, ChatEntry, ChatPlace, EntryOf, Hold, WorkRow } from "./chatTypes";
-import { clockWords, type LineTone } from "./botList";
+import { clockWords } from "./botList";
 
 /* The words and the order of a conversation: no element, no state. */
 
@@ -71,7 +71,7 @@ export function mainRequest(entries: readonly ChatEntry[]): string | null {
   return entries.findLast(isMain)?.id ?? null;
 }
 const isMain = (entry: ChatEntry): entry is EntryOf<"request"> =>
-  entry.kind === "request" && !entry.closed && (entry.request.type === "approval" || entry.request.type === "change");
+  entry.kind === "request" && !entry.closed && (entry.request.type === "need" ? entry.request.approval : entry.request.type === "approval" || entry.request.type === "change");
 
 /** Something in the chat waits for the owner, so Send is a plain button. */
 export function hasOpenRequest(entries: readonly ChatEntry[]): boolean {
@@ -194,11 +194,17 @@ function stateWords(row: WorkRow, bot: string, now: number): RowWords {
     case "waiting":
       return { words: row.step || "Waiting", actions: ["stop"] };
     case "failed":
-      return { words: row.step ? `Failed: ${row.step}` : "Failed", actions: ["retry"] };
+      return {
+        words: row.step ? `Failed: ${row.step}` : "Failed",
+        actions: [...(row.can_retry === false ? [] : ["retry" as const]), ...(row.by_bot ? ["dismiss" as const] : [])],
+      };
     case "needs":
       return { words: row.step ? `Needs you: ${row.step}` : "Needs you", actions: [] };
     case "stopped":
-      return { words: "Stopped", actions: [] };
+      return {
+        words: "Stopped",
+        actions: [...(row.can_retry ? ["retry" as const] : []), ...(row.by_bot ? ["dismiss" as const] : [])],
+      };
     case "not_sent":
       return { words: "Not sent", actions: [] };
     case "done":
@@ -213,28 +219,6 @@ function stateWords(row: WorkRow, bot: string, now: number): RowWords {
   }
 }
 
-const HANDOFF: Record<EntryOf<"handoff">["state"], { words: string; tone: LineTone }> = {
-  waiting: { words: "Waiting", tone: "still" },
-  working: { words: "Working", tone: "working" },
-  needs: { words: "Waiting on you", tone: "needs" },
-  held: { words: "Held", tone: "needs" },
-  review: { words: "In review, waiting on you", tone: "needs" },
-  done: { words: "Finished", tone: "still" },
-  failed: { words: "Failed", tone: "still" },
-  stopped: { words: "Stopped", tone: "still" },
-};
-
-export function handoffWords(entry: EntryOf<"handoff">): { words: string; tone: LineTone; live: boolean } {
-  const { words, tone } = HANDOFF[entry.state];
-  const time = entry.seconds === undefined ? "" : secondsWords(entry.seconds);
-  const line = !time ? words : entry.state === "done" ? `${words} in ${time}` : entry.state === "working" ? `${words}, ${time}` : words;
-  return {
-    words: entry.detail ? `${line}: ${entry.detail}` : line,
-    tone,
-    live: !["done", "failed", "stopped"].includes(entry.state),
-  };
-}
-
 /** Markdown as it sounds: without its marks. Only for a screen reader. */
 const spokenText = (text: string) =>
   text
@@ -244,6 +228,8 @@ const spokenText = (text: string) =>
     .replace(/[*_`|~]/g, "")
     .replace(/\s+/g, " ")
     .trim();
+
+const SPOKEN_END = { done: "finished", failed: "failed", stopped: "was stopped", archived: "was archived", deleted: "was deleted" } as const;
 
 /** A long answer is read in the chat, not announced whole. */
 const SPOKEN_CHARS = 400;
@@ -258,9 +244,9 @@ export function spokenWords(entry: ChatEntry, bot: string): string | null {
         return `${bot}: ${entry.body}`;
       case "request":
         if (entry.closed) return null;
-        return `${bot} needs you: ${requestTitle(entry.request, bot)}`;
+        return entry.request.type === "need" ? requestTitle(entry.request, bot) : `${bot} needs you: ${requestTitle(entry.request, bot)}`;
       case "result":
-        return `${entry.who} finished: ${entry.body}`;
+        return `${entry.who} ${SPOKEN_END[entry.ended]}: ${entry.body}`;
       case "card":
         return `${bot} shows a card.`;
       case "brought":
@@ -282,6 +268,8 @@ export function requestTitle(request: EntryOf<"request">["request"], bot: string
   switch (request.type) {
     case "approval":
       return request.title;
+    case "need":
+      return `${request.bot} needs you: ${request.title}`;
     case "question":
       return request.question;
     case "change":

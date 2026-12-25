@@ -115,6 +115,8 @@ pub enum InboxResult {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum InboxEffect {
     Handled,
+    /// The owner wants to answer this approval (API level 78).
+    Approve(zerohead_core::ApprovalId),
     Calls(Vec<InboxCall>),
 }
 
@@ -261,6 +263,7 @@ pub fn kind_label(kind: InboxItemKind) -> &'static str {
         InboxItemKind::SkillProposal => "Skill proposal",
         InboxItemKind::SpendAnomaly => "Spend spike",
         InboxItemKind::RunLimit => "Run limit",
+        InboxItemKind::BotFile => "Agent file",
     }
 }
 
@@ -674,6 +677,20 @@ impl InboxState {
                         );
                         Some(InboxEffect::Handled)
                     }
+                    InboxItemKind::Approval
+                        if api_level >= crate::handoffs::HANDOFFS_API_LEVEL
+                            && item.approval_id.is_some() =>
+                    {
+                        let id = item.approval_id.clone();
+                        self.latch = Some(key.code);
+                        self.notice = None;
+                        Some(id.map_or(InboxEffect::Handled, InboxEffect::Approve))
+                    }
+                    InboxItemKind::BotFile => {
+                        self.notice =
+                            Some("Open the web app to decide about this agent's file.".into());
+                        Some(InboxEffect::Handled)
+                    }
                     _ => Some(InboxEffect::Handled),
                 }
             }
@@ -727,8 +744,13 @@ impl InboxState {
 const INBOX_TRACKER_FALLBACK: &str = "Open Approvals to review this update.";
 
 enum ResolvedInboxBody {
-    VerifiedTracker { actor: String, body: String },
+    VerifiedTracker {
+        actor: String,
+        body: String,
+    },
     NeutralFallback(&'static str),
+    /// What a bot wants to send, which no tidying may change.
+    AsWritten(String),
     Ordinary(String),
 }
 
@@ -765,6 +787,11 @@ fn resolve_inbox_body(app: &AppState, item: &InboxItem) -> ResolvedInboxBody {
         {
             return ResolvedInboxBody::Ordinary(approval.details.clone());
         }
+        if app.api_level >= crate::handoffs::HANDOFFS_API_LEVEL
+            && let Some(words) = asked_words(app, approval)
+        {
+            return ResolvedInboxBody::AsWritten(words);
+        }
         if approval.kind == zerohead_core::TRACKER_WRITE_KIND {
             if let Some(req) = crate::trackers::tracker_write_from_approval(approval) {
                 let known = app.company_data.known_agents();
@@ -786,6 +813,26 @@ fn resolve_inbox_body(app: &AppState, item: &InboxItem) -> ResolvedInboxBody {
         return ResolvedInboxBody::NeutralFallback(INBOX_TRACKER_FALLBACK);
     }
     ResolvedInboxBody::Ordinary(item.body.clone())
+}
+
+/// What another bot wants, or who asked for the work it is in. `a` shows every word of it.
+fn asked_words(app: &AppState, approval: &zerohead_core::Approval) -> Option<String> {
+    let known = app.company_data.known_agents();
+    let name = crate::trackers::approval_actor_name(approval, &known);
+    if let Some(wants) = crate::handoffs::wants_to_ask(approval) {
+        return Some(match crate::handoffs::question_settled(approval, &name) {
+            Some(settled) => settled,
+            None => format!("{name} {wants}\nPress a to read all of it and answer."),
+        });
+    }
+    let line = crate::handoffs::asked_line(approval, &name)?;
+    Some(
+        if approval.status == zerohead_core::ApprovalStatus::Pending {
+            format!("{line}\nPress a to see exactly what it is and answer.")
+        } else {
+            line
+        },
+    )
 }
 
 pub fn keybar(app: &AppState) -> String {
@@ -815,6 +862,7 @@ pub fn keybar(app: &AppState) -> String {
             let display_body = match resolve_inbox_body(app, item) {
                 ResolvedInboxBody::VerifiedTracker { body, .. } => body,
                 ResolvedInboxBody::NeutralFallback(msg) => msg.to_owned(),
+                ResolvedInboxBody::AsWritten(words) => words,
                 ResolvedInboxBody::Ordinary(raw) => clean_inbox_text(&raw, &names, false),
             };
             if display_body.trim().is_empty() {
@@ -979,6 +1027,7 @@ pub fn render(frame: &mut Frame, area: Rect, app: &AppState, now_ms: i64, palett
         let (tracker_actor, display_body) = match resolve_inbox_body(app, item) {
             ResolvedInboxBody::VerifiedTracker { actor, body } => (Some(actor), body),
             ResolvedInboxBody::NeutralFallback(msg) => (None, msg.to_owned()),
+            ResolvedInboxBody::AsWritten(words) => (None, words),
             ResolvedInboxBody::Ordinary(raw) => (None, clean_inbox_text(&raw, &names, false)),
         };
         right.push(bold(&clean(&display_title), palette));
@@ -1587,6 +1636,7 @@ mod tests {
             approval_id: None,
             connector_id: None,
             proposal_id: None,
+            bot_file_path: None,
             read_at,
             done_at,
             created_at: 1,
@@ -1690,6 +1740,37 @@ mod tests {
         // Enter on it is a no-op: a spend spike has nothing to answer.
         let eff = st.on_key(key(KeyCode::Enter), &c, INBOX_API_LEVEL);
         assert_eq!(eff, Some(InboxEffect::Handled));
+    }
+
+    #[test]
+    fn bot_file_sorts_in_needs_you_and_points_to_web_app_without_inline_answer() {
+        assert_eq!(kind_label(InboxItemKind::BotFile), "Agent file");
+
+        let c = CompanyId::from("c1");
+        let mut st = InboxState::default();
+        let mut bf = item("bf-1", InboxItemKind::BotFile, None, None);
+        bf.source = InboxItemSource::System;
+        bf.bot_file_path = Some("soul.md".into());
+        st.apply(
+            InboxResult::Listed(Ok(InboxListResult {
+                items: vec![item("note-1", InboxItemKind::Note, None, None), bf],
+                unread_count: 2,
+                needs_count: 1,
+            })),
+            Some(&c),
+        );
+
+        let ordered = ordered_items(&st.items);
+        assert_eq!(ordered[0].id.as_str(), "bf-1");
+        assert_eq!(ordered[1].id.as_str(), "note-1");
+
+        let eff = st.on_key(key(KeyCode::Char('a')), &c, INBOX_API_LEVEL);
+        assert_eq!(eff, Some(InboxEffect::Handled));
+        assert!(st.answering.is_none());
+        assert_eq!(
+            st.notice.as_deref(),
+            Some("Open the web app to decide about this agent's file.")
+        );
     }
 
     #[test]
@@ -2158,6 +2239,8 @@ mod tests {
             external: None,
             hire: None,
             delete: None,
+            handoff: None,
+            ask: None,
             created_at: 8_000,
             updated_at: 9_000,
         };
@@ -2177,6 +2260,8 @@ mod tests {
             external: None,
             hire: None,
             delete: None,
+            handoff: None,
+            ask: None,
             created_at: 7_000,
             updated_at: 7_000,
         };

@@ -91,7 +91,7 @@ pub struct ReportReplyPropagation {
     pub copied_comment: TaskComment,
 }
 
-fn clip_chars(text: &str, max: usize) -> String {
+pub(super) fn clip_chars(text: &str, max: usize) -> String {
     if text.chars().count() <= max {
         return text.to_owned();
     }
@@ -106,15 +106,35 @@ fn first_non_empty_line(text: &str) -> Option<&str> {
     text.lines().map(str::trim).find(|line| !line.is_empty())
 }
 
+pub(super) fn bot_file_cause_key(agent_id: &AgentId, path: &str) -> String {
+    format!("bot_file:{agent_id}:{path}")
+}
+
+fn bot_file_path_from_cause_key(cause_key: &str) -> Option<&str> {
+    let rest = cause_key.strip_prefix("bot_file:")?;
+    let (_, path) = rest.rsplit_once(':')?;
+    matches!(path, "soul.md" | "memory.md").then_some(path)
+}
+
 pub(super) fn inbox_item_from_row(row: &Row<'_>) -> rusqlite::Result<InboxItem> {
     let options_raw: String = row.get("options_json")?;
     let options: Vec<String> =
         serde_json::from_str(&options_raw).map_err(|_| bad_value("options_json", &options_raw))?;
+    let kind: InboxItemKind = get_enum(row, "kind")?;
+    let cause_key: Option<String> = row.get("cause_key")?;
+    let bot_file_path = (kind == InboxItemKind::BotFile)
+        .then(|| {
+            cause_key
+                .as_deref()
+                .and_then(bot_file_path_from_cause_key)
+                .map(str::to_owned)
+        })
+        .flatten();
     Ok(InboxItem {
         root_id: get_opt_id(row, "root_id")?,
         root_revision: row.get("root_revision")?,
         id: get_id(row, "id")?,
-        kind: get_enum(row, "kind")?,
+        kind,
         source: get_enum(row, "source")?,
         title: row.get("title")?,
         body: row.get("body")?,
@@ -126,6 +146,7 @@ pub(super) fn inbox_item_from_row(row: &Row<'_>) -> rusqlite::Result<InboxItem> 
         approval_id: get_opt_id(row, "approval_id")?,
         connector_id: get_opt_id(row, "connector_id")?,
         proposal_id: row.get("proposal_id")?,
+        bot_file_path,
         read_at: row.get("read_at")?,
         done_at: row.get("done_at")?,
         created_at: row.get("created_at")?,
@@ -1479,6 +1500,33 @@ pub(super) fn close_approval_inbox(
     close_by_cause(tx, &format!("approval:{approval_id}"), now)
 }
 
+/// Says once that work one bot asked another for from a task takes more than a day.
+pub(super) fn note_late_work(
+    tx: &Transaction<'_>,
+    work: &str,
+    bot: &str,
+    task: &TaskId,
+    now: i64,
+) -> Result<InboxItem> {
+    let number = super::tasks::get_task(tx, task)?.number;
+    upsert_system_item(
+        tx,
+        SystemInboxDraft {
+            cause_key: format!("late_work:{work}"),
+            kind: InboxItemKind::Note,
+            title: format!("Task #{number} of {bot} has not ended after a day"),
+            body: "Another bot waits for it. You can leave it or stop it.".into(),
+            agent_id: None,
+            task_id: Some(task.clone()),
+            run_id: None,
+            routine_id: None,
+            approval_id: None,
+            connector_id: None,
+        },
+        now,
+    )
+}
+
 /// Records an Inbox item when a routine pauses itself (its agent was archived or deleted).
 pub(super) fn record_routine_paused_inbox(
     tx: &Transaction<'_>,
@@ -1529,6 +1577,32 @@ pub(super) fn record_expired_account_inbox(
             kind: InboxItemKind::ExpiredAccount,
             title: format!("{connector_name} expired"),
             body: "Reconnect to restore agent access.".to_owned(),
+            agent_id: None,
+            task_id: None,
+            run_id: None,
+            routine_id: None,
+            approval_id: None,
+            connector_id: Some(connector_id.clone()),
+        },
+        now,
+    )
+}
+
+/// Records an Inbox item when the sign-in to an app ended (`plan/52`). It takes the place of an
+/// expired account's, so signing in again closes it the same way.
+pub(super) fn record_signed_out_inbox(
+    tx: &Transaction<'_>,
+    connector_id: &ConnectorId,
+    connector_name: &str,
+    now: i64,
+) -> Result<InboxItem> {
+    upsert_system_item(
+        tx,
+        SystemInboxDraft {
+            cause_key: format!("expired_account:{connector_id}"),
+            kind: InboxItemKind::ExpiredAccount,
+            title: format!("Sign in to {connector_name} again"),
+            body: "The sign-in ended. No bot can use it until you sign in.".to_owned(),
             agent_id: None,
             task_id: None,
             run_id: None,
@@ -1865,7 +1939,7 @@ impl CompanyDb {
         )?;
         let needs_count: u32 = conn.query_row(
             "SELECT COUNT(*) FROM inbox_items
-             WHERE done_at IS NULL AND kind IN ('question', 'action_needed', 'decision', 'approval', 'team_task', 'skill_proposal','run_limit')",
+             WHERE done_at IS NULL AND kind IN ('question', 'action_needed', 'decision', 'approval', 'team_task', 'skill_proposal', 'run_limit', 'bot_file')",
             [],
             |row| row.get(0),
         )?;
@@ -2011,14 +2085,14 @@ impl CompanyDb {
         } else if let Some(tid) = task_id {
             let mut stmt = tx.prepare(
                 "SELECT * FROM inbox_items
-                  WHERE task_id = ?1 AND (read_at IS NULL OR (done_at IS NULL AND kind NOT IN ('question', 'action_needed', 'decision', 'approval', 'team_task', 'skill_proposal','run_limit')))",
+                  WHERE task_id = ?1 AND (read_at IS NULL OR (done_at IS NULL AND kind NOT IN ('question', 'action_needed', 'decision', 'approval', 'team_task', 'skill_proposal', 'run_limit', 'bot_file')))",
             )?;
             let rows = stmt.query_map([tid.as_str()], inbox_item_from_row)?;
             rows.collect::<rusqlite::Result<_>>()?
         } else if let Some(rid) = run_id {
             let mut stmt = tx.prepare(
                 "SELECT * FROM inbox_items
-                  WHERE run_id = ?1 AND (read_at IS NULL OR (done_at IS NULL AND kind NOT IN ('question', 'action_needed', 'decision', 'approval', 'team_task', 'skill_proposal','run_limit')))",
+                  WHERE run_id = ?1 AND (read_at IS NULL OR (done_at IS NULL AND kind NOT IN ('question', 'action_needed', 'decision', 'approval', 'team_task', 'skill_proposal', 'run_limit', 'bot_file')))",
             )?;
             let rows = stmt.query_map([rid.as_str()], inbox_item_from_row)?;
             rows.collect::<rusqlite::Result<_>>()?
@@ -2091,14 +2165,14 @@ impl CompanyDb {
              SET read_at = COALESCE(read_at, ?1),
                  done_at = COALESCE(done_at, ?1),
                  updated_at = ?1
-              WHERE kind NOT IN ('question', 'action_needed', 'decision', 'approval', 'team_task', 'skill_proposal','run_limit')
+              WHERE kind NOT IN ('question', 'action_needed', 'decision', 'approval', 'team_task', 'skill_proposal', 'run_limit', 'bot_file')
                AND (read_at IS NULL OR done_at IS NULL)",
             [now],
         )?;
         let needs = tx.execute(
             "UPDATE inbox_items
              SET read_at = ?1, updated_at = ?1
-              WHERE kind IN ('question', 'action_needed', 'decision', 'approval', 'team_task', 'skill_proposal','run_limit')
+              WHERE kind IN ('question', 'action_needed', 'decision', 'approval', 'team_task', 'skill_proposal', 'run_limit', 'bot_file')
                AND read_at IS NULL AND done_at IS NULL",
             [now],
         )?;
@@ -2340,6 +2414,22 @@ impl CompanyDb {
 
         if let Some(task_id) = &params.task_id {
             let _ = get_task(&tx, task_id)?;
+        }
+
+        // In work another bot asked for, a manager that is a script is not started by a report, and
+        // one that waits for the answer of a bot with low trust is not given its words.
+        let chain = match &params.run_id {
+            Some(run) => super::guard::chain_of_run(&tx, run)?,
+            None => None,
+        };
+        if chain.is_some()
+            && (super::guard::always_asks(&manager)
+                || super::asks::keeps_words(&tx, &manager.id, chain.as_deref(), Some(&agent.id))?)
+        {
+            let outcome =
+                flag_for_owner_in_tx(&tx, &params, &title, &body, &options, "tool.report_up", now)?;
+            tx.commit()?;
+            return Ok(ReportUpOutcome::ToOwner(Box::new(outcome)));
         }
 
         // One open report per task per employee: replace an older open one aimed at the same manager.
@@ -3064,6 +3154,8 @@ mod tests {
             }),
             hire: None,
             delete: None,
+            handoff: None,
+            ask: None,
             created_at: 102,
             updated_at: 102,
         };
@@ -3112,6 +3204,8 @@ mod tests {
                     paused: Some(false),
                 }),
                 delete: None,
+                handoff: None,
+                ask: None,
                 created_at: 103,
                 updated_at: 103,
             };

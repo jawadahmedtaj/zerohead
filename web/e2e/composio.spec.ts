@@ -19,6 +19,7 @@ import {
   watchPage,
   type Viewport,
   createAgent,
+  onlyCompany,
 } from "./helpers";
 
 // Composio milestones 1–4 end-to-end against a real `zerohead serve` built with
@@ -102,7 +103,7 @@ async function startComposioStandin(): Promise<ComposioStandin> {
 
 async function pairAndCreateCompany(page: Page, server: RunningServer, name: string) {
   await page.goto(`${server.baseUrl}/pair#code=${server.pairingCode}`);
-  await expect(page.getByText("Create your first company")).toBeVisible();
+  await onlyCompany(page);
   await page.getByLabel("Company name").fill(name);
   await page.getByRole("button", { name: "Create company" }).click();
   await expect(page.getByRole("heading", { level: 1, name: "All quiet." })).toBeVisible();
@@ -197,19 +198,22 @@ test("Composio key, Connect Link, tool picker, approval-gated execution, version
     await noSecretInPage(page);
     await assertScreenLayout(page, "composio-settings", vp);
 
-    // 2. Connectors → Add connector → Connect Gmail via Connect Link.
+    // 2. Connectors → Gmail → Continue → its sign-in page, as a link in a window of its own.
     await openSection(page, vp.isPhone, "Connectors");
-    await page.getByRole("button", { name: "Add connector" }).first().click();
+    await page.getByRole("button", { name: "Gmail", exact: true }).click();
     const sheet = page.getByRole("dialog");
+    await sheet.getByRole("button", { name: "Continue" }).click();
     const [popup] = await Promise.all([
       context.waitForEvent("page"),
-      sheet.getByRole("button", { name: "Connect Gmail" }).click(),
+      sheet.getByRole("link", { name: "Sign in to Gmail" }).click(),
     ]);
     // Complete Connect Link sign-in in the new tab (stand-in marks connected account ACTIVE).
     await popup.waitForLoadState();
     await popup.close();
 
-    // Back in zerohead: Gmail detail page moves to Connected via background poll.
+    // Back in zerohead: the dialog says so by itself, and leads to Gmail's page.
+    await expect(sheet.getByRole("heading", { name: "Gmail is connected" })).toBeVisible({ timeout: 15_000 });
+    await sheet.getByRole("link", { name: "Change this" }).click();
     await expect(page.getByRole("heading", { level: 1, name: "Gmail" })).toBeVisible();
     await expect(page.getByTestId("composio-account-status")).toHaveText("Connected", {
       timeout: 15_000,
@@ -324,6 +328,7 @@ test("Composio key, Connect Link, tool picker, approval-gated execution, version
     });
     expect(addAcctRes.ok).toBe(true);
     await openSection(page, vp.isPhone, "Connectors");
+    await page.getByText("Advanced", { exact: true }).click();
     await page.getByRole("button", { name: "Import from Composio" }).click();
     await expect(page.getByText(/Imported 1: Slack\./)).toBeVisible({ timeout: 15_000 });
     await page.getByRole("link", { name: "Slack" }).click();

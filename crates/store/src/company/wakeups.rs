@@ -48,7 +48,7 @@ pub(super) fn insert(
         let (chat, id, generation, ended): (bool, Option<String>, Option<i64>, bool) = conn
             .query_row(
                 "SELECT t.kind='chat',t.origin_chat_id,t.origin_chat_generation,
-                     coalesce(t.origin_chat_epoch!=c.epoch,0)
+                     coalesce(t.origin_chat_epoch=0 OR t.origin_chat_epoch!=c.epoch,0)
                  FROM tasks t LEFT JOIN bot_chats c ON c.task_id=t.origin_chat_id WHERE t.id=?",
                 [t.as_str()],
                 |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
@@ -66,8 +66,8 @@ pub(super) fn insert(
             purpose = "summary";
         }
         if ended {
-            // The owner stopped the conversation this task came from. Another task closing does
-            // not start it again. A new instruction does.
+            // The owner stopped the conversation this task came from, or its work. Another task
+            // closing does not start it again. A new instruction does.
             if matches!(reason, WakeReason::Unblocked | WakeReason::ChildrenDone) {
                 return nobody();
             }
@@ -103,6 +103,7 @@ pub(super) fn insert(
             line.chat = id;
             line.generation = generation;
         }
+        line.chain = super::guard::chain_of_input(conn, t, reason, line.chain)?;
     }
     let owner = matches!(input.start, Start::Message(_) | Start::Again(..));
     let origin = match input.kind {
@@ -221,6 +222,7 @@ pub(super) fn claim_inputs(
     wake: &str,
     head_root: &str,
     bounded: bool,
+    final_answer: bool,
     attempts: &str,
 ) -> Result<String> {
     tx.execute(
@@ -229,13 +231,14 @@ pub(super) fn claim_inputs(
          WHERE w.id=?1 AND c.wakeup_id=w.id AND c.state='pending' AND c.root_id=r.id
            AND c.chain_id IS h.chain_id AND c.origin_chat_id IS h.origin_chat_id
            AND c.origin_chat_generation IS h.origin_chat_generation AND c.purpose=h.purpose
-           AND (c.id=h.id OR (r.bounded=?3 AND r.held=0 AND (
+           AND (c.id=h.id OR (?4 AND c.root_id=h.root_id AND c.source_kind='entry')
+                OR (r.bounded=?3 AND r.held=0 AND (
                 r.bounded=0 OR (r.used<r.allowed-1 AND (
                     (h.origin='owner' AND c.origin='owner') OR
                     (h.origin!='owner' AND c.origin!='owner' AND c.root_id=h.root_id)
                 ))
            )))",
-        params![wake, attempts, bounded],
+        params![wake, attempts, bounded, final_answer],
     )?;
     // A bounded owner's newest message pays for the group. Ordinary inputs
     // share one launch, but none of their roots gets a free run.
@@ -289,7 +292,7 @@ pub(super) fn split(db: &Connection, w: &zerohead_core::Wakeup, now: i64) -> Res
 }
 
 pub(super) fn retry(db: &Connection, run: &RunId, now: i64) -> Result<bool> {
-    if super::bot_chats::was_left_behind(db, run)? {
+    if super::bot_chats::was_left_behind(db, run)? || super::handoffs::has_handed_off(db, run)? {
         return Ok(false);
     }
     let Some(w) = db

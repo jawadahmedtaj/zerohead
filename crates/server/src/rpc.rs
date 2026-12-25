@@ -231,6 +231,7 @@ pub(crate) fn dispatch(
         "usage.clear" => call(raw, |p| crate::governance::usage_clear(state, p)),
         "approvals.list" => call(raw, |p| crate::governance::approvals_list(state, p)),
         "approvals.get" => call(raw, |p| crate::governance::approvals_get(state, p)),
+        "approvals.payload" => call(raw, |p| crate::governance::approvals_payload(state, p)),
         // approvals.decide and trackers.* can await provider I/O and run in ws::handle.
         "connectors.presets" => call(raw, |_: Empty| crate::connectors::presets()),
         "connectors.list" => call(raw, |p| crate::connectors::list(state, p)),
@@ -252,7 +253,6 @@ pub(crate) fn dispatch(
                 crate::connectors::set_credential(state, p, credential)
             })
         }
-        "connectors.delete" => call(raw, |p| crate::connectors::delete(state, p)),
         "connectors.set_tool_approval" => {
             call(raw, |p| crate::connectors::set_tool_approval(state, p))
         }
@@ -338,6 +338,21 @@ pub(crate) fn dispatch(
         "bot_chats.restore" => call(raw, |p| crate::bot_chats::restore(state, p)),
         "bot_chats.delete" => call(raw, |p| crate::bot_chats::delete(state, p)),
         "bot_chats.bring" => call(raw, |p| crate::bot_chats::bring(state, p, remote)),
+        "bot_chats.stop_work" => call(raw, |p| crate::bot_chats::stop_work(state, p)),
+        "bot_chats.retry_work" => call(raw, |p| crate::bot_chats::retry_work(state, p)),
+        "bot_chats.dismiss_result" => call(raw, |p| crate::bot_chats::dismiss_result(state, p)),
+        "bot_chats.continue_as_work" => call(raw, |p| crate::bot_chats::continue_as_work(state, p)),
+        "bot_chats.options" => call(raw, |p| crate::bot_chats::options(state, p)),
+        "bot_chats.make_task" => call(raw, |p| crate::bot_chats::make_task(state, p)),
+        "bot_chats.live" => call(raw, |p| Ok(state.engine.live_reply(&p)?)),
+        "bot_chats.clear" => call(raw, |p| crate::bot_chats::clear(state, p)),
+        "bot_chats.looking" => call(raw, |p| crate::bot_chats::looking(state, device, p)),
+        "handoffs.settings" => call(raw, |p| crate::handoffs::settings(state, p)),
+        "handoffs.configure" => call(raw, |p| crate::handoffs::configure(state, p)),
+        "handoffs.revoke" => call(raw, |p| crate::handoffs::revoke(state, p)),
+        "handoffs.decide" => call(raw, |p| crate::handoffs::decide(state, p)),
+        "handoffs.get" => call(raw, |p| crate::handoffs::get(state, p, remote)),
+        "handoffs.stop" => call(raw, |p| crate::handoffs::stop(state, p)),
         "bot_files.get" => call(raw, |p| crate::bot_files::get(state, p)),
         "bot_files.resolve" => call(raw, |p| crate::bot_files::resolve(state, p)),
         "bot_files.set_access" => call(raw, |p| crate::bot_files::set_access(state, p)),
@@ -1181,7 +1196,8 @@ fn harnesses_list(state: &AppState) -> Outcome<HarnessesResult> {
 }
 
 // `harness.check` and `harness.connect` run a program for a moment, so they are answered on a
-// task of their own (`ws.rs`), like `connectors.test`, and are not dispatched here.
+// task of their own (`ws.rs`), like `connectors.test` and `connectors.delete`, and are not
+// dispatched here.
 
 fn harness_disconnect(state: &AppState, p: HarnessParams) -> Outcome<HarnessResult> {
     let (harness, notice) = state.harnesses.disconnect(p.harness)?;

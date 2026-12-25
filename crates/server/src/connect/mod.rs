@@ -287,6 +287,24 @@ impl Connect {
         Ok(hook.url().to_owned())
     }
 
+    /// Says that the browser that comes back with this state is this computer's
+    /// (`connect/PROTOCOL.md` §14.2). The address to send it back to.
+    pub(crate) async fn open_app_sign_in(&self, state_hash: &str) -> Result<String, String> {
+        let active = self.lock().active.clone().ok_or("not linked")?;
+        zerohead_link::open_app_sign_in(&active.cfg, &active.computer, state_hash)
+            .await
+            .map_err(|error| error.to_string())
+    }
+
+    /// Where Connect takes a browser back, when this computer is linked.
+    pub(crate) fn app_return_url(&self) -> Option<String> {
+        let service = self.lock().service_url.clone()?;
+        Some(format!(
+            "{}/app-sign-in/return",
+            service.trim_end_matches('/')
+        ))
+    }
+
     /// Removes this computer's hook address and every event still queued for it.
     pub(crate) async fn delete_hook(&self) -> Result<bool, String> {
         let active = self.lock().active.clone().ok_or("not linked")?;
@@ -645,6 +663,19 @@ async fn start(state: &AppState, link: stored::StoredLink) -> Result<Running, St
     // handled for good (`crate::triggers`).
     let hooks = tokio::spawn(async move {
         while let Some(delivery) = hooks.recv().await {
+            // What the service received itself, and no webhook could be taken for.
+            if let Some(kind) = &delivery.kind {
+                if kind == zerohead_link::APP_SIGN_IN_KIND {
+                    // One nobody waits for (it is late, or this server was restarted) is over.
+                    crate::app_sign_in::answer(
+                        &hook_state,
+                        &String::from_utf8_lossy(&delivery.body),
+                        crate::app_sign_in::Way::Connect,
+                    );
+                }
+                delivery.ack();
+                continue;
+            }
             if crate::chat::maybe_handle_whatsapp_hook(
                 &hook_state,
                 delivery.received_at_ms,

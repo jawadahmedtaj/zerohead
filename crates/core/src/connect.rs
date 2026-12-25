@@ -185,7 +185,20 @@ use crate::ids::{AttachmentId, DeviceId, RemoteId, StandaloneChatId, StandaloneC
 /// runs that are going.
 /// 74: read-only company memory graph (`memory.graph`) returning safe page metadata and resolved
 /// links between memory pages, notes and people.
-pub const API_LEVEL: u32 = 74;
+/// 75: a bot starts threads and work from a chat (`plan/51` §4.2). `BotEntry.work`,
+/// `BotThread.work`, `bot_chats.stop_work`, `retry_work`, `dismiss_result`, `continue_as_work` and
+/// `looking`, and `result_id` of `bot_chats.bring`.
+/// 76: signing in to an app from zerohead (`app_sign_in.*`, `app_sign_in.changed`, `sign_in` on a
+/// connector; `plan/52`).
+/// 77: per-chat tools, Answer only, live text, clear, make_task and old chat starts.
+/// 78: bots that ask each other (`plan/51` §5). `handoffs.*`, `handoffs.settings_changed`,
+/// `BotEntry.handoff`, and approvals of kind `ask_bot` with `ask`, which only `handoffs.decide`
+/// answers.
+pub const API_LEVEL: u32 = 78;
+pub const HANDOFFS_API_LEVEL: u32 = 78;
+pub const CHAT_PARITY_API_LEVEL: u32 = 77;
+pub const CHAT_WORK_API_LEVEL: u32 = 75;
+pub const APP_SIGN_IN_API_LEVEL: u32 = 76;
 pub const MEMORY_GRAPH_API_LEVEL: u32 = 74;
 pub const BOT_CHATS_API_LEVEL: u32 = 73;
 pub const BOT_FILES_API_LEVEL: u32 = 72;

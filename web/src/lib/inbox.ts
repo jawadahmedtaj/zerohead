@@ -1,6 +1,7 @@
 // Pure helpers for the owner's Inbox (`plan/29`): grouping into Needs you / To read / Earlier,
 // plain-English labels, links to targets, and summary sentence.
 import type { BrowserSessionSummary, InboxItem, InboxItemKind } from "../api/types";
+import { agentFileHref } from "./botFiles";
 
 export function needsAnswer(kind: InboxItemKind): boolean {
   return (
@@ -10,7 +11,8 @@ export function needsAnswer(kind: InboxItemKind): boolean {
     kind === "approval" ||
     kind === "run_limit" ||
     kind === "team_task" ||
-    kind === "skill_proposal"
+    kind === "skill_proposal" ||
+    kind === "bot_file"
   );
 }
 
@@ -30,6 +32,7 @@ export const INBOX_KIND_LABEL: Record<InboxItemKind, string> = {
   skill_proposal: "Skill proposal",
   spend_anomaly: "Spend spike",
   run_limit: "Run limit",
+  bot_file: "Agent file",
 };
 
 export const INBOX_KIND_FILTER_OPTIONS = Object.entries(INBOX_KIND_LABEL) as [InboxItemKind, string][];
@@ -60,7 +63,8 @@ export function partitionInbox(items: readonly InboxItem[]): InboxSections {
 /** Where opening an Inbox item navigates, if it points to another screen. */
 export function inboxTargetLink(
   item: InboxItem,
-  chatThreads?: ReadonlyMap<string, string>,
+  /** The address of the chat a task is, or null for work (`useChatPaths`). */
+  chatPath?: (taskId: string, about: InboxItem) => string | null,
   /** Its proposal waits in the agent's own memory, not in the company's. */
   inOwnMemory?: boolean,
   browserSession?: BrowserSessionSummary | null,
@@ -97,15 +101,16 @@ export function inboxTargetLink(
     return { to: "/memory/proposals", label: "Review in Proposals" };
   }
   if (item.task_id) {
-    const chatAgentId = chatThreads?.get(item.task_id);
-    if (chatAgentId) {
-      return { to: `/assistants/${chatAgentId}/${item.task_id}`, label: "Open chat" };
-    }
+    const chat = chatPath?.(item.task_id, item);
+    if (chat) return { to: chat, label: "Open chat" };
     return { to: `/tasks/${item.task_id}`, label: "Open task" };
   }
   if (item.run_id) return { to: `/runs/${item.run_id}`, label: "Open run" };
   if (item.routine_id) return { to: `/routines/${item.routine_id}`, label: "Open routine" };
   if (item.connector_id) return { to: `/connectors/${item.connector_id}`, label: "Open connector" };
+  if (item.kind === "bot_file" && item.agent_id) {
+    return { to: agentFileHref(item.agent_id, item.bot_file_path), label: "Look at it" };
+  }
   if (item.kind === "spend_anomaly") return { to: "/budgets/costs", label: "Open spending" };
   return null;
 }

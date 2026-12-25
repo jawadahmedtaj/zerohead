@@ -5,7 +5,7 @@ import { Link } from "react-router";
 import { queryKeys } from "../api/events";
 import { useAgents } from "../api/hooks";
 import { useApi } from "../api/provider";
-import { hasAudioAttachments, hasMediaLibrary } from "../api/serverInfo";
+import { hasAudioAttachments, hasBotChats, hasChatParity, hasMediaLibrary } from "../api/serverInfo";
 import type { AttachmentsListCompanyParams, MediaLibraryItem, MediaSourceKind } from "../api/types";
 import { useMediaInView } from "../components/attachments/AttachmentGallery";
 import { AttachmentLightbox } from "../components/attachments/AttachmentLightbox";
@@ -28,7 +28,7 @@ function scopeFor(item: MediaLibraryItem, companyId: string): AttachmentScope {
 
 function sourceLabel(item: MediaLibraryItem) {
   if (item.source_kind === "standalone_chat") return item.chat_title || "Chat";
-  if (item.source_kind === "assistant") return item.task_title || "Assistants";
+  if (item.source_kind === "assistant") return item.task_title || "Chat";
   return [item.task_number != null && `#${item.task_number}`, item.task_title].filter(Boolean).join(" ") || "Task";
 }
 
@@ -40,7 +40,7 @@ function MediaTile({ item, companyId, onOpen }: {
   const { attachment, agent_name, source_kind } = item;
   const { title, kind, created_at, caption } = attachment;
   const scope = scopeFor(item, companyId);
-  const { hosted, isRemote } = useApi();
+  const { hosted, isRemote, connection } = useApi();
   const [ref, visible] = useMediaInView(hosted || isRemote || kind === "audio");
   const [downloading, setDownloading] = useState(false);
   const download = useRef<HTMLAnchorElement>(null);
@@ -98,7 +98,7 @@ function MediaTile({ item, companyId, onOpen }: {
       </div>
       <h2>{title}</h2>
       {caption && <p className="media-caption">{caption}</p>}
-      <Link className="media-source" to={mediaSourceRoute(item)}>{sourceLabel(item)}</Link>
+      <Link className="media-source" to={mediaSourceRoute(item, connection.server)}>{sourceLabel(item)}</Link>
       <p>
         {uploader} · <time dateTime={new Date(created_at).toISOString()} title={formatTimestamp(created_at)}>
           {formatRelativeTime(created_at)}
@@ -192,8 +192,8 @@ function Library({ companyId }: { companyId: string }) {
           onChange={(e) => setSource(e.target.value as MediaSourceKind | "")}>
           <option value="">All sources</option>
           <option value="task">Tasks</option>
-          <option value="assistant">Assistants</option>
-          <option value="standalone_chat">Chat</option>
+          <option value="assistant">{hasBotChats(connection.server) ? "Chats with bots" : "Assistants"}</option>
+          <option value="standalone_chat">{hasChatParity(connection.server) ? "Old chats" : "Chat"}</option>
         </select>
         <select aria-label="Uploader" value={uploader} onChange={(e) => setUploader(e.target.value)}>
           <option value="">Anyone</option>
@@ -239,7 +239,7 @@ function Library({ companyId }: { companyId: string }) {
           onIndexChange={(next) => setOpenId(previews[next]!.attachment.id)}
           onClose={() => setOpenId(null)}
           actions={<>
-            <Link className="attachment-btn" to={mediaSourceRoute(current)} onClick={() => setOpenId(null)}>
+            <Link className="attachment-btn" to={mediaSourceRoute(current, connection.server)} onClick={() => setOpenId(null)}>
               {sourceLabel(current)}
             </Link>
             <DeleteAttachment key={current.attachment.id} attachment={current.attachment} scope={scopeFor(current, companyId)} />

@@ -517,14 +517,35 @@ fn render_detail(
         .collect();
     for approval in &pending {
         let name = crate::trackers::approval_actor_name(approval, &app.company_data.known_agents());
+        let asks_each_other = app.api_level >= crate::handoffs::HANDOFFS_API_LEVEL;
+        let wants = asks_each_other
+            .then(|| crate::handoffs::wants_to_ask(approval))
+            .flatten();
+        let asker = name.clone();
         lines.push(Line::from(vec![
             Span::styled(name, amber(palette).add_modifier(Modifier::BOLD)),
             Span::styled(
-                format!(" asks: {}", as_sentence(&approval.title)),
+                wants.as_ref().map_or_else(
+                    || format!(" asks: {}", as_sentence(&approval.title)),
+                    |wants| format!(" {wants}"),
+                ),
                 amber(palette),
             ),
         ]));
-        lines.push(styled("a Approve    l Look first", muted(palette)));
+        if let Some(line) = asks_each_other
+            .then(|| crate::handoffs::asked_line(approval, &asker))
+            .flatten()
+        {
+            lines.push(styled(line, muted(palette)));
+        }
+        lines.push(styled(
+            if wants.is_some() {
+                "a Answer    l Look first"
+            } else {
+                "a Approve    l Look first"
+            },
+            muted(palette),
+        ));
     }
     if let Some(blocks) = app.browse.ui_blocks.get(task_id.as_str())
         && !blocks.is_empty()

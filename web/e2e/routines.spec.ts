@@ -12,6 +12,7 @@ import {
   saveScreenshot,
   watchPage,
   type Viewport,
+  onlyCompany,
 } from "./helpers";
 
 // Routines (`plan/20`) in a real browser against the real server and the fake agent: More →
@@ -58,7 +59,7 @@ for (const vp of VIEWPORTS) {
       watch.setAllowedHost(new URL(server.baseUrl).host);
 
       await page.goto(`${server.baseUrl}/pair#code=${server.pairingCode}`);
-      await expect(page.getByText("Create your first company")).toBeVisible();
+      await onlyCompany(page);
       await page.getByLabel("Company name").fill("Acme");
       await page.getByRole("button", { name: "Create company" }).click();
       await expect(page.getByRole("heading", { level: 1, name: "All quiet." })).toBeVisible();

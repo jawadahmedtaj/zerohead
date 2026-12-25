@@ -652,6 +652,23 @@ impl CompanyDb {
                 json!({"run_id": run_id, "ok": true, "error": null}),
                 now,
             )?;
+            if let Some(caller) = actor.agent_id() {
+                let agent = (before_root.assignee_agent_id != after_root.assignee_agent_id)
+                    .then_some(after_root.assignee_agent_id.as_ref());
+                let team = (before_root.assignee_team_id != after_root.assignee_team_id)
+                    .then_some(after_root.asked_agent_id.as_ref());
+                for to in agent.into_iter().chain(team).flatten() {
+                    super::asks::check_given(&tx, run_id, caller, to)?;
+                }
+            }
+            // Asking somebody for work, whichever tool it is done with.
+            if before_root.assignee_agent_id != after_root.assignee_agent_id
+                || before_root.assignee_team_id != after_root.assignee_team_id
+                || before_root.title != after_root.title
+                || before_root.description != after_root.description
+            {
+                super::guard::asked_by_run(&tx, run_id, id)?;
+            }
             conversations::hold_tracker_edits(&tx, run_id, id)?;
             for (_, subtask) in &cascaded_pairs {
                 conversations::hold_tracker_edits(&tx, run_id, &subtask.id)?;
@@ -659,6 +676,9 @@ impl CompanyDb {
         }
 
         let run = tool_run.map(|(_, r)| r);
+        if before_root.parent_task_id != after_root.parent_task_id {
+            super::guard::take_from_parent(&tx, id)?;
+        }
         if root_needs_update {
             let start = match (run, actor) {
                 (Some(r), _) => Start::Run(r),
@@ -708,6 +728,7 @@ impl CompanyDb {
                 && before_root.status.is_closed()
                 && !after_root.status.is_closed()
                 && let Some(agent) = &after_root.assignee_agent_id
+                && !super::handoffs::is_settled(&tx, id, agent)?
             {
                 insert_wakeup(
                     &tx,
@@ -721,6 +742,10 @@ impl CompanyDb {
         }
 
         emit_closure_wakeups_batch(&tx, &newly_closed, actor, run, now)?;
+        // After the inputs of this change, because work that waits for a run is not over.
+        if before_root.status.is_closed() && !after_root.status.is_closed() {
+            super::handoffs::opened_again(&tx, id, now)?;
+        }
 
         if root_needs_update {
             super::inbox::sync_task_inbox(&tx, Some(&before_root), &after_root, actor, now)?;
@@ -740,6 +765,10 @@ impl CompanyDb {
         }
         for (desc_before, desc_after) in &cascaded_pairs {
             super::inbox::sync_task_inbox(&tx, Some(desc_before), desc_after, actor, now)?;
+        }
+        super::handoffs::settle(&tx, id, now)?;
+        for (_, subtask) in &cascaded_pairs {
+            super::handoffs::settle(&tx, &subtask.id, now)?;
         }
 
         tx.commit()?;
@@ -784,6 +813,9 @@ impl CompanyDb {
         let mut conn = self.conn();
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let result = Self::auto_done_in(&tx, run)?;
+        if let Some((task, _)) = &result {
+            super::handoffs::settle(&tx, &task.id, now_ms())?;
+        }
         tx.commit()?;
         Ok(result)
     }
@@ -804,7 +836,8 @@ impl CompanyDb {
         }
         let nothing_pending = tx
             .query_row(
-                "SELECT 1 FROM tasks t
+                &format!(
+                    "SELECT 1 FROM tasks t
                  WHERE t.id = ?1 AND t.assignee_agent_id = ?2
                    AND t.kind NOT IN ('chat', 'personal')
                    AND t.status IN ('backlog', 'todo', 'in_progress')
@@ -818,7 +851,9 @@ impl CompanyDb {
                        JOIN tasks o ON o.id = b.blocked_by_task_id
                        WHERE b.task_id = t.id AND o.status NOT IN ('done', 'cancelled'))
                    AND NOT EXISTS (SELECT 1 FROM tasks c
-                       WHERE c.parent_task_id = t.id AND c.status NOT IN ('done', 'cancelled'))
+                       WHERE c.parent_task_id = t.id AND c.status NOT IN ('done', 'cancelled')
+                         AND NOT {})
+                   AND NOT {}
                    AND NOT EXISTS (SELECT 1 FROM wakeups w
                        WHERE w.agent_id = ?2 AND w.task_id = t.id
                          AND w.status IN ('pending', 'claimed'))
@@ -829,6 +864,9 @@ impl CompanyDb {
                    AND NOT EXISTS (SELECT 1 FROM runs r
                        WHERE r.task_id = t.id AND r.id != ?5
                          AND (r.created_at >= ?4 OR r.finished_at IS NULL))",
+                    super::asks::part_is_over("c.id"),
+                    super::asks::has_untold("t")
+                ),
                 params![
                     task_id.as_str(),
                     run.agent_id.as_str(),
@@ -1060,6 +1098,9 @@ impl CompanyDb {
             && let Some(agent) = &task.assignee_agent_id
             && actor.agent_id() != Some(agent)
         {
+            if let Some(run) = tool_run {
+                super::asks::check_program(&tx, run, agent, Some(task_id))?;
+            }
             let mut request = None;
             let start = match (tool_run, block, actor) {
                 (Some(r), _, _) => Start::Run(r),
@@ -1086,6 +1127,10 @@ impl CompanyDb {
         } else {
             super::inbox::handle_report_task_comment(&tx, task_id, actor, body, comment.created_at)?
         };
+        // The answer to a report is also a comment on the task the report was about.
+        if let (Some(run), Some(reply)) = (tool_run, &propagated) {
+            super::guard::hold_tracker_edits(&tx, run, &reply.source_task.id)?;
+        }
         tx.commit()?;
         Ok((comment, propagated, attachments))
     }
@@ -1200,7 +1245,7 @@ pub(super) fn insert_task_bundle(
     )
 }
 
-fn insert_task_bundle_with_uploads(
+pub(super) fn insert_task_bundle_with_uploads(
     tx: &Transaction<'_>,
     new: &NewTask,
     tool_run: Option<&RunId>,
@@ -1219,6 +1264,11 @@ fn insert_task_bundle_with_uploads(
         Some(team) => super::teams::agent_to_ask(tx, team)?,
         None => None,
     };
+    if let (Some(run), Some(caller)) = (tool_run, new.created_by.agent_id()) {
+        for to in new.assignee_agent_id.iter().chain(&asked) {
+            super::asks::check_given(tx, run, caller, to)?;
+        }
+    }
     let effective_project_id = match &new.project_id {
         Some(id) => Some(id.clone()),
         None if new.inherit_default_project => {
@@ -1333,7 +1383,7 @@ pub(super) fn update_task_inner(
     update_task_inner_at(tx, id, patch, now_ms(), &Actor::System)
 }
 
-fn check_tool_project(
+pub(super) fn check_tool_project(
     conn: &Connection,
     caller: &AgentId,
     assignee: Option<&AgentId>,
@@ -1763,6 +1813,7 @@ fn emit_closure_wakeups_batch(
         };
         for (row, source) in unblocked {
             if let Some((dep_id, target_agent)) = row.target_agent()
+                && !super::asks::answers(tx, &source, &dep_id)?
                 && woken_dependents.insert(dep_id.clone())
                 && actor.agent_id() != Some(&target_agent)
             {
@@ -1792,12 +1843,13 @@ fn emit_closure_wakeups_batch(
         let Some(parent_id) = &after.parent_task_id else {
             continue;
         };
-        if !seen_parents.insert(parent_id) {
+        if super::asks::answers(tx, &after.id, parent_id)? || !seen_parents.insert(parent_id) {
             continue;
         }
         let parent: Option<WakeTargetRow> = tx
             .query_row(
-                "SELECT p.id, p.assignee_agent_id, p.assignee_team_id, p.asked_agent_id
+                &format!(
+                    "SELECT p.id, p.assignee_agent_id, p.assignee_team_id, p.asked_agent_id
                  FROM tasks p
                  WHERE p.id = ?1
                    AND p.kind NOT IN ('chat', 'personal')
@@ -1806,7 +1858,10 @@ fn emit_closure_wakeups_batch(
                        SELECT 1 FROM tasks c
                        WHERE c.parent_task_id = p.id
                          AND c.status NOT IN ('done', 'cancelled')
+                         AND NOT {}
                    )",
+                    super::asks::part_is_over("c.id")
+                ),
                 [parent_id.as_str()],
                 WakeTargetRow::from_row,
             )

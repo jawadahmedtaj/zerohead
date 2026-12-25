@@ -136,6 +136,8 @@ pub enum Fix {
     AgentTools,
     OpenRouter,
     PerHour,
+    /// Who may ask whom, where the owner paused it.
+    Handoffs,
 }
 
 impl Fix {
@@ -149,6 +151,7 @@ impl Fix {
             Self::AgentTools => "Open Agent tools",
             Self::OpenRouter => "Set it up",
             Self::PerHour => "Change the limit",
+            Self::Handoffs => "Open the setting",
         }
     }
 }

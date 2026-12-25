@@ -40,6 +40,8 @@ pub enum RunPolicy {
     /// Standalone Chat / Answer-only lock: matches the existing chat restrictions while allowing
     /// the adapter's configured read-only memory endpoint (if any) and conversation resume.
     AnswerOnly,
+    /// A bot conversation can also read the files on the admitted messages.
+    BotAnswerOnly,
     /// Tool-free summary run: the model cannot run commands, read or write user files, search the
     /// web, or call any server; no resumed session; fresh empty working folder; stream guard kills
     /// and fails the run if any tool event appears. Fails closed with
@@ -47,11 +49,24 @@ pub enum RunPolicy {
     Summary,
 }
 
+impl RunPolicy {
+    pub(crate) fn answer_only(self) -> bool {
+        matches!(self, Self::AnswerOnly | Self::BotAnswerOnly)
+    }
+
+    pub(crate) fn chat_tools(self) -> impl Iterator<Item = &'static str> {
+        crate::CHAT_MEMORY_TOOLS
+            .into_iter()
+            .chain((self == Self::BotAnswerOnly).then_some("message_file"))
+    }
+}
+
 impl fmt::Display for RunPolicy {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
             Self::Normal => "normal",
             Self::AnswerOnly => "answer-only",
+            Self::BotAnswerOnly => "bot-answer-only",
             Self::Summary => "summary",
         })
     }
@@ -136,7 +151,7 @@ pub fn policy_support(adapter: AdapterKind, policy: RunPolicy) -> Result<(), Run
                 reason: unsupported_reason(adapter, policy),
             }),
         },
-        RunPolicy::Summary => match adapter {
+        RunPolicy::BotAnswerOnly | RunPolicy::Summary => match adapter {
             AdapterKind::ClaudeCode
             | AdapterKind::Codex
             | AdapterKind::Opencode
@@ -177,6 +192,10 @@ fn unsupported_reason(adapter: AdapterKind, policy: RunPolicy) -> String {
         (AdapterKind::Process, RunPolicy::AnswerOnly) => {
             "This custom program controls its own actions and can't run in answer-only mode.".into()
         }
+        (_, RunPolicy::BotAnswerOnly) => format!(
+            "Choose Claude Code, Codex, OpenCode or Pi for Answer only. {} cannot keep other tools off.",
+            adapter_label(adapter)
+        ),
         (_, RunPolicy::Summary) => summary_unsupported_message(adapter),
         _ => format!("{} can't run in this mode.", adapter_label(adapter)),
     }
@@ -1095,6 +1114,12 @@ mod tests {
             }
 
             let summary = policy_support(adapter, RunPolicy::Summary);
+            let bot = policy_support(adapter, RunPolicy::BotAnswerOnly);
+            assert_eq!(bot.is_ok(), summary.is_ok());
+            if let Err(RunnerError::PolicyUnsupported { reason, .. }) = bot {
+                assert_plain_english(&reason);
+                assert!(reason.contains("Choose Claude Code"));
+            }
             if matches!(
                 adapter,
                 AdapterKind::ClaudeCode
@@ -2500,6 +2525,7 @@ printf '%s\n' '{{"type":"step_finish","part":{{"tokens":{{"input":1,"output":1}}
             ),
             [
                 "exec",
+                "--ignore-user-config",
                 "--json",
                 "--color",
                 "never",

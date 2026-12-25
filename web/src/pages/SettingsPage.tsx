@@ -7,9 +7,11 @@ import {
   Laptop,
   SlidersHorizontal,
 } from "lucide-react";
-import { useCompanies } from "../api/hooks";
+import { useCompanies, useStandaloneChats } from "../api/hooks";
 import { useApi } from "../api/provider";
 import {
+  hasBotChats,
+  hasChatParity,
   hasAllConnectors,
   hasComposio,
   hasComposioDirect,
@@ -62,6 +64,7 @@ import { VoiceCard } from "./settings/VoiceCard";
 import { BrowserCard } from "./settings/BrowserCard";
 import { OperatorCard } from "./settings/OperatorCard";
 import { TrackersCard } from "./settings/TrackersCard";
+import { CompanyHandoffsCard } from "./settings/HandoffsCard";
 import { AgentToolsSummaryCard } from "./settings/AgentToolsSummaryCard";
 import {
   ConnectionCard,
@@ -238,7 +241,8 @@ export function SettingsPage({ section: propSection }: SettingsPageProps = {}) {
           <div ref={contentRef} className="settings-content">
             {activeSection === "general" ? (
               <div className="settings-cards">
-                <ThemeCard />
+                <ThemeCard views={hasBotChats(connection.server) && Boolean(activeCompanyId)} />
+                {hasChatParity(server) && <OldChatsLink />}
                 {hasInstanceSettings(server) ? <ConcurrencyCard /> : null}
                 {hasRunsPerHour(server) ? <RunsPerHourCard /> : null}
                 <UpdatesCard />
@@ -288,6 +292,7 @@ export function SettingsPage({ section: propSection }: SettingsPageProps = {}) {
                         <SubAgentControlCard />
                         <ConnectorsForAgentsCard />
                         <OutsideToolsCard />
+                        <CompanyHandoffsCard />
                       </div>
                     </section>
                   ) : null}
@@ -351,4 +356,9 @@ export function SettingsPage({ section: propSection }: SettingsPageProps = {}) {
       </div>
     </div>
   );
+}
+
+function OldChatsLink() {
+  const { data } = useStandaloneChats(true);
+  return data?.length ? <Link className="btn" to="/chat">Old chats</Link> : null;
 }

@@ -1,11 +1,11 @@
 import { useQueryClient } from "@tanstack/react-query";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Navigate, useLocation, useNavigate, useParams, useSearchParams } from "react-router";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { Navigate, useLocation, useNavigate, useNavigationType, useParams, useSearchParams } from "react-router";
 import { newChatKey, useBotChats, useCreateThread, useOpenBotChat } from "../api/botChats";
 import { hearBot } from "../api/events";
-import { useAgents, useCompanies, useCreateAgent, useHarnesses, useHarnessModels, useInbox, useKnownAgents } from "../api/hooks";
+import { useAgents, useCompanies, useCreateAgent, useHarnesses, useHarnessModels, useInbox, useKnownAgents, useMarkInboxReadForTarget, useStandaloneChats } from "../api/hooks";
 import { useApi } from "../api/provider";
-import { hasBotChats, hasStandaloneChat } from "../api/serverInfo";
+import { hasBotChats, hasChatParity, hasChatWriter, hasHandoffs } from "../api/serverInfo";
 import type { AgentId, CompanyId, TaskId } from "../api/types";
 import { BotRail } from "../components/bots/BotRail";
 import { NewBotSheet } from "../components/bots/NewBotSheet";
@@ -13,6 +13,8 @@ import type { BotTool, Go, Loadable, NewBot, RailPlace } from "../components/bot
 import { LoadingState } from "../components/ui";
 import { assistantsPath, chatPath, readChatAddress } from "../lib/botChats/address";
 import { chatKey } from "../lib/botChats/drafts";
+import { keepList, keptList, wasRead } from "../lib/botChats/kept";
+import { newBotParams } from "../lib/botChats/newBot";
 import { botRow } from "../lib/botChats/rows";
 import { useMedia } from "../lib/botChats/useMedia";
 import { useHeldDrafts, useOutbox } from "../lib/botChats/useStores";
@@ -21,9 +23,12 @@ import { ADAPTER_LABELS } from "../lib/format";
 import { AGENT_TOOLS_PATH } from "../lib/harness";
 import { fallbackHarnessCatalog } from "../lib/models";
 import { agentDisplayName } from "../lib/team";
+import { useAgentsState } from "../lib/useAgentsState";
 import { useNow } from "../lib/useNow";
 import { usePhone } from "../lib/usePhone";
 import { useSwitchCompany } from "../lib/useSwitchCompany";
+import { useSwitchView } from "../lib/useSwitchView";
+import { AskedOpen } from "./chats/AskedOpen";
 import { Conversation, Gone } from "./chats/Conversation";
 import { ArchivedOver, ResultsOver } from "./chats/Over";
 import { Panel } from "./chats/Panel";
@@ -74,6 +79,8 @@ function usePanelChoice(): [boolean, (open: boolean) => void] {
 }
 
 interface FromState {
+  /** He came with the switch between Chats and Workspace. */
+  kept?: boolean;
   focusBox?: boolean;
   said?: string;
 }
@@ -110,8 +117,11 @@ function Chats({ companyId }: { companyId: CompanyId }) {
   const rows = useMemo(() => (bots ?? []).map((bot) => botRow(bot, held, now, threadId)), [bots, held, now, threadId]);
   const companies = useCompanies().data ?? [];
   const switchCompany = useSwitchCompany();
+  const switchView = useSwitchView();
   const needsYou = useInbox(companyId).data?.needs_count ?? 0;
-  const [openThreads, setOpenThreads] = useState<readonly string[]>([]);
+  const state = useAgentsState(companyId).result;
+  const listKey = `${activeRemoteId ?? "local"}/${companyId}`;
+  const [openThreads, setOpenThreads] = useState(() => keptList(listKey).open);
 
   // Typed into the box at once, and into the address when he pauses: Back then leaves the search.
   const [search, setSearch] = useState(address.search ?? "");
@@ -137,6 +147,7 @@ function Chats({ companyId }: { companyId: CompanyId }) {
 
   const [newBot, setNewBot] = useState(false);
 
+  const oldChats = useStandaloneChats(true, hasChatParity(connection.server));
   function railLink(place: RailPlace): Go {
     switch (place.to) {
       case "bot":
@@ -148,7 +159,7 @@ function Chats({ companyId }: { companyId: CompanyId }) {
       case "company_memory":
         return linkTo(go, "/memory");
       case "old_chats":
-        return hasStandaloneChat(connection.server) ? linkTo(go, "/chat") : {};
+        return hasChatWriter(connection.server) || oldChats.data?.length ? linkTo(go, "/chat") : {};
       case "routines":
         return linkTo(go, "/routines");
       case "spending":
@@ -178,16 +189,25 @@ function Chats({ companyId }: { companyId: CompanyId }) {
   // The main chat has the address of its bot, whoever wrote the longer one.
   const isMain = !threadId || threadId === bot?.task_id;
   const chatId = isMain ? mainId : threadId;
+  // What came to the Inbox from this chat, and only asked to be read, is read here.
+  useMarkInboxReadForTarget(companyId, bot && chatId ? { task_id: chatId } : {});
   const outbox = useOutbox();
   // A new object asks again, as for the same result pressed twice.
   const { at: atSeq } = address;
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  const at = useMemo(() => (atSeq === undefined ? undefined : { seq: atSeq }), [atSeq, location.key]);
+  // Back, and the switch, bring him to where he read and not again to the message he once opened.
+  const back = useNavigationType() === "POP" || from.kept === true;
+  const at = useMemo(
+    () => (atSeq === undefined || (back && chatId && wasRead(chatKey(activeRemoteId, companyId, chatId))) ? undefined : { seq: atSeq }),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [atSeq, location.key],
+  );
 
   const [panelChoice, setPanelChoice] = usePanelChoice();
-  const panelOpen = Boolean(bot) && (narrow ? address.panel === true : panelChoice);
+  // The work of another bot stands where the panel does, and that one comes back with Back.
+  const work = bot && chatId && hasHandoffs(connection.server) ? address.work : undefined;
+  const panelOpen = Boolean(bot) && !work && (narrow ? address.panel === true : panelChoice);
   const panelOver = narrow && panelOpen;
-  const covered = panelOver || view !== undefined;
+  const covered = panelOver || view !== undefined || (narrow && work !== undefined);
   const here = { agentId, ...(isMain ? {} : { taskId: threadId }), search: searched };
 
   /** Back to the chat: where he came from when that was it, else its own address. */
@@ -214,6 +234,16 @@ function Chats({ companyId }: { companyId: CompanyId }) {
 
   // On a phone one screen takes the place of another, so the focus goes with it.
   const root = useRef<HTMLDivElement>(null);
+  // The list is where he left it when he comes back from Workspace.
+  const listed = rows.length > 0;
+  useLayoutEffect(() => {
+    const scroller = listed ? root.current?.querySelector(".bot-list") : null;
+    if (!scroller) return;
+    scroller.scrollTop = keptList(listKey).top;
+    const note = () => keepList(listKey, { top: scroller.scrollTop });
+    scroller.addEventListener("scroll", note, { passive: true });
+    return () => scroller.removeEventListener("scroll", note);
+  }, [listKey, listed]);
   const screen = `${agentId ?? ""}/${threadId ?? ""}/${view ?? ""}/${panelOver}`;
   const before = useRef(screen);
   useEffect(() => {
@@ -285,10 +315,18 @@ function Chats({ companyId }: { companyId: CompanyId }) {
         at={at}
         covered={covered}
         focusBox={from.focusBox === true}
+        back={back}
         said={from.said}
         search={searched}
         panelOpen={panelOpen}
-        onPanel={() => (narrow ? openPanel() : setPanelChoice(!panelChoice))}
+        onPanel={() => {
+          if (narrow) openPanel();
+          else if (work) {
+            setPanelChoice(true);
+            go(chatPath(here), { replace: true });
+          }
+          else setPanelChoice(!panelChoice);
+        }}
         onBack={() => go(chatPath({ search: searched }))}
         go={go}
       />
@@ -302,6 +340,7 @@ function Chats({ companyId }: { companyId: CompanyId }) {
       className="chats"
       data-chat={agentId ? "" : undefined}
       data-panel={panelOver ? "over" : undefined}
+      data-work={work && narrow ? "over" : undefined}
     >
       <BotRail
         bots={rows}
@@ -318,7 +357,7 @@ function Chats({ companyId }: { companyId: CompanyId }) {
         now={now}
         current={agentId ? (isMain ? { to: "bot", agent_id: agentId } : { to: "thread", agent_id: agentId, task_id: threadId! }) : undefined}
         link={railLink}
-        onView={() => go("/")}
+        onView={switchView}
         search={search}
         onSearch={setSearch}
         searchResults={
@@ -326,11 +365,16 @@ function Chats({ companyId }: { companyId: CompanyId }) {
         }
         onNewBot={() => setNewBot(true)}
         needsYou={needsYou}
+        line={state ? { needsYou: state.state === "needs" || state.state === "stopped", running: state.running.length > 0 } : undefined}
         companies={companies}
         companyId={companyId}
         onCompany={(id) => switchCompany(id)}
         openThreads={openThreads}
-        onToggleThreads={(id) => setOpenThreads((old) => (old.includes(id) ? old.filter((one) => one !== id) : [...old, id]))}
+        onToggleThreads={(id) => {
+          const open = openThreads.includes(id) ? openThreads.filter((one) => one !== id) : [...openThreads, id];
+          setOpenThreads(open);
+          keepList(listKey, { open });
+        }}
       />
       <div className="chats-main">
         <div className="chats-middle">
@@ -344,6 +388,21 @@ function Chats({ companyId }: { companyId: CompanyId }) {
           {bot && view === "results" ? <ResultsOver {...over} bot={bot} /> : null}
           {bot && view === "archived" ? <ArchivedOver {...over} bot={bot} /> : null}
         </div>
+        {bot && work ? (
+          <AskedOpen
+            companyId={companyId}
+            agentId={bot.agent_id}
+            threadId={isMain ? undefined : threadId}
+            handoffId={work}
+            agents={known ?? []}
+            names={names}
+            from={isMain ? `${bot.name}’s chat` : (bot.threads.find((one) => one.task_id === threadId)?.title ?? "the thread")}
+            covers={narrow}
+            search={searched}
+            go={go}
+            onBack={uncover}
+          />
+        ) : null}
         {bot && panelOpen ? (
           <Panel
             key={bot.agent_id}
@@ -401,9 +460,6 @@ function useMainChat(companyId: CompanyId, agentId: AgentId | undefined, bot: { 
   };
 }
 
-/** Longer than a role may be: the rest stands in the bot's instructions. */
-const ROLE_CHARS = 200;
-
 /** The sheet with the connected tools. They are asked for when it is first opened. */
 function NewBotIn({
   companyId,
@@ -436,18 +492,8 @@ function NewBotIn({
       });
   }, [catalogs, data, isError]);
 
-  async function make({ name, what, harness, model }: NewBot) {
-    const line = what.split(/\r?\n/)[0]!.trim();
-    const short = line === what.trim() && [...line].length <= ROLE_CHARS;
-    const agent = await create.mutateAsync({
-      company_id: companyId,
-      name,
-      title: [...line].slice(0, ROLE_CHARS).join(""),
-      adapter: harness,
-      ...(model ? { adapter_config: { model } } : {}),
-      ...(short ? {} : { instructions: what }),
-      introduce: true,
-    });
+  async function make(bot: NewBot) {
+    const agent = await create.mutateAsync({ ...newBotParams(companyId, bot), introduce: true });
     onMade(agent.id);
   }
 

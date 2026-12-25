@@ -20,6 +20,7 @@ import {
   X,
 } from "lucide-react";
 import { Link, NavLink, Outlet, useLocation, useNavigate } from "react-router";
+import { useBotChats } from "../api/botChats";
 import { queryKeys } from "../api/events";
 import {
   useCostsSummary,
@@ -31,7 +32,7 @@ import {
   useTeams,
 } from "../api/hooks";
 import { useApi } from "../api/provider";
-import { hasInbox, hasRemotes, hasStandaloneChat, hasPersonalSkills } from "../api/serverInfo";
+import { hasBotChats, hasInbox, hasRemotes, hasChatWriter, hasPersonalSkills } from "../api/serverInfo";
 import type { Company } from "../api/types";
 import { pendingByAgent, totalCosts } from "../lib/governance";
 import { formatMoneyE7 } from "../lib/money";
@@ -58,6 +59,10 @@ import { UpdateNotice } from "./UpdateNotice";
 import { Button } from "./ui";
 import { memoryScreenPath } from "../lib/memoryScope";
 import { isChatsPath } from "../lib/botChats/address";
+import { unreadChats } from "../lib/botChats/links";
+import { useRememberPlace, useSwitchView } from "../lib/useSwitchView";
+import { ViewSwitch } from "./bots/ViewSwitch";
+import { useKeptScroll } from "./useKeptScroll";
 
 /** The mark: two peaks holding a dot. The dot is water while any agent runs. */
 export function Mark({ running }: { running: boolean }) {
@@ -108,6 +113,11 @@ function NavCount({
       <span className="sr-only">{` ${words}`}</span>
     </>
   );
+}
+
+/** The switch in Workspace, with how many chats have something new. */
+function ShellSwitch({ unread }: { unread: number }) {
+  return <ViewSwitch view="workspace" onView={useSwitchView()} unread={unread} />;
 }
 
 export function AppShell({ companies }: { companies: Company[] }) {
@@ -262,10 +272,12 @@ export function AppShell({ companies }: { companies: Company[] }) {
     location.pathname === "/chat" || location.pathname.startsWith("/chat/");
   // Chats has its own list, menu and way back (`plan/51` §3): no sidebar and no bar at the bottom.
   const isChats = isChatsPath(location.pathname);
+  const chatsOn = hasBotChats(connection.server) && companies.length > 0;
+  const unread = unreadChats(useBotChats(activeCompanyId, chatsOn).data);
   const isSettingsGridRoute =
     /^\/settings(?:\/(?:general|company|tools|notifications|devices))?\/?$/.test(location.pathname);
   const inboxOn = hasInbox(connection.server);
-  const standaloneChatOn = hasStandaloneChat(connection.server);
+  const standaloneChatOn = hasChatWriter(connection.server);
   const hasCompanies = companies.length > 0;
   const inboxQuery = useInbox(activeCompanyId);
   const inboxUnread = inboxQuery.data?.unread_count ?? 0;
@@ -334,7 +346,7 @@ export function AppShell({ companies }: { companies: Company[] }) {
     { to: "/memory", label: "Memory", icon: BookOpen, end: false, count: pagesQuery.data?.length ?? null },
   ];
 
-  // On phones at API level 42, Chat takes the 3rd slot (Home, Inbox, Chat, Tasks, More) moving Team under More (`plan/42` §6).
+  // On phones at API levels 42–76, Chat takes the 3rd slot (Home, Inbox, Chat, Tasks, More) moving Team under More (`plan/42` §6).
   const tabItems = !hasCompanies
     ? standaloneChatOn
       ? [{ to: "/chat", label: "Chat", icon: MessagesSquare, end: false, count: standaloneRunningCount > 0 ? standaloneRunningCount : null }]
@@ -366,11 +378,8 @@ export function AppShell({ companies }: { companies: Company[] }) {
         ? navItems.filter((item) => item.to !== "/memory")
         : navItems;
 
-  useEffect(() => {
-    const pane = workspacePaneRef.current;
-    if (!pane) return;
-    pane.scrollTop = 0;
-  }, [location.pathname]);
+  useRememberPlace();
+  useKeptScroll(workspacePaneRef);
 
   useEffect(() => {
     const pane = workspacePaneRef.current;
@@ -405,15 +414,16 @@ export function AppShell({ companies }: { companies: Company[] }) {
           />
           <Link to="/" className="brand" aria-label="zerohead, Home">
             <Mark running={anyRunning} />
-            zerohead
+            <span className="brand-name">zerohead</span>
           </Link>
+          {chatsOn ? <ShellSwitch unread={unread} /> : null}
           <ComputerSwitcher onAddComputer={() => setAddComputerOpen(true)} />
-          {standaloneChatOn ? (
+          {standaloneChatOn || hasPersonalSkills(connection.server) ? (
             <nav
               className="nav nav-personal"
               aria-label="Computer navigation"
             >
-              <NavLink to="/chat" className="nav-item">
+              {standaloneChatOn && <NavLink to="/chat" className="nav-item">
                 <MessagesSquare className="icon" aria-hidden="true" />
                 Chat
                 {standaloneRunningCount > 0 ? (
@@ -429,7 +439,7 @@ export function AppShell({ companies }: { companies: Company[] }) {
                     <span className="sr-only"> replying</span>
                   </span>
                 ) : null}
-              </NavLink>
+              </NavLink>}
               {hasPersonalSkills(connection.server) && (
                 <NavLink to="/skills" className="nav-item">
                   <BookMarked className="icon" aria-hidden="true" />
@@ -443,7 +453,8 @@ export function AppShell({ companies }: { companies: Company[] }) {
               <CompanySwitcher companies={companies} />
 
               <nav className="nav" aria-label="Main navigation">
-                <p className="side-label">Workspace</p>
+                {/* From level 73 "Workspace" is the name of this whole view. */}
+                <p className="side-label">{chatsOn ? "Work" : "Workspace"}</p>
                 {navItems.map(({ to, label, icon: Icon, end, count }) => (
                   <Fragment key={to}>
                     {to === "/agents" ? <p className="side-label">Company</p> : null}

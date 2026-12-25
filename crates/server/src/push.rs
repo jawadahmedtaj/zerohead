@@ -14,7 +14,8 @@ use sad_web_push::{
 use serde_json::json;
 use tokio::sync::broadcast;
 use zerohead_core::{
-    AgentId, BudgetIncidentKind, DeviceId, Event, Purpose, RunStatus, enum_str, now_ms,
+    AgentId, BudgetIncidentKind, CompanyId, DeviceId, Event, Purpose, Run, RunStatus, enum_str,
+    now_ms,
 };
 use zerohead_engine::Published;
 use zerohead_store::{StoredSubscription, VAPID_PRIVATE_SETTING};
@@ -107,7 +108,7 @@ pub(crate) async fn listen(state: AppState, mut events: broadcast::Receiver<Publ
             received = events.recv() => {
                 match received {
                     Ok(published) => {
-                        if let Some(notice) = notice_for(&state, &published.event) {
+                        if let Some(notice) = notice_for(&state, &published.company_id, &published.event) {
                             // A slow push service must not hold up the next event.
                             let state = state.clone();
                             drop(tokio::task::spawn_blocking(move || {
@@ -126,15 +127,41 @@ pub(crate) async fn listen(state: AppState, mut events: broadcast::Receiver<Publ
     }
 }
 
-fn notice_for(state: &AppState, event: &Event) -> Option<Notice> {
+/// Whether how a run ended is told as the end of the work of a chat (`live.rs`), or belongs to a
+/// chat of a bot the owner muted.
+fn told_in_chat(state: &AppState, company: &CompanyId, run: &Run) -> bool {
+    let Some(task) = &run.task_id else {
+        return false;
+    };
+    let told = state.store.company(company).and_then(|db| {
+        Ok(db.is_handed_off(task)?
+            || (run.purpose == Some(Purpose::Chat)
+                && db.bot_chats_on()?
+                && db.bot(&run.agent_id)?.muted))
+    });
+    told.unwrap_or_else(|error| {
+        tracing::warn!(%error, "could not tell whether a run belongs to a chat");
+        false
+    })
+}
+
+fn notice_for(state: &AppState, company: &CompanyId, event: &Event) -> Option<Notice> {
     match event {
-        Event::ApprovalRequested { approval } => Some(Notice {
-            title: "Approval needed".into(),
-            body: approval.title.clone(),
-            navigate: format!("/approvals/{}", approval.id),
-        }),
+        Event::ApprovalRequested { approval } => {
+            let in_chat = state.store.company(company).ok().and_then(|db| {
+                let agent = db.get_agent(&approval.agent_id).ok()?;
+                let (task, run) = (approval.task_id.as_ref(), Some(&approval.run_id));
+                crate::live::asked_in_chat(&db, &agent.name, task, run, Some(&approval.id))
+            });
+            Some(Notice {
+                title: "Approval needed".into(),
+                body: in_chat.map_or_else(|| approval.title.clone(), |(body, _)| body),
+                navigate: format!("/approvals/{}", approval.id),
+            })
+        }
         // A summary that failed takes nothing from the owner. Its chat shows it.
         Event::RunFinished { run } if run.purpose == Some(Purpose::Summary) => None,
+        Event::RunFinished { run } if told_in_chat(state, company, run) => None,
         Event::RunFinished { run } => {
             let (title, navigate) = match run.status {
                 RunStatus::Failed => ("Run failed", format!("/runs/{}", run.id)),

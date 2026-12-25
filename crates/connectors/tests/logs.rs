@@ -70,6 +70,7 @@ fn connector(slug: &str, url: &str, auth: AuthScheme) -> Connector {
         enabled: true,
         approval: ApprovalRule::Never,
         disabled_tools: Default::default(),
+        known_tools: None,
     };
     Connector::new(config, Some(Secret::new(CANARY))).unwrap()
 }

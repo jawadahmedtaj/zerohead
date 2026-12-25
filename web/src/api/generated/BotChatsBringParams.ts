@@ -4,7 +4,7 @@ import type { TaskId } from "./TaskId";
 
 /**
  * The text goes to the main chat as one entry. Nothing starts from it: the bot reads it with the
- * owner's next message.
+ * owner's next message. With `result_id` it is what the bot waits for, and it answers once.
  */
 export type BotChatsBringParams = { company_id: CompanyId, 
 /**
@@ -22,4 +22,8 @@ to_memory?: boolean,
 /**
  * The `last_seq` of the thread the owner saw. When it has grown since, nothing goes over.
  */
-expected_last_seq?: number, };
+expected_last_seq?: number, 
+/**
+ * `BotWork.id` of a thread the bot started, while it is `held` (API level 75).
+ */
+result_id?: string, };

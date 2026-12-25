@@ -49,13 +49,20 @@ pub use company::{
     RunTargetInfo, StoredAttachment, StoredConnector, TaskFilter, TaskPatch, TaskUpdateOutcome,
     TeamsChanged, UpsertTaskWorktree, normalize_agent_projects,
 };
+pub use company::{
+    AskLine, AskOutcome, AskView, AskedBot, AskedFor, HandoffDetail, KeptWork, NewAsk,
+};
+pub use company::{AskedWork, MAX_OUTSIDE_BYTES, always_asks};
 pub use company::{AutomationEdit, Provision, Provisioned, RunCause, RunRoot};
 pub use company::{
     Bot, BotChat, BotChatEntry, BotChatHit, BotChatPage, BotChatPlace, BotEntryKind, BotEntryRef,
     BotPatch, ChatCursor, ChatSearch, ChatSend, ContextSource, EndedWork, NewThread, Reconciled,
     SentToChat, Sight, ThreadStart, ThreadsReturn, TitleSource,
 };
-pub use company::{BotFileReview, BotFileRow, BotReviewSource, BotReviewState, BotText};
+pub use company::{
+    BotFileProblem, BotFileQuestionChange, BotFileReview, BotFileRow, BotReviewSource,
+    BotReviewState, BotText,
+};
 pub use company::{BotView, ChatView, EntryView};
 pub use company::{
     ChatForRun, ChatLine, ChatStart, ChatSummary, OpenWork, RunRefusal, START_MAX_CHARS,
@@ -66,6 +73,11 @@ pub use company::{
     IncomingTriggerEvent, NewTrigger, TRIGGER_EVENTS_KEPT_MS, TRIGGER_NOTES_PER_TASK, TriggerPatch,
     TriggerRecord, TriggerWords,
 };
+pub use company::{
+    MAX_BRIEF_CHARS, MAX_THREADS_PER_RUN, MAX_WORK_PER_RUN, NewWork, StartedWork, ThreadControl,
+    WorkAlert, WorkEnd, WorkView,
+};
+pub use company::{NewSignIn, StoredSignIn};
 pub use company::{StoredTracker, TrackerEdit, TrackerImport, TrackerImportResult};
 pub use composio::StoredComposioConfig;
 pub use connect::{StoredConnectDevice, UNNAMED_CONNECT_DEVICE};

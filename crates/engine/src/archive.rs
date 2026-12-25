@@ -47,6 +47,14 @@ impl Engine {
         for approval in archived.approvals {
             self.publish(company_id, Event::ApprovalDecided { approval });
         }
+        for item in archived.inbox_items {
+            self.publish(
+                company_id,
+                Event::InboxUpdated {
+                    item: Box::new(item),
+                },
+            );
+        }
         self.announce_ended(company_id, db, archived.ended);
         self.announce_routines(company_id, db, &archived.routines);
         // The agent left its team, so a team budget may count less now: work the holds out
@@ -112,6 +120,14 @@ impl Engine {
                 Event::ConnectorRevoked {
                     connector_id,
                     agent_id: deleted.agent.id.clone(),
+                },
+            );
+        }
+        for item in deleted.inbox_items {
+            self.publish(
+                company_id,
+                Event::InboxUpdated {
+                    item: Box::new(item),
                 },
             );
         }

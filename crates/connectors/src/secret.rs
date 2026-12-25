@@ -239,6 +239,16 @@ impl Redactor {
         walk_strings(value, &|text| self.show(text, Shape::Text, usize::MAX).text);
     }
 
+    /// Takes credentials out of every string and object key inside `value`, and changes nothing
+    /// else, for the owner who has to read exactly what is sent. `true` when there was one.
+    pub(crate) fn hide(&self, value: &mut Value) -> bool {
+        let found = self.finds_value(value);
+        if found {
+            walk_strings(value, &|text| self.text(text));
+        }
+        found
+    }
+
     /// Whether `text` holds a whole credential.
     pub(crate) fn finds(&self, text: &str) -> bool {
         let lower = text.to_ascii_lowercase();

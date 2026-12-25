@@ -30,6 +30,10 @@ test-composio = ["zerohead-server/test-composio"]
 # Only for the browser test of OpenRouter: lets `serve` read `ZEROHEAD_TEST_OPENROUTER_URL`
 # (loopback http only). Never in a release: `scripts/check-release-features.sh` refuses it.
 test-openrouter = ["zerohead-server/test-openrouter"]
+# Only for the browser test of signing in to an app: lets `serve` read
+# `ZEROHEAD_TEST_APP_SIGN_IN_URL` (loopback http only). Never in a release:
+# `scripts/check-release-features.sh` refuses it.
+test-app-sign-in = ["zerohead-server/test-app-sign-in"]
 
 [dependencies]
 zerohead-browser.workspace = true

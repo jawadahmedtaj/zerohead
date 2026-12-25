@@ -632,6 +632,9 @@ pub(crate) struct HookHeader {
     pub(crate) webhook_id: Option<String>,
     pub(crate) webhook_timestamp: Option<String>,
     pub(crate) webhook_signature: Option<String>,
+    /// Set by the service when it is not a webhook (PROTOCOL.md §14.3).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) kind: Option<String>,
 }
 
 /// One opened hook delivery: what the service read, as it read it.
@@ -640,6 +643,7 @@ pub(crate) struct OpenedHook {
     pub(crate) webhook_id: Option<String>,
     pub(crate) webhook_timestamp: Option<String>,
     pub(crate) webhook_signature: Option<String>,
+    pub(crate) kind: Option<String>,
     pub(crate) body: Vec<u8>,
 }
 
@@ -651,6 +655,7 @@ impl OpenedHook {
             webhook_id: self.webhook_id.clone(),
             webhook_timestamp: self.webhook_timestamp.clone(),
             webhook_signature: self.webhook_signature.clone(),
+            kind: self.kind.clone(),
         }
     }
 }
@@ -690,6 +695,7 @@ pub(crate) fn open_hook(
         webhook_id: header.webhook_id,
         webhook_timestamp: header.webhook_timestamp,
         webhook_signature: header.webhook_signature,
+        kind: header.kind,
         body: plaintext[body_at..].to_vec(),
     })
 }

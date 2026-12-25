@@ -947,7 +947,7 @@ async fn nothing_is_listed_or_callable_by_default_and_no_server_is_contacted() {
     let ada = rig.agent("Ada").await;
 
     let own = ada.list(&rig).await;
-    assert_eq!(own.len(), 50, "{own:?}");
+    assert_eq!(own.len(), 52, "{own:?}");
     assert!(own.iter().all(|name| !name.starts_with("x_")));
     // A guess at a name is refused the way an unknown tool is, and nothing leaves this computer.
     let refused: Result<String, String> = Err("That is not a tool you can use.".into());
@@ -1234,7 +1234,7 @@ async fn a_failing_connector_is_a_tool_error_with_a_record_and_the_run_goes_on()
             .iter()
             .filter(|name| !name.starts_with("x_"))
             .count(),
-        50
+        52
     );
     rig.stop().await;
 }
@@ -2394,7 +2394,7 @@ async fn one_slow_connector_does_not_delay_the_agents_tool_list_past_its_budget(
     // zerohead's own tools are always there, and the connector that answered is kept.
     assert_eq!(
         names.iter().filter(|name| !name.starts_with("x_")).count(),
-        50
+        52
     );
     assert!(names.iter().any(|name| name == "x_fast_echo"), "{names:?}");
     assert!(
@@ -2516,6 +2516,7 @@ async fn the_claim_itself_proves_whose_approval_it_is() {
             enabled: true,
             approval: zc::ApprovalRule::Always,
             disabled_tools: Default::default(),
+            known_tools: None,
         },
         None,
     )

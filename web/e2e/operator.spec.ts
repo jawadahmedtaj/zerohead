@@ -3,6 +3,7 @@ import { execFileSync, spawn, type ChildProcess } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { expect, test, type Page } from "@playwright/test";
+import { assertNothingCut, assertTouch, box } from "./chatChecks";
 import { assertScreenLayout, rpc, watchPage } from "./helpers";
 import {
   FAKE_AGENT_BIN,
@@ -594,14 +595,23 @@ test.describe.serial("Phase 2 Operator UI matrix (Classic/Alpine Ã— light/dark Ã
             });
             await expect(proposalCard.getByRole("button", { name: /Apply/ })).toHaveCount(0);
 
-            // 5. Promote into Standalone Chat (/chat/:id) and verify CSP.
-            await operatorPanel.getByRole("button", { name: "Continue in Chat" }).click();
-            await expect(page).toHaveURL(/\/chat\/.+/, { timeout: 15_000 });
+            // 5. Continue in a thread of the lead bot (/chats/<agent>/<task>), which runs nothing,
+            //    and verify how it looks and CSP.
+            const runCount = async () =>
+              (await rpc<{ runs: unknown[] }>(page, "runs.list", { company_id: companyId })).runs.length;
+            const runsBefore = await runCount();
+            await operatorPanel.getByRole("button", { name: "Continue in Chats", exact: true }).click();
+            await expect(page).toHaveURL(new RegExp(`/chats/${madeAgent.agent.id}/[^/?#]+$`), { timeout: 15_000 });
+            await expect(operatorPanel).toHaveCount(0);
             await expect(
-              page.getByText("Operator discussion").filter({ visible: true }).first(),
-            ).toBeVisible({
-              timeout: 15_000,
-            });
+              page.getByRole("heading", { level: 1, name: "Operator discussion" }),
+            ).toBeVisible({ timeout: 15_000 });
+            await expect(box(page)).toBeVisible();
+            const threadSurface = `chat-promoted-${design}-${scheme}-${vp.name}`;
+            await assertThemeAndViewport(page, threadSurface, design, scheme, vp);
+            await assertNothingCut(page, threadSurface);
+            if (vp.isPhone) await assertTouch(page, threadSurface);
+            expect(await runCount(), "continuing in Chats runs nothing").toBe(runsBefore);
             await cspCheck.assertNoCspViolations(`chat-promoted-${design}-${scheme}-${vp.name}`);
 
             // 6. Spending (/budgets & /budgets/costs): explicitly labels Operator costs + CSP clean.

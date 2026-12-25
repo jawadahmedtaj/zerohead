@@ -4,6 +4,7 @@ import { useExecuteSlash } from "../../api/hooks";
 import { useApi } from "../../api/provider";
 import { hasSlashDispatch } from "../../api/serverInfo";
 import type { SlashExecuteParams, SlashOutcome } from "../../api/types";
+import { conversationPath } from "../../lib/botChats/links";
 import { formatErrorMessage } from "../../lib/errors";
 import { Button } from "../ui";
 
@@ -52,7 +53,7 @@ export function useSlashActions(
         // `/new` in a main chat starts that chat fresh, so there is no other place to go to.
         setNotice(outcome.notice);
       } else if (outcome.created_thread_id) {
-        void navigate(`/assistants/${target.agent_id}/${outcome.created_thread_id}`);
+        void navigate(conversationPath(connection.server, target.agent_id ?? "", outcome.created_thread_id));
       } else if (/^\/(skills|help)$/.test(input.trim())) {
         void navigate("/skills");
       } else if (!outcome.message || !outcome.updated_chat) {

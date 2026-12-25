@@ -202,8 +202,10 @@ describe("Hook deliveries (PROTOCOL.md §12)", () => {
     expect(await queued(computer.id)).toBe(5);
 
     const token = path.split("/")[3]!;
+    // The last letter changed to another one, whatever it was.
+    const other = token.slice(0, -1) + (token.endsWith("A") ? "E" : "A");
     for (const wrong of [
-      `/hooks/${computer.id}/${token.slice(0, -1)}A`,
+      `/hooks/${computer.id}/${other}`,
       `/hooks/${crypto.randomUUID()}/${token}`,
       `/hooks/${computer.id}`,
     ]) {

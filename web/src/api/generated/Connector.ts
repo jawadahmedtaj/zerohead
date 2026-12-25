@@ -4,6 +4,7 @@ import type { ConnectorAuth } from "./ConnectorAuth";
 import type { ConnectorComposio } from "./ConnectorComposio";
 import type { ConnectorId } from "./ConnectorId";
 import type { ConnectorKind } from "./ConnectorKind";
+import type { ConnectorSignIn } from "./ConnectorSignIn";
 
 /**
  * One outside MCP server or Composio toolkit registered with a company. There is never a
@@ -37,4 +38,8 @@ credential_set: boolean,
 /**
  * Present when `kind` is `composio`.
  */
-composio?: ConnectorComposio, created_at: number, updated_at: number, };
+composio?: ConnectorComposio, 
+/**
+ * Present when the owner signed in to the app instead of pasting a key (API level 76).
+ */
+sign_in?: ConnectorSignIn, created_at: number, updated_at: number, };

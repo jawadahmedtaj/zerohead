@@ -142,7 +142,7 @@ impl RpcError {
 }
 
 /// Every method name, in the order of the design's table.
-pub const METHODS: [&str; 260] = [
+pub const METHODS: [&str; 280] = [
     "auth.login",
     "events.subscribe",
     "events.unsubscribe",
@@ -209,6 +209,7 @@ pub const METHODS: [&str; 260] = [
     "usage.clear",
     "approvals.list",
     "approvals.get",
+    "approvals.payload",
     "approvals.decide",
     "connectors.presets",
     "connectors.list",
@@ -222,6 +223,10 @@ pub const METHODS: [&str; 260] = [
     "connectors.revoke",
     "connectors.grants",
     "connectors.calls",
+    "app_sign_in.apps",
+    "app_sign_in.start",
+    "app_sign_in.get",
+    "app_sign_in.cancel",
     "push.public_key",
     "push.subscribe",
     "push.unsubscribe",
@@ -336,6 +341,21 @@ pub const METHODS: [&str; 260] = [
     "bot_chats.restore",
     "bot_chats.delete",
     "bot_chats.bring",
+    "bot_chats.stop_work",
+    "bot_chats.retry_work",
+    "bot_chats.dismiss_result",
+    "bot_chats.continue_as_work",
+    "bot_chats.options",
+    "bot_chats.make_task",
+    "bot_chats.clear",
+    "bot_chats.live",
+    "bot_chats.looking",
+    "handoffs.settings",
+    "handoffs.configure",
+    "handoffs.revoke",
+    "handoffs.decide",
+    "handoffs.get",
+    "handoffs.stop",
     "skills.scan",
     "skills.import",
     "skills.sources.list",
@@ -1706,6 +1726,8 @@ pub struct Methods {
     pub approvals_list: MethodDef<ApprovalsListParams, ApprovalsListResult>,
     #[ts(rename = "approvals.get")]
     pub approvals_get: MethodDef<ApprovalsGetParams, ApprovalResult>,
+    #[ts(rename = "approvals.payload")]
+    pub approvals_payload: MethodDef<ApprovalsPayloadParams, ApprovalPayload>,
     #[ts(rename = "approvals.decide")]
     pub approvals_decide: MethodDef<ApprovalsDecideParams, ApprovalResult>,
     #[ts(rename = "connectors.presets")]
@@ -1732,6 +1754,14 @@ pub struct Methods {
     pub connectors_grants: MethodDef<ConnectorsGrantsParams, ConnectorsGrantsResult>,
     #[ts(rename = "connectors.calls")]
     pub connectors_calls: MethodDef<ConnectorsCallsParams, ConnectorsCallsResult>,
+    #[ts(rename = "app_sign_in.apps")]
+    pub app_sign_in_apps: MethodDef<crate::AppSignInAppsParams, crate::AppSignInAppsResult>,
+    #[ts(rename = "app_sign_in.start")]
+    pub app_sign_in_start: MethodDef<crate::AppSignInStartParams, crate::AppSignInResult>,
+    #[ts(rename = "app_sign_in.get")]
+    pub app_sign_in_get: MethodDef<crate::AppSignInParams, crate::AppSignInResult>,
+    #[ts(rename = "app_sign_in.cancel")]
+    pub app_sign_in_cancel: MethodDef<crate::AppSignInParams, crate::AppSignInResult>,
     #[ts(rename = "push.public_key")]
     pub push_public_key: MethodDef<Empty, PushPublicKeyResult>,
     #[ts(rename = "push.subscribe")]
@@ -2021,6 +2051,37 @@ pub struct Methods {
     pub bot_chats_delete: MethodDef<crate::BotChatParams, Empty>,
     #[ts(rename = "bot_chats.bring")]
     pub bot_chats_bring: MethodDef<crate::BotChatsBringParams, crate::BotChatsBringResult>,
+    #[ts(rename = "bot_chats.stop_work")]
+    pub bot_chats_stop_work: MethodDef<crate::BotChatsWorkParams, crate::BotChatsStopResult>,
+    #[ts(rename = "bot_chats.retry_work")]
+    pub bot_chats_retry_work: MethodDef<crate::BotChatsRetryWorkParams, crate::BotChatResult>,
+    #[ts(rename = "bot_chats.dismiss_result")]
+    pub bot_chats_dismiss_result: MethodDef<crate::BotChatsWorkParams, crate::BotChatResult>,
+    #[ts(rename = "bot_chats.continue_as_work")]
+    pub bot_chats_continue_as_work:
+        MethodDef<crate::BotChatsContinueAsWorkParams, crate::BotChatResult>,
+    #[ts(rename = "bot_chats.options")]
+    pub bot_chats_options: MethodDef<crate::BotChatsOptionsParams, crate::BotChatsOptionsResult>,
+    #[ts(rename = "bot_chats.make_task")]
+    pub bot_chats_make_task: MethodDef<crate::BotChatsMakeTaskParams, TaskResult>,
+    #[ts(rename = "bot_chats.clear")]
+    pub bot_chats_clear: MethodDef<crate::BotChatsClearParams, crate::BotChatResult>,
+    #[ts(rename = "bot_chats.live")]
+    pub bot_chats_live: MethodDef<crate::BotChatsLiveParams, crate::BotChatsLiveResult>,
+    #[ts(rename = "bot_chats.looking")]
+    pub bot_chats_looking: MethodDef<crate::BotChatsLookingParams, Empty>,
+    #[ts(rename = "handoffs.settings")]
+    pub handoffs_settings: MethodDef<crate::HandoffsSettingsParams, crate::HandoffSettings>,
+    #[ts(rename = "handoffs.configure")]
+    pub handoffs_configure: MethodDef<crate::HandoffsConfigureParams, crate::HandoffSettings>,
+    #[ts(rename = "handoffs.revoke")]
+    pub handoffs_revoke: MethodDef<crate::HandoffsRevokeParams, crate::HandoffSettings>,
+    #[ts(rename = "handoffs.decide")]
+    pub handoffs_decide: MethodDef<crate::HandoffsDecideParams, crate::HandoffsDecideResult>,
+    #[ts(rename = "handoffs.get")]
+    pub handoffs_get: MethodDef<crate::HandoffParams, crate::HandoffView>,
+    #[ts(rename = "handoffs.stop")]
+    pub handoffs_stop: MethodDef<crate::HandoffParams, crate::HandoffResult>,
     #[ts(rename = "skills.run_context")]
     pub skills_run_context:
         MethodDef<crate::skills::SkillsRunContextParams, crate::skills::SkillsRunContextResult>,
@@ -2117,7 +2178,7 @@ pub struct Methods {
     #[ts(rename = "operator.cancel")]
     pub operator_cancel: MethodDef<OperatorCancelParams, Empty>,
     #[ts(rename = "operator.promote")]
-    pub operator_promote: MethodDef<OperatorPromoteParams, StandaloneChatSummary>,
+    pub operator_promote: MethodDef<OperatorPromoteParams, OperatorPromoteResult>,
     #[ts(rename = "standalone_chat.list")]
     pub standalone_chat_list: MethodDef<StandaloneChatListParams, StandaloneChatListResult>,
     #[ts(rename = "standalone_chat.get")]

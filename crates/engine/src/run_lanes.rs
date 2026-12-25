@@ -175,12 +175,13 @@ impl Engine {
         &self,
         company_id: &CompanyId,
         db: &CompanyDb,
-        agent: &Agent,
+        tools: &crate::chat_options::AgentTools<'_>,
         task: Option<&Task>,
         wakeup: &Wakeup,
         input: &WaitingInput,
         now: i64,
     ) -> Result<StartCheck> {
+        let agent = tools.selected.as_ref();
         let wait = |why| Ok(StartCheck::Wait(why));
         if agent.status != AgentStatus::Active {
             return wait(RunWait::Paused);
@@ -214,7 +215,7 @@ impl Engine {
         // Pre-start target resolution (`plan/32` §2): walks [primary, fallback_1..N], skipping
         // targets whose usage window is full or on cooldown, while never routing around a
         // deliberately disconnected primary harness or missing primary OpenRouter key.
-        let target = match self.resolve_target(db, agent, task, &wakeup.attempted_fallbacks, now)? {
+        let target = match self.resolve_target(db, tools, task, &wakeup.attempted_fallbacks, now)? {
             Resolution::Use(target) => target,
             Resolution::Exhausted => return Ok(StartCheck::Exhausted),
             Resolution::HoldUntil {
@@ -282,7 +283,7 @@ impl Engine {
         let Some(root) = input.root_id.clone() else {
             return Ok(Some(RunWait::UnknownStart));
         };
-        if input.root_held {
+        if input.root_held && !input.final_answer {
             return Ok(Some(RunWait::RunLimit { root }));
         }
         if self.start_blocked() {
@@ -296,7 +297,8 @@ impl Engine {
         let until = self.below_limit_at(&db, &agent, used, now)?;
         agent.limited_until = automatic.then(|| until.unwrap_or(i64::MAX));
         let task = db.get_task(task_id)?;
-        let check = self.check_start(company_id, &db, &agent, Some(&task), &wakeup, &input, now)?;
+        let tools = crate::chat_options::for_task(&db, &agent, Some(&task))?;
+        let check = self.check_start(company_id, &db, &tools, Some(&task), &wakeup, &input, now)?;
         Ok(Some(match check {
             // Nobody waits an hour for the summary a thread starts from. The next pass leaves it
             // out and answers.

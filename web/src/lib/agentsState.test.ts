@@ -633,6 +633,21 @@ describe("an expired Composio account", () => {
     });
   });
 
+  it("needs the owner for an app that was signed out, and not for one that is fine or switched off", () => {
+    const app = (id: string, name: string, needs_sign_in: boolean, enabled = true): Connector => ({
+      ...composio(id, name, "active", enabled),
+      kind: "mcp",
+      composio: undefined,
+      sign_in: { app_id: name.toLowerCase(), needs_sign_in, signed_in_at: 1, calls_last_day: 0 },
+    });
+    const result = computeAgentsState(
+      input({
+        connectors: [app("c-notion", "Notion", true), app("c-linear", "Linear", false), app("c-clickup", "ClickUp", true, false)],
+      }),
+    );
+    expect(result.needs).toMatchObject([{ kind: "app_signed_out", connector: { id: "c-notion" } }]);
+  });
+
   it("needs the owner for a trigger held at its cap, named with its app, and not for a paused one", () => {
     const trigger = (id: string, extra: Partial<Trigger>): Trigger => ({
       id,

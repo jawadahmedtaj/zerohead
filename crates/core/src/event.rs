@@ -68,6 +68,15 @@ pub enum Event {
     /// memory changed. Ask `bot_files.get` again.
     #[serde(rename = "bot_files.changed")]
     BotFilesChanged { agent_id: AgentId, revision: i64 },
+    /// Live text for this connection's open chat. seq counts UTF-8 bytes through this
+    /// piece. If the previous seq plus the piece length differs, ask bot_chats.live.
+    #[serde(rename = "bot_chat.delta")]
+    BotChatDelta {
+        task_id: TaskId,
+        run_id: RunId,
+        seq: u64,
+        text: String,
+    },
     /// Something in a bot's chat, its threads or its settings changed (API level 73). It holds
     /// numbers only. Without `task_id` it is about the bot's settings or its list of threads.
     /// `last_seq` says whether there are new entries; the same number means that something about
@@ -83,6 +92,10 @@ pub enum Event {
         last_read_seq: i64,
         revision: i64,
     },
+    /// Who may ask whom changed, or results that waited went back (API level 78). Ask
+    /// `handoffs.settings` again.
+    #[serde(rename = "handoffs.settings_changed")]
+    HandoffsSettingsChanged { revision: i64 },
     /// `agent_id` is set when the change is in that agent's own memory (an agent that works on
     /// its own), and left out for company memory. The same holds for the two events below.
     #[serde(rename = "memory.changed")]
@@ -144,6 +157,11 @@ pub enum Event {
     ConnectorRevoked {
         connector_id: ConnectorId,
         agent_id: AgentId,
+    },
+    /// A sign-in to an app was started, finished, refused, or ended (API level 76).
+    #[serde(rename = "app_sign_in.changed")]
+    AppSignInChanged {
+        sign_in: crate::app_sign_in::AppSignIn,
     },
     #[serde(rename = "connector.call")]
     ConnectorCall { call: ConnectorCall },

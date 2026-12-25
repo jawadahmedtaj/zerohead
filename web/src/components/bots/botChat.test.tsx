@@ -25,7 +25,6 @@ import {
   countNew,
   dayWords,
   firstUnread,
-  handoffWords,
   hasOpenRequest,
   holdWords,
   mainRequest,
@@ -115,7 +114,7 @@ describe("entries", () => {
     for (const words of [
       "Older messages summarised",
       "Fresh start. Ada no longer uses the messages above.",
-      "You stopped this reply.",
+      "This reply was stopped.",
       "This reply failed: Claude Code lost its connection",
       "From Ada’s main chat · 9:00",
       "This chat has cost $0.24 so far.",
@@ -293,6 +292,8 @@ describe("what waits for the owner", () => {
   it.each<[string, Partial<WorkRow>, string, string[]]>([
     ["working", { state: "working", step: "Reading", cost_e7: 500_000 }, "Reading · $0.05", ["stop"]],
     ["failed", { state: "failed", step: "It lost its connection." }, "Failed: It lost its connection.", ["retry"]],
+    ["failed for good, the bot waits", { state: "failed", by_bot: true, can_retry: false }, "Failed", ["dismiss"]],
+    ["stopped", { state: "stopped", can_retry: true }, "Stopped", ["retry"]],
     ["done, the owner's own", { answer: "ready" }, "Done. Nothing brought over yet.", ["bring"]],
     ["done, the bot waits", { answer: "ready", by_bot: true }, "Done. Nothing brought over yet.", ["bring", "dismiss"]],
     ["too long", { answer: "too_long", by_bot: true, cost_e7: null }, "Done. The answer is too long to come over · Price not known", ["bring", "dismiss"]],
@@ -327,11 +328,32 @@ describe("what waits for the owner", () => {
     expect(onAct).toHaveBeenCalledWith({ do: "continue", task_id: "t1" });
   });
 
-  it("stops a hand-off only while it goes on", () => {
-    const entry = { seq: 1, kind: "handoff", created_at: NOW, task_id: "1", bot: "Bo", what: "Look" } as const;
-    expect(handoffWords({ ...entry, state: "working", seconds: 240 })).toEqual({ words: "Working, 4 min", tone: "working", live: true });
-    expect(handoffWords({ ...entry, state: "done", seconds: 360 })).toEqual({ words: "Finished in 6 min", tone: "still", live: false });
-    expect(handoffWords({ ...entry, state: "failed", detail: "No answer" })).toMatchObject({ words: "Failed: No answer", live: false });
+  it("stops work of another bot only while it goes on, and opens it by its own ID", async () => {
+    const onAct = vi.fn();
+    const link = vi.fn(() => ({ onPress: () => {} }));
+    const entry = { seq: 1, kind: "handoff", created_at: NOW, id: "h:1", task_id: "1", bot: "Bo", what: "Look" } as const;
+    const { unmount } = transcript({ entries: [{ ...entry, state: "working", seconds: 240 }], onAct, link });
+    expect(screen.getByText("Working, 4 min")).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "Stop the work of Bo" }));
+    expect(onAct).toHaveBeenCalledWith({ do: "asked", act: { do: "stop", id: "h:1" } });
+    expect(link).toHaveBeenCalledWith({ to: "handoff", id: "h:1" });
+    unmount();
+    transcript({ entries: [{ ...entry, state: "failed", detail: "No answer" }], onAct, link });
+    expect(screen.getByText("Failed: No answer")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /^Stop/ })).toBeNull();
+  });
+
+  it("opens the work of an older computer as a task", () => {
+    const link = vi.fn(() => ({ onPress: () => {} }));
+    transcript({ entries: [{ seq: 1, kind: "handoff", created_at: NOW, task_id: "41", bot: "Bo", what: "Look", state: "done" }], link });
+    expect(link).toHaveBeenCalledWith({ to: "work", id: "41" });
+  });
+
+  it("puts what was asked in one reply into one group", () => {
+    const row = (seq: number, bot: string) => ({ seq, kind: "handoff", created_at: NOW, id: `h${seq}:1`, bot, what: "Look", state: "working" }) as const;
+    const rows = [row(1, "Bo"), row(2, "Cy")];
+    transcript({ entries: [{ ...rows[1]!, group: rows, seqs: [1, 2] }] });
+    expect(within(screen.getByRole("region", { name: "What Ada asked 2 bots" })).getAllByRole("listitem")).toHaveLength(2);
   });
 });
 

@@ -867,6 +867,8 @@ async fn pages_from_memory_are_chosen_by_what_the_owner_just_wrote() {
         pages.contains("knowledge/giraffe.md") && !pages.contains("zebra"),
         "{pages}"
     );
+    let prompt = f.turn(&chat.id, "Continue?", "Yes").await;
+    assert!(section(&prompt, "Your memory").contains("knowledge/giraffe.md"));
 }
 
 #[tokio::test]
@@ -1494,6 +1496,10 @@ async fn work_prompts_are_the_same_with_chats_on() {
         let f = switched_off(|_| {});
         if on {
             f.db.reconcile_bot_chats(true).unwrap();
+            // How to ask another bot is said only where the owner lets them. That is new with
+            // chats, and it is all that is.
+            f.db.configure_handoffs(Some(zerohead_core::HandoffMode::Off), None, 0)
+                .unwrap();
         }
         let ada = f.bot_with("Ada", |agent| agent.independent = false);
         let mut ids = vec![ada.id.to_string()];
@@ -1608,6 +1614,10 @@ async fn files_come_with_their_message() {
     let (run, prompt) = f.start(&chat).await;
     assert!(section(&prompt, "Task attachments").contains("FILE one"));
     send("two");
+    let mut draft = f.chat(&chat);
+    assert_eq!(f.db.chat_files_for_draft(&draft).unwrap().len(), 2);
+    draft.answer_only = true;
+    assert!(f.db.chat_files_for_draft(&draft).unwrap().is_empty());
     assert_eq!(f.db.chat_files_for_run(&run.id).unwrap().len(), 1);
     f.end(&run.id, RunOutcome::Succeeded, "Ok").await;
     let (_, prompt) = f.start(&chat).await;
@@ -1645,4 +1655,94 @@ async fn another_model_that_tries_again_gets_the_same_message_once() {
     assert_eq!(count(&prompt, "Try this"), 1, "{prompt}");
     assert!(section(&prompt, "New message").contains("Try this"));
     assert!(section(&prompt, "Earlier messages").contains("Before"));
+}
+
+#[tokio::test]
+async fn answer_only_never_suggests_searching_left_out_history() {
+    let f = fixture(|_| {});
+    let bot = f.bot_with("Ada", |agent| agent.adapter = AdapterKind::Opencode);
+    let chat = f.main(&bot);
+    f.engine
+        .set_chat_options(&zerohead_core::BotChatsOptionsParams {
+            company_id: f.company.id.clone(),
+            task_id: chat.clone(),
+            adapter_override: None,
+            answer_only: Some(true),
+        })
+        .unwrap();
+    f.talk(&chat, 24, 900);
+    let prompt = f.turn(&chat, "What did we say?", "OK").await;
+    assert!(prompt.contains("Earlier messages are left out."));
+    for tool in [
+        "chat_search",
+        "memory_write",
+        "approval_run",
+        "message_file",
+    ] {
+        assert!(!prompt.contains(tool), "{tool}");
+    }
+}
+
+#[test]
+fn drafts_count_files_thread_notes_and_the_skill_body_before_accepting_a_message() {
+    use zerohead_core::{SkillScope, SlashExecutionMode, SlashInvocation, SlashKind, SlashSurface};
+    let f = fixture(|_| {});
+    let bot = f.bot_with("Ada", |agent| agent.adapter = AdapterKind::Pi);
+    let chat = f.thread(&bot, ThreadStart::Without, None);
+    f.engine
+        .set_chat_options(&zerohead_core::BotChatsOptionsParams {
+            company_id: f.company.id.clone(),
+            task_id: chat.clone(),
+            adapter_override: None,
+            answer_only: Some(true),
+        })
+        .unwrap();
+    let body = "a".repeat(17_000);
+    let check = |uploads: &[zerohead_store::OwnerUpload], invocation: Option<&SlashInvocation>| {
+        let draft = ChatSend {
+            chat: &chat,
+            generation: 1,
+            key: "check",
+            body: &body,
+            reply_to_seq: None,
+            invocation,
+            upload_ids: &[],
+            uploads,
+        };
+        f.engine.check_chat_message(&f.company.id, &f.db, &draft)
+    };
+    check(&[], None).unwrap();
+    let file = zerohead_store::OwnerUpload {
+        id: zerohead_core::AttachmentId::new(),
+        kind: zerohead_core::AttachmentKind::Image,
+        title: "Photo".into(),
+        caption: Some("p".repeat(4_000)),
+        mime_type: "image/png".into(),
+        file_name: "image/photo.png".into(),
+        bytes: 128,
+        sha256: "".into(),
+    };
+    assert!(check(&[file], None).is_err());
+    f.page(
+        Some(&bot),
+        "skills/intro.md",
+        &format!("# Intro\n\n{}", "x".repeat(5_000)),
+    );
+    let invocation = SlashInvocation {
+        kind: SlashKind::Skill,
+        execution_mode: SlashExecutionMode::SkillExpansion,
+        command: "/intro".into(),
+        label: "Intro".into(),
+        surface: Some(SlashSurface::Assistants),
+        args: None,
+        skill_path: Some("skills/intro.md".into()),
+        skill_scope: Some(SkillScope::Agent),
+        scope_agent_id: Some(bot.id.clone()),
+        harness: None,
+    };
+    assert!(check(&[], Some(&invocation)).is_err());
+    check(&[], None).unwrap();
+    f.notes(&bot, &chat, &"n".repeat(4_000));
+    assert!(check(&[], None).is_err());
+    assert!(f.db.pending_wakeups().unwrap().is_empty());
 }

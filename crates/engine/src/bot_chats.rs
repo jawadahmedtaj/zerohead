@@ -23,6 +23,14 @@ pub(crate) struct Place {
 }
 
 impl Place {
+    pub(crate) fn chat(chat: TaskId) -> Self {
+        Self {
+            task: Some(chat),
+            run: None,
+            approval: None,
+        }
+    }
+
     /// `None` for an event no conversation can show. The live text of a run is one of these.
     pub(crate) fn of(event: &Event) -> Option<Self> {
         let place = |task: Option<&TaskId>, run: Option<&RunId>, approval: Option<&ApprovalId>| {
@@ -168,6 +176,10 @@ impl Engine {
                 tracing::warn!(company = %company_id, %error, "could not announce a chat");
             }
         }
+        // What was settled in the same transaction can concern other conversations.
+        if let Ok(db) = self.inner.store.company(company_id) {
+            self.announce_changed_chats(company_id, &db);
+        }
     }
 
     /// Cancels the runs of work that was ended and announces what was closed with it. It wakes
@@ -239,14 +251,7 @@ impl Engine {
     }
 
     fn announce_chat_by_id(&self, company_id: &CompanyId, chat: &TaskId) {
-        self.publish_chat_of(
-            company_id,
-            &Place {
-                task: Some(chat.clone()),
-                run: None,
-                approval: None,
-            },
-        );
+        self.publish_chat_of(company_id, &Place::chat(chat.clone()));
     }
 
     /// Why this message cannot reach the bot's tool at all, however little is sent with it.
@@ -462,7 +467,7 @@ impl Engine {
         effort: Option<&str>,
     ) -> Result<()> {
         let db = self.inner.store.company(company_id)?;
-        let agent = db.get_working_agent(&db.bot_chat(chat)?.agent_id)?;
+        let agent = self.chat_agent(&db, chat)?;
         let (model, effort) = crate::tasks::normalize_overrides(model, effort)?;
         self.validate_overrides(TaskKind::Work, Some(&agent), &model, &effort)?;
         let task = db.set_chat_model(chat, model.as_deref(), effort.as_deref(), agent.adapter)?;
@@ -474,7 +479,7 @@ impl Engine {
     pub fn chat_model(&self, company_id: &CompanyId, chat: &TaskId) -> Result<BotChatModel> {
         let db = self.inner.store.company(company_id)?;
         let task = db.get_task(chat)?;
-        let agent = db.get_agent(&db.bot_chat(chat)?.agent_id)?;
+        let agent = self.chat_agent(&db, chat)?;
         let (config, _) = crate::fallback::overlay_task_overrides(&agent, Some(&task));
         let text = |name: &str| {
             let value = config.get(name)?.as_str()?.trim();
@@ -540,8 +545,13 @@ impl Engine {
         };
         let db = self.inner.store.company(company_id)?;
         let agent = |db: &CompanyDb| -> Result<Option<zerohead_core::Agent>> {
-            Ok(match db.get_task(task)?.assignee_agent_id {
-                Some(id) => Some(db.get_agent(&id)?),
+            let task = db.get_task(task)?;
+            Ok(match &task.assignee_agent_id {
+                Some(id) => Some(
+                    crate::chat_options::for_task(db, &db.get_agent(id)?, Some(&task))?
+                        .selected
+                        .into_owned(),
+                ),
                 None => None,
             })
         };

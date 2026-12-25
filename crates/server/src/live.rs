@@ -7,14 +7,14 @@ use std::time::Duration;
 
 use tokio::sync::broadcast;
 use zerohead_core::{
-    Agent, AgentHold, AgentStatus, Approval, ApprovalStatus, BudgetScope, CompanyId, Connector,
-    ConnectorKind, Event, InboxItem, InboxItemKind, InboxItemSource, RoutineNotify, Run, RunEvent,
-    RunId, RunStatus, Task, TaskId, TaskStatus, TriggerRule, enum_str, inbox_body_preview, now_ms,
-    text_contains_question,
+    Agent, AgentHold, AgentStatus, Approval, ApprovalId, ApprovalStatus, BudgetScope, CompanyId,
+    Connector, ConnectorKind, Event, InboxItem, InboxItemKind, InboxItemSource, Purpose,
+    RoutineNotify, Run, RunEvent, RunId, RunStatus, Task, TaskId, TaskStatus, TriggerRule,
+    WorkStep, enum_str, inbox_body_preview, now_ms, text_contains_question,
 };
 use zerohead_engine::Published;
 use zerohead_engine::openrouter::needs_install_key;
-use zerohead_store::{RunFilter, TaskFilter};
+use zerohead_store::{RunFilter, TaskFilter, WorkEnd};
 
 use crate::AppState;
 use crate::push::{self, Notice};
@@ -78,6 +78,9 @@ struct Picture {
     team_tasks: Vec<Alert>,
     accounts: Vec<Alert>,
     inbox: Vec<Alert>,
+    /// Work started from a chat that ended or does not end. Without a notice the owner sees it
+    /// already, or muted the bot.
+    work: Vec<(String, Option<Notice>)>,
 }
 
 #[derive(Clone)]
@@ -186,6 +189,7 @@ struct AlertBook {
     team_tasks: HashSet<String>,
     accounts: HashSet<String>,
     inbox: HashSet<String>,
+    work: HashSet<String>,
 }
 
 impl AlertBook {
@@ -214,6 +218,11 @@ impl AlertBook {
         for alert in &picture.inbox {
             if self.inbox.insert(alert.id.clone()) && announce {
                 out.push(alert.notice.clone());
+            }
+        }
+        for (id, notice) in &picture.work {
+            if self.work.insert(id.clone()) && announce {
+                out.extend(notice.clone());
             }
         }
         out
@@ -542,18 +551,24 @@ fn load(
             kind: NeedKind::TeamTask,
             task_id: Some(task.id.clone()),
         });
+        // A bot can have made it in a chat, and its title is written there.
+        let from_chat = db
+            .conversation_of(Some(&task.id), None, None)
+            .map_or(true, |chat| chat.is_some());
+        let body = if from_chat {
+            format!("{} has a task waiting.", team.name)
+        } else {
+            format!(
+                "{} has a task waiting: {}.",
+                team.name,
+                one_line(&task.title)
+            )
+        };
         team_tasks.push(Alert {
             id: task.id.to_string(),
             notice: Notice {
                 title: "Pick an agent".into(),
-                body: clip(
-                    &format!(
-                        "{} has a task waiting: {}.",
-                        team.name,
-                        one_line(&task.title)
-                    ),
-                    200,
-                ),
+                body: clip(&body, 200),
                 navigate: format!("/tasks/{}", task.id),
             },
         });
@@ -563,11 +578,15 @@ fn load(
     let mut expired: Vec<&Connector> = connectors
         .iter()
         .filter(|connector| {
-            connector.kind == ConnectorKind::Composio
-                && connector.enabled
+            let expired = connector.kind == ConnectorKind::Composio
                 && connector.composio.as_ref().is_some_and(|composio| {
                     composio.account_status == zerohead_core::ComposioAccountStatus::Expired
-                })
+                });
+            let signed_out = connector
+                .sign_in
+                .as_ref()
+                .is_some_and(|sign_in| sign_in.needs_sign_in);
+            connector.enabled && (expired || signed_out)
         })
         .collect();
     expired.sort_by(|a, b| a.name.cmp(&b.name));
@@ -683,9 +702,9 @@ fn load(
         &inbox_items,
         &summary.flagged_tasks,
     );
-    let working = workers_of(state, company, &agents, &running, steps);
+    let working = workers_of(state, company, &db, &agents, &running, steps);
 
-    Ok(compose(
+    let mut picture = compose(
         spend_fault || company_budget,
         needs,
         questions,
@@ -698,6 +717,100 @@ fn load(
         team_tasks,
         accounts,
         summary.alerts,
+    );
+    picture.work = work_news(state, company, &db, &agents);
+    Ok(picture)
+}
+
+/// The end of work a bot started from a chat, once each. A name in a chat is what the owner or the
+/// bot wrote there, so the words are fixed.
+fn work_news(
+    state: &AppState,
+    company: &CompanyId,
+    db: &zerohead_store::CompanyDb,
+    agents: &[Agent],
+) -> Vec<(String, Option<Notice>)> {
+    let now = now_ms();
+    let alerts = db.work_alerts(now).unwrap_or_else(|error| {
+        tracing::warn!(%error, "could not read the work of chats for a notification");
+        Vec::new()
+    });
+    alerts
+        .into_iter()
+        .map(|alert| {
+            let seen = state
+                .looking
+                .lock()
+                .unwrap_or_else(|error| error.into_inner())
+                .sees(company, &[&alert.chat, &alert.open], now);
+            let bot = agents.iter().find(|agent| agent.id == alert.agent_id);
+            let notice = bot.filter(|_| !seen && !alert.muted).map(|bot| {
+                let name = &bot.name;
+                let (title, body) = match alert.ended {
+                    Some(_) if alert.asked => (
+                        "Work failed",
+                        format!("A bot that {name} asked could not do it."),
+                    ),
+                    None if alert.asked => (
+                        "Work takes long",
+                        format!("A bot that {name} asked is not finished after a day."),
+                    ),
+                    Some(WorkEnd::Done) => (
+                        "Work finished",
+                        format!("{name} finished work from your chat."),
+                    ),
+                    Some(_) => (
+                        "Work failed",
+                        format!("Work from your chat with {name} failed."),
+                    ),
+                    None => (
+                        "Work takes long",
+                        format!("Work from your chat with {name} has not ended after a day."),
+                    ),
+                };
+                let place = if alert.thread || in_thread(db, &alert) {
+                    format!("/{}", alert.open)
+                } else {
+                    String::new()
+                };
+                Notice {
+                    title: title.into(),
+                    body,
+                    navigate: format!("/chats/{}{place}", bot.id),
+                }
+            });
+            (alert.id, notice)
+        })
+        .collect()
+}
+
+/// Whether a bot was asked from a thread, which is the place to open then.
+fn in_thread(db: &zerohead_store::CompanyDb, alert: &zerohead_store::WorkAlert) -> bool {
+    alert.asked && db.bot_chat(&alert.chat).is_ok_and(|chat| !chat.is_main)
+}
+
+/// What a notification says of something in a chat that needs the owner, and where it leads. `None`
+/// when it belongs to no chat, and its own words are shown.
+pub(crate) fn asked_in_chat(
+    db: &zerohead_store::CompanyDb,
+    name: &str,
+    task: Option<&TaskId>,
+    run: Option<&RunId>,
+    approval: Option<&ApprovalId>,
+) -> Option<(String, String)> {
+    let chat = db.conversation_of(task, run, approval);
+    let chat = chat.unwrap_or_else(|error| {
+        tracing::warn!(%error, "could not tell whether a notification is about a chat");
+        None
+    })?;
+    let thread = if chat.is_main {
+        String::new()
+    } else {
+        format!("/{}", chat.task_id)
+    };
+    Some((
+        format!("{name} needs you in your chat."),
+        format!("/chats/{}{thread}", chat.agent_id),
     ))
 }
 
@@ -742,6 +855,7 @@ fn inbox_summary(
             .and_then(|id| agents.iter().find(|a| a.id == *id))
             .map(|a| a.name.as_str())
             .unwrap_or("An agent");
+        let before = alerts.len();
 
         match (item.source, item.kind) {
             (InboxItemSource::Agent, InboxItemKind::Question) => {
@@ -925,6 +1039,37 @@ fn inbox_summary(
                     },
                 });
             }
+            (_, InboxItemKind::BotFile) => {
+                let nav = item
+                    .agent_id
+                    .as_ref()
+                    .map(|aid| match item.bot_file_path.as_deref() {
+                        Some(path) => format!("/agents/{aid}?file={path}"),
+                        None => format!("/agents/{aid}"),
+                    })
+                    .unwrap_or_else(|| "/inbox".into());
+                let alert_id = item
+                    .agent_id
+                    .as_ref()
+                    .and_then(|aid| {
+                        let path = item.bot_file_path.as_deref()?;
+                        db.bot_file_reviews(aid)
+                            .ok()?
+                            .into_iter()
+                            .filter(|r| r.path == path)
+                            .max_by_key(|r| r.created_at)
+                            .map(|r| format!("bot_file:{}", r.id))
+                    })
+                    .unwrap_or_else(|| format!("inbox:{}", item.id));
+                alerts.push(Alert {
+                    id: alert_id,
+                    notice: Notice {
+                        title: "Agent file".into(),
+                        body: clip(&one_line(&item.title), 200),
+                        navigate: nav,
+                    },
+                });
+            }
             (_, InboxItemKind::SpendAnomaly) => {
                 if item.read_at.is_none() {
                     to_read += 1;
@@ -940,6 +1085,20 @@ fn inbox_summary(
                 });
             }
             _ => {}
+        }
+        // The title of what a bot asks in a chat is what it wrote there.
+        if item.source == InboxItemSource::Agent
+            && let Some(alert) = alerts.get_mut(before)
+            && let Some((body, navigate)) = asked_in_chat(
+                db,
+                agent_name,
+                item.task_id.as_ref(),
+                item.run_id.as_ref(),
+                item.approval_id.as_ref(),
+            )
+        {
+            alert.notice.body = body;
+            alert.notice.navigate = navigate;
         }
     }
 
@@ -1049,12 +1208,16 @@ fn questions_of(
         } else {
             one_line(&item.title)
         };
+        let (body, navigate) = asked_in_chat(db, name, Some(&task.id), None, None).unwrap_or((
+            clip(&format!("{name} asks: {snippet}"), 200),
+            format!("/tasks/{}", task.id),
+        ));
         out.push(Alert {
             id: task.id.to_string(),
             notice: Notice {
                 title: "Question".into(),
-                body: clip(&format!("{name} asks: {snippet}"), 200),
-                navigate: format!("/tasks/{}", task.id),
+                body,
+                navigate,
             },
         });
     }
@@ -1111,12 +1274,16 @@ fn action_needed_of(
         } else {
             one_line(&item.title)
         };
+        let (body, navigate) = asked_in_chat(db, name, Some(&task.id), None, None).unwrap_or((
+            clip(&format!("{name}: {snippet}"), 200),
+            format!("/tasks/{}", task.id),
+        ));
         out.push(Alert {
             id: task.id.to_string(),
             notice: Notice {
                 title: "Action needed".into(),
-                body: clip(&format!("{name}: {snippet}"), 200),
-                navigate: format!("/tasks/{}", task.id),
+                body,
+                navigate,
             },
         });
     }
@@ -1131,9 +1298,46 @@ fn task_busy(task: &Task, recent: &[Run]) -> bool {
         })
 }
 
+/// What a run of a chat does, in a fixed word. `None` for ordinary work, whose own words are shown,
+/// and `Some(None)` for a bot the owner muted: it is not shown at all.
+fn chat_step(
+    state: &AppState,
+    db: &zerohead_store::CompanyDb,
+    run: &Run,
+) -> Option<Option<&'static str>> {
+    let muted = match db.conversation_of(run.task_id.as_ref(), Some(&run.id), None) {
+        Ok(None) => return None,
+        Ok(Some(_)) => db.bot(&run.agent_id).is_ok_and(|bot| bot.muted),
+        Err(error) => {
+            tracing::warn!(%error, "could not tell whether a run belongs to a chat");
+            false
+        }
+    };
+    if muted {
+        return Some(None);
+    }
+    Some(Some(match run.purpose {
+        Some(Purpose::Chat) => "Answering",
+        Some(Purpose::Summary) => "Summing up older messages",
+        _ => match state.engine.step_of_run(&run.id) {
+            Some(WorkStep::Reading) => "Reading",
+            Some(WorkStep::Searching) => "Searching",
+            Some(WorkStep::Writing) => "Writing",
+            Some(WorkStep::Running) => "Running a command",
+            Some(WorkStep::Browsing) => "Using the browser",
+            Some(WorkStep::LookingUp) => "Looking something up",
+            Some(WorkStep::UsingApp) => "Using an app",
+            Some(WorkStep::Remembering) => "Using its memory",
+            Some(WorkStep::Planning) => "Planning",
+            Some(WorkStep::Thinking) | None => "Working",
+        },
+    }))
+}
+
 fn workers_of(
     state: &AppState,
     company: &CompanyId,
+    db: &zerohead_store::CompanyDb,
     agents: &[Agent],
     running: &[Run],
     steps: &HashMap<RunId, String>,
@@ -1141,17 +1345,27 @@ fn workers_of(
     let mut seen = HashSet::new();
     let mut working = Vec::new();
     for run in running {
-        if !seen.insert(run.agent_id.clone()) {
+        if seen.contains(&run.agent_id) {
             continue;
         }
+        let of_chat = match chat_step(state, db, run) {
+            // It may do other work beside this.
+            Some(None) => continue,
+            Some(step) => step,
+            None => None,
+        };
+        seen.insert(run.agent_id.clone());
         let name = agents
             .iter()
             .find(|agent| agent.id == run.agent_id)
             .map(|agent| agent.name.clone())
             .unwrap_or_else(|| "An agent".into());
-        let step = steps.get(&run.id).cloned().unwrap_or_else(|| {
-            logged_step(state, company, &run.id).unwrap_or_else(|| "Working".into())
-        });
+        let step = match of_chat {
+            Some(step) => step.to_owned(),
+            None => steps.get(&run.id).cloned().unwrap_or_else(|| {
+                logged_step(state, company, &run.id).unwrap_or_else(|| "Working".into())
+            }),
+        };
         working.push(Worker {
             name,
             step,
@@ -1237,6 +1451,7 @@ fn compose(
         team_tasks,
         accounts,
         inbox,
+        work: Vec::new(),
     }
 }
 
@@ -1712,6 +1927,7 @@ mod tests {
             team_tasks: vec![team],
             accounts: vec![account],
             inbox: vec![],
+            work: vec![("work".into(), None)],
         };
         let mut book = AlertBook::default();
         assert!(

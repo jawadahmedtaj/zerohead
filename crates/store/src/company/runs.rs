@@ -68,6 +68,13 @@ pub struct RecordedRuntime {
     pub handle: String,
 }
 
+/// Whether the next input of the wakeup `w` is a result, and its start has only the one run left
+/// that is kept for the final answer.
+pub(super) const FINAL_ANSWER: &str = "EXISTS (SELECT 1 FROM wake_causes c
+    JOIN roots r ON r.id = c.root_id WHERE c.id = w.cause_id AND c.source_kind = 'entry'
+        AND c.purpose = 'chat' AND r.bounded = 1 AND r.used = r.allowed - 1
+        AND r.return_task_id = w.task_id)";
+
 impl CompanyDb {
     // Wakeups
 
@@ -181,6 +188,7 @@ impl CompanyDb {
                 )));
             }
         }
+        super::asks::check_program(&tx, run, agent_id, task_id)?;
         let now = now_ms();
         super::tasks::insert_wakeup(
             &tx,
@@ -255,10 +263,21 @@ impl CompanyDb {
 
     /// Marks a pending wakeup done without running anything.
     pub fn drop_wakeup(&self, id: &WakeupId) -> Result<()> {
-        self.conn().execute(
-            "UPDATE wakeups SET status = 'done', updated_at = ?2 WHERE id = ?1 AND status='pending'",
-            params![id.as_str(), now_ms()],
-        )?;
+        let mut conn = self.conn();
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let now = now_ms();
+        let task: Option<Option<TaskId>> = tx
+            .query_row(
+                "UPDATE wakeups SET status = 'done', updated_at = ?2
+                 WHERE id = ?1 AND status='pending' RETURNING task_id",
+                params![id.as_str(), now],
+                |row| get_opt_id(row, "task_id"),
+            )
+            .optional()?;
+        if let Some(Some(task)) = task {
+            super::handoffs::settle(&tx, &task, now)?;
+        }
+        tx.commit()?;
         Ok(())
     }
 
@@ -307,6 +326,9 @@ impl CompanyDb {
             }
             None => None,
         };
+        if let Some(task) = &wakeup.task_id {
+            super::handoffs::settle(&tx, task, now)?;
+        }
         tx.commit()?;
         Ok(last_run)
     }
@@ -326,7 +348,7 @@ impl CompanyDb {
         target: Option<&RunTargetInfo>,
     ) -> Result<Option<Run>> {
         Ok(self
-            .admit(wakeup, target, false, None)?
+            .admit(wakeup, target, false, None, None)?
             .map(|admitted| admitted.run))
     }
 
@@ -339,14 +361,55 @@ impl CompanyDb {
         target: &RunTargetInfo,
         admission: &Admission<'_>,
     ) -> Result<Option<Admitted>> {
-        self.admit(wakeup, Some(target), false, Some(admission))
+        self.admit(wakeup, Some(target), false, Some(admission), None)
     }
 
-    /// Reserved for a restricted answer. Ordinary scheduling never uses this entry point.
+    /// As [`Self::admit_run`], for the last run of a start ([`Self::ready_final_answers`]). It may
+    /// answer and starts nothing.
+    pub fn admit_final_answer(
+        &self,
+        wakeup: &Wakeup,
+        target: &RunTargetInfo,
+        admission: &Admission<'_>,
+    ) -> Result<Option<Admitted>> {
+        self.admit(wakeup, Some(target), true, Some(admission), None)
+    }
+
+    /// Results that returned to the conversation the owner wrote in, when their start has one run
+    /// left. That run is kept for telling him what came out.
+    pub fn ready_final_answers(&self) -> Result<Vec<Wakeup>> {
+        let conn = self.conn();
+        let mut statement = conn.prepare(&format!(
+            "SELECT w.* FROM wakeups w WHERE w.status = 'pending' AND {FINAL_ANSWER} ORDER BY w.id"
+        ))?;
+        let wakeups = statement.query_map([], wakeup_from_row)?;
+        Ok(wakeups.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// The same without a clock or a target, for tests.
     pub fn claim_final_answer(&self, wakeup: &Wakeup) -> Result<Option<Run>> {
         Ok(self
-            .admit(wakeup, None, true, None)?
+            .admit(wakeup, None, true, None, None)?
             .map(|admitted| admitted.run))
+    }
+
+    /// Reject a stale tool selection, including a fallback selected for the previous tool.
+    pub fn admit_chat(
+        &self,
+        wakeup: &Wakeup,
+        target: &RunTargetInfo,
+        admission: &Admission<'_>,
+        final_answer: bool,
+        tool: AdapterKind,
+        task: &zerohead_core::Task,
+    ) -> Result<Option<Admitted>> {
+        self.admit(
+            wakeup,
+            Some(target),
+            final_answer,
+            Some(admission),
+            Some((tool, task)),
+        )
     }
 
     fn admit(
@@ -355,6 +418,7 @@ impl CompanyDb {
         target: Option<&RunTargetInfo>,
         final_answer: bool,
         admission: Option<&Admission<'_>>,
+        chat: Option<(AdapterKind, &zerohead_core::Task)>,
     ) -> Result<Option<Admitted>> {
         let run_id = RunId::new();
         let now = now_ms();
@@ -369,7 +433,30 @@ impl CompanyDb {
                 AND (t.assignee_agent_id=a.id OR (t.assignee_team_id IS NOT NULL AND t.asked_agent_id=a.id))))",
             [wid],wakeup_from_row,
         ).optional()?;
+        if let Some((tool, task)) = chat {
+            // Without a row it is an old conversation with a script or a web service.
+            let options = super::bot_chats::chat_opt(&tx, &task.id)?;
+            if options
+                .as_ref()
+                .is_some_and(|chat| chat.deleted_at.is_some())
+            {
+                return Ok(None);
+            }
+            let agent = super::get_working_agent_in(&tx, &wakeup.agent_id)?;
+            let fresh = super::tasks::get_task(&tx, &task.id)?;
+            let own = options.and_then(|chat| chat.adapter_override);
+            if own.unwrap_or(agent.adapter) != tool
+                || task.model_override != fresh.model_override
+                || task.effort_override != fresh.effort_override
+            {
+                return Ok(None);
+            }
+        }
         if current.as_ref() != Some(wakeup) {
+            return Ok(None);
+        }
+        if super::asks::hold_program(&tx, wid, &wakeup.agent_id, wakeup.task_id.as_ref(), now)? {
+            tx.commit()?;
             return Ok(None);
         }
         let Some(input) = run_lanes::waiting_input(&tx, wid)? else {
@@ -427,7 +514,8 @@ impl CompanyDb {
         }
         let attempted_json =
             serde_json::to_string(&attempted).map_err(|e| StoreError::Conflict(e.to_string()))?;
-        let root_id = wakeups::claim_inputs(&tx, wid, &head_root, bounded, &attempted_json)?;
+        let root_id =
+            wakeups::claim_inputs(&tx, wid, &head_root, bounded, final_answer, &attempted_json)?;
         let eff_adapter = target
             .and_then(|t| t.effective_adapter)
             .map(|a| enum_str(&a));
@@ -827,13 +915,14 @@ impl CompanyDb {
         Ok(())
     }
 
-    /// The agent process has started. Preserves `started_at` if already set.
+    /// The agent process has started. Preserves `started_at` if already set. A run that ended
+    /// meanwhile stays ended.
     pub fn mark_run_running(&self, id: &RunId) -> Result<Run> {
         let conn = self.conn();
         conn.execute(
             "UPDATE runs SET status = 'running', started_at = COALESCE(started_at, ?2),
                  updated_at = ?2
-             WHERE id = ?1",
+             WHERE id = ?1 AND status IN ('queued', 'running')",
             params![id.as_str(), now_ms()],
         )?;
         get_run(&conn, id)
@@ -963,6 +1052,7 @@ impl CompanyDb {
         } else {
             None
         };
+        super::handoffs::after_run(&tx, &run, now)?;
         tx.commit()?;
         Ok((run, comment))
     }
@@ -1084,6 +1174,8 @@ impl CompanyDb {
         for tid in released_team_tasks {
             super::inbox::sync_team_task_inbox_by_id(&tx, &tid, now)?;
         }
+        // Work that ended without anybody noticing, and what this restart ended.
+        super::handoffs::settle_all(&tx, now)?;
         tx.commit()?;
         Ok(failed_runs)
     }
@@ -1464,6 +1556,12 @@ mod tests {
         assert_eq!(orphans[0].id, run.id);
         assert_eq!(orphans[0].status, RunStatus::Failed);
         assert_eq!(orphans[0].error.as_deref(), Some("orphaned"));
+        let late = db.mark_run_running(&orphans[0].id).unwrap();
+        assert_eq!(
+            late.status,
+            RunStatus::Failed,
+            "a late start brings no run back"
+        );
         assert!(orphans[0].finished_at.is_some());
         assert_eq!(db.get_task(&task.id).unwrap().checkout_run_id, None);
         let pending = db.pending_wakeups().unwrap();

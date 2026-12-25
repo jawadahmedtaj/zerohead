@@ -8,6 +8,7 @@ mod attachments;
 mod automation;
 pub use automation::{AutomationEdit, Provision, Provisioned};
 mod bot_chats;
+mod chat_parity;
 pub use bot_chats::{
     Bot, BotChat, BotChatEntry, BotChatHit, BotChatPage, BotChatPlace, BotEntryKind, BotEntryRef,
     BotPatch, ChatCursor, ChatSearch, ChatSend, ContextSource, EndedWork, NewThread, Reconciled,
@@ -15,7 +16,10 @@ pub use bot_chats::{
 };
 mod bot_files;
 mod bot_views;
-pub use bot_files::{BotFileReview, BotFileRow, BotReviewSource, BotReviewState, BotText};
+pub use bot_files::{
+    BotFileProblem, BotFileQuestionChange, BotFileReview, BotFileRow, BotReviewSource,
+    BotReviewState, BotText,
+};
 pub use bot_views::{BotView, ChatView, EntryView};
 mod browser;
 mod budgets;
@@ -32,6 +36,15 @@ pub use chat_summaries::{
 mod connectors;
 mod costs;
 mod faults;
+mod guard;
+pub use guard::{AskedWork, MAX_OUTSIDE_BYTES, always_asks};
+mod asks;
+pub use asks::{AskLine, AskOutcome, AskView, AskedBot, AskedFor, HandoffDetail, KeptWork, NewAsk};
+mod handoffs;
+pub use handoffs::{
+    MAX_BRIEF_CHARS, MAX_THREADS_PER_RUN, MAX_WORK_PER_RUN, NewWork, StartedWork, ThreadControl,
+    WorkAlert, WorkEnd, WorkView,
+};
 mod inbox;
 mod lenses;
 mod roots;
@@ -43,6 +56,8 @@ pub use run_lanes::{
     WaitingInput,
 };
 mod runs;
+/// The sign-in of a connector the owner signed in to.
+mod sign_ins;
 mod skills;
 mod tasks;
 mod teams;
@@ -79,6 +94,7 @@ pub use costs::{BudgetPosition, BudgetRoom, EntityCostTotals, NewCost, NewEstima
 pub use inbox::{AgentNoticeParams, OwnerFlagOutcome, ReportReplyPropagation, ReportUpOutcome};
 pub use routines::{NewRoutine, RoutineFire, RoutineFired, RoutinePatch};
 pub use runs::{RecordedProcess, RecordedRuntime, RunFilter, RunFinish, RunTargetInfo};
+pub use sign_ins::{NewSignIn, StoredSignIn};
 pub use skills::{
     MAX_FEEDBACK_NOTE_CHARS, MAX_OPEN_SKILL_PROPOSALS_PER_AGENT, NewRunFeedback, NewSkillSource,
 };
@@ -139,6 +155,11 @@ pub(crate) const MIGRATIONS: &[&str] = &[
     bot_chats::MIGRATION,
     include_str!("../../migrations/company/0047_run_lanes.sql"),
     include_str!("../../migrations/company/0048_chat_summaries.sql"),
+    include_str!("../../migrations/company/0049_chat_work.sql"),
+    include_str!("../../migrations/company/0050_connector_sign_ins.sql"),
+    include_str!("../../migrations/company/0051_handoff_guard.sql"),
+    include_str!("../../migrations/company/0052_chat_parity.sql"),
+    include_str!("../../migrations/company/0053_handoffs.sql"),
 ];
 
 pub struct CompanyDb {
@@ -1407,6 +1428,7 @@ pub(super) fn write_agent(conn: &Connection, agent: &Agent) -> Result<()> {
         "UPDATE tasks SET model_override = NULL, effort_override = NULL,
              model_override_set_by = NULL
          WHERE kind = 'chat' AND assignee_agent_id = ?1 AND model_override_set_by IS NOT NULL
+           AND NOT EXISTS (SELECT 1 FROM bot_chats WHERE task_id = tasks.id AND adapter_override IS NOT NULL)
            AND EXISTS (SELECT 1 FROM agents WHERE id = ?1 AND adapter != ?2)",
         params![agent.id.as_str(), enum_str(&agent.adapter)],
     )?;

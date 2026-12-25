@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Link, useNavigate, useParams } from "react-router";
+import { Link, useNavigate, useParams, useSearchParams } from "react-router";
 import { AlertTriangle } from "lucide-react";
 import {
   useAgent,
@@ -36,6 +36,7 @@ import {
   useUsageWindows,
 } from "../api/hooks";
 import { useBotFiles, useSaveBotNotes, useSetBotAccess } from "../api/botFiles";
+import { useBotChats } from "../api/botChats";
 import { useApi } from "../api/provider";
 import type { Run } from "../api/types";
 import {
@@ -72,7 +73,9 @@ import { NewRoutineSheet } from "../components/routines/NewRoutineSheet";
 import { nextWords, scheduleWords } from "../lib/routines";
 import { ToolNotice, useToolWaiting } from "../components/ToolNotice";
 import { ErrorState, InlineAlert, OfflineState } from "../components/ui";
-import { fileQuestions, PRIVATE_FILES_WARNING, type FileQuestion } from "../lib/botFiles";
+import { fileQuestions, isBotFile, PRIVATE_FILES_WARNING, type FileQuestion } from "../lib/botFiles";
+import { countWords } from "../components/bots/botList";
+import { chatPath } from "../lib/botChats/address";
 import { formatErrorMessage } from "../lib/errors";
 import { clockTime } from "../lib/agentsState";
 import { ADAPTER_LABELS, formatCostE7 } from "../lib/format";
@@ -137,6 +140,8 @@ const RUNS_SHOWN = 5;
 
 export function AgentDetailPage() {
   const { agentId } = useParams<{ agentId: string }>();
+  const [searchParams, setSearchParams] = useSearchParams();
+  const requestedFile = searchParams.get("file");
   const { activeCompanyId, connection, isRemote, reconnectNow } = useApi();
 
   const agentQuery = useAgent(activeCompanyId, agentId ?? null);
@@ -151,6 +156,8 @@ export function AgentDetailPage() {
     { assignee_agent_id: agentId, kind: "chat" },
     Boolean(agentId) && hasBotChats(connection.server),
   );
+  // The shell asks for it too, to count what is new.
+  const bot = useBotChats(activeCompanyId).data?.bots.find((one) => one.agent_id === agentId);
   const projectsQuery = useProjects(
     hasAgentProjects(connection.server) ? activeCompanyId : null,
   );
@@ -242,6 +249,50 @@ export function AgentDetailPage() {
   const canAttachProjects = hasAgentProjects(connection.server);
 
   const agent = agentQuery.data;
+
+  useEffect(() => {
+    if (!requestedFile) return;
+    const clearFileParam = () => {
+      setSearchParams(
+        (prev) => {
+          if (!prev.has("file")) return prev;
+          const next = new URLSearchParams(prev);
+          next.delete("file");
+          return next;
+        },
+        { replace: true },
+      );
+    };
+    if (!botFiles || !isBotFile(requestedFile)) {
+      clearFileParam();
+      return;
+    }
+    if (!agent) return;
+    if (agent.archived_at != null || agent.deleted_at != null) {
+      clearFileParam();
+      return;
+    }
+    const view = filesQuery.data;
+    if (!view) {
+      if (filesQuery.isError) clearFileParam();
+      return;
+    }
+    const match = fileQuestions(view).find((q) => q.path === requestedFile);
+    if (match) {
+      setDeciding(match);
+      clearFileParam();
+    } else if (!filesQuery.isFetching) {
+      clearFileParam();
+    }
+  }, [
+    requestedFile,
+    botFiles,
+    agent,
+    filesQuery.data,
+    filesQuery.isError,
+    filesQuery.isFetching,
+    setSearchParams,
+  ]);
   const crumb = (
     <p className="crumb">
       <Link to="/agents">Team</Link> / {agent ? agentDisplayName(agent) : "…"}
@@ -363,6 +414,8 @@ export function AgentDetailPage() {
   const deleted = agent.deleted_at != null;
   // Archived or deleted: nothing here starts, wakes or changes it, but Restore and Delete now.
   const retired = archived || deleted;
+  // The owner's own script or web service takes tasks and has no chat.
+  const talks = hasBotChats(connection.server) && agent.adapter !== "http" && agent.adapter !== "process";
   const introTasks = [...(tasksQuery.data ?? []), ...(chatsQuery.data ?? [])];
   const introducing = introductionUnderway(
     agent,
@@ -433,8 +486,24 @@ export function AgentDetailPage() {
                 {spend ? <span>{spend}{budget ? " this month" : ""}</span> : null}
               </p>
             </div>
-            {retired ? null : (
+            {retired ? (
+              talks && archived && bot ? (
+                <div className="top-acts">
+                  <Link to={chatPath({ agentId: agent.id })} className="btn">Read the chat</Link>
+                </div>
+              ) : null
+            ) : (
             <div className="top-acts">
+              {talks ? (
+                <Link
+                  to={chatPath({ agentId: agent.id })}
+                  className="btn"
+                  aria-label={bot?.unread ? `Talk to ${agent.name}, ${countWords(bot.unread)} new` : undefined}
+                >
+                  Talk to {agent.name}
+                  {bot?.unread ? <span className="view-unread">{countWords(bot.unread)}</span> : null}
+                </Link>
+              ) : null}
               <button
                 type="button"
                 className="btn"
@@ -513,7 +582,7 @@ export function AgentDetailPage() {
           {waitsForResume ? (
             <p className="home-note" role="status">
               {agent.name} is paused. Resume starts its introduction: it reads {memoryWords} and
-              writes its instructions.
+              writes its instructions.{talks ? " What it says is in its chat." : ""}
             </p>
           ) : null}
           {actionError ? <InlineAlert className="mt-4">{actionError}</InlineAlert> : null}

@@ -1300,3 +1300,77 @@ async fn an_archived_bots_files_are_only_read() {
     assert!(s.call("bot_files.get", &bo, json!({})).await.is_err());
     s.server.stop().await;
 }
+
+#[tokio::test]
+async fn outside_bot_file_changes_sync_with_inbox_without_leaking_text_or_waking() {
+    let mut s = setup().await;
+    let ada = s
+        .agent("Ada", json!({"instructions": "Approved soul."}))
+        .await;
+    s.files(&ada).await;
+
+    let before = s.company("inbox.list", json!({})).await;
+    assert_eq!(before["needs_count"], 0);
+
+    // Edit both files outside zerohead with sentinel strings that must never appear in Inbox.
+    let folder = s.folder(&ada);
+    std::fs::write(folder.join("soul.md"), "PRIVATE_SOUL_SENTINEL_123").unwrap();
+    std::fs::write(folder.join("memory.md"), "PRIVATE_NOTES_SENTINEL_456").unwrap();
+
+    // Comparison creates one deduped Inbox item per file.
+    s.files(&ada).await;
+    let listed = s.company("inbox.list", json!({})).await;
+    assert_eq!(listed["needs_count"], 2, "{listed}");
+    let items = listed["items"].as_array().unwrap();
+    let soul_item = items
+        .iter()
+        .find(|i| i["kind"] == "bot_file" && i["bot_file_path"] == "soul.md")
+        .expect("soul.md Inbox item");
+    let notes_item = items
+        .iter()
+        .find(|i| i["kind"] == "bot_file" && i["bot_file_path"] == "memory.md")
+        .expect("memory.md Inbox item");
+    assert_eq!(
+        soul_item["title"],
+        "Ada's instructions were changed outside zerohead"
+    );
+    assert_eq!(
+        notes_item["title"],
+        "Ada's notes were changed outside zerohead"
+    );
+    for item in [soul_item, notes_item] {
+        let raw = item.to_string();
+        assert!(!raw.contains("PRIVATE_SOUL_SENTINEL_123"), "{raw}");
+        assert!(!raw.contains("PRIVATE_NOTES_SENTINEL_456"), "{raw}");
+        assert_eq!(item["agent_id"], ada);
+        assert!(item["done_at"].is_null());
+    }
+
+    // Inline inbox.answer is rejected; mark_all_read keeps both open under Needs you.
+    let soul_id = soul_item["id"].as_str().unwrap().to_owned();
+    assert!(
+        s.client
+            .call(
+                "inbox.answer",
+                json!({"company_id": s.company_id, "item_id": soul_id, "body": "use it"}),
+            )
+            .await
+            .is_err()
+    );
+    s.company("inbox.mark_all_read", json!({})).await;
+    let after_read = s.company("inbox.list", json!({})).await;
+    assert_eq!(after_read["needs_count"], 2);
+    assert_eq!(after_read["unread_count"], 0);
+
+    // Resolving soul.md closes only its Inbox item; archiving Ada closes memory.md too.
+    s.decide(&ada, "soul.md", "restore").await.unwrap();
+    let after_soul = s.company("inbox.list", json!({})).await;
+    assert_eq!(after_soul["needs_count"], 1, "{after_soul}");
+    s.call("agents.archive", &ada, json!({})).await.unwrap();
+    let after_archive = s.company("inbox.list", json!({})).await;
+    assert_eq!(after_archive["needs_count"], 0, "{after_archive}");
+
+    // None of the file detection or resolution started a run.
+    assert!(s.specs.try_recv().is_err());
+    s.server.stop().await;
+}

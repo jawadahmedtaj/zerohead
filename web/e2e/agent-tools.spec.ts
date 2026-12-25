@@ -9,6 +9,7 @@ import {
   saveScreenshot,
   watchPage,
   createAgent,
+  onlyCompany,
 } from "./helpers";
 
 // Agent tools against the real server and the stand-in program: nothing is connected after an
@@ -50,6 +51,7 @@ for (const size of SIZES) {
       watch.setAllowedHost(new URL(server.baseUrl).host);
 
       await page.goto(`${server.baseUrl}/pair#code=${server.pairingCode}`);
+      await onlyCompany(page);
       await page.getByLabel("Company name").fill("Acme Robotics");
       await page.getByRole("button", { name: "Create company" }).click();
       await expect(page.getByRole("heading", { level: 1, name: "All quiet." })).toBeVisible();

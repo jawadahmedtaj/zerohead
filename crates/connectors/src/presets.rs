@@ -74,6 +74,7 @@ impl Preset {
             enabled: true,
             approval: self.approval(),
             disabled_tools: BTreeSet::new(),
+            known_tools: None,
         }
     }
 }

@@ -442,6 +442,49 @@ async fn with_chats_off_an_agent_has_one_run_and_one_limit_as_before() {
 }
 
 #[tokio::test]
+async fn a_waiting_script_chat_is_admitted_without_blocking_another_bot_at_upgrade() {
+    let f = switched_off(|_| {});
+    let script =
+        f.db.create_agent(NewAgent {
+            adapter: AdapterKind::Process,
+            adapter_config: json!({"command":"unused-by-stage"}),
+            ..new_agent("Script")
+        })
+        .unwrap();
+    let (legacy, _) =
+        f.db.create_chat_thread(&script.id, "Waiting", None)
+            .unwrap();
+    f.db.reconcile_bot_chats(true).unwrap();
+    // The old conversation can be read, and nobody can write to it any more.
+    f.db.bot_chat(&legacy.id).unwrap();
+    assert_eq!(
+        f.db.chat_closed(&script.id).unwrap(),
+        Some(zerohead_core::ChatClosed::Program)
+    );
+    let chat = f.main(&f.bot("Ada"));
+    f.say(&chat);
+
+    let waiting = f.db.ready_wakeups().unwrap();
+    assert_eq!(waiting[0].task_id.as_ref(), Some(&legacy.id));
+    f.tick().await;
+    assert!(
+        f.run_of(&chat.task_id).is_some(),
+        "planning reached the bot"
+    );
+    // A script has no bot transcript to prepare. Check the claim, even if the run
+    // ended before launch, and ensure the old wake-up cannot block the next pass.
+    let runs = f.runs();
+    assert_eq!(
+        runs.iter()
+            .filter(|run| run.task_id.as_ref() == Some(&legacy.id))
+            .count(),
+        1
+    );
+    assert!(f.db.ready_wakeups().unwrap().is_empty());
+    f.stop_all().await;
+}
+
+#[tokio::test]
 async fn a_switch_that_cannot_be_read_starts_nothing() {
     let f = fixture(|_| {});
     let ada = f.bot("Ada");
@@ -916,6 +959,18 @@ async fn a_reservation_holds_the_other_lane_and_shows_there() {
     assert!(agent.holds.is_empty(), "nothing waits: {:?}", agent.holds);
 
     let chat = f.main(&ada);
+    f.engine
+        .set_chat_options(&zerohead_core::BotChatsOptionsParams {
+            company_id: f.company.id.clone(),
+            task_id: chat.task_id.clone(),
+            adapter_override: Some(Some(AdapterKind::Codex)),
+            answer_only: None,
+        })
+        .unwrap();
+    let now = now_ms();
+    f.store
+        .upsert_usage_window(AdapterKind::Codex, "5-hour", 100.0, Some(now + HOUR), now)
+        .unwrap();
     f.say(&chat);
     f.tick().await;
     assert_eq!(f.going().len(), 1, "two reservations do not fit");
@@ -930,6 +985,10 @@ async fn a_reservation_holds_the_other_lane_and_shows_there() {
         agent.holds
     );
     assert!(!agent.budget_blocked);
+    assert_eq!(
+        agent.usage_limited_until, None,
+        "Codex is full, the bot's Claude Code isn't"
+    );
     // The run ends with no report, so it is charged 60. Then the budget is used up for both.
     f.end(&work.id, RunOutcome::Succeeded).await;
     f.tick().await;
@@ -938,6 +997,15 @@ async fn a_reservation_holds_the_other_lane_and_shows_there() {
         f.why(&chat.task_id),
         Some(RunWait::BudgetReached { budget: Some(_) })
     ));
+    f.store
+        .upsert_usage_window(
+            AdapterKind::Codex,
+            "5-hour",
+            10.0,
+            Some(now + HOUR),
+            now + 1,
+        )
+        .unwrap();
     f.budget(1_000, 60);
     f.tick().await;
     assert!(f.run_of(&chat.task_id).is_some(), "it answers by itself");
@@ -1454,5 +1522,160 @@ async fn another_model_takes_over_in_the_same_lane() {
         "it is a retry"
     );
     assert!(f.run_of(&task.id).is_some());
+    f.stop_all().await;
+}
+
+#[tokio::test]
+async fn a_chats_tool_and_permission_do_not_change_the_bots_work_lane() {
+    let f = fixture(|_| {});
+    let bot = f.bot("Ada");
+    let chat = f.main(&bot);
+    f.engine
+        .set_chat_options(&zerohead_core::BotChatsOptionsParams {
+            company_id: f.company.id.clone(),
+            task_id: chat.task_id.clone(),
+            adapter_override: Some(Some(AdapterKind::Codex)),
+            answer_only: Some(true),
+        })
+        .unwrap();
+    let task = f.task("Work", &bot, None);
+    f.say(&chat);
+    f.tick().await;
+    let work = f.run_of(&task.id).unwrap();
+    let reply = f.run_of(&chat.task_id).unwrap();
+    {
+        let going = f.stage.going.lock().unwrap();
+        for (run, tool, policy) in [
+            (
+                &work,
+                AdapterKind::ClaudeCode,
+                zerohead_runner::RunPolicy::Normal,
+            ),
+            (
+                &reply,
+                AdapterKind::Codex,
+                zerohead_runner::RunPolicy::BotAnswerOnly,
+            ),
+        ] {
+            let (spec, _) = going
+                .iter()
+                .find(|(spec, _)| spec.run_id == run.id.as_str())
+                .unwrap();
+            assert_eq!((spec.adapter, spec.policy), (tool, policy));
+            assert_eq!(
+                f.db.answer_only(&run.id).unwrap(),
+                policy == zerohead_runner::RunPolicy::BotAnswerOnly
+            );
+        }
+    }
+    f.end(&reply.id, RunOutcome::Succeeded).await;
+    f.end(&work.id, RunOutcome::Succeeded).await;
+}
+
+#[tokio::test]
+async fn a_fallback_from_a_chat_tool_back_to_the_bot_keeps_its_restrictions() {
+    let f = fixture(|_| {});
+    let bot =
+        f.db.create_agent(NewAgent {
+            adapter_config: json!({
+               "permission_mode":"plan", "disallowed_tools":"Bash",
+               "env":{"CUSTOM_MODE":"safe"}, "model":"opus"
+            }),
+            fallback_chain: vec![zerohead_core::FallbackTarget {
+                adapter: AdapterKind::ClaudeCode,
+                model: Some("sonnet".into()),
+                provider: None,
+                effort: None,
+            }],
+            fallback_mode: Some(zerohead_core::FallbackMode::Custom),
+            ..new_agent("Ada")
+        })
+        .unwrap();
+    let chat = f.main(&bot);
+    f.engine
+        .set_chat_options(&zerohead_core::BotChatsOptionsParams {
+            company_id: f.company.id.clone(),
+            task_id: chat.task_id.clone(),
+            adapter_override: Some(Some(AdapterKind::Codex)),
+            answer_only: None,
+        })
+        .unwrap();
+    let now = now_ms();
+    f.store
+        .upsert_usage_window(AdapterKind::Codex, "5-hour", 100.0, Some(now + HOUR), now)
+        .unwrap();
+    f.say(&chat);
+    assert_eq!(f.why(&chat.task_id), Some(RunWait::NextPass));
+    f.tick().await;
+    {
+        let going = f.stage.going.lock().unwrap();
+        let spec = &going[0].0;
+        assert_eq!(spec.adapter, AdapterKind::ClaudeCode);
+        assert_eq!(spec.config["model"], "sonnet");
+        assert_eq!(spec.config["permission_mode"], "plan");
+        assert_eq!(spec.config["disallowed_tools"], "Bash");
+        assert_eq!(spec.config["env"]["CUSTOM_MODE"], "safe");
+    }
+    f.stop_all().await;
+}
+
+#[tokio::test]
+async fn one_unreadable_chat_choice_leaves_its_input_waiting_and_the_next_runs() {
+    let f = fixture(|_| {});
+    let bot = f.bot("Ada");
+    let chat = f.main(&bot);
+    f.say(&chat);
+    let work = f.task("Independent work", &bot, None);
+    f.sql("UPDATE bot_chats SET adapter_override='unknown'");
+    f.tick().await;
+    assert!(f.run_of(&chat.task_id).is_none());
+    assert!(f.db.pending_wakeup_of(&chat.task_id).unwrap().is_some());
+    assert!(f.run_of(&work.id).is_some());
+    f.stop_all().await;
+}
+
+#[tokio::test]
+async fn answer_only_skips_a_fallback_that_could_start_other_servers() {
+    let f = fixture(|_| {});
+    let bot =
+        f.db.create_agent(NewAgent {
+            fallback_chain: [AdapterKind::Cursor, AdapterKind::Codex]
+                .into_iter()
+                .map(|adapter| zerohead_core::FallbackTarget {
+                    adapter,
+                    model: None,
+                    provider: None,
+                    effort: None,
+                })
+                .collect(),
+            fallback_mode: Some(zerohead_core::FallbackMode::Custom),
+            ..new_agent("Ada")
+        })
+        .unwrap();
+    let chat = f.main(&bot);
+    f.engine
+        .set_chat_options(&zerohead_core::BotChatsOptionsParams {
+            company_id: f.company.id.clone(),
+            task_id: chat.task_id.clone(),
+            adapter_override: None,
+            answer_only: Some(true),
+        })
+        .unwrap();
+    let now = now_ms();
+    f.store
+        .upsert_usage_window(
+            AdapterKind::ClaudeCode,
+            "5-hour",
+            100.0,
+            Some(now + HOUR),
+            now,
+        )
+        .unwrap();
+    f.say(&chat);
+    f.tick().await;
+    assert_eq!(
+        f.run_of(&chat.task_id).unwrap().effective_adapter,
+        Some(AdapterKind::Codex)
+    );
     f.stop_all().await;
 }

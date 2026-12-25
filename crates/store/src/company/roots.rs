@@ -60,8 +60,13 @@ pub(super) enum Start<'a> {
     TaskEdge(&'a TaskId),
     /// A start that exists already, by its ID.
     Root(&'a str),
+    /// What came of a request goes back under the start of the request, by its ID, and into the
+    /// work of the run that asked.
+    Back(&'a str, &'a RunId),
     /// The owner asks for the messages of this run once more, with the key of his press.
     Again(&'a RunId, &'a str),
+    /// The owner lets a reply that ran out of time go on as a task, once.
+    GoOn(&'a RunId),
     Unknown,
 }
 
@@ -96,8 +101,9 @@ impl Start<'_> {
         let (kind, key) = match self {
             Self::Run(id) | Self::Request(id) => {
                 let line = db.query_row(
-                    "SELECT root_id,id,chain_id,origin_chat_id,origin_chat_generation,final_answer
-                     FROM runs WHERE id=?", [id.as_str()], |r| Ok((read(r)?,r.get::<_,bool>(5)?))
+                    &format!("SELECT root_id,id,{},origin_chat_id,origin_chat_generation,final_answer
+                     FROM runs r WHERE id=?", super::guard::run_chain("r")),
+                    [id.as_str()], |r| Ok((read(r)?,r.get::<_,bool>(5)?))
                 ).optional()?;
                 return match line {
                     Some((_, true)) => Err(StoreError::Conflict(
@@ -126,8 +132,16 @@ impl Start<'_> {
                     ..Default::default()
                 });
             }
+            Self::Back(id, run) => {
+                return Ok(Lineage {
+                    root: Some(id.to_owned()),
+                    chain: super::guard::chain_of_run(db, run)?,
+                    ..Default::default()
+                });
+            }
             Self::Unknown => return Ok(Lineage::default()),
             Self::Again(run, key) => ("owner_instruction", format!("again:{run}:{key}")),
+            Self::GoOn(run) => ("owner_instruction", format!("go_on:{run}")),
             Self::OwnerTask => (
                 "owner_task",
                 task.ok_or_else(|| StoreError::Invalid("Missing task.".into()))?
@@ -145,11 +159,14 @@ impl Start<'_> {
         };
         // What the owner writes or asks for in a bot's chat may start 12 runs, counted from the
         // first (`plan/51` appendix B). It is bounded when it is made, so no run of it was free.
-        let bounded: bool = matches!(self, Self::Message(_) | Self::Instruction | Self::Again(..))
+        // So is work that came from a chat and is tried again.
+        let of_chat = matches!(self, Self::Again(..));
+        let bounded: bool = (of_chat || matches!(self, Self::Message(_) | Self::Instruction))
             && db.query_row(
                 "SELECT EXISTS (SELECT 1 FROM tasks t JOIN company_settings s ON s.id=1
-                     WHERE t.id=? AND t.kind='chat' AND s.bot_chats_on=1)",
-                [task],
+                     WHERE t.id=? AND s.bot_chats_on=1
+                       AND (t.kind='chat' OR (? AND t.origin_chat_id IS NOT NULL)))",
+                params![task, of_chat],
                 |r| r.get(0),
             )?;
         db.execute(
@@ -173,13 +190,20 @@ impl Start<'_> {
         if let Self::Again(run, _) = self {
             // Its parent is the run that failed, so it takes the same messages.
             return Ok(db.query_row(
-                "SELECT ?2,id,chain_id,origin_chat_id,origin_chat_generation FROM runs WHERE id=?1",
+                &format!(
+                    "SELECT ?2,id,{},origin_chat_id,origin_chat_generation FROM runs r WHERE id=?1",
+                    super::guard::run_chain("r")
+                ),
                 params![run.as_str(), id],
                 read,
             )?);
         }
         Ok(Lineage {
             root: Some(id),
+            chain: match self {
+                Self::GoOn(run) => super::guard::chain_of_run(db, run)?,
+                _ => None,
+            },
             ..Default::default()
         })
     }
@@ -239,9 +263,11 @@ pub(super) fn record_task(
     db.execute(
         "INSERT INTO task_causes(task_id,root_id,source_run_id,chain_id) VALUES(?,?,?,?)
          ON CONFLICT(task_id) DO UPDATE SET root_id=excluded.root_id, source_run_id=excluded.source_run_id,
-             chain_id=excluded.chain_id, revision=revision+1",
+             chain_id=coalesce(excluded.chain_id,iif((SELECT kind FROM tasks WHERE id=task_causes.task_id)='chat',NULL,task_causes.chain_id)),
+             revision=revision+1",
         params![task.as_str(), line.root, line.parent, line.chain],
     )?;
+    super::guard::take_from_parent(db, task)?;
     if line.chat.is_some() {
         db.execute(
             // A chat is its own conversation, whoever made it.

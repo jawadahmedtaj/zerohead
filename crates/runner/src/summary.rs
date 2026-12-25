@@ -78,7 +78,12 @@ pub(crate) fn tool_input(name: &str, input: &serde_json::Value) -> String {
         "memory_search" | "chat_search" => &["query"],
         "memory_list" => &["folder"],
         "task_set_status" => &["status"],
-        "task_create" | "approval_request" => &["title"],
+        "task_create" | "approval_request" | "start_thread" | "start_work" | "thread_rename" => {
+            &["title"]
+        }
+        "thread_send" => &["message"],
+        "ask_bot" => &["brief"],
+        "bot_directory" => &["query"],
         "task_update" => &[
             "title",
             "status",

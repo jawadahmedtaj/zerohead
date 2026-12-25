@@ -1,6 +1,6 @@
 import { expect, test, type Browser, type BrowserContext, type Locator, type Page } from "@playwright/test";
 import { installLoopbackConnectCspSimulation } from "./connectCsp";
-import { assertScreenLayout, ensureScreenshotDirs, openSection, rpc, saveScreenshot, watchPage } from "./helpers";
+import { assertScreenLayout, ensureScreenshotDirs, openSection, rpc, saveScreenshot, watchPage, onlyCompany } from "./helpers";
 import { FAKE_AGENT_BIN, startZeroheadServer } from "./server";
 
 // Graph against the real server with a made-up company: one agent runs, one waits on the owner, the
@@ -119,6 +119,7 @@ async function withGraph(
     watch.setAllowedHost(new URL(server.baseUrl).host);
     const csp = await installLoopbackConnectCspSimulation(page, server.webDir, server.baseUrl);
     await page.goto(`${server.baseUrl}/pair#code=${server.pairingCode}`);
+    await onlyCompany(page);
     await page.getByLabel("Company name").fill("Fieldnotes");
     await page.getByRole("button", { name: "Create company" }).click();
     await expect(page.getByRole("heading", { name: "All quiet." })).toBeVisible();
@@ -148,6 +149,7 @@ test("Graph shows a company, its work and every look", async ({ browser }) => {
     watch.setAllowedHost(new URL(server.baseUrl).host);
     const csp = await installLoopbackConnectCspSimulation(page, server.webDir, server.baseUrl);
     await page.goto(`${server.baseUrl}/pair#code=${server.pairingCode}`);
+    await onlyCompany(page);
     await page.getByLabel("Company name").fill("Fieldnotes");
     await page.getByRole("button", { name: "Create company" }).click();
     await expect(page.getByRole("heading", { name: "All quiet." })).toBeVisible();
@@ -231,6 +233,7 @@ test("On a phone, a tapped item stays clear of the zoom buttons, and a project o
     const watch = watchPage(page);
     watch.setAllowedHost(new URL(server.baseUrl).host);
     await page.goto(`${server.baseUrl}/pair#code=${server.pairingCode}`);
+    await onlyCompany(page);
     await page.getByLabel("Company name").fill("Fieldnotes");
     await page.getByRole("button", { name: "Create company" }).tap();
     await expect(page.getByRole("heading", { name: "All quiet." })).toBeVisible();
@@ -255,17 +258,21 @@ test("On a phone, a tapped item stays clear of the zoom buttons, and a project o
     /** Whole in the map, or at least from its start when it is wider, and above the zoom buttons. */
     const assertClear = async (picked: Locator) => {
       await expect(picked).toHaveAttribute("aria-pressed", "true");
+      await expect(picked).toHaveAttribute("data-state", "spot");
       await expect(async () => {
         const [n, bar, map] = [await rect(picked), await rect(zoomBar), await rect(page.locator(".graph-canvas"))];
+        expect(Math.min(n.width, n.height)).toBeGreaterThanOrEqual(43.5);
         expect(n.y).toBeGreaterThanOrEqual(map.y);
         expect(n.y + n.height).toBeLessThanOrEqual(bar.y);
         expect(n.x).toBeGreaterThanOrEqual(map.x - 1);
+        if (n.width <= map.width) expect(n.x + n.width).toBeLessThanOrEqual(map.x + map.width + 1);
+        else expect(n.x).toBeLessThanOrEqual(map.x + 1);
       }).toPass();
     };
     await assertControls();
     await saveScreenshot(page, "graph-phone-touch-overview.png");
 
-    // The lowest agent whose name can be tapped now: the details then take the space it was in.
+    // Opening the details shrinks the map around the picked agent.
     const uma = node(page, /^Agent Uma/);
     const before = await rect(uma);
     await page.touchscreen.tap(before.x + before.width / 2, before.y + before.height / 2);

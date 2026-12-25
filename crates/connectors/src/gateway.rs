@@ -31,6 +31,7 @@ use crate::catalog::{
 use crate::composio::ComposioClient;
 use crate::config::{Access, Connector, Limits, exposed_name, split_exposed};
 use crate::secret::{Redactor, Shape};
+use crate::sign_in::SignInClient;
 use crate::upstream::{Failure, FailureKind, Stage, Upstream};
 
 const MAX_SHOWN_NAME: usize = 64;
@@ -186,6 +187,9 @@ pub struct CallRecord {
     /// The start of the result. Unset when the tool did not run.
     pub result_summary: Option<String>,
     pub result_bytes: Option<u64>,
+    /// The call itself was sent. False when it ended before, whatever the reason.
+    #[serde(default)]
+    pub sent: bool,
 }
 
 /// The answer to a call: what happened, and the record of it.
@@ -236,6 +240,20 @@ impl Gateway {
         let upstream = Upstream::with_composio_base_url(limits.clone(), composio_base_url)
             .map_err(GatewayError::Setup)?;
         Ok(Self { upstream, limits })
+    }
+
+    /// Every app zerohead signs in to is at `<address>/<app>/mcp` instead, over plain `http` on
+    /// this computer: a stand-in for tests.
+    #[cfg(feature = "test-support")]
+    pub fn with_app_standin(limits: Limits, address: String) -> Result<Self, GatewayError> {
+        let upstream =
+            Upstream::with_app_standin(limits.clone(), address).map_err(GatewayError::Setup)?;
+        Ok(Self { upstream, limits })
+    }
+
+    /// Signing in to an app and keeping it signed in.
+    pub fn sign_in(&self) -> SignInClient {
+        SignInClient::new(self.upstream.clone())
     }
 
     pub fn composio_client(&self) -> ComposioClient {
@@ -306,8 +324,18 @@ impl Gateway {
             } else {
                 None
             };
-            self.upstream
-                .catalog_filtered(connector, filter, None, &redactor, cancel)
+            let redactor = &redactor;
+            async move {
+                match (connector.unlisted(), connector.stored_catalog()) {
+                    (Some(failure), _) => Err(failure.clone()),
+                    (None, Some(stored)) => Ok(stored.as_ref().clone()),
+                    (None, None) => {
+                        self.upstream
+                            .catalog_filtered(connector, filter, None, redactor, cancel)
+                            .await
+                    }
+                }
+            }
         }))
         .await;
 
@@ -330,7 +358,8 @@ impl Gateway {
                 {
                     continue;
                 }
-                let Some(tool) = expose(config, tool, access.outside_calls_need_approval()) else {
+                let asks = access.needs_approval(connector, &tool.name);
+                let Some(tool) = expose(config, tool, asks) else {
                     continue;
                 };
                 if listing.tools.len() < self.limits.max_tools_per_agent {
@@ -460,6 +489,7 @@ impl Gateway {
                 kind: FailureKind::Cancelled,
                 stage: Stage::Connect,
                 detail: "the call was cancelled".to_owned(),
+                http_status: None,
             });
         }
         if !claim().await {
@@ -515,10 +545,11 @@ impl Gateway {
                 "the arguments repeat a connector's credential",
             )));
         }
-        if !call.approved
-            && access.outside_calls_need_approval()
-            && config.approval.needs_approval(call.tool)
-        {
+        // Before the owner is asked, and before an approval is spent.
+        if let Some(failure) = call.connector.unavailable() {
+            return Err(Box::new(attempt.failed(failure.clone())));
+        }
+        if !call.approved && access.needs_approval(call.connector, call.tool) {
             let request = ApprovalRequest {
                 agent_id: call.agent_id.to_owned(),
                 connector_id: config.id.clone(),
@@ -560,6 +591,10 @@ impl Gateway {
                 cancel,
             )
             .await;
+        attempt.record.sent = match &called {
+            Ok(answer) => answer.is_some(),
+            Err(failure) => failure.stage == Stage::Call,
+        };
         match called {
             Ok(Some(raw)) => {
                 let out = output(slug, &raw, &self.limits, &attempt.redactor);
@@ -647,6 +682,7 @@ impl Attempt {
             arguments_summary: summary,
             result_summary: None,
             result_bytes: None,
+            sent: false,
         };
         Self {
             record,

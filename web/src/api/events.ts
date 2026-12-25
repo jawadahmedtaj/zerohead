@@ -198,6 +198,8 @@ export const queryKeys = {
     ["trigger-types", companyId, connectorId] as const,
   connectorPresets: () => ["connector-presets"] as const,
   connectors: (companyId: CompanyId) => ["connectors", companyId] as const,
+  signInApps: (companyId: CompanyId) => ["sign-in-apps", companyId] as const,
+  appSignIn: (companyId: CompanyId, id: string) => ["app-sign-in", companyId, id] as const,
   connectorGrantsAll: (companyId: CompanyId) =>
     ["connector-grants", companyId] as const,
   connectorGrants: (
@@ -244,6 +246,13 @@ export const queryKeys = {
   botResults: (companyId: CompanyId, agentId: AgentId) => ["bot-results", companyId, agentId] as const,
   botSearch: (companyId: CompanyId, query: string, agentId?: AgentId | null) =>
     ["bot-search", companyId, agentId ?? "all", query] as const,
+  /** Who may ask whom, and what was paused. */
+  handoffSettings: (companyId: CompanyId) => ["handoff-settings", companyId] as const,
+  /** Everything an approval would send, word for word. It is asked for only where it is read. */
+  approvalPayload: (companyId: CompanyId, approvalId: string, whole: boolean) =>
+    ["approval-payload", companyId, approvalId, whole] as const,
+  handoffsAll: (companyId: CompanyId) => ["handoff", companyId] as const,
+  handoff: (companyId: CompanyId, handoffId: string) => ["handoff", companyId, handoffId] as const,
   uiBlocksAll: (companyId: CompanyId) => ["ui-blocks", companyId] as const,
   uiBlocks: (companyId: CompanyId, filter?: UiBlocksFilter) =>
     ["ui-blocks", companyId, filter ?? {}] as const,
@@ -386,13 +395,15 @@ export function hearBotFiles(queryClient: QueryClient, companyId: CompanyId, age
 /** The bots whose rows are out of date, so the list asks for these and not for all of them. */
 const staleBots = new WeakMap<QueryClient, Map<CompanyId, Set<AgentId>>>();
 
-/** Takes the bots to ask for again. Empty: the whole list. */
-export function takeStaleBots(queryClient: QueryClient, companyId: CompanyId): AgentId[] {
+/** The bots to ask for again. Empty: the whole list. */
+export function staleBotsOf(queryClient: QueryClient, companyId: CompanyId): AgentId[] {
+  return [...(staleBots.get(queryClient)?.get(companyId) ?? [])];
+}
+
+/** Their rows are here. Only then: a request may be cut short by the next change, or fail. */
+export function botsAreFresh(queryClient: QueryClient, companyId: CompanyId, ids: readonly AgentId[]): void {
   const stale = staleBots.get(queryClient)?.get(companyId);
-  if (!stale) return [];
-  const ids = [...stale];
-  stale.clear();
-  return ids;
+  for (const id of ids) stale?.delete(id);
 }
 
 /** One bot's row changed: the list asks for that bot again, if it is shown. */
@@ -421,11 +432,29 @@ function changeLoadedEntries(
   }
 }
 
+/** What can change the state of work one bot asked another for. Only one of it is ever open. */
+const TOUCHES_HANDOFFS: ReadonlySet<EventFrame["event"]> = new Set<EventFrame["event"]>([
+  "bot_chat.changed",
+  "run.started",
+  "run.finished",
+  "task.updated",
+  "attachment.created",
+  "approval.requested",
+  "approval.decided",
+  "approval.updated",
+  "inbox.updated",
+  "root.updated",
+  "handoffs.settings_changed",
+]);
+
 export function applyEventToQueryCache(
   queryClient: QueryClient,
   frame: EventFrame,
 ): void {
   const companyId = frame.company_id;
+  if (TOUCHES_HANDOFFS.has(frame.event)) {
+    void queryClient.invalidateQueries({ queryKey: queryKeys.handoffsAll(companyId) });
+  }
 
   switch (frame.event) {
     case "company.created":
@@ -823,6 +852,7 @@ export function applyEventToQueryCache(
 
     case "connector.created":
     case "connector.updated": {
+      void queryClient.invalidateQueries({ queryKey: queryKeys.signInApps(companyId) });
       void queryClient.invalidateQueries({ queryKey: queryKeys.slashCatalog });
       const connector: Connector = frame.data.connector;
       queryClient.setQueryData<Connector[]>(queryKeys.connectors(companyId), (prev) =>
@@ -836,7 +866,15 @@ export function applyEventToQueryCache(
       return;
     }
 
+    case "app_sign_in.changed": {
+      const signIn = frame.data.sign_in;
+      queryClient.setQueryData(queryKeys.appSignIn(companyId, signIn.id), signIn);
+      void queryClient.invalidateQueries({ queryKey: queryKeys.signInApps(companyId) });
+      return;
+    }
+
     case "connector.deleted": {
+      void queryClient.invalidateQueries({ queryKey: queryKeys.signInApps(companyId) });
       void queryClient.invalidateQueries({ queryKey: queryKeys.slashCatalog });
       const id = frame.data.connector_id;
       queryClient.setQueryData<Connector[]>(queryKeys.connectors(companyId), (prev) =>
@@ -899,6 +937,13 @@ export function applyEventToQueryCache(
       return;
     }
 
+    case "handoffs.settings_changed":
+      void queryClient.invalidateQueries({ queryKey: queryKeys.handoffSettings(companyId) });
+      return;
+
+    case "bot_chat.delta":
+      // The open conversation listens directly. No other cache holds unfinished words.
+      return;
     case "bot_chat.changed": {
       const { agent_id, task_id } = frame.data;
       hearBot(queryClient, companyId, agent_id);

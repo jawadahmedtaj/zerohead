@@ -21,7 +21,7 @@ import {
 } from "lucide-react";
 import { Link, useLocation, useNavigate } from "react-router";
 import { useApi } from "../api/provider";
-import { hasLenses, hasInbox, hasMediaLibrary, hasRemotes, hasRoutines, hasStandaloneChat, hasPersonalSkills, type ServerInfo } from "../api/serverInfo";
+import { hasLenses, hasInbox, hasMediaLibrary, hasRemotes, hasRoutines, hasChatWriter, hasPersonalSkills, type ServerInfo } from "../api/serverInfo";
 import type { RemoteId } from "../api/types";
 import { listRouteForDetailPath } from "../lib/routes";
 import { useUnsavedGuard } from "./UnsavedGuard";
@@ -77,7 +77,7 @@ export function MoreMenu({
   const navigate = useNavigate();
   const { hosted, connection, localConnection, remotes, activeRemoteId, selectComputer } = useApi();
   const inboxOn = hasInbox(connection.server);
-  const standaloneChatOn = hasStandaloneChat(connection.server);
+  const standaloneChatOn = hasChatWriter(connection.server);
   const { confirmLeave } = useUnsavedGuard();
   const skillsCurrent = /^\/skills(?:\/|$)/.test(pathname);
   const memoryInMore = hasCompanies && variant === "tab" && inboxOn;

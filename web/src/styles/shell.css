@@ -168,6 +168,17 @@
   fill: var(--water);
 }
 
+/* Chats or Workspace, above everything that belongs to Workspace. */
+.side > .view-switch {
+  margin: 6px 0 4px;
+  font-size: 13.5px;
+}
+.side > .view-switch button {
+  min-height: 30px;
+  padding-block: 4px;
+  background: transparent;
+}
+
 .computer-btn {
   display: flex;
   align-items: center;
@@ -586,6 +597,17 @@
   align-items: baseline;
   gap: 8px;
   min-width: 0;
+}
+/* A message and, under it, where it was said. */
+.workspace-message {
+  flex: 1;
+  display: grid;
+  gap: 1px;
+}
+.workspace-message > * {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .workspace-hit-kind {
   font: 12px var(--font-code);
@@ -1358,6 +1380,35 @@
     max-width: 60%;
     height: 44px;
     margin: 0 0 0 auto;
+  }
+  /* One row with the mark and the company, so the switch costs no height. */
+  .side > .view-switch {
+    margin: 0;
+    font-size: 13.5px;
+  }
+  .side > .view-switch button {
+    min-height: 44px;
+    padding-inline: 9px;
+  }
+  .side:has(> .view-switch) .brand {
+    padding-inline: 4px;
+  }
+  .side:has(> .view-switch) .brand-name {
+    display: none;
+  }
+  .side:has(> .view-switch) .brand,
+  .side > .view-switch {
+    flex: none;
+  }
+  .side:has(> .view-switch) .company-btn {
+    flex: 0 1 auto;
+    width: auto;
+    min-width: 0;
+    max-width: none;
+    padding-inline: 6px;
+  }
+  .side:has(> .view-switch) {
+    column-gap: 6px;
   }
   .side-no-company {
     margin: 0 0 0 auto;

@@ -10,7 +10,7 @@ use zerohead_core::{Actor, AgentId, RunId, TaskId};
 
 use super::super::inbox::validate_agent_notice;
 use super::super::run_lanes::chats_on;
-use super::super::{AgentNoticeParams, CompanyDb, get_actor};
+use super::super::{AgentNoticeParams, CompanyDb, KeptWork, get_actor};
 use crate::db::{get_id, get_opt_id};
 use crate::{Result, StoreError};
 
@@ -72,30 +72,35 @@ pub(in crate::company) fn hidden_tasks_in(
     }
     let me = asker(conn, run)?;
     let mut hidden: HashSet<TaskId> = ids.iter().cloned().collect();
-    let mut seen = conn.prepare_cached(
+    // The bot of the conversation sees all of its work. One that was asked sees its own request.
+    let mut seen = conn.prepare_cached(&format!(
         "SELECT t.id FROM tasks t LEFT JOIN bot_chats c ON c.task_id = t.origin_chat_id
          WHERE t.id IN (SELECT value FROM json_each(?1)) AND iif(t.kind = 'chat',
              t.origin_chat_id = ?3 AND t.assignee_agent_id = ?2,
-             t.origin_chat_id IS NULL OR t.origin_chat_id = ?3
+             t.origin_chat_id IS NULL
+             OR (t.origin_chat_id = ?3 AND (c.agent_id = ?2 OR {}))
              OR (coalesce(t.assignee_agent_id, t.asked_agent_id) = ?2 AND c.agent_id != ?2))",
-    )?;
+        super::super::guard::of_same_request("t", "?4")
+    ))?;
     let seen = seen.query_map(
         params![
             as_json(ids.iter().map(TaskId::as_str)),
             me.agent.as_str(),
             me.chat.as_ref().map(TaskId::as_str),
+            super::super::guard::chain_of_run(conn, run)?,
         ],
         |row| get_id::<TaskId>(row, "id"),
     )?;
     for id in seen {
         hidden.remove(&id?);
     }
+    hidden.extend(super::super::asks::kept_tasks(conn, &me.agent, ids)?.into_keys());
     Ok(hidden)
 }
 
 /// Makes what this run just changed on a task wait for the owner before it goes to a project
-/// tracker, also where edits are sent by themselves. Only for a run in a thread. An edit of the
-/// same agent that was not sent yet waits with it.
+/// tracker, also where edits are sent by themselves. Only for a run in a thread, and for one of work
+/// another bot asked for. An edit of the same agent that was not sent yet waits with it.
 pub(super) fn hold_tracker_edits(tx: &Transaction<'_>, run: &RunId, task: &TaskId) -> Result<()> {
     tx.execute(
         "UPDATE tracker_outbox SET requires_approval = 1
@@ -107,7 +112,7 @@ pub(super) fn hold_tracker_edits(tx: &Transaction<'_>, run: &RunId, task: &TaskI
                WHERE r.id = ?1 AND c.is_main = 0)",
         params![run.as_str(), task.as_str()],
     )?;
-    Ok(())
+    super::super::guard::hold_tracker_edits(tx, run, task)
 }
 
 impl CompanyDb {
@@ -154,9 +159,9 @@ impl CompanyDb {
         }
         let me = asker(&conn, run)?;
         let mut hidden: HashSet<RunId> = ids.iter().cloned().collect();
-        let mut seen = conn.prepare_cached(
+        let mut seen = conn.prepare_cached(&format!(
             "SELECT id FROM (
-                 SELECT r.id, r.agent_id, r.origin_chat_generation AS generation,
+                 SELECT r.id, r.agent_id, {} AS same, r.origin_chat_generation AS generation,
                      coalesce(r.origin_chat_id, t.origin_chat_id) AS chat,
                      r.task_id IS NOT NULL AND t.kind != 'chat' AS work,
                      coalesce(t.kind = 'chat', 0) AS talk
@@ -164,22 +169,50 @@ impl CompanyDb {
                  WHERE r.id IN (SELECT value FROM json_each(?1))) x
              LEFT JOIN bot_chats c ON c.task_id = x.chat
              WHERE iif(x.chat IS NULL, NOT x.talk,
-                 (x.chat = ?3 AND (x.work OR (x.agent_id = ?2 AND x.generation IS ?4)))
+                 (x.chat = ?3 AND ((x.work AND (c.agent_id = ?2 OR x.same))
+                     OR (x.agent_id = ?2 AND x.generation IS ?4)))
                  OR (NOT x.talk AND x.agent_id = ?2 AND c.agent_id != ?2))",
-        )?;
+            super::super::guard::of_same_request("t", "?5")
+        ))?;
         let seen = seen.query_map(
             params![
                 as_json(ids.iter().map(RunId::as_str)),
                 me.agent.as_str(),
                 me.chat.as_ref().map(TaskId::as_str),
                 me.generation,
+                super::super::guard::chain_of_run(&conn, run)?,
             ],
             |row| get_id::<RunId>(row, "id"),
         )?;
         for id in seen {
             hidden.remove(&id?);
         }
+        for id in ids {
+            if hidden.contains(id) {
+                continue;
+            }
+            // A run without a task can come from such work too.
+            let by: AgentId = conn.query_row(
+                "SELECT agent_id FROM runs WHERE id = ?1",
+                [id.as_str()],
+                |row| get_id(row, "agent_id"),
+            )?;
+            let chain = super::super::guard::chain_of_run(&conn, id)?;
+            if by != me.agent
+                && super::super::asks::keeps_words(&conn, &me.agent, chain.as_deref(), Some(&by))?
+            {
+                hidden.insert(id.clone());
+            }
+        }
         Ok(hidden)
+    }
+
+    /// Those of `ids` whose words are kept from this run's agent, because a bot with low trust did
+    /// them for it, and what may be told of them. All of them are among [`Self::hidden_tasks`].
+    pub fn kept_back(&self, run: &RunId, ids: &[TaskId]) -> Result<HashMap<TaskId, KeptWork>> {
+        let conn = self.conn();
+        let me = asker(&conn, run)?;
+        super::super::asks::kept_tasks(&conn, &me.agent, ids)
     }
 
     /// Whether a task belongs to a chat: the chat itself, or work that came from there.
@@ -212,8 +245,10 @@ impl CompanyDb {
     pub fn chat_words(&self, chat: &TaskId, seqs: &[i64]) -> Result<HashMap<i64, ChatWords>> {
         let conn = self.conn();
         let mut words = conn.prepare_cached(
-            "SELECT e.seq, coalesce(e.text, m.body, r.result_text, '') AS text, m.author
-             FROM bot_chat_entries e
+            "SELECT e.seq, coalesce(e.text, m.body, r.result_text, '') AS text,
+                 coalesce(m.author, iif(e.kind = 'result' AND r.agent_id != c.agent_id,
+                     'agent:' || r.agent_id, NULL)) AS author
+             FROM bot_chat_entries e JOIN bot_chats c ON c.task_id = e.chat_task_id
              LEFT JOIN task_comments m ON e.ref_type = 'comment' AND m.id = e.ref_id
              LEFT JOIN runs r ON e.ref_type = 'run' AND r.id = e.ref_id
              WHERE e.chat_task_id = ?1 AND e.seq IN (SELECT value FROM json_each(?2))",

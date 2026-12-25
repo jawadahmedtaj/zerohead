@@ -11,6 +11,7 @@ import {
   saveScreenshot,
   setAppearance,
   watchPage,
+  onlyCompany,
 } from "./helpers";
 import { FAKE_AGENT_BIN, startZeroheadServer, type RunningServer } from "./server";
 
@@ -52,6 +53,7 @@ for (const vp of VIEWPORTS) {
       watch.setAllowedHost(new URL(baseUrl).host);
       const csp = await installLoopbackConnectCspSimulation(page, server.webDir, baseUrl);
       await page.goto(`${baseUrl}/pair#code=${server.pairingCode}`);
+      await onlyCompany(page);
       await page.getByLabel("Company name").fill("Acme Robotics");
       await page.getByRole("button", { name: "Create company" }).click();
       await expect(page.getByRole("heading", { level: 1, name: "All quiet." })).toBeVisible();

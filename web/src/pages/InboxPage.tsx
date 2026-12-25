@@ -6,8 +6,8 @@ import {
   useAgentsMemoryProposals,
   useApprovals,
   useApproveMemoryProposal,
-  useAssistantThreads,
   useBrowserSessions,
+  useConnectors,
   useInbox,
   useKnownAgents,
   useMarkAllInboxRead,
@@ -16,7 +16,7 @@ import {
   useUiBlocks,
 } from "../api/hooks";
 import { useApi } from "../api/provider";
-import { hasBotFiles, hasInbox, hasManagedBrowser, hasRunLimits, hasSkills, hasTrackers } from "../api/serverInfo";
+import { hasAppSignIn, hasBotChats, hasBotFiles, hasInbox, hasManagedBrowser, hasRunLimits, hasSkills, hasTrackers } from "../api/serverInfo";
 import type {
   Agent,
   AgentId,
@@ -29,9 +29,14 @@ import type {
 import { SafeMarkdown } from "../components/memory/SafeMarkdown";
 import { RunFeedbackBar } from "../components/skills/RunFeedbackBar";
 import { TrackerWriteCard, TrackerWriteSummary } from "../components/TrackerWriteCard";
+import { AskedOutsideDetails, askedLine } from "../components/handoffs/AskedOutside";
+import { AskQuestion } from "../components/handoffs/AskQuestion";
 import { ErrorState, InlineAlert, OfflineState } from "../components/ui";
 import { UiBlockStream } from "../components/ui-blocks";
 import { VoiceDictateButton } from "../components/voice/VoiceDictateButton";
+import { isAskedOutside } from "../lib/botChats/handoffs";
+import { useChatPaths } from "../lib/botChats/links";
+import { useSignInAgain } from "../components/connectors/signIn/SignInAgain";
 import { formatErrorMessage } from "../lib/errors";
 import { formatRelativeTime } from "../lib/format";
 import { useNow } from "../lib/useNow";
@@ -104,14 +109,9 @@ export function InboxPage() {
     () => new Map((known.data ?? []).map((a) => [a.id, a])),
     [known.data],
   );
-  const assistantThreads = useAssistantThreads(activeCompanyId, { include_archived: true });
-  const chatAgentByThread = useMemo(() => {
-    const map = new Map<string, string>();
-    for (const thread of assistantThreads.data ?? []) {
-      map.set(thread.id, thread.agent_id);
-    }
-    return map;
-  }, [assistantThreads.data]);
+  const chatPath = useChatPaths(activeCompanyId);
+  const signInAgain = useSignInAgain(activeCompanyId);
+  const connectors = useConnectors(hasAppSignIn(connection.server) ? activeCompanyId : null).data;
   const markRead = useMarkInboxRead();
   const markAllRead = useMarkAllInboxRead();
   const answer = useAnswerInbox();
@@ -328,17 +328,25 @@ export function InboxPage() {
         (independentAgentIds.has(item.agent_id) || (item.proposal_id && inOwnMemory.has(item.proposal_id))),
     );
     const isUnread = item.read_at == null && item.done_at == null;
+    const signedOut =
+      item.done_at == null && item.kind === "expired_account"
+        ? connectors?.find((one) => one.id === item.connector_id && one.sign_in?.needs_sign_in)
+        : undefined;
     const target = inboxTargetLink(
       item,
-      chatAgentByThread,
+      chatPath,
       isOwnProposal,
       activeBrowserSession,
     );
+    // An approval opens its own page, and one from a chat can also be answered there.
+    const chat = item.approval_id && hasBotChats(connection.server) ? chatPath(item.task_id, item) : null;
     const matchedApproval =
       canTrackers && item.kind === "approval" && item.approval_id
         ? approvalsById.get(item.approval_id)
         : undefined;
     const isVerifiedTrackerApproval = matchedApproval?.kind === TRACKER_WRITE_KIND;
+    const asked = matchedApproval?.ask ? matchedApproval : undefined;
+    const outside = matchedApproval && isAskedOutside(matchedApproval) ? matchedApproval : undefined;
     const automatic = canContinue && matchedApproval?.kind === "automation_change";
     const limit = isNeeds && item.kind === "run_limit" && canContinue;
     const trackerWrite = isVerifiedTrackerApproval
@@ -361,6 +369,7 @@ export function InboxPage() {
       : trackerWrite
         ? trackerWriteActorName(trackerWrite, agentsById)
         : null;
+    const inWork = matchedApproval ? askedLine(matchedApproval, who ?? "An agent") : null;
     const when = formatRelativeTime(item.updated_at);
     const canAnswerInline =
       isNeeds &&
@@ -383,6 +392,7 @@ export function InboxPage() {
     const hasDetails =
       Boolean(trackerWrite) ||
       unresolvedSerializedTracker ||
+      Boolean(outside) ||
       truncated ||
       hasFeedbackBar ||
       itemUiBlocks.length > 0;
@@ -433,13 +443,21 @@ export function InboxPage() {
           ) : null}
         </div>
 
-        <h3 className="inbox-item-title">{displayTitle}</h3>
+        {asked && isNeeds ? null : <h3 className="inbox-item-title">{displayTitle}</h3>}
 
         {trackerWrite ? (
           <TrackerWriteSummary request={trackerWrite} agentsById={agentsById} />
         ) : null}
 
-        {limit ? (
+        {asked && isNeeds ? (
+          <AskQuestion
+            companyId={companyId}
+            approval={asked}
+            asker={who ?? "An agent"}
+            agentsById={agentsById}
+            main={needsYou[0]?.id === item.id}
+          />
+        ) : limit ? (
           <div className="inbox-limit">
             <p>{item.body}</p>
             <button type="button" className={needsYou[0]?.id === item.id ? "btn btn-main" : "btn"} disabled={continuing !== null || !item.root_id || item.root_revision == null} onClick={() => void onContinue(item)}>
@@ -457,6 +475,10 @@ export function InboxPage() {
                 ? "Loading approval details…"
                 : "Open the approval to review details."}
             </p>
+          ) : inWork ? (
+            <p className="inbox-item-preview" data-needs={isNeeds ? "true" : undefined}>
+              {inWork}
+            </p>
           ) : !trackerWrite && preview ? (
             <p className="inbox-item-preview" data-needs={isNeeds ? "true" : undefined}>
               {preview}
@@ -466,6 +488,8 @@ export function InboxPage() {
           <div id={`inbox-details-${item.id}`} className="inbox-item-expanded">
             {automatic ? (
               <p className="whitespace-pre-wrap [overflow-wrap:anywhere]">{matchedApproval.details}</p>
+            ) : outside ? (
+              <AskedOutsideDetails companyId={companyId} approval={outside} bot={who ?? "An agent"} />
             ) : trackerWrite && matchedApproval ? (
               <TrackerWriteCard
                 request={trackerWrite}
@@ -577,8 +601,13 @@ export function InboxPage() {
           </div>
         ) : null}
 
-        {!limit && (hasDetails || target) ? (
+        {!limit && !(asked && isNeeds) && (hasDetails || target) ? (
           <div className="inbox-item-actions">
+            {signedOut ? (
+              <button type="button" className="btn" onClick={() => signInAgain.signIn(signedOut)}>
+                Sign in
+              </button>
+            ) : null}
             {hasDetails ? (
               <button
                 type="button"
@@ -610,6 +639,11 @@ export function InboxPage() {
                 </Link>
               )
             ) : null}
+            {chat ? (
+              <Link to={chat} className="btn btn-plain">
+                Open chat
+              </Link>
+            ) : null}
           </div>
         ) : null}
       </li>
@@ -618,6 +652,7 @@ export function InboxPage() {
 
   return (
     <div className="home inbox-page">
+      {signInAgain.sheet}
       <div className="home-body">
         <div className="col">
           <header className="top" data-run-limit={needsYou.some((i) => i.kind === "run_limit") || undefined}>
@@ -648,7 +683,11 @@ export function InboxPage() {
                     aria-label="Filter inbox by kind"
                   >
                     <option value="all">All kinds</option>
-                    {INBOX_KIND_FILTER_OPTIONS.filter(([kind]) => kind !== "run_limit" || canContinue).map(([kind, label]) => (
+                    {INBOX_KIND_FILTER_OPTIONS.filter(
+                      ([kind]) =>
+                        (kind !== "run_limit" || canContinue) &&
+                        (kind !== "bot_file" || hasBotFiles(connection.server)),
+                    ).map(([kind, label]) => (
                       <option key={kind} value={kind}>
                         {label}
                       </option>

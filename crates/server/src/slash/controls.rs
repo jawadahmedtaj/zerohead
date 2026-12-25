@@ -1,4 +1,6 @@
 //! Zero-token reads, validation, and synchronous execution of control-plane slash commands.
+use std::collections::HashSet;
+
 use serde_json::{Value, json};
 use zerohead_core::{
     Actor, EffortLevel, Event, InstallEvent, RunStatus, StandaloneChatId, UsageWindow, parse_enum,
@@ -31,6 +33,17 @@ const COMMANDS: &[(&str, &[&str], &str)] = &[
     ("skills", &["help"], "List skills and commands"),
 ];
 
+pub(crate) fn is_control(body: &str) -> bool {
+    let name = body
+        .split_whitespace()
+        .next()
+        .unwrap_or("")
+        .trim_start_matches('/');
+    COMMANDS
+        .iter()
+        .any(|(command, _, _)| *command == canonical(name))
+}
+
 fn canonical(name: &str) -> &str {
     COMMANDS
         .iter()
@@ -38,7 +51,7 @@ fn canonical(name: &str) -> &str {
         .map_or(name, |(cmd, _, _)| *cmd)
 }
 
-pub(super) fn entries(surface: SlashSurface) -> Vec<SlashEntry> {
+pub(super) fn entries(surface: SlashSurface, bots: bool) -> Vec<SlashEntry> {
     let mut entries = Vec::new();
     for &(cmd, aliases, description) in COMMANDS {
         let supported = match surface {
@@ -53,6 +66,16 @@ pub(super) fn entries(surface: SlashSurface) -> Vec<SlashEntry> {
             continue;
         }
         for name in std::iter::once(cmd).chain(aliases.iter().copied()) {
+            if bots && name == "clear" {
+                let mut clear = basic(
+                    name,
+                    SlashKind::SessionCommand,
+                    SlashExecutionMode::ControlPlane,
+                );
+                clear.description = "Delete the messages of this chat".into();
+                entries.push(clear);
+                continue;
+            }
             let kind = if matches!(cmd, "model" | "effort" | "mode" | "harness") {
                 SlashKind::ModelCommand
             } else {
@@ -117,7 +140,7 @@ fn mode(adapter: AdapterKind, arg: &str) -> Outcome<(&'static str, &str)> {
     Ok((key, value))
 }
 
-fn validate_model(
+pub(crate) fn validate_model(
     state: &AppState,
     adapter: AdapterKind,
     config: &Value,
@@ -318,17 +341,44 @@ fn format_skills_list(state: &AppState, ctx: &Context, filter: &str) -> Outcome<
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ChatCommand {
     New,
+    Clear,
     Compact,
     Stop,
 }
 
 /// The command a message to a bot is, when it is one of its own.
 pub(crate) fn chat_command(body: &str) -> Option<ChatCommand> {
-    match canonical(body.trim().strip_prefix('/')?) {
+    let name = body.trim().strip_prefix('/')?;
+    if name == "clear" {
+        return Some(ChatCommand::Clear);
+    }
+    match canonical(name) {
         "new" => Some(ChatCommand::New),
         "compact" => Some(ChatCommand::Compact),
         "stop" => Some(ChatCommand::Stop),
         _ => None,
+    }
+}
+
+const NOTHING_TO_DELETE: &str = "There are no messages to delete.";
+
+/// A slash command carries no confirmation. Only bot_chats.clear can delete messages.
+pub(crate) fn clear_notice(db: &zerohead_store::CompanyDb, task: &TaskId) -> Outcome<&'static str> {
+    use zerohead_store::ChatCursor;
+    let mut cursor = ChatCursor::Newest;
+    loop {
+        let page = db.chat_entries(task, cursor, 32)?;
+        if page
+            .entries
+            .iter()
+            .any(|e| e.kind != zerohead_core::BotEntryKind::Reset)
+        {
+            return Ok("To delete the messages of this chat, the app must ask you first.");
+        }
+        match page.entries.first() {
+            Some(first) if page.has_before => cursor = ChatCursor::Before(first.seq),
+            _ => return Ok(NOTHING_TO_DELETE),
+        }
     }
 }
 
@@ -344,10 +394,15 @@ fn in_bot_chat(state: &AppState, ctx: &Context, command: ChatCommand) -> Outcome
     }
     let chat = match (&ctx.task, &ctx.agent) {
         (Some(task), _) => task.id.clone(),
+        (None, Some(agent)) if command == ChatCommand::Clear => match db.main_chat(&agent.id)? {
+            Some(chat) => chat.task_id,
+            None => return Ok(plain_notice(NOTHING_TO_DELETE.into())),
+        },
         (None, Some(agent)) => db.open_main_chat(&agent.id)?.task_id,
         _ => return Err(RpcError::invalid("Choose a bot first.").into()),
     };
     let body = match command {
+        ChatCommand::Clear => return Ok(plain_notice(clear_notice(&db, &chat)?.into())),
         ChatCommand::New => "/new",
         ChatCommand::Compact => "/compact",
         ChatCommand::Stop => "/stop",
@@ -391,6 +446,9 @@ pub(super) fn resolve(
         return Err(RpcError::invalid("This command takes no arguments.").into());
     }
 
+    if name == "clear" && ctx.bots {
+        return in_bot_chat(state, ctx, ChatCommand::Clear);
+    }
     match cmd {
         "skills" => {
             let text = format_skills_list(state, ctx, args)?;
@@ -526,8 +584,10 @@ pub(super) fn resolve(
                 .as_ref()
                 .ok_or_else(|| RpcError::invalid("Choose a company first."))?;
             let db = state.store.company(company_id)?;
-            let mut stopped = 0usize;
-            for status in [RunStatus::Running, RunStatus::Queued] {
+            let mut stopped = HashSet::new();
+            // In the order a run goes through them. One that starts between the two looks is in the
+            // second, and the other way round it would be in neither and go on.
+            for status in [RunStatus::Queued, RunStatus::Running] {
                 let runs = db.list_runs(
                     &RunFilter {
                         agent_id: ctx
@@ -543,10 +603,11 @@ pub(super) fn resolve(
                 )?;
                 for run in runs {
                     if state.engine.cancel_run(company_id, &run.id).is_ok() {
-                        stopped += 1;
+                        stopped.insert(run.id);
                     }
                 }
             }
+            let stopped = stopped.len();
             let text = if stopped == 0 {
                 "No active run to stop.".into()
             } else if stopped == 1 {
@@ -708,6 +769,39 @@ pub(super) fn resolve(
     }
     if cmd == "mode" && remote {
         return Err(RpcError::conflict("Change execution mode on the computer itself.").into());
+    }
+    if ctx.bots
+        && let Some(task) = ctx
+            .task
+            .as_ref()
+            .filter(|t| t.kind == zerohead_core::TaskKind::Chat)
+    {
+        if cmd == "mode" {
+            return Err(RpcError::invalid(
+                "Use Answer only in this chat, or change the bot's settings in Workspace.",
+            )
+            .into());
+        }
+        config[key] = json!(value);
+        validate_model(state, adapter, &config, cmd)?;
+        let company = ctx
+            .company
+            .as_ref()
+            .ok_or_else(|| RpcError::invalid("Choose a company first."))?;
+        let model = if cmd == "model" {
+            Some(value)
+        } else {
+            task.model_override.as_deref()
+        };
+        let effort = if cmd == "effort" {
+            Some(value)
+        } else {
+            task.effort_override.as_deref()
+        };
+        state
+            .engine
+            .set_chat_model(company, &task.id, model, effort)?;
+        return Ok(plain_notice(format!("Chat {cmd} set to {}.", line(value))));
     }
     // A confirmed action targets the agent default. A task's own overrides stay in force.
     if let Some(agent) = &ctx.agent {

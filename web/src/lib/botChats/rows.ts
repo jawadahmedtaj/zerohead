@@ -1,4 +1,13 @@
-import type { BotChatsListResult, BotDoing, BotEntryKind, BotPreview, BotThread } from "../../api/types";
+import type {
+  BotChatsListResult,
+  BotDoing,
+  BotEntryKind,
+  BotPreview,
+  BotRun,
+  BotThread,
+  BotWork,
+  WorkStep,
+} from "../../api/types";
 import type { WorkRow } from "../../components/bots/chatTypes";
 import type { BotRow, BotState, ThreadRow, ThreadState } from "../../components/bots/types";
 import { waitHold, waitLine, waitNeedsYou } from "./wait";
@@ -87,18 +96,82 @@ export function botRow(bot: WireBot, drafts: ReadonlySet<string>, now: number, o
   };
 }
 
-/**
- * A thread as a line on the live card of the main chat. It leaves out who started it: only then the
- * card offers Dismiss, and the computer cannot do that yet.
- */
-export function threadWork(thread: BotThread, bot: string, now: number): WorkRow {
+/** What work does now. Only the kind is known, never what it reads or writes. */
+export const STEP_WORDS: Record<WorkStep, string> = {
+  reading: "Reading",
+  searching: "Searching",
+  writing: "Writing",
+  running: "Running a command",
+  browsing: "Using the browser",
+  looking_up: "Looking something up",
+  using_app: "Using an app",
+  remembering: "Using its memory",
+  planning: "Planning",
+  thinking: "Thinking",
+};
+
+/** The work of a card, by the ID its row and its buttons use: the thread's, or else the task's. */
+export const workKey = (work: BotWork): string | undefined => work.thread?.task_id ?? work.task?.id;
+
+/** What does not change with where the line is drawn. */
+function lineOf(state: WorkRow["state"], from: Pick<BotThread, "wait" | "cost_e7" | "unpriced">, bot: string, now: number) {
   return {
+    state,
+    ...(from.wait && state !== "working" ? { hold: waitHold(from.wait, bot, now) } : {}),
+    ...(from.cost_e7 > 0 || from.unpriced ? { cost_e7: from.cost_e7, unpriced: from.unpriced } : {}),
+  };
+}
+
+/** What only work a bot started has. */
+function resultOf({ answer, held, can_retry, step, failed }: BotWork, state: WorkRow["state"], why: (run: BotRun) => string) {
+  return {
+    ...(answer ? { answer } : {}),
+    ...(held ? { by_bot: true } : {}),
+    can_retry,
+    ...(state === "working" && step ? { step: STEP_WORDS[step] } : {}),
+    ...(state === "failed" && failed ? { step: why(failed) } : {}),
+  };
+}
+
+/** A thread as a line on the live card of the main chat. `why` says why a run failed. */
+export function threadWork(thread: BotThread, bot: string, now: number, why: (run: BotRun) => string): WorkRow {
+  const { state, work } = thread;
+  const row: WorkRow = {
     task_id: thread.task_id,
     title: thread.title,
-    state: thread.state,
-    ...(thread.brought ? { answer: "brought" as const } : {}),
-    ...(thread.wait && thread.state !== "working" ? { hold: waitHold(thread.wait, bot, now) } : {}),
-    ...(thread.cost_e7 > 0 || thread.unpriced ? { cost_e7: thread.cost_e7, unpriced: thread.unpriced } : {}),
+    ...lineOf(state, thread, bot, now),
+    ...(work ? resultOf(work, state, why) : {}),
+  };
+  // Its work ended well and a later answer failed: that one can be tried again.
+  if (state === "failed" && work && work.state !== "failed") delete row.can_retry;
+  // While the bot waits, only its result counts. After that he can bring over every new answer.
+  if (!work?.held) {
+    if (thread.brought) row.answer = "brought";
+    else if (row.answer === "brought") delete row.answer;
+  }
+  return row;
+}
+
+/** One line of a card as the computer sent it. The list knows a thread better, when it has it. */
+export function workRow(
+  work: BotWork,
+  threads: ReadonlyMap<string, BotThread>,
+  bot: string,
+  now: number,
+  why: (run: BotRun) => string,
+): WorkRow | null {
+  const known = work.thread && threads.get(work.thread.task_id);
+  if (known) return threadWork(known, bot, now, why);
+  const task_id = workKey(work);
+  const title = work.thread?.title ?? work.task?.title;
+  if (!task_id || title === undefined) return null;
+  return {
+    task_id,
+    title,
+    ...(work.thread ? {} : { is_task: true }),
+    ...(work.archived ? { archived: true } : {}),
+    ...lineOf(work.state, work, bot, now),
+    ...resultOf(work, work.state, why),
   };
 }
 

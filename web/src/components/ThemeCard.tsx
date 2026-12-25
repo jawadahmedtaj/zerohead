@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { flushSync } from "react-dom";
-import { Contrast, Moon, Mountain, Sun } from "lucide-react";
+import { Contrast, MessagesSquare, Moon, Mountain, PanelLeft, Sun } from "lucide-react";
 import { revealAppearance } from "@zerohead/design/appearance";
 import {
   setDesign,
@@ -9,12 +9,16 @@ import {
   type DesignChoice,
   type ThemeChoice,
 } from "../lib/theme";
+import { setView, useViewChoice } from "../lib/view";
 import { Button, Card } from "./ui";
 
 const LIGHT = "(prefers-color-scheme: light)";
 
-/** Read the active preferences on entry, even if browser storage rejected the last write. */
-export function ThemeCard() {
+/**
+ * Read the active preferences on entry, even if browser storage rejected the last write. `views`:
+ * the computer has Chats, so the owner also chooses which view the app opens with.
+ */
+export function ThemeCard({ views = false }: { views?: boolean }) {
   const [design, changeDesign] = useState<DesignChoice>(() =>
     document.documentElement.dataset.design === "alpine" ? "alpine" : "classic",
   );
@@ -87,6 +91,7 @@ export function ThemeCard() {
           Use {light ? "dark" : "light"} theme
         </Button>
       </div>
+      {views ? <OpensWith /> : null}
       <div className="flex flex-wrap items-center justify-between gap-1 text-xs text-[var(--text-muted)]">
         Kept in this browser only.
         <label className="inline-flex min-h-11 cursor-pointer items-center gap-2 text-sm text-[var(--text-secondary)] sm:min-h-9">
@@ -99,5 +104,24 @@ export function ThemeCard() {
         </label>
       </div>
     </Card>
+  );
+}
+
+/** The same choice as the switch at the top of the app. It changes the start, not this screen. */
+function OpensWith() {
+  const view = useViewChoice();
+  const next = view === "chats" ? "workspace" : "chats";
+  const Icon = next === "chats" ? MessagesSquare : PanelLeft;
+  return (
+    <div role="group" aria-label="View" className="flex flex-wrap items-center justify-between gap-2 text-sm">
+      <div>
+        zerohead opens with
+        <p className="text-[var(--text-secondary)]" role="status">{view === "chats" ? "Chats" : "Workspace"}</p>
+      </div>
+      <Button size="sm" onClick={() => setView(next)}>
+        <Icon size={16} aria-hidden="true" />
+        Open with {next === "chats" ? "Chats" : "Workspace"}
+      </Button>
+    </div>
   );
 }

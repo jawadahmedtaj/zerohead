@@ -22,7 +22,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use base64::Engine as _;
-use common::{HoldingAdapter, PATIENCE, TestServer, next_run, post};
+use common::{HoldingAdapter, PATIENCE, TestServer, insert_ask, next_run, post};
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{Value, json};
 use tokio::net::TcpListener;
@@ -487,6 +487,7 @@ async fn api_level_62_and_agent_browser_enabled_scoping_and_standalone_chat_isol
         config.engine.max_runs = 4;
     })
     .await;
+    server.server.enable_old_chat_for_test();
     let mut specs = specs.unwrap();
     let mut client = server.client().await;
     let company = client.ok("companies.create", json!({"name": "Acme"})).await;
@@ -692,6 +693,7 @@ async fn attached_chat_allows_memory_without_browser_tools() {
     use std::os::unix::fs::PermissionsExt as _;
 
     let server = TestServer::start_unconnected().await;
+    server.server.enable_old_chat_for_test();
     let dump_path = server.dir.path().join("standalone-browser-env.txt");
     let script_path = server.dir.path().join("fake-claude-browser-check.sh");
     let script = format!(
@@ -1192,6 +1194,119 @@ async fn browser_approval_follows_the_same_task_but_not_another_on_the_same_page
     let (_, ask) = mcp_tool(&server, token, "browser_press", args).await;
     assert_ne!(ask.split_once("Approval ID: ").unwrap().1, id);
     assert_eq!(cdp.state.lock().await.key_events.len(), before);
+    server.stop().await;
+}
+
+/// The owner switched approvals off, but another bot asked for this work (`plan/51` §5).
+#[tokio::test]
+async fn every_browser_write_waits_in_work_another_bot_asked_for() {
+    let mut specs = None;
+    let server = TestServer::start_with(|config| {
+        specs = Some(HoldingAdapter::install(config));
+        config.engine.max_runs = 4;
+    })
+    .await;
+    let mut specs = specs.unwrap();
+    let mut client = server.client().await;
+    let made = client
+        .ok("companies.create", json!({"name":"Browser"}))
+        .await;
+    let company = made["company"]["id"].clone();
+    let ada = scout(&mut client, &company, "Ada").await;
+    let bo = scout(&mut client, &company, "Bo").await;
+    assign(&mut client, &company, &ada, "Ask Bo").await;
+    let asking = next_run(&mut specs).await;
+    let cdp = MockCdp::start().await;
+    let off = json!({"company_id":company, "approval_policy":"off"});
+    client.ok("browser.policy_set", off).await;
+    server
+        .server
+        .attach_browser_cdp_session_for_tests(
+            &CompanyId::from(company.as_str().unwrap().to_owned()),
+            &cdp.ws_url,
+            BrowserPolicy::default(),
+            StaticResolver::new(&[("example.com", vec!["93.184.216.34".parse().unwrap()])]),
+        )
+        .await
+        .unwrap();
+    let open = json!({"url":"https://example.com/form"});
+    let press = json!({"key":"Enter", "submit":true});
+    // Work the owner gave keeps his setting.
+    let token = &asking.mcp.as_ref().unwrap().token;
+    let (failed, out) = mcp_tool(&server, token, "browser_open", open.clone()).await;
+    assert!(!failed, "{out}");
+    let (failed, out) = mcp_tool(&server, token, "browser_press", press.clone()).await;
+    assert!(!failed && !out.contains("Approval ID"), "{out}");
+    let sent = cdp.state.lock().await.key_events.len();
+    assert!(sent > 0);
+
+    let hold = server.server.engine().hold_for_update().await;
+    let task = json!({"company_id":company, "title":"Fill in the form", "assignee_agent_id":bo});
+    let task = client.ok("tasks.create", task).await["task"]["id"].clone();
+    insert_ask(
+        server.dir.path(),
+        company.as_str().unwrap(),
+        "h1",
+        &asking.run_id,
+        task.as_str().unwrap(),
+    );
+    // The browser is one run's at a time.
+    let stop = json!({"company_id":company, "run_id":asking.run_id});
+    client.ok("runs.cancel", stop).await;
+    drop(hold);
+    let run = next_run(&mut specs).await;
+    assert_eq!(run.task_id.as_deref(), task.as_str());
+    let token = &run.mcp.as_ref().unwrap().token;
+    let mut opened = (true, String::new());
+    for _ in 0..100 {
+        opened = mcp_tool(&server, token, "browser_open", open.clone()).await;
+        if !opened.0 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(!opened.0, "{}", opened.1);
+    let (failed, out) = mcp_tool(&server, token, "browser_snapshot", json!({})).await;
+    assert!(!failed && !out.contains("Approval ID"), "{out}");
+    let (failed, ask) = mcp_tool(&server, token, "browser_press", press.clone()).await;
+    assert!(!failed, "{ask}");
+    let id = ask
+        .split_once("Approval ID: ")
+        .unwrap_or_else(|| panic!("{ask}"))
+        .1
+        .trim();
+    // One that no setting but the strictest would hold.
+    let tab = json!({"key":"Tab"});
+    let (_, ask) = mcp_tool(&server, token, "browser_press", tab).await;
+    assert!(ask.contains("Approval ID: "), "{ask}");
+    assert_eq!(cdp.state.lock().await.key_events.len(), sent);
+
+    let named = json!({"company_id":company, "approval_id":id});
+    let shown = client.ok("approvals.get", named.clone()).await;
+    let handoff = &shown["approval"]["handoff"];
+    assert_eq!(handoff["asked_by"][0]["name"], "Ada");
+    assert_eq!(handoff["destination"], "https://example.com/form");
+    let payload = client.ok("approvals.payload", named).await;
+    assert!(payload["parts"].to_string().contains("Enter"), "{payload}");
+    let yes = json!({"company_id":company, "approval_id":id, "decision":"approved"});
+    let decided = client.ok("approvals.decide", yes).await;
+    assert_eq!(decided["approval"]["status"], "approved", "{decided}");
+
+    let mut may = json!({"company_id":company, "agent_id":bo, "browser_enabled":false});
+    client.ok("agents.update", may.clone()).await;
+    let use_it = json!({"approval_id":id});
+    let (failed, out) = mcp_tool(&server, token, "approval_run", use_it.clone()).await;
+    assert!(failed, "{out}");
+    assert_eq!(cdp.state.lock().await.key_events.len(), sent);
+    may["browser_enabled"] = json!(true);
+    client.ok("agents.update", may).await;
+    let (failed, out) = mcp_tool(&server, token, "approval_run", use_it.clone()).await;
+    assert!(!failed, "{out}");
+    let after = cdp.state.lock().await.key_events.len();
+    assert!(after > sent);
+    let (failed, out) = mcp_tool(&server, token, "approval_run", use_it).await;
+    assert!(failed, "{out}");
+    assert_eq!(cdp.state.lock().await.key_events.len(), after);
     server.stop().await;
 }
 

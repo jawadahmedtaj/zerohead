@@ -518,3 +518,23 @@ pub async fn next_run(specs: &mut mpsc::UnboundedReceiver<RunSpec>) -> RunSpec {
         .expect("no run started")
         .expect("the adapter is gone")
 }
+
+/// Writes the row that says that the bot of `run` asked the bot of `task` for it, as `ask_bot` does.
+/// Hold the scheduler from before the task is made, so it cannot start without the row. `dir` is
+/// the folder that holds the server's `data`.
+pub fn insert_ask(dir: &std::path::Path, company: &str, id: &str, run: &str, task: &str) {
+    let path = dir.join("data/companies").join(company);
+    let conn = rusqlite::Connection::open(path.join("company.sqlite")).unwrap();
+    conn.busy_timeout(Duration::from_secs(10)).unwrap();
+    let added = conn
+        .execute(
+            "INSERT INTO handoffs (id, kind, asking_run_id, asking_agent_id, source_chat_id,
+                 source_generation, target_agent_id, task_id, root_id, created_at)
+             SELECT ?1, 'ask', r.id, r.agent_id, coalesce(r.origin_chat_id, ''),
+                 coalesce(r.origin_chat_generation, 1), t.assignee_agent_id, t.id, r.root_id, 1
+             FROM runs r JOIN tasks t ON t.id = ?3 WHERE r.id = ?2",
+            [id, run, task],
+        )
+        .unwrap();
+    assert_eq!(added, 1);
+}

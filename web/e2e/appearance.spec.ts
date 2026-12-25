@@ -1,5 +1,5 @@
 import { expect, test } from "@playwright/test";
-import { assertScreenLayout, ensureScreenshotDirs, openSection, rpc, saveScreenshot, watchPage } from "./helpers";
+import { assertScreenLayout, ensureScreenshotDirs, openSection, rpc, saveScreenshot, watchPage, onlyCompany } from "./helpers";
 import { FAKE_AGENT_BIN, startZeroheadServer } from "./server";
 
 test("Alpine shows live company work on desktop and phone, then switches back to Classic", async ({ browser }) => {
@@ -19,6 +19,7 @@ test("Alpine shows live company work on desktop and phone, then switches back to
     const watch = watchPage(page);
     watch.setAllowedHost(new URL(server.baseUrl).host);
     await page.goto(`${server.baseUrl}/pair#code=${server.pairingCode}`);
+    await onlyCompany(page);
     await page.getByLabel("Company name").fill("Fieldnotes");
     await page.getByRole("button", { name: "Create company" }).click();
     await expect(page.getByRole("heading", { name: "All quiet." })).toBeVisible();

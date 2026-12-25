@@ -72,6 +72,12 @@
   color: var(--text);
   font-weight: 600;
 }
+/* Plain, because nothing in it has to wait for the owner. */
+.view-unread {
+  margin-left: 6px;
+  font-weight: 650;
+  color: var(--text);
+}
 .view-switch button:focus-visible {
   outline-offset: -3px;
 }
@@ -247,6 +253,8 @@
 }
 .bot-menu {
   max-width: min(300px, 100vw - 16px);
+  max-height: var(--radix-dropdown-menu-content-available-height);
+  overflow-y: auto;
 }
 
 /* ---------- Thread lines ---------- */

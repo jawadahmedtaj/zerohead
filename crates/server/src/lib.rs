@@ -1,6 +1,7 @@
 //! The zerohead server: the client protocol over a WebSocket at `/ws`, pairing and health over
 //! plain HTTP, the agent tool endpoint at `/mcp`, and the web app at everything else.
 
+mod app_sign_in;
 mod attachments;
 mod bot_chats;
 mod bot_files;
@@ -13,6 +14,7 @@ mod connect;
 mod connectors;
 mod fs;
 mod governance;
+mod handoffs;
 pub mod harness;
 mod http;
 mod instance_settings;
@@ -145,6 +147,8 @@ pub(crate) struct AppState {
     pub push: Arc<dyn PushTransport>,
     /// Outside servers (connectors) and the key that seals their credentials.
     pub connectors: Arc<connectors::ConnectorRuntime>,
+    /// Sign-ins to an app on their way, and the locks that keep them signed in (`plan/52`).
+    pub app_sign_ins: Arc<app_sign_in::AppSignIns>,
     /// Composio key changes and Connect Link polling.
     pub composio: Arc<composio::ComposioRuntime>,
     /// The OpenRouter key check and `openrouter.changed`.
@@ -159,6 +163,8 @@ pub(crate) struct AppState {
     pub usage_notices: Arc<StdMutex<HashMap<String, String>>>,
     /// When each agent's last run-failure push went out, and how many failures it swallowed.
     pub run_failures: Arc<StdMutex<push::FailureLimiter>>,
+    /// Which chat each device shows now. The owner sees there what a push would tell him.
+    pub looking: Arc<StdMutex<bot_chats::Looking>>,
     /// zerohead Connect: the link, its sessions and its devices.
     pub connect: Arc<connect::Connect>,
     /// The agent harnesses on this computer.
@@ -216,7 +222,7 @@ impl PairingFailures {
 
 /// A running server.
 pub struct Server {
-    _server_lock: Arc<std::fs::File>,
+    server_lock: Arc<std::fs::File>,
     address: SocketAddr,
     state: AppState,
     serving: JoinHandle<()>,
@@ -296,6 +302,25 @@ impl Server {
             poll_max,
         ));
         Self::start_inner(config, connectors, composio).await
+    }
+
+    /// The apps zerohead signs in to are at a stand-in on loopback (`<address>/<app>/mcp`), and a
+    /// sign-in ends after `ends_after`. Only exists behind the `test-app-sign-in` feature.
+    #[cfg(feature = "test-app-sign-in")]
+    pub async fn start_with_apps_for_test(
+        config: Config,
+        connector_limits: zerohead_connectors::Limits,
+        address: String,
+        ends_after: Duration,
+    ) -> Result<Self, ServerError> {
+        let connectors = Arc::new(
+            connectors::ConnectorRuntime::with_app_standin(&config.home, connector_limits, address)
+                .map_err(ServerError::Connectors)?,
+        );
+        let composio = Arc::new(composio::ComposioRuntime::new());
+        let server = Self::start_inner(config, connectors, composio).await?;
+        server.state.app_sign_ins.end_after(ends_after);
+        Ok(server)
     }
 
     async fn start_inner(
@@ -439,6 +464,11 @@ impl Server {
         engine.recover()?;
         // Orphaned runs are failed by now, and nothing runs yet.
         engine.prepare_bot_chats()?;
+        for company in store.list_companies()? {
+            if !matches!(bot_chats::remove_chat_files(&store, &company.id), Ok(true)) {
+                tracing::warn!(company = %company.id, "could not finish removing cleared chat files");
+            }
+        }
         store.recover_orphaned_standalone_chats()?;
         let events = engine.subscribe();
         let live_events = engine.subscribe();
@@ -483,6 +513,7 @@ impl Server {
             shutdown,
             push,
             connectors,
+            app_sign_ins: Arc::new(app_sign_in::AppSignIns::new()),
             composio,
             openrouter,
             chat,
@@ -491,6 +522,7 @@ impl Server {
             personal_skills: Arc::new(StdMutex::new(None)),
             usage_notices: Arc::new(StdMutex::new(HashMap::new())),
             run_failures: Arc::new(StdMutex::new(push::FailureLimiter::default())),
+            looking: Default::default(),
             allowed_hosts: Arc::new(
                 config
                     .allowed_hosts
@@ -580,7 +612,7 @@ impl Server {
             }
         });
         Ok(Self {
-            _server_lock: server_lock,
+            server_lock,
             address,
             state,
             serving,
@@ -790,6 +822,11 @@ impl Server {
             .standalone_chat
             .shutdown(Duration::from_secs(10))
             .await;
+        // Given back here and not only by closing the file: a program that is just starting has a
+        // copy of it for a moment, and the next server would be refused.
+        if let Err(error) = self.server_lock.unlock() {
+            tracing::warn!(%error, "could not give the data directory's lock back");
+        }
     }
 }
 
@@ -942,6 +979,10 @@ fn router(state: AppState, web_dir: Option<&std::path::Path>) -> Router {
         )
         .route("/api/health", get(http::health))
         .route("/api/pair", post(http::pair))
+        .route(
+            zerohead_connectors::LOOPBACK_RETURN_PATH,
+            get(app_sign_in::return_route),
+        )
         .route("/api/attachments/session", post(attachments::post_session))
         .route(
             "/api/attachments/company/{company_id}/{attachment_id}",

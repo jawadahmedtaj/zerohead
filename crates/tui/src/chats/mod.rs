@@ -3,16 +3,20 @@
 //! keys, `forms.rs` has the questions and `render.rs` draws.
 //!
 //! The computer sends IDs and numbers when something changed. Chats then asks for that bot alone,
-//! and an open conversation for its newest entries. Nothing here asks by itself on a timer.
+//! and an open conversation for its newest entries. Only the visibility notice is renewed.
 
+mod asked;
+mod asked_words;
 mod calls;
 mod edit;
 mod forms;
 mod keys;
+mod live;
 mod render;
 #[cfg(test)]
 mod tests;
 mod words;
+mod work;
 
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
@@ -33,6 +37,7 @@ pub(crate) use forms::Over;
 use render::{ItemId, Laid};
 pub use render::{keybar, render};
 pub use words::Clock;
+pub(crate) use words::grouped;
 use words::{Hold, THREADS_SHOWN};
 
 pub const BOT_CHATS_API_LEVEL: u32 = zerohead_core::BOT_CHATS_API_LEVEL;
@@ -46,12 +51,37 @@ const NEWEST_HOLDS: i64 = 40;
 /// What else the screen needs to know. It is read and never changed here.
 #[derive(Clone, Copy)]
 pub struct Facts<'a> {
+    pub api_level: u32,
     pub company_id: &'a CompanyId,
+    pub harnesses: &'a [zerohead_core::harness::HarnessInfo],
     pub agents: &'a [Agent],
     pub catalogs: &'a crate::models::ModelCatalogs,
     pub run_logs: &'a HashMap<RunId, Vec<RunLogEntry>>,
+    /// The names of agents, archived and deleted ones included.
+    pub company: &'a crate::state::CompanyData,
     pub connected: bool,
     pub clock: Clock<'a>,
+}
+
+impl Facts<'_> {
+    fn work(&self) -> bool {
+        self.api_level >= zerohead_core::CHAT_WORK_API_LEVEL
+    }
+    fn parity(&self) -> bool {
+        self.api_level >= zerohead_core::CHAT_PARITY_API_LEVEL
+    }
+    fn handoffs(&self) -> bool {
+        self.api_level >= crate::handoffs::HANDOFFS_API_LEVEL
+    }
+    fn name(&self, id: &AgentId) -> String {
+        self.company
+            .known()
+            .find(|agent| &agent.id == id)
+            .map_or_else(
+                || "Another bot".into(),
+                |agent| crate::memory_ui::clean(&agent.name),
+            )
+    }
 }
 
 /// What a key or an answer leads to.
@@ -98,8 +128,12 @@ pub enum Outside {
     Spending,
     AgentTools,
     OpenRouter,
+    /// Settings: who may ask whom.
+    Handoffs,
     /// The log of a reply, to say what the bot did.
     Log(RunId),
+    /// The same for all runs of what one bot asked another.
+    Logs(Vec<RunId>),
     /// Today's overlays for cards and files.
     Cards,
     Files,
@@ -229,9 +263,16 @@ pub struct Open {
     changed_at: Option<i64>,
     /// There is nothing to show any more, and why.
     pub gone: Option<String>,
+    live: live::Live,
 }
 
 impl Open {
+    fn has_messages(&self) -> bool {
+        self.entries
+            .iter()
+            .any(|entry| entry.kind != BotEntryKind::Reset)
+    }
+
     fn new(agent: AgentId, task: Option<TaskId>, at: Option<i64>) -> Self {
         Self {
             agent,
@@ -258,6 +299,7 @@ impl Open {
             steps: None,
             changed_at: None,
             gone: None,
+            live: live::Live::default(),
         }
     }
 
@@ -328,7 +370,21 @@ impl Open {
     }
 
     fn set_chat(&mut self, chat: BotConversation) {
-        if self.task.as_ref() == Some(&chat.task_id) {
+        if self.task.as_ref() == Some(&chat.task_id)
+            && self
+                .chat
+                .as_ref()
+                .is_none_or(|current| chat.generation >= current.generation)
+        {
+            if self
+                .chat
+                .as_ref()
+                .and_then(|current| current.reply.as_ref())
+                .map(|r| &r.id)
+                != chat.reply.as_ref().map(|r| &r.id)
+            {
+                self.live = live::Live::default();
+            }
             self.told = self.told.max(chat.last_read_seq);
             self.chat = Some(chat);
         }
@@ -338,6 +394,7 @@ impl Open {
 #[derive(Debug, Clone)]
 pub struct Chats {
     screen: u64,
+    looking: live::Looking,
     pub loaded: bool,
     /// `false`: the computer could not prepare chats.
     pub ready: bool,
@@ -353,6 +410,8 @@ pub struct Chats {
     pub find: Option<Find>,
     pub archived: Option<Archived>,
     pub open: Option<Open>,
+    /// What one bot asked another, opened over the chat. The last one is on the screen.
+    asked: Vec<asked::Page>,
     /// Where Esc leads from an opened thread.
     back: Vec<(AgentId, Option<TaskId>, Option<i64>)>,
     drafts: HashMap<TaskId, Draft>,
@@ -364,14 +423,18 @@ pub struct Chats {
     pub trouble: Option<String>,
     /// Enter and Space do nothing until another key: they are still the press that did something.
     held: bool,
+    pub(crate) sent_by_enter: bool,
     /// Something small was sent and not answered.
     busy: bool,
+    /// Wait until the computer has applied the tool and Answer only before sending.
+    saving_options: Option<TaskId>,
     laid: RefCell<Laid>,
 }
 
 impl Default for Chats {
     fn default() -> Self {
         Self {
+            looking: live::Looking::default(),
             screen: SCREENS.fetch_add(1, Ordering::Relaxed),
             loaded: false,
             ready: true,
@@ -386,6 +449,7 @@ impl Default for Chats {
             find: None,
             archived: None,
             open: None,
+            asked: Vec::new(),
             back: Vec::new(),
             drafts: HashMap::new(),
             out: Vec::new(),
@@ -394,7 +458,9 @@ impl Default for Chats {
             said: None,
             trouble: None,
             held: false,
+            sent_by_enter: false,
             busy: false,
+            saving_options: None,
             laid: RefCell::default(),
         }
     }
@@ -471,15 +537,18 @@ impl Chats {
         }
         let mut asks = self.ask_list();
         asks.extend(self.ask_newest_if_stale());
+        asks.extend(self.ask_page_if_stale());
         asks
     }
 
     /// Everything on the screen once more: `r`, or after events were lost.
     pub fn reload(&mut self) -> Vec<Ask> {
+        self.lost_subscription();
         // What was on its way when the connection went will not come.
         self.asking_list = false;
         self.stale_all = true;
         self.busy = false;
+        self.saving_options = None;
         self.list_trouble = None;
         let mut asks = self.ask_list();
         if let Some(open) = self.open.as_mut() {
@@ -493,6 +562,8 @@ impl Chats {
         if let Some(archived) = &self.archived {
             asks.push(Ask::Archived(archived.agent.clone()));
         }
+        self.lost_pages();
+        asks.extend(self.ask_page_if_stale());
         asks
     }
 
@@ -592,9 +663,12 @@ impl Chats {
 
     /// Events were lost while another screen was open.
     pub fn lost_events(&mut self) {
+        self.lost_subscription();
         self.asking_list = false;
         self.busy = false;
+        self.saving_options = None;
         self.stale_all = true;
+        self.lost_pages();
         if let Some(open) = self.open.as_mut() {
             open.asking_newest = false;
             open.asking_older = false;
@@ -751,7 +825,9 @@ impl Chats {
     fn leave_chat(&mut self) -> Vec<Ask> {
         let asks = self.poll();
         self.open = None;
+        self.asked.clear();
         self.writing = false;
+        self.sent_by_enter = false;
         self.over = None;
         self.said = None;
         self.trouble = None;
@@ -965,6 +1041,10 @@ impl Chats {
         }
         self.said = None;
         self.trouble = None;
+        if self.saving_options.as_ref() == Some(&task) {
+            self.trouble = Some("Wait for this chat’s settings to be saved before sending.".into());
+            return Vec::new();
+        }
         let count = body.chars().count();
         if count > CHAT_MESSAGE_CHARS {
             self.trouble = Some(format!(
@@ -1114,6 +1194,9 @@ impl Chats {
         if chat.is_main {
             return summing.then(|| hold(Hold::summing(&name)));
         }
+        if facts.work() && chat.returns_by_itself {
+            return None;
+        }
         open.entries
             .iter()
             .any(|entry| entry.kind == BotEntryKind::Reply)
@@ -1156,6 +1239,8 @@ impl Chats {
             // The line above the message box offers it already.
             .filter(|ask| !(limit && ask.kind == zerohead_core::InboxItemKind::RunLimit))
             .filter(|ask| ask.kind.needs_answer())
+            // Another bot's question stands on the line that says it was asked.
+            .filter(|ask| !self.is_on_a_line(ask))
             .collect()
     }
 
@@ -1187,10 +1272,24 @@ impl Chats {
         if answer.screen != self.screen {
             return Step::default();
         }
-        let mut step = match answer.result {
-            Ok(got) => self.done(answer.ask, got, facts),
-            Err(trouble) => self.failed(answer.ask, trouble, facts),
+        if let Ask::Options(params) = &answer.ask
+            && self.saving_options.as_ref() == Some(&params.task_id)
+        {
+            self.saving_options = None;
+        }
+        let mut step = match answer.ask {
+            Ask::Looking { .. } | Ask::Live { .. } => {
+                self.stream_answer(&answer.ask, answer.result.ok())
+            }
+            ask => match answer.result {
+                Ok(got) => self.done(ask, got, facts),
+                Err(trouble) => self.failed(ask, trouble, facts),
+            },
         };
+        if facts.parity() {
+            step.asks.extend(self.track_reply(facts));
+            return step;
+        }
         // The words of a reply that was going before the chat was opened.
         if step.outside.is_none()
             && let Some(run) = self.live_run()
@@ -1251,7 +1350,7 @@ impl Chats {
             (Ask::Page { task, place }, Got::Page(page)) => {
                 Step::asks(self.take_page(&task, place, *page))
             }
-            (Ask::Whole { task, seq, why }, Got::Words { text, .. }) => {
+            (Ask::Whole { task, seq, why }, Got::Words(text)) => {
                 self.busy = false;
                 let Some(open) = self
                     .open
@@ -1260,23 +1359,56 @@ impl Chats {
                 else {
                     return Step::default();
                 };
+                if open.entry(seq).is_none() {
+                    return Step::default();
+                }
                 open.whole.insert(seq, text.clone());
                 let last = open.last_seq();
                 match why {
                     WhyWhole::Show => {}
-                    WhyWhole::Bring => self.over = Some(Over::bring(task, text, Some(last))),
+                    WhyWhole::Bring => self.bring_form(task, text, Some(last), facts),
                     WhyWhole::Task => self.over = Some(Over::task(task, text)),
                 }
                 Step::default()
             }
-            (Ask::LastReply { task }, Got::Words { text, last_seq }) => {
+            (Ask::LastReply { task }, Got::Preview { text, chat }) => {
                 self.busy = false;
-                self.over = Some(Over::bring(task, text, last_seq));
+                if task == chat.task_id
+                    && !self.is_capturing_text()
+                    && !chat.is_main
+                    && self.open.as_ref().is_some_and(|o| {
+                        o.agent == chat.agent_id && (o.is_main() || o.task.as_ref() == Some(&task))
+                    })
+                {
+                    let id = chat
+                        .work
+                        .filter(|work| facts.work() && work.held)
+                        .and_then(|work| work.id);
+                    self.over = Some(Over::bring(task, text, Some(chat.last_seq), id));
+                }
                 Step::default()
             }
             (Ask::Approval(_), Got::Approval(approval)) => {
                 self.busy = false;
                 Step::go(Outside::Approve(approval))
+            }
+            (Ask::Handoff { id, stop: true }, Got::Handoff(view)) => {
+                self.busy = false;
+                self.ask_to_stop(&id, Some(&view), facts);
+                Step::default()
+            }
+            (Ask::Handoff { id, .. }, Got::Handoff(view)) => self.page_came(&id, *view, facts),
+            (Ask::StopAsk(_), Got::Asked(ask)) => {
+                self.busy = false;
+                self.over = None;
+                self.put_ask(&ask);
+                self.said = Some(format!("{}’s work is stopped.", facts.name(&ask.bot)));
+                Step::asks(self.ask_page_if_stale())
+            }
+            (Ask::Need { bot, .. }, Got::Need(item)) => {
+                self.busy = false;
+                self.need_came(item.as_deref(), &facts.name(&bot));
+                Step::default()
             }
             (Ask::Read { task, .. }, Got::Read(read)) => {
                 if let Some(chat) = self
@@ -1307,6 +1439,13 @@ impl Chats {
                     .as_mut()
                     .filter(|open| open.task.as_ref() == Some(&params.task_id))
                 {
+                    if open
+                        .chat
+                        .as_ref()
+                        .is_some_and(|chat| chat.generation > sent.chat.generation)
+                    {
+                        return Step::asks(self.send_next(&params.task_id, facts.company_id));
+                    }
                     // Only next to what is there: a gap would hide what came between.
                     let touches = open
                         .entries
@@ -1345,6 +1484,7 @@ impl Chats {
             }
             (Ask::NewThread { agent, .. }, Got::Chat(chat)) => {
                 self.busy = false;
+                self.over = None;
                 let mut asks = Vec::new();
                 if self.open.as_ref().is_some_and(|open| open.agent == agent) {
                     asks = self.follow_to(agent, Some(chat.task_id.clone()));
@@ -1364,6 +1504,15 @@ impl Chats {
                 self.writing = true;
                 Step::asks(asks)
             }
+            (
+                Ask::StopWork(_) | Ask::RetryWork { .. } | Ask::Dismiss(_) | Ask::AsWork { .. },
+                Got::Chat(chat),
+            ) => {
+                self.busy = false;
+                self.over = None;
+                self.take_chat(*chat);
+                Step::default()
+            }
             (Ask::SetStart { .. }, Got::Chat(chat)) => {
                 self.busy = false;
                 self.over = None;
@@ -1372,6 +1521,49 @@ impl Chats {
                 }
                 self.said = Some("Changed. It counts from your next message.".into());
                 self.take_chat(*chat);
+                Step::default()
+            }
+            (Ask::Options(_), Got::Options(result)) => {
+                self.busy = false;
+                if self.active_task() != Some(&result.chat.task_id) {
+                    return Step::default();
+                }
+                self.trouble = None;
+                self.said = Some(if result.model_cleared {
+                    "The new tool does not have the previous model. Press M to choose another."
+                        .into()
+                } else if result.chat.answer_only {
+                    "Answer only. The bot can read memory and your files, but cannot make changes or use your apps.".into()
+                } else {
+                    "Saved for this chat from the next answer on.".into()
+                });
+                self.take_chat(result.chat);
+                Step::default()
+            }
+            (Ask::OldChats(agent), Got::OldChats(list)) => {
+                self.busy = false;
+                if self.is_capturing_text() || self.open.as_ref().is_some_and(|o| o.agent != agent)
+                {
+                    return Step::default();
+                }
+                let name = self.bot_name(&agent);
+                self.over = Over::old_chats(agent, &name, &list, facts);
+                if self.over.is_none() {
+                    self.said = Some("There are no old chats here.".into());
+                }
+                Step::default()
+            }
+            (Ask::Clear { task, .. }, Got::Chat(chat)) => {
+                self.busy = false;
+                self.over = None;
+                self.forgot_messages(&task);
+                if self.active_task() == Some(&task) {
+                    let mut open = Open::new(chat.agent_id.clone(), Some(task.clone()), None);
+                    open.set_chat(*chat);
+                    open.loaded = true;
+                    self.open = Some(open);
+                }
+                self.said = Some("The messages and files are gone. Spending is kept.".into());
                 Step::default()
             }
             (Ask::SetModel { .. }, Got::Chat(chat)) => {
@@ -1485,10 +1677,17 @@ impl Chats {
             (Ask::Settings(_), Got::Bot(bot)) => {
                 self.busy = false;
                 self.over = None;
+                if let Some(chat) = self.open.as_mut().and_then(|open| open.chat.as_mut())
+                    && chat.agent_id == bot.agent_id
+                    && chat.by_bot
+                {
+                    chat.returns_by_itself =
+                        bot.threads_return == zerohead_core::ThreadsReturn::Always;
+                }
                 self.put_bot(*bot);
                 Step::default()
             }
-            (Ask::MakeTask { .. }, Got::Task(task)) => {
+            (Ask::MakeTask { .. } | Ask::FromMessage { .. }, Got::Task(task)) => {
                 self.busy = false;
                 self.over = None;
                 self.said = Some(format!(
@@ -1563,6 +1762,25 @@ impl Chats {
                     self.trouble = Some(words);
                 }
             }
+            Ask::Handoff { id, stop: false } => {
+                self.page_failed(
+                    &id,
+                    if trouble.code == Some(ErrorCode::NotFound) {
+                        "This work is not there any more.".into()
+                    } else {
+                        words
+                    },
+                );
+            }
+            // The question comes all the same, with what its line knows.
+            Ask::Handoff { id, .. } => {
+                self.busy = false;
+                if trouble.code == Some(ErrorCode::NotFound) || trouble.is_lost() {
+                    self.trouble = Some(words);
+                } else {
+                    self.ask_to_stop(&id, None, facts);
+                }
+            }
             // It is told again with the next message that is read.
             Ask::Read { through, .. } => {
                 if let Some(open) = self.open.as_mut()
@@ -1573,6 +1791,34 @@ impl Chats {
             }
             Ask::Send(params) => {
                 let lost = trouble.is_lost();
+                if facts.parity()
+                    && !lost
+                    && let Some(at) = self.out.iter().position(|out| out.key == params.key)
+                {
+                    let out = self.out.remove(at);
+                    let active = self.active_task() == Some(&out.task);
+                    if self.draft(&out.task).is_none() {
+                        self.drafts.insert(
+                            out.task.clone(),
+                            Draft {
+                                text: Edit::new(out.body),
+                                quote: out.quote,
+                            },
+                        );
+                        if active {
+                            self.trouble = Some(words);
+                        }
+                    } else {
+                        self.out.insert(
+                            at,
+                            Out {
+                                state: OutState::Failed(words),
+                                ..out
+                            },
+                        );
+                    }
+                    return Step::asks(self.send_next(&params.task_id, facts.company_id));
+                }
                 if let Some(out) = self.out.iter_mut().find(|out| out.key == params.key) {
                     out.state = OutState::Failed(if lost {
                         "zerohead did not answer. It may have arrived, and sending it again does not write it twice.".into()
@@ -1609,6 +1855,21 @@ impl Chats {
         }
     }
 
+    fn forgot_messages(&mut self, task: &TaskId) {
+        if let Some(draft) = self.drafts.get_mut(task) {
+            draft.quote = None;
+        }
+        if let Some(find) = &mut self.find {
+            find.hits.retain(|hit| &hit.task_id != task);
+            find.asked = None;
+            find.busy = false;
+            find.next = None;
+        }
+        if self.active_task() == Some(task) {
+            *self.laid.get_mut() = Laid::default();
+        }
+    }
+
     fn forget_thread(&mut self, task: &TaskId) {
         for bot in &mut self.bots {
             bot.threads.retain(|thread| &thread.task_id != task);
@@ -1638,6 +1899,18 @@ impl Chats {
             Place::After(_) | Place::End => open.asking_newer = false,
             Place::Newest { .. } | Place::Around(_) => open.asking_newest = false,
         }
+        if let Some(chat) = &open.chat {
+            if page.chat.generation < chat.generation {
+                return self.ask_newest_if_stale();
+            }
+            if page.chat.generation > chat.generation
+                && (page.chat.last_seq < chat.last_seq || page.entries.is_empty())
+            {
+                *open = Open::new(open.agent.clone(), Some(task.clone()), None);
+                self.forgot_messages(task);
+                return self.take_page(task, place, page);
+            }
+        }
         let first = !open.loaded;
         open.loaded = true;
         // Without a place it shows the end, and then nothing newer may be missing.
@@ -1655,8 +1928,13 @@ impl Chats {
             open.seen = read;
         }
         if first || matches!(place, Place::Around(_)) {
+            // What is not drawn has no place on the screen.
+            open.first_new = open
+                .first_new
+                .map(|seq| asked::drawn_seq(&open.entries, seq));
             let asked = open.at.take().filter(|_| !open.follow);
             let start = asked.or(open.first_new.filter(|_| first));
+            let start = start.map(|seq| asked::drawn_seq(&open.entries, seq));
             match start.filter(|seq| open.entry(*seq).is_some()) {
                 Some(seq) => {
                     open.chosen = Some(ItemId::Entry(seq));
@@ -1716,6 +1994,7 @@ impl Chats {
         let Some(task) = self.active_task().filter(|_| self.writing).cloned() else {
             return false;
         };
+        self.sent_by_enter = false;
         self.drafts.entry(task).or_default().text.insert(text, true);
         true
     }
@@ -1738,7 +2017,7 @@ impl Chats {
         }
     }
 
-    fn new_thread(&mut self, agent: AgentId, from: ThreadFrom) -> Step {
+    pub(crate) fn new_thread(&mut self, agent: AgentId, from: ThreadFrom) -> Step {
         self.small(Ask::NewThread {
             agent,
             from,
@@ -1753,6 +2032,9 @@ impl Chats {
             return Step::default();
         }
         self.busy = true;
+        if let Ask::Options(params) = &ask {
+            self.saving_options = Some(params.task_id.clone());
+        }
         self.said = None;
         self.trouble = None;
         Step::ask(ask)

@@ -1752,7 +1752,7 @@ export function AgentLines({
                 )}
                 hint={(draft) =>
                   (ownInstructionsChoice(draft) ?? fullSubagentControl.company)
-                    ? `On: ${agent.name} can inspect subordinates, reparent or move teams, adjust fallback and workspace settings, manage connector grants, set subordinate or team budgets, run or cancel runs, and list skills. Hiring and deleting still follow your Hiring settings.`
+                    ? `On: ${agent.name} can inspect subordinates, reparent or move teams, adjust fallback and workspace settings, manage connector grants, set subordinate or team budgets, start or stop runs, and list skills. Hiring and deleting still follow your Hiring settings.`
                     : `Off: ${agent.name} gets the narrow tools only.`
                 }
                 save={(value) => onUpdate({ full_subagent_control: ownInstructionsChoice(value) })}

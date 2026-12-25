@@ -8,10 +8,12 @@ import {
   assertScreenLayout,
   blockPushSubscribe,
   ensureScreenshotDirs,
+  chatToAgentPage,
   openSection,
   rpc,
   saveScreenshot,
   watchPage,
+  onlyCompany,
 } from "./helpers";
 
 // OpenRouter (`plan/15` milestone 4) end to end against a real `zerohead serve` built with
@@ -111,6 +113,7 @@ for (const { vp, scheme } of CASES) {
       watch.setAllowedHost(new URL(server.baseUrl).host);
 
       await page.goto(`${server.baseUrl}/pair#code=${server.pairingCode}`);
+      await onlyCompany(page);
       await page.getByLabel("Company name").fill("Router Co");
       await page.getByRole("button", { name: "Create company" }).click();
       await expect(page.getByRole("heading", { level: 1, name: "All quiet." })).toBeVisible();
@@ -133,8 +136,9 @@ for (const { vp, scheme } of CASES) {
       await saveScreenshot(page, `openrouter-new-agent-${vp.name}-${scheme}.png`);
       await flow.getByRole("button", { name: "Create" }).click();
       await expect(flow.getByRole("heading", { name: "Meet Ada" })).toBeVisible();
-      await flow.getByRole("button", { name: "Open Ada" }).click();
+      await flow.getByRole("button", { name: "Talk to Ada" }).click();
       await expect(flow).toBeHidden();
+      await chatToAgentPage(page, vp.isPhone, "Ada");
 
       // The agent's page names the model and says it waits.
       await expect(page.getByText("Waiting for an OpenRouter key.")).toBeVisible();

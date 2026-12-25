@@ -71,6 +71,33 @@ describe("action_needed inbox helpers", () => {
     expect(earlier).toEqual([]);
     expect(inboxTargetLink(spikeItem)).toEqual({ to: "/budgets/costs", label: "Open spending" });
   });
+
+  it("treats bot_file as Needs you and links to the agent page at that file", () => {
+    expect(needsAnswer("bot_file")).toBe(true);
+    expect(INBOX_KIND_LABEL.bot_file).toBe("Agent file");
+
+    const fileItem: InboxItem = {
+      id: "bf-1",
+      kind: "bot_file",
+      source: "system",
+      title: "Ada's instructions were changed outside zerohead",
+      body: "Ada keeps using the text saved in zerohead until you decide.",
+      options: [],
+      agent_id: AGENT_ID,
+      bot_file_path: "soul.md",
+      read_at: 2,
+      created_at: 1,
+      updated_at: 2,
+    };
+    const { needsYou, toRead, earlier } = partitionInbox([fileItem]);
+    expect(needsYou.map((i) => i.id)).toEqual(["bf-1"]);
+    expect(toRead).toEqual([]);
+    expect(earlier).toEqual([]);
+    expect(inboxTargetLink(fileItem)).toEqual({
+      to: `/agents/${AGENT_ID}?file=soul.md`,
+      label: "Look at it",
+    });
+  });
 });
 
 describe("cleanInboxText", () => {

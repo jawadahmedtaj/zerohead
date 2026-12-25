@@ -4,6 +4,7 @@
 //! TypeScript types for the web app are generated from this crate by `cargo test -p
 //! zerohead-core` into `web/src/api/generated/`.
 
+pub mod app_sign_in;
 pub mod assistants;
 pub mod attachments;
 pub mod bot_chats;
@@ -18,6 +19,7 @@ pub mod event;
 pub mod fallback;
 pub mod fs;
 pub mod governance;
+pub mod handoffs;
 pub mod harness;
 pub mod ids;
 pub mod inbox;
@@ -43,6 +45,7 @@ pub mod ui_blocks;
 pub mod update;
 pub mod worktrees;
 
+pub use app_sign_in::*;
 pub use assistants::*;
 pub use attachments::*;
 pub use bot_chats::*;
@@ -59,6 +62,7 @@ pub use fs::*;
 pub use governance::*;
 // The catalog's model source (`harness::ModelSource`) is re-exported above under the name
 // `CatalogModelSource`, so the run-level `model::ModelSource` does not clash with it (`plan/49`).
+pub use handoffs::*;
 pub use harness::{
     EffortLevel, HarnessCheck, HarnessConnection, HarnessInfo, HarnessInstall, HarnessInstallRun,
     HarnessModels, HarnessModelsParams, HarnessModelsResult, HarnessState, InstallState,

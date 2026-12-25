@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { expect, test, type Page } from "@playwright/test";
-import { assertScreenLayout, rpc, watchPage } from "./helpers";
+import { assertScreenLayout, rpc, watchPage, onlyCompany } from "./helpers";
 import { startZeroheadServer } from "./server";
 
 /**
@@ -10,7 +10,6 @@ import { startZeroheadServer } from "./server";
  * - In company runs (`--mcp-config`), optionally waits for a local gate file so tests can
  *   verify the `working` company state and live WebSocket UI block creation without refresh,
  *   then calls `present_ui` via local MCP
- * - In Standalone Chat (no MCP), returns fenced `zerohead-ui` JSON blocks
  */
 function writeUiBlockStubScript(dir: string, agentId: string, gateFile: string): string {
   const scriptPath = path.join(dir, "ui-block-stub.mjs");
@@ -211,38 +210,6 @@ if (mcpUrl && mcpAuth) {
   process.exit(0);
 }
 
-// Standalone Chat (no MCP): emit non-mutating zerohead-ui fenced cards.
-const chatCards = [
-  "Here is your local checklist and latency table.",
-  "\`\`\`zerohead-ui",
-  JSON.stringify({
-    kind: "metric_table",
-    title: "Standalone latency matrix",
-    columns: ["Endpoint Path", "Environment", "P50 Latency", "P99 Latency", "Error Rate"],
-    rows: [["/api/v1/checkout/confirm", "production-primary", "14.2ms", "52.9ms", "0.01%"]],
-    footnote: "Local measurement",
-  }),
-  "\`\`\`",
-  "\`\`\`zerohead-ui",
-  JSON.stringify({
-    kind: "checklist_card",
-    title: "Standalone steps",
-    items: [
-      { label: "Run local verification", checked: false, note: "Before push" },
-      { label: "Check bundle size", checked: true, note: null },
-    ],
-    interactive: true,
-  }),
-  "\`\`\`",
-].join("\\n");
-
-console.log(JSON.stringify({
-  type: "result",
-  subtype: "success",
-  is_error: false,
-  result: chatCards,
-  session_id: "sess-chat",
-}));
 `;
   fs.writeFileSync(scriptPath, source, { mode: 0o755 });
   return scriptPath;
@@ -458,7 +425,7 @@ for (const design of ["classic", "alpine"] as const) {
       const size = isPhone ? { width: 390, height: 844 } : { width: 1280, height: 800 };
       const label = `${design} ${colorScheme} ${size.width}x${size.height}`;
 
-      test(`UI blocks across Tasks, Inbox, Chat, Assistants, and all 4 states (${label})`, async ({
+      test(`UI blocks across Tasks, Inbox, Assistants, and all 4 states (${label})`, async ({
         page,
       }) => {
         const server = await startZeroheadServer({ connectHarnesses: false });
@@ -476,6 +443,7 @@ for (const design of ["classic", "alpine"] as const) {
           );
 
           await page.goto(`${server.baseUrl}/pair#code=${server.pairingCode}`);
+          await onlyCompany(page);
           await page.getByLabel("Company name").fill("Studio");
           await page.getByRole("button", { name: "Create company" }).click();
           await expect(page.getByRole("heading", { name: "All quiet." })).toBeVisible();
@@ -659,36 +627,7 @@ for (const design of ["classic", "alpine"] as const) {
           ).toHaveCount(0);
           await cspCheck.assertNoCspViolations("inbox");
 
-          // 3. Standalone Chat (/chat): non-mutating MetricTable & interactive ChecklistCard.
-          const createdChat = await rpc<{ chat: { id: string } }>(page, "standalone_chat.create", {
-            adapter: "claude_code",
-            initial_message: "Show local metrics",
-          });
-          await expect
-            .poll(async () => {
-              const blocks = await rpc<Array<{ id: string }>>(page, "standalone_chat.ui_blocks", {
-                chat_id: createdChat.chat.id,
-              });
-              return blocks.length;
-            }, { timeout: 15_000 })
-            .toBe(2);
-
-          await page.goto(`${server.baseUrl}/chat/${createdChat.chat.id}`);
-          await expect(page.getByText("Standalone latency matrix")).toBeVisible();
-          await expect(page.getByText("Standalone steps")).toBeVisible();
-          if (isPhone) {
-            await assertMobileUiBlockMetrics(page, "standalone-chat", {
-              minTargets: 2,
-              requiredSelectors: ["label.ui-block-check-label"],
-              minTables: 1,
-            });
-          }
-          const chatChecklist = page.locator('[data-kind="checklist_card"]');
-          await chatChecklist.getByLabel(/Run local verification/).click();
-          await expect(chatChecklist).toContainText("2 / 2");
-          await cspCheck.assertNoCspViolations("standalone-chat");
-
-          // 4. Assistants deep link (/assistants): EntitySnapshot & MetricTable under assistant run.
+          // 3. A bot's chat, through its old address: EntitySnapshot & MetricTable under its reply.
           const createdThread = await rpc<{ thread: { id: string } }>(
             page,
             "assistants.create_thread",

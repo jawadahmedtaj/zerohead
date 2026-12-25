@@ -16,7 +16,9 @@ import { TrackerLinkBadges } from "./task/TrackerLinkBadge";
 import { AgentFace } from "./AgentFace";
 import { LiveStep } from "./run/LiveStep";
 import { asSentence } from "../lib/agentsState";
-import { latestRunsByTask, taskCostWords, taskState, waitingTaskIds } from "../lib/tasks";
+import { useApi } from "../api/provider";
+import { hasHandoffs } from "../api/serverInfo";
+import { askedFor, latestRunsByTask, taskCostWords, taskState, waitingTaskIds } from "../lib/tasks";
 import { trackerWriteActorName, trackerWriteFromApproval } from "../lib/trackers";
 import { useAgentsState } from "../lib/useAgentsState";
 import { useNow } from "../lib/useNow";
@@ -44,6 +46,7 @@ export function useTaskRowFacts(companyId: CompanyId | null) {
     tasksQuery.data !== undefined,
   );
   const state = useAgentsState(companyId);
+  const asks = hasHandoffs(useApi().connection.server);
   const now = useNow(true, 30_000);
   // A finished task keeps its agent's name after it is archived or deleted.
   const known = useKnownAgents(companyId).data;
@@ -84,6 +87,8 @@ export function useTaskRowFacts(companyId: CompanyId | null) {
     tasksQuery,
     projects: projects ?? [],
     state,
+    /** Bots of this computer ask each other, so a row says who asked. */
+    asks,
     now,
     agentsById,
     projectsById,
@@ -134,6 +139,7 @@ export function TaskRow({ task, facts, moves, showAgent = true }: { moves?: Retu
   const blockers = task.blocked_by.length;
   const children = subtasks.get(task.id) ?? 0;
   const urgent = task.priority === "high" || task.priority === "urgent";
+  const by = facts.asks ? askedFor(task, agentsById) : null;
   const where = project ? `In ${project.name}.` : null;
   const line = [
     `Task ${task.number}${urgent ? `, ${task.priority} priority` : ""}.`,
@@ -144,6 +150,7 @@ export function TaskRow({ task, facts, moves, showAgent = true }: { moves?: Retu
           ? `Given to ${teamName}${project ? `, in ${project.name}` : ""}.`
           : `Nobody yet${project ? `, in ${project.name}` : ""}.`
       : where,
+    by ? `Asked for by ${by.name}.` : null,
     blockers > 0 ? `Blocked by ${blockers}.` : null,
     children > 0 ? `${children} ${children === 1 ? "sub-task" : "sub-tasks"}.` : null,
   ]

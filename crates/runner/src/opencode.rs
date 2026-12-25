@@ -71,7 +71,7 @@ impl AgentAdapter for Opencode {
         let program = config.command.as_deref().unwrap_or("opencode");
         // Reject the config and resolve the executable before creating the private config folder.
         let mut command = platform::command_with_env(program, HINT, env.as_ref())?;
-        let answer_only = spec.policy == RunPolicy::AnswerOnly;
+        let answer_only = spec.policy.answer_only();
         let mcp_dir = if spec.mcp.is_some() || answer_only {
             Some(
                 mcp_file::write_named(
@@ -79,7 +79,7 @@ impl AgentAdapter for Opencode {
                     Some("opencode"),
                     "opencode",
                     ".json",
-                    &run_config(spec.mcp.as_ref(), answer_only),
+                    &run_config(spec.mcp.as_ref(), spec.policy),
                 )
                 .map_err(|error| {
                     RunnerError::InvalidConfig(format!(
@@ -142,7 +142,7 @@ async fn start_summary(
         Some("opencode"),
         "opencode",
         ".json",
-        &run_config(None, true),
+        &run_config(None, RunPolicy::Summary),
     )
     .map_err(|error| {
         RunnerError::InvalidConfig(format!(
@@ -215,7 +215,7 @@ fn arguments(spec: &RunSpec, config: &Config) -> Vec<String> {
         "--format".to_owned(),
         "json".to_owned(),
     ];
-    if spec.policy != RunPolicy::AnswerOnly && config.auto_approve.unwrap_or(true) {
+    if !spec.policy.answer_only() && config.auto_approve.unwrap_or(true) {
         args.push("--auto".to_owned());
     }
     if let Some(model) = &config.model {
@@ -267,7 +267,7 @@ fn model_with_effort(model: &str, effort: Option<&str>) -> String {
 
 /// OpenCode v2 `opencode.json` MCP server block. The bearer token is referenced through
 /// `{env:ZEROHEAD_MCP_TOKEN}` rather than written into the file.
-fn run_config(mcp: Option<&McpEndpoint>, chat: bool) -> String {
+fn run_config(mcp: Option<&McpEndpoint>, policy: RunPolicy) -> String {
     let mut config = json!({});
     if let Some(mcp) = mcp {
         config = json!({
@@ -285,11 +285,11 @@ fn run_config(mcp: Option<&McpEndpoint>, chat: bool) -> String {
             }
         });
     }
-    if chat {
+    if policy != RunPolicy::Normal {
         // Rules are evaluated in order. Omitting --auto alone leaves local tools enabled.
         let mut rules = vec![json!({"action":"*", "resource":"*", "effect":"deny"})];
         if mcp.is_some() {
-            rules.extend(crate::CHAT_MEMORY_TOOLS.map(|name|
+            rules.extend(policy.chat_tools().map(|name|
                 json!({"action":format!("zerohead_{name}"), "resource":"*", "effect":"allow"})
             ));
         }
@@ -401,7 +401,7 @@ mod tests {
             url: "http://127.0.0.1:4747/mcp".into(),
             token: token.into(),
         };
-        let raw = run_config(Some(&mcp), false);
+        let raw = run_config(Some(&mcp), RunPolicy::Normal);
         assert!(!raw.contains(token), "{raw}");
         let parsed: Value = serde_json::from_str(&raw).unwrap();
         assert_eq!(
@@ -430,7 +430,8 @@ mod tests {
             token: "private".into(),
         };
         for endpoint in [None, Some(&mcp)] {
-            let config: Value = serde_json::from_str(&run_config(endpoint, true)).unwrap();
+            let config: Value =
+                serde_json::from_str(&run_config(endpoint, RunPolicy::AnswerOnly)).unwrap();
             let rules = config["permissions"].as_array().unwrap();
             assert_eq!(
                 rules[0],
@@ -442,8 +443,17 @@ mod tests {
                 assert!(rule["action"].as_str().unwrap().starts_with("zerohead_"));
             }
         }
+        let bot: Value =
+            serde_json::from_str(&run_config(Some(&mcp), RunPolicy::BotAnswerOnly)).unwrap();
+        let rules = bot["permissions"].as_array().unwrap();
+        assert_eq!(rules.len(), 6);
+        assert_eq!(rules[0]["effect"], "deny");
+        assert_eq!(
+            rules[5],
+            json!({"action":"zerohead_message_file","resource":"*","effect":"allow"})
+        );
         // Normal run with no MCP writes no permissions array.
-        let normal_cfg: Value = serde_json::from_str(&run_config(None, false)).unwrap();
+        let normal_cfg: Value = serde_json::from_str(&run_config(None, RunPolicy::Normal)).unwrap();
         assert_eq!(normal_cfg, json!({}));
 
         // AnswerOnly command line with auto_approve: false matches Standalone Chat verbatim.

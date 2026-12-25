@@ -25,6 +25,8 @@ import { RawLog } from "../components/run/RawLog";
 import { Parts, Story } from "../components/run/Story";
 import { ErrorState, LoadingState, OfflineState } from "../components/ui";
 import { clockTime } from "../lib/agentsState";
+import { chatPath } from "../lib/botChats/address";
+import { useChatOfTask, type ChatLink } from "../lib/botChats/links";
 import { formatErrorMessage } from "../lib/errors";
 import { formatFallbackRunSentence, formatTaskOverrideRunSentence } from "../lib/fallback";
 import { ADAPTER_LABELS } from "../lib/format";
@@ -49,7 +51,8 @@ function Frame({ children }: { children: ReactNode }) {
  * Where a run lives: its task, or for a run with no task (a scheduled wake-up) its agent.
  * Before the run is known, Tasks.
  */
-function runHome(run: { task_id: string | null; agent_id: string } | undefined) {
+function runHome(run: { task_id: string | null; agent_id: string } | undefined, chat: ChatLink | null) {
+  if (chat) return { to: chat.path, label: "Back to the chat" };
   if (!run) return { to: "/tasks", label: "Back to tasks" };
   if (run.task_id) return { to: `/tasks/${run.task_id}`, label: "Back to the task" };
   return { to: `/agents/${run.agent_id}`, label: "Back to the agent" };
@@ -96,6 +99,8 @@ export function RunDetailPage() {
   const connectors = useConnectors(activeCompanyId).data;
   const agent = agentQuery.data;
   const task = taskQuery.data;
+  // A run of a chat lives there, and the message it wrote is its place in it.
+  const chat = useChatOfTask(activeCompanyId, task, { run_id: run?.id });
   const runAttachments = useMemo(
     () =>
       run && run.task_id
@@ -156,7 +161,7 @@ export function RunDetailPage() {
     return (
       <Frame>
         <div className="page-state-stack">
-          <Back {...runHome(run)} />
+          <Back {...runHome(run, chat)} />
           <OfflineState resource="this run" onReconnect={reconnectNow} />
         </div>
       </Frame>
@@ -167,7 +172,7 @@ export function RunDetailPage() {
     return (
       <Frame>
         <div className="page-state-stack">
-          <Back {...runHome(run)} />
+          <Back {...runHome(run, chat)} />
           <ErrorState
             title="Could not load run"
             message={formatErrorMessage(runQuery.error, "This run may not exist.")}
@@ -195,7 +200,9 @@ export function RunDetailPage() {
         : tokens
           ? "No price reported"
           : null;
-  const taskHref = run.task_id ? `/tasks/${run.task_id}` : null;
+  const taskHref = chat ? chat.path : run.task_id ? `/tasks/${run.task_id}` : null;
+  /** Where the owner answers and writes. */
+  const where = chat ? "in the chat" : "on the task";
   const fallbackSentence = formatFallbackRunSentence(run, agent?.adapter);
   const taskOverrideSentence = formatTaskOverrideRunSentence(run, agent?.adapter);
   const modelSourceLabel =
@@ -230,7 +237,12 @@ export function RunDetailPage() {
         <div className="col">
           <header>
             <p className="crumb">
-              {run.task_id ? (
+              {chat ? (
+                <>
+                  <Link to="/chats">Chats</Link> / <Link to={chatPath({ agentId: chat.agentId })}>{agentName}</Link> /{" "}
+                  {chat.thread ? <><Link to={chat.path}>{chat.thread}</Link> /{" "}</> : null}
+                </>
+              ) : run.task_id ? (
                 <>
                   <Link to="/tasks">Tasks</Link> /{" "}
                   <Link to={`/tasks/${run.task_id}`}>{task ? task.number : "Task"}</Link> /{" "}
@@ -244,7 +256,13 @@ export function RunDetailPage() {
               {new Date(started).toLocaleDateString("en-GB", { day: "numeric", month: "long" })},{" "}
               {new Date(started).toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" })}
             </p>
-            <h1 className="say">{task ? `${agentName} on ${task.title}` : `${agentName}'s run`}</h1>
+            <h1 className="say">
+              {chat
+                ? `${agentName} in ${chat.thread ? `“${chat.thread}”` : "its chat"}`
+                : task
+                  ? `${agentName} on ${task.title}`
+                  : `${agentName}'s run`}
+            </h1>
             <div className="meta-row">
               <Link to={`/agents/${run.agent_id}`} className="who">
                 <AgentFace name={agentName} ring={run.status === "running" ? "working" : asked ? "you" : null} small />
@@ -265,7 +283,7 @@ export function RunDetailPage() {
                   {ADAPTER_LABELS[run.effective_adapter!] ?? run.effective_adapter} (fallback)
                 </span>
               ) : null}
-              {taskHref ? <Link to={taskHref}>Open the task</Link> : null}
+              {taskHref ? <Link to={taskHref}>{chat ? "Open the chat" : "Open the task"}</Link> : null}
               {/* The computer stops a run that is running, not one that has not started. */}
               {run.status === "running" ? (
                 <button type="button" className="btn btn-plain meta-end" onClick={() => setStopping(true)}>
@@ -309,7 +327,7 @@ export function RunDetailPage() {
                   <p className="lead-note">
                     {/* An approval is decided where its details are: never from a run. */}
                     <Link to={taskHref ?? `/approvals/${asked?.id ?? ""}`} className="lead-link">
-                      {taskHref ? "Answer on the task" : "Look at the request"}
+                      {taskHref ? `Answer ${where}` : "Look at the request"}
                     </Link>
                   </p>
                 </>
@@ -325,7 +343,7 @@ export function RunDetailPage() {
                     {taskHref ? (
                       <>
                         {" "}
-                        <Link to={taskHref}>Write to {agentName} on the task</Link> to have it try again.
+                        <Link to={taskHref}>Write to {agentName} {where}</Link> to have it try again.
                       </>
                     ) : null}
                   </p>

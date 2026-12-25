@@ -20,6 +20,7 @@ import { formatErrorMessage } from "../../lib/errors";
 import { formatDecisionAnswerValue, summarizeDecisionAnswers, unicodeCharCount } from "./format";
 
 export type UiBlockScope =
+  | { kind: "old_chat" }
   | { kind: "company"; companyId: CompanyId }
   | { kind: "standalone_chat"; chatId: StandaloneChatId };
 
@@ -137,6 +138,22 @@ export function DecisionCard({ block, payload, scope, now }: DecisionCardProps) 
     );
   }
 
+  if (scope.kind === "old_chat") {
+    return (
+      <article className="ui-block-card" data-kind="decision_card" data-testid={`ui-block-${block.id}`}>
+        <h3 className="ui-block-title">{payload.title}</h3>
+        {payload.summary && <p className="ui-block-summary">{payload.summary}</p>}
+        {payload.fields.map((field) => (
+          <p key={field.key}>
+            {field.label}
+            {"options" in field && ` — ${field.options.map((option) => option.label).join(", ")}`}
+          </p>
+        ))}
+        <p className="ui-block-meta">Unanswered</p>
+      </article>
+    );
+  }
+
   function validateAndBuildAnswers(): { ok: true; answers: DecisionAnswers } | { ok: false; message: string } {
     const answers: DecisionAnswers = {};
     for (const field of payload.fields) {
@@ -195,7 +212,7 @@ export function DecisionCard({ block, payload, scope, now }: DecisionCardProps) 
 
   async function handleSubmit(e: FormEvent) {
     e.preventDefault();
-    if (pending) return;
+    if (pending || scope.kind === "old_chat") return;
     const validated = validateAndBuildAnswers();
     if (!validated.ok) {
       setError(validated.message);
@@ -224,7 +241,7 @@ export function DecisionCard({ block, payload, scope, now }: DecisionCardProps) 
   }
 
   async function handleDismiss() {
-    if (pending) return;
+    if (pending || scope.kind === "old_chat") return;
     setError(null);
     try {
       if (scope.kind === "company") {

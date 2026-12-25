@@ -83,6 +83,10 @@ pub struct Failure {
     /// One line for people. It is zerohead's own wording, except after "the server said:",
     /// which quotes a protocol error the server sent, redacted and cut short.
     pub detail: String,
+    /// The HTTP status behind it, when there was one. A 401 means the credential, a 403 may
+    /// only mean this one request.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub http_status: Option<u16>,
 }
 
 impl fmt::Display for Failure {
@@ -99,7 +103,18 @@ impl Failure {
             kind,
             stage,
             detail: detail.into(),
+            http_status: None,
         }
+    }
+
+    fn with_status(mut self, status: u16) -> Self {
+        self.http_status = Some(status);
+        self
+    }
+
+    /// A connector that cannot be used right now, said by the server before anything is sent.
+    pub fn unavailable(kind: FailureKind, detail: impl Into<String>) -> Self {
+        Self::new(kind, Stage::Connect, detail)
     }
 
     pub(crate) fn new_pub(kind: FailureKind, stage: Stage, detail: impl Into<String>) -> Self {
@@ -164,6 +179,10 @@ struct Inner {
     /// Taken out only to shut it down.
     runtime: Option<tokio::runtime::Runtime>,
     http: reqwest::Client,
+    /// For the apps zerohead signs in to: public addresses only.
+    public_http: reqwest::Client,
+    /// Where the apps are instead, in tests. Never set in a release.
+    app_standin: Option<String>,
     limits: Limits,
     composio_base_url: String,
     /// The `composio` program, when the server has found one. Empty: look on `PATH`.
@@ -222,7 +241,15 @@ impl<T> Drop for AbortOnDrop<T> {
 
 impl Upstream {
     pub(crate) fn new(limits: Limits) -> Result<Self, String> {
-        Self::with_base(limits, COMPOSIO_BASE_URL.to_owned())
+        Self::with_base(limits, COMPOSIO_BASE_URL.to_owned(), None)
+    }
+
+    #[cfg(feature = "test-support")]
+    pub(crate) fn with_app_standin(limits: Limits, address: String) -> Result<Self, String> {
+        crate::public_web::public_address(&address, true)
+            .map_err(|()| "the stand-in must be a loopback http:// address".to_owned())?;
+        let address = address.trim_end_matches('/').to_owned();
+        Self::with_base(limits, COMPOSIO_BASE_URL.to_owned(), Some(address))
     }
 
     #[cfg(feature = "test-support")]
@@ -230,10 +257,14 @@ impl Upstream {
         limits: Limits,
         composio_base_url: String,
     ) -> Result<Self, String> {
-        Self::with_base(limits, composio_base_url)
+        Self::with_base(limits, composio_base_url, None)
     }
 
-    fn with_base(limits: Limits, composio_base_url: String) -> Result<Self, String> {
+    fn with_base(
+        limits: Limits,
+        composio_base_url: String,
+        app_standin: Option<String>,
+    ) -> Result<Self, String> {
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
             .thread_name("zerohead-connectors")
@@ -247,10 +278,14 @@ impl Upstream {
             .build()
             .map_err(|error| error.to_string())?;
         let http = http_client(&limits).map_err(|error| error.to_string())?;
+        let public_http = crate::public_web::public_client(&limits, app_standin.is_some())
+            .map_err(|error| error.to_string())?;
         Ok(Self {
             inner: Arc::new(Inner {
                 runtime: Some(runtime),
                 http,
+                public_http,
+                app_standin,
                 limits,
                 composio_base_url,
                 cli_program: Mutex::new(None),
@@ -274,6 +309,35 @@ impl Upstream {
             self.inner.composio_base_url.clone(),
             self.inner.limits.clone(),
         )
+    }
+
+    pub(crate) fn app_address(&self, app: &crate::App) -> String {
+        match &self.inner.app_standin {
+            Some(standin) => format!("{standin}/{}/mcp", app.id),
+            None => app.url.to_owned(),
+        }
+    }
+
+    pub(crate) fn has_app_standin(&self) -> bool {
+        self.inner.app_standin.is_some()
+    }
+
+    pub(crate) fn public_http(&self) -> reqwest::Client {
+        self.inner.public_http.clone()
+    }
+
+    /// How long one step of a sign-in may take.
+    pub(crate) fn sign_in_limit(&self) -> Duration {
+        self.inner.limits.connect_timeout
+    }
+
+    /// Runs `work` on the silent runtime. `None` when it panicked.
+    pub(crate) async fn silently<T: Send + 'static>(
+        &self,
+        work: impl Future<Output = T> + Send + 'static,
+    ) -> Option<T> {
+        let runtime = self.inner.runtime.as_ref()?;
+        (&mut AbortOnDrop(runtime.spawn(work)).0).await.ok()
     }
 
     /// Runs `work` on the silent runtime and waits for it. `work` is given a [`Progress`]
@@ -365,6 +429,9 @@ impl Upstream {
                     &redactor,
                 ));
             }
+            if let Some(failure) = connector.unavailable() {
+                return Err(failure.clone());
+            }
             let (session, catalog) = inner
                 .open(&connector, &redactor, &cancel, &progress)
                 .await?;
@@ -428,6 +495,21 @@ impl Upstream {
                     .execute_tool_raw(api_key, target, &tool, arguments, &redactor, &cancel)
                     .await?;
                 return Ok(Some(out));
+            }
+            // The app counts what it is asked, so the stored list stands in for a new one.
+            if let Some(stored) = connector.stored_catalog() {
+                if !stored.tools.iter().any(|listed| listed.name == tool) {
+                    return Ok(None);
+                }
+                let session = inner
+                    .connect(&connector, &redactor, &cancel, &progress)
+                    .await?;
+                progress.enter(Stage::Call);
+                let called = session
+                    .call(&tool, arguments, &inner.limits, &redactor, &cancel)
+                    .await;
+                session.close().await;
+                return called.map(Some);
             }
             let (session, catalog) = inner
                 .open(&connector, &redactor, &cancel, &progress)
@@ -526,6 +608,22 @@ async fn cli_call(
 }
 
 impl Inner {
+    async fn connect(
+        &self,
+        connector: &Connector,
+        redactor: &Redactor,
+        cancel: &CancellationToken,
+        progress: &Progress,
+    ) -> Result<Session, Failure> {
+        progress.enter(Stage::Connect);
+        let http = if connector.is_signed_in() {
+            &self.public_http
+        } else {
+            &self.http
+        };
+        Session::connect(http, connector, &self.limits, redactor, cancel).await
+    }
+
     async fn open(
         &self,
         connector: &Connector,
@@ -533,9 +631,7 @@ impl Inner {
         cancel: &CancellationToken,
         progress: &Progress,
     ) -> Result<(Session, Catalog), Failure> {
-        progress.enter(Stage::Connect);
-        let session =
-            Session::connect(&self.http, connector, &self.limits, redactor, cancel).await?;
+        let session = self.connect(connector, redactor, cancel, progress).await?;
         progress.enter(Stage::List);
         match session.list(&self.limits, redactor, cancel).await {
             Ok(raw) => {
@@ -656,6 +752,14 @@ impl Session {
         redactor: &Redactor,
         cancel: &CancellationToken,
     ) -> Result<Value, Failure> {
+        // `bounded` would not even start it, and a failure of this stage says that it was sent.
+        if cancel.is_cancelled() {
+            return Err(Failure::new(
+                FailureKind::Cancelled,
+                Stage::List,
+                "the call was cancelled",
+            ));
+        }
         let params = CallToolRequestParams::new(tool.to_owned()).with_arguments(arguments);
         let called = bounded(
             Stage::Call,
@@ -761,8 +865,11 @@ fn transport_failure(error: &(dyn StdError + 'static), stage: Stage) -> Failure 
     type HttpError = StreamableHttpError<reqwest::Error>;
     let mut link = Some(error);
     while let Some(current) = link {
-        if current.is::<AuthRequiredError>() || current.is::<InsufficientScopeError>() {
-            return unauthorized(stage);
+        if current.is::<AuthRequiredError>() {
+            return unauthorized(stage).with_status(401);
+        }
+        if current.is::<InsufficientScopeError>() {
+            return unauthorized(stage).with_status(403);
         }
         if let Some(status) = current.downcast_ref::<HttpStatusError>() {
             return http_status(status.status, stage);
@@ -771,8 +878,9 @@ fn transport_failure(error: &(dyn StdError + 'static), stage: Stage) -> Failure 
             return network(error, stage);
         }
         match current.downcast_ref::<HttpError>() {
-            Some(HttpError::AuthRequired(_) | HttpError::InsufficientScope(_)) => {
-                return unauthorized(stage);
+            Some(HttpError::AuthRequired(_)) => return unauthorized(stage).with_status(401),
+            Some(HttpError::InsufficientScope(_)) => {
+                return unauthorized(stage).with_status(403);
             }
             Some(HttpError::HttpStatus(status)) => return http_status(status.status, stage),
             Some(HttpError::Client(error)) => return network(error, stage),
@@ -828,6 +936,7 @@ fn http_status(status: u16, stage: Stage) -> Failure {
             format!("the server answered HTTP {status}"),
         ),
     }
+    .with_status(status)
 }
 
 fn network(error: &reqwest::Error, stage: Stage) -> Failure {

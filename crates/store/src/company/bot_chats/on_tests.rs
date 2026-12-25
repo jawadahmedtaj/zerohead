@@ -487,7 +487,7 @@ fn a_text_goes_to_the_main_chat_once_and_starts_nothing() {
     answer(&c.db, &thread, "The blue one");
     let last = c.db.bot_chat(&thread).unwrap().last_seq;
     let bring =
-        |text: &str, key: &str, seen| c.db.bring_over(&thread, text, false, Some(seen), key);
+        |text: &str, key: &str, seen| c.db.bring_over(&thread, text, false, Some(seen), None, key);
     let (main, seq, again) = bring("Blue it is", "k", last).unwrap();
     assert_eq!((&main, again), (&c.main, false));
     assert_eq!(bring("Blue it is", "k", last).unwrap(), (main, seq, true));
@@ -495,7 +495,10 @@ fn a_text_goes_to_the_main_chat_once_and_starts_nothing() {
     conflict(bring("Blue it is", "k2", last));
     assert!(bring(&"x".repeat(BRING_CHARS + 1), "k3", last + 1).is_err());
     assert!(c.db.pending_wakeups().unwrap().is_empty());
-    assert_eq!(kinds(&c.db, &c.main), [BotEntryKind::Brought]);
+    assert_eq!(
+        kinds(&c.db, &c.main),
+        [BotEntryKind::Work, BotEntryKind::Brought]
+    );
     assert_eq!(kinds(&c.db, &thread).last(), Some(&BotEntryKind::Note));
     assert_eq!(c.db.chat_view(&c.main).unwrap().unread, 0);
     c.say(&c.main, "So?");
@@ -771,7 +774,7 @@ fn a_thread_says_what_was_brought_over_and_is_tried_again_from_the_list() {
     c.fail(&thread);
     let brought = || c.db.chat_view(&thread).unwrap().brought;
     assert!(!brought());
-    c.db.bring_over(&thread, "In May", false, None, "b")
+    c.db.bring_over(&thread, "In May", false, None, None, "b")
         .unwrap();
     assert!(brought());
     // The note is the last line now, and it is all the list knows.
@@ -782,4 +785,156 @@ fn a_thread_says_what_was_brought_over_and_is_tried_again_from_the_list() {
     conflict(c.db.retry_reply(&thread, last, "other"));
     answer(&c.db, &thread, "Done");
     assert!(!brought(), "there is a newer reply");
+}
+
+#[test]
+fn clearing_forgets_reusable_summaries_but_keeps_a_started_threads_own_text() {
+    let c = company();
+    c.say(&c.main, "secret");
+    answer(&c.db, &c.main, "Noted");
+    let used = c.thread();
+    let unused = c.thread();
+    c.say(&used, "Continue");
+    answer(&c.db, &used, "private summary");
+    assert_eq!(
+        c.db.bot_chat(&used).unwrap().context_text.as_deref(),
+        Some("private summary")
+    );
+    answer(&c.db, &used, "OK");
+    let withdrawn = c.thread();
+    let seq = c.say(&withdrawn, "Go on");
+    c.db.take_back(&withdrawn, seq).unwrap();
+    c.say(&c.main, "More");
+    answer(&c.db, &c.main, "OK");
+    let pending = c.thread();
+    c.say(&pending, "Continue");
+    assert!(!c.db.chat_summaries(&pending).unwrap().is_empty());
+    let (before, _) = c.db.stop_for_clear(&c.main, 1).unwrap();
+    c.db.clear_messages(&before).unwrap();
+    assert_eq!(
+        c.db.bot_chat(&used).unwrap().context_text.as_deref(),
+        Some("private summary")
+    );
+    assert!(c.db.chat_summaries(&used).unwrap().is_empty());
+    for thread in [pending.clone(), unused, withdrawn, c.thread()] {
+        if thread != pending {
+            c.say(&thread, "Continue");
+        }
+        assert!(c.db.chat_summaries(&thread).unwrap().is_empty());
+        let run = start(&c.db, &thread);
+        assert!(c.db.chat_for_run(&run).unwrap().start.is_none());
+        c.db.finish_run(&run, finish(RunStatus::Succeeded, "OK"))
+            .unwrap();
+    }
+}
+
+#[test]
+fn clearing_preserves_a_separate_tasks_question_and_erases_handoff_details() {
+    let c = company();
+    let work = c.db.create_task(new_task("Work", Some(&c.ada))).unwrap().id;
+    c.say(&c.main, "Discuss work");
+    let run = start(&c.db, &c.main);
+    let item =
+        c.db.flag_for_owner(
+            crate::AgentNoticeParams {
+                agent_id: c.ada.clone(),
+                run_id: Some(run.clone()),
+                task_id: Some(work),
+                kind: zerohead_core::AgentFlagKind::Question,
+                title: "Which one?".into(),
+                body: String::new(),
+                options: vec![],
+                wait: false,
+            },
+            now_ms(),
+        )
+        .unwrap()
+        .item;
+    let approval = ask(&c.db, &run, &c.ada, Some(&c.main));
+    c.db.finish_run(&run, finish(RunStatus::Succeeded, "OK"))
+        .unwrap();
+    let (before, _) = c.db.stop_for_clear(&c.main, 1).unwrap();
+    c.db.conn()
+        .execute(
+            "UPDATE approvals SET handoff='private' WHERE id=?",
+            [approval.id.as_str()],
+        )
+        .unwrap();
+    let (_, removed) = c.db.clear_messages(&before).unwrap();
+    assert!(removed.iter().all(|i| i.id != item.id));
+    assert!(c.db.get_inbox_item(&item.id).unwrap().done_at.is_none());
+    assert!(
+        c.db.conn()
+            .query_row(
+                "SELECT handoff IS NULL FROM approvals WHERE id=?",
+                [approval.id.as_str()],
+                |row| row.get::<_, bool>(0)
+            )
+            .unwrap()
+    );
+}
+
+#[test]
+fn a_deleted_thread_leaves_no_words_in_approvals_or_runs() {
+    let c = company();
+    let thread = c.thread();
+    c.say(&thread, "Write to them");
+    let run = start(&c.db, &thread);
+    let approval = ask(&c.db, &run, &c.ada, Some(&thread));
+    c.db.finish_run(&run, finish(RunStatus::Failed, "ostrich"))
+        .unwrap();
+    c.db.archive_thread(&thread).unwrap();
+    c.db.conn()
+        .execute(
+            "UPDATE approvals SET title='ostrich', details='ostrich', reason='ostrich',
+                 external='ostrich' WHERE id=?",
+            [approval.id.as_str()],
+        )
+        .unwrap();
+    c.db.conn()
+        .execute("UPDATE runs SET error='ostrich' WHERE id=?", [run.as_str()])
+        .unwrap();
+    c.db.delete_thread(&thread).unwrap();
+    let left: i64 = c
+        .db
+        .conn()
+        .query_row(
+            "SELECT (SELECT count(*) FROM approvals WHERE title || details || coalesce(reason, '')
+                     || coalesce(external, '') LIKE '%ostrich%')
+                 + (SELECT count(*) FROM runs WHERE coalesce(error, '')
+                     || coalesce(result_text, '') LIKE '%ostrich%')",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(left, 0);
+}
+
+#[test]
+fn a_stopped_low_trust_reply_stays_in_its_own_chat() {
+    let c = company();
+    c.db.conn()
+        .execute("UPDATE agents SET trust='low'", [])
+        .unwrap();
+    c.say(&c.main, "Start");
+    let run = start(&c.db, &c.main);
+    c.db.end_chat_work(&c.main).unwrap();
+    c.db.finish_run(&run, finish(RunStatus::Cancelled, "Private partial"))
+        .unwrap();
+    let page = c.db.chat_entries(&c.main, ChatCursor::Newest, 50).unwrap();
+    let stopped = page
+        .entries
+        .iter()
+        .find(|e| e.kind == BotEntryKind::Failure)
+        .unwrap();
+    assert!(stopped.low_trust);
+    c.say(&c.main, "Go on");
+    let next = start(&c.db, &c.main);
+    assert!(
+        c.db.chat_for_run(&next)
+            .unwrap()
+            .older
+            .iter()
+            .any(|line| line.text == "Private partial")
+    );
 }

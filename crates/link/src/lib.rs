@@ -31,13 +31,13 @@ pub use framing::{CloseFrame, Frame, FrameType};
 pub use http::{
     account_info, cancel_pairing_code, create_hook, create_pairing_code, create_whatsapp_hook,
     delete_hook, delete_paired_device_self, delete_whatsapp_hook, fetch_access_pass,
-    list_account_devices, pairing_status, poll_device_login, redeem_pairing_code,
+    list_account_devices, open_app_sign_in, pairing_status, poll_device_login, redeem_pairing_code,
     register_computer, remove_paired_device, send_push, sign_in_with_password, sign_out,
     sign_up_with_password, start_device_login, unlink_computer, unlink_this_computer,
 };
 pub use relay::{
-    CloseDone, DEVICE_REFUSED, HookDelivery, Link, LinkStatus, Session, SessionCloser,
-    SessionParts, Urgency,
+    APP_SIGN_IN_KIND, CloseDone, DEVICE_REFUSED, HookDelivery, Link, LinkStatus, Session,
+    SessionCloser, SessionParts, Urgency,
 };
 
 const DEFAULT_HTTP_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);

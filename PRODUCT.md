@@ -23,7 +23,7 @@ Success means the owner hands real work to agents and trusts the result. They de
 ## Positioning
 
 - **It runs on the owner's computer.** One Rust server and a web app. Every company lives in its own SQLite file and git repository in the owner's data folder. Agents use the owner's own command-line tools and subscriptions.
-- **It cannot run away with the owner's money.** Nothing retries by itself. A run whose budget cannot be checked does not start. Reports and notifications never wake an agent; only the owner's decision on an approval does, once, and an app event the owner set a trigger to turn into a task, one open task at a time and within the trigger's caps. Usage with an unknown price is never counted as free.
+- **It cannot run away with the owner's money.** Nothing retries by itself. A run whose budget cannot be checked does not start. Reports and notifications never wake an agent; only the owner's decision on an approval does, once, and an app event the owner set a trigger to turn into a task, one open task at a time and within the trigger's caps. A bot that asks another bot for work starts work too, only where the owner lets it, at most three bots deep and within the twelve runs of the message or task it began with. Usage with an unknown price is never counted as free.
 - **Company memory is alive.** Markdown pages in git that agents read and write through tools. Every change is a commit the owner can undo, and changes by agents the owner trusts less wait for approval.
 
 ## Operating Context
@@ -37,9 +37,10 @@ Success means the owner hands real work to agents and trusts the result. They de
 - Built: the server, seven agent adapters, company memory, budgets and usage windows, approvals, Web Push, connectors to outside MCP servers, and zerohead Connect (hosted at `connect.zerohead.app`). `plan/06-build-log.md` lists what is verified and what is not.
 - Users install, never build: on Linux x86_64 one command (`curl -fsSL https://zerohead.app/install.sh | sh`) installs a single static program for the user, runs it as a `systemd --user` service and prints a pairing link. Releases are published since 0.1.0 (2026-12-01). macOS and Windows come later. Building from source is for contributors only.
 - The hosted build of the app runs under a strict Content-Security-Policy: no inline script or style, nothing from another address, no `data:` images. Fonts, icons and images ship as files from the same address.
+- In work one bot asked another for, every action outside through zerohead waits for the owner. A bot that can run commands on the computer can still reach the outside by itself, so never promise more.
 - Secrets never reach a client: an agent's `env` and `headers` values show as "set".
 - Terminology: company, agent, task, run, company memory (pages), approval, budget, usage window, connector, the owner, chat, thread.
-- Every agent that can talk has one main chat that never ends, and threads beside it for one subject each. The owner always sees all of it. The agent is given the newest messages and a summary of the older ones. **Start fresh** makes it forget the talk and keeps the messages and its memory. What is said in a thread stays there until the owner brings it over.
+- Every agent that can talk has one main chat that never ends, and threads beside it for one subject each. The owner always sees all of it. The agent is given the newest messages and a summary of the older ones. **Start fresh** makes it forget the talk and keeps the messages and its memory. What is said in a thread stays there until the owner brings it over. A bot can start threads and work of its own from its chat. The chat shows what each does and costs, with **Stop**. The result of a thread waits for the owner, who can also let final answers come over by themselves.
 - The app and website each offer Classic (the default) and Alpine. Both designs support light and dark. The app keeps appearance controls in Settings and the website keeps them in the top bar. Undecided: paid tiers. The owner sets up the website's domain and Cloudflare account.
 
 ## Brand Commitments

@@ -419,3 +419,17 @@ export function keepTaskGrouping(value: TaskGrouping): void {
     // A browser that keeps nothing starts By agent next time.
   }
 }
+
+/**
+ * The agent that gave another one this task (`plan/51` §5), or null for the owner's own, for one it
+ * gave itself, and for what a routine or a trigger made.
+ */
+export function askedFor<T extends Pick<Agent, "id">>(task: Pick<Task, "kind" | "created_by" | "assignee_agent_id">, agentsById: ReadonlyMap<string, T>): T | null {
+  if (task.kind !== "work" || !task.assignee_agent_id || !task.created_by.startsWith("agent:")) return null;
+  const by = task.created_by.slice("agent:".length);
+  return by === task.assignee_agent_id ? null : (agentsById.get(by) ?? null);
+}
+
+/** A program and a web service have no chat. */
+export const canChat = (agent: Pick<Agent, "adapter" | "deleted_at">): boolean =>
+  agent.adapter !== "http" && agent.adapter !== "process" && !agent.deleted_at;

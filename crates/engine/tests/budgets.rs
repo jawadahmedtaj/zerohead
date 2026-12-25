@@ -3032,3 +3032,42 @@ async fn a_quiet_day_never_becomes_an_anomaly() {
     );
     assert!(drain(&mut h.engine.subscribe()).is_empty());
 }
+
+#[tokio::test]
+async fn a_bot_without_money_keeps_the_request_until_it_has_some() {
+    let h = harness();
+    h.db.reconcile_bot_chats(true).unwrap();
+    let ada = h.agent("Ada");
+    let bo = h.agent("Bo");
+    h.db.configure_handoffs(Some(zerohead_core::HandoffMode::Company), None, 0)
+        .unwrap();
+    h.budget(BudgetScope::Agent, Some(&bo.id), 4_000_000, true, None);
+    let task = h.task("Launch", &ada);
+    let gate = h.enqueue_gated(priced(1));
+    h.tick_only().await;
+    let new = zerohead_store::NewAsk {
+        bot: &bo.id,
+        brief: "Check it",
+        done_when: None,
+        reply: zerohead_core::HandoffReply::Result,
+        files: &[],
+    };
+    let asked = h.db.ask_bot(&h.runs()[0].id, &new).unwrap().unwrap();
+    gate.add_permits(1);
+    h.run_once().await;
+    h.run_once().await;
+    // It is no end, so Ada is not told that it failed, and nobody else gets it.
+    assert_eq!(h.runs().len(), 1);
+    let ended = |h: &Harness| h.db.ask_view(&asked.id).unwrap().ask.ended_at;
+    assert_eq!(ended(&h), None);
+    assert_ne!(h.db.get_task(&task.id).unwrap().status, TaskStatus::Done);
+
+    let budget = h.engine.list_budgets(&h.company.id).unwrap().remove(0);
+    h.engine.delete_budget(&h.company.id, &budget.id).unwrap();
+    for _ in 0..4 {
+        h.run_once().await;
+    }
+    assert!(ended(&h).is_some());
+    let agents: Vec<_> = h.runs().into_iter().map(|run| run.agent_id).collect();
+    assert_eq!(agents, [ada.id.clone(), bo.id, ada.id]);
+}

@@ -31,6 +31,7 @@ use hpke::{Deserializable, OpModeS, Serializable, setup_sender};
 use p256::ecdsa::{Signature, SigningKey, signature::Signer};
 use rand::RngCore;
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use tokio::sync::{mpsc, oneshot};
 use url::Url;
 
@@ -352,6 +353,8 @@ struct Inner {
     generation: AtomicU32,
     next_conn: AtomicU32,
     pushes: Mutex<Vec<RecordedPush>>,
+    /// Sign-ins to an app that wait for the browser: the hash of the state, and whose it is.
+    app_sign_ins: Mutex<HashMap<String, String>>,
     /// When each message from the computer's relay socket arrived, to check its rate.
     computer_frames: Mutex<Vec<std::time::Instant>>,
     /// When each binary message from a device's relay socket arrived.
@@ -433,6 +436,7 @@ impl FakeService {
             paired_devices: Mutex::new(Vec::new()),
             generation: AtomicU32::new(0),
             next_conn: AtomicU32::new(1),
+            app_sign_ins: Mutex::new(HashMap::new()),
             pushes: Mutex::new(Vec::new()),
             computer_frames: Mutex::new(Vec::new()),
             device_frames: Mutex::new(Vec::new()),
@@ -498,6 +502,11 @@ impl FakeService {
                 get(get_whatsapp_hook).post(post_whatsapp_hook),
             )
             .route("/hooks/{id}/{token}", post(post_hook))
+            .route(
+                "/v1/computers/me/app-sign-ins",
+                post(open_app_sign_in_route),
+            )
+            .route("/app-sign-in/return", get(app_sign_in_return))
             .layer(middleware::from_fn_with_state(inner.clone(), count))
             .with_state(inner.clone());
         let task = tokio::spawn(async move {
@@ -1646,6 +1655,7 @@ async fn post_hook(
             webhook_id: header("webhook-id"),
             webhook_timestamp: header("webhook-timestamp"),
             webhook_signature: header("webhook-signature"),
+            kind: None,
         },
         &body,
     ) {
@@ -1656,6 +1666,70 @@ async fn post_hook(
         return error(StatusCode::TOO_MANY_REQUESTS, "queue_full");
     }
     Json(json!({"received": true})).into_response()
+}
+
+async fn open_app_sign_in_route(
+    State(inner): State<Arc<Inner>>,
+    headers: HeaderMap,
+    Json(body): Json<Value>,
+) -> Response {
+    let Some(comp_id) = inner.computer_id_for_headers(&headers) else {
+        return error(StatusCode::UNAUTHORIZED, "unauthenticated");
+    };
+    let Some(hash) = body["state_hash"].as_str().filter(|hash| hash.len() == 64) else {
+        return error(StatusCode::BAD_REQUEST, "invalid_request");
+    };
+    inner
+        .app_sign_ins
+        .lock()
+        .unwrap()
+        .insert(hash.to_owned(), comp_id);
+    let base = inner.url.lock().unwrap().trim_end_matches('/').to_owned();
+    (
+        StatusCode::CREATED,
+        Json(json!({"app_sign_in": {
+            "return_url": format!("{base}/app-sign-in/return"),
+            "expires_at": now_ms() + 600_000,
+        }})),
+    )
+        .into_response()
+}
+
+async fn app_sign_in_return(
+    State(inner): State<Arc<Inner>>,
+    axum::extract::RawQuery(query): axum::extract::RawQuery,
+) -> Response {
+    let query = query.unwrap_or_default();
+    let state = url::form_urlencoded::parse(query.as_bytes())
+        .find(|(name, _)| name == "state")
+        .map(|(_, value)| value.into_owned())
+        .unwrap_or_default();
+    let hash: String = Sha256::digest(state.as_bytes())
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    let Some(comp_id) = inner.app_sign_ins.lock().unwrap().remove(&hash) else {
+        return error(StatusCode::BAD_REQUEST, "gone");
+    };
+    let public_key = match inner.computers.lock().unwrap().get(&comp_id) {
+        Some(comp) => comp.public_key.clone(),
+        None => return error(StatusCode::BAD_REQUEST, "gone"),
+    };
+    let sealed = crate::crypto::seal_hook(
+        &public_key,
+        &comp_id,
+        &crate::crypto::HookHeader {
+            received_at: now_ms(),
+            webhook_id: None,
+            webhook_timestamp: None,
+            webhook_signature: None,
+            kind: Some(crate::APP_SIGN_IN_KIND.to_owned()),
+        },
+        query.as_bytes(),
+    )
+    .expect("the stand-in seals");
+    assert!(inner.queue_hook(&comp_id, sealed));
+    "You can close this window".into_response()
 }
 
 async fn create_whatsapp_hook_route(
@@ -1765,6 +1839,7 @@ async fn post_whatsapp_hook(
             webhook_id: None,
             webhook_timestamp: None,
             webhook_signature: sig,
+            kind: None,
         },
         &body,
     ) {
@@ -2183,6 +2258,7 @@ async fn device_relay_socket(
                     reason: reason.into(),
                 })))
                 .await;
+            read_to_the_end(&mut socket).await;
             return;
         }
     };
@@ -2318,6 +2394,19 @@ async fn device_relay_socket(
     if was_present && !computer_initiated_close {
         send_close_to_computer(&computer_out, conn_id, Vec::new());
     }
+    read_to_the_end(&mut stream).await;
+}
+
+/// Finishes the closing handshake, as the real relay does. A socket dropped with a message unread
+/// resets the connection, and on Windows the device then loses the close code it was sent.
+async fn read_to_the_end<S>(stream: &mut S)
+where
+    S: futures_util::Stream<Item = Result<Message, axum::Error>> + Unpin,
+{
+    let _ = tokio::time::timeout(Duration::from_secs(1), async {
+        while let Some(Ok(_)) = stream.next().await {}
+    })
+    .await;
 }
 
 fn send_close_to_computer(

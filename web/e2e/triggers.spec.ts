@@ -17,6 +17,7 @@ import {
   openSection,
   watchPage,
   createAgent,
+  onlyCompany,
 } from "./helpers";
 
 // Composio triggers (`plan/11` milestones 5–6) end to end: a real `zerohead serve` built with
@@ -87,6 +88,7 @@ async function deliver(standinUrl: string, webhookId: string, data: Record<strin
 
 async function setUp(page: Page, server: RunningServer, isPhone: boolean) {
   await page.goto(`${server.baseUrl}/pair#code=${server.pairingCode}`);
+  await onlyCompany(page);
   await page.getByLabel("Company name").fill("Trigger Co");
   await page.getByRole("button", { name: "Create company" }).click();
   await expect(page.getByRole("heading", { level: 1, name: "All quiet." })).toBeVisible();
@@ -145,13 +147,17 @@ test("Composio triggers: turn on, add, events become one task, the cap holds, Ho
 
     // Connect Gmail.
     await openSection(page, vp.isPhone, "Connectors");
-    await page.getByRole("button", { name: "Add connector" }).first().click();
+    await page.getByRole("button", { name: "Gmail", exact: true }).click();
+    const sheet = page.getByRole("dialog");
+    await sheet.getByRole("button", { name: "Continue" }).click();
     const [popup] = await Promise.all([
       context.waitForEvent("page"),
-      page.getByRole("dialog").getByRole("button", { name: "Connect Gmail" }).click(),
+      sheet.getByRole("link", { name: "Sign in to Gmail" }).click(),
     ]);
     await popup.waitForLoadState();
     await popup.close();
+    await expect(sheet.getByRole("heading", { name: "Gmail is connected" })).toBeVisible({ timeout: 15_000 });
+    await sheet.getByRole("link", { name: "Change this" }).click();
     await expect(page.getByTestId("composio-account-status")).toHaveText("Connected", {
       timeout: 15_000,
     });

@@ -12,9 +12,11 @@
 //!   owner approved, at most once: the caller marks the approval used before the call.
 //! - [`Gateway::inspect`] shows the owner what a connector's server offers.
 //! - [`seal`] and [`open`] keep credentials encrypted at rest.
+//! - [`Gateway::sign_in`] signs in to one of the [`apps`] and renews its tokens (`plan/52`).
 //! - [`presets`] are GitHub as data; Slack, Google Workspace and other OAuth apps come
 //!   through Composio, a second connector kind ([`ComposioClient`]).
 
+mod apps;
 mod catalog;
 mod composio;
 mod composio_cli;
@@ -22,10 +24,13 @@ mod config;
 mod gateway;
 mod openrouter;
 mod presets;
+mod public_web;
 mod secret;
+mod sign_in;
 mod upstream;
 mod vault;
 
+pub use apps::{App, app, apps};
 pub use catalog::{
     Catalog, CatalogTool, ExposedTool, SkipReason, SkippedTool, ToolOutput, arguments_digest,
 };
@@ -45,7 +50,7 @@ pub use composio_cli::{
 };
 pub use config::{
     Access, ApprovalRule, AuthScheme, ConfigError, Connector, ConnectorConfig, Grant, GrantScope,
-    Limits, MAX_EXPOSED_NAME, TOOL_PREFIX, is_connector_tool,
+    Limits, MAX_EXPOSED_NAME, OnlyReads, TOOL_PREFIX, is_connector_tool,
 };
 pub use gateway::{
     ApprovalRequest, CallOutcome, CallRecord, CallReport, CallRequest, CallStatus, Denial, Gateway,
@@ -57,5 +62,9 @@ pub use openrouter::{
 };
 pub use presets::{Preset, PresetServer, PresetStatus, presets};
 pub use secret::{MIN_SECRET_LEN, Secret};
+pub use sign_in::{
+    AppClient, CLIENT_ID, LOOPBACK_RETURN_PATH, SignInAnswer, SignInClient, SignInProblem,
+    SignInSecrets, SignInServer, SignedIn, state_hash,
+};
 pub use upstream::{Failure, FailureKind, Stage};
 pub use vault::{SecretKey, VaultError, open, open_zeroizing, seal};

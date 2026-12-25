@@ -169,12 +169,14 @@ fn other(mut asks: Vec<Ask>) -> Vec<Ask> {
     asks
 }
 
-/// The words of the screen without the sidebar and without where the lines break.
+/// The words of the screen without the sidebar, where the lines break and the mark of the chosen
+/// entry. The top of a dialog covers the line beside the sidebar, and its title is read too.
 fn said(app: &AppState) -> String {
     see(app)
         .lines()
-        .filter_map(|line| line.split_once(['│', '┃']))
-        .flat_map(|(_, words)| words.split_whitespace())
+        .map(|line| line.split_once(['│', '┃']).map_or(line, |(_, words)| words))
+        .flat_map(str::split_whitespace)
+        .filter(|word| *word != "▌")
         .collect::<Vec<_>>()
         .join(" ")
 }
@@ -904,9 +906,9 @@ fn bring_over_shows_the_exact_text_and_asks_about_memory() {
     answer(
         &mut app,
         ask,
-        Ok(Got::Words {
+        Ok(Got::Preview {
             text: "We chose blue".into(),
-            last_seq: Some(4),
+            chat: Box::new(serde_json::from_value(chat("t1", false, 4, json!({}))).unwrap()),
         }),
     );
     let seen = see(&app);
@@ -1263,3 +1265,6 @@ fn a_model_command_opens_the_form_and_changes_only_this_chat() {
         "{asks:?}"
     );
 }
+
+mod asked;
+mod parity;

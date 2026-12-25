@@ -1,11 +1,14 @@
 //! Owner methods for costs, budgets, usage windows, and approvals.
 
+use serde_json::Value;
 use zerohead_core::{
-    ApprovalResult, ApprovalsDecideParams, ApprovalsGetParams, ApprovalsListParams,
-    ApprovalsListResult, BudgetResult, BudgetsAcknowledgeFaultParams, BudgetsDeleteParams,
+    APPROVAL_PAYLOAD_CHARS, ApprovalPayload, ApprovalPayloadPart, ApprovalResult,
+    ApprovalsDecideParams, ApprovalsGetParams, ApprovalsListParams, ApprovalsListResult,
+    ApprovalsPayloadParams, BudgetResult, BudgetsAcknowledgeFaultParams, BudgetsDeleteParams,
     BudgetsIncidentsParams, BudgetsIncidentsResult, BudgetsListParams, BudgetsListResult,
     BudgetsSetParams, CostsByTaskParams, CostsByTaskResult, CostsSummaryParams, CostsSummaryResult,
-    UsageClearParams, UsageWindowsResult,
+    RpcError, TRACKER_WRITE_KIND, TrackerWriteAction, TrackerWriteRequest, UsageClearParams,
+    UsageWindowsResult,
 };
 
 use crate::AppState;
@@ -122,6 +125,102 @@ pub(crate) fn approvals_get(
     })
 }
 
+/// Everything an approval would send, for the owner. What agents and other apps get is only the
+/// cut summary.
+pub(crate) fn approvals_payload(
+    state: &AppState,
+    params: ApprovalsPayloadParams,
+) -> rpc::Outcome<ApprovalPayload> {
+    let db = state.store.company(&params.company_id)?;
+    let approval = db.get_approval(&params.approval_id)?;
+    let nothing =
+        || RpcError::invalid("This request sends nothing outside. Its details say what it is.");
+    let mut hidden = false;
+    let mut parts: Vec<(Option<String>, String)> = Vec::new();
+    if approval.kind == TRACKER_WRITE_KIND {
+        let request: TrackerWriteRequest =
+            serde_json::from_str(&approval.details).map_err(|_| nothing())?;
+        parts.push(match request.action {
+            TrackerWriteAction::PostComment { body, .. } => (Some("comment".into()), body),
+            TrackerWriteAction::UpdateStatus {
+                external_state_name,
+                ..
+            } => (Some("status".into()), external_state_name),
+        });
+    } else {
+        let mut call = db
+            .external_request(&params.approval_id)?
+            .ok_or_else(nothing)?;
+        if call.connector_id == crate::mcp::THREAD_WORDS {
+            // These words are the whole request.
+            parts.push((None, call.arguments_summary));
+        } else {
+            if call.connector_id == crate::browser::BROWSER_APPROVAL_CONNECTOR_ID {
+                // Which element and page, which the arguments name only by a number.
+                let what = approval.details.split_once("\n\n");
+                parts.extend(what.map(|(_, what)| (None, what.to_owned())));
+            }
+            // A credential is refused before a call is stored. One that was saved later is not
+            // shown either.
+            hidden = state
+                .connectors
+                .access(&state.store, &params.company_id, &db)
+                .map_err(RpcError::internal)?
+                .hide_credentials(&mut call.arguments);
+            let fields = match call.arguments {
+                Value::Object(fields) => fields,
+                other => std::iter::once((String::new(), other)).collect(),
+            };
+            parts.extend(fields.into_iter().map(|(name, value)| {
+                let text = match value {
+                    Value::String(text) => text,
+                    other => serde_json::to_string_pretty(&other).unwrap_or_default(),
+                };
+                (Some(name).filter(|name| !name.is_empty()), text)
+            }));
+        }
+    }
+    let mut left = if params.whole == Some(true) {
+        usize::MAX
+    } else {
+        APPROVAL_PAYLOAD_CHARS
+    };
+    let (mut chars, mut shown) = (0, Vec::new());
+    for (label, text) in parts {
+        let text = visible(&text);
+        let long = text.chars().count();
+        chars += long;
+        if left > 0 || long == 0 {
+            shown.push(ApprovalPayloadPart {
+                label: label.as_deref().map(visible),
+                text: text.chars().take(left).collect(),
+            });
+        }
+        left = left.saturating_sub(long);
+    }
+    Ok(ApprovalPayload {
+        parts: shown,
+        more: params.whole != Some(true) && chars > APPROVAL_PAYLOAD_CHARS,
+        hidden,
+        chars: i64::try_from(chars).unwrap_or(i64::MAX),
+    })
+}
+
+/// Text as the owner reads it. A character that would hide or turn around what comes after it is
+/// written out, so nothing is sent that he cannot see.
+fn visible(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut last = None;
+    for c in text.chars() {
+        if zerohead_core::is_hidden_char(last.replace(c), c) {
+            out.push_str(&format!("⟨U+{:04X}⟩", u32::from(c)));
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
 pub(crate) async fn approvals_decide(
     state: &AppState,
     params: ApprovalsDecideParams,
@@ -162,4 +261,30 @@ pub(crate) async fn approvals_decide(
         })
     })
     .await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::visible;
+
+    #[test]
+    fn nothing_that_hides_words_is_left_out_of_what_the_owner_reads() {
+        for (hidden, shown) in [
+            ("a\u{200B}b", "a⟨U+200B⟩b"),
+            ("a\u{00AD}b\u{2028}c", "a⟨U+00AD⟩b⟨U+2028⟩c"),
+            ("a\u{E0101}\u{E0049}", "a⟨U+E0101⟩⟨U+E0049⟩"),
+            ("a\u{FE01}\u{FE02}", "a\u{FE01}⟨U+FE02⟩"),
+            ("a \u{200D}b\u{7}", "a ⟨U+200D⟩b⟨U+0007⟩"),
+        ] {
+            assert_eq!(visible(hidden), shown);
+        }
+        // Whole words of people are left as they are.
+        for text in [
+            "می\u{200C}خواهم",
+            "👩\u{200D}💻 ❤\u{FE0F}\u{200D}🔥",
+            "two\nlines\t",
+        ] {
+            assert_eq!(visible(text), text);
+        }
+    }
 }

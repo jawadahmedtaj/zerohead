@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useState, type ComponentProps, type ReactNode } from "react";
 import { Link, useParams } from "react-router";
 import {
   ArrowLeft,
@@ -6,6 +6,7 @@ import {
   CheckCircle2,
   CheckSquare,
   FileText,
+  MessagesSquare,
   Play,
   XCircle,
 } from "lucide-react";
@@ -20,8 +21,12 @@ import {
 import { agentDisplayName } from "../lib/team";
 import { useApi } from "../api/provider";
 import { hasRunLimits } from "../api/serverInfo";
-import type { Actor } from "../api/types";
+import type { Actor, Approval, CompanyId } from "../api/types";
 import { ApprovalDecision } from "../components/ApprovalDecision";
+import { AskQuestion } from "../components/handoffs/AskQuestion";
+import { askedLine, useOutsideAction } from "../components/handoffs/AskedOutside";
+import { canBeRead } from "../components/bots/handoffs/handoffTypes";
+import { OutsideDetails } from "../components/bots/handoffs/OutsideActionCard";
 import { ExternalActionCard } from "../components/connectors/ExternalActionCard";
 import { DeleteCard } from "../components/DeleteCard";
 import { HireCard } from "../components/HireCard";
@@ -36,9 +41,12 @@ import {
 } from "../components/ui";
 import { hasAgentProjects } from "../api/serverInfo";
 import { findApprovalDecisionPath } from "../lib/approvals";
+import { useChatOfTask } from "../lib/botChats/links";
+import { EXTERNAL_STATE_TEXT, externalState } from "../lib/connectors";
 import { formatErrorMessage } from "../lib/errors";
 import { formatActor, formatTimestamp } from "../lib/format";
 import { memoryPageHref } from "../lib/memory";
+import { useNow } from "../lib/useNow";
 import {
   approvalKindLabel,
   trackerWriteActorName,
@@ -68,6 +76,7 @@ function ApprovalDetailView({ approvalId }: { approvalId: string | undefined }) 
   const agentQuery = useAgent(activeCompanyId, hasAgent ? approval!.agent_id : null);
   const knownAgentsQuery = useKnownAgents(activeCompanyId);
   const taskQuery = useTask(activeCompanyId, approval?.task_id ?? null);
+  const chat = useChatOfTask(activeCompanyId, taskQuery.data, { approval_id: approval?.id });
   const memoryQuery = useMemoryPages(activeCompanyId);
   const projectsQuery = useProjects(
     hasAgentProjects(connection.server) ? activeCompanyId : null,
@@ -182,12 +191,16 @@ function ApprovalDetailView({ approvalId }: { approvalId: string | undefined }) 
           )}
           {approval.task_id ? (
             <Link
-              to={`/tasks/${approval.task_id}`}
+              to={chat ? chat.path : `/tasks/${approval.task_id}`}
               className="inline-flex min-h-11 min-w-0 items-center gap-1.5 text-[var(--accent-text)] hover:underline sm:min-h-0"
             >
-              <CheckSquare className="h-4 w-4 shrink-0" aria-hidden="true" />
+              {chat ? (
+                <MessagesSquare className="h-4 w-4 shrink-0" aria-hidden="true" />
+              ) : (
+                <CheckSquare className="h-4 w-4 shrink-0" aria-hidden="true" />
+              )}
               <span className="min-w-0 [overflow-wrap:anywhere]">
-                {task ? `#${task.number} ${task.title}` : `Task ${approval.task_id.slice(0, 8)}`}
+                {chat ? (chat.thread ? `Thread: ${chat.thread}` : `The chat with ${agentName}`) : task ? `#${task.number} ${task.title}` : `Task ${approval.task_id.slice(0, 8)}`}
               </span>
             </Link>
           ) : null}
@@ -206,7 +219,11 @@ function ApprovalDetailView({ approvalId }: { approvalId: string | undefined }) 
           Asked {formatTimestamp(approval.created_at)}
         </p>
 
-        {approval.external || approval.hire || approval.delete || trackerWrite ? null : (
+        {approval.handoff && !approval.handoff.destination ? (
+          <p className="text-sm [overflow-wrap:anywhere] text-[var(--text)]">{askedLine(approval, agentName)}</p>
+        ) : null}
+
+        {approval.external || approval.hire || approval.delete || approval.ask || trackerWrite ? null : (
           <div className="border-t border-[var(--border)] pt-3">
             <h2 className="mb-1 text-xs font-semibold tracking-wide text-[var(--text-muted)] uppercase">
               Details written by the agent
@@ -222,14 +239,16 @@ function ApprovalDetailView({ approvalId }: { approvalId: string | undefined }) 
         )}
       </Card>
 
-      {trackerWrite ? (
-        <TrackerWriteCard
-          request={trackerWrite}
-          status={approval.status}
-          agentsById={agentsById}
-        />
-      ) : null}
-      {approval.external ? <ExternalActionCard approval={approval} /> : null}
+      <OutsideWords companyId={companyId} approval={approval} agentName={agentName}>
+        {trackerWrite ? (
+          <TrackerWriteCard
+            request={trackerWrite}
+            status={approval.status}
+            agentsById={agentsById}
+          />
+        ) : null}
+        {approval.external ? <ExternalActionCard approval={approval} /> : null}
+      </OutsideWords>
       {approval.hire ? (
         <HireCard hire={approval.hire} askedBy={agentName} projects={projectsQuery.data} />
       ) : null}
@@ -237,8 +256,10 @@ function ApprovalDetailView({ approvalId }: { approvalId: string | undefined }) 
         <DeleteCard request={approval.delete} askedBy={agentName} why={approval.details} />
       ) : null}
 
-      {approval.status === "pending" ? (
-        <ApprovalDecision
+      {approval.ask ? (
+        <AskQuestion companyId={companyId} approval={approval} asker={agentName} agentsById={agentsById} main />
+      ) : approval.status === "pending" ? (
+        <Decision
           companyId={companyId}
           approval={approval}
           agentName={agentName}
@@ -284,4 +305,37 @@ function ApprovalDetailView({ approvalId }: { approvalId: string | undefined }) 
       )}
     </div>
   );
+}
+
+/** What is sent, word for word, in work another bot asked for. Else the card for its kind. */
+function OutsideWords({
+  companyId,
+  approval,
+  agentName,
+  children,
+}: {
+  companyId: CompanyId;
+  approval: Approval;
+  agentName: string;
+  children: ReactNode;
+}) {
+  const outside = useOutsideAction(companyId, approval, agentName);
+  const now = useNow(true, 30_000);
+  if (!outside) return children;
+  const state = approval.status === "pending" ? null : externalState(approval, now);
+  return (
+    <Card className="p-4 text-sm" data-testid="asked-outside">
+      <h2 className="text-sm font-semibold text-[var(--text)]">
+        {approval.status === "pending" ? "What would be sent" : "What was asked"}
+      </h2>
+      <OutsideDetails action={outside} />
+      {state ? <p className="mt-2 text-xs text-[var(--text-secondary)]">{EXTERNAL_STATE_TEXT[state]}</p> : null}
+    </Card>
+  );
+}
+
+/** Nothing can be approved before its first words are on the screen. */
+function Decision(props: ComponentProps<typeof ApprovalDecision>) {
+  const outside = useOutsideAction(props.companyId, props.approval, props.agentName);
+  return <ApprovalDecision {...props} unread={outside !== null && !canBeRead(outside)} />;
 }

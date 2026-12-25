@@ -359,6 +359,8 @@ impl Engine {
                 Ok(db) => db,
                 Err(error) => return (planned, Some(error.into())),
             };
+            // Whatever room there is, so nothing that ended is forgotten.
+            self.sweep_work(&company.id, &db, now);
             match db.bot_chats_on() {
                 // With no place left the pass still looks for a message of the owner, whichever
                 // company it is in.
@@ -377,11 +379,12 @@ impl Engine {
                 ),
             }
             self.publish_root_updates(&company.id, &db);
+            self.announce_changed_chats(&company.id, &db);
         }
         (planned, None)
     }
 
-    fn publish_root_updates(&self, company: &CompanyId, db: &CompanyDb) {
+    pub(crate) fn publish_root_updates(&self, company: &CompanyId, db: &CompanyDb) {
         match db.take_root_updates() {
             Ok(updates) => {
                 for (root, item) in updates {
@@ -520,7 +523,16 @@ impl Engine {
         planned: &mut Vec<Planned>,
         agents: &HashMap<AgentId, Agent>,
     ) -> Result<()> {
-        for wakeup in db.ready_wakeups()? {
+        // Then the last run of a start, which is kept for telling the owner what came out.
+        let ready = db
+            .ready_wakeups()?
+            .into_iter()
+            .map(|wakeup| (wakeup, false));
+        let last = db
+            .ready_final_answers()?
+            .into_iter()
+            .map(|wakeup| (wakeup, true));
+        for (wakeup, last_run) in ready.chain(last) {
             if self.slot(chats_on).is_none() {
                 break;
             }
@@ -576,8 +588,15 @@ impl Engine {
             let Some(slot) = self.slot(input.for_owner()) else {
                 continue;
             };
+            let tools = match crate::chat_options::for_task(db, &agent, task.as_ref()) {
+                Ok(tools) => tools,
+                Err(error) => {
+                    tracing::error!(%error, wakeup = %wakeup.id, "could not read chat options, leaving this input waiting");
+                    continue;
+                }
+            };
             let check =
-                self.check_start(company_id, db, &agent, task.as_ref(), &wakeup, &input, now);
+                self.check_start(company_id, db, &tools, task.as_ref(), &wakeup, &input, now);
             if let Some(kind) = input.summary
                 && let Some(problem) = summary_problem(kind, &check)
             {
@@ -658,7 +677,23 @@ impl Engine {
                 if faults.contains_key(company_id) {
                     return Ok(());
                 }
-                db.admit_run(&wakeup, &target_info, &admission)?
+                if let Some(chat) = task
+                    .as_ref()
+                    .filter(|t| chats_on && t.kind == zerohead_core::TaskKind::Chat)
+                {
+                    db.admit_chat(
+                        &wakeup,
+                        &target_info,
+                        &admission,
+                        last_run,
+                        tools.selected.adapter,
+                        chat,
+                    )?
+                } else if last_run {
+                    db.admit_final_answer(&wakeup, &target_info, &admission)?
+                } else {
+                    db.admit_run(&wakeup, &target_info, &admission)?
+                }
             };
             let Some(admitted) = admitted else {
                 continue;
@@ -672,7 +707,7 @@ impl Engine {
                     run.id.as_str(),
                     json!({
                         "agent_id": agent.id,
-                        "primary_adapter": agent.adapter,
+                        "primary_adapter": tools.selected.adapter,
                         "effective_adapter": target.adapter,
                         "effective_model": target.model,
                         "effective_effort": target.effort,
@@ -705,6 +740,8 @@ impl Engine {
             lock(&self.inner.active).insert(
                 context.run_id.clone(),
                 ActiveRun {
+                    reply: (chats_on && context.cause.purpose == "chat")
+                        .then(crate::chat_stream::Reply::default),
                     context: context.clone(),
                     token: token.clone(),
                     cancel: cancel.clone(),
@@ -712,8 +749,26 @@ impl Engine {
                     clock: now,
                     owner_slot: slot == Slot::Owner,
                     launching: false,
+                    step: zerohead_core::WorkStep::Thinking,
+                    step_told: 0,
                 },
             );
+            // A stop between the admission and the line above found no run to cancel. One from here
+            // on does. Nothing was prepared yet, so this costs nothing.
+            let called_off = match db.is_called_off(&context.run_id) {
+                Ok(false) => None,
+                Ok(true) => Some(RunFinish {
+                    status: RunStatus::Cancelled,
+                    exit_code: None,
+                    error: Some("cancelled".into()),
+                    result_text: None,
+                }),
+                Err(error) => Some(failed(error.to_string())),
+            };
+            if let Some(finish) = called_off {
+                self.finish(&context, &target, db, finish, false, false)?;
+                continue;
+            }
             // Without an answer the run could write a thread's words where the whole bot reads them.
             let known =
                 crate::bot_files::RunThread::of_run(db, &context.run_id).and_then(|thread| {
@@ -917,13 +972,28 @@ impl Engine {
             _ => None,
         };
         let brief = match task {
-            Some(task) => {
+            Some(mut task) => {
                 // With chats on a bot is given its chat by the entries, and a captured note
                 // belongs only to the work its message caused.
-                let comments = match &talk {
+                let mut comments = match &talk {
                     Some(talk) => chat_context::commands(talk),
                     None => db.prompt_comments(&task.id)?,
                 };
+                // The owner gave it work that a bot with low trust did for it. It gets what was
+                // asked, and what the owner and it wrote itself.
+                let kept = db
+                    .kept_back(run_id, std::slice::from_ref(&task.id))?
+                    .remove(&task.id);
+                if let Some(kept) = &kept {
+                    task.title = kept
+                        .title
+                        .clone()
+                        .unwrap_or_else(|| "Work of another bot".into());
+                    task.description = kept.brief.clone().unwrap_or_default();
+                    comments.retain(|comment| {
+                        comment.author.agent_id().is_none_or(|by| by == &agent.id)
+                    });
+                }
                 context.source_note_path = if chats_on {
                     crate::action_policy::source_note_of_run(db, run_id, &task)?
                 } else {
@@ -940,7 +1010,20 @@ impl Engine {
                     .is_some_and(|project| project.sandbox_mode != SandboxMode::Local);
                 let files = match &talk {
                     Some(_) => db.chat_files_for_run(run_id)?,
-                    None => db.list_attachments(&task.id, None)?,
+                    None => {
+                        let mut files = db.list_attachments(&task.id, None)?;
+                        if kept.is_some() {
+                            files.retain(|file| {
+                                file.attachment.run_id.is_none()
+                                    || file.attachment.agent_id.as_ref() == Some(&agent.id)
+                            });
+                        }
+                        // A reply that goes on as this task had the files of its chat.
+                        if chats_on && let Some(reply) = db.continued_reply(&task.id)? {
+                            files.extend(db.chat_files_for_run(&reply)?);
+                        }
+                        files
+                    }
                 };
                 let task_attachments =
                     load_task_attachments(self, company_id, db, files, sandboxed);
@@ -949,12 +1032,23 @@ impl Engine {
                     blockers: if is_chat {
                         Vec::new()
                     } else {
-                        db.blockers_of(&task.id)?
-                            .into_iter()
-                            .filter(|b| b.kind != zerohead_core::TaskKind::Personal)
-                            .collect()
+                        let mut blockers = db.blockers_of(&task.id)?;
+                        blockers.retain(|b| b.kind != zerohead_core::TaskKind::Personal);
+                        // A title of another conversation stays there, as in `task_get`.
+                        let ids: Vec<_> = blockers.iter().map(|b| b.id.clone()).collect();
+                        let hidden = db.hidden_tasks(run_id, &ids)?;
+                        for blocker in &mut blockers {
+                            if hidden.contains(&blocker.id) {
+                                blocker.title = "Work from another conversation".into();
+                            }
+                        }
+                        blockers
                     },
-                    last_run: if is_chat { None } else { last_run(db, &task) },
+                    last_run: if is_chat || kept.is_some() {
+                        None
+                    } else {
+                        last_run(db, &task)
+                    },
                     team: if is_chat {
                         None
                     } else {
@@ -997,7 +1091,7 @@ impl Engine {
             brief.as_ref().map_or(&[], |b| b.comments.as_slice()),
             team_memory.as_ref(),
             last_consumed_run_at,
-            said.as_deref(),
+            said.as_ref(),
         );
         let invoked_skill_ref = memory.as_ref().and_then(|m| m.invoked_skill_ref.clone());
         let disable_slash_commands = memory.as_ref().is_some_and(|m| m.invoked_skill.is_some());
@@ -1013,8 +1107,13 @@ impl Engine {
                     String::new()
                 })
         });
+        let can_ask = chats_on && !context.cause.final_answer && {
+            let settings = db.handoff_settings()?;
+            settings.mode != zerohead_core::HandoffMode::Off && !settings.paused
+        };
         if let (Some(talk), Some(brief)) = (&talk, &brief) {
-            let main = talk.chat.is_main;
+            let answer_only = db.answer_only(run_id)?;
+            let main = talk.chat.is_main && !answer_only;
             let (threads, work) = if main {
                 (
                     self.threads_for_prompt(company_id, db, talk)?,
@@ -1030,9 +1129,17 @@ impl Engine {
                     .is_ok_and(|below| !below.is_empty());
             // Only a new bot's introduction has one. It is over when older messages are.
             let new = talk.chat.generation == 1 && !talk.left_out && talk.chat.summary.is_none();
+            let named = if main {
+                db.threads_named_in(&talk.chat.task_id, &chat_context::owner_words(talk))?
+            } else {
+                Vec::new()
+            };
             let prompt = chat_context::Conversation {
+                answer_only,
                 agent,
                 read: talk,
+                last_run: context.cause.final_answer,
+                named: &named,
                 about: if new { &brief.task.description } else { "" },
                 approvals,
                 memory: memory.as_ref(),
@@ -1046,6 +1153,8 @@ impl Engine {
                 full_subagent_control: db
                     .effective_full_subagent_control(&agent.id)
                     .unwrap_or(false),
+                asks: &db.asks_of_chat(&talk.chat.task_id)?,
+                can_ask,
             }
             .prompt(db, effective_adapter);
             let Some(prompt) = prompt else {
@@ -1061,7 +1170,11 @@ impl Engine {
                 sandbox_project: project,
                 disable_slash_commands,
                 invoked_skill_ref,
-                policy: RunPolicy::Normal,
+                policy: if answer_only {
+                    RunPolicy::BotAnswerOnly
+                } else {
+                    RunPolicy::Normal
+                },
             });
         }
         // The teams it is the agent above of (`plan/22`), so it knows whom it may move. Read
@@ -1097,6 +1210,16 @@ impl Engine {
         );
         // Work a thread made. There is none while chats are off.
         prompt::thread_notes_section(&mut prompt, &notes);
+        if chats_on && let Some(brief) = &brief {
+            if let Some(asked) = db.asked_for(&brief.task.id)? {
+                prompt::asked_section(&mut prompt, &asked);
+            }
+            if can_ask {
+                prompt.push_str(prompt::ASK_NOTE);
+            }
+            // Its only place: a task has no timeline that could hold the answers.
+            prompt::asks_section(&mut prompt, &db.asks_of_task(&brief.task.id)?, true);
+        }
         Ok(Brief {
             prompt,
             cwd,
@@ -1126,6 +1249,8 @@ impl Engine {
             invoked_skill_ref,
             policy,
         } = planned;
+        // A shutdown cancels the runs only once the scheduler's pass is over. Nothing starts between.
+        let stopped = || cancel.is_cancelled() || self.inner.stop.is_cancelled();
         let mut worktree_branch: Option<String> = None;
         // Prepare or reuse per-task git worktree off the async threads, before `start_adapter`
         // and `mark_started`, so a failed worktree setup never records spend (`plan/34` §2.4).
@@ -1188,7 +1313,7 @@ impl Engine {
         if let (Ok(host_workspace), Some(project)) =
             (cwd.as_ref().cloned(), sandbox_project.as_ref())
             && project.sandbox_mode != SandboxMode::Local
-            && !cancel.is_cancelled()
+            && !stopped()
         {
             match zerohead_runner::env::driver_for(
                 project.sandbox_mode,
@@ -1204,7 +1329,7 @@ impl Engine {
                     };
                     match bridge_res {
                         // Stopped while the bridge was made: nothing more is prepared.
-                        Ok(_) if cancel.is_cancelled() => {}
+                        Ok(_) if stopped() => {}
                         Ok(bridge) => {
                             let mcp_local_port = bridge.as_ref().map(|b| b.local_port);
                             if let Some(ep) = bridge {
@@ -1278,7 +1403,7 @@ impl Engine {
         };
         let started = match cwd {
             // Stopped while it was only launching. No agent saw the copy made for a container.
-            _ if cancel.is_cancelled() => {
+            _ if stopped() => {
                 if let Some(copy) = sync_env
                     .as_ref()
                     .and_then(|(_, workspace)| workspace.isolated_clone_path.clone())
@@ -1682,6 +1807,7 @@ impl Engine {
             && let Some(event) = events.blocking_recv()
         {
             match &event {
+                RunEvent::Text { text } => self.reply_piece(context, text),
                 RunEvent::HarnessMeta { slash_commands } => {
                     if let Some(observe) = &self.inner.config.harness_commands {
                         observe(target.adapter, slash_commands);
@@ -1692,6 +1818,7 @@ impl Engine {
                 RunEvent::ToolResult { ok: true, .. } => {
                     had_successful_tool = true;
                 }
+                RunEvent::ToolCall { name, .. } => self.note_step(context, db, name),
                 RunEvent::Usage {
                     input_tokens,
                     output_tokens,
@@ -1778,6 +1905,13 @@ impl Engine {
                 .then(|| crate::update::Ending::begin(&self.inner));
             (active, ending)
         };
+        let mut finish = finish;
+        if let Some(reply) = active.as_ref().and_then(|a| a.reply.as_ref()) {
+            self.flush_reply(context, reply);
+            if finish.status == RunStatus::Cancelled && !reply.text.is_empty() {
+                finish.result_text = Some(reply.text.clone());
+            }
+        }
         let started = active.as_ref().is_some_and(|active| active.started);
         let clock = active
             .as_ref()
@@ -1838,22 +1972,20 @@ impl Engine {
                     }
                 }
                 // Same-wakeup handoff ONLY when 0 tool calls succeeded and another untried target is
-                // available right now (`plan/32` §2).
+                // available right now (`plan/32` §2). A thread it started is there also when the
+                // tool failed before it could say so.
                 if !had_successful_tool
+                    && !db.has_handed_off(&context.run_id).unwrap_or(true)
                     && let Ok(agent) = db.get_agent(&context.agent_id)
+                    && let Ok(task) = context
+                        .task_id
+                        .as_ref()
+                        .map(|id| db.get_task(id))
+                        .transpose()
+                    && let Ok(tools) = crate::chat_options::for_task(db, &agent, task.as_ref())
                     && let Ok(attempted) = db.wakeup_attempted_for_run(&context.run_id)
                     && matches!(
-                        self.resolve_target(
-                            db,
-                            &agent,
-                            context
-                                .task_id
-                                .as_ref()
-                                .and_then(|id| db.get_task(id).ok())
-                                .as_ref(),
-                            &attempted,
-                            clock,
-                        ),
+                        self.resolve_target(db, &tools, task.as_ref(), &attempted, clock),
                         Ok(Resolution::Use(_))
                     )
                 {
@@ -2172,7 +2304,7 @@ fn team_briefs(
 
 /// Attachments already on the task. Local runs include the on-disk path; a Docker or SSH
 /// sandbox does not, because that run cannot read the host data directory.
-fn load_task_attachments(
+pub(crate) fn load_task_attachments(
     engine: &Engine,
     company_id: &CompanyId,
     db: &CompanyDb,

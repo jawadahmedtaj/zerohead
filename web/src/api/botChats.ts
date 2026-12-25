@@ -1,20 +1,28 @@
-import { useCallback } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import type { QueryClient } from "@tanstack/react-query";
-import { queryKeys, takeStaleBots } from "./events";
+import { botsAreFresh, queryKeys, staleBotsOf } from "./events";
 import { useApi } from "./provider";
-import { hasBotChats } from "./serverInfo";
+import { hasBotChats, hasChatWork, hasChatParity } from "./serverInfo";
 import type {
   AgentId,
   BotChatsBringParams,
+  BotChatsClearParams,
+  BotChatsMakeTaskParams,
+  BotChatsOptionsParams,
+  OperatorPromoteParams,
+  RunId,
+  BotChatsContinueAsWorkParams,
   BotChatsCreateThreadParams,
   BotChatsListResult,
   BotChatsOpenResult,
   BotChatsResultsResult,
+  BotChatsRetryWorkParams,
   BotChatsSearchResult,
   BotChatsSendParams,
   BotChatsSetModelParams,
   BotChatsSettingsParams,
+  BotChatsWorkParams,
   BotConversation,
   BotEntriesPage,
   BotEntry,
@@ -51,21 +59,35 @@ function inOrder(bots: BotChatsListResult["bots"]): BotChatsListResult["bots"] {
   );
 }
 
-async function readList(client: Client, queryClient: QueryClient, companyId: CompanyId): Promise<BotChatsListResult> {
+async function readList(client: Client, queryClient: QueryClient, companyId: CompanyId, signal: AbortSignal): Promise<BotChatsListResult> {
   const key = queryKeys.botChats(companyId);
-  const stale = takeStaleBots(queryClient, companyId);
-  const known = queryClient.getQueryData<BotChatsListResult>(key);
-  if (!known?.ready || stale.length === 0) return client.rpc("bot_chats.list", { company_id: companyId });
-  const part = await client.rpc("bot_chats.list", { company_id: companyId, agent_ids: stale });
-  // An answer that was overtaken says less than what is there.
-  const now = queryClient.getQueryData<BotChatsListResult>(key) ?? known;
-  if (part.revision < now.revision) return now;
-  const others = now.bots.filter((bot) => !stale.includes(bot.agent_id));
-  const lead = part.bots.some((bot) => bot.lead);
-  return {
-    ...part,
-    bots: inOrder([...others.map((bot) => (lead && bot.lead ? { ...bot, lead: false } : bot)), ...part.bots]),
-  };
+  let list = queryClient.getQueryData<BotChatsListResult>(key);
+  let whole = false;
+  for (;;) {
+    const stale = staleBotsOf(queryClient, companyId);
+    const part = !whole && list?.ready && stale.length > 0;
+    const answer = await client.rpc("bot_chats.list", { company_id: companyId, ...(part ? { agent_ids: stale } : {}) });
+    // The next change cut this one short. Its request asks for these bots too.
+    if (signal.aborted) return answer;
+    const now = queryClient.getQueryData<BotChatsListResult>(key) ?? list;
+    if (!part || !now) list = answer;
+    else if (answer.revision < now.revision) {
+      // It was overtaken and says less than what is there. The whole list is taken as it is, so a
+      // computer whose numbers went back is not asked without end.
+      whole = true;
+      continue;
+    } else {
+      const others = now.bots.filter((bot) => !stale.includes(bot.agent_id));
+      const lead = answer.bots.some((bot) => bot.lead);
+      list = {
+        ...answer,
+        bots: inOrder([...others.map((bot) => (lead && bot.lead ? { ...bot, lead: false } : bot)), ...answer.bots]),
+      };
+    }
+    botsAreFresh(queryClient, companyId, stale);
+    // A change during the first load does not cut it short, so it is read here.
+    if (part || staleBotsOf(queryClient, companyId).length === 0) return list;
+  }
 }
 
 /** Every bot with its threads, its state and its settings. `ready: false`: chats are not prepared. */
@@ -75,7 +97,7 @@ export function useBotChats(companyId: CompanyId | null, enabled = true) {
   const supported = useSupported();
   return useQuery<BotChatsListResult>({
     queryKey: queryKeys.botChats(companyId ?? ""),
-    queryFn: () => readList(client, queryClient, companyId!),
+    queryFn: ({ signal }) => readList(client, queryClient, companyId!, signal),
     enabled: enabled && supported && Boolean(companyId),
   });
 }
@@ -98,7 +120,7 @@ export function joinPages(known: BotEntriesPage | undefined, page: BotEntriesPag
   const last = page.entries.at(-1);
   const from = known?.entries[0];
   const to = known?.entries.at(-1);
-  if (!known || !from || !to || !first || !last || first.seq > to.seq + 1 || last.seq < from.seq - 1) return page;
+  if (!known || !from || !to || !first || !last || (!page.has_before && first.kind === "reset") || first.seq > to.seq + 1 || last.seq < from.seq - 1) return page;
   const newer = page.revision >= known.revision ? page : known;
   return {
     chat: newer.chat,
@@ -116,7 +138,7 @@ async function readNewest(client: Client, queryClient: QueryClient, companyId: C
   let page = await client.rpc("bot_chats.entries", { ...params, limit: PAGE });
   const known = queryClient.getQueryData<BotEntriesPage>(key);
   const to = known?.entries.at(-1);
-  if (!known || !to) return page;
+  if (!known || !to || (!page.has_before && page.entries[0]?.kind === "reset")) return page;
   if (known.has_after) {
     const overlap = page.entries.filter((entry) => entry.seq <= to.seq);
     return { ...known, chat: page.chat, revision: page.revision, entries: mergeEntries(known.entries, overlap) };
@@ -477,7 +499,71 @@ export function useDeleteThread() {
   });
 }
 
-/** Writes a text of a thread into the main chat. Nothing runs. */
+/** Ends work a bot started, and everything that work started. */
+export function useStopWork() {
+  return useChatCall((client, params: BotChatsWorkParams) => client.rpc("bot_chats.stop_work", params), (r) => r.chat);
+}
+
+/** Runs failed or stopped work once more. Make `key` once for each press. */
+export function useRetryWork() {
+  return useChatCall(
+    (client, params: BotChatsRetryWorkParams) => client.rpc("bot_chats.retry_work", params),
+    (r) => r.chat,
+  );
+}
+
+/** The bot stops waiting for this result. Nothing runs. */
+export function useDismissResult() {
+  return useChatCall(
+    (client, params: BotChatsWorkParams) => client.rpc("bot_chats.dismiss_result", params),
+    (r) => r.chat,
+  );
+}
+
+/** A reply that reached its ten minutes goes on as a task, once. */
+export function useContinueAsWork() {
+  return useChatCall(
+    (client, params: BotChatsContinueAsWorkParams) => client.rpc("bot_chats.continue_as_work", params),
+    (r) => r.chat,
+  );
+}
+
+/** The computer keeps it for a minute, so a hidden or closed app is soon forgotten. */
+const LOOKING_MS = 25_000;
+
+/**
+ * Tells the computer that this conversation is on the screen, so the owner gets no notification
+ * about work he can see. `looking` is false while something lies over it.
+ */
+export function useLooking(companyId: CompanyId, taskId: TaskId, looking: boolean) {
+  const { client, connection } = useApi();
+  const live = hasChatParity(connection.server);
+  const can = connection.state === "connected" && hasChatWork(connection.server);
+  useEffect(() => {
+    if (!can || !looking) return;
+    let told = false;
+    const tell = (here: boolean) => {
+      if (!here && !told) return;
+      told = here;
+      // Without an answer he gets a notification too many, and that is all.
+      client.rpc("bot_chats.looking", { company_id: companyId, ...(here ? { task_id: taskId, ...(live ? { live } : {}) } : {}) }).catch(() => {});
+    };
+    const look = () => tell(document.visibilityState === "visible");
+    look();
+    const timer = setInterval(look, LOOKING_MS);
+    document.addEventListener("visibilitychange", look);
+    return () => {
+      clearInterval(timer);
+      document.removeEventListener("visibilitychange", look);
+      tell(false);
+    };
+  }, [can, client, companyId, looking, taskId, live]);
+}
+
+/**
+ * Writes a text of a thread into the main chat. Nothing runs, unless it is the result the bot
+ * waits for (`result_id`): then it answers once.
+ */
 export function useBringOver() {
   const { client } = useApi();
   const queryClient = useQueryClient();
@@ -488,4 +574,108 @@ export function useBringOver() {
       reload(queryClient, company_id, entry.task_id);
     },
   });
+}
+
+/** Change tool or Answer only here. Show a notice when model_cleared is true. */
+export function useChatOptions() {
+  return useChatCall(
+    (client, params: BotChatsOptionsParams) => client.rpc("bot_chats.options", params),
+    (r) => r.chat,
+  );
+}
+
+/** Continue the operator discussion in a bot thread without starting a run. */
+export function usePromoteToBot() {
+  const { connection } = useApi();
+  return useChatCall(
+    async (client, params: Omit<OperatorPromoteParams, "with_bot">) => {
+      if (!hasChatParity(connection.server)) throw new Error("Update zerohead to continue in Chats.");
+      const result = await client.rpc("operator.promote", { ...params, with_bot: true });
+      if (!("chat" in result)) throw new Error("This computer could not open a bot thread.");
+      return result;
+    },
+    (result) => result.chat,
+  );
+}
+
+export function useClearChat() {
+  const { client } = useApi();
+  const cache = useQueryClient();
+  return useMutation({
+    mutationFn: (params: BotChatsClearParams) => client.rpc("bot_chats.clear", params),
+    onSuccess: (_, { company_id, task_id }) => {
+      cache.setQueryData<BotEntriesPage>(queryKeys.botChat(company_id, task_id), (page) =>
+        page && { ...page, entries: [], has_before: false, has_after: false },
+      );
+      void cache.invalidateQueries({ queryKey: queryKeys.botResultsAll(company_id) });
+      void cache.invalidateQueries({ queryKey: ["bot-search", company_id] });
+      reload(cache, company_id, task_id);
+    },
+  });
+}
+
+export function useMakeChatTask() {
+  const { client } = useApi();
+  return useMutation({
+    mutationFn: (params: BotChatsMakeTaskParams) => client.rpc("bot_chats.make_task", params),
+  });
+}
+
+/** Pair with useLooking. On opening, reconnect or a gap, read from the last known byte. */
+export function useLiveReply(companyId: CompanyId, taskId: TaskId, runId?: RunId) {
+  const { client, connection } = useApi();
+  const [reply, show] = useState<{ runId: RunId; text: string }>();
+  const can = connection.state === "connected" && hasChatParity(connection.server);
+  useEffect(() => {
+    if (!can || !runId) return;
+    let closed = false;
+    let text = "";
+    let offset = 0;
+    let reading = false;
+    let wanted = 0;
+    async function read(id: RunId) {
+      if (reading) return;
+      reading = true;
+      try {
+        while (!closed) {
+          const part = await client.rpc("bot_chats.live", {
+            company_id: companyId, task_id: taskId, run_id: id, offset,
+          });
+          if (closed) break;
+          // A delta may have arrived while the server's empty first answer was in flight.
+          if (part.seq <= offset) {
+            if (wanted > offset) {
+              wanted = 0;
+              continue;
+            }
+            break;
+          }
+          offset = part.seq;
+          text += part.text;
+          show({ runId: id, text });
+          if (!part.more && offset >= wanted) break;
+        }
+      } catch {
+        // The finished entry replaces the stream when the run ends.
+      } finally {
+        reading = false;
+      }
+    }
+    const off = client.onEvent((frame) => {
+      if (frame.company_id !== companyId || frame.event !== "bot_chat.delta") return;
+      const d = frame.data;
+      if (d.task_id !== taskId || d.run_id !== runId || d.seq <= offset) return;
+      wanted = Math.max(wanted, d.seq);
+      if (reading || offset + new TextEncoder().encode(d.text).length !== d.seq) {
+        void read(runId);
+        return;
+      }
+      offset = d.seq;
+      text += d.text;
+      show({ runId, text });
+    });
+    void read(runId);
+    return () => { closed = true; off(); };
+  }, [can, client, companyId, taskId, runId]);
+  return runId && reply?.runId === runId ? reply.text : "";
 }

@@ -1,11 +1,13 @@
 import type { AgentId, Approval, BotEntry, BotRun, BotThread, InboxItem, TaskStatus } from "../../api/types";
 import type { ChatEntry, EntryOf, Hold, Quote, WorkRow } from "../../components/bots/chatTypes";
+import { questionSettled } from "../../components/bots/handoffs/handoffWords";
 import { needsAnswer } from "../inbox";
 import { modelLabel } from "../models";
 import { errorWords } from "../whatHappened";
+import { askSettled, askedRow, namesOfAsk, returnedEntry } from "./handoffs";
 import type { LiveReply } from "./live";
 import type { OutMessage } from "./outbox";
-import { threadWork } from "./rows";
+import { threadWork, workRow } from "./rows";
 import { SUMMARY_PROBLEMS } from "./start";
 import { toolName } from "./wait";
 
@@ -48,7 +50,11 @@ export function failureWords(run: BotRun): string {
   if (run.refusal === "prompt_too_long") {
     return "the message is too long for this bot’s tool. Shorten it or send it in parts.";
   }
-  if (run.refusal === "tool_unsupported") return "this bot’s tool can’t do that.";
+  if (run.refusal === "tool_unsupported") {
+    if (run.purpose === "summary") return "this bot’s tool can’t do that.";
+    const { sentence } = errorWords(run.error);
+    return `${sentence ? `${sentence.replace(/[.\s]+$/, "")}. ` : "this tool can’t do that while it may only answer. "}Turn off Answer only, or choose another tool for this chat.`;
+  }
   if (run.ended_by_time) {
     const minutes = Math.round(run.ended_by_time / 60_000);
     return `it reached ${minutes} ${minutes === 1 ? "minute" : "minutes"}, the most a reply may take.`;
@@ -86,13 +92,16 @@ function replyEntry(entry: BotEntry, run: BotRun | undefined, body: string, fact
         }
       : {}),
     ...(state === "failed" && run ? { error: failureWords(run) } : {}),
-    ...(state !== "done" ? { retry: facts.retry === entry.seq } : {}),
+    // It goes on as a task instead of once more from the start.
+    ...(state !== "done" ? { retry: facts.retry === entry.seq && !entry.as_work } : {}),
+    ...(entry.as_work ? { as_work: true } : {}),
   };
 }
 
 /** What became of an approval, in a line. */
-export function approvalClosed(approval: Approval): string | undefined {
+export function approvalClosed(approval: Approval, bot: string, now: number): string | undefined {
   if (approval.status === "pending") return undefined;
+  if (approval.ask) return questionSettled(askSettled(approval), bot, approval.ask.bot_name, now);
   const title = approval.title.trim() || "The request";
   const why = approval.reason?.trim();
   // Closed by the app, as when its thread was archived: nobody said yes or no.
@@ -154,12 +163,12 @@ export function chatEntry(entry: BotEntry, facts: EntryFacts): ChatEntry | null 
     case "message":
       return { ...base, kind: "from_main", body, ...(who ? { from: who } : {}) };
     case "brought":
-      return { ...base, kind: "brought", body, title: source?.title ?? "a deleted thread", ...(source ? { task_id: source.task_id } : {}) };
+      return { ...base, kind: "brought", body, title: source?.title ?? "a deleted thread", ...(source ? { task_id: source.task_id } : {}), ...(entry.by_itself ? { by_itself: true } : {}) };
     case "request": {
       const { approval } = entry;
       const id = entry.approval_id ?? approval?.id;
       if (!id) return null;
-      const closed = approval && approvalClosed(approval);
+      const closed = approval && approvalClosed(approval, bot, facts.now);
       return {
         ...base,
         kind: "request",
@@ -171,9 +180,14 @@ export function chatEntry(entry: BotEntry, facts: EntryFacts): ChatEntry | null 
     case "card":
       return { ...base, kind: "card" };
     case "work": {
+      if (entry.work?.length) {
+        const rows = entry.work.flatMap((work) => workRow(work, threads, bot, facts.now, failureWords) ?? []);
+        if (rows.length > 0) return { ...base, kind: "work", rows };
+      }
+      // A computer below API level 75 names only the thread.
       const thread = source && threads.get(source.task_id);
       const row: WorkRow | null = thread
-        ? threadWork(thread, bot, facts.now)
+        ? threadWork(thread, bot, facts.now, failureWords)
         : source
           ? // Not in the list any more, so it was archived.
             { task_id: source.task_id, title: source.title, state: "done", archived: true }
@@ -183,6 +197,7 @@ export function chatEntry(entry: BotEntry, facts: EntryFacts): ChatEntry | null 
       return row ? { ...base, kind: "work", rows: [row] } : body ? { ...base, kind: "note", body } : null;
     }
     case "handoff":
+      if (entry.handoff) return { ...base, kind: "handoff", ...askedRow(entry.handoff, names, facts.now, failureWords) };
       if (!task) return body ? { ...base, kind: "note", body } : null;
       return {
         ...base,
@@ -193,7 +208,12 @@ export function chatEntry(entry: BotEntry, facts: EntryFacts): ChatEntry | null 
         state: HANDOFF_STATE[task.status],
       };
     case "result":
+      if (entry.handoff) return { ...base, ...returnedEntry(entry, entry.handoff, body, names) };
       if (!task) return body ? { ...base, kind: "note", body } : null;
+      // Without words of the work the text is zerohead's own, and says how it ended.
+      if (entry.run?.status !== "succeeded" && !who) {
+        return body ? { ...base, kind: "note", body, place: { to: "work", id: task.id }, place_label: "Open" } : null;
+      }
       return { ...base, kind: "result", task_id: task.id, who: who ?? task.title, body, ended: endedOf(task.status) };
     case "summary":
       if (body) return { ...base, kind: "summary", body };
@@ -245,10 +265,12 @@ export function entryMapper(): (entries: readonly BotEntry[], facts: EntryFacts)
         facts.retry === wire.seq,
         wire.from_agent_id && facts.names.get(wire.from_agent_id),
         wire.kind === "work" && wire.source ? facts.threads.get(wire.source.task_id) : null,
+        ...(wire.handoff ? namesOfAsk(wire.handoff, facts.names) : []),
+        ...(wire.kind === "work" ? (wire.work ?? []) : []).map((work) => work.thread && facts.threads.get(work.thread.task_id)),
       ];
       const old = known.get(wire.seq);
       const made =
-        old && old.deps.every((dep, i) => dep === deps[i]) ? old : { deps, entry: chatEntry(wire, facts) };
+        old && old.deps.length === deps.length && old.deps.every((dep, i) => dep === deps[i]) ? old : { deps, entry: chatEntry(wire, facts) };
       next.set(wire.seq, made);
       if (made.entry) out.push(made.entry);
     }
@@ -267,8 +289,17 @@ export interface FileAsk {
   run_id?: string;
 }
 
+/** What a bot that was asked needs from the owner, under the line of its work. */
+export interface NeedAsk {
+  item: InboxItem;
+  bot: string;
+  /** The place of that line. Unset: where it was asked. */
+  after?: number;
+}
+
 export interface Around {
   asks: readonly InboxItem[];
+  needs?: readonly NeedAsk[];
   files: readonly FileAsk[];
   /** The status line above the message box offers Continue already. */
   limitShown: boolean;
@@ -329,7 +360,7 @@ export function stillOut(out: readonly OutMessage[], entries: readonly BotEntry[
  */
 export function aroundMapper(): (mapped: readonly ChatEntry[], wire: readonly BotEntry[], bot: string, around: Around) => ChatEntry[] {
   let known = new Map<string, { deps: readonly unknown[]; entry: ChatEntry }>();
-  return (mapped, wire, bot, { asks, files, limitShown, live, out, has_before, has_after }) => {
+  return (mapped, wire, bot, { asks, needs = [], files, limitShown, live, out, has_before, has_after }) => {
     const next: typeof known = new Map();
     const keep = (key: string, deps: readonly unknown[], make: () => ChatEntry): ChatEntry => {
       const old = known.get(key);
@@ -352,13 +383,30 @@ export function aroundMapper(): (mapped: readonly ChatEntry[], wire: readonly Bo
     const used = new Map<number, number>();
     const put = (key: string, item: unknown, at: number, runId: string | undefined, make: (seq: number) => ChatEntry) => {
       const after = place(at, runId);
-      if (after === null) return;
+      if (after !== null) putAt(key, item, after, make);
+    };
+    const putAt = (key: string, item: unknown, after: number, make: (seq: number) => ChatEntry) => {
       const n = (used.get(after) ?? 0) + 1;
       used.set(after, n);
       const seq = after + 0.1 + n / 1000;
       added.push(keep(key, [item, seq, bot, limitShown], () => make(seq)));
     };
+    for (const { item, bot: who, after } of needs) {
+      if (item.approval_id && drawn.has(item.approval_id)) continue;
+      const id = item.approval_id ?? item.id;
+      const make = (seq: number): ChatEntry => ({
+        kind: "request",
+        seq,
+        id,
+        created_at: item.created_at,
+        request: { type: "need", bot: who, title: item.title.trim(), approval: item.approval_id !== undefined },
+      });
+      if (after === undefined) put(`need:${item.id}`, item, item.created_at, item.run_id, make);
+      else putAt(`need:${item.id}`, item, after, make);
+    }
+    const needed = new Set(needs.flatMap(({ item }) => [item.id, item.approval_id]));
     for (const item of asks) {
+      if (needed.has(item.id) || (item.approval_id && needed.has(item.approval_id))) continue;
       if (item.done_at !== undefined && item.done_at !== null) continue;
       if (item.approval_id && drawn.has(item.approval_id)) continue;
       const entry = askOf(item, bot, limitShown);
@@ -399,9 +447,15 @@ export function aroundMapper(): (mapped: readonly ChatEntry[], wire: readonly Bo
         );
       });
     }
+    // Its messages were deleted, so there is nothing above to speak of.
+    const first = mapped[0];
+    const rest =
+      first?.kind === "reset" && !has_before
+        ? [keep("start", [first], () => ({ kind: "note", seq: first.seq, created_at: first.created_at, body: "This chat starts here." })), ...mapped.slice(1)]
+        : [...mapped];
     known = next;
-    if (added.length === 0) return [...mapped];
-    return [...mapped, ...added].sort((a, b) => a.seq - b.seq);
+    if (added.length === 0) return rest;
+    return [...rest, ...added].sort((a, b) => a.seq - b.seq);
   };
 }
 

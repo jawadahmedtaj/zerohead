@@ -459,6 +459,65 @@ describe("where the owner hears of it", () => {
     await emit("bot_files.changed", { agent_id: ADA.id, revision: 9 });
     expect(await main().findByRole("heading", { level: 1, name: "All quiet." })).toBeInTheDocument();
   });
+
+  it("shows on Home, Team and the sidebar from Inbox after a reload with no bot_files.get per agent", async () => {
+    const inboxItem = {
+      id: "bf-reload",
+      kind: "bot_file",
+      source: "system",
+      title: "Ada's instructions were changed outside zerohead",
+      body: "Ada keeps using the text saved in zerohead until you decide.",
+      options: [],
+      agent_id: ADA.id,
+      bot_file_path: "soul.md",
+      created_at: Date.now() - 1000,
+      updated_at: Date.now() - 1000,
+    };
+    const { router, sent } = await open({
+      entry: "/",
+      others: [BO],
+      extra: {
+        "inbox.list": () => ({ items: [inboxItem], unread_count: 1, needs_count: 1 }),
+      },
+    });
+    const card = await main().findByRole("region", { name: "What needs you" });
+    expect(card).toHaveTextContent("Ada's soul.md was changed outside zerohead.");
+    expect(main().getByRole("heading", { level: 1 })).toHaveTextContent("One thing needs you.");
+    await router.navigate("/agents");
+    const team = await main().findByRole("list", { name: "Your team" });
+    expect(within(team).getByRole("link", { name: /Ada/ })).toHaveTextContent("soul.md waits for you");
+    expect(within(team).getByRole("link", { name: /Bo/ })).not.toHaveTextContent("waits for you");
+    expect(sent("bot_files.get")).toHaveLength(0);
+  });
+
+  it("opens BotFileSheet straight at the file when coming from Inbox", async () => {
+    const inboxItem = {
+      id: "bf-open",
+      kind: "bot_file",
+      source: "system",
+      title: "Ada's instructions were changed outside zerohead",
+      body: "Ada keeps using the text saved in zerohead until you decide.",
+      options: [],
+      agent_id: ADA.id,
+      bot_file_path: "soul.md",
+      created_at: Date.now() - 1000,
+      updated_at: Date.now() - 1000,
+    };
+    const { user, router } = await open({
+      entry: "/inbox",
+      files: [CHANGED, notes()],
+      extra: {
+        "inbox.list": () => ({ items: [inboxItem], unread_count: 1, needs_count: 1 }),
+        "inbox.mark_read": () => ({ items: [{ ...inboxItem, read_at: Date.now() }] }),
+      },
+    });
+    const needs = await screen.findByTestId("inbox-needs-list");
+    await user.click(within(needs).getByRole("button", { name: "Look at it" }));
+    const dialog = await screen.findByRole("dialog", { name: "Ada's soul.md was changed" });
+    expect(dialog).toBeInTheDocument();
+    expect(router.state.location.pathname).toBe(`/agents/${ADA.id}`);
+    expect(router.state.location.search).toBe("");
+  });
 });
 
 describe("the memory every agent has", () => {

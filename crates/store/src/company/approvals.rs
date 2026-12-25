@@ -92,7 +92,24 @@ fn archive_and_delete_in(
 /// was not ended since. Work without a conversation is one place of its own. A run that cannot be
 /// read is in none. Until chats are switched on an approval counts for its agent everywhere.
 /// An approval from before conversations were kept has the one of its task.
+///
+/// Work another bot asked for is a place of its own too (`guard.rs`): the same hand-off and
+/// generation, and for an outside action the same task. A run of such work never finds what was
+/// asked in other work, nor the other way round.
 pub(super) fn same_conversation(row: &str, run: &str) -> String {
+    let place = same_place(row, run);
+    let chain = super::guard::run_chain("own");
+    format!(
+        "({place} AND EXISTS (SELECT 1 FROM (SELECT 1)
+             LEFT JOIN runs own ON own.id = {run}
+             WHERE {row}.chain_id IS {chain}
+               AND ({row}.chain_id IS NULL OR {row}.external IS NULL
+                    OR {row}.task_id IS own.task_id)))"
+    )
+}
+
+/// The part of [`same_conversation`] that is about the conversation alone.
+fn same_place(row: &str, run: &str) -> String {
     format!(
         "((SELECT bot_chats_on FROM company_settings WHERE id = 1) = 0 OR EXISTS (
              SELECT 1 FROM runs mine
@@ -112,9 +129,22 @@ pub(super) fn same_conversation(row: &str, run: &str) -> String {
 /// The digest an outside call's approval is stored and found under. One agent can have only one
 /// request waiting for a digest, so in a conversation the digest names it too: two threads that ask
 /// for the same call then get two approvals. The agent's own digest stays in `external`.
+/// So does a task in work another bot asked for.
 fn stored_digest(conn: &rusqlite::Connection, run_id: &RunId, digest: &str) -> Result<String> {
+    let of_work: Option<String> = conn
+        .query_row(
+            &format!(
+                "SELECT '#' || {} || '/' || coalesce(r.task_id, '') FROM runs r WHERE r.id = ?1",
+                super::guard::run_chain("r")
+            ),
+            [run_id.as_str()],
+            |row| row.get(0),
+        )
+        .optional()?
+        .flatten();
+    let digest = format!("{digest}{}", of_work.unwrap_or_default());
     if !super::run_lanes::chats_on(conn)? {
-        return Ok(digest.to_owned());
+        return Ok(digest);
     }
     let chat: Option<(Option<String>, Option<i64>)> = conn
         .query_row(
@@ -127,7 +157,7 @@ fn stored_digest(conn: &rusqlite::Connection, run_id: &RunId, digest: &str) -> R
         Some((Some(chat), generation)) => {
             format!("{digest}@{chat}:{}", generation.unwrap_or_default())
         }
-        _ => digest.to_owned(),
+        _ => digest,
     })
 }
 
@@ -343,6 +373,15 @@ impl CompanyDb {
         {
             return Err(super::automation::needs_owner());
         }
+        if request
+            .kind
+            .trim()
+            .eq_ignore_ascii_case(zerohead_core::ASK_BOT_KIND)
+        {
+            return Err(StoreError::Invalid(
+                "Ask another bot with the tool ask_bot.".into(),
+            ));
+        }
         Ok(self.insert_approval(request, None, None)?.0)
     }
 
@@ -509,6 +548,7 @@ impl CompanyDb {
         delete: Option<(&AgentId, i64)>,
     ) -> Result<(Approval, bool)> {
         super::bot_chats::refuse_ended(tx, &request.run_id)?;
+        let (chain, handoff) = super::guard::request_in(tx, request, external)?.unzip();
         let now = now_ms();
         let id = ApprovalId::new();
         let digest = external
@@ -651,12 +691,17 @@ impl CompanyDb {
             .map(serde_json::to_string)
             .transpose()
             .map_err(|error| StoreError::Conflict(error.to_string()))?;
+        let handoff_json = handoff
+            .as_ref()
+            .map(serde_json::to_string)
+            .transpose()
+            .map_err(|error| StoreError::Conflict(error.to_string()))?;
         tx.execute(
             "INSERT INTO approvals (id, kind, title, details, agent_id, run_id, task_id,
                  blocked_task, status, created_at, updated_at, external, external_connector_id,
-                 external_tool, external_digest, hire, delete_agent)
+                 external_tool, external_digest, hire, delete_agent, chain_id, handoff)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 'pending', ?9, ?9, ?10, ?11, ?12, ?13, ?14,
-                     ?15)",
+                     ?15, ?16, ?17)",
             params![
                 id.as_str(),
                 request.kind,
@@ -673,6 +718,8 @@ impl CompanyDb {
                 digest,
                 hire_json,
                 delete_json,
+                chain,
+                handoff_json,
             ],
         )?;
         let (entity_type, entity_id) = match &request.task_id {
@@ -749,14 +796,17 @@ impl CompanyDb {
                 |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
             )
             .optional()?;
-        found
-            .map(|(id, external)| {
-                let external = serde_json::from_str(&external).map_err(|error| {
-                    StoreError::Conflict(format!("approval {id} holds an unreadable call: {error}"))
-                })?;
-                Ok((ApprovalId::from(id), external))
-            })
-            .transpose()
+        let Some((id, external)) = found else {
+            return Ok(None);
+        };
+        let id = ApprovalId::from(id);
+        if super::guard::refusal(&conn, &id, Some(run_id))?.is_some() {
+            return Ok(None);
+        }
+        let external = serde_json::from_str(&external).map_err(|error| {
+            StoreError::Conflict(format!("approval {id} holds an unreadable call: {error}"))
+        })?;
+        Ok(Some((id, external)))
     }
 
     /// The outside call this approval was raised for, as stored, whatever the approval's state.
@@ -782,7 +832,8 @@ impl CompanyDb {
     /// approved, not yet used, not expired, an outside call's, the given agent's, and asked in the
     /// conversation of `run`: the one step that spends an approval also proves whose it is. `true`
     /// when this caller spent it. Never "read, then write": two calls arriving together would both
-    /// read "unused".
+    /// read "unused". In work another bot asked for, everything the approval was given for is
+    /// checked once more in the same transaction (`guard.rs`).
     pub fn claim_external_approval(
         &self,
         id: &ApprovalId,
@@ -790,7 +841,14 @@ impl CompanyDb {
         run_id: &RunId,
     ) -> Result<bool> {
         let now = now_ms();
-        let changed = self.conn().execute(
+        let mut conn = self.conn();
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        match super::guard::refusal(&tx, id, Some(run_id)) {
+            Ok(None) => {}
+            Ok(Some(_)) | Err(StoreError::NotFound(_)) => return Ok(false),
+            Err(error) => return Err(error),
+        }
+        let changed = tx.execute(
             &format!(
                 "UPDATE approvals SET used_at = ?2, updated_at = ?2
                  WHERE id = ?1 AND status = 'approved' AND used_at IS NULL
@@ -805,15 +863,17 @@ impl CompanyDb {
                 run_id.as_str()
             ],
         )?;
+        tx.commit()?;
         Ok(changed == 1)
     }
 
     /// Whether this run may use or hear of an approval: it was asked in the run's conversation.
+    /// One for other work of that conversation gets words of its own (`approval_refusal`).
     pub fn approval_is_of_run(&self, id: &ApprovalId, run_id: &RunId) -> Result<bool> {
         Ok(self.conn().query_row(
             &format!(
                 "SELECT EXISTS (SELECT 1 FROM approvals WHERE id = ?1 AND {})",
-                same_conversation("approvals", "?2")
+                same_place("approvals", "?2")
             ),
             params![id.as_str(), run_id.as_str()],
             |row| row.get(0),
@@ -894,9 +954,30 @@ impl CompanyDb {
                 enum_str(&current.status)
             )));
         }
+        if current.kind == zerohead_core::ASK_BOT_KIND {
+            // Approve and Reject cannot say what is meant, so no screen decides it by accident.
+            return Err(StoreError::Invalid(
+                "Answer this one with Allow once, Always allow or No.".into(),
+            ));
+        }
         let mut status = decision.status();
         let mut reason = reason.map(str::to_owned);
         let mut effect = None;
+        // What was asked for in work of another bot is checked again now, whichever way the owner
+        // answered. A trigger that was set up already was checked before that.
+        let set_up = matches!(&automation, Some((_, Some(_))));
+        if status == ApprovalStatus::Approved
+            && !set_up
+            && let Some(words) = super::guard::refusal(&tx, id, None)?
+        {
+            status = ApprovalStatus::Rejected;
+            reason = Some(match reason.as_deref().map(str::trim) {
+                Some(own) if !own.is_empty() => {
+                    format!("Not approved: {words} The owner's reason: {own}")
+                }
+                _ => format!("Not approved: {words}"),
+            });
+        }
         if current.kind == zerohead_core::AUTOMATION_CHANGE_KIND {
             let (due, provision) = automation.ok_or_else(super::automation::needs_owner)?;
             match super::automation::settle(&tx, &current, status, due, provision, now)? {
@@ -1029,7 +1110,7 @@ impl CompanyDb {
                 |r| crate::db::get_id(r, "tracker_link_id"),
             )?;
             super::trackers::refresh_tracker_state(&tx, &link)?;
-        } else {
+        } else if !super::guard::is_over(&tx, id)? {
             super::tasks::insert_wakeup(
                 &tx,
                 &current.agent_id,
@@ -1164,6 +1245,9 @@ pub(super) fn retire_in(
             ],
         )?;
         super::inbox::close_approval_inbox(tx, &approval.id, now)?;
+        if approval.kind == zerohead_core::ASK_BOT_KIND {
+            super::asks::question_closed(tx, &approval.id, now)?;
+        }
         if approval.blocked_task
             && let Some(task_id) = &approval.task_id
         {
@@ -1252,6 +1336,18 @@ pub(super) fn approval_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<App
             Some(text) => Some(
                 serde_json::from_str(&text).map_err(|_| bad_value("delete_agent", "not JSON"))?,
             ),
+            None => None,
+        },
+        handoff: match row.get::<_, Option<String>>("handoff")? {
+            Some(text) => {
+                Some(serde_json::from_str(&text).map_err(|_| bad_value("handoff", "not JSON"))?)
+            }
+            None => None,
+        },
+        ask: match row.get::<_, Option<String>>("ask")? {
+            Some(text) => {
+                Some(serde_json::from_str(&text).map_err(|_| bad_value("ask", "not JSON"))?)
+            }
             None => None,
         },
         created_at: row.get("created_at")?,

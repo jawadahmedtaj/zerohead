@@ -1,7 +1,7 @@
 import { test, expect } from "@playwright/test";
 import { DatabaseSync } from "node:sqlite";
 import path from "node:path";
-import { APPEARANCES, VIEWPORTS, createAgent, rpc, saveViewport, setAppearance, watchPage } from "./helpers";
+import { APPEARANCES, VIEWPORTS, createAgent, rpc, saveViewport, setAppearance, watchPage, onlyCompany } from "./helpers";
 import { FAKE_AGENT_BIN, startZeroheadServer } from "./server";
 import { installLoopbackConnectCspSimulation } from "./connectCsp";
 
@@ -18,6 +18,7 @@ for (const vp of VIEWPORTS) {
         watch.setAllowedHost(new URL(server.baseUrl).host);
         const csp = await installLoopbackConnectCspSimulation(page, server.webDir, server.baseUrl);
         await page.goto(`${server.baseUrl}/pair#code=${server.pairingCode}`);
+        await onlyCompany(page);
         await page.getByLabel("Company name").fill("Northwind");
         await page.getByRole("button", { name: "Create company" }).click();
         await expect(page.getByRole("heading", { level: 1, name: "All quiet." })).toBeVisible();

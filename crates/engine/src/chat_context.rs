@@ -6,10 +6,10 @@
 
 use std::fmt::Write;
 
-use zerohead_core::{Agent, Approval, CompanyId, TaskComment, TaskStatus, now_ms};
+use zerohead_core::{Agent, Approval, CompanyId, HandoffReply, TaskComment, TaskStatus, now_ms};
 use zerohead_runner::{PromptPlatform, check_prompt_size};
 use zerohead_store::{
-    BotEntryKind, ChatForRun, ChatLine, ChatStart, CompanyDb, ContextSource, OpenWork,
+    AskLine, BotEntryKind, ChatForRun, ChatLine, ChatStart, CompanyDb, ContextSource, OpenWork,
     START_MAX_CHARS, SummaryKind, SummaryWork, ThreadStatus, ThreadView, WINDOW_CHARS,
 };
 
@@ -38,6 +38,16 @@ summary. Look up the exact words of this chat with chat_search.
 - You see which threads you have and what they do, never what is said in them. When the owner \
 asks what a thread found out, say that you do not read it, and that the owner can open it or \
 bring the answer over.
+- A reply here has ten minutes. When the owner asks for several things at once or for something \
+long, start a thread for each with start_thread, at most three in one reply, and end your reply. \
+Answer short questions yourself. The brief is all a thread knows, so write everything it needs \
+into it.
+- What a thread finds out reaches you only when the owner brings it over, unless he chose that it \
+always comes. Then you are given it and answer once. Do not wait or look for it, and do not \
+promise when it comes.
+- Look after your threads with thread_list, thread_send, thread_stop, thread_archive, \
+thread_restore and thread_rename when the owner asks for it. Call a thread by its number, such as \
+Thread 4: the owner sees its name there.
 ";
 
 const THREAD_NOTE: &str = "\
@@ -45,6 +55,9 @@ const THREAD_NOTE: &str = "\
 here, and they do not see this one. Look up older messages of this thread with chat_search.
 - From here your instructions, memory.md and the pages of memory change only when the owner agrees: \
 what you write there is shown as a suggestion.
+- A reply here has ten minutes. For longer work use start_work: it runs as a task of yours, and its \
+result comes back into this thread, where you then answer. The brief is all it knows. End your \
+reply after starting it and do not wait.
 - Keep what this thread should remember with memory_write and the path `thread.md`. It is added to \
 the notes of this thread, which only this thread reads.
 - A comment on a task outside this thread and a report to your manager wait for the owner, who sees \
@@ -53,8 +66,13 @@ the text first. After approval, send it with approval_run.
 
 /// What a run of a conversation says in its prompt besides the agent's own settings.
 pub(crate) struct Conversation<'a> {
+    pub answer_only: bool,
     pub agent: &'a Agent,
     pub read: &'a ChatForRun,
+    /// The last run of its start: it answers and starts nothing.
+    pub last_run: bool,
+    /// Threads the owner calls by a name the bot does not know.
+    pub named: &'a [i64],
     /// The introduction of a new bot. Empty in every other chat.
     pub about: &'a str,
     pub approvals: &'a [Approval],
@@ -69,6 +87,9 @@ pub(crate) struct Conversation<'a> {
     pub teams: &'a [TeamBrief],
     pub has_reports: bool,
     pub full_subagent_control: bool,
+    /// The bots it asked from this chat, and whether it can ask any now.
+    pub asks: &'a [AskLine],
+    pub can_ask: bool,
 }
 
 /// What gives way when a tool takes less, in this order.
@@ -100,26 +121,50 @@ fn when(at: i64) -> String {
     prompt::format_utc_timestamp(at)
 }
 
+fn agent_name(db: &CompanyDb, line: &ChatLine) -> Option<String> {
+    let agent = db.get_agent(line.agent.as_ref()?).ok()?;
+    Some(one_line(&agent.name))
+}
+
 /// Who said it, for the line above the words. A thread is named by its number only.
 fn speaker(db: &CompanyDb, line: &ChatLine) -> String {
     let at = when(line.entry.created_at);
     match line.entry.kind {
         BotEntryKind::Owner => format!("Owner ({at})"),
+        BotEntryKind::Brought if line.entry.run_id.is_some() => match line.source_number {
+            Some(number) => {
+                format!("The final answer of Thread {number}, which you started, as notes ({at})")
+            }
+            None => format!("The final answer of a thread you started, as notes ({at})"),
+        },
         BotEntryKind::Brought => match line.source_number {
             Some(number) => {
                 format!("The owner brought this over from Thread {number}, as notes ({at})")
             }
             None => format!("The owner brought this over from a thread, as notes ({at})"),
         },
-        BotEntryKind::Result => format!("Result of work from this chat ({at})"),
+        BotEntryKind::Result => match (line.reply, line.work_number) {
+            // Another bot's words, and never the owner's.
+            (Some(reply), number) => {
+                let name = agent_name(db, line).unwrap_or_else(|| "another bot".to_owned());
+                let what = if reply == HandoffReply::Advice {
+                    "Advice"
+                } else {
+                    "What came back"
+                };
+                let task = number.map_or_else(String::new, |number| format!(", task #{number}"));
+                format!("{what} from {name}, whom you asked{task} ({at})")
+            }
+            (None, Some(number)) => format!("Result of task #{number}, your own work ({at})"),
+            (None, None) => format!("Result of work from this chat ({at})"),
+        },
+        BotEntryKind::Failure => {
+            format!("You, in a reply that was stopped before it finished ({at})")
+        }
         BotEntryKind::Message if line.own => format!("You, from your main chat ({at})"),
         _ if line.own => format!("You ({at})"),
         _ => {
-            let name = line
-                .agent
-                .as_ref()
-                .and_then(|id| db.get_agent(id).ok())
-                .map_or_else(|| "Another agent".to_owned(), |agent| one_line(&agent.name));
+            let name = agent_name(db, line).unwrap_or_else(|| "Another agent".to_owned());
             format!("{name}, another agent ({at})")
         }
     }
@@ -150,8 +195,9 @@ fn as_data(db: &CompanyDb, lines: &[ChatLine], max_chars: usize) -> String {
         .join("\n\n")
 }
 
-fn thread_line(prompt: &mut String, thread: &ThreadView, wait: Option<&RunWait>) {
-    let state = match (thread.status, wait) {
+/// What a thread does or waits for, in fixed words.
+pub(crate) fn thread_state(thread: &ThreadView, wait: Option<&RunWait>) -> &'static str {
+    match (thread.status, wait) {
         (ThreadStatus::NotSent, _) => "not sent yet",
         (ThreadStatus::Working, _) => "working",
         (ThreadStatus::NeedsOwner, _) => "waits for the owner",
@@ -181,19 +227,18 @@ fn thread_line(prompt: &mut String, thread: &ThreadView, wait: Option<&RunWait>)
             RunWait::NextPass | RunWait::LaneBusy { .. } => "waits for its turn",
         },
         (ThreadStatus::Waiting, None) => "waits for its turn",
-    };
-    let name = thread
-        .name
-        .as_deref()
-        .map(|name| format!(" \"{}\"", one_line(name)))
-        .unwrap_or_default();
-    let cost = match (thread.cost_e7, thread.unpriced) {
-        (0, true) => ", cost unknown".to_owned(),
+    }
+}
+
+/// What a thread cost so far. Empty when nothing ran.
+pub(crate) fn thread_cost(thread: &ThreadView) -> String {
+    match (thread.cost_e7, thread.unpriced) {
+        (0, true) => "unknown".to_owned(),
         // Nothing ran yet, or what ran reported nothing.
         (0, false) => String::new(),
-        (cost, false) if cost < 100_000 => ", under $0.01".to_owned(),
+        (cost, false) if cost < 100_000 => "under $0.01".to_owned(),
         (cost, unpriced) => format!(
-            ", ${:.2}{}",
+            "${:.2}{}",
             cost as f64 / 10_000_000.0,
             if unpriced {
                 " and some unknown cost"
@@ -201,10 +246,30 @@ fn thread_line(prompt: &mut String, thread: &ThreadView, wait: Option<&RunWait>)
                 ""
             }
         ),
+    }
+}
+
+fn thread_line(prompt: &mut String, thread: &ThreadView, wait: Option<&RunWait>) {
+    let state = thread_state(thread, wait);
+    let name = thread
+        .name
+        .as_deref()
+        .map(|name| format!(" \"{}\"", one_line(name)))
+        .unwrap_or_default();
+    let cost = thread_cost(thread);
+    let cost = match cost.as_str() {
+        "" => cost,
+        "unknown" => ", cost unknown".to_owned(),
+        cost => format!(", {cost}"),
+    };
+    let held = if thread.held {
+        ", its result waits for the owner"
+    } else {
+        ""
     };
     let _ = writeln!(
         prompt,
-        "- Thread {}{name}: {state}, last active {}{cost}",
+        "- Thread {}{name}: {state}{held}, last active {}{cost}",
         thread.number,
         when(thread.last_at)
     );
@@ -284,15 +349,24 @@ impl Conversation<'_> {
         } else {
             prompt::TWO_MEMORIES
         };
-        prompt::how_to_chat(&mut prompt, whose, more, agent.adapter != AdapterKind::Http);
-        if self.connectors {
-            prompt.push_str(prompt::CONNECTORS_NOTE);
-        }
-        if agent.browser_enabled {
-            prompt.push_str(prompt::MANAGED_BROWSER_NOTE);
+        if self.answer_only {
+            if !self.files.is_empty() {
+                prompt.push_str("\nRead only the attached files using message_file in the order shown, starting at 1.\n");
+            }
+            prompt.push_str("\nAnswer only. You can read your memory, allowed company memory and files sent with this message. Do not act, change anything or start work.\n");
+        } else {
+            prompt::how_to_chat(&mut prompt, whose, more, agent.adapter != AdapterKind::Http);
+            if self.connectors {
+                prompt.push_str(prompt::CONNECTORS_NOTE);
+            }
+            if agent.browser_enabled {
+                prompt.push_str(prompt::MANAGED_BROWSER_NOTE);
+            }
         }
         match self.memory {
-            Some(memory) if kept.memory => prompt::memory_section(&mut prompt, memory),
+            Some(memory) if kept.memory => {
+                prompt::chat_memory_section(&mut prompt, memory, self.answer_only)
+            }
             // The bot's own notes and the skill the owner asked for are no pages to choose from.
             Some(memory) => prompt::memory_section(
                 &mut prompt,
@@ -306,7 +380,12 @@ impl Conversation<'_> {
             None => {}
         }
         prompt::thread_notes_section(&mut prompt, self.notes);
-        if kept.lists {
+        if self.can_ask && !self.answer_only {
+            prompt.push_str(prompt::ASK_NOTE);
+        }
+        // What came back is among the messages.
+        prompt::asks_section(&mut prompt, self.asks, false);
+        if kept.lists && !self.answer_only {
             self.lists(&mut prompt);
         }
 
@@ -325,7 +404,9 @@ impl Conversation<'_> {
             let _ = write!(prompt, "\n## Earlier messages\n\n{OLDER_NOTICE}\n\n");
         }
         if read.left_out || kept.older < read.older.len() || !kept.summary {
-            prompt.push_str(if older.is_empty() {
+            prompt.push_str(if self.answer_only {
+                "\n(Earlier messages are left out.)\n"
+            } else if older.is_empty() {
                 "\n(Earlier messages are left out. Look them up with chat_search.)\n"
             } else {
                 "(Messages before these are left out. Look them up with chat_search.)\n\n"
@@ -341,7 +422,7 @@ impl Conversation<'_> {
         }
         prompt::task_attachments_section(&mut prompt, self.files);
         // The owner's own words: zerohead's part of the prompt, never inside a quote.
-        prompt::approval_section(&mut prompt, self.approvals);
+        prompt::chat_approval_section(&mut prompt, self.approvals, self.answer_only);
         self.inputs(&mut prompt, db);
         prompt
     }
@@ -420,6 +501,21 @@ impl Conversation<'_> {
             }
             let _ = write!(prompt, "\n{}\n", message(db, line, usize::MAX));
         }
+        if !self.named.is_empty() {
+            let threads: Vec<String> = self.named.iter().map(|n| format!("Thread {n}")).collect();
+            let _ = write!(
+                prompt,
+                "\nThe owner names {} here.\n",
+                threads.join(" and ")
+            );
+        }
+        if self.last_run {
+            prompt.push_str(
+                "\nThis is the last run for the owner's message. zerohead's tools are off in it, and \
+                 nothing new can be started from it. Tell the owner what came out and what is still \
+                 open.\n",
+            );
+        }
     }
 }
 
@@ -442,8 +538,12 @@ fn start_section(prompt: &mut String, db: &CompanyDb, start: &ChatStart) {
                      wrote it or changed it himself.",
                     until(*at)
                 ),
-                _ => format!(
+                ContextSource::Summary if at.is_some() => format!(
                     "The quoted text is a short summary of your main chat{}.",
+                    until(*at)
+                ),
+                _ => format!(
+                    "The quoted text is context from an earlier conversation{}.",
                     until(*at)
                 ),
             },
@@ -468,19 +568,34 @@ pub(crate) fn fits(adapter: AdapterKind, prompt: &str) -> bool {
 }
 
 /// What chooses the pages from memory: the owner's newest words, or what came in for this run.
-pub(crate) fn what_was_said(read: &ChatForRun) -> String {
+pub(crate) fn what_was_said(read: &ChatForRun) -> (String, String) {
     let words = |lines: &mut dyn Iterator<Item = &ChatLine>| {
         lines
             .map(|line| line.text.trim())
             .collect::<Vec<_>>()
             .join("\n")
     };
-    let mut said = words(&mut read.inputs.iter().rev());
-    if said.is_empty() {
-        let owner = |line: &&ChatLine| line.entry.kind == BotEntryKind::Owner;
-        said = words(&mut read.older.iter().rev().filter(owner).take(1));
-    }
-    truncate_chars(&said, QUERY_CHARS)
+    let owner =
+        |line: &&ChatLine| line.entry.kind == BotEntryKind::Owner && !line.text.trim().is_empty();
+    let newest = words(&mut read.inputs.iter().rev().filter(owner));
+    let recent = words(&mut read.older.iter().rev().filter(owner).take(3));
+    let first = if newest.is_empty() { &recent } else { &newest };
+    (
+        truncate_chars(first, QUERY_CHARS),
+        truncate_chars(&recent, QUERY_CHARS),
+    )
+}
+
+/// What the owner wrote for this run, to find the threads he names.
+pub(crate) fn owner_words(read: &ChatForRun) -> String {
+    let owner = |line: &&ChatLine| line.entry.kind == BotEntryKind::Owner;
+    let words: Vec<_> = read
+        .inputs
+        .iter()
+        .filter(owner)
+        .map(|l| l.text.as_str())
+        .collect();
+    words.join("\n")
 }
 
 /// The run's own messages as comments, for the `/` command the owner sent with one of them.
@@ -561,7 +676,7 @@ impl Engine {
         read: &ChatForRun,
     ) -> Result<Vec<(ThreadView, Option<RunWait>)>> {
         Ok(db
-            .thread_views(&read.chat.task_id, LISTED + 1)?
+            .thread_views(&read.chat.task_id, false, LISTED + 1)?
             .into_iter()
             .map(|thread| {
                 let wait = if thread.status == ThreadStatus::Waiting {

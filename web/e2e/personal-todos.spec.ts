@@ -1,5 +1,5 @@
 import { expect, test } from "@playwright/test";
-import { assertScreenLayout, rpc, watchPage } from "./helpers";
+import { assertScreenLayout, rpc, watchPage, onlyCompany } from "./helpers";
 import { FAKE_AGENT_BIN, startZeroheadServer } from "./server";
 
 for (const design of ["classic", "alpine"]) {
@@ -16,6 +16,7 @@ for (const design of ["classic", "alpine"]) {
           await page.emulateMedia({ colorScheme, reducedMotion: "reduce" });
           await page.addInitScript((value) => localStorage.setItem("zerohead.design", value), design);
           await page.goto(`${server.baseUrl}/pair#code=${server.pairingCode}`);
+          await onlyCompany(page);
           await page.getByLabel("Company name").fill("Studio");
           await page.getByRole("button", { name: "Create company" }).click();
           await expect(page.getByRole("heading", { name: "All quiet." })).toBeVisible();

@@ -191,7 +191,7 @@ fn arguments(
     if spec.policy == RunPolicy::Summary {
         return Ok(summary_arguments(spec, config));
     }
-    let effective_mode = if spec.policy == RunPolicy::AnswerOnly {
+    let effective_mode = if spec.policy.answer_only() {
         "plan"
     } else {
         permission_mode(config)?
@@ -216,17 +216,21 @@ fn arguments(
     if let Some(session) = &spec.resume_session {
         args.extend(["--resume".to_owned(), session.clone()]);
     }
-    if spec.policy == RunPolicy::AnswerOnly {
+    if spec.policy.answer_only() {
         // Nobody is there to allow the read-only memory tools of a connected company. The
         // owner's own allowed tools never apply here.
         if spec.mcp.is_some() {
-            let tools = crate::CHAT_MEMORY_TOOLS.map(|name| format!("mcp__zerohead__{name}"));
+            let tools = spec
+                .policy
+                .chat_tools()
+                .map(|name| format!("mcp__zerohead__{name}"))
+                .collect::<Vec<_>>();
             args.extend(["--allowedTools".to_owned(), tools.join(",")]);
         }
     } else if let Some(tools) = &config.allowed_tools {
         args.extend(["--allowedTools".to_owned(), tools.clone()]);
     }
-    if spec.policy == RunPolicy::AnswerOnly {
+    if spec.policy.answer_only() {
         let disallowed = match config.disallowed_tools.as_deref() {
             Some(existing) if existing == restricted::CLAUDE_ANSWER_ONLY_DISALLOWED_TOOLS => {
                 existing.to_owned()
@@ -249,7 +253,7 @@ fn arguments(
             path.to_string_lossy().into_owned(),
         ]);
     }
-    if spec.policy == RunPolicy::AnswerOnly {
+    if spec.policy.answer_only() {
         args.push("--strict-mcp-config".into());
     }
     Ok(args)
@@ -545,5 +549,12 @@ mod tests {
             "mcp__zerohead__memory_list,mcp__zerohead__memory_search,\
              mcp__zerohead__memory_read,mcp__zerohead__people_resolve"
         );
+        answer_only.policy = RunPolicy::BotAnswerOnly;
+        let bot = line(&answer_only, json!({"allowed_tools": "Bash"}));
+        assert_eq!(
+            bot[at + 1],
+            format!("{},mcp__zerohead__message_file", args[at + 1])
+        );
+        assert!(bot.contains(&"--strict-mcp-config".to_string()));
     }
 }

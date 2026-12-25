@@ -6,7 +6,7 @@
 use std::collections::HashMap;
 
 use rusqlite::{Connection, OptionalExtension, Row, params};
-use zerohead_core::{AgentId, RunId, SlashInvocation, TaskId, TaskStatus};
+use zerohead_core::{AgentId, HandoffReply, RunId, SlashInvocation, TaskId, TaskStatus};
 
 use super::attachments::{StoredAttachment, read_stored_attachment};
 use super::bot_chats::{BotChat, BotChatEntry, ContextSource, chat_in, entry_from_row};
@@ -30,6 +30,10 @@ pub struct ChatLine {
     pub own: bool,
     /// The number of the thread these words were brought over from.
     pub source_number: Option<i64>,
+    /// The number of the task a result is from.
+    pub work_number: Option<i64>,
+    /// Another bot was asked for this result, and what for.
+    pub reply: Option<HandoffReply>,
     /// The `/` command the owner sent it with.
     pub invocation: Option<SlashInvocation>,
 }
@@ -103,6 +107,11 @@ pub struct ThreadView {
     pub cost_e7: i64,
     /// Some of its runs have no price.
     pub unpriced: bool,
+    pub archived: bool,
+    /// Its run that is going.
+    pub running: Option<RunId>,
+    /// The bot waits until the owner brings its result over or dismisses it.
+    pub held: bool,
 }
 
 /// The kinds a model is given as things that were said.
@@ -117,9 +126,10 @@ fn said_sql(columns: &str) -> String {
          JOIN bot_chats c ON c.task_id = e.chat_task_id
          LEFT JOIN task_comments m ON e.ref_type = 'comment' AND m.id = e.ref_id
          LEFT JOIN runs r ON e.ref_type = 'run' AND r.id = e.ref_id
-         WHERE e.kind IN {SAID}
+         WHERE (e.kind IN {SAID} OR (e.kind = 'failure' AND r.status = 'cancelled'))
            AND (e.kind = 'owner' OR trim({WORDS}, ' ' || char(9, 10, 13)) <> '')
-           AND (e.low_trust = 0 OR (e.kind = 'reply' AND {AGENT} IS c.agent_id))
+           AND (e.low_trust = 0 OR e.kind = 'result'
+               OR (e.kind IN ('reply', 'message', 'failure') AND {AGENT} IS c.agent_id))
            AND NOT EXISTS (SELECT 1 FROM wake_causes w
                WHERE w.source_kind IN ('comment', 'report') AND w.source_id = m.id
                  AND (w.state = 'pending' OR EXISTS (SELECT 1 FROM run_causes rc
@@ -129,14 +139,27 @@ fn said_sql(columns: &str) -> String {
     )
 }
 
-const WORDS: &str = "coalesce(e.text, m.body, r.result_text, '')";
-const AGENT: &str = "coalesce(r.agent_id, iif(m.author LIKE 'agent:%', substr(m.author, 7), NULL))";
+/// Of another bot with low trust only that it has finished. Otherwise the bot that asked would wait
+/// for an answer that is there.
+const WORDS: &str = "iif(e.kind = 'result' AND e.low_trust AND r.agent_id IS NOT c.agent_id,
+    'It is done. The answer is not given to you, because that bot has low trust. The owner sees it in this chat.',
+    coalesce(e.text, m.body, r.result_text, ''))";
+/// A message a bot sent into its thread has only the run it was sent from.
+const AGENT: &str = "coalesce(r.agent_id, iif(m.author LIKE 'agent:%', substr(m.author, 7), NULL),
+    iif(e.kind = 'message', (SELECT agent_id FROM runs WHERE id = e.run_id), NULL))";
 
 fn line_columns() -> String {
     format!(
         "e.*, 0 AS starred, {WORDS} AS words, {AGENT} AS agent, c.agent_id AS bot,
          m.invocation_json AS invocation, (SELECT number FROM tasks WHERE id = e.source_chat_id)
-         AS source_number"
+         AS source_number,
+         iif(e.kind = 'result', (SELECT t.number FROM runs w JOIN tasks t ON t.id = w.task_id
+             WHERE w.id = e.run_id), NULL) AS work_number,
+         iif(e.kind = 'result', (SELECT a.reply FROM handoff_asks a WHERE a.id = CASE e.ref_type
+             WHEN 'run' THEN (SELECT h.id FROM handoffs h WHERE h.task_id = r.task_id
+                 AND h.kind = 'ask' AND h.state != 'replaced')
+             WHEN 'handoff' THEN substr(e.ref_id, 1, instr(e.ref_id, ':') - 1)
+             WHEN 'ask' THEN e.ref_id END), NULL) AS asked_reply"
     )
 }
 
@@ -148,6 +171,11 @@ fn line_from_row(row: &Row<'_>) -> rusqlite::Result<ChatLine> {
         own: agent.as_ref() == Some(&bot),
         text: row.get("words")?,
         source_number: row.get("source_number")?,
+        work_number: row.get("work_number")?,
+        reply: row
+            .get::<_, Option<String>>("asked_reply")?
+            .as_deref()
+            .and_then(zerohead_core::parse_enum),
         invocation: tasks::parse_invocation(row.get("invocation")?, "invocation")?,
         agent,
         entry,
@@ -292,6 +320,18 @@ fn start_of(conn: &Connection, chat: &BotChat) -> Result<Option<ChatStart>> {
             at,
         }));
     }
+    if chat.context_source == ContextSource::Summary
+        && chat.source.is_none()
+        && let Some(words) = super::chat_parity::reference(conn, &chat.task_id)?
+    {
+        let mut newest: Vec<_> = words.chars().rev().take(START_MAX_CHARS).collect();
+        newest.reverse();
+        return Ok(Some(ChatStart::Text {
+            source: ContextSource::Summary,
+            text: newest.into_iter().collect(),
+            at: None,
+        }));
+    }
     let (ContextSource::Summary, Some(place), Some(at)) = (chat.context_source, &chat.source, at)
     else {
         return Ok(None);
@@ -311,6 +351,64 @@ fn start_of(conn: &Connection, chat: &BotChat) -> Result<Option<ChatStart>> {
 }
 
 impl CompanyDb {
+    /// Mandatory input for a single message, before accepting it. The same renderer
+    /// will check the final prompt again at launch, including any other waiting input.
+    pub fn chat_draft(&self, send: &super::ChatSend<'_>) -> Result<ChatForRun> {
+        let conn = self.conn();
+        let chat = chat_in(&conn, send.chat)?;
+        let number = conn.query_row(
+            "SELECT number FROM tasks WHERE id=?",
+            [send.chat.as_str()],
+            |r| r.get(0),
+        )?;
+        let mut quoted = HashMap::new();
+        if let Some(seq) = send.reply_to_seq {
+            let one = Stretch {
+                chat: send.chat,
+                generation: send.generation,
+                after: seq.saturating_sub(1),
+                through: seq,
+                shared: false,
+            };
+            if let Some(line) = newest_lines(&conn, one, None, |_| true)?.pop() {
+                quoted.insert(seq, line);
+            }
+        }
+        let entry = super::BotChatEntry {
+            chat: send.chat.clone(),
+            seq: chat.last_seq + 1,
+            generation: send.generation,
+            kind: zerohead_core::BotEntryKind::Owner,
+            points_to: None,
+            text: None,
+            source_chat: None,
+            run_id: None,
+            reply_to_seq: send.reply_to_seq,
+            low_trust: false,
+            starred: false,
+            created_at: zerohead_core::now_ms(),
+        };
+        let line = ChatLine {
+            entry,
+            text: send.body.to_owned(),
+            agent: None,
+            own: false,
+            source_number: None,
+            work_number: None,
+            reply: None,
+            invocation: send.invocation.cloned(),
+        };
+        Ok(ChatForRun {
+            start: start_of(&conn, &chat)?,
+            chat,
+            number,
+            inputs: vec![line],
+            older: vec![],
+            left_out: false,
+            quoted,
+        })
+    }
+
     /// The conversation a run talks in, as it was when the run was admitted. An error means that
     /// the run cannot know what it may say, so it must not start.
     pub fn chat_for_run(&self, run: &RunId) -> Result<ChatForRun> {
@@ -395,14 +493,37 @@ impl CompanyDb {
     /// The files of a conversation that a run of it may know: those of its generation, and none
     /// that came with a message for a later run.
     pub fn chat_files_for_run(&self, run: &RunId) -> Result<Vec<StoredAttachment>> {
+        self.chat_files(Some(run), None)
+    }
+
+    /// An ordinary reply also sees earlier files from the same generation.
+    /// Answer only gets just the new uploads, still staged on the server.
+    pub fn chat_files_for_draft(&self, chat: &BotChat) -> Result<Vec<StoredAttachment>> {
+        if chat.answer_only {
+            return Ok(Vec::new());
+        }
+        self.chat_files(None, Some(&chat.task_id))
+    }
+
+    fn chat_files(
+        &self,
+        run: Option<&RunId>,
+        draft: Option<&TaskId>,
+    ) -> Result<Vec<StoredAttachment>> {
         let conn = self.conn();
         let mut statement = conn.prepare(
-            "SELECT a.* FROM runs own JOIN bot_chats c ON c.task_id = own.task_id
+            "WITH own AS (
+                SELECT id, task_id, answer_only, chat_through_seq FROM runs WHERE id=?1
+                UNION ALL SELECT NULL, ?2, 0, NULL WHERE ?1 IS NULL
+             )
+             SELECT a.* FROM own JOIN bot_chats c ON c.task_id = own.task_id
              JOIN attachments a ON a.task_id = c.task_id
              LEFT JOIN bot_chat_entries e ON e.chat_task_id = c.task_id
                  AND e.ref_type = 'comment' AND e.ref_id = a.comment_id
              LEFT JOIN runs r ON r.id = a.run_id
-             WHERE own.id = ?1 AND CASE
+             WHERE (NOT own.answer_only OR EXISTS (
+                 SELECT 1 FROM bot_chat_run_inputs i WHERE i.run_id = own.id
+                    AND i.chat_task_id = c.task_id AND i.seq = e.seq)) AND CASE
                  WHEN a.comment_id IS NOT NULL THEN e.generation = c.generation
                      AND e.seq <= coalesce(own.chat_through_seq, c.last_seq)
                  WHEN a.run_id IS NOT NULL
@@ -411,7 +532,10 @@ impl CompanyDb {
                      WHERE chat_task_id = c.task_id AND seq = c.context_from_seq), 0) END
              ORDER BY a.created_at, a.id",
         )?;
-        let files = statement.query_map([run.as_str()], read_stored_attachment)?;
+        let files = statement.query_map(
+            params![run.map(RunId::as_str), draft.map(TaskId::as_str)],
+            read_stored_attachment,
+        )?;
         Ok(files.collect::<rusqlite::Result<_>>()?)
     }
 
@@ -438,8 +562,14 @@ impl CompanyDb {
         Ok(work.collect::<rusqlite::Result<_>>()?)
     }
 
-    /// The newest threads under a main chat that are not archived, and what they do.
-    pub fn thread_views(&self, main: &TaskId, limit: usize) -> Result<Vec<ThreadView>> {
+    /// The newest threads under a main chat that are not archived, or those that are, and what
+    /// they do.
+    pub fn thread_views(
+        &self,
+        main: &TaskId,
+        archived: bool,
+        limit: usize,
+    ) -> Result<Vec<ThreadView>> {
         let conn = self.conn();
         // Its own talk, and everything that came from it.
         const ITS_RUNS: &str = "SELECT * FROM runs WHERE task_id = c.task_id
@@ -468,13 +598,18 @@ impl CompanyDb {
                   FROM ({ITS_RUNS})) AS cost_e7,
                  EXISTS (SELECT 1 FROM ({ITS_RUNS}) WHERE started_at IS NOT NULL
                      AND finished_at IS NOT NULL AND cost_e7 IS NULL
-                     AND estimated_cost_e7 IS NULL) AS unpriced
+                     AND estimated_cost_e7 IS NULL) AS unpriced,
+                 (SELECT id FROM ({ITS_RUNS}) WHERE status IN ('queued', 'running')
+                  ORDER BY id LIMIT 1) AS running,
+                 EXISTS (SELECT 1 FROM handoffs WHERE thread_id = c.task_id AND state = 'held')
+                     AS held
              FROM bot_chats c JOIN tasks t ON t.id = c.task_id
-             WHERE c.main_task_id = ?1 AND c.archived_at IS NULL AND c.deleted_at IS NULL
+             WHERE c.main_task_id = ?1 AND (c.archived_at IS NOT NULL) = ?3
+               AND c.deleted_at IS NULL
              ORDER BY last_at DESC, t.id DESC LIMIT ?2"
         ))?;
         let limit = i64::try_from(limit).unwrap_or(i64::MAX);
-        let threads = statement.query_map(params![main.as_str(), limit], |row| {
+        let threads = statement.query_map(params![main.as_str(), limit, archived], |row| {
             let state: String = row.get("state")?;
             Ok(ThreadView {
                 task_id: get_id(row, "task_id")?,
@@ -492,6 +627,9 @@ impl CompanyDb {
                 last_at: row.get("last_at")?,
                 cost_e7: row.get("cost_e7")?,
                 unpriced: row.get("unpriced")?,
+                archived,
+                running: get_opt_id(row, "running")?,
+                held: row.get("held")?,
             })
         })?;
         Ok(threads.collect::<rusqlite::Result<_>>()?)

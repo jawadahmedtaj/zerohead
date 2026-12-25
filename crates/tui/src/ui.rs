@@ -427,7 +427,7 @@ fn render_sidebar(
         )));
     }
     let more_label = if app.screen.is_more() {
-        format!("m More ({})", app.screen.label())
+        format!("m More ({})", app.screen_label(app.screen))
     } else {
         "m More".into()
     };
@@ -993,10 +993,23 @@ fn push_need_card(
             ]));
         }
         NeedItem::Approval { approval } => {
-            action_hint = "[a] Approve";
+            let asks_each_other = app.api_level >= crate::handoffs::HANDOFFS_API_LEVEL;
+            let wants = asks_each_other
+                .then(|| crate::handoffs::wants_to_ask(approval))
+                .flatten();
+            action_hint = if wants.is_some() {
+                "[a] Answer"
+            } else {
+                "[a] Approve"
+            };
             let tracker_req = crate::trackers::tracker_write_from_approval(approval);
             let where_text = if let Some(req) = &tracker_req {
                 format!("{} ", crate::trackers::tracker_write_summary(req))
+            } else if let Some(asked) = asks_each_other
+                .then(|| crate::handoffs::asked_line(approval, &name_of(&approval.agent_id)))
+                .flatten()
+            {
+                format!("{asked} ")
             } else if let Some(ext) = &approval.external {
                 format!("{} ", external_line(ext))
             } else if let Some(hire) = &approval.hire {
@@ -1025,7 +1038,13 @@ fn push_need_card(
             lines.push(Line::from(vec![
                 lead_first,
                 Span::styled(actor_label, strong),
-                Span::styled(format!(" asks: {}", as_sentence(&approval.title)), body),
+                Span::styled(
+                    wants.map_or_else(
+                        || format!(" asks: {}", as_sentence(&approval.title)),
+                        |wants| format!(" {wants}"),
+                    ),
+                    body,
+                ),
             ]));
             lines.push(Line::from(vec![
                 lead.clone(),
@@ -1446,8 +1465,12 @@ fn render_first_company_keybar(frame: &mut Frame, area: Rect, app: &AppState, pa
     } else {
         parts.push("Enter Create company");
     }
-    if app.api_level >= crate::standalone_chat::STANDALONE_CHAT_API_LEVEL {
-        parts.push("Ctrl-H Chat");
+    if app.shows_history() {
+        parts.push(if app.api_level >= zerohead_core::CHAT_PARITY_API_LEVEL {
+            "Ctrl-H Old chats"
+        } else {
+            "Ctrl-H Chat"
+        });
     }
     if app.api_level >= crate::skills::PERSONAL_SKILLS_API_LEVEL {
         parts.push("Ctrl-K Skills");
@@ -1630,6 +1653,7 @@ fn render_keybar(
 fn render_dialog(frame: &mut Frame, area: Rect, dialog: &Dialog, now_ms: i64, palette: &Palette) {
     match dialog {
         Dialog::Approve(d) => render_approve_dialog(frame, area, d, now_ms, palette),
+        Dialog::Ask(d) => crate::handoffs::render_ask(frame, d, palette),
         Dialog::AcknowledgeFault(d) => render_acknowledge_dialog(frame, area, d, palette),
         Dialog::Budget(d) => render_budget_dialog(frame, area, d, palette),
         Dialog::CreateTask(d) => render_task_create_dialog(frame, area, d, palette),
@@ -1729,9 +1753,45 @@ fn render_approve_dialog(
         )));
     }
 
+    if let Some(line) = dialog.asked_line.as_deref() {
+        push_text(
+            &mut body,
+            line,
+            padded.width,
+            Style::default().fg(palette.text_secondary),
+        );
+    }
+
     // An outside call shows the arguments it is bound to, and not `details`.
     // The summary is the same text the app shows: already redacted, not cut further.
-    if let Some(tracker_req) = crate::trackers::tracker_write_from_approval(&dialog.approval) {
+    if let Some(exact) = &dialog.exact {
+        // Every line is one row here, so the text can be read to its end whatever its length.
+        body = body
+            .iter()
+            .flat_map(|line| {
+                let text: String = line
+                    .spans
+                    .iter()
+                    .map(|span| span.content.as_ref())
+                    .collect();
+                let style = line
+                    .spans
+                    .first()
+                    .map_or(Style::default(), |span| span.style);
+                crate::memory_ui::wrap_plain(&text, usize::from(padded.width))
+                    .into_iter()
+                    .map(move |row| Line::from(Span::styled(row, style)))
+            })
+            .collect();
+        body.extend(exact.lines(
+            &dialog.approval,
+            &dialog.agent_name,
+            dialog.focus == ApproveFocus::Exact && !dialog.submitting,
+            usize::from(padded.width),
+            palette,
+        ));
+    } else if let Some(tracker_req) = crate::trackers::tracker_write_from_approval(&dialog.approval)
+    {
         for line in crate::trackers::tracker_write_lines_with_actor(
             &tracker_req,
             dialog.approval.status,
@@ -1839,10 +1899,15 @@ fn render_approve_dialog(
             dialog.agent_name
         )
     };
+    let once_only = if dialog.exact.is_some() {
+        Some("It allows this one time and nothing else.")
+    } else {
+        dialog.approval.external.as_ref().map(external_once_only)
+    };
     let mut pinned: Vec<Line<'static>> = Vec::new();
-    if let Some(external) = &dialog.approval.external {
+    if let Some(words) = once_only {
         pinned.push(Line::from(Span::styled(
-            external_once_only(external),
+            words,
             Style::default().fg(palette.text_muted),
         )));
     }
@@ -1886,8 +1951,14 @@ fn render_approve_dialog(
             Style::default().fg(palette.text_muted),
         )));
     } else {
-        body.push(Line::raw(""));
-        body.push(Line::from(vec![
+        // Under a long text the answer would be out of sight, so there it stays at the bottom.
+        let answer = if dialog.exact.is_some() {
+            &mut pinned
+        } else {
+            body.push(Line::raw(""));
+            &mut body
+        };
+        answer.push(Line::from(vec![
             Span::styled(
                 "Reason (optional)  ",
                 Style::default()
@@ -1903,7 +1974,7 @@ fn render_approve_dialog(
                 Style::default().fg(palette.text_muted),
             ),
         ]));
-        body.push(input_line(
+        answer.push(input_line(
             &dialog.reason,
             if is_tracker_write {
                 "Add an optional note"
@@ -1925,7 +1996,7 @@ fn render_approve_dialog(
         } else {
             "[  Reject]"
         };
-        body.push(Line::from(vec![
+        answer.push(Line::from(vec![
             Span::styled(
                 if dec_focused {
                     "▸ Decision: "
@@ -1999,9 +2070,12 @@ fn render_approve_dialog(
     }
 
     let mut pinned_rows = 0u16;
-    if let Some(external) = &dialog.approval.external {
-        pinned_rows =
-            pinned_rows.saturating_add(text_rows(external_once_only(external), padded.width));
+    if let Some(words) = once_only {
+        pinned_rows = pinned_rows.saturating_add(text_rows(words, padded.width));
+    }
+    if dialog.exact.is_some() && dialog.stale.is_none() {
+        // The reason, its field and the decision.
+        pinned_rows = pinned_rows.saturating_add(3);
     }
     if dialog.counted_decision_line().is_some() {
         pinned_rows = pinned_rows.saturating_add(1);
@@ -2026,13 +2100,32 @@ fn render_approve_dialog(
         .split(padded);
 
     let surface = Style::default().bg(palette.raised_bg);
-    frame.render_widget(
-        Paragraph::new(body)
-            .style(surface)
-            .wrap(Wrap { trim: false })
-            .scroll((dialog.body_scroll, 0)),
-        chunks[0],
-    );
+    if dialog.exact.is_some() {
+        let mut text = chunks[0];
+        if body.len() > usize::from(text.height) && text.height > 1 {
+            text.height -= 1;
+            let end = dialog.reading.top.saturating_add(usize::from(text.height)) >= body.len();
+            frame.render_widget(
+                Paragraph::new(if end {
+                    "PgUp goes back up."
+                } else {
+                    "There is more. PgDn shows it."
+                })
+                .style(surface.fg(palette.text_muted)),
+                Rect::new(text.x, text.y + text.height, text.width, 1),
+            );
+        }
+        let shown = dialog.reading.window(body, text.height);
+        frame.render_widget(Paragraph::new(shown).style(surface), text);
+    } else {
+        frame.render_widget(
+            Paragraph::new(body)
+                .style(surface)
+                .wrap(Wrap { trim: false })
+                .scroll((dialog.body_scroll, 0)),
+            chunks[0],
+        );
+    }
     frame.render_widget(
         Paragraph::new(pinned)
             .style(surface)
@@ -2566,7 +2659,11 @@ fn render_more_overlay(frame: &mut Frame, area: Rect, app: &AppState, palette: &
                     .bg(palette.raised_bg)
             };
             Line::from(Span::styled(
-                format!("{marker}{} {}", screen.shortcut(), screen.label()),
+                format!(
+                    "{marker}{} {}",
+                    screen.shortcut(),
+                    app.screen_label(*screen)
+                ),
                 style,
             ))
         })
@@ -2788,6 +2885,8 @@ mod tests {
             external: None,
             hire: None,
             delete: None,
+            handoff: None,
+            ask: None,
             created_at: 1_000,
             updated_at: 1_000,
         };
@@ -5431,6 +5530,7 @@ mod tests {
             preset: None,
             credential_set: true,
             composio: None,
+            sign_in: None,
             created_at: 1,
             updated_at: 1,
         }
@@ -7287,6 +7387,8 @@ mod tests {
             external: None,
             hire: None,
             delete: None,
+            handoff: None,
+            ask: None,
             created_at: NOW_2026 - 5_000,
             updated_at: NOW_2026 - 5_000,
         };

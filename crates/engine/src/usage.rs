@@ -180,6 +180,9 @@ impl Engine {
     /// Recomputes each adapter's latch from the latest windows. Returns one entry per transition,
     /// including a clear whose reset time has passed.
     pub(super) fn sync_usage_limits(&self, now: i64) -> Result<Vec<UsageTransition>> {
+        // From reading to writing. Otherwise the scheduler, which has just read a full window, puts
+        // back the limit that the owner clears meanwhile.
+        let _alone = lock(&self.inner.usage_sync);
         let windows = self.windows_with_unsaved()?;
         let states = self.inner.store.list_usage_limits()?;
         let mut by_adapter: HashMap<AdapterKind, Vec<UsageWindow>> = HashMap::new();

@@ -58,6 +58,8 @@ pub enum InboxItemKind {
     /// One agent's spend jumped far above its own recent daily average.
     SpendAnomaly,
     RunLimit,
+    /// An agent's `soul.md` or `memory.md` was changed outside zerohead, or the agent suggested a change.
+    BotFile,
 }
 
 impl InboxItemKind {
@@ -73,6 +75,7 @@ impl InboxItemKind {
                 | Self::TeamTask
                 | Self::SkillProposal
                 | Self::RunLimit
+                | Self::BotFile
         )
     }
 }
@@ -142,6 +145,9 @@ pub struct InboxItem {
     /// Memory proposal ID for `kind = "skill_proposal"` (`plan/33`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub proposal_id: Option<String>,
+    /// File path (`soul.md` or `memory.md`) for `kind = "bot_file"` (`plan/51` §6).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bot_file_path: Option<String>,
     /// When the owner opened the item (or its task/run).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub read_at: Option<i64>,
@@ -1193,6 +1199,8 @@ mod tests {
             InboxItemKind::Approval,
             InboxItemKind::TeamTask,
             InboxItemKind::SkillProposal,
+            InboxItemKind::RunLimit,
+            InboxItemKind::BotFile,
         ] {
             assert!(kind.needs_answer(), "{kind:?} should need an answer");
         }

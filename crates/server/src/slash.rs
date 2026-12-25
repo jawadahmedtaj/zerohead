@@ -1,7 +1,7 @@
 //! Resolve names against current server-side visibility on every invocation. A dispatch
 //! describes one requested action. It never starts a run or grants a caller new tools.
 mod controls;
-pub(crate) use controls::{ChatCommand, chat_command};
+pub(crate) use controls::{ChatCommand, chat_command, clear_notice, is_control, validate_model};
 
 use std::collections::HashSet;
 use std::path::Path;
@@ -29,6 +29,7 @@ use crate::skills::connector_statuses;
 use crate::standalone_chat::CompactionOutcome;
 
 struct Context {
+    bots: bool,
     surface: SlashSurface,
     company: Option<CompanyId>,
     agent: Option<Agent>,
@@ -82,10 +83,21 @@ impl Context {
         } else {
             None
         };
+        let bots = surface == SlashSurface::Assistants
+            && db
+                .as_ref()
+                .map(|db| db.bot_chats_on())
+                .transpose()?
+                .unwrap_or(false);
         let mut teams = TeamMemory::default();
         let agent = if let Some(id) = agent_id {
             let db = require_db()?;
-            let agent = db.get_agent(&id)?;
+            let agent = match &task {
+                Some(task) if bots && task.kind == zerohead_core::TaskKind::Chat => {
+                    state.engine.chat_agent(db, &task.id)?
+                }
+                _ => db.get_agent(&id)?,
+            };
             if agent.archived_at.is_some() || agent.deleted_at.is_some() {
                 return Err(RpcError::not_found("Agent unavailable.").into());
             }
@@ -101,6 +113,7 @@ impl Context {
             .or_else(|| agent.as_ref().map(|a| a.adapter))
             .or(p.adapter);
         Ok(Self {
+            bots,
             surface,
             company,
             agent,
@@ -127,7 +140,10 @@ impl Context {
                 .chars()
                 .any(|c| c.is_whitespace() || c.is_control())
             && (meta.surfaces.is_empty()
-                || meta.surfaces.iter().any(|s| s == "all" || s == &surface))
+                || meta
+                    .surfaces
+                    .iter()
+                    .any(|s| s == "all" || s == &surface || (self.bots && s == "chat")))
             && self.teams.reaches(&meta.path)
             && (meta.applies_to.is_all()
                 || self
@@ -327,7 +343,7 @@ impl Context {
     }
 
     fn candidates(&self, state: &AppState, wanted: Option<&str>) -> Outcome<Vec<Candidate>> {
-        let mut all: Vec<_> = controls::entries(self.surface)
+        let mut all: Vec<_> = controls::entries(self.surface, self.bots)
             .into_iter()
             .map(Candidate::new)
             .collect();
@@ -691,6 +707,9 @@ fn execute_inner(
     remote: bool,
     allow_controls: bool,
 ) -> Outcome<ExecuteStep> {
+    if p.surface == SlashSurface::Chat {
+        state.standalone_chat.require_writer()?;
+    }
     let ctx = Context::load(
         state,
         SlashCatalogParams {
@@ -725,7 +744,7 @@ fn execute_inner(
         });
     }
     let mut candidate = if reserved(name, p.surface) {
-        let control = controls::entries(p.surface)
+        let control = controls::entries(p.surface, ctx.bots)
             .into_iter()
             .find(|e| e.name == name)
             .ok_or_else(|| RpcError::invalid("This command is unavailable here."))?;

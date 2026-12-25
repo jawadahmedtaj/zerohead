@@ -470,6 +470,7 @@ async fn dismiss_waiting_card_answers_inbox_and_normal_answers_expire_it() {
 async fn standalone_chat_is_non_mutating_and_commits_answers_with_turns() {
     use std::os::unix::fs::PermissionsExt;
     let server = TestServer::start_unconnected().await;
+    server.server.enable_old_chat_for_test();
     let mut client = server.client().await;
     let company = client
         .ok("companies.create", json!({"name":"Context"}))
@@ -701,7 +702,7 @@ async fn apply_all_preserves_existing_connector_and_budget_rules() {
 #[tokio::test]
 async fn saved_views_are_scoped_bounded_and_transient() {
     const {
-        assert!(API_LEVEL == 74 && zerohead_core::LENSES_API_LEVEL == 66);
+        assert!(API_LEVEL == 78 && zerohead_core::LENSES_API_LEVEL == 66);
     }
     let server = TestServer::start().await;
     let mut client = server.client().await;

@@ -268,6 +268,7 @@ async function scenario(tmp: string, cleanups: Array<() => Promise<void>>): Prom
     await computerPage.goto("/");
     const firstCompany = computerPage.getByLabel("Company name");
     if (await firstCompany.waitFor({ timeout: 5_000 }).then(() => true, () => false)) {
+      await computerPage.getByRole("button", { name: "Only a company" }).click();
       await firstCompany.fill("Acme Robotics");
       await computerPage.getByRole("button", { name: "Create company" }).click();
     }

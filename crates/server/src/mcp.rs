@@ -44,7 +44,8 @@ use zerohead_store::{
 use crate::AppState;
 
 mod conversation;
-use conversation::{CHAT_SEARCH, Offer, THREAD_WORDS};
+use conversation::Offer;
+pub(crate) use conversation::THREAD_WORDS;
 
 /// The protocol revisions this endpoint speaks, newest first.
 const PROTOCOL_VERSIONS: [&str; 3] = ["2025-06-18", "2025-03-26", "2024-11-05"];
@@ -126,6 +127,15 @@ pub(crate) async fn handle(
         _ => {}
     }
     match method.as_str() {
+        "tools/list" if offer.answer_only => {
+            let tools: Vec<_> = TOOLS
+                .iter()
+                .chain(std::iter::once(&conversation::MESSAGE_FILE))
+                .filter(|t| offer.has(t.name))
+                .map(|t| described(t, false))
+                .collect();
+            success(id, json!({"tools":tools})).into_response()
+        }
         "tools/list" => {
             let store = state.store.clone();
             let company_id = context.company_id.clone();
@@ -144,9 +154,7 @@ pub(crate) async fn handle(
             .unwrap_or((false, false));
             // zerohead's own tools first, then what the agent was granted on connectors.
             let mut tools = tool_list(gated, browser_enabled);
-            if offer.chat_search {
-                tools.push(described(&CHAT_SEARCH, gated));
-            }
+            tools.extend(offer.chat_tools().map(|tool| described(tool, gated)));
             tools.extend(crate::connectors::agent_tools(&state, &context).await);
             success(id, json!({"tools": tools})).into_response()
         }
@@ -154,6 +162,38 @@ pub(crate) async fn handle(
             let Some(name) = params["name"].as_str().map(str::to_owned) else {
                 return failure(id, INVALID_PARAMS, "no tool name").into_response();
             };
+            if !offer.has(&name) {
+                return failure(id, INVALID_PARAMS, &format!("unknown tool `{name}`"))
+                    .into_response();
+            }
+            if name == conversation::MESSAGE_FILE.name {
+                // Never accept a path, attachment id, or company id from the model.
+                let args = &params["arguments"];
+                let file = args["number"]
+                    .as_u64()
+                    .and_then(|n| usize::try_from(n).ok())
+                    .and_then(|n| n.checked_sub(1))
+                    .and_then(|n| offer.message_files.get(n));
+                let Some(file) = file else {
+                    return success(
+                        id,
+                        tool_result(Err("Choose a file on this message.".into())),
+                    )
+                    .into_response();
+                };
+                let params = zerohead_core::AttachmentsReadParams {
+                    company_id: Some(context.company_id.clone()),
+                    chat_id: None,
+                    attachment_id: file.clone(),
+                    offset: args["offset"].as_u64(),
+                    limit: Some(48 * 1024),
+                };
+                let outcome = crate::attachments::rpc_read(&state, params)
+                    .await
+                    .map(|data| data.to_string())
+                    .map_err(|_| "Cannot read this file.".to_owned());
+                return success(id, tool_result(outcome)).into_response();
+            }
             // The reserved space `x_` is the connectors'. Whatever happens to such a call, the
             // agent gets a tool result, never a protocol error that tells it what exists.
             if zerohead_connectors::is_connector_tool(&name) {
@@ -207,7 +247,7 @@ pub(crate) async fn handle(
                 let result = call_async_trigger_tool(state, context, name, arguments).await;
                 return success(id, result).into_response();
             }
-            if !TOOL_NAMES.contains(&name.as_str()) || !offer.has(&name) {
+            if !TOOL_NAMES.contains(&name.as_str()) {
                 let message = format!("unknown tool `{name}`");
                 return failure(id, INVALID_PARAMS, &message).into_response();
             }
@@ -955,7 +995,7 @@ const FULL_SUBAGENT_TOOLS: [Tool; 11] = [
 ];
 
 /// The names of every zerohead tool, the gated ones after the fixed ones.
-const TOOL_NAMES: [&str; 62] = [
+const TOOL_NAMES: [&str; 72] = [
     "task_get",
     "task_list_mine",
     "task_list_below",
@@ -1018,6 +1058,16 @@ const TOOL_NAMES: [&str; 62] = [
     "run_cancel",
     "skill_list",
     "chat_search",
+    "start_thread",
+    "start_work",
+    "ask_bot",
+    "bot_directory",
+    "thread_list",
+    "thread_send",
+    "thread_stop",
+    "thread_archive",
+    "thread_restore",
+    "thread_rename",
 ];
 
 /// Governed native managed browser tools (`plan/49`, API level 62). Exposed only when
@@ -1297,6 +1347,16 @@ fn call_tool(state: &AppState, context: &RunContext, name: &str, arguments: Valu
         "run_cancel" => parse(arguments).and_then(|args| caller.run_cancel(args)),
         "skill_list" => parse(arguments).and_then(|args| caller.skill_list(args)),
         "chat_search" => parse(arguments).and_then(|args| caller.chat_search(args)),
+        "start_thread" => parse(arguments).and_then(|args| caller.start_thread(args)),
+        "start_work" => parse(arguments).and_then(|args| caller.start_work(args)),
+        "ask_bot" => parse(arguments).and_then(|args| caller.ask_bot(args)),
+        "bot_directory" => parse(arguments).and_then(|args| caller.bot_directory(args)),
+        "thread_list" => parse(arguments).and_then(|args| caller.thread_list(args)),
+        "thread_send" => parse(arguments).and_then(|args| caller.thread_send(args)),
+        "thread_stop" | "thread_archive" | "thread_restore" => {
+            parse(arguments).and_then(|args| caller.thread_control(name, args))
+        }
+        "thread_rename" => parse(arguments).and_then(|args| caller.thread_rename(args)),
         "approval_run" => parse(arguments)
             .and_then(|args: ApprovalRun| caller.run_thread_words(&args.approval_id)),
         _ => Err(format!("unknown tool `{name}`")),
@@ -5125,6 +5185,19 @@ async fn async_trigger_types(
     Ok(json!({"types": result.types}).to_string())
 }
 
+/// Who asked for the work of this run, when another bot did. What changes something outside then
+/// waits for the owner.
+fn asked_work(
+    state: &AppState,
+    context: &RunContext,
+) -> Result<Option<zerohead_store::AskedWork>, String> {
+    state
+        .store
+        .company(&context.company_id)
+        .and_then(|db| db.asked_work_of_run(&context.run_id))
+        .map_err(|error| error.to_string())
+}
+
 fn ask_automation(
     state: &AppState,
     context: &RunContext,
@@ -5276,6 +5349,8 @@ async fn async_trigger_update(
         && p.per_day.is_none()
         && p.resume.is_none();
     if !toggle
+        // Switching it off is a change at the app too.
+        || asked_work(state, context)?.is_some()
         || (p.paused == Some(false)
             && !state
                 .store
@@ -5322,6 +5397,13 @@ async fn async_trigger_delete(
     })
     .await
     .map_err(|_| "internal error".to_owned())??;
+    if asked_work(state, context)?.is_some() {
+        return Err(
+            "Another bot asked for this work, so you cannot remove a trigger. Ask to pause it with \
+             trigger_update, or tell the owner."
+                .into(),
+        );
+    }
 
     let actor = Actor::Agent(context.agent_id.clone());
     crate::triggers::delete(

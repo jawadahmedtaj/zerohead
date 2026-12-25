@@ -2,28 +2,19 @@ import { Handshake } from "lucide-react";
 import { useEffect, useId, useRef, useState } from "react";
 import { ConfirmSheet } from "../../components/ConfirmSheet";
 import { Button, Card, InlineAlert } from "../../components/ui";
+import { useConfigureHandoffs, useHandoffSettings, useRevokeHandoffPair } from "../../api/handoffs";
+import { useKnownAgents } from "../../api/hooks";
+import { useApi } from "../../api/provider";
+import { hasHandoffs } from "../../api/serverInfo";
+import { isApiError, type HandoffMode, type HandoffPair, type HandoffSettings } from "../../api/types";
 import { formatErrorMessage } from "../../lib/errors";
+import { agentDisplayName } from "../../lib/team";
 import "./handoffs-card.css";
 
-/** Who an agent may ask without the owner's yes. */
-export type HandoffMode = "off" | "team" | "company";
-
-/** One agent that may always ask one other, in this direction. */
-export interface HandoffPair {
-  from_id: string;
-  to_id: string;
-}
-
-/** `handoffs.settings` of plan 51's contract. */
-export interface HandoffSettings {
-  mode: HandoffMode;
-  paused: boolean;
-  pairs: readonly HandoffPair[];
-  revision: number;
-}
+export type { HandoffMode, HandoffPair, HandoffSettings };
 
 export interface HandoffsCardProps {
-  settings: HandoffSettings | "loading" | "failed";
+  settings: Omit<HandoffSettings, "held"> | "loading" | "failed";
   onRetry?: () => void;
   /** An agent's name, also of an archived one ("Bo, archived"). */
   nameOf: (agentId: string) => string;
@@ -121,6 +112,7 @@ export function HandoffsCard({ settings, onRetry, nameOf, held = 0, onMode, onPa
                 <input
                   type="radio"
                   name={`${id}-mode`}
+                  aria-labelledby={`${id}-${option.mode}-name`}
                   aria-describedby={`${id}-${option.mode}`}
                   checked={mode === option.mode}
                   aria-disabled={busy !== null || undefined}
@@ -131,15 +123,15 @@ export function HandoffsCard({ settings, onRetry, nameOf, held = 0, onMode, onPa
                   }}
                 />
                 <span>
-                  <span className="handoffs-name">{option.label}</span>
+                  <span id={`${id}-${option.mode}-name`} className="handoffs-name">{option.label}</span>
                   <span id={`${id}-${option.mode}`} className="handoffs-small">{option.detail}</span>
                 </span>
               </label>
             ))}
           </div>
           <p className="handoffs-small">
-            You are always asked before work goes to your own script or web service, and for an agent that works
-            on its own. Whatever you choose, an outside action through zerohead in such work waits for your
+            You are always asked before work goes to your own script or web service, when an agent with low trust
+            asks, and for an agent that works on its own. Whatever you choose, an outside action through zerohead in such work waits for your
             approval.
           </p>
 
@@ -206,3 +198,41 @@ export function HandoffsCard({ settings, onRetry, nameOf, held = 0, onMode, onPa
 
 const heldWords = (held: number) =>
   held === 0 ? "Its results wait until you resume." : held === 1 ? "1 result waits for you to resume." : `${held} results wait for you to resume.`;
+
+/** Somebody changed it meanwhile. What is on the screen is new then, and nothing was sent. */
+const saved = (work: Promise<unknown>) =>
+  work.catch((error: unknown) => {
+    if (isApiError(error) && error.code === "conflict") {
+      throw new Error("This was changed on another device. You see it as it is now. Choose again if you still want to.");
+    }
+    throw error;
+  });
+
+/** The card with the company's own setting, from API level 78. */
+export function CompanyHandoffsCard() {
+  const { activeCompanyId, connection } = useApi();
+  const supported = hasHandoffs(connection.server);
+  const query = useHandoffSettings(activeCompanyId);
+  const known = useKnownAgents(supported ? activeCompanyId : null).data;
+  const configure = useConfigureHandoffs();
+  const revoke = useRevokeHandoffPair();
+  if (!supported || !activeCompanyId) return null;
+  const { data } = query;
+  const company_id = activeCompanyId;
+  // Every change says which state it was chosen from.
+  const from = () => ({ company_id, expected_revision: data?.revision ?? 0 });
+  return (
+    <HandoffsCard
+      settings={data ?? (query.isError ? "failed" : "loading")}
+      held={data?.held}
+      onRetry={() => void query.refetch()}
+      nameOf={(id) => {
+        const agent = known?.find((one) => one.id === id);
+        return agent ? agentDisplayName(agent) : "An agent";
+      }}
+      onMode={(mode) => saved(configure.mutateAsync({ ...from(), mode }))}
+      onPaused={(paused) => saved(configure.mutateAsync({ ...from(), paused }))}
+      onRemove={(pair) => saved(revoke.mutateAsync({ ...from(), from_id: pair.from_id, to_id: pair.to_id }))}
+    />
+  );
+}

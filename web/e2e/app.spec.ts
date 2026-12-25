@@ -16,6 +16,7 @@ import {
   fillProjectFolder,
   openSection,
   createAgent,
+  onlyCompany,
 } from "./helpers";
 
 const LOCAL_SCREENSHOT_DIR = path.join(WEB_DIR, "e2e", "screenshots");
@@ -195,7 +196,7 @@ for (const vp of VIEWPORTS) {
 
       // 1. Open /pair#code=… and verify auto-pairing strips the code and lands on FirstCompanyPage
       await page.goto(`${server.baseUrl}/pair#code=${server.pairingCode}`);
-      await expect(page.getByText("Create your first company")).toBeVisible();
+      await expect(page.getByLabel("Company name")).toBeVisible();
       expect(page.url()).not.toContain(server.pairingCode);
 
       // Verify manifest, theme-color metas & icons load with 200
@@ -256,6 +257,7 @@ for (const vp of VIEWPORTS) {
       expect(swRegistered).toBe(true);
 
       // 2. Create the first company
+      await onlyCompany(page);
       await page.getByLabel("Company name").fill("Acme Robotics");
       await page.getByRole("button", { name: "Create company" }).click();
       await expect(page.getByRole("heading", { level: 1, name: "All quiet." })).toBeVisible();
@@ -565,7 +567,7 @@ for (const vp of VIEWPORTS) {
 
       // Pair and create company + project
       await page.goto(`${server.baseUrl}/pair#code=${server.pairingCode}`);
-      await expect(page.getByText("Create your first company")).toBeVisible();
+      await onlyCompany(page);
       await page.getByLabel("Company name").fill("Memory Labs");
       await page.getByRole("button", { name: "Create company" }).click();
       await expect(page.getByRole("heading", { level: 1, name: "All quiet." })).toBeVisible();

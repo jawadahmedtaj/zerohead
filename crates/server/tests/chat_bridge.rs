@@ -59,6 +59,19 @@ impl TelegramStandin {
                     |axum::extract::Path((token, method)): axum::extract::Path<(String, String)>,
                      State(st): State<Arc<Mutex<TgState>>>,
                      Json(body): Json<Value>| async move {
+                        if method == "getUpdates" {
+                            // As Telegram does, it answers when there is news. An empty answer at
+                            // once makes a loop that uses up every port Windows has.
+                            for _ in 0..100 {
+                                {
+                                    let g = st.lock().unwrap();
+                                    if token != g.expected_token || !g.updates.is_empty() {
+                                        break;
+                                    }
+                                }
+                                tokio::time::sleep(Duration::from_millis(10)).await;
+                            }
+                        }
                         let mut g = st.lock().unwrap();
                         if token != g.expected_token {
                             return Json(json!({ "ok": false, "description": "Unauthorized" }));
@@ -180,17 +193,30 @@ impl Drop for TelegramStandin {
     }
 }
 
-async fn wait_for<F>(mut cond: F)
+#[track_caller]
+fn wait_for<F>(cond: F) -> impl Future<Output = ()>
 where
     F: FnMut() -> bool,
 {
-    for _ in 0..100 {
+    let caller = std::panic::Location::caller();
+    wait_for_at(cond, caller)
+}
+
+async fn wait_for_at<F>(mut cond: F, caller: &'static std::panic::Location<'static>)
+where
+    F: FnMut() -> bool,
+{
+    // Long enough for a busy computer. It returns as soon as the condition is met.
+    for _ in 0..600 {
         if cond() {
             return;
         }
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
-    panic!("condition was not met in time");
+    panic!(
+        "condition was not met in time, asked at line {}",
+        caller.line()
+    );
 }
 
 fn hmac_sha256_hex(secret: &str, body: &[u8]) -> String {
@@ -2023,7 +2049,10 @@ impl VoiceApiStandin {
                 "/v1/audio/transcriptions",
                 post(
                     |State((expected, transcript, seen)): State<VoiceStandinState>,
-                     headers: HeaderMap| async move {
+                     headers: HeaderMap,
+                     // Read, as a real service does. Windows cuts a connection that is closed
+                     // with an upload unread, and the answer is lost.
+                     _audio: axum::body::Bytes| async move {
                         let auth = headers
                             .get("authorization")
                             .and_then(|v| v.to_str().ok())
@@ -2117,21 +2146,20 @@ fn extract_note_path(text: &str) -> String {
 }
 
 async fn wait_for_reply_text(standin: &TelegramStandin, reply_to_message_id: i64) -> String {
-    wait_for(|| {
-        standin
+    for _ in 0..600 {
+        let reply = standin
             .sent()
-            .iter()
-            .any(|m| m["reply_parameters"]["message_id"].as_i64() == Some(reply_to_message_id))
-    })
-    .await;
-    standin
-        .sent()
-        .into_iter()
-        .find(|m| m["reply_parameters"]["message_id"].as_i64() == Some(reply_to_message_id))
-        .unwrap()["text"]
-        .as_str()
-        .unwrap()
-        .to_owned()
+            .into_iter()
+            .find(|m| m["reply_parameters"]["message_id"].as_i64() == Some(reply_to_message_id));
+        if let Some(reply) = reply {
+            return reply["text"].as_str().unwrap().to_owned();
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    panic!(
+        "no reply to message {reply_to_message_id}. Sent: {:#?}",
+        standin.sent()
+    );
 }
 
 #[tokio::test]
@@ -2734,17 +2762,179 @@ async fn telegram_voice_falls_back_to_legacy_chat_bridge_voice_config() {
         }
     }));
     wait_for(|| standin.sent().len() > sent_before).await;
+    let reply = standin.sent()[sent_before]["text"].clone();
     assert!(
-        standin.sent()[sent_before]["text"]
-            .as_str()
-            .unwrap()
-            .starts_with("Saved note: notes/")
+        reply.as_str().unwrap().starts_with("Saved note: notes/"),
+        "{reply}"
     );
     assert_eq!(
         voice_api.seen_auth.lock().unwrap().as_deref(),
         Some(format!("Bearer {legacy_key}").as_str())
     );
 
+    server.stop().await;
+}
+
+/// What goes outside in work another bot asked for is read in zerohead (`plan/51` §5). A message
+/// shows only its start.
+#[tokio::test]
+async fn an_outside_action_another_bot_asked_for_is_not_answered_from_a_message() {
+    let token = "777:HANDOFF-TOKEN";
+    let standin = TelegramStandin::start(token).await;
+    let server = TestServer::start().await;
+    server.server.point_telegram_at(&standin.url, 1);
+    let mut client = server.client().await;
+    let acme = client.ok("companies.create", json!({"name": "Acme"})).await;
+    let acme = CompanyId::from(acme["company"]["id"].as_str().unwrap());
+    let db = server.server.store().company(&acme).unwrap();
+    let mut agents = Vec::new();
+    for name in ["Ada", "Bo"] {
+        let made = json!({"company_id": acme, "name": name, "title": "Helper",
+                          "adapter": "claude_code", "paused": true});
+        let made = client.ok("agents.create", made).await;
+        agents.push(zerohead_core::AgentId::from(
+            made["agent"]["id"].as_str().unwrap(),
+        ));
+    }
+    let (ada, bo) = (&agents[0], &agents[1]);
+    let bridge = json!({"platform": "telegram", "bot_token": token,
+        "config": {"enabled": true, "default_company_id": acme, "default_agent_id": ada,
+                   "confirm_approvals": true}});
+    client.ok("chat.configure", bridge).await;
+    pair_telegram(&mut client, &standin, 1).await;
+
+    let task = json!({"company_id": acme, "title": "Tell them", "assignee_agent_id": bo});
+    let task = client.ok("tasks.create", task).await["task"]["id"].clone();
+    let task = zerohead_core::TaskId::from(task.as_str().unwrap());
+    let asking = server.seed_run(&db, ada, None, None).await;
+    common::insert_ask(
+        server.dir.path(),
+        acme.as_str(),
+        "h1",
+        asking.id.as_str(),
+        task.as_str(),
+    );
+    let run = server.seed_run(&db, bo, Some(&task), None).await;
+    let (approval, _) = db
+        .request_external_approval(
+            &ApprovalRequest {
+                kind: "external_action".into(),
+                title: "Send the letter".into(),
+                details: "Bo wants to send it.".into(),
+                agent_id: bo.clone(),
+                task_id: Some(task),
+                run_id: run.id,
+                actor: Actor::Agent(bo.clone()).to_string(),
+            },
+            &zerohead_store::ExternalRequest {
+                source_note_path: None,
+                agent_id: bo.to_string(),
+                connector_id: "__browser__".into(),
+                connector_name: "Browser".into(),
+                tool: "browser_press".into(),
+                exposed_name: "browser_press".into(),
+                arguments: json!({"key": "Enter"}),
+                arguments_digest: "d".into(),
+                arguments_summary: "key: Enter".into(),
+            },
+        )
+        .unwrap();
+    for item in db.list_inbox_items(false, now_ms()).unwrap().items {
+        let item = Box::new(item);
+        let engine = server.server.engine();
+        engine.publish(&acme, Event::InboxUpdated { item });
+    }
+    let shown = || {
+        let mut sent = standin.sent().into_iter();
+        sent.find(|m| m["text"].as_str().unwrap_or("").contains("Send the letter"))
+    };
+    wait_for(|| shown().is_some()).await;
+    let shown = shown().unwrap();
+    let text = shown["text"].as_str().unwrap();
+    assert!(text.contains("Review this change in zerohead"), "{text}");
+    assert!(!text.contains("APPROVE"), "{text}");
+
+    let id = approval.id.as_str();
+    let code = id.chars().filter(char::is_ascii_alphanumeric).rev().take(4);
+    let code = code.collect::<String>().to_ascii_uppercase();
+    standin.push_update(json!({
+        "update_id": 2,
+        "message": {
+            "message_id": 30,
+            "chat": { "id": 4242, "type": "private" },
+            "from": { "id": 777, "username": "alice" },
+            "reply_to_message": { "message_id": shown["_message_id"] },
+            "text": format!("APPROVE {code}")
+        }
+    }));
+    let reply = wait_for_reply_text(&standin, 30).await;
+    assert!(reply.contains("Review this change in zerohead"), "{reply}");
+    let status = db.get_approval(&approval.id).unwrap().status;
+    assert_eq!(status, ApprovalStatus::Pending);
+    server.stop().await;
+}
+
+/// Whether one bot may ask another has three answers and a whole brief to read, so a message only
+/// points to zerohead (`plan/51` §5).
+#[tokio::test]
+async fn whether_a_bot_may_ask_another_is_not_answered_from_a_message() {
+    let token = "777:ASK-TOKEN";
+    let standin = TelegramStandin::start(token).await;
+    let server = TestServer::start().await;
+    server.server.point_telegram_at(&standin.url, 1);
+    let mut client = server.client().await;
+    let acme = client.ok("companies.create", json!({"name": "Acme"})).await;
+    let acme = CompanyId::from(acme["company"]["id"].as_str().unwrap());
+    let db = server.server.store().company(&acme).unwrap();
+    let mut agents = Vec::new();
+    for name in ["Ada", "Dee"] {
+        let made = json!({"company_id": acme, "name": name, "title": "Helper",
+                          "adapter": "claude_code", "paused": true});
+        let made = client.ok("agents.create", made).await;
+        agents.push(zerohead_core::AgentId::from(
+            made["agent"]["id"].as_str().unwrap(),
+        ));
+    }
+    let bridge = json!({"platform": "telegram", "bot_token": token,
+        "config": {"enabled": true, "default_company_id": acme, "default_agent_id": agents[0],
+                   "confirm_approvals": true}});
+    client.ok("chat.configure", bridge).await;
+    pair_telegram(&mut client, &standin, 1).await;
+    let task = json!({"company_id": acme, "title": "Launch", "assignee_agent_id": agents[0]});
+    let task = client.ok("tasks.create", task).await["task"]["id"].clone();
+    let task = zerohead_core::TaskId::from(task.as_str().unwrap());
+    let run = server.seed_run(&db, &agents[0], Some(&task), None).await;
+    db.ask_bot(
+        &run.id,
+        &zerohead_store::NewAsk {
+            bot: &agents[1],
+            brief: "Look it up",
+            done_when: None,
+            reply: zerohead_core::HandoffReply::Result,
+            files: &[],
+        },
+    )
+    .unwrap()
+    .unwrap();
+    for item in db.list_inbox_items(false, now_ms()).unwrap().items {
+        let item = Box::new(item);
+        let engine = server.server.engine();
+        engine.publish(&acme, Event::InboxUpdated { item });
+    }
+    let shown = || {
+        let mut sent = standin.sent().into_iter();
+        sent.find(|m| {
+            m["text"]
+                .as_str()
+                .unwrap_or("")
+                .contains("wants to ask Dee")
+        })
+    };
+    wait_for(|| shown().is_some()).await;
+    let shown = shown().unwrap();
+    let text = shown["text"].as_str().unwrap();
+    assert!(text.contains("Review this change in zerohead"), "{text}");
+    assert!(!shown.to_string().contains("callback_data"), "{shown}");
     server.stop().await;
 }
 

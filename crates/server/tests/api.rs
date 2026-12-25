@@ -443,12 +443,55 @@ async fn expired_wrong_and_malformed_pairing_requests_are_refused() {
     server.stop().await;
 }
 
+/// A program that is just starting has a copy of every open file for a moment, so closing the lock
+/// does not give it back at once.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stopped_server_gives_its_data_folder_back_while_programs_start() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let first = TestServer::start_unconnected().await;
+    let folder = first.dir;
+    first.server.shutdown().await;
+    let stop = std::sync::Arc::new(AtomicBool::new(false));
+    let starting: Vec<_> = (0..8)
+        .map(|_| {
+            let stop = stop.clone();
+            std::thread::spawn(move || {
+                while !stop.load(Ordering::Relaxed) {
+                    let _ = std::process::Command::new("true").current_dir("/").status();
+                }
+            })
+        })
+        .collect();
+    let mut held = 0;
+    for _ in 0..10 {
+        let home = folder.path().join("data");
+        let next = TestServer::start_unconnected_with(|config| config.home = home.clone()).await;
+        let lock = std::fs::File::open(home.join("server.lock")).unwrap();
+        assert!(lock.try_lock().is_err(), "a running server keeps it");
+        next.server.shutdown().await;
+        held += usize::from(lock.try_lock().is_err());
+    }
+    stop.store(true, Ordering::Relaxed);
+    for thread in starting {
+        thread.join().unwrap();
+    }
+    assert_eq!(held, 0, "still held after the stop");
+}
+
 // The socket
 
 #[tokio::test]
 async fn the_first_request_must_be_auth_login() {
     let server = TestServer::start().await;
     let token = server.pair("Laptop").await;
+    // The slow part first: a socket has ten seconds to log in.
+    let mut other = server.client().await;
+    let company =
+        other.ok("companies.create", json!({"name": "Acme"})).await["company"]["id"].clone();
+    other
+        .ok("events.subscribe", json!({"company_id": company}))
+        .await;
     let mut client = server.connect().await;
 
     for method in [
@@ -475,8 +518,9 @@ async fn the_first_request_must_be_auth_login() {
     );
 
     // Nothing is pushed to a socket that has not logged in.
-    let mut other = server.client().await;
-    other.ok("companies.create", json!({"name": "Acme"})).await;
+    let rename = json!({"company_id": company, "name": "Apex"});
+    other.ok("companies.update", rename).await;
+    other.event_named("company.updated").await;
     assert!(client.no_event_within(Duration::from_millis(200)).await);
 
     client.ok("auth.login", json!({"token": token})).await;
@@ -622,7 +666,7 @@ async fn every_method_in_the_design_is_implemented() {
             }
         }
     }
-    assert_eq!(METHODS.len(), 259);
+    assert_eq!(METHODS.len(), 280);
     server.stop().await;
 }
 

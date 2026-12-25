@@ -257,12 +257,12 @@ fn arguments(spec: &RunSpec, config: &Config, agent_dir: &Path) -> Vec<String> {
     if let Some(thinking) = config.effort.as_deref().or(config.thinking.as_deref()) {
         args.extend(["--thinking".to_owned(), thinking.to_owned()]);
     }
-    if spec.policy != RunPolicy::AnswerOnly
+    if !spec.policy.answer_only()
         && let Some(tools) = &config.tools
     {
         args.extend(["--tools".to_owned(), tools.clone()]);
     }
-    if spec.policy == RunPolicy::AnswerOnly {
+    if spec.policy.answer_only() {
         let excluded = match config.exclude_tools.as_deref() {
             Some(existing) if existing == restricted::PI_ANSWER_ONLY_EXCLUDED_TOOLS => {
                 existing.to_owned()
@@ -285,7 +285,7 @@ fn arguments(spec: &RunSpec, config: &Config, agent_dir: &Path) -> Vec<String> {
         "--agent-dir".to_owned(),
         agent_dir.to_string_lossy().into_owned(),
     ]);
-    if spec.policy == RunPolicy::AnswerOnly {
+    if spec.policy.answer_only() {
         args.extend(["--no-builtin-tools".into(), "--no-approve".into()]);
     }
     if spec.mcp.is_none() {

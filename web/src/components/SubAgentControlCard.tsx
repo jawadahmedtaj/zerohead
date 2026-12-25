@@ -57,7 +57,7 @@ export function SubAgentControlCard() {
       </label>
       <p className="text-xs text-[var(--text-muted)]">
         {on
-          ? "On: trusted managing agents can inspect subordinates, reparent or move teams, adjust fallback and workspace settings, manage connector grants, set subordinate or team budgets, run or cancel runs, and list skills. Hiring and deleting still follow your Hiring settings. Agents on their own and low-trust agents never get them."
+          ? "On: trusted managing agents can inspect subordinates, reparent or move teams, adjust fallback and workspace settings, manage connector grants, set subordinate or team budgets, start or stop runs, and list skills. Hiring and deleting still follow your Hiring settings. Agents on their own and low-trust agents never get them."
           : "Off: managing agents get the narrow tools only. Hiring and deleting still follow your Hiring settings. Turn an agent's own line on for an exception."}
       </p>
       {overrideCount > 0 ? (

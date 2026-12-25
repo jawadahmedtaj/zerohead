@@ -23,6 +23,12 @@ export interface HookHeaders {
   webhook_id: string | null;
   webhook_timestamp: string | null;
   webhook_signature: string | null;
+  /**
+   * What the service itself received, when it is not a webhook: the answer of an app's sign-in
+   * page (PROTOCOL.md §14.3). Only the service sets it, so nobody who may post to a hook address
+   * can pass a body off as one. Left out for a webhook.
+   */
+  kind?: "app_sign_in";
 }
 
 const suite = new CipherSuite({

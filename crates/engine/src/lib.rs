@@ -12,7 +12,12 @@ mod bot_chats;
 pub mod bot_files;
 mod budgets;
 mod chat_context;
+mod chat_options;
+pub mod chat_stream;
+mod chat_work;
+pub use chat_work::{ThreadLine, WorkRequest};
 pub mod fallback;
+mod handoffs;
 mod harness;
 pub mod hiring;
 pub mod managers;
@@ -198,6 +203,7 @@ pub struct RunContext {
 }
 
 struct ActiveRun {
+    reply: Option<chat_stream::Reply>,
     context: RunContext,
     /// The bearer token of the run's tool endpoint.
     token: String,
@@ -211,6 +217,9 @@ struct ActiveRun {
     /// Its launch began, and ends it if anything goes wrong. A run without one was left behind by
     /// a pass that broke off.
     launching: bool,
+    /// What it does now, and when a card was last told.
+    step: zerohead_core::WorkStep,
+    step_told: i64,
 }
 
 #[derive(Clone)]
@@ -266,6 +275,8 @@ struct Inner {
     /// Exhausted windows that could not be stored. They hold their adapter until their reset
     /// time, a newer stored observation, or `usage.clear`. A restart forgets them.
     unsaved_windows: Mutex<HashMap<(AdapterKind, String), UsageWindow>>,
+    /// Held while the usage limits are worked out from the windows, by one at a time.
+    usage_sync: Mutex<()>,
     /// Ids that zerohead's own Composio calls returned in the last minutes, per company, for the
     /// triggers' loop check (`triggers.rs`). Kept in memory only.
     own_actions: Mutex<HashMap<CompanyId, Vec<(i64, String)>>>,
@@ -316,6 +327,7 @@ impl Engine {
                 spend_faults: Mutex::default(),
                 announced_faults: Mutex::default(),
                 unsaved_windows: Mutex::default(),
+                usage_sync: Mutex::default(),
                 own_actions: Mutex::default(),
                 project_git_locks: Mutex::default(),
                 last_worktree_sweep_ms: Mutex::new(0),

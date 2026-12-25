@@ -47,6 +47,8 @@ pub struct Seen {
 pub struct Tricks {
     /// Never answer requests with this method.
     pub hang_on: Option<&'static str>,
+    /// Answer requests with this method as it is now, but only after this many milliseconds.
+    pub slow_on: Option<(&'static str, u64)>,
     /// Answer requests with this method with something that is not JSON.
     pub garbage_on: Option<&'static str>,
     /// Answer requests with this method with JSON that is not the protocol.
@@ -140,6 +142,11 @@ impl Standin {
     /// A cheap, `Send` view of what the server has heard, for code that waits on it.
     pub fn handle(&self) -> Heard {
         Heard(self.shared.clone())
+    }
+
+    /// Answers one request that arrived at another address (`app_standin`).
+    pub async fn answer(&self, headers: HeaderMap, body: Bytes) -> Response {
+        handle(State(self.shared.clone()), headers, body).await
     }
 
     pub fn trick(&self, change: impl FnOnce(&mut Tricks)) {
@@ -257,6 +264,13 @@ pub fn tool(name: &str, description: &str) -> Value {
     })
 }
 
+/// A tool that says of itself whether it only reads.
+pub fn hinted(name: &str, reads: bool) -> Value {
+    let mut tool = tool(name, "Says what it does.");
+    tool["annotations"] = json!({"readOnlyHint": reads});
+    tool
+}
+
 pub fn default_tools() -> Vec<Value> {
     [
         ("echo", "Returns its arguments."),
@@ -321,6 +335,18 @@ async fn other(
 }
 
 async fn handle(State(shared): State<Arc<Shared>>, headers: HeaderMap, body: Bytes) -> Response {
+    let slow = shared.tricks.lock().unwrap().slow_on;
+    let method = serde_json::from_slice::<Value>(&body).unwrap_or(Value::Null)["method"].clone();
+    let response = handled(State(shared), headers, body).await;
+    if let Some((on, ms)) = slow
+        && method == on
+    {
+        tokio::time::sleep(Duration::from_millis(ms)).await;
+    }
+    response
+}
+
+async fn handled(State(shared): State<Arc<Shared>>, headers: HeaderMap, body: Bytes) -> Response {
     let message: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
     let method = message["method"].as_str().unwrap_or("").to_owned();
     let id = message["id"].clone();

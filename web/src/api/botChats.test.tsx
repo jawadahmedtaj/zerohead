@@ -1,7 +1,7 @@
 import { act, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { ADA, COMPANY, renderInShell } from "../test/harness";
-import { joinPages, mergeEntries, newChatKey, useBotChat, useBotChats, useSetChatModel } from "./botChats";
+import { ADA, COMPANY, NEVER_ANSWERED, renderInShell } from "../test/harness";
+import { joinPages, mergeEntries, newChatKey, useBotChat, useBotChats, useLiveReply, useSetChatModel } from "./botChats";
 import { BOT_CHATS_API_LEVEL } from "./serverInfo";
 import type { BotConversation, BotEntriesPage, BotEntry, BotRow } from "./types";
 
@@ -79,22 +79,26 @@ function Probe() {
 }
 
 async function show(serverApiLevel: number) {
-  const state = { unread: 0, last: 1, model: "sonnet" };
+  const state = { unread: 0, last: 1, model: "sonnet", others: [] as string[], lost: false };
   const rows = () =>
     [
-      { agent_id: ADA.id, name: "Ada", unread: state.unread },
-      { agent_id: "bo", name: "Bo", unread: 0 },
-    ] as BotRow[];
+      { agent_id: ADA.id, name: "Ada", unread: state.unread, threads: [] },
+      { agent_id: "bo", name: "Bo", unread: 0, threads: [] },
+      ...state.others.map((name) => ({ agent_id: name, name, unread: 0, threads: [] })),
+    ] as unknown as BotRow[];
   const shown = await renderInShell({
     entry: "/probe",
     routes: [{ path: "probe", element: <Probe /> }],
     serverApiLevel,
     handlers: {
-      "bot_chats.list": (p) => ({
-        ready: true,
-        revision: state.last,
-        bots: rows().filter((bot) => !p.agent_ids || (p.agent_ids as string[]).includes(bot.agent_id)),
-      }),
+      "bot_chats.list": (p) =>
+        state.lost
+          ? NEVER_ANSWERED
+          : {
+              ready: true,
+              revision: state.last,
+              bots: rows().filter((bot) => !p.agent_ids || (p.agent_ids as string[]).includes(bot.agent_id)),
+            },
       "bot_chats.entries": () =>
         page(Array.from({ length: state.last }, (_, i) => i + 1), state.last, {
           chat: chat({ model: { model: state.model, model_from: "bot", effort_from: "bot" } }),
@@ -133,6 +137,30 @@ describe("the hooks", () => {
     expect(asked("bot_chats.entries")).toHaveLength(before.entries + 1);
   });
 
+  it("keep a bot whose request was cut short by the next change", async () => {
+    const { emit, state } = await show(BOT_CHATS_API_LEVEL);
+    await screen.findByText("bots Ada 0, Bo 0");
+    for (const id of ["Cy", "Dot"]) {
+      state.lost = id === "Cy";
+      state.others.push(id);
+      await emit("agent.created", { agent: { ...ADA, id, name: id } });
+    }
+    await screen.findByText("bots Ada 0, Bo 0, Cy 0, Dot 0");
+  });
+
+  it("ask once for the whole list when an answer is older than what is there", async () => {
+    const { asked, emit, state } = await show(BOT_CHATS_API_LEVEL);
+    await screen.findByText("bots Ada 0, Bo 0");
+    const before = asked("bot_chats.list").length;
+    // As after a restart of a computer whose clock was set back.
+    state.last = 0;
+    state.unread = 1;
+    await emit("agent.updated", { agent: ADA });
+    await screen.findByText("bots Ada 1, Bo 0");
+    const since = asked("bot_chats.list").slice(before).map((call) => call.params.agent_ids);
+    expect(since).toEqual([[ADA.id], undefined]);
+  });
+
   it("show the chosen model, and the bot's own when the bot changes", async () => {
     const { emit, state } = await show(BOT_CHATS_API_LEVEL);
     await screen.findByText("model sonnet");
@@ -142,4 +170,32 @@ describe("the hooks", () => {
     await emit("agent.updated", { agent: { ...ADA, adapter: "codex" } });
     await waitFor(() => expect(screen.getByText("model gpt-5")).toBeInTheDocument());
   });
+});
+
+function LiveProbe() {
+  return <p>{useLiveReply(COMPANY.id, "main", "run")}</p>;
+}
+
+it("resumes live text by byte offset, ignoring duplicate and other-chat pieces", async () => {
+  const offsets: number[] = [];
+  const { emit } = await renderInShell({
+    entry: "/probe",
+    routes: [{ path: "probe", element: <LiveProbe /> }],
+    serverApiLevel: 77,
+    handlers: {
+      "bot_chats.live": ({ offset }) => {
+        offsets.push(offset as number);
+        return offset ? { seq: 6, text: "abc", more: false } : { seq: 3, text: "雪", more: false };
+      },
+    },
+  });
+  await screen.findByText("雪");
+  const delta = { task_id: "main", run_id: "run", seq: 6, text: "c" };
+  await emit("bot_chat.delta", { ...delta, task_id: "other" });
+  await emit("bot_chat.delta", delta);
+  await screen.findByText("雪abc");
+  await emit("bot_chat.delta", delta);
+  await emit("bot_chat.delta", { ...delta, seq: 7, text: "!" });
+  await screen.findByText("雪abc!");
+  expect(offsets).toEqual([0, 3]);
 });

@@ -2,28 +2,33 @@
 //! what the owner does there. The store decides, the engine announces, and this puts the answers
 //! together. Every answer fits a frame of zerohead Connect.
 
+use std::collections::HashMap;
+
 use serde::Serialize;
 use zerohead_core::rpc::Empty;
 use zerohead_core::{
     Attachment, BotChatParams, BotChatResult, BotChatsArchiveParams, BotChatsArchiveResult,
     BotChatsArchivedParams, BotChatsArchivedResult, BotChatsAskSummaryParams, BotChatsBringParams,
-    BotChatsBringResult, BotChatsContentParams, BotChatsContentResult, BotChatsCreateThreadParams,
-    BotChatsEntriesParams, BotChatsListParams, BotChatsListResult, BotChatsOpenParams,
+    BotChatsBringResult, BotChatsContentParams, BotChatsContentResult,
+    BotChatsContinueAsWorkParams, BotChatsCreateThreadParams, BotChatsEntriesParams,
+    BotChatsListParams, BotChatsListResult, BotChatsLookingParams, BotChatsOpenParams,
     BotChatsOpenResult, BotChatsReadParams, BotChatsReadResult, BotChatsRenameParams,
-    BotChatsResultsParams, BotChatsResultsResult, BotChatsRetryParams, BotChatsSearchParams,
-    BotChatsSearchResult, BotChatsSendParams, BotChatsSendResult, BotChatsSetModelParams,
-    BotChatsSetStartParams, BotChatsSettingsParams, BotChatsStarParams, BotChatsStarResult,
-    BotChatsStartFreshParams, BotChatsStartFreshResult, BotChatsStopResult, BotChatsTakeBackParams,
-    BotChatsTakeBackResult, BotConversation, BotDoing, BotEntriesPage, BotEntry, BotFacts,
-    BotResult, BotRow, BotSearchHit, BotStart, BotState, BotThread, BotWait, CHAT_ANSWER_BYTES,
-    CHAT_PAGE_ENTRIES, CHAT_PAGE_MAX_ENTRIES, ChatClosed, CompanyId, ContextSource, Event,
-    InboxItem, RpcError, SlashSurface, SummaryKind, TaskComment, TaskId, TaskStatus, ThreadFacts,
-    ThreadFrom, ThreadState,
+    BotChatsResultsParams, BotChatsResultsResult, BotChatsRetryParams, BotChatsRetryWorkParams,
+    BotChatsSearchParams, BotChatsSearchResult, BotChatsSendParams, BotChatsSendResult,
+    BotChatsSetModelParams, BotChatsSetStartParams, BotChatsSettingsParams, BotChatsStarParams,
+    BotChatsStarResult, BotChatsStartFreshParams, BotChatsStartFreshResult, BotChatsStopResult,
+    BotChatsTakeBackParams, BotChatsTakeBackResult, BotChatsWorkParams, BotConversation, BotDoing,
+    BotEntriesPage, BotEntry, BotFacts, BotResult, BotRow, BotSearchHit, BotSourceChat, BotStart,
+    BotState, BotThread, BotWait, BotWork, CHAT_ANSWER_BYTES, CHAT_PAGE_ENTRIES,
+    CHAT_PAGE_MAX_ENTRIES, ChatClosed, CompanyId, ContextSource, DeviceId, Event, InboxItem,
+    RpcError, RunStatus, SlashSurface, SummaryKind, TaskComment, TaskId, TaskStatus, ThreadFacts,
+    ThreadFrom, ThreadState, ThreadsReturn, now_ms,
 };
 use zerohead_engine::agent_config::mask_approval;
 use zerohead_store::{
-    BotChatHit, BotPatch, BotView, ChatCursor, ChatSearch, ChatSend, ChatView, CompanyDb,
-    EntryView, NewThread, SentToChat, StoredAttachment, ThreadStart, TitleSource,
+    AskView, BotChatHit, BotPatch, BotView, ChatCursor, ChatSearch, ChatSend, ChatView, CompanyDb,
+    EntryView, NewThread, SentToChat, StoredAttachment, ThreadStart, TitleSource, WorkEnd,
+    WorkView,
 };
 
 use crate::AppState;
@@ -48,7 +53,10 @@ fn size(value: &impl Serialize) -> usize {
 }
 
 /// Until chats are on in a company nothing here can be used. Its other screens work as before.
-fn ready(state: &AppState, company_id: &CompanyId) -> Outcome<std::sync::Arc<CompanyDb>> {
+pub(crate) fn ready(
+    state: &AppState,
+    company_id: &CompanyId,
+) -> Outcome<std::sync::Arc<CompanyDb>> {
     let db = state.store.company(company_id)?;
     if !db.bot_chats_on()? {
         return Err(RpcError::conflict(
@@ -59,7 +67,11 @@ fn ready(state: &AppState, company_id: &CompanyId) -> Outcome<std::sync::Arc<Com
     Ok(db)
 }
 
-fn wait_of(state: &AppState, company: &CompanyId, place: Option<&TaskId>) -> Option<BotWait> {
+pub(crate) fn wait_of(
+    state: &AppState,
+    company: &CompanyId,
+    place: Option<&TaskId>,
+) -> Option<BotWait> {
     let place = place?;
     // Not being able to tell is an answer of its own. It must not look like nothing waits.
     state
@@ -71,19 +83,100 @@ fn wait_of(state: &AppState, company: &CompanyId, place: Option<&TaskId>) -> Opt
         })
 }
 
+/// How work ended, as the end of a run. Work that never ran has no run to say it.
+fn as_run(ended: WorkEnd) -> RunStatus {
+    match ended {
+        WorkEnd::Done => RunStatus::Succeeded,
+        WorkEnd::Failed => RunStatus::Failed,
+        WorkEnd::Stopped => RunStatus::Cancelled,
+    }
+}
+
+/// One line of a card about work. `thread` is the thread it has, as it is now.
+fn work_row(
+    state: &AppState,
+    db: &CompanyDb,
+    company: &CompanyId,
+    line: WorkView,
+    thread: Option<ChatView>,
+) -> BotWork {
+    let last = match line.ended {
+        Some(ended) => Some(as_run(ended)),
+        None => line.last.as_ref().map(|(_, status)| *status),
+    };
+    let (work_state, wait, run_id, cost_e7, unpriced) = match &thread {
+        Some(thread) => {
+            let wait = wait_of(state, company, thread.waits_in.as_ref());
+            (
+                state_of(thread, wait.as_ref()),
+                wait,
+                thread.running.first().cloned(),
+                thread.cost_e7,
+                thread.unpriced,
+            )
+        }
+        None => {
+            let place = line.task.as_ref().filter(|_| line.waits).map(|t| &t.id);
+            let wait = wait_of(state, company, place);
+            let facts = ThreadFacts {
+                asks: line.asks,
+                running: line.running.is_some(),
+                waits: line.waits,
+                wait: wait.as_ref(),
+                last,
+                written: true,
+            };
+            let now = ThreadState::of(facts);
+            (now, wait, line.running, line.cost_e7, line.unpriced)
+        }
+    };
+    let failed = line
+        .last
+        .filter(|_| work_state == ThreadState::Failed)
+        .and_then(|(run, _)| db.chat_run_view(&run).ok());
+    BotWork {
+        id: line.id,
+        task: line.task,
+        archived: thread
+            .as_ref()
+            .is_some_and(|thread| thread.chat.archived_at.is_some()),
+        thread: thread.map(|thread| BotSourceChat {
+            task_id: thread.chat.task_id,
+            number: thread.number,
+            title: thread.title,
+            is_main: false,
+        }),
+        state: work_state,
+        step: run_id
+            .as_ref()
+            .and_then(|run| state.engine.step_of_run(run)),
+        run_id,
+        wait,
+        held: line.held,
+        answer: line.answer,
+        can_retry: line.can_retry,
+        failed,
+        cost_e7,
+        unpriced,
+    }
+}
+
 fn state_of(view: &ChatView, wait: Option<&BotWait>) -> ThreadState {
+    let work_end = view.work.as_ref().and_then(|work| work.ended).map(as_run);
     ThreadState::of(ThreadFacts {
         asks: !view.asks.is_empty(),
         running: !view.running.is_empty(),
         waits: view.waits_in.is_some(),
         wait,
-        last: view.last,
+        last: view.last.or(work_end),
         written: view.written,
     })
 }
 
-fn thread_row(state: &AppState, company: &CompanyId, view: ChatView) -> BotThread {
+fn thread_row(state: &AppState, db: &CompanyDb, company: &CompanyId, view: ChatView) -> BotThread {
     let wait = wait_of(state, company, view.waits_in.as_ref());
+    let work = view.work.clone();
+    let work = work.map(|work| Box::new(work_row(state, db, company, work, None)));
     BotThread {
         state: state_of(&view, wait.as_ref()),
         wait,
@@ -101,10 +194,17 @@ fn thread_row(state: &AppState, company: &CompanyId, view: ChatView) -> BotThrea
         cost_e7: view.cost_e7,
         unpriced: view.unpriced,
         brought: view.brought,
+        work,
     }
 }
 
-fn bot_row(state: &AppState, company: &CompanyId, fault: bool, view: BotView) -> BotRow {
+fn bot_row(
+    state: &AppState,
+    db: &CompanyDb,
+    company: &CompanyId,
+    fault: bool,
+    view: BotView,
+) -> BotRow {
     let wait = wait_of(state, company, view.waits_in.as_ref());
     let facts = BotFacts {
         archived: view.closed == Some(ChatClosed::Archived),
@@ -153,7 +253,7 @@ fn bot_row(state: &AppState, company: &CompanyId, fault: bool, view: BotView) ->
         threads: view
             .threads
             .into_iter()
-            .map(|thread| thread_row(state, company, thread))
+            .map(|thread| thread_row(state, db, company, thread))
             .collect(),
         more_threads: 0,
         archived_threads: view.archived_threads,
@@ -170,7 +270,7 @@ fn rows(
     Ok(db
         .bot_views(only)?
         .into_iter()
-        .map(|view| bot_row(state, company, fault, view))
+        .map(|view| bot_row(state, db, company, fault, view))
         .collect())
 }
 
@@ -274,6 +374,8 @@ fn conversation(
         })
     };
     Ok(BotConversation {
+        adapter_override: chat.adapter_override,
+        answer_only: chat.answer_only,
         state: state_of(&view, wait.as_ref()),
         wait,
         reply: match &view.reply {
@@ -286,6 +388,12 @@ fn conversation(
             None
         },
         summary: db.chat_summary_view(&chat.task_id, SummaryKind::Older)?,
+        returns_by_itself: view.work.is_some()
+            && db.bot(&chat.agent_id)?.threads_return == ThreadsReturn::Always,
+        work: view
+            .work
+            .clone()
+            .map(|work| Box::new(work_row(state, db, company, work, None))),
         start,
         closed,
         model: state.engine.chat_model(company, &chat.task_id)?,
@@ -318,7 +426,7 @@ fn result(
 }
 
 /// Only an app on the computer itself is told where a file is.
-fn file(
+pub(crate) fn file(
     state: &AppState,
     company: &CompanyId,
     stored: StoredAttachment,
@@ -331,8 +439,31 @@ fn file(
     )
 }
 
-fn entry(state: &AppState, company: &CompanyId, view: EntryView, remote: bool) -> BotEntry {
+fn entry(
+    state: &AppState,
+    db: &CompanyDb,
+    company: &CompanyId,
+    view: EntryView,
+    remote: bool,
+) -> BotEntry {
     let mut entry = view.entry;
+    entry.work = view
+        .work
+        .into_iter()
+        .map(|(line, thread)| {
+            // In the thread itself the card is about the task it was started for.
+            let thread = thread.filter(|thread| thread.chat.task_id != entry.task_id);
+            work_row(state, db, company, line, thread)
+        })
+        .collect();
+    entry.handoff = entry.handoff.map(|ask| {
+        let waits = view.asked_waits;
+        Box::new(crate::handoffs::asked(
+            state,
+            company,
+            AskView { ask: *ask, waits },
+        ))
+    });
     entry.approval = entry
         .approval
         .map(|approval| Box::new(mask_approval(*approval)));
@@ -379,7 +510,7 @@ pub(crate) fn archived_threads(
     let mut threads: Vec<BotThread> = db
         .archived_chat_views(&p.agent_id)?
         .into_iter()
-        .map(|view| thread_row(state, &p.company_id, view))
+        .map(|view| thread_row(state, &db, &p.company_id, view))
         .collect();
     let mut left = BUDGET;
     threads.retain(|thread| {
@@ -414,7 +545,7 @@ pub(crate) fn entries(
         .entry_views(&page.chat, page.entries)?
         .into_iter()
         .map(|view| {
-            let entry = entry(state, &p.company_id, view, remote);
+            let entry = entry(state, &db, &p.company_id, view, remote);
             (size(&entry) + 1, entry)
         })
         .collect();
@@ -612,6 +743,9 @@ pub(crate) fn say(state: &AppState, said: Said<'_>) -> Outcome<SentToChat> {
             );
         }
         return Ok(match command {
+            crate::slash::ChatCommand::Clear => {
+                return Err(RpcError::conflict(crate::slash::clear_notice(&db, said.chat)?).into());
+            }
             crate::slash::ChatCommand::New => state.engine.send_start_fresh(company, &send)?,
             crate::slash::ChatCommand::Compact => state.engine.send_compact(company, &send)?,
             crate::slash::ChatCommand::Stop => {
@@ -619,6 +753,12 @@ pub(crate) fn say(state: &AppState, said: Said<'_>) -> Outcome<SentToChat> {
                 state.engine.answer_chat_command(company, &send, &notice)?
             }
         });
+    }
+    if !said.uploads.is_empty()
+        && said.body.trim_start().starts_with('/')
+        && crate::slash::is_control(said.body)
+    {
+        return Err(RpcError::invalid("Send files separately from commands.").into());
     }
     let invocation = match resolve_comment_slash(
         state,
@@ -639,12 +779,11 @@ pub(crate) fn say(state: &AppState, said: Said<'_>) -> Outcome<SentToChat> {
             return Ok(state.engine.answer_chat_command(company, &send, &notice)?);
         }
     };
-    let agent = db.get_agent(&chat.agent_id)?;
-    if let Some(problem) = state.engine.too_long_for(&agent, said.body) {
-        return Err(RpcError::invalid(problem).into());
-    }
-    let staged = StagedUploads::prepare(state, company, Some(said.uploads.clone()))?;
     send.invocation = invocation.as_ref();
+    let preview = state.uploads.chat_draft_files(company, &said.uploads)?;
+    send.uploads = &preview;
+    state.engine.check_chat_message(company, &db, &send)?;
+    let staged = StagedUploads::prepare(state, company, Some(said.uploads.clone()))?;
     send.uploads = &staged.uploads;
     let sent = state.engine.send_to_chat(company, &send)?;
     // Another request with the same key was first. Its files are there, and these go.
@@ -686,7 +825,7 @@ fn one_entry(
     let page = db.chat_entries(chat, ChatCursor::After(seq - 1), 1)?;
     db.entry_views(&page.chat, page.entries)?
         .pop()
-        .map(|view| entry(state, company, view, remote))
+        .map(|view| entry(state, db, company, view, remote))
         .ok_or_else(|| RpcError::not_found(format!("message {seq} not found")).into())
 }
 
@@ -867,6 +1006,7 @@ pub(crate) fn create_thread(
         )
         .into());
     }
+    let old;
     let thread = db.make_thread(&NewThread {
         agent_id: &p.agent_id,
         title,
@@ -875,6 +1015,22 @@ pub(crate) fn create_thread(
             ThreadFrom::Entry { seq } => ThreadStart::Summary {
                 through_seq: Some(seq),
             },
+            ThreadFrom::OldChat { ref chat_id } => {
+                let (summary, messages) = state.store.thread_reference(&p.company_id, chat_id)?;
+                let words = zerohead_engine::chat_stream::assemble_transcript_with_summary(
+                    summary.as_deref(),
+                    &messages,
+                    "",
+                    zerohead_store::WINDOW_CHARS,
+                    Some(16_000),
+                )
+                .map_err(RpcError::invalid)?;
+                old = (chat_id.to_string(), words);
+                ThreadStart::Reference {
+                    key: &old.0,
+                    words: &old.1,
+                }
+            }
             ThreadFrom::Nothing => ThreadStart::Without,
         },
         key: Some(&p.key),
@@ -898,6 +1054,10 @@ pub(crate) fn set_start(state: &AppState, p: BotChatsSetStartParams) -> Outcome<
 
 pub(crate) fn set_model(state: &AppState, p: BotChatsSetModelParams) -> Outcome<BotChatResult> {
     let db = ready(state, &p.company_id)?;
+    if let Some(adapter) = db.bot_chat(&p.task_id)?.adapter_override {
+        let config = serde_json::json!({"model":p.model,"effort":p.effort});
+        crate::slash::validate_model(state, adapter, &config, "model")?;
+    }
     state.engine.set_chat_model(
         &p.company_id,
         &p.task_id,
@@ -958,14 +1118,21 @@ pub(crate) fn bring(
 ) -> Outcome<BotChatsBringResult> {
     let db = ready(state, &p.company_id)?;
     let to_memory = p.to_memory == Some(true);
-    let (main, seq, duplicate) =
-        db.bring_over(&p.task_id, &p.text, to_memory, p.expected_last_seq, &p.key)?;
+    let (main, seq, duplicate) = db.bring_over(
+        &p.task_id,
+        &p.text,
+        to_memory,
+        p.expected_last_seq,
+        p.result_id.as_deref(),
+        &p.key,
+    )?;
     let main = db.bot_chat(&main)?;
     if !duplicate {
         state.engine.announce_chat(&p.company_id, &main);
         state
             .engine
             .announce_chat(&p.company_id, &db.bot_chat(&p.task_id)?);
+        state.engine.brought_over(&p.company_id, &db);
     }
     // It is in the chat whatever happens here. A repeated request finishes what was cut short.
     let memory_problem = to_memory
@@ -983,6 +1150,82 @@ pub(crate) fn bring(
         in_memory: to_memory && memory_problem.is_none(),
         memory_problem,
     })
+}
+
+pub(crate) fn stop_work(state: &AppState, p: BotChatsWorkParams) -> Outcome<BotChatsStopResult> {
+    let db = ready(state, &p.company_id)?;
+    let (chat, stopped) = state.engine.stop_work(&p.company_id, &p.work_id)?;
+    Ok(BotChatsStopResult {
+        stopped: i64::try_from(stopped).unwrap_or(i64::MAX),
+        chat: conversation(state, &db, &p.company_id, &chat)?,
+    })
+}
+
+pub(crate) fn retry_work(state: &AppState, p: BotChatsRetryWorkParams) -> Outcome<BotChatResult> {
+    let db = ready(state, &p.company_id)?;
+    let chat = state.engine.retry_work(&p.company_id, &p.work_id, &p.key)?;
+    result(state, &db, &p.company_id, &chat)
+}
+
+pub(crate) fn dismiss_result(state: &AppState, p: BotChatsWorkParams) -> Outcome<BotChatResult> {
+    let db = ready(state, &p.company_id)?;
+    let chat = state.engine.dismiss_result(&p.company_id, &p.work_id)?;
+    result(state, &db, &p.company_id, &chat)
+}
+
+pub(crate) fn continue_as_work(
+    state: &AppState,
+    p: BotChatsContinueAsWorkParams,
+) -> Outcome<BotChatResult> {
+    let db = ready(state, &p.company_id)?;
+    state
+        .engine
+        .continue_as_work(&p.company_id, &p.task_id, p.seq)?;
+    result(state, &db, &p.company_id, &p.task_id)
+}
+
+/// How long a device counts as looking at a chat after it last said so.
+const LOOKING_MS: i64 = 60_000;
+
+/// Which chat each device shows, and when it last said so. It is kept in memory only.
+#[derive(Default)]
+pub(crate) struct Looking(HashMap<DeviceId, (CompanyId, TaskId, i64)>);
+
+impl Looking {
+    fn at(&mut self, device: &DeviceId, chat: Option<(CompanyId, TaskId)>, now: i64) {
+        self.0.retain(|_, (_, _, at)| now - *at < LOOKING_MS);
+        match chat {
+            Some((company, chat)) => {
+                self.0.insert(device.clone(), (company, chat, now));
+            }
+            None => {
+                self.0.remove(device);
+            }
+        }
+    }
+
+    pub(crate) fn sees(&self, company: &CompanyId, chats: &[&TaskId], now: i64) -> bool {
+        self.0.values().any(|(shown, chat, at)| {
+            now - *at < LOOKING_MS && shown == company && chats.contains(&chat)
+        })
+    }
+}
+
+pub(crate) fn looking(
+    state: &AppState,
+    device: &DeviceId,
+    p: BotChatsLookingParams,
+) -> Outcome<Empty> {
+    // A chat of another company cannot be named, so an answer says nothing about it.
+    if let Some(chat) = &p.task_id {
+        state.store.company(&p.company_id)?.bot_chat(chat)?;
+    }
+    state
+        .looking
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .at(device, p.task_id.map(|chat| (p.company_id, chat)), now_ms());
+    Ok(Empty {})
 }
 
 /// `assistants.update_thread` of an older app, where chats are on.
@@ -1012,4 +1255,118 @@ pub(crate) fn update_thread(
         _ => {}
     }
     Ok(task)
+}
+
+pub(crate) fn options(
+    state: &AppState,
+    p: zerohead_core::BotChatsOptionsParams,
+) -> Outcome<zerohead_core::BotChatsOptionsResult> {
+    let db = ready(state, &p.company_id)?;
+    let model_cleared = state.engine.set_chat_options(&p)?;
+    Ok(zerohead_core::BotChatsOptionsResult {
+        chat: conversation(state, &db, &p.company_id, &p.task_id)?,
+        model_cleared,
+    })
+}
+
+pub(crate) fn make_task(
+    state: &AppState,
+    p: zerohead_core::BotChatsMakeTaskParams,
+) -> Outcome<zerohead_core::rpc::TaskResult> {
+    let db = ready(state, &p.company_id)?;
+    let (task, created) = db.make_chat_task(&p.task_id, p.seq, &p.key)?;
+    if created {
+        state
+            .engine
+            .publish(&p.company_id, Event::TaskCreated { task: task.clone() });
+    }
+    Ok(zerohead_core::rpc::TaskResult { task })
+}
+
+pub(crate) fn promote(
+    state: &AppState,
+    company: &CompanyId,
+    key: &str,
+    words: &str,
+    existing: Option<&TaskId>,
+) -> Outcome<BotChatResult> {
+    let db = ready(state, company)?;
+    if let Some(id) = existing {
+        return result(state, &db, company, id);
+    }
+    let bot = db
+        .bot_views(None)?
+        .into_iter()
+        .filter(|b| b.closed.is_none())
+        .min_by_key(|b| {
+            (
+                !b.bot.lead,
+                !b.bot.pinned,
+                b.agent.created_at,
+                b.agent.id.to_string(),
+            )
+        })
+        .ok_or_else(|| RpcError::conflict("Choose or create a bot in Chats first."))?;
+    let id = db
+        .make_thread(&NewThread {
+            agent_id: &bot.agent.id,
+            title: Some("Operator discussion"),
+            key: Some(key),
+            start: ThreadStart::Reference { key, words },
+        })?
+        .task_id;
+    state.engine.publish(
+        company,
+        Event::TaskCreated {
+            task: db.get_task(&id)?,
+        },
+    );
+    result(state, &db, company, &id)
+}
+
+pub(crate) fn clear(
+    state: &AppState,
+    p: zerohead_core::BotChatsClearParams,
+) -> Outcome<BotChatResult> {
+    let db = ready(state, &p.company_id)?;
+    state.engine.clear_chat(&p)?;
+    if !remove_chat_files(&state.store, &p.company_id)? {
+        return Err(RpcError::conflict("Messages were cleared. Some files could not be removed. zerohead will try again at startup.").into());
+    }
+    result(state, &db, &p.company_id, &p.task_id)
+}
+
+pub(crate) fn remove_chat_files(
+    store: &zerohead_store::Store,
+    company: &CompanyId,
+) -> zerohead_store::Result<bool> {
+    let db = store.company(company)?;
+    let dir = store.company_attachments_dir(company);
+    let mut done = true;
+    for (kind, name) in db.pending_chat_files()? {
+        let path = if kind == "log" {
+            (!name.is_empty()
+                && name
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"-_".contains(&b)))
+            .then(|| {
+                store
+                    .company_dir(company)
+                    .join("runs")
+                    .join(format!("{name}.ndjson"))
+            })
+        } else {
+            zerohead_core::parse_enum(&kind).and_then(|k| stored_path(&dir, k, &name))
+        };
+        if let Some(path) = path
+            && std::fs::remove_file(path)
+                .err()
+                .is_none_or(|e| e.kind() == std::io::ErrorKind::NotFound)
+        {
+            db.removed_chat_file(&kind, &name)?;
+        } else {
+            done = false;
+        }
+    }
+    Ok(done)
 }

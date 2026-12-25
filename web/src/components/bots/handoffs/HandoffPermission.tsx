@@ -14,6 +14,10 @@ export interface HandoffPermissionProps {
   bot: string;
   /** The owner's own script or web service is asked about every time, so there is no Always. */
   kind?: "bot" | "script" | "service";
+  /** Whether there is **Always allow**. Unset: for every bot but a script and a web service. */
+  always?: boolean;
+  /** Why the owner is asked, in a sentence. */
+  why?: string;
   /** The exact words that would be sent. */
   brief: string;
   done_when?: string;
@@ -29,7 +33,7 @@ export interface HandoffPermissionProps {
 
 /** "Ada wants to ask Bo" (plan 51 §5, "Who may ask whom"): nothing is sent before the answer. */
 export function HandoffPermission(props: HandoffPermissionProps) {
-  const { asker, bot, kind = "bot", brief, done_when, files, now, main = false, settled, onAnswer } = props;
+  const { asker, bot, kind = "bot", always = kind === "bot", why, brief, done_when, files, now, main = false, settled, onAnswer } = props;
   const { busy, error, press } = usePress<QuestionAnswer>();
   const { shown, settle, ref } = useSettledHere(settled);
   if (shown) {
@@ -52,6 +56,7 @@ export function HandoffPermission(props: HandoffPermissionProps) {
         <StateDot tone="needs" />
         <b><bdi>{asker}</bdi> wants to ask <bdi>{bot}</bdi></b>
       </p>
+      {why ? <p className="chat-small">{why}</p> : null}
       <ExactWords text={brief} label={`${bot} would get exactly this:`} />
       {done_when ? <ExactWords text={done_when} label="It counts as done when:" /> : null}
       <SentFiles files={files} />
@@ -63,11 +68,11 @@ export function HandoffPermission(props: HandoffPermissionProps) {
       )}
       <div className="chat-card-acts">
         {button("once", "Allow once", main ? "btn btn-main" : "btn")}
-        {kind === "bot" ? button("always", "Always allow", "btn") : null}
+        {always ? button("always", "Always allow", "btn") : null}
         {button("no", "No", "btn btn-plain")}
       </div>
       {error ? <p className="handoff-error" role="alert">{error}</p> : null}
-      {kind === "bot" ? (
+      {always ? (
         <p className="chat-small">
           Always means {asker} may ask {bot} from now on, not the other way round. It never approves an outside
           action.

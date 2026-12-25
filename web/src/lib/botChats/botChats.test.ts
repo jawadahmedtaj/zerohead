@@ -2,12 +2,12 @@ import { describe, expect, it, vi } from "vitest";
 import type { Approval, BotConversation, BotEntry, BotThread, BotWait, InboxItem } from "../../api/types";
 import { ApiError } from "../../api/types";
 import { holdWords } from "../../components/bots/chatWords";
-import { botEntry, botRun, wireBot } from "../../test/botChats";
+import { botEntry, botRun, botWork, wireBot } from "../../test/botChats";
 import { assistantsPath, chatPath, isChatsPath, readChatAddress } from "./address";
 import { chatKey, Drafts } from "./drafts";
 import { forgetBotChats } from "./forget";
 import { aroundMapper, chatEntry, entryMapper, failureWords, stillOut, type Around, type EntryFacts } from "./entries";
-import { liveReply, replySteps } from "./live";
+import { liveReply, newestWords, replySteps } from "./live";
 import { isLost, Outbox, type OutMessage } from "./outbox";
 import { botRow, botState, doingWords, isListed, previewWords } from "./rows";
 import { startPoints, threadStart } from "./start";
@@ -133,7 +133,9 @@ describe("the list", () => {
 });
 
 describe("what a thread starts from", () => {
-  const chat = (start: BotConversation["start"]) => ({ is_main: false, start }) as BotConversation;
+  // A bot's chat is always named. Only an old chat has no name here.
+  const chat = (start: BotConversation["start"], from: string | undefined = "chat-ada") =>
+    ({ is_main: false, start: start && { ...start, source_task_id: from } }) as BotConversation;
   const none = { written: false, changed: false };
   const summary = (state: string, problem?: string) => ({ id: 1, kind: "start", state, problem, through_seq: 3, at: 1 }) as never;
   it.each([
@@ -149,6 +151,12 @@ describe("what a thread starts from", () => {
     ["nothing from the beginning", { source: "none", can_return: false }, none, undefined],
   ] as const)("%s", (_name, start, facts, card) => {
     expect(threadStart(chat(start as never), facts)).toEqual(card);
+  });
+
+  it("knows a start from an old chat by what it does not name", () => {
+    const start = { source: "summary", can_return: false } as const;
+    expect(threadStart({ is_main: false, start } as never, none)).toMatchObject({ from: "old_chat", state: "unsent" });
+    expect(threadStart(chat(start), none)).toMatchObject({ from: "main" });
   });
 
   it("reads one point from each line", () => expect(startPoints(" - a \n\n2) b")).toEqual(["a", "b"]));
@@ -183,6 +191,23 @@ describe("entries", () => {
     ["a card", botEntry(1, "card"), { kind: "card" }],
     ["a thread that is gone from the list", botEntry(1, "work", { source }), { kind: "work", rows: [{ task_id: "t1", title: "Launch email", state: "done", archived: true }] }],
     ["work", botEntry(1, "work", { task: { ...task, status: "in_progress" } }), { kind: "work", rows: [{ task_id: "w1", title: "Check prices", state: "working", is_task: true }] }],
+    ["everything one reply started", botEntry(1, "work", { work: [
+      botWork("a", { task: undefined, thread: source, state: "done", held: true, answer: "ready", cost_e7: 200_000 }),
+      botWork("b", { step: "looking_up" }),
+      botWork("c", { state: "failed", held: true, can_retry: true, failed: botRun("r", { status: "failed", error: "lost the connection" }) }),
+      botWork("d", { state: "waiting", wait: { why: "threads_busy", threads: [] } }),
+      botWork("e", { state: "stopped", archived: true }),
+    ] }), { kind: "work", rows: [
+      { task_id: "t1", title: "Launch email", state: "done", answer: "ready", by_bot: true, cost_e7: 200_000, can_retry: false },
+      { task_id: "b", title: "b", state: "working", is_task: true, step: "Looking something up", can_retry: false },
+      { task_id: "c", state: "failed", step: "Lost the connection.", by_bot: true, can_retry: true },
+      { task_id: "d", state: "waiting", hold: { why: "room", limit: "threads" } },
+      { task_id: "e", archived: true },
+    ] }],
+    ["work without a result", botEntry(1, "result", { task, text: "Task #9 failed." }), { kind: "note", body: "Task #9 failed.", place: { to: "work", id: "w1" } }],
+    ["the result of its own work", botEntry(1, "result", { task, text: "Cheap", run: botRun("r") }), { kind: "result", who: "Check prices", ended: "done", body: "Cheap" }],
+    ["an answer that came by itself", botEntry(1, "brought", { text: "Friday", source, by_itself: true }), { kind: "brought", by_itself: true }],
+    ["a reply that ran out of time", botEntry(1, "failure", { text: "Half", as_work: true, run: botRun("r", { status: "timed_out", ended_by_time: 600_000 }) }), { state: "failed", as_work: true, retry: false }],
     ["a hand-off", botEntry(1, "handoff", { task: { ...task, status: "in_review" }, from_agent_id: "bo" }), { kind: "handoff", bot: "Bo", what: "Check prices", state: "review" }],
     ["a result", botEntry(1, "result", { task, from_agent_id: "bo", text: "All right" }), { kind: "result", who: "Bo", ended: "done", body: "All right" }],
     ["a summary", botEntry(1, "summary", { text: "Short" }), { kind: "summary", body: "Short" }],
@@ -208,6 +233,21 @@ describe("entries", () => {
     [{ error: undefined }, /Claude Code gave no reason/],
   ] as const)("says why a reply failed: %o", (run, words) => {
     expect(failureWords(botRun("r", { status: "failed", ...run }))).toMatch(words);
+  });
+
+  it("takes the state of a thread on a card from the list, which is newer", () => {
+    const wire = botEntry(1, "work", { work: [botWork("a", { thread: source })] });
+    const row = (known: BotThread) => {
+      const entry = chatEntry(wire, { ...FACTS, threads: new Map([["t1", known]]) });
+      return entry?.kind === "work" ? entry.rows[0] : null;
+    };
+    const work = botWork("a", { state: "done", held: true, answer: "too_long" });
+    expect(row(thread({ title: "New name", state: "done", work }))).toMatchObject({ title: "New name", answer: "too_long", by_bot: true });
+    // He looks at it again after it went over, and the thread has a newer answer.
+    expect(row(thread({ work: { ...work, held: false, answer: "brought" } }))).not.toHaveProperty("answer");
+    expect(row(thread({ brought: true, work: { ...work, held: false, answer: "brought" } }))).toMatchObject({ answer: "brought" });
+    // Only a later answer failed, not the work.
+    expect(row(thread({ state: "failed", work }))).not.toHaveProperty("can_retry");
   });
 
   it("gives an entry that did not change as the same object", () => {
@@ -268,6 +308,14 @@ describe("what stands between the entries", () => {
     expect(seqs({ live: { text: "I", step: null, at: 5 }, out: [out()], has_after: true })).toEqual([1, 2, 3]);
   });
 
+  it("begins with a quiet line when what stood above was deleted", () => {
+    const left = [botEntry(9, "reset"), botEntry(10, "owner", { text: "New" })];
+    const drawn = (extra: Partial<Around>) => aroundMapper()(entryMapper()(left, FACTS), left, "Ada", around(extra))[0];
+    expect(drawn({})).toMatchObject({ kind: "note", seq: 9, body: "This chat starts here." });
+    // More stands above it: then it is a fresh start.
+    expect(drawn({ has_before: true })).toMatchObject({ kind: "reset", seq: 9 });
+  });
+
   it("keeps what did not change", () => {
     const map = aroundMapper();
     const asks = [item({})];
@@ -298,6 +346,13 @@ describe("the reply being written", () => {
     expect(working.text).toBe("Let me look.");
     expect(working.step).toMatch(/prices\.md/);
     expect(replySteps(log({ type: "text", text: "Let me look." }), "claude_code")).toEqual([]);
+  });
+
+  it("shows from the stream only what came since the last step", () => {
+    expect(newestWords("Let me", "")).toBe("Let me");
+    expect(newestWords("Let me look.The price", "The")).toBe("The price");
+    // The log knows a step the stream has not reached.
+    expect(newestWords("Let me look.", "The price is")).toBe("The price is");
   });
 });
 
@@ -423,6 +478,8 @@ describe("the outbox", () => {
     await settle();
     expect(state.sent.filter((key) => key === "b")).toHaveLength(3);
     expect(outbox.all()[1]).toMatchObject({ state: "failed", error: expect.stringContaining("does not write it twice") });
+    // It may be there, so it is not his again.
+    expect(outbox.all()[1]!.refused).toBeUndefined();
   });
 
   it("waits for the connection", async () => {
@@ -444,8 +501,9 @@ describe("the outbox", () => {
     outbox.add(message("a"));
     outbox.add(message("b"));
     await settle();
-    expect(outbox.all()).toMatchObject([{ state: "failed", error: "This chat started fresh." }, { state: "sent" }]);
+    expect(outbox.all()).toMatchObject([{ state: "failed", refused: true, error: "This chat started fresh." }, { state: "sent" }]);
     outbox.sendAgain("a");
+    expect(outbox.all()[0]!.refused).toBeUndefined();
     await settle();
     expect(states(outbox)).toEqual(["sent", "sent"]);
     expect(outbox.take("b")?.body).toBe("b");
