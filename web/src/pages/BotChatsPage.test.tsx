@@ -673,6 +673,33 @@ describe("work a bot starts", () => {
     expect(asked("bring")[0]).not.toHaveProperty("result_id");
   });
 
+  it("takes the words and the result from the thread, and not from what the chat has under the same number", async () => {
+    fake.startThread(ADA.id, "t-print", "Find a printer", "Compare.");
+    fake.add("t-print", "result", { text: result, run: botRun("run-p"), task: fake.works.get("t-print-task")!.work.task });
+    fake.of("chat-ada").whole.set(2, "Hello. What shall I do? And much more.");
+    const { news } = await open("/chats/agent-1");
+    await userEvent.click(await screen.findByRole("button", { name: "Show the whole message" }));
+    expect(await screen.findByText(/And much more/)).toBeInTheDocument();
+    fake.setWork("t-print-task", { state: "done", held: true, answer: "ready" });
+    await news();
+    // It was opened again and is done once more, and the list does not know that yet.
+    Object.assign(fake.works.get("t-print-task")!.work, { id: "t-print-task:2" });
+    await userEvent.click(await screen.findByRole("button", { name: "Bring over the result of Find a printer" }));
+    const sheet = await screen.findByRole("dialog");
+    expect(within(sheet).getByRole("textbox", { name: "Text" })).toHaveValue(result);
+    await userEvent.click(within(sheet).getByRole("button", { name: "Bring over" }));
+    expect(asked("bring")).toMatchObject([{ text: result, result_id: "t-print-task:2" }]);
+  });
+
+  it("fills in nothing that was said before the thread started fresh", async () => {
+    fake.startThread(ADA.id, "t-print", "Find a printer", "Compare.", { state: "done", held: true, answer: "ready" });
+    fake.add("t-print", "reply", { text: "An old answer", run: botRun("run-o") });
+    fake.change("t-print", { generation: 2 });
+    await open("/chats/agent-1");
+    await userEvent.click(await screen.findByRole("button", { name: "Bring over the result of Find a printer" }));
+    expect(within(await screen.findByRole("dialog")).getByRole("textbox", { name: "Text" })).toHaveValue("");
+  });
+
   it("tries work again that failed, and says why it did", async () => {
     fake.startThread(ADA.id, "t-print", "Find a printer", "Compare.", {
       state: "failed", held: true, can_retry: true, failed: botRun("run-p", { status: "failed", error: "The connection broke" }),
