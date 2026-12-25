@@ -21,6 +21,9 @@ use zerohead_store::CompanyDb;
 
 struct Stage(mpsc::UnboundedSender<Held>);
 
+/// What every run writes first.
+const SAID: &str = "I think about ostriches.";
+
 /// A run that goes on until the test ends it.
 struct Held {
     run: RunId,
@@ -49,6 +52,8 @@ impl AgentAdapter for Stage {
         let cancel = CancelHandle::new();
         let cancelled = cancel.clone();
         tokio::spawn(async move {
+            let text = SAID.to_owned();
+            let _ = events.send(RunEvent::Text { text }).await;
             let (outcome, text) = tokio::select! {
                 Ok(end) = ended => end,
                 () = cancelled.cancelled() => (RunOutcome::Cancelled, String::new()),
@@ -507,7 +512,7 @@ async fn a_reply_out_of_time_becomes_a_task_once() {
         "conflict"
     );
     let row = w.card().await[0].clone();
-    assert_eq!(row["task"]["title"], "Read all of it");
+    assert_eq!(row["task"]["title"], "Go on with a reply");
     let work = w.run(&text(&row["task"]["id"])).await;
     assert!(work.prompt.contains("Read all of it"));
     w.end(work, GOOD, "Read it").await;
@@ -524,13 +529,13 @@ async fn the_phone_hears_once_that_work_ended_and_nothing_of_what_came_out() {
     let going = w.run(&made[0].0).await;
     w.end(going, GOOD, "The secret is zebra.").await;
     let (_, body, navigate) = w.told_of("Work finished").await;
-    assert_eq!(body, "Ada: Party is done.");
+    assert_eq!(body, "Ada finished work from your chat.");
     assert_eq!(navigate, format!("/chats/{}/{}", w.ada, made[0].1));
 
     let going = w.run(&made[1].0).await;
     w.end(going, BAD, "").await;
     let (_, body, _) = w.told_of("Work failed").await;
-    assert_eq!(body, "Ada: Print failed.");
+    assert_eq!(body, "Work from your chat with Ada failed.");
     // An ordinary reply is no news, and the end of the same work is said once.
     let main = w.main.clone();
     w.say(&main, "Thanks").await;
@@ -576,8 +581,8 @@ async fn the_phone_is_quiet_about_a_chat_that_is_looked_at_and_a_muted_bot() {
     w.ok("bot_chats.settings", off).await;
     let going = w.run(&made[2].0).await;
     w.end(going, GOOD, "Baked").await;
-    let (_, body, _) = w.told_of("Work finished").await;
-    assert_eq!(body, "Ada: Cake is done.");
+    let (_, _, navigate) = w.told_of("Work finished").await;
+    assert_eq!(navigate, format!("/chats/{}/{}", w.ada, made[2].1));
     let finished = w
         .told()
         .iter()
@@ -594,12 +599,57 @@ async fn work_that_takes_a_day_is_told_once() {
     let going = w.run(&task).await;
     w.sql("UPDATE handoffs SET created_at = created_at - 90000000");
     let (_, body, _) = w.told_of("Work takes long").await;
-    assert_eq!(body, "Ada: Party has not ended after a day.");
+    assert_eq!(
+        body,
+        "Work from your chat with Ada has not ended after a day."
+    );
     w.end(going, GOOD, "At last").await;
     w.told_of("Work finished").await;
     let main = w.main.clone();
     let notes = w.entries(&main).await;
     let notes = notes.iter().filter(|e| e["kind"] == "note").count();
     assert_eq!(notes, 1);
+    w.server.stop().await;
+}
+
+#[tokio::test]
+async fn the_live_status_says_nothing_of_a_chat_and_leaves_out_a_muted_bot() {
+    let mut w = World::new().await;
+    w.client.ok("push.set_live", json!({"live": true})).await;
+    let made = w.threads(&["Giraffes"]).await;
+    let going = w.run(&made[0].0).await;
+    let live = |w: &World| -> Vec<Value> {
+        let sent = w.pushes.0.lock().unwrap();
+        let read = sent.iter().map(|message| read(&message.body));
+        read.filter(|message| message["live"] == true).collect()
+    };
+    let until = Instant::now() + PATIENCE;
+    let shown = "Ada · Answering";
+    while !live(&w)
+        .iter()
+        .any(|m| m["notification"]["body"].as_str() == Some(shown))
+    {
+        assert!(Instant::now() < until, "{:?}", live(&w));
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    for message in live(&w) {
+        let words = message.to_string();
+        assert!(
+            !words.contains("ostrich") && !words.contains("Giraffes"),
+            "{words}"
+        );
+    }
+    let mute = json!({"agent_id": w.ada, "muted": true});
+    w.ok("bot_chats.settings", mute).await;
+    // The next thing that happens takes it away.
+    let main = w.main.clone();
+    w.say(&main, "Hello").await;
+    let reply = w.run(&main).await;
+    while !live(&w).last().is_some_and(|m| m["close"] == true) {
+        assert!(Instant::now() < until, "{:?}", live(&w));
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    w.end(reply, GOOD, "Hi").await;
+    w.end(going, GOOD, "Done").await;
     w.server.stop().await;
 }

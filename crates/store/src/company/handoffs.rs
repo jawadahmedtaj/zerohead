@@ -148,8 +148,6 @@ pub struct WorkAlert {
     pub open: TaskId,
     /// Whether `open` is a thread.
     pub thread: bool,
-    pub task_id: TaskId,
-    pub title: String,
     /// `None`: it has not ended after a day.
     pub ended: Option<WorkEnd>,
     pub muted: bool,
@@ -1766,9 +1764,8 @@ impl CompanyDb {
     pub fn work_alerts(&self, now: i64) -> Result<Vec<WorkAlert>> {
         let conn = self.conn();
         let mut statement = conn.prepare_cached(
-            "SELECT h.*, t.title, coalesce(b.muted, 0) AS muted, h.ended_at IS NULL AS stalled
-             FROM handoffs h JOIN tasks t ON t.id = h.task_id
-             LEFT JOIN bots b ON b.agent_id = h.target_agent_id
+            "SELECT h.*, coalesce(b.muted, 0) AS muted, h.ended_at IS NULL AS stalled
+             FROM handoffs h LEFT JOIN bots b ON b.agent_id = h.target_agent_id
              WHERE (h.id, h.generation) IN (
                  SELECT id, generation FROM handoffs
                      WHERE ended_at > ?1 AND ended IN ('done', 'failed')
@@ -1777,7 +1774,6 @@ impl CompanyDb {
              ORDER BY h.created_at, h.id",
         )?;
         let alerts = statement.query_map([now - NEWS_MS], |row| {
-            let title: String = row.get("title")?;
             let muted: bool = row.get("muted")?;
             let stalled: bool = row.get("stalled")?;
             let work = from_row(row)?;
@@ -1788,8 +1784,6 @@ impl CompanyDb {
                 thread: work.thread.is_some(),
                 agent_id: work.agent,
                 chat: work.source,
-                task_id: work.task,
-                title,
                 muted,
             })
         })?;

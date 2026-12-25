@@ -476,8 +476,9 @@ impl Conversation<'_> {
         }
         if self.last_run {
             prompt.push_str(
-                "\nThis is the last run for the owner's message. You have no tools now and nothing \
-                 starts from this answer. Tell the owner what came out and what is still open.\n",
+                "\nThis is the last run for the owner's message. zerohead's tools are off in it, and \
+                 nothing new can be started from it. Tell the owner what came out and what is still \
+                 open.\n",
             );
         }
     }
