@@ -1,6 +1,6 @@
 # 52. Sign in to your apps directly, Composio second
 
-Status: requested by the owner on 2026-12-24, to be built after `plan/51`. The list in §2 is proposed and waits for his answer. Nothing is built.
+Status: requested by the owner on 2026-12-24. On 2026-12-25 he confirmed the list in §2, and that Google Calendar stays with Composio for now, so asking Google for approval waits. Sign-in for Linear, Notion, Granola and ClickUp is being built beside `plan/51`.
 
 ## 1. What the owner asked for
 
