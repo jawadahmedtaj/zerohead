@@ -890,6 +890,7 @@ mod tests {
             }),
             delete: None,
             handoff: None,
+            ask: None,
             created_at: 1,
             updated_at: 1,
         }
@@ -1052,6 +1053,7 @@ mod tests {
                 hire: None,
                 delete: None,
                 handoff: None,
+                ask: None,
                 created_at: 1_000,
                 updated_at: 2_000,
             };

@@ -748,3 +748,10 @@ export const CHAT_PARITY_API_LEVEL = 76;
 export function hasChatParity(server: ServerInfo | null): boolean {
   return (server?.apiLevel ?? 0) >= CHAT_PARITY_API_LEVEL;
 }
+
+/** Bots that ask each other (`handoffs.*`, `plan/51` §5). */
+export const HANDOFFS_API_LEVEL = 77;
+
+export function hasHandoffs(server: ServerInfo | null): boolean {
+  return (server?.apiLevel ?? 0) >= HANDOFFS_API_LEVEL;
+}

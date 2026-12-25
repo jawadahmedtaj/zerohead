@@ -1631,6 +1631,7 @@ mod tests {
             hire: None,
             delete: None,
             handoff: None,
+            ask: None,
             created_at: 0,
             updated_at: 1,
         }

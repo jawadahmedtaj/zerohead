@@ -345,6 +345,9 @@ pub(crate) fn dispatch(
             Err(RpcError::invalid("Not yet available.").into())
         }
         "bot_chats.looking" => call(raw, |p| crate::bot_chats::looking(state, device, p)),
+        name if name.starts_with("handoffs.") => {
+            Err(RpcError::invalid("Not yet available.").into())
+        }
         "bot_files.get" => call(raw, |p| crate::bot_files::get(state, p)),
         "bot_files.resolve" => call(raw, |p| crate::bot_files::resolve(state, p)),
         "bot_files.set_access" => call(raw, |p| crate::bot_files::set_access(state, p)),

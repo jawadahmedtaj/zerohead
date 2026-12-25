@@ -485,6 +485,7 @@ fn entry_view(
         source: None,
         task: None,
         work: Vec::new(),
+        handoff: None,
         by_itself: entry.kind == BotEntryKind::Brought && entry.run_id.is_some(),
         as_work: false,
         attachments: Vec::new(),

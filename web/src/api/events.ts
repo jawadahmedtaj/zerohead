@@ -245,6 +245,10 @@ export const queryKeys = {
   botResults: (companyId: CompanyId, agentId: AgentId) => ["bot-results", companyId, agentId] as const,
   botSearch: (companyId: CompanyId, query: string, agentId?: AgentId | null) =>
     ["bot-search", companyId, agentId ?? "all", query] as const,
+  /** Who may ask whom, and what was paused. */
+  handoffSettings: (companyId: CompanyId) => ["handoff-settings", companyId] as const,
+  handoffsAll: (companyId: CompanyId) => ["handoff", companyId] as const,
+  handoff: (companyId: CompanyId, handoffId: string) => ["handoff", companyId, handoffId] as const,
   uiBlocksAll: (companyId: CompanyId) => ["ui-blocks", companyId] as const,
   uiBlocks: (companyId: CompanyId, filter?: UiBlocksFilter) =>
     ["ui-blocks", companyId, filter ?? {}] as const,
@@ -424,11 +428,29 @@ function changeLoadedEntries(
   }
 }
 
+/** What can change the state of work one bot asked another for. Only one of it is ever open. */
+const TOUCHES_HANDOFFS: ReadonlySet<EventFrame["event"]> = new Set<EventFrame["event"]>([
+  "bot_chat.changed",
+  "run.started",
+  "run.finished",
+  "task.updated",
+  "attachment.created",
+  "approval.requested",
+  "approval.decided",
+  "approval.updated",
+  "inbox.updated",
+  "root.updated",
+  "handoffs.settings_changed",
+]);
+
 export function applyEventToQueryCache(
   queryClient: QueryClient,
   frame: EventFrame,
 ): void {
   const companyId = frame.company_id;
+  if (TOUCHES_HANDOFFS.has(frame.event)) {
+    void queryClient.invalidateQueries({ queryKey: queryKeys.handoffsAll(companyId) });
+  }
 
   switch (frame.event) {
     case "company.created":
@@ -905,6 +927,10 @@ export function applyEventToQueryCache(
       });
       return;
     }
+
+    case "handoffs.settings_changed":
+      void queryClient.invalidateQueries({ queryKey: queryKeys.handoffSettings(companyId) });
+      return;
 
     case "bot_chat.delta":
       // The open conversation listens directly. No other cache holds unfinished words.

@@ -3,6 +3,7 @@ import type { AgentId } from "./AgentId";
 import type { ApprovalHandoff } from "./ApprovalHandoff";
 import type { ApprovalId } from "./ApprovalId";
 import type { ApprovalStatus } from "./ApprovalStatus";
+import type { AskRequest } from "./AskRequest";
 import type { DeleteRequest } from "./DeleteRequest";
 import type { ExternalAction } from "./ExternalAction";
 import type { HireRequest } from "./HireRequest";
@@ -29,4 +30,9 @@ delete?: DeleteRequest,
 /**
  * Set in work another bot asked for: who asked, and for which task.
  */
-handoff?: ApprovalHandoff, created_at: number, updated_at: number, };
+handoff?: ApprovalHandoff, 
+/**
+ * Set for an approval of kind `ask_bot` (API level 77): the request it is about. Only
+ * `handoffs.decide` answers it.
+ */
+ask?: AskRequest, created_at: number, updated_at: number, };
