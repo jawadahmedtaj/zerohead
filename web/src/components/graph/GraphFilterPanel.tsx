@@ -3,10 +3,12 @@ import {
   AGENT_FACETS,
   LINK_KINDS,
   LINK_WORDS,
+  MEMORY_FOLDER_SCOPES,
   TASK_SCOPES,
   type AgentFacet,
   type GraphFilters,
   type LinkKind,
+  type MemoryFolderScope,
   type TaskScope,
 } from "../../lib/companyGraph";
 import { LinkSample } from "./GraphMarks";
@@ -21,7 +23,7 @@ export interface GraphFilterPanelProps {
   onClose: () => void;
 }
 
-/** The status filters, and the key to the lines, where each line can be turned off. */
+/** The status filters, memory folder scope, and the key to the lines, where each line can be turned off. */
 export function GraphFilterPanel({ filters, counts, onChange, onFoldAll, onUnfoldAll, onClose }: GraphFilterPanelProps) {
   return (
     <section id="graph-filters" className="graph-filter-panel" aria-labelledby="graph-filters-name">
@@ -57,6 +59,24 @@ export function GraphFilterPanel({ filters, counts, onChange, onFoldAll, onUnfol
             ))}
           </select>
         </label>
+        <label className="graph-select-wide">
+          Memory folder
+          <select
+            value={filters.memoryFolder}
+            onChange={(e) =>
+              onChange({
+                memoryFolder: e.target.value as MemoryFolderScope,
+                kinds: { ...filters.kinds, memory: true },
+              })
+            }
+          >
+            {MEMORY_FOLDER_SCOPES.map(({ key, label }) => (
+              <option key={key} value={key}>
+                {label}
+              </option>
+            ))}
+          </select>
+        </label>
       </div>
       {onFoldAll || onUnfoldAll ? (
         <div className="graph-details-acts">
@@ -75,8 +95,7 @@ export function GraphFilterPanel({ filters, counts, onChange, onFoldAll, onUnfol
       <fieldset className="graph-key">
         <legend>Lines</legend>
         <p className="graph-note">
-          Read each line from its plain end to its marked end. On a narrow screen, project lines show for the item you
-          pick.
+          Hover or pick any node to light up its direct links and fade the rest into the background.
         </p>
         {LINK_KINDS.filter((kind) => (counts.get(kind) ?? 0) > 0).map((kind) => (
           <label key={kind}>

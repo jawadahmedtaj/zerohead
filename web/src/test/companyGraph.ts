@@ -1,8 +1,24 @@
-import type { Agent, Project, Task, Team } from "../api/types";
+import type { Agent, MemoryGraphLink, MemoryGraphPage, Project, Task, Team } from "../api/types";
 import { buildCompanyGraph, type CompanyGraph, type CompanyGraphInput } from "../lib/companyGraph";
 import { ADA, COMPANY } from "./harness";
 
 /** Made-up records for the Graph's tests. */
+export const memoryPageOf = (
+  path: string,
+  extra: Partial<MemoryGraphPage> = {},
+): MemoryGraphPage => ({
+  path,
+  title: path.split("/").pop()?.replace(/\.md$/, "") ?? path,
+  folder: path.split("/")[0] ?? "",
+  tags: [],
+  ...extra,
+});
+
+export const memoryLinkOf = (
+  from: string,
+  to: string,
+  kind: MemoryGraphLink["kind"] = "references",
+): MemoryGraphLink => ({ from, to, kind });
 export const agentOf = (id: string, extra: Partial<Agent> = {}): Agent => ({
   ...ADA,
   id,
@@ -57,6 +73,7 @@ export function graphOf(input: Partial<CompanyGraphInput>): CompanyGraph {
     teams: [],
     projects: [],
     tasks: [],
+    memory: { pages: [], links: [] },
     attachmentsKnown: true,
     teamsKnown: true,
     lines: new Map(),
