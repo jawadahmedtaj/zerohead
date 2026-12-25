@@ -25,7 +25,7 @@ Founders switch constantly between durable product tasks and quick 1-on-1 thinki
 
 - **Company tasks and org tree:** Assign work to a lead agent or specialist from the bottom task dock on Home, Tasks, or an agent's page. Agents work in finite runs that always end, and managers can create subtasks for direct reports.
 - **[Chats](/docs/using-zerohead/chats):** One lasting chat with each of your agents, and threads for separate subjects. Any message can become a tracked task.
-- **[Standalone Chat](/docs/using-zerohead/chat) (`/chat`):** Chat independently or connect a company to ask about its memory. The chat has read-only access, and disconnecting starts a fresh session.
+- **[Old chats](/docs/using-zerohead/chat):** Read earlier conversations and continue one with a bot in a thread of its own.
 
 ## Build institutional memory that survives across sessions
 

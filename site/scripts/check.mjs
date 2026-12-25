@@ -642,7 +642,7 @@ async function checkDemos() {
     ]],
     ['#local', [
       ['zerohead tui', '[a] Approve [r] Reject'],
-      ['Standalone Chat', 'Zero companies required'],
+      ['Chats', 'Chat with Nadia'],
       ['Phone Connect', 'End-to-end encrypted'],
       ['Approve & send', 'Approved from phone — sent via Gmail.'],
       ['Reset', 'Send reply to acme-ops@customer.example'],
