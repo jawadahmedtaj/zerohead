@@ -2049,7 +2049,10 @@ impl VoiceApiStandin {
                 "/v1/audio/transcriptions",
                 post(
                     |State((expected, transcript, seen)): State<VoiceStandinState>,
-                     headers: HeaderMap| async move {
+                     headers: HeaderMap,
+                     // Read, as a real service does. Windows cuts a connection that is closed
+                     // with an upload unread, and the answer is lost.
+                     _audio: axum::body::Bytes| async move {
                         let auth = headers
                             .get("authorization")
                             .and_then(|v| v.to_str().ok())
