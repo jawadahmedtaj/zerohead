@@ -139,6 +139,9 @@ export interface NewAgentDialogProps {
   /** The computer is at `ONBOARD_API_LEVEL`: Create sends `introduce: true`. Below it the agent
    * is made with no first task. */
   introduces?: boolean;
+  /** The computer is at `BOT_CHATS_API_LEVEL`: the introduction happens in the agent's chat, so
+   * that is what "Open" opens. */
+  introducesInChat?: boolean;
   /** The computer is at `PAUSED_CREATE_API_LEVEL`: "Wait before its first run" shows. */
   canWait?: boolean;
   /** The computer is below `HARNESS_API_LEVEL`: it has no list of connected tools, so every
@@ -187,6 +190,7 @@ function NewAgentDialogBody({
   submitting,
   onCreate,
   introduces = true,
+  introducesInChat = false,
   canWait = false,
   everyTool = false,
   canWorkOnItsOwn = false,
@@ -502,7 +506,9 @@ function NewAgentDialogBody({
     handedOver.current = true;
     setUnsavedGuard(false);
     onClose();
-    void navigate(`/agents/${createdAgent.id}`);
+    void navigate(
+      introduces && introducesInChat ? `/assistants/${createdAgent.id}` : `/agents/${createdAgent.id}`,
+    );
   }
 
   const toolReady = !noToolAvailable && modelProblem === null;

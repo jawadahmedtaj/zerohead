@@ -48,7 +48,10 @@ export function useSlashActions(
         return true;
       }
       setConfirmation(undefined);
-      if (outcome.created_thread_id) {
+      if (outcome.created_thread_id && outcome.created_thread_id === target.task_id) {
+        // `/new` in a main chat starts that chat fresh, so there is no other place to go to.
+        setNotice(outcome.notice);
+      } else if (outcome.created_thread_id) {
         void navigate(`/assistants/${target.agent_id}/${outcome.created_thread_id}`);
       } else if (/^\/(skills|help)$/.test(input.trim())) {
         void navigate("/skills");

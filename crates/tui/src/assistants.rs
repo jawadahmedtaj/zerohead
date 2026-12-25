@@ -9,8 +9,8 @@ use ratatui::text::{Line, Span};
 use zerohead_core::{
     Agent, AgentId, AssistantsCreateThreadParams, AssistantsCreateThreadResult,
     AssistantsListThreadsParams, AssistantsListThreadsResult, AssistantsPromoteToTaskParams,
-    AssistantsSendMessageParams, AssistantsSendMessageResult, ChatThreadSummary, CompanyId, Run,
-    RunId, RunStatus, Task, TaskComment, TaskId, TaskPriority, TaskStatus,
+    AssistantsSendMessageParams, AssistantsSendMessageResult, ChatThreadSummary, CompanyId,
+    Purpose, Run, RunId, RunStatus, Task, TaskComment, TaskId, TaskPriority, TaskStatus,
     rpc::{
         Empty, RunsCancelParams, RunsListParams, RunsListResult, TaskResult, TasksCommentsParams,
         TasksCommentsResult,
@@ -354,6 +354,11 @@ fn suggest_title(text: &str) -> String {
     }
 }
 
+/// A run that only summed up the chat is no reply.
+fn is_reply(run: &Run) -> bool {
+    run.purpose != Some(Purpose::Summary)
+}
+
 impl AssistantsState {
     pub fn is_capturing_text(&self) -> bool {
         self.compose.is_some() || self.confirm_stop.is_some()
@@ -447,6 +452,7 @@ impl AssistantsState {
         };
         if let AssistantsView::Chat { thread_id } = &self.view
             && thread_id == task_id
+            && is_reply(run)
         {
             if let Some(slot) = self.runs.iter_mut().find(|r| r.id == run.id) {
                 *slot = run.clone();
@@ -561,7 +567,7 @@ impl AssistantsState {
                     Err(e) => self.error = Some(e),
                 }
                 match runs {
-                    Ok(r) => self.runs = r,
+                    Ok(r) => self.runs = r.into_iter().filter(is_reply).collect(),
                     Err(e) => self.error = Some(e),
                 }
                 Vec::new()
@@ -1656,6 +1662,11 @@ mod tests {
         );
         st.busy = false;
         st.compose = None;
+
+        let mut summary = make_run("r_sum", RunStatus::Succeeded, Some("Summary"));
+        summary.purpose = Some(Purpose::Summary);
+        st.on_run_event(&summary);
+        assert_eq!(st.runs.len(), 2, "a summary of the chat is no reply");
 
         // 'x' opens two-button confirmation defaulting to Go back before cancelling.
         st.on_run_event(&make_run("r_live", RunStatus::Running, None));

@@ -172,9 +172,13 @@ for (const vp of VIEWPORTS) {
       await expect(dialog.getByRole("button", { name: "Done" })).toBeVisible();
       await shoot(page, vp, "onboard-meet");
 
-      // Open Bo goes directly to Bo's page.
+      // Open Bo goes to Bo's chat, where its introduction happens, and from there to its page.
       await dialog.getByRole("button", { name: "Open Bo" }).click();
       await expect(dialog).toBeHidden();
+      await expect(page).toHaveURL(/\/assistants\//);
+      await expect(page.getByRole("main").getByRole("heading", { level: 1, name: "Bo" })).toBeVisible({ timeout: 30_000 });
+      await expect(page.getByRole("main").getByText("What Bo did").first()).toBeVisible({ timeout: 30_000 });
+      await page.getByRole("main").getByRole("link", { name: "Settings" }).click();
 
       // Wait for the introduction run to write Bo's instructions.
       const instructionsSection = page.getByTestId("agent-instructions");
@@ -209,14 +213,15 @@ for (const vp of VIEWPORTS) {
       ).toBeVisible();
       await own.getByRole("button", { name: "Open Cy" }).click();
       await expect(own).toBeHidden();
+      await page.getByRole("main").getByRole("link", { name: "Settings" }).click();
       await expect(page.getByTestId("agent-instructions")).toContainText(/Written by Cy on /, {
         timeout: 30_000,
       });
-      // Independent introductions belong to the assistant's chats, outside the work list.
+      // Introductions belong to the agents' chats, outside the work list.
       const { threads } = await rpc<{ threads: { title: string }[] }>(page, "assistants.list_threads", {
         company_id: companyId,
       });
-      expect(threads.map((thread) => thread.title)).toContain("Meet Cy");
+      expect(threads.map((thread) => thread.title)).toEqual(expect.arrayContaining(["Bo", "Cy"]));
 
       // Wait before its first run (`plan/16`): the agent is made paused, its page opens and
       // says what Resume starts, and nothing runs until then.
@@ -255,13 +260,9 @@ for (const vp of VIEWPORTS) {
       await expect(fiMain.getByText(/Resume starts its introduction/)).toHaveCount(0);
       await expect(fiMain.getByRole("list", { name: "Recent runs" }).getByRole("listitem")).toHaveCount(1);
 
-      // Check that the introduction task appears on Tasks.
-      await openSection(page, vp.isPhone, "Tasks");
-      await page.getByRole("link", { name: "All" }).click();
-      await expect(
-        // Bo's and Fi's: the same title.
-        page.getByRole("main").getByText("Get to know the company and write your instructions").first(),
-      ).toBeVisible({ timeout: 30_000 });
+      // None of them is work, so Tasks has nothing.
+      const { tasks } = await rpc<{ tasks: unknown[] }>(page, "tasks.list", { company_id: companyId });
+      expect(tasks).toHaveLength(0);
 
       // Check reused icons on Settings -> Agent tools.
       await page.goto(`${server.baseUrl}/settings/agent-tools`);

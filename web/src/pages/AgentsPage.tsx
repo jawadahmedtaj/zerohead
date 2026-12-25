@@ -19,6 +19,7 @@ import { useApi } from "../api/provider";
 import {
   hasAgentOnboarding,
   hasAgentProjects,
+  hasBotChats,
   hasHarnesses,
   hasIndependentAgents,
   hasModelCatalog,
@@ -361,6 +362,7 @@ export function AgentsPage() {
         submitting={createAgent.isPending}
         onCreate={(params) => createAgent.mutateAsync(params)}
         introduces={hasAgentOnboarding(connection.server)}
+        introducesInChat={hasBotChats(connection.server)}
         canWait={hasPausedCreate(connection.server)}
         everyTool={!hasHarnesses(connection.server)}
         canWorkOnItsOwn={hasIndependentAgents(connection.server)}

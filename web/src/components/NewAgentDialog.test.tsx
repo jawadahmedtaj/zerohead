@@ -231,6 +231,39 @@ describe("NewAgentDialog and agent onboarding", () => {
     await waitFor(() => expect(router.state.location.pathname).toBe("/agents/agent-3"));
   });
 
+  it("opens the chat the introduction happens in (API level 73)", async () => {
+    const user = userEvent.setup();
+    const { router } = await renderInShell({
+      entry: "/agents/new-agent",
+      routes: [
+        { path: "assistants/:agentId", element: <p>Chat</p> },
+        {
+          path: "agents/new-agent",
+          element: (
+            <NewAgentDialog
+              open
+              onOpenChange={() => {}}
+              companyId="comp-1"
+              harnesses={TWO_CONNECTED}
+              agents={[]}
+              submitting={false}
+              introducesInChat
+              onCreate={async () => ({ ...ADA, id: "agent-3", name: "Cy" })}
+            />
+          ),
+        },
+      ],
+      handlers: {},
+    });
+    const dialog = await screen.findByRole("dialog");
+    await user.type(within(dialog).getByLabelText("Name"), "Cy");
+    await user.type(within(dialog).getByLabelText("What it does"), "Writes tests");
+    await user.click(within(dialog).getByRole("button", { name: "Next" }));
+    await user.click(within(dialog).getByRole("button", { name: "Create" }));
+    await user.click(await within(dialog).findByRole("button", { name: "Open Cy" }));
+    await waitFor(() => expect(router.state.location.pathname).toBe("/assistants/agent-3"));
+  });
+
   it("offers the company's projects on the last step and sends the ones ticked", async () => {
     const user = userEvent.setup();
     const sent: Record<string, unknown>[] = [];

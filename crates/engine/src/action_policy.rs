@@ -498,8 +498,9 @@ pub fn evaluate(input: &ActionPolicyInput<'_>) -> PolicyOutcome {
     }
 }
 
-/// An owner reply continues the latest capture in the thread. Only a newer
-/// owner capture replaces it. Agent text can never select company memory.
+/// The note a task names itself. A chat has one only where chats are off: there an owner reply
+/// continues the latest capture until a newer one replaces it. Elsewhere `source_note_of_run`
+/// decides. Agent text can never select company memory.
 /// Keep even a malformed path for the server to refuse instead of losing the handoff.
 pub(crate) fn source_note_path(
     task: &zerohead_core::Task,
