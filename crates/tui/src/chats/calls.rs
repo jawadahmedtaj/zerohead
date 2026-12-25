@@ -83,6 +83,10 @@ pub enum Ask {
         through: i64,
     },
     Send(BotChatsSendParams),
+    Options(zerohead_core::BotChatsOptionsParams),
+    Clear { task: TaskId, generation: i64 },
+    FromMessage { task: TaskId, seq: i64, key: String },
+    OldChats(AgentId),
     TakeBack {
         task: TaskId,
         seq: i64,
@@ -182,6 +186,8 @@ pub enum Got {
     Approval(Box<Approval>),
     Read(BotChatsReadResult),
     Sent(Box<BotChatsSendResult>),
+    Options(Box<zerohead_core::BotChatsOptionsResult>),
+    OldChats(Vec<zerohead_core::StandaloneChatSummary>),
     TakenBack(Box<BotChatsTakeBackResult>),
     Root(RootView),
     Chat(Box<BotConversation>),
@@ -347,6 +353,19 @@ async fn call(client: &RpcClient, company_id: CompanyId, ask: Ask) -> Result<Got
             )
             .await
             .map(Got::Read),
+        Ask::Options(params) => client.call("bot_chats.options", &params).await.map(|got| Got::Options(Box::new(got))),
+        Ask::Clear { task, generation } => chat(client, "bot_chats.clear", &zerohead_core::BotChatsClearParams {company_id, task_id: task, generation, confirm: true}).await,
+        Ask::FromMessage { task, seq, key } => {
+            let made: TaskResult = client.call("bot_chats.make_task", &zerohead_core::BotChatsMakeTaskParams { company_id, task_id: task, seq, key }).await?;
+            Ok(Got::Task(Box::new(made.task)))
+        }
+        Ask::OldChats(_) => {
+            let mut list: zerohead_core::StandaloneChatListResult = client.call("standalone_chat.list", &zerohead_core::StandaloneChatListParams {
+                include_archived: Some(true), ..Default::default()
+            }).await?;
+            list.chats.retain(|c| c.company_id.as_ref().is_none_or(|id| *id == company_id));
+            Ok(Got::OldChats(list.chats))
+        }
         Ask::Send(params) => client
             .call("bot_chats.send", &params)
             .await

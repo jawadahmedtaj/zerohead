@@ -841,9 +841,14 @@ fn head_lines(
         width,
     )];
     let mut parts = Vec::new();
+    if facts.parity() && open.chat.as_ref().is_some_and(|chat| chat.answer_only) {
+        parts.push("Answer only".to_owned());
+    }
     if let (Some(chat), Some(bot)) = (&open.chat, bot) {
         let model = chat.model.model.as_deref().unwrap_or("");
-        parts.push(words::model_name(bot.adapter, model, facts.catalogs));
+        let adapter = chat.adapter_override.filter(|_| facts.parity()).unwrap_or(bot.adapter);
+        if facts.parity() { parts.push(crate::team::adapter_label(adapter).to_owned()); }
+        parts.push(words::model_name(adapter, model, facts.catalogs));
         if let Some(effort) = chat
             .model
             .effort
@@ -853,7 +858,7 @@ fn head_lines(
             parts.push(format!("Thinking {}", effort.to_lowercase()));
         }
         let own = zerohead_core::ChatSettingFrom::Chat;
-        if chat.model.model_from == own || chat.model.effort_from == own {
+        if chat.model.model_from == own || chat.model.effort_from == own || adapter != bot.adapter {
             parts.push("only this chat".into());
         }
     }
@@ -1130,6 +1135,15 @@ fn blocks(
         let unfolded = open.unfolded.contains(&ItemId::Start);
         let changed = open.changed_at.is_some_and(|at| at == open.last_seq()) && written;
         let mut lines = start_lines(&start, &name, unfolded, changed, palette);
+        if facts.parity() && open.chat.as_ref().and_then(|c| c.start.as_ref()).is_some_and(|s| s.source == zerohead_core::ContextSource::Summary && s.source_task_id.is_none()) && let Some(first) = lines.first_mut() {
+            *first = muted_line(match start {
+                Start::Ready(_) if unfolded => "Starts from an old chat.".to_owned(),
+                Start::Ready(_) => "Starts from an old chat. e reads it.".to_owned(),
+                Start::Unsent => "Your first message starts a summary of the old chat.".to_owned(),
+                Start::Failed(problem) => format!("The old chat could not be summarised. {problem}."),
+                _ => "Summing up an old chat…".to_owned(),
+            }, palette);
+        }
         if facts.work() && let Some(task) = open.chat.as_ref().and_then(|c| c.work.as_ref()).and_then(|w| w.task.as_ref()) {
             lines.insert(0, text_line(format!("Task {} · {}", task.number, one_line(&task.title)), palette));
         }
@@ -1647,10 +1661,8 @@ fn entry_lines(
             palette,
         ));
     }
-    if let Some(run) = entry
-        .run
-        .as_ref()
-        .filter(|run| open.steps.as_ref() == Some(&run.id))
+    if let Some(run) = entry.run.as_ref()
+        .filter(|run| open.steps.as_ref() == Some(&run.id) || (facts.parity() && matches!(entry.kind, BotEntryKind::Reply | BotEntryKind::Failure)))
     {
         let mut parts = Vec::new();
         let model = words::run_model(run, facts.catalogs);
@@ -1661,7 +1673,10 @@ fn entry_lines(
         if let (Some(from), Some(to)) = (run.started_at, run.finished_at) {
             parts.push(words::duration(to - from));
         }
-        lines.push(muted_line(parts.join(" · "), palette));
+        if !parts.is_empty() { lines.push(muted_line(parts.join(" · "), palette)); }
+        if open.steps.as_ref() != Some(&run.id) {
+            return wrap_all(lines, width);
+        }
         match facts.run_logs.get(&run.id) {
             None => lines.push(muted_line("Loading what it did…", palette)),
             Some(log) => {

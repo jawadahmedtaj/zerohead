@@ -35,17 +35,20 @@ pub(super) fn model_choices(
     chat: &BotConversation,
     facts: &Facts<'_>,
 ) -> ModelChoices {
-    let slug = crate::openrouter::model_slug(agent.adapter, &agent.adapter_config);
+    let adapter = chat.adapter_override.filter(|_| facts.parity()).unwrap_or(agent.adapter);
+    let own_tool = adapter == agent.adapter;
+    let slug = crate::openrouter::model_slug(adapter, &agent.adapter_config).filter(|_| own_tool);
     let text = |key: &str| {
         agent
             .adapter_config
             .get(key)
+            .filter(|_| own_tool)
             .and_then(serde_json::Value::as_str)
     };
     let catalog = if slug.is_some() {
         facts.catalogs.openrouter_models()
     } else {
-        facts.catalogs.harness_catalog(agent.adapter).models
+        facts.catalogs.harness_catalog(adapter).models
     };
     // With the provider set apart, the model is the bare name.
     let bare = slug.is_none() || text("provider") == Some("openrouter");
@@ -53,7 +56,7 @@ pub(super) fn model_choices(
     let own_name = if slug.is_some() {
         crate::models::openrouter_display_label(&catalog, own)
     } else {
-        crate::models::model_display_label(agent.adapter, &catalog, own)
+        crate::models::model_display_label(adapter, &catalog, own)
     };
     let own_effort = text("effort")
         .or(text("thinking"))
@@ -76,6 +79,7 @@ pub(super) fn model_choices(
             None,
             match own_effort {
                 Some(level) => format!("{}’s own: {level}", agent.name),
+                None if !own_tool => "Tool default".into(),
                 None => format!("{}’s own", agent.name),
             },
         )];
@@ -98,7 +102,8 @@ pub(super) fn model_choices(
         }
         levels
     };
-    let mut models = vec![(None, format!("{}’s own: {own_name}", agent.name))];
+    let default = if own_tool { format!("{}’s own: {own_name}", agent.name) } else { format!("{} default", crate::team::adapter_label(adapter)) };
+    let mut models = vec![(None, default)];
     let mut levels = vec![levels_of(None)];
     for option in &catalog {
         let id = if bare {
@@ -120,10 +125,14 @@ pub(super) fn model_choices(
         levels.push(levels_of(Some(saved)));
         models.push((
             Some(saved.clone()),
-            words::model_name(agent.adapter, saved, facts.catalogs),
+            words::model_name(adapter, saved, facts.catalogs),
         ));
     }
     ModelChoices { models, levels }
+}
+
+fn old_chats(agent: &AgentId) -> Item {
+    item('L', "New thread from an old chat…", Act::Do(Box::new(Ask::OldChats(agent.clone()))))
 }
 
 fn has_words(entry: &BotEntry) -> bool {
@@ -134,6 +143,10 @@ fn has_words(entry: &BotEntry) -> bool {
 }
 
 impl Chats {
+    pub(crate) fn held_overlay_key(&mut self, code: KeyCode) -> bool {
+        crate::keys::held_confirm(&mut self.held, code)
+    }
+
     /// `None` when the key is not for this screen.
     pub fn key(&mut self, key: KeyEvent, facts: &Facts<'_>) -> Option<Step> {
         let ctrl = key
@@ -371,6 +384,9 @@ impl Chats {
                 "New thread",
                 Act::NewThread(agent.clone(), ThreadFrom::Now),
             ));
+            if facts.parity() {
+                items.push(old_chats(agent));
+            }
             items.push(item(
                 'e',
                 "New thread that starts from nothing",
@@ -563,6 +579,10 @@ impl Chats {
                     self.said = None;
                 }
             }
+            KeyCode::Char('*') if facts.parity() => {
+                let entry = self.chosen_entry()?;
+                return Some(self.small(Ask::Star { task: task?, seq: entry.seq, starred: !entry.starred }));
+            }
             KeyCode::Char('R') => {
                 if let Some(seq) = self
                     .chosen_entry()
@@ -704,9 +724,9 @@ impl Chats {
                 items.push(item('W', "Threads and work…", Act::Show(Box::new(menu))));
             }
         }
-        if let Some(entry) = self.chosen_entry().filter(|entry| has_words(entry)) {
+        if let Some(entry) = self.chosen_entry().filter(|entry| has_words(entry) || (facts.parity() && !entry.attachments.is_empty())) {
             let seq = entry.seq;
-            if !closed {
+            if !closed && has_words(entry) {
                 items.push(item('R', "Reply to this message", Act::Reply(seq)));
             }
             if entry.waiting {
@@ -746,11 +766,16 @@ impl Chats {
                     Act::Whole(seq, WhyWhole::Bring),
                 ));
             }
-            items.push(item(
-                'w',
-                "Turn into a task…",
-                Act::Whole(seq, WhyWhole::Task),
-            ));
+            let turn_into_task = if facts.parity() {
+                Act::Show(Box::new(Over::confirm(Ask::FromMessage { task: task.clone(), seq, key: super::new_key() },
+                    "Turn into a task?", "This quotes the whole message in a Workspace task where others can see it. Nobody starts work until you assign it.",
+                    "Make the task", "Making…")))
+            } else {
+                Act::Whole(seq, WhyWhole::Task)
+            };
+            if has_words(entry) {
+                items.push(item('w', "Turn into a task…", turn_into_task));
+            }
         }
         if !chat.is_main && facts.work() && !closed {
             if let Some(work) = chat.work.as_deref() {
@@ -766,6 +791,9 @@ impl Chats {
         if closed {
             return items;
         }
+        if facts.parity() {
+            items.push(item('X', "Delete the messages…", Act::Show(Box::new(Over::clear(chat)))));
+        }
         if chat.archived_at.is_some() {
             items.push(item(
                 'u',
@@ -778,6 +806,19 @@ impl Chats {
                 Act::Show(Box::new(Over::delete(task, &chat.title))),
             ));
             return items;
+        }
+        if facts.parity() {
+            let on = chat.answer_only;
+            let ask = Ask::Options(zerohead_core::BotChatsOptionsParams {
+                company_id: facts.company_id.clone(), task_id: task.clone(), adapter_override: None, answer_only: Some(!on)
+            });
+            items.push(item('A', if on { "Answer only · turn off" } else { "Answer only · turn on" }, Act::Do(Box::new(ask))));
+            if let Some(tools) = self.tool_menu(chat, facts) {
+                items.push(item('l', "Tool for this chat…", Act::Show(Box::new(tools))));
+            }
+            if chat.is_main {
+                items.push(old_chats(&open.agent));
+            }
         }
         if let Some(over) = self.model_over(facts) {
             items.push(item('M', "Model of this chat…", Act::Show(Box::new(over))));
@@ -873,6 +914,24 @@ impl Chats {
             ));
         }
         items
+    }
+
+    fn tool_menu(&self, chat: &BotConversation, facts: &Facts<'_>) -> Option<Over> {
+        let bot = self.bot(&chat.agent_id)?;
+        let mut items = Vec::new();
+        for tool in facts.harnesses.iter().filter(|h| h.state == zerohead_core::harness::HarnessState::Connected && !h.missing && crate::state::is_harness_adapter(h.harness)) {
+            let adapter = (tool.harness != bot.adapter).then_some(tool.harness);
+            let mut label = crate::team::adapter_label(tool.harness).to_owned();
+            if adapter.is_none() { label.push_str(" · bot’s own"); }
+            if adapter == chat.adapter_override { label.push_str(" · current"); }
+            let ask = Ask::Options(zerohead_core::BotChatsOptionsParams {
+                company_id: facts.company_id.clone(), task_id: chat.task_id.clone(),
+                adapter_override: Some(adapter), answer_only: None,
+            });
+            let key = char::from_digit((items.len() + 1) as u32, 10).unwrap_or('·');
+            items.push(item(key, label, Act::Do(Box::new(ask))));
+        }
+        (!items.is_empty()).then(|| Over::menu("Tool for this chat", items))
     }
 
     fn model_over(&self, facts: &Facts<'_>) -> Option<Over> {
@@ -1417,6 +1476,15 @@ impl Chats {
 
     /// Enter in the message box, or a command picked from the `/` menu.
     pub fn submit(&mut self, text: &str, facts: &Facts<'_>) -> Step {
+        if facts.parity() && text.trim().eq_ignore_ascii_case("/clear") {
+            if let Some(chat) = self.open.as_ref().and_then(|o| o.chat.as_ref()) {
+                self.over = Some(Over::clear(chat));
+                self.writing = false;
+                self.drafts.remove(&chat.task_id);
+                self.held = true;
+            }
+            return Step::default();
+        }
         if is_model_command(text.trim()) {
             if let Some(task) = self.active_task().cloned() {
                 self.drafts.remove(&task);
@@ -1425,6 +1493,8 @@ impl Chats {
             self.show_model(facts);
             return Step::default();
         }
-        Step::asks(self.send(text, facts))
+        let asks = self.send(text, facts);
+        self.sent_by_enter = !asks.is_empty();
+        Step::asks(asks)
     }
 }

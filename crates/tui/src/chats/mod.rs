@@ -50,6 +50,7 @@ const NEWEST_HOLDS: i64 = 40;
 pub struct Facts<'a> {
     pub api_level: u32,
     pub company_id: &'a CompanyId,
+    pub harnesses: &'a [zerohead_core::harness::HarnessInfo],
     pub agents: &'a [Agent],
     pub catalogs: &'a crate::models::ModelCatalogs,
     pub run_logs: &'a HashMap<RunId, Vec<RunLogEntry>>,
@@ -375,6 +376,7 @@ pub struct Chats {
     pub trouble: Option<String>,
     /// Enter and Space do nothing until another key: they are still the press that did something.
     held: bool,
+    pub(crate) sent_by_enter: bool,
     /// Something small was sent and not answered.
     busy: bool,
     laid: RefCell<Laid>,
@@ -406,6 +408,7 @@ impl Default for Chats {
             said: None,
             trouble: None,
             held: false,
+            sent_by_enter: false,
             busy: false,
             laid: RefCell::default(),
         }
@@ -1377,6 +1380,7 @@ impl Chats {
             }
             (Ask::NewThread { agent, .. }, Got::Chat(chat)) => {
                 self.busy = false;
+                self.over = None;
                 let mut asks = Vec::new();
                 if self.open.as_ref().is_some_and(|open| open.agent == agent) {
                     asks = self.follow_to(agent, Some(chat.task_id.clone()));
@@ -1410,6 +1414,37 @@ impl Chats {
                 }
                 self.said = Some("Changed. It counts from your next message.".into());
                 self.take_chat(*chat);
+                Step::default()
+            }
+            (Ask::Options(_), Got::Options(result)) => {
+                self.busy = false;
+                self.over = None;
+                self.said = Some(if result.model_cleared {
+                    "The new tool does not have the previous model. Press M to choose another.".into()
+                } else {
+                    "Saved for this chat from the next answer on.".into()
+                });
+                self.take_chat(result.chat);
+                Step::default()
+            }
+            (Ask::OldChats(agent), Got::OldChats(list)) => {
+                self.busy = false;
+                let name = self.bot_name(&agent);
+                self.over = Over::old_chats(agent, &name, &list, facts);
+                if self.over.is_none() { self.said = Some("There are no old chats here.".into()); }
+                Step::default()
+            }
+            (Ask::Clear { task, .. }, Got::Chat(chat)) => {
+                self.busy = false;
+                self.over = None;
+                self.forgot_messages(&task);
+                if self.active_task() == Some(&task) {
+                    let mut open = Open::new(chat.agent_id.clone(), Some(task.clone()), None);
+                    open.set_chat(*chat);
+                    open.loaded = true;
+                    self.open = Some(open);
+                }
+                self.said = Some("The messages and files are gone. Spending is kept.".into());
                 Step::default()
             }
             (Ask::SetModel { .. }, Got::Chat(chat)) => {
@@ -1530,7 +1565,7 @@ impl Chats {
                 self.put_bot(*bot);
                 Step::default()
             }
-            (Ask::MakeTask { .. }, Got::Task(task)) => {
+            (Ask::MakeTask { .. } | Ask::FromMessage { .. }, Got::Task(task)) => {
                 self.busy = false;
                 self.over = None;
                 self.said = Some(format!(
@@ -1615,6 +1650,17 @@ impl Chats {
             }
             Ask::Send(params) => {
                 let lost = trouble.is_lost();
+                if facts.parity() && !lost && let Some(at) = self.out.iter().position(|out| out.key == params.key) {
+                    let out = self.out.remove(at);
+                    let active = self.active_task() == Some(&out.task);
+                    if self.draft(&out.task).is_none() {
+                        self.drafts.insert(out.task.clone(), Draft { text: Edit::new(out.body), quote: out.quote });
+                        if active { self.trouble = Some(words); }
+                    } else {
+                        self.out.insert(at, Out { state: OutState::Failed(words), ..out });
+                    }
+                    return Step::asks(self.send_next(&params.task_id, facts.company_id));
+                }
                 if let Some(out) = self.out.iter_mut().find(|out| out.key == params.key) {
                     out.state = OutState::Failed(if lost {
                         "zerohead did not answer. It may have arrived, and sending it again does not write it twice.".into()
@@ -1651,6 +1697,17 @@ impl Chats {
         }
     }
 
+    fn forgot_messages(&mut self, task: &TaskId) {
+        if let Some(draft) = self.drafts.get_mut(task) { draft.quote = None; }
+        if let Some(find) = &mut self.find {
+            find.hits.retain(|hit| &hit.task_id != task);
+            find.asked = None;
+            find.busy = false;
+            find.next = None;
+        }
+        if self.active_task() == Some(task) { *self.laid.get_mut() = Laid::default(); }
+    }
+
     fn forget_thread(&mut self, task: &TaskId) {
         for bot in &mut self.bots {
             bot.threads.retain(|thread| &thread.task_id != task);
@@ -1675,6 +1732,14 @@ impl Chats {
         let Some(open) = self.open.as_mut().filter(|o| o.task.as_ref() == Some(task)) else {
             return Vec::new();
         };
+        if let Some(chat) = &open.chat {
+            if page.chat.generation < chat.generation { return Vec::new(); }
+            if page.chat.generation > chat.generation && (page.chat.last_seq < chat.last_seq || page.entries.is_empty()) {
+                *open = Open::new(open.agent.clone(), Some(task.clone()), None);
+                self.forgot_messages(task);
+                return self.take_page(task, place, page);
+            }
+        }
         match place {
             Place::Before(_) => open.asking_older = false,
             Place::After(_) | Place::End => open.asking_newer = false,
@@ -1758,6 +1823,7 @@ impl Chats {
         let Some(task) = self.active_task().filter(|_| self.writing).cloned() else {
             return false;
         };
+        self.sent_by_enter = false;
         self.drafts.entry(task).or_default().text.insert(text, true);
         true
     }
