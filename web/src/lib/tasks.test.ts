@@ -30,21 +30,22 @@ describe("who asked for a task", () => {
 
   it("names the agent that gave it to another one, and nobody else", () => {
     expect(askedFor(task("t1", { created_by: "agent:ada", assignee_agent_id: "bo" }), known)).toBe(ada);
-    for (const other of [
+    const others: Partial<Task>[] = [
       { created_by: "user", assignee_agent_id: "bo" },
       { created_by: "agent:ada", assignee_agent_id: "ada" },
       { created_by: "agent:ada", assignee_agent_id: null },
       { created_by: "agent:gone", assignee_agent_id: "bo" },
-      { created_by: "agent:ada", assignee_agent_id: "bo", kind: "chat" as const },
-    ]) {
+      { created_by: "agent:ada", assignee_agent_id: "bo", kind: "chat" },
+    ];
+    for (const other of others) {
       expect(askedFor(task("t1", other), known)).toBeNull();
     }
   });
 
   it("links to a chat only where there is one", () => {
-    expect(canChat({ adapter: "claude_code", deleted_at: null })).toBe(true);
-    expect(canChat({ adapter: "http", deleted_at: null })).toBe(false);
-    expect(canChat({ adapter: "process", deleted_at: null })).toBe(false);
+    expect(canChat({ adapter: "claude_code" })).toBe(true);
+    expect(canChat({ adapter: "http" })).toBe(false);
+    expect(canChat({ adapter: "process" })).toBe(false);
     expect(canChat({ adapter: "claude_code", deleted_at: 1 })).toBe(false);
   });
 });
