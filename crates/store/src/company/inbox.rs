@@ -2416,6 +2416,22 @@ impl CompanyDb {
             let _ = get_task(&tx, task_id)?;
         }
 
+        // In work another bot asked for, a manager that is a script is not started by a report, and
+        // one that waits for the answer of a bot with low trust is not given its words.
+        let chain = match &params.run_id {
+            Some(run) => super::guard::chain_of_run(&tx, run)?,
+            None => None,
+        };
+        if chain.is_some()
+            && (super::guard::always_asks(&manager)
+                || super::asks::keeps_words(&tx, &manager.id, chain.as_deref(), Some(&agent.id))?)
+        {
+            let outcome =
+                flag_for_owner_in_tx(&tx, &params, &title, &body, &options, "tool.report_up", now)?;
+            tx.commit()?;
+            return Ok(ReportUpOutcome::ToOwner(Box::new(outcome)));
+        }
+
         // One open report per task per employee: replace an older open one aimed at the same manager.
         let existing: Option<(String, String)> = if let Some(task_id) = &params.task_id {
             tx.query_row(

@@ -9,16 +9,16 @@
 //! the chain has three bots at most, and every run belongs to the start of the first request, which
 //! has twelve.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use rusqlite::{Connection, OptionalExtension, Row, Transaction, params};
 use serde_json::json;
 use zerohead_core::{
     ASK_BOT_KIND, Actor, Agent, AgentId, AgentTrust, Approval, ApprovalId, ApprovalStatus,
-    AskBecause, AskDecision, AskRequest, AttachmentId, BotAsk, BotRun, BotTask, HandoffAbove,
-    HandoffFrom, HandoffMode, HandoffNeed, HandoffPair, HandoffReply, HandoffSettings,
-    HandoffState, MAX_ASKS_PER_RUN, MAX_BOTS_DEEP, RunId, RunStatus, Task, TaskComment, TaskId,
-    TaskKind, TaskPriority, TaskStatus, WakeReason, enum_str,
+    AskBecause, AskDecision, AskFile, AskRequest, AttachmentId, BotAsk, BotRun, BotTask,
+    HandoffAbove, HandoffFrom, HandoffMode, HandoffNeed, HandoffPair, HandoffReply,
+    HandoffSettings, HandoffState, MAX_ASKS_PER_RUN, MAX_BOTS_DEEP, RunId, RunStatus, Task,
+    TaskComment, TaskId, TaskKind, TaskPriority, TaskStatus, WakeReason, enum_str, is_hidden_char,
 };
 
 use super::approvals::{ApprovalRequest, approval_from_row, retire_in};
@@ -90,6 +90,13 @@ pub struct HandoffDetail {
     pub runs: Vec<BotRun>,
     pub asked: Vec<AskView>,
     pub result: Option<String>,
+}
+
+/// What a bot may be told of work whose words are kept from it: the request as it was sent.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct KeptWork {
+    pub title: Option<String>,
+    pub brief: Option<String>,
 }
 
 /// What the bot that was asked is told besides the brief.
@@ -176,7 +183,7 @@ impl Ask {
         !matches!(self.why, Some(Why::Owner | Why::Archived))
     }
 
-    /// It was sent and not begun, because the bot runs a script or a web service now.
+    /// It was sent and then not started, because the bot runs a script or a web service now.
     pub(super) fn is_program(&self) -> bool {
         self.why == Some(Why::Program)
     }
@@ -480,14 +487,23 @@ fn check_chain(conn: &Connection, run: &RunId, from: &AgentId, to: &AgentId) -> 
     Ok(())
 }
 
-/// Refuses more than one run may ask for, and what is open already.
-fn check_more(conn: &Connection, run: &RunId, from: &AgentId, new: &NewAsk<'_>) -> Result<()> {
+/// Refuses more than one run may ask for, and what is open already in the same place. The answer
+/// goes only there, so another conversation asks for itself.
+fn check_more(conn: &Connection, run: &RunId, from: &Asker, new: &NewAsk<'_>) -> Result<()> {
     let open: bool = conn.query_row(
         "SELECT EXISTS (SELECT 1 FROM handoff_asks a WHERE a.asking_agent_id = ?1
              AND a.target_agent_id = ?2 AND a.brief = ?3 AND a.done_when IS ?4
+             AND a.source_id = ?5 AND a.source_generation = ?6
              AND (a.state = 'waiting' OR EXISTS (SELECT 1 FROM handoffs h WHERE h.id = a.id
                  AND h.state IN ('open', 'ended'))))",
-        params![from.as_str(), new.bot.as_str(), new.brief, new.done_when],
+        params![
+            from.agent.as_str(),
+            new.bot.as_str(),
+            new.brief,
+            new.done_when,
+            from.source.as_str(),
+            from.source_generation
+        ],
         |row| row.get(0),
     )?;
     if open {
@@ -531,10 +547,10 @@ fn files_in(
                     AND e.seq <= coalesce(own.chat_through_seq, c.last_seq)
                 WHEN f.run_id IS NOT NULL THEN r.origin_chat_generation = c.generation
                 ELSE 0 END))
-            OR f.task_id IN (SELECT h.task_id FROM handoffs h JOIN handoff_asks a ON a.id = h.id
+            OR (f.run_id IS NOT NULL AND f.task_id IN (SELECT h.task_id FROM handoffs h JOIN handoff_asks a ON a.id = h.id
                 JOIN agents other ON other.id = a.target_agent_id
                 WHERE a.source_id = ?2 AND h.state = 'released' AND other.trust != 'low'
-                  AND (?3 = 0 OR a.source_generation = c.generation))
+                  AND (?3 = 0 OR a.source_generation = c.generation)))
          ORDER BY f.created_at, f.id",
     )?;
     let rows = statement.query_map(
@@ -723,7 +739,7 @@ fn ask_owner(
     from: &Agent,
     to: &Agent,
     because: AskBecause,
-    files: Vec<String>,
+    files: Vec<AskFile>,
 ) -> Result<Approval> {
     let request = AskRequest {
         handoff_id: format!("{}:1", ask.id),
@@ -756,6 +772,13 @@ fn ask_owner(
     let mut details = format!("{why}\n\n{}", ask.brief);
     if let Some(done_when) = &ask.done_when {
         details.push_str(&format!("\n\nDone when: {done_when}"));
+    }
+    for file in &request.files {
+        let more = [&file.caption, &file.url].into_iter().flatten();
+        details.push_str(&format!("\n\nWith it: {}", file.title));
+        for more in more {
+            details.push_str(&format!("\n{more}"));
+        }
     }
     let (approval, _) = CompanyDb::insert_approval_in(
         tx,
@@ -915,6 +938,15 @@ fn end_work(tx: &Transaction<'_>, task: &TaskId, because: &str, now: i64) -> Res
     Ok(ended)
 }
 
+/// The work of another bot's request a run belongs to. A run nobody knows has none, and starts
+/// nothing.
+fn asked_chain(conn: &Connection, run: &RunId) -> Result<Option<String>> {
+    match guard::chain_of_run(conn, run) {
+        Err(StoreError::NotFound(_)) => Ok(None),
+        chain => chain,
+    }
+}
+
 /// Looks whether a bot may give a task to another one. In work another bot asked for, that is a
 /// request too, so the same circle and the same length are refused. Whoever gets the task counts
 /// when it goes on from there, because the chain of the task stays with it.
@@ -924,44 +956,182 @@ pub(super) fn check_given(
     from: &AgentId,
     to: &AgentId,
 ) -> Result<()> {
-    if from == to {
+    if from == to || asked_chain(conn, run)?.is_none() {
         return Ok(());
     }
-    match guard::chain_of_run(conn, run)? {
-        Some(_) => check_chain(conn, run, from, to),
-        None => Ok(()),
-    }
+    check_program(conn, run, to, None)?;
+    check_chain(conn, run, from, to)
 }
 
-/// Ends a request at the moment its work would begin, when its bot runs the owner's script or web
-/// service now and he did not agree to that. No new question is asked by itself. `true`: nothing
-/// starts.
-pub(super) fn refuse_program(
+/// Tells a bot at once that it cannot start the owner's script or web service in work another bot
+/// asked for. `hold_program` is what makes sure of it.
+pub(super) fn check_program(
+    conn: &Connection,
+    run: &RunId,
+    to: &AgentId,
+    task: Option<&TaskId>,
+) -> Result<()> {
+    let asked = asked_chain(conn, run)?.is_some()
+        || match task {
+            Some(task) => guard::chain_of_task(conn, task)?.is_some(),
+            None => false,
+        };
+    if !asked {
+        return Ok(());
+    }
+    let bot = teams::read_agent(conn, to)?;
+    if guard::always_asks(&bot) {
+        return Err(StoreError::Invalid(format!(
+            "{} runs the owner's own script or web service. In work one bot asked another for, only \
+             the owner starts it. Ask with ask_bot, and he is asked.",
+            bot.name
+        )));
+    }
+    Ok(())
+}
+
+/// Ends the inputs that would start the owner's script or web service in work another bot asked
+/// for, when it is about to run. It starts only by his own message or press, or when he agreed to
+/// exactly this request. No question is asked by itself. `true`: something was ended, so nothing
+/// starts in this pass.
+pub(super) fn hold_program(
     tx: &Transaction<'_>,
+    wakeup: &str,
     agent: &AgentId,
-    task: &TaskId,
+    task: Option<&TaskId>,
     now: i64,
 ) -> Result<bool> {
-    let Some(ask) = of_task(tx, task)? else {
-        return Ok(false);
-    };
-    let Some(work) = handoffs::try_of(tx, &ask.id, None)?.filter(|work| work.state == State::Open)
-    else {
-        return Ok(false);
-    };
-    if ask.to_program
-        || ask.to != *agent
-        || get_task(tx, task)?.checkout_run_id.is_some()
-        || !guard::always_asks(&teams::read_agent(tx, agent)?)
-    {
+    if !guard::always_asks(&teams::read_agent(tx, agent)?) {
         return Ok(false);
     }
-    tx.execute(
-        "UPDATE handoff_asks SET why = 'program' WHERE id = ?1",
-        [&ask.id],
+    let ask = match task {
+        Some(task) => of_task(tx, task)?.filter(|ask| ask.to == *agent),
+        None => None,
+    };
+    let agreed = ask.as_ref().is_some_and(|ask| ask.to_program);
+    let ended: Vec<i64> = tx
+        .prepare_cached(
+            "SELECT c.id FROM wake_causes c LEFT JOIN roots r ON r.id = c.root_id
+             WHERE c.wakeup_id = ?1 AND c.state = 'pending'
+               AND coalesce(c.chain_id, (SELECT g.chain_id FROM task_causes g
+                   JOIN tasks t ON t.id = g.task_id WHERE t.id = ?2 AND t.kind != 'chat'))
+                   IS NOT NULL
+               -- The owner's own press, his words and his decisions.
+               AND NOT (c.parent_run_id IS NULL
+                   AND c.source_kind NOT IN ('unblocked', 'children_done')
+                   AND coalesce(r.kind, '') IN ('owner_message', 'owner_task', 'owner_instruction'))
+               AND c.source_kind NOT IN ('approval', 'retry')
+               AND NOT (c.source_kind = 'comment' AND EXISTS (SELECT 1 FROM task_comments m
+                   WHERE m.id = c.source_id AND m.author = 'user'))
+               -- The request he agreed to, and what follows from it. Not what a bot adds later.
+               AND NOT (?3 AND c.source_kind IN
+                   ('assignment', 'fallback', 'unblocked', 'children_done'))",
+        )?
+        .query_map(params![wakeup, task.map(TaskId::as_str), agreed], |row| {
+            row.get(0)
+        })?
+        .collect::<rusqlite::Result<_>>()?;
+    if ended.is_empty() {
+        return Ok(false);
+    }
+    for cause in ended {
+        tx.execute(
+            "UPDATE wake_causes SET state = 'cancelled' WHERE id = ?1",
+            [cause],
+        )?;
+    }
+    bot_chats::settle_marker(tx, wakeup, now)?;
+    insert_activity(
+        tx,
+        &Actor::System,
+        "wakeup.dropped",
+        "agent",
+        agent.as_str(),
+        json!({"reason": "Only the owner starts his own script or web service in work one bot \
+               asked another for.", "task_id": task, "wakeup_id": wakeup}),
+        now,
     )?;
-    handoffs::not_begun(tx, work, now)?;
+    let Some(task) = task else {
+        return Ok(true);
+    };
+    let waits: bool = tx.query_row(
+        "SELECT EXISTS (SELECT 1 FROM wakeups WHERE task_id = ?1 AND status = 'pending')
+             OR EXISTS (SELECT 1 FROM runs WHERE task_id = ?1 AND status IN ('queued', 'running'))",
+        [task.as_str()],
+        |row| row.get(0),
+    )?;
+    if let Some(ask) = ask.filter(|_| !agreed && !waits)
+        && let Some(work) = handoffs::try_of(tx, &ask.id, None)?
+        && work.state == State::Open
+    {
+        tx.execute(
+            "UPDATE handoff_asks SET why = 'program' WHERE id = ?1",
+            [&ask.id],
+        )?;
+        handoffs::not_begun(tx, work, now)?;
+    } else {
+        handoffs::settle(tx, task, now)?;
+    }
     Ok(true)
+}
+
+/// Whether what `by` wrote in the work of a chain is kept from `reader`. A bot is never given the
+/// words of a bot with low trust it asked, nor of one further down its request (`plan/51` §5). It
+/// learns the state, and the owner reads the words.
+pub(super) fn keeps_words(
+    conn: &Connection,
+    reader: &AgentId,
+    chain: Option<&str>,
+    by: Option<&AgentId>,
+) -> Result<bool> {
+    let Some(chain) = chain else {
+        return Ok(false);
+    };
+    let links = match guard::links(conn, chain) {
+        Ok(links) => links,
+        // Nobody can tell who did it and for whom.
+        Err(StoreError::Conflict(_)) => return Ok(true),
+        Err(error) => return Err(error),
+    };
+    let Some(mine) = links.iter().rposition(|link| link.asker == *reader) else {
+        return Ok(false);
+    };
+    for agent in links[..=mine].iter().map(|link| &link.asked).chain(by) {
+        if agent != reader && teams::read_agent(conn, agent)?.trust == AgentTrust::Low {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// Those of `tasks` whose words are kept from this agent, with what may be told of them.
+pub(super) fn kept_tasks<'t>(
+    conn: &Connection,
+    reader: &AgentId,
+    tasks: impl IntoIterator<Item = &'t TaskId>,
+) -> Result<HashMap<TaskId, KeptWork>> {
+    let mut kept = HashMap::new();
+    for task in tasks {
+        let Some(chain) = guard::chain_of_task(conn, task)? else {
+            continue;
+        };
+        let by: Option<AgentId> = conn
+            .prepare_cached("SELECT assignee_agent_id FROM tasks WHERE id = ?1")?
+            .query_row([task.as_str()], |row| get_opt_id(row, "assignee_agent_id"))?;
+        if !keeps_words(conn, reader, Some(&chain), by.as_ref())? {
+            continue;
+        }
+        let mut known = KeptWork::default();
+        // The first words of the request are those of whoever asked, and can be kept back too.
+        if let Some(ask) = of_task(conn, task)?
+            && (ask.from == *reader || teams::read_agent(conn, &ask.from)?.trust != AgentTrust::Low)
+        {
+            known.title = Some(ask.what);
+            known.brief = Some(ask.brief);
+        }
+        kept.insert(task.clone(), known);
+    }
+    Ok(kept)
 }
 
 /// Does what the end of a run could not do while a question of it was open. For a request that
@@ -1598,10 +1768,22 @@ impl CompanyDb {
                     "done_when has at most {DONE_WHEN_CHARS} characters."
                 )));
             }
+            if let Some(odd) = [Some(new.brief), new.done_when]
+                .into_iter()
+                .flatten()
+                .flat_map(str::chars)
+                .find(|c| is_hidden_char(*c))
+            {
+                return Err(StoreError::Invalid(format!(
+                    "The text has a character nobody can see (U+{:04X}). Leave it out, so the \
+                     owner reads all of what is sent.",
+                    u32::from(odd)
+                )));
+            }
             let from = asker(tx, run)?;
             check_chain(tx, run, &from.agent, new.bot)?;
             let (me, other) = (working(tx, &from.agent)?, working(tx, new.bot)?);
-            check_more(tx, run, &from.agent, &new)?;
+            check_more(tx, run, &from, &new)?;
             let may = may_ask(tx, &me, &other)?;
             let files = chosen(tx, run, &from, new.files)?;
             // The last check: when the start has no runs left, only the hold is stored.
@@ -1632,8 +1814,13 @@ impl CompanyDb {
             let approval = match may {
                 May::Yes => None,
                 May::Ask(because) => {
-                    let names = files.into_iter().map(|f| f.attachment.title).collect();
-                    Some(ask_owner(tx, &ask, &me, &other, because, names)?)
+                    let files = files.into_iter().map(|file| AskFile {
+                        kind: file.attachment.kind,
+                        title: file.attachment.title,
+                        caption: file.attachment.caption,
+                        url: file.attachment.url,
+                    });
+                    Some(ask_owner(tx, &ask, &me, &other, because, files.collect())?)
                 }
             };
             ask.approval = approval.as_ref().map(|approval| approval.id.clone());

@@ -220,7 +220,7 @@ export function askedView(
     sent_at: handoff.sent_at,
     brief: view.brief,
     ...(view.done_when?.trim() ? { done_when: view.done_when } : {}),
-    files: view.files.map(({ id, title }) => ({ id, title })),
+    files: view.files.map(({ id, title, caption, url }) => ({ id, title, ...(caption ? { caption } : {}), ...(url ? { url } : {}) })),
     above,
     story,
     ...(view.result ? { result: view.result } : {}),
@@ -271,7 +271,7 @@ export function askQuestion(
     why: WHY[ask.because](asker, name),
     brief: ask.brief,
     ...(ask.done_when?.trim() ? { done_when: ask.done_when } : {}),
-    files: (ask.files ?? []).map((title, i) => ({ id: `${i}`, title })),
+    files: (ask.files ?? []).map(({ title, caption, url }, i) => ({ id: `${i}`, title, ...(caption ? { caption } : {}), ...(url ? { url } : {}) })),
     ...(approval.status === "pending" ? {} : { settled: askSettled(approval) }),
   };
 }

@@ -110,6 +110,10 @@ export type AskedAct =
 export interface SentFile {
   id: string;
   title: string;
+  /** Goes along with it, so it is shown as it is. */
+  caption?: string;
+  /** The address of a link. */
+  url?: string;
   go?: Go;
 }
 

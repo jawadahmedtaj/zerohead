@@ -66,8 +66,8 @@ pub(super) fn insert(
             purpose = "summary";
         }
         if ended {
-            // The owner stopped the conversation this task came from, or its work. Another task closing does
-            // not start it again. A new instruction does.
+            // The owner stopped the conversation this task came from, or its work. Another task
+            // closing does not start it again. A new instruction does.
             if matches!(reason, WakeReason::Unblocked | WakeReason::ChildrenDone) {
                 return nobody();
             }

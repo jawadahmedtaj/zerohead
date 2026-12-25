@@ -217,6 +217,12 @@ describe("Ada wants to ask Bo", () => {
     expect(container.textContent).not.toMatch(CODE_WORDS);
   });
 
+  it("shows everything that is sent with a file", () => {
+    question({ files: [{ id: "f", title: "The shop", caption: "Our prices", url: "https://example.com/list?for=ada" }] });
+    const files = within(screen.getByRole("list", { name: "Files that go along" }));
+    for (const words of ["The shop", "Our prices", "https://example.com/list?for=ada"]) expect(files.getByText(words)).toBeInTheDocument();
+  });
+
   it("does not hide that a long text goes on", async () => {
     const { container } = question({ brief: LONG_BRIEF });
     const words = () => container.querySelector(".chat-as-typed")!.textContent;

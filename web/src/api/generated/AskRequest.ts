@@ -2,6 +2,7 @@
 import type { AgentId } from "./AgentId";
 import type { AskBecause } from "./AskBecause";
 import type { AskDecision } from "./AskDecision";
+import type { AskFile } from "./AskFile";
 import type { HandoffReply } from "./HandoffReply";
 
 /**
@@ -21,9 +22,9 @@ bot_id: AgentId, bot_name: string,
  */
 brief: string, done_when?: string, reply: HandoffReply, 
 /**
- * The names of the files that go with it.
+ * The files that go with it, with everything that is sent of them.
  */
-files?: Array<string>, 
+files?: Array<AskFile>, 
 /**
  * Why the owner is asked.
  */

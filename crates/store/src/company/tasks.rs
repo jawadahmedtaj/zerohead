@@ -1098,6 +1098,9 @@ impl CompanyDb {
             && let Some(agent) = &task.assignee_agent_id
             && actor.agent_id() != Some(agent)
         {
+            if let Some(run) = tool_run {
+                super::asks::check_program(&tx, run, agent, Some(task_id))?;
+            }
             let mut request = None;
             let start = match (tool_run, block, actor) {
                 (Some(r), _, _) => Start::Run(r),

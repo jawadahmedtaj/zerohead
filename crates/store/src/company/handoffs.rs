@@ -929,8 +929,8 @@ fn show_result(tx: &Transaction<'_>, work: &Handoff, now: i64) -> Result<i64> {
                     format!("Task #{number} of {name} was stopped. It has no result.")
                 }
                 _ if asked.is_some_and(|ask| ask.is_program()) => format!(
-                    "{name} runs the owner's own script or web service now, so task #{number} was \
-                     not begun. Ask again, and the owner decides."
+                    "{name} runs the owner's own script or web service now, so nothing more of task \
+                     #{number} was started. Ask again, and the owner decides."
                 ),
                 _ => format!("{name} could not do task #{number}. It has no result."),
             })
@@ -1319,7 +1319,7 @@ pub(super) fn stop_ask(tx: &Transaction<'_>, mut work: Handoff, now: i64) -> Res
     Ok(task)
 }
 
-/// The work of a request does not begin, so it is over as not done.
+/// The work of a request does not go on, so it is over as not done.
 pub(super) fn not_begun(tx: &Transaction<'_>, mut work: Handoff, now: i64) -> Result<()> {
     tx.execute(
         "UPDATE wakeups SET status = 'done', updated_at = ?2

@@ -38,6 +38,16 @@ export function ExactWords({
   );
 }
 
+/** What is sent with a file besides itself. */
+export function FileWords({ file }: { file: Pick<SentFile, "caption" | "url"> }) {
+  return (
+    <>
+      {file.caption ? <p className="chat-small chat-as-typed" dir="auto">{file.caption}</p> : null}
+      {file.url ? <p className="chat-small chat-as-typed" dir="ltr">{file.url}</p> : null}
+    </>
+  );
+}
+
 export function SentFiles({ files }: { files: readonly SentFile[] }) {
   if (files.length === 0) return null;
   return (
@@ -45,6 +55,7 @@ export function SentFiles({ files }: { files: readonly SentFile[] }) {
       {files.map((file) => (
         <li key={file.id}>
           <FileCard title={file.title} go={file.go ?? {}} />
+          <FileWords file={file} />
         </li>
       ))}
     </ul>

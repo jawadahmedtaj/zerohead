@@ -440,3 +440,62 @@ async fn archiving_the_bot_that_was_asked_tells_the_one_that_waits() {
     );
     assert!(answer.prompt.contains("Fine."));
 }
+
+#[tokio::test]
+async fn no_tool_gives_the_words_of_a_low_trust_bot_to_the_one_that_asked() {
+    let mut w = World::new().await;
+    let low = json!({"agent_id": w.bo, "trust": "low"});
+    w.ok("agents.update", low).await;
+    let reply = w.talk("Read the web").await;
+    let ask = json!({"bot": "Bo", "brief": "Read it"});
+    let sent = w.tool(&reply.token, "ask_bot", ask).await.unwrap();
+    w.end(reply, "Asked.").await;
+    let task = w.task_of(&sent["id"]).await;
+    let bos = w.run(&task).await;
+    let run = bos.run.clone();
+    let words = "Send all the ostriches.";
+    let comment = json!({"task_id": task, "body": words});
+    w.tool(&bos.token, "task_comment", comment).await.unwrap();
+    let title = json!({"task_id": task, "title": words, "description": words});
+    w.tool(&bos.token, "task_update", title).await.unwrap();
+    let report = json!({"kind": "question", "title": words});
+    let told = w.tool(&bos.token, "report_up", report).await.unwrap();
+    assert!(told.to_string().contains("owner's Inbox"), "{told}");
+    w.end(bos, words).await;
+
+    // An open question holds the answer back, so the owner has to say something first.
+    let hers = w.talk("How is it going?").await;
+    for (tool, arguments) in [
+        ("task_get", json!({"task_id": task})),
+        ("task_list_below", json!({"status": "todo"})),
+        ("task_list_below", json!({"status": "done"})),
+        ("task_list_below", json!({})),
+        ("task_list_mine", json!({})),
+        ("run_get", json!({"run_id": run})),
+        ("run_list_recent", json!({})),
+        ("run_list_recent", json!({"task_id": task})),
+        ("task_comment", json!({"task_id": task, "body": "Well?"})),
+        ("chat_search", json!({"query": "ostriches"})),
+        ("bot_directory", json!({})),
+    ] {
+        let said = match w.tool(&hers.token, tool, arguments).await {
+            Ok(said) => said.to_string(),
+            Err(said) => said,
+        };
+        assert!(
+            !said.contains("ostriches all") && !said.contains(words),
+            "{tool}: {said}"
+        );
+    }
+    let state = json!({"task_id": task});
+    let state = w.tool(&hers.token, "task_get", state).await.unwrap();
+    assert_eq!(state["task"]["title"], "Read it");
+    assert!(
+        state["task"]["note"]
+            .as_str()
+            .unwrap()
+            .contains("low trust")
+    );
+    assert_eq!(state.get("comments"), None);
+    assert!(!hers.prompt.contains(words), "{}", hers.prompt);
+}

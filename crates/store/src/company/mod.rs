@@ -39,7 +39,7 @@ mod faults;
 mod guard;
 pub use guard::{AskedWork, MAX_OUTSIDE_BYTES, always_asks};
 mod asks;
-pub use asks::{AskLine, AskOutcome, AskView, AskedBot, AskedFor, HandoffDetail, NewAsk};
+pub use asks::{AskLine, AskOutcome, AskView, AskedBot, AskedFor, HandoffDetail, KeptWork, NewAsk};
 mod handoffs;
 pub use handoffs::{
     MAX_BRIEF_CHARS, MAX_THREADS_PER_RUN, MAX_WORK_PER_RUN, NewWork, StartedWork, ThreadControl,

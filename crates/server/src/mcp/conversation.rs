@@ -2,7 +2,7 @@
 //! only where a company's chats are switched on: until then the store hides nothing and no run has
 //! a conversation. A check that cannot be made refuses.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -12,8 +12,8 @@ use zerohead_core::{
 };
 use zerohead_engine::{ApprovalAsk, Engine, RunContext, WorkRequest};
 use zerohead_store::{
-    AgentNoticeParams, AskOutcome, BotChatHit, BotEntryKind, ChatSearch, ExternalRequest, NewAsk,
-    RunCause, ThreadControl,
+    AgentNoticeParams, AskOutcome, BotChatHit, BotEntryKind, ChatSearch, ExternalRequest, KeptWork,
+    NewAsk, RunCause, ThreadControl,
 };
 
 use super::{Caller, Tool, ToolOutcome, summary};
@@ -359,19 +359,26 @@ enum ThreadWords {
     },
 }
 
-/// A task of another conversation.
-fn state_only(task: &Task) -> Value {
-    json!({
+const LOW_TRUST: &str = "A bot with low trust did this for you, so you see its state and not its \
+                         words. The owner reads them.";
+
+/// A task of another conversation, or one whose words are kept back.
+fn state_only(task: &Task, kept: Option<&KeptWork>) -> Value {
+    let mut out = json!({
         "id": task.id,
         "number": task.number,
         "status": task.status,
         "assignee_agent_id": task.assignee_agent_id,
         "assignee_team_id": task.assignee_team_id,
-        "note": ELSEWHERE,
-    })
+        "note": if kept.is_some() { LOW_TRUST } else { ELSEWHERE },
+    });
+    if let Some(title) = kept.and_then(|kept| kept.title.as_ref()) {
+        out["title"] = json!(title);
+    }
+    out
 }
 
-/// A run of another conversation.
+/// A run of another conversation, or one whose words are kept back.
 pub(super) fn run_state(run: &Run) -> Value {
     json!({
         "id": run.id,
@@ -426,10 +433,20 @@ impl Caller<'_> {
             .map_err(|error| error.to_string())
     }
 
-    /// Refuses a task of another conversation. The number is all it gives away.
+    fn kept(&self, ids: &[TaskId]) -> Result<HashMap<TaskId, KeptWork>, String> {
+        self.db
+            .kept_back(&self.context.run_id, ids)
+            .map_err(|error| error.to_string())
+    }
+
+    /// Refuses a task of another conversation, and one whose words are kept back. The number is all
+    /// it gives away.
     pub(super) fn check_sight(&self, task: &Task) -> Result<(), String> {
         if self.hidden([task.id.clone()])?.is_empty() {
             return Ok(());
+        }
+        if !self.kept(std::slice::from_ref(&task.id))?.is_empty() {
+            return Err(format!("Task #{}: {LOW_TRUST}", task.number));
         }
         Err(format!(
             "Task #{} belongs to another conversation, so you see only its state. Say what you \
@@ -444,12 +461,14 @@ impl Caller<'_> {
         tasks: impl IntoIterator<Item = &'t Task>,
     ) -> Result<Vec<Value>, String> {
         let tasks: Vec<&Task> = tasks.into_iter().collect();
-        let hidden = self.hidden(tasks.iter().map(|task| task.id.clone()))?;
+        let ids: Vec<TaskId> = tasks.iter().map(|task| task.id.clone()).collect();
+        let hidden = self.hidden(ids.iter().cloned())?;
+        let kept = self.kept(&ids)?;
         Ok(tasks
             .into_iter()
             .map(|task| {
                 if hidden.contains(&task.id) {
-                    state_only(task)
+                    state_only(task, kept.get(&task.id))
                 } else {
                     summary(task)
                 }
@@ -458,7 +477,11 @@ impl Caller<'_> {
     }
 
     pub(super) fn state_of(&self, task: &Task) -> Result<Option<Value>, String> {
-        Ok((!self.hidden([task.id.clone()])?.is_empty()).then(|| state_only(task)))
+        if self.hidden([task.id.clone()])?.is_empty() {
+            return Ok(None);
+        }
+        let kept = self.kept(std::slice::from_ref(&task.id))?;
+        Ok(Some(state_only(task, kept.get(&task.id))))
     }
 
     /// The open ones of some blockers, for a refusal.

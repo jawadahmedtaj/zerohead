@@ -334,8 +334,8 @@ pub(crate) fn asks_section(prompt: &mut String, asks: &[AskLine], answers: bool)
                 }
                 HandoffState::Done => "is done",
                 HandoffState::Failed if ask.program => {
-                    "runs the owner's own script or web service now, so it did not begin. Ask \
-                     again, and the owner decides"
+                    "runs the owner's own script or web service now, so nothing more was started. \
+                     Ask again, and the owner decides"
                 }
                 HandoffState::Failed => "could not do it",
                 HandoffState::Stopped => "was stopped",

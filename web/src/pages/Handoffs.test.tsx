@@ -249,11 +249,11 @@ describe("whether one bot may ask another", () => {
   });
 
   it("shows a bot with low trust with every word before the press, and no Always", async () => {
-    fake.question("h1", { because: "low_trust", can_always: false, done_when: "A list is there.", files: ["prices.pdf"] });
+    fake.question("h1", { because: "low_trust", can_always: false, done_when: "A list is there.", files: [{ kind: "link", title: "prices.pdf", url: "https://example.com/a?b=c" }] });
     await open("/chats/ada");
     const question = await card();
     expect(within(question).getByText("Ada has low trust, so you are asked every time. Read what it wants to send.")).toBeInTheDocument();
-    for (const words of [/Check the price on every page/, "A list is there.", "prices.pdf"]) {
+    for (const words of [/Check the price on every page/, "A list is there.", "prices.pdf", "https://example.com/a?b=c"]) {
       expect(within(question).getByText(words)).toBeInTheDocument();
     }
     expect(within(question).getAllByRole("button").map((button) => button.textContent)).toEqual(["Allow once", "No"]);

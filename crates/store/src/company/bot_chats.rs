@@ -813,7 +813,7 @@ fn check_send_in(conn: &Connection, send: &ChatSend<'_>) -> Result<(BotChat, Opt
 }
 
 /// Ends a marker nothing waits behind any more, or points it at the next input.
-fn settle_marker(tx: &Transaction<'_>, marker: &str, now: i64) -> Result<()> {
+pub(super) fn settle_marker(tx: &Transaction<'_>, marker: &str, now: i64) -> Result<()> {
     let empty = tx.execute(
         "UPDATE wakeups SET status = 'done', updated_at = ?2 WHERE id = ?1
          AND status = 'pending' AND NOT EXISTS (SELECT 1 FROM wake_causes
@@ -2483,20 +2483,25 @@ impl CompanyDb {
             )
             .optional()?
             .ok_or_else(|| StoreError::NotFound(format!("task {task}")))?;
-        let Some(of) = of else {
+        let seen = match of {
             // A chat always knows its conversation. One that does not is not shown.
-            return Ok(if chat { Sight::State } else { Sight::All });
+            None => !chat,
+            Some(of) => {
+                let mine = assignee.as_ref() == Some(&agent);
+                // A bot that works for this conversation because another bot asked it sees what
+                // belongs to its own request, and not what else the conversation does.
+                let here = from.as_ref() == Some(&of)
+                    && (bot.as_ref() == Some(&agent)
+                        || super::guard::same_request(&conn, run, task)?);
+                if chat {
+                    here && mine
+                } else {
+                    here || (mine && bot.is_some_and(|b| b != agent))
+                }
+            }
         };
-        let mine = assignee.as_ref() == Some(&agent);
-        // A bot that works for this conversation because another bot asked it sees what belongs to
-        // its own request, and not what else the conversation does.
-        let here = from.as_ref() == Some(&of)
-            && (bot.as_ref() == Some(&agent) || super::guard::same_request(&conn, run, task)?);
-        let seen = if chat {
-            here && mine
-        } else {
-            here || (mine && bot.is_some_and(|b| b != agent))
-        };
+        // The words of a bot with low trust go to the owner and not to the bot that asked for them.
+        let seen = seen && super::asks::kept_tasks(&conn, &agent, [task])?.is_empty();
         Ok(if seen { Sight::All } else { Sight::State })
     }
 

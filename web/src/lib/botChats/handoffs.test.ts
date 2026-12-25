@@ -177,7 +177,7 @@ describe("what the owner is asked", () => {
   const question = (over: object = {}, extra: object = {}) =>
     wireApproval("a", {
       kind: "ask_bot", agent_id: "ada", ...extra,
-      ask: { handoff_id: "h:1", bot_id: "bo", bot_name: "Bo", brief: "Look", reply: "result", because: "other_team", can_always: true, files: ["prices.pdf"], ...over },
+      ask: { handoff_id: "h:1", bot_id: "bo", bot_name: "Bo", brief: "Look", reply: "result", because: "other_team", can_always: true, files: [{ kind: "link", title: "prices.pdf", caption: "Of Monday", url: "https://example.com/a?b=c" }], ...over },
     });
 
   it.each([
@@ -186,7 +186,7 @@ describe("what the owner is asked", () => {
     [{ because: "program", can_always: false }, "script", false, undefined],
     [{ because: "low_trust", can_always: false }, "bot", false, "Ada has low trust, so you are asked every time. Read what it wants to send."],
   ])("%o", (over, kind, always, why) => {
-    expect(askQuestion(question(over), "Ada")).toMatchObject({ kind, always, brief: "Look", files: [{ title: "prices.pdf" }] });
+    expect(askQuestion(question(over), "Ada")).toMatchObject({ kind, always, brief: "Look", files: [{ title: "prices.pdf", caption: "Of Monday", url: "https://example.com/a?b=c" }] });
     expect(askQuestion(question(over), "Ada")?.why).toBe(why);
   });
 

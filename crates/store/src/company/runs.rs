@@ -188,6 +188,7 @@ impl CompanyDb {
                 )));
             }
         }
+        super::asks::check_program(&tx, run, agent_id, task_id)?;
         let now = now_ms();
         super::tasks::insert_wakeup(
             &tx,
@@ -454,6 +455,10 @@ impl CompanyDb {
         if current.as_ref() != Some(wakeup) {
             return Ok(None);
         }
+        if super::asks::hold_program(&tx, wid, &wakeup.agent_id, wakeup.task_id.as_ref(), now)? {
+            tx.commit()?;
+            return Ok(None);
+        }
         let Some(input) = run_lanes::waiting_input(&tx, wid)? else {
             return Ok(None);
         };
@@ -492,12 +497,6 @@ impl CompanyDb {
         }
         if !final_answer && (held || (bounded && used >= allowed - 1)) {
             roots::hold(&tx, Some(&head_root), wid)?;
-            tx.commit()?;
-            return Ok(None);
-        }
-        if let Some(task_id) = &wakeup.task_id
-            && super::asks::refuse_program(&tx, &wakeup.agent_id, task_id, now)?
-        {
             tx.commit()?;
             return Ok(None);
         }

@@ -714,10 +714,11 @@ fn page_lines(
         exact(&mut lines, done_when);
     }
     for file in &view.files {
-        lines.push(muted_line(
-            format!("File: {}", crate::attachments::format_summary_line(file)),
-            palette,
-        ));
+        for text in
+            crate::handoffs::file_words(&file.title, file.caption.as_deref(), file.url.as_deref())
+        {
+            exact(&mut lines, &text);
+        }
     }
     lines.push(muted_line(
         if sent {

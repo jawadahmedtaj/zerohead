@@ -29,7 +29,7 @@ CREATE TABLE handoff_pairs (
 --   refused  it was never sent, and the bot that asked was not told yet. `why` says why.
 --   told     it was never sent, and there is nothing left to say.
 -- `why` is also set on one that was sent, when the bot that was asked was archived before the end,
--- or runs the owner's script or web service now, so that its work did not begin (`program`).
+-- or runs the owner's script or web service now, so that nothing more is started (`program`).
 CREATE TABLE handoff_asks (
     id                TEXT PRIMARY KEY,
     asking_run_id     TEXT NOT NULL,
