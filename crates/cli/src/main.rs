@@ -345,6 +345,24 @@ enum ConnectAction {
 }
 
 fn main() -> Result<()> {
+    // Windows gives the first thread 1 MiB, and the commands' definitions alone filled that in an
+    // unoptimised build. Linux and macOS give it 8 MiB, so Windows gets the same.
+    #[cfg(windows)]
+    {
+        let whole = std::thread::Builder::new()
+            .name("main".to_owned())
+            .stack_size(8 * 1024 * 1024)
+            .spawn(run)?;
+        match whole.join() {
+            Ok(result) => result,
+            Err(panic) => std::panic::resume_unwind(panic),
+        }
+    }
+    #[cfg(not(windows))]
+    run()
+}
+
+fn run() -> Result<()> {
     #[cfg(feature = "test-update")]
     test_update::init();
     let matches = Cli::command()
