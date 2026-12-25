@@ -48,7 +48,7 @@ pub(super) fn insert(
         let (chat, id, generation, ended): (bool, Option<String>, Option<i64>, bool) = conn
             .query_row(
                 "SELECT t.kind='chat',t.origin_chat_id,t.origin_chat_generation,
-                     coalesce(t.origin_chat_epoch!=c.epoch,0)
+                     coalesce(t.origin_chat_epoch=0 OR t.origin_chat_epoch!=c.epoch,0)
                  FROM tasks t LEFT JOIN bot_chats c ON c.task_id=t.origin_chat_id WHERE t.id=?",
                 [t.as_str()],
                 |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
@@ -66,8 +66,8 @@ pub(super) fn insert(
             purpose = "summary";
         }
         if ended {
-            // The owner stopped the conversation this task came from. Another task closing does
-            // not start it again. A new instruction does.
+            // The owner stopped the conversation this task came from, or its work. Another task
+            // closing does not start it again. A new instruction does.
             if matches!(reason, WakeReason::Unblocked | WakeReason::ChildrenDone) {
                 return nobody();
             }

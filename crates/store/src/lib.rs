@@ -49,7 +49,9 @@ pub use company::{
     RunTargetInfo, StoredAttachment, StoredConnector, TaskFilter, TaskPatch, TaskUpdateOutcome,
     TeamsChanged, UpsertTaskWorktree, normalize_agent_projects,
 };
-pub use company::{AskLine, AskOutcome, AskView, AskedBot, AskedFor, HandoffDetail, NewAsk};
+pub use company::{
+    AskLine, AskOutcome, AskView, AskedBot, AskedFor, HandoffDetail, KeptWork, NewAsk,
+};
 pub use company::{AskedWork, MAX_OUTSIDE_BYTES, always_asks};
 pub use company::{AutomationEdit, Provision, Provisioned, RunCause, RunRoot};
 pub use company::{

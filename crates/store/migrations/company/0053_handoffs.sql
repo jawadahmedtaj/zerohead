@@ -28,7 +28,8 @@ CREATE TABLE handoff_pairs (
 --   sent     it became the task of the row of `handoffs` with the same ID.
 --   refused  it was never sent, and the bot that asked was not told yet. `why` says why.
 --   told     it was never sent, and there is nothing left to say.
--- `why` is also set on one that was sent, when the bot that was asked was archived before the end.
+-- `why` is also set on one that was sent, when the bot that was asked was archived before the end,
+-- or runs the owner's script or web service now, so that nothing more is started (`program`).
 CREATE TABLE handoff_asks (
     id                TEXT PRIMARY KEY,
     asking_run_id     TEXT NOT NULL,
@@ -45,8 +46,10 @@ CREATE TABLE handoff_asks (
     -- IDs of attachments: the originals until it is sent, and then the copies on its task.
     files             TEXT NOT NULL DEFAULT '[]',
     approval_id       TEXT,
+    -- The question to the owner was about a script or a web service.
+    to_program        INTEGER NOT NULL DEFAULT 0,
     state             TEXT NOT NULL CHECK (state IN ('waiting', 'sent', 'refused', 'told')),
-    why               TEXT CHECK (why IN ('owner', 'stopped', 'archived')),
+    why               TEXT CHECK (why IN ('owner', 'stopped', 'archived', 'program')),
     created_at        INTEGER NOT NULL,
     answered_at       INTEGER
 );
@@ -55,6 +58,10 @@ CREATE INDEX handoff_asks_source ON handoff_asks (source_id);
 CREATE UNIQUE INDEX handoff_asks_approval ON handoff_asks (approval_id) WHERE approval_id IS NOT NULL;
 -- The scheduler looks for these in every pass.
 CREATE INDEX handoff_asks_unsent ON handoff_asks (state) WHERE state IN ('waiting', 'refused');
+
+-- An agent could name the kind of its request freely. This one is only zerohead's own from now on,
+-- so an old one gets the ordinary kind and can still be answered.
+UPDATE approvals SET kind = 'approval' WHERE lower(trim(kind)) = 'ask_bot';
 
 -- The request an approval of kind `ask_bot` is about (JSON).
 ALTER TABLE approvals ADD COLUMN ask TEXT;

@@ -204,7 +204,7 @@ pub(super) fn archive_in(
     )?;
 
     // Its conversations first, while the work that came from them is still known as theirs.
-    let ended = super::bot_chats::end_all_of(tx, id, &because, now)?;
+    let mut ended = super::bot_chats::end_all_of(tx, id, &because, now)?;
 
     // Its pending wakeups: dropped, each said in the activity log.
     let wakeups: Vec<(String, Option<String>)> = {
@@ -244,7 +244,7 @@ pub(super) fn archive_in(
     let asked = super::asks::target_gone(tx, id, &because, now)?;
     approvals.extend(asked.0);
     unblocked.extend(asked.1);
-    let dropped = super::asks::asker_gone(tx, id, now)?;
+    ended.add(super::asks::asker_gone(tx, id, &because, now)?);
 
     // Its open tasks: unassigned, each with a `system` comment (which wakes nobody).
     // Chat threads (`kind = 'chat'`) stay linked to the assistant so they remain readable while
@@ -294,13 +294,10 @@ pub(super) fn archive_in(
     }
     // A task a retired approval unblocked that is not one of the above (given to another
     // agent, or to no one, since the approval was asked): it changed too, so it is said.
-    for task_id in unblocked.into_iter().chain(
-        ended
-            .tasks
-            .iter()
-            .chain(&dropped)
-            .map(|task| task.id.clone()),
-    ) {
+    for task_id in unblocked
+        .into_iter()
+        .chain(ended.tasks.iter().map(|task| task.id.clone()))
+    {
         if !tasks.iter().any(|t| t.id == task_id) {
             tasks.push(get_task(tx, &task_id)?);
         }

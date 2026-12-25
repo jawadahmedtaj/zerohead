@@ -972,13 +972,28 @@ impl Engine {
             _ => None,
         };
         let brief = match task {
-            Some(task) => {
+            Some(mut task) => {
                 // With chats on a bot is given its chat by the entries, and a captured note
                 // belongs only to the work its message caused.
-                let comments = match &talk {
+                let mut comments = match &talk {
                     Some(talk) => chat_context::commands(talk),
                     None => db.prompt_comments(&task.id)?,
                 };
+                // The owner gave it work that a bot with low trust did for it. It gets what was
+                // asked, and what the owner and it wrote itself.
+                let kept = db
+                    .kept_back(run_id, std::slice::from_ref(&task.id))?
+                    .remove(&task.id);
+                if let Some(kept) = &kept {
+                    task.title = kept
+                        .title
+                        .clone()
+                        .unwrap_or_else(|| "Work of another bot".into());
+                    task.description = kept.brief.clone().unwrap_or_default();
+                    comments.retain(|comment| {
+                        comment.author.agent_id().is_none_or(|by| by == &agent.id)
+                    });
+                }
                 context.source_note_path = if chats_on {
                     crate::action_policy::source_note_of_run(db, run_id, &task)?
                 } else {
@@ -997,6 +1012,12 @@ impl Engine {
                     Some(_) => db.chat_files_for_run(run_id)?,
                     None => {
                         let mut files = db.list_attachments(&task.id, None)?;
+                        if kept.is_some() {
+                            files.retain(|file| {
+                                file.attachment.run_id.is_none()
+                                    || file.attachment.agent_id.as_ref() == Some(&agent.id)
+                            });
+                        }
                         // A reply that goes on as this task had the files of its chat.
                         if chats_on && let Some(reply) = db.continued_reply(&task.id)? {
                             files.extend(db.chat_files_for_run(&reply)?);
@@ -1023,7 +1044,11 @@ impl Engine {
                         }
                         blockers
                     },
-                    last_run: if is_chat { None } else { last_run(db, &task) },
+                    last_run: if is_chat || kept.is_some() {
+                        None
+                    } else {
+                        last_run(db, &task)
+                    },
                     team: if is_chat {
                         None
                     } else {

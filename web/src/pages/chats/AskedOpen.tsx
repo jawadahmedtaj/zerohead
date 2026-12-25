@@ -5,6 +5,7 @@ import type { Agent, AgentId, BotRun, CompanyId, HandoffView, Run, TaskId } from
 import { AttachmentGallery } from "../../components/attachments/AttachmentGallery";
 import type { AskedView } from "../../components/bots/handoffs/handoffTypes";
 import { WorkDetail } from "../../components/bots/handoffs/WorkDetail";
+import { FileWords } from "../../components/bots/handoffs/Words";
 import type { Go } from "../../components/bots/types";
 import { chatPath } from "../../lib/botChats/address";
 import { failureWords } from "../../lib/botChats/entries";
@@ -101,7 +102,15 @@ export function AskedOpen(props: AskedOpenProps) {
             ? needs.map(({ item, bot }) => <NeedOf key={item.id} {...request} item={item} bot={bot} />)
             : undefined
         }
-        sentFiles={sent.length > 0 ? <AttachmentGallery attachments={sent} scope={{ companyId }} /> : undefined}
+        sentFiles={
+          sent.length > 0 ? (
+            <>
+              <AttachmentGallery attachments={sent} scope={{ companyId }} />
+              {/* The gallery names only the site of a link, and all of the address was sent. */}
+              {sent.map(({ id, url }) => (url ? <FileWords key={id} file={{ url }} /> : null))}
+            </>
+          ) : undefined
+        }
         resultFiles={cameBack.length > 0 ? <AttachmentGallery attachments={cameBack} scope={{ companyId }} /> : undefined}
         task={handoff?.task ? linkTo(go, `/tasks/${handoff.task.id}`) : undefined}
         base={base}

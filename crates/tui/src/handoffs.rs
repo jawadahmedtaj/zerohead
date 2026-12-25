@@ -246,6 +246,14 @@ pub fn question_settled(approval: &Approval, asker: &str) -> Option<String> {
     })
 }
 
+/// A file that goes to another bot, with everything that is sent of it.
+pub fn file_words(title: &str, caption: Option<&str>, url: Option<&str>) -> Vec<String> {
+    std::iter::once(format!("File: {title}"))
+        .chain(caption.map(str::to_owned))
+        .chain(url.map(str::to_owned))
+        .collect()
+}
+
 /// The text in rows of at most `width` cells, with nothing left out. A sign that draws nothing, or
 /// turns the direction of the words around it, is written out: it would be sent too.
 pub fn exact_rows(text: &str, width: usize) -> Vec<String> {
@@ -654,10 +662,9 @@ impl AskDialog {
             lines.extend(word_for_word(done_when, width, palette));
         }
         for file in &ask.files {
-            lines.push(muted_line(
-                fit(&format!("File: {}", clean(file)), width),
-                palette,
-            ));
+            for text in file_words(&file.title, file.caption.as_deref(), file.url.as_deref()) {
+                lines.extend(word_for_word(&text, width, palette));
+            }
         }
         if ask.can_always && self.settled().is_none() {
             lines.push(Line::raw(""));

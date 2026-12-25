@@ -398,10 +398,15 @@ fn render_approval(
             }
         }
         for file in &ask.files {
-            lines.push(muted_line(
-                format!("File: {}", crate::memory_ui::clean(file)),
-                palette,
-            ));
+            for text in crate::handoffs::file_words(
+                &file.title,
+                file.caption.as_deref(),
+                file.url.as_deref(),
+            ) {
+                for row in crate::handoffs::exact_rows(&text, width) {
+                    lines.push(muted_line(row, palette));
+                }
+            }
         }
     } else if exact && approval.status == ApprovalStatus::Pending {
         lines.push(muted_line(

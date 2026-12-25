@@ -272,7 +272,9 @@ fn everything_below_the_work_is_under_the_guard_and_stays_there() {
     // Three deep, once as a subtask and once as a task of its own.
     let part = w.made(&run, &w.bo, &w.cy, Some(&w.work));
     let of_cy = w.start(&part);
-    let deep = w.made(&of_cy, &w.cy, &w.dee, None);
+    // Cy is the third, so he keeps what he makes, and the owner gives it to anybody.
+    let deep = w.made(&of_cy, &w.cy, &w.cy, None);
+    w.patch(&deep, assign(&w.dee), None);
     let of_dee = w.start(&deep);
     assert_eq!(w.of_run(&of_dee), ada);
     w.end(&of_dee);
@@ -363,7 +365,7 @@ fn a_comment_puts_the_run_it_wakes_under_the_guard_and_not_the_task() {
     assert_eq!(w.of_run(&asked), std::slice::from_ref(&w.ada));
     // What that run asks for is under it again, also when it fails and is tried again.
     assert_eq!(
-        w.of_task(&w.made(&asked, &w.dee, &w.eve, None)),
+        w.of_task(&w.made(&asked, &w.dee, &w.dee, None)),
         std::slice::from_ref(&w.ada)
     );
     w.db.finish_run_with_requeue(&asked, finish(RunStatus::Failed, ""), true)

@@ -48,7 +48,7 @@ impl Engine {
         let db = self.inner.store.company(company_id)?;
         let before = db.handoff_settings()?.revision;
         let waiting = db.get_approval(id)?;
-        let (approval, task) = match db.decide_ask(id, decision, &Actor::User.to_string())? {
+        let (approval, task, done) = match db.decide_ask(id, decision, &Actor::User.to_string())? {
             Ok(decided) => decided,
             Err(root) => {
                 self.publish_root_updates(company_id, &db);
@@ -84,6 +84,11 @@ impl Engine {
             && let Ok(task) = db.get_task(task)
         {
             self.publish(company_id, Event::TaskUpdated { task });
+        }
+        // The task that asked waited for nothing but this answer.
+        if let Some((task, comment)) = done {
+            self.publish(company_id, Event::TaskUpdated { task });
+            self.publish(company_id, Event::CommentCreated { comment });
         }
         self.settings_moved(company_id, &db, before);
         self.announce_changed_chats(company_id, &db);

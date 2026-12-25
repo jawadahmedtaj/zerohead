@@ -50,7 +50,9 @@ fn question(more: Value) -> Approval {
     let mut ask = json!({
         "handoff_id": "h1:1", "bot_id": "bo", "bot_name": "Bo",
         "brief": "Check the prices.\nDon’t change the site.", "done_when": "A list is there.",
-        "reply": "result", "files": ["prices.png"], "because": "other_team", "can_always": true,
+        "reply": "result", "files": [{"kind": "image", "title": "prices.png",
+            "caption": "As of Monday"}, {"kind": "link", "title": "The shop",
+            "url": "https://example.com/list?for=ada"}], "because": "other_team", "can_always": true,
     });
     merge(&mut ask, more);
     approval(
@@ -234,6 +236,8 @@ fn a_question_has_three_answers_and_each_is_sent_once() {
             "Don’t change the site.",
             "A list is there.",
             "prices.png",
+            "As of Monday",
+            "https://example.com/list?for=ada",
             "not in the team of Ada",
         ] {
             assert!(seen.contains(words), "{words}\n{seen}");

@@ -188,6 +188,7 @@ impl CompanyDb {
                 )));
             }
         }
+        super::asks::check_program(&tx, run, agent_id, task_id)?;
         let now = now_ms();
         super::tasks::insert_wakeup(
             &tx,
@@ -452,6 +453,10 @@ impl CompanyDb {
             }
         }
         if current.as_ref() != Some(wakeup) {
+            return Ok(None);
+        }
+        if super::asks::hold_program(&tx, wid, &wakeup.agent_id, wakeup.task_id.as_ref(), now)? {
+            tx.commit()?;
             return Ok(None);
         }
         let Some(input) = run_lanes::waiting_input(&tx, wid)? else {

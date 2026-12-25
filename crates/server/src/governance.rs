@@ -209,23 +209,10 @@ pub(crate) fn approvals_payload(
 /// Text as the owner reads it. A character that would hide or turn around what comes after it is
 /// written out, so nothing is sent that he cannot see.
 fn visible(text: &str) -> String {
-    // The sign for a coloured emoji (U+FE0F) goes before a joiner.
-    let joins = |c: char| {
-        matches!(c, '\u{200C}' | '\u{200D}' | '\u{FE00}'..='\u{FE0E}') || c.is_whitespace()
-    };
     let mut out = String::with_capacity(text.len());
     let mut last = None;
     for c in text.chars() {
-        let odd = (c.is_control() && !matches!(c, '\n' | '\r' | '\t'))
-            || matches!(c, '\u{00AD}' | '\u{034F}' | '\u{061C}' | '\u{115F}' | '\u{1160}'
-                | '\u{17B4}' | '\u{17B5}' | '\u{180B}'..='\u{180F}' | '\u{200B}'
-                | '\u{200E}' | '\u{200F}' | '\u{2028}'..='\u{202E}' | '\u{2060}'..='\u{206F}'
-                | '\u{3164}' | '\u{FEFF}' | '\u{FFA0}' | '\u{FFF9}'..='\u{FFFB}'
-                | '\u{E0000}'..='\u{E0FFF}')
-            // Emoji, Persian and Indic words are written with these, one at a time. Several in a row can only hide something.
-            || (matches!(c, '\u{200C}' | '\u{200D}' | '\u{FE00}'..='\u{FE0F}') && last.is_none_or(joins));
-        last = Some(c);
-        if odd {
+        if zerohead_core::is_hidden_char(last.replace(c), c) {
             out.push_str(&format!("⟨U+{:04X}⟩", u32::from(c)));
         } else {
             out.push(c);

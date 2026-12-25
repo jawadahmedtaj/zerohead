@@ -432,9 +432,17 @@ async fn work_three_deep_stays_under_the_guard_with_another_assignee_and_parent(
     let part = json!({"title": "Part", "assignee_agent_id": cy, "parent_task_id": run.task});
     let part = w.json(&run.token, "task_create", part).await;
     let of_cy = w.run(part["id"].as_str().unwrap()).await;
+    // Cy is the third bot, so he gives nothing on. The owner does.
     let deep = json!({"title": "Deep", "assignee_agent_id": dee, "parent_task_id": of_cy.task});
+    refused(
+        w.tool(&of_cy.token, "task_create", deep).await,
+        "At most 3 bots",
+    );
+    let deep = json!({"title": "Deep", "assignee_agent_id": cy, "parent_task_id": of_cy.task});
     let deep = w.json(&of_cy.token, "task_create", deep).await;
     let deep = deep["id"].as_str().unwrap().to_owned();
+    let give = json!({"task_id": deep, "assignee_agent_id": dee});
+    w.ok("tasks.update", give).await;
     let of_dee = w.run(&deep).await;
     let call = json!({"text": "Hello"});
     let first = approval_id(w.send(&of_dee, call.clone()).await);
