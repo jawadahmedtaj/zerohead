@@ -588,9 +588,15 @@ impl Engine {
             let Some(slot) = self.slot(input.for_owner()) else {
                 continue;
             };
-            let agent = crate::chat_options::for_task(db, agent, task.as_ref())?;
+            let tools = match crate::chat_options::for_task(db, &agent, task.as_ref()) {
+                Ok(tools) => tools,
+                Err(error) => {
+                    tracing::error!(%error, wakeup = %wakeup.id, "could not read chat options, leaving this input waiting");
+                    continue;
+                }
+            };
             let check =
-                self.check_start(company_id, db, &agent, task.as_ref(), &wakeup, &input, now);
+                self.check_start(company_id, db, &tools, task.as_ref(), &wakeup, &input, now);
             if let Some(kind) = input.summary
                 && let Some(problem) = summary_problem(kind, &check)
             {
@@ -680,7 +686,7 @@ impl Engine {
                         &target_info,
                         &admission,
                         last_run,
-                        agent.adapter,
+                        tools.selected.adapter,
                         chat,
                     )?
                 } else if last_run {
@@ -701,7 +707,7 @@ impl Engine {
                     run.id.as_str(),
                     json!({
                         "agent_id": agent.id,
-                        "primary_adapter": agent.adapter,
+                        "primary_adapter": tools.selected.adapter,
                         "effective_adapter": target.adapter,
                         "effective_model": target.model,
                         "effective_effort": target.effort,
@@ -1926,10 +1932,10 @@ impl Engine {
                         .as_ref()
                         .map(|id| db.get_task(id))
                         .transpose()
-                    && let Ok(agent) = crate::chat_options::for_task(db, agent, task.as_ref())
+                    && let Ok(tools) = crate::chat_options::for_task(db, &agent, task.as_ref())
                     && let Ok(attempted) = db.wakeup_attempted_for_run(&context.run_id)
                     && matches!(
-                        self.resolve_target(db, &agent, task.as_ref(), &attempted, clock,),
+                        self.resolve_target(db, &tools, task.as_ref(), &attempted, clock),
                         Ok(Resolution::Use(_))
                     )
                 {

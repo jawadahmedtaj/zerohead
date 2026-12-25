@@ -13,14 +13,28 @@ fn select(agent: &mut Agent, adapter: AdapterKind) {
     }
 }
 
-pub(crate) fn for_task(db: &CompanyDb, mut agent: Agent, task: Option<&Task>) -> Result<Agent> {
+/// Only the selected primary can change. A fallback to the bot's own tool
+/// must still inherit its permissions, environment and command.
+pub(crate) struct AgentTools<'a> {
+    pub bot: &'a Agent,
+    pub selected: std::borrow::Cow<'a, Agent>,
+}
+
+impl<'a> AgentTools<'a> {
+    pub fn new(bot: &'a Agent) -> Self {
+        Self { bot, selected: std::borrow::Cow::Borrowed(bot) }
+    }
+}
+
+pub(crate) fn for_task<'a>(db: &CompanyDb, bot: &'a Agent, task: Option<&Task>) -> Result<AgentTools<'a>> {
+    let mut tools = AgentTools::new(bot);
     if let Some(task) = task.filter(|t| t.kind == TaskKind::Chat)
         && db.bot_chats_on()?
     {
         match db.bot_chat(&task.id) {
             Ok(chat) => {
                 if let Some(tool) = chat.adapter_override {
-                    select(&mut agent, tool);
+                    select(tools.selected.to_mut(), tool);
                 }
             }
             // An old conversation with a script or a web service is no bot chat. An error here
@@ -29,7 +43,7 @@ pub(crate) fn for_task(db: &CompanyDb, mut agent: Agent, task: Option<&Task>) ->
             Err(error) => return Err(error.into()),
         }
     }
-    Ok(agent)
+    Ok(tools)
 }
 
 impl Engine {
