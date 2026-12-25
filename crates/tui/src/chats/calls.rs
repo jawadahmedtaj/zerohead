@@ -53,6 +53,8 @@ pub enum Place {
 pub enum Ask {
     /// These bots, or all of them.
     List(Option<Vec<AgentId>>),
+    Looking { task: Option<TaskId>, live: bool, key: String },
+    Live { task: TaskId, run: RunId, offset: u64, key: String },
     Archived(AgentId),
     Search {
         query: String,
@@ -170,6 +172,7 @@ pub enum WhyWhole {
 #[derive(Debug, Clone)]
 pub enum Got {
     List(BotChatsListResult),
+    Live(zerohead_core::BotChatsLiveResult),
     Archived(Vec<BotThread>),
     Search(BotChatsSearchResult),
     Opened(Box<BotChatsOpenResult>),
@@ -250,6 +253,11 @@ async fn chat(
 
 async fn call(client: &RpcClient, company_id: CompanyId, ask: Ask) -> Result<Got, TuiError> {
     match ask {
+        Ask::Looking { task, live, .. } => {
+            let _: Empty = client.call("bot_chats.looking", &zerohead_core::BotChatsLookingParams {company_id, task_id: task, live}).await?;
+            Ok(Got::Done)
+        }
+        Ask::Live { task, run, offset, .. } => client.call("bot_chats.live", &zerohead_core::BotChatsLiveParams {company_id, task_id: task, run_id: run, offset: Some(offset)}).await.map(Got::Live),
         Ask::List(agent_ids) => client
             .call(
                 "bot_chats.list",

@@ -5579,6 +5579,12 @@ impl AppState {
     }
 
     /// The program's clock: tells the computer what was read on the screen.
+    pub(crate) fn chat_visibility(&mut self, focused: bool) {
+        let shown = focused && self.screen == Screen::Chats;
+        let asks = self.with_chats(|chats, facts| chats.looking(shown, facts));
+        self.ask_chats(asks);
+    }
+
     pub fn poll_chats(&mut self) {
         if self.screen == Screen::Chats && self.connection == ConnectionStatus::Connected {
             let asks = self.chats.poll();
@@ -5605,6 +5611,8 @@ impl AppState {
         }
         let shown = self.screen == Screen::Chats;
         let asks = match event {
+            Event::BotChatDelta { task_id, run_id, seq, text } if shown && self.api_level >= zerohead_core::CHAT_PARITY_API_LEVEL =>
+                self.chats.delta(task_id, run_id, *seq, text),
             Event::BotChatChanged {
                 agent_id,
                 task_id,

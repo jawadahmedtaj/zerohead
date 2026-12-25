@@ -1220,7 +1220,8 @@ fn blocks(
             tone_mark(Tone::Working, palette),
             Span::styled(name.clone(), strong(palette)),
         ])];
-        lines.extend(render_markdown(&live.text, palette));
+        let text = if facts.parity() { &open.live.text } else { &live.text };
+        lines.extend(render_markdown(text, palette));
         lines.push(muted_line(
             format!("{}…", live.step.unwrap_or_else(|| "Writing".into())),
             palette,

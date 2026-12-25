@@ -9,6 +9,7 @@ mod calls;
 mod edit;
 mod forms;
 mod keys;
+mod live;
 mod render;
 #[cfg(test)]
 mod tests;
@@ -236,6 +237,7 @@ pub struct Open {
     changed_at: Option<i64>,
     /// There is nothing to show any more, and why.
     pub gone: Option<String>,
+    live: live::Live,
 }
 
 impl Open {
@@ -265,6 +267,7 @@ impl Open {
             steps: None,
             changed_at: None,
             gone: None,
+            live: live::Live::default(),
         }
     }
 
@@ -345,6 +348,7 @@ impl Open {
 #[derive(Debug, Clone)]
 pub struct Chats {
     screen: u64,
+    looking: live::Looking,
     pub loaded: bool,
     /// `false`: the computer could not prepare chats.
     pub ready: bool,
@@ -379,6 +383,7 @@ pub struct Chats {
 impl Default for Chats {
     fn default() -> Self {
         Self {
+            looking: live::Looking::default(),
             screen: SCREENS.fetch_add(1, Ordering::Relaxed),
             loaded: false,
             ready: true,
@@ -483,6 +488,7 @@ impl Chats {
 
     /// Everything on the screen once more: `r`, or after events were lost.
     pub fn reload(&mut self) -> Vec<Ask> {
+        self.lost_subscription();
         // What was on its way when the connection went will not come.
         self.asking_list = false;
         self.stale_all = true;
@@ -599,6 +605,7 @@ impl Chats {
 
     /// Events were lost while another screen was open.
     pub fn lost_events(&mut self) {
+        self.lost_subscription();
         self.asking_list = false;
         self.busy = false;
         self.stale_all = true;
@@ -1197,10 +1204,17 @@ impl Chats {
         if answer.screen != self.screen {
             return Step::default();
         }
-        let mut step = match answer.result {
-            Ok(got) => self.done(answer.ask, got, facts),
-            Err(trouble) => self.failed(answer.ask, trouble, facts),
+        let mut step = match answer.ask {
+            Ask::Looking { .. } | Ask::Live { .. } => self.stream_answer(&answer.ask, answer.result.ok()),
+            ask => match answer.result {
+                Ok(got) => self.done(ask, got, facts),
+                Err(trouble) => self.failed(ask, trouble, facts),
+            },
         };
+        if facts.parity() {
+            step.asks.extend(self.track_reply(facts));
+            return step;
+        }
         // The words of a reply that was going before the chat was opened.
         if step.outside.is_none()
             && let Some(run) = self.live_run()
