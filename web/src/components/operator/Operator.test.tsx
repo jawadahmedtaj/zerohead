@@ -5,7 +5,7 @@ import { createMemoryRouter, MemoryRouter, Route, RouterProvider, Routes } from 
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { appRoutes } from "../../App";
 import { ApiProvider } from "../../api/provider";
-import { OPERATOR_API_LEVEL } from "../../api/serverInfo";
+import { CHAT_PARITY_API_LEVEL, OPERATOR_API_LEVEL } from "../../api/serverInfo";
 import { classifyOperatorIntent } from "../../lib/operator";
 import type {
   Company,
@@ -1480,6 +1480,42 @@ describe("Operator streaming, cancel, multi-turn, promote, and proposal apply/dr
     expect(calls.find((c) => c.method === "operator.promote")?.params).toEqual({
       session_id: "sess-multi",
       company_id: COMPANY.id,
+    });
+  });
+
+  it("goes on in a thread with a bot from API level 76, and says why when it cannot", async () => {
+    const user = userEvent.setup();
+    let ready = false;
+    const { calls, emitInstall, router } = await renderInShell({
+      entry: "/",
+      routes: [...ROUTES, { path: "/chats/:agentId/:taskId", element: <p>A thread with a bot</p> }],
+      serverApiLevel: CHAT_PARITY_API_LEVEL,
+      handlers: {
+        "companies.list": () => ({ companies: [COMPANY] }),
+        "agents.list": () => ({ agents: [ADA] }),
+        "operator.config_get": () => ENABLED_CONFIG,
+        "operator.ask": () => ({ session_id: "sess-bot", turn_id: "turn-1" }),
+        "operator.promote": () => {
+          if (!ready) throw new RpcFailure("conflict", "Choose or create a bot in Chats first.");
+          return { chat: { task_id: "thread-7", agent_id: ADA.id, is_main: false } };
+        },
+      },
+    });
+    await user.click(await screen.findByTestId("home-ask-plan-toggle"));
+    const panel = await screen.findByTestId("operator-panel");
+    await user.type(within(panel).getByRole("textbox"), "What is late?{Enter}");
+    await emitInstall("operator.completed", {
+      session_id: "sess-bot", turn_id: "turn-1", company_id: COMPANY.id, text: "Nothing.", blocks: [],
+    });
+    const button = await within(panel).findByRole("button", { name: "Continue in Chats" });
+    await user.click(button);
+    expect(await within(panel).findByText("Choose or create a bot in Chats first.")).toBeInTheDocument();
+    ready = true;
+    await user.click(button);
+    await screen.findByText("A thread with a bot");
+    expect(router.state.location.pathname).toBe(`/chats/${ADA.id}/thread-7`);
+    expect(calls.filter((c) => c.method === "operator.promote").at(-1)?.params).toEqual({
+      session_id: "sess-bot", company_id: COMPANY.id, with_bot: true,
     });
   });
 

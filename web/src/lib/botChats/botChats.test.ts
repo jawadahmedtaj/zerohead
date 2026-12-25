@@ -7,7 +7,7 @@ import { assistantsPath, chatPath, isChatsPath, readChatAddress } from "./addres
 import { chatKey, Drafts } from "./drafts";
 import { forgetBotChats } from "./forget";
 import { aroundMapper, chatEntry, entryMapper, failureWords, stillOut, type Around, type EntryFacts } from "./entries";
-import { liveReply, replySteps } from "./live";
+import { liveReply, newestWords, replySteps } from "./live";
 import { isLost, Outbox, type OutMessage } from "./outbox";
 import { botRow, botState, doingWords, isListed, previewWords } from "./rows";
 import { startPoints, threadStart } from "./start";
@@ -133,7 +133,9 @@ describe("the list", () => {
 });
 
 describe("what a thread starts from", () => {
-  const chat = (start: BotConversation["start"]) => ({ is_main: false, start }) as BotConversation;
+  // A bot's chat is always named. Only an old chat has no name here.
+  const chat = (start: BotConversation["start"], from: string | undefined = "chat-ada") =>
+    ({ is_main: false, start: start && { ...start, source_task_id: from } }) as BotConversation;
   const none = { written: false, changed: false };
   const summary = (state: string, problem?: string) => ({ id: 1, kind: "start", state, problem, through_seq: 3, at: 1 }) as never;
   it.each([
@@ -149,6 +151,12 @@ describe("what a thread starts from", () => {
     ["nothing from the beginning", { source: "none", can_return: false }, none, undefined],
   ] as const)("%s", (_name, start, facts, card) => {
     expect(threadStart(chat(start as never), facts)).toEqual(card);
+  });
+
+  it("knows a start from an old chat by what it does not name", () => {
+    const start = { source: "summary", can_return: false } as const;
+    expect(threadStart({ is_main: false, start } as never, none)).toMatchObject({ from: "old_chat", state: "unsent" });
+    expect(threadStart(chat(start), none)).toMatchObject({ from: "main" });
   });
 
   it("reads one point from each line", () => expect(startPoints(" - a \n\n2) b")).toEqual(["a", "b"]));
@@ -300,6 +308,14 @@ describe("what stands between the entries", () => {
     expect(seqs({ live: { text: "I", step: null, at: 5 }, out: [out()], has_after: true })).toEqual([1, 2, 3]);
   });
 
+  it("begins with a quiet line when what stood above was deleted", () => {
+    const left = [botEntry(9, "reset"), botEntry(10, "owner", { text: "New" })];
+    const drawn = (extra: Partial<Around>) => aroundMapper()(entryMapper()(left, FACTS), left, "Ada", around(extra))[0];
+    expect(drawn({})).toMatchObject({ kind: "note", seq: 9, body: "This chat starts here." });
+    // More stands above it: then it is a fresh start.
+    expect(drawn({ has_before: true })).toMatchObject({ kind: "reset", seq: 9 });
+  });
+
   it("keeps what did not change", () => {
     const map = aroundMapper();
     const asks = [item({})];
@@ -330,6 +346,13 @@ describe("the reply being written", () => {
     expect(working.text).toBe("Let me look.");
     expect(working.step).toMatch(/prices\.md/);
     expect(replySteps(log({ type: "text", text: "Let me look." }), "claude_code")).toEqual([]);
+  });
+
+  it("shows from the stream only what came since the last step", () => {
+    expect(newestWords("Let me", "")).toBe("Let me");
+    expect(newestWords("Let me look.The price", "The")).toBe("The price");
+    // The log knows a step the stream has not reached.
+    expect(newestWords("Let me look.", "The price is")).toBe("The price is");
   });
 });
 
@@ -455,6 +478,8 @@ describe("the outbox", () => {
     await settle();
     expect(state.sent.filter((key) => key === "b")).toHaveLength(3);
     expect(outbox.all()[1]).toMatchObject({ state: "failed", error: expect.stringContaining("does not write it twice") });
+    // It may be there, so it is not his again.
+    expect(outbox.all()[1]!.refused).toBeUndefined();
   });
 
   it("waits for the connection", async () => {
@@ -476,8 +501,9 @@ describe("the outbox", () => {
     outbox.add(message("a"));
     outbox.add(message("b"));
     await settle();
-    expect(outbox.all()).toMatchObject([{ state: "failed", error: "This chat started fresh." }, { state: "sent" }]);
+    expect(outbox.all()).toMatchObject([{ state: "failed", refused: true, error: "This chat started fresh." }, { state: "sent" }]);
     outbox.sendAgain("a");
+    expect(outbox.all()[0]!.refused).toBeUndefined();
     await settle();
     expect(states(outbox)).toEqual(["sent", "sent"]);
     expect(outbox.take("b")?.body).toBe("b");
