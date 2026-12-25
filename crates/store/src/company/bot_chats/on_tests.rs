@@ -875,6 +875,42 @@ fn clearing_preserves_a_separate_tasks_question_and_erases_handoff_details() {
 }
 
 #[test]
+fn a_deleted_thread_leaves_no_words_in_approvals_or_runs() {
+    let c = company();
+    let thread = c.thread();
+    c.say(&thread, "Write to them");
+    let run = start(&c.db, &thread);
+    let approval = ask(&c.db, &run, &c.ada, Some(&thread));
+    c.db.finish_run(&run, finish(RunStatus::Failed, "ostrich"))
+        .unwrap();
+    c.db.archive_thread(&thread).unwrap();
+    c.db.conn()
+        .execute(
+            "UPDATE approvals SET title='ostrich', details='ostrich', reason='ostrich',
+                 external='ostrich' WHERE id=?",
+            [approval.id.as_str()],
+        )
+        .unwrap();
+    c.db.conn()
+        .execute("UPDATE runs SET error='ostrich' WHERE id=?", [run.as_str()])
+        .unwrap();
+    c.db.delete_thread(&thread).unwrap();
+    let left: i64 = c
+        .db
+        .conn()
+        .query_row(
+            "SELECT (SELECT count(*) FROM approvals WHERE title || details || coalesce(reason, '')
+                     || coalesce(external, '') LIKE '%ostrich%')
+                 + (SELECT count(*) FROM runs WHERE coalesce(error, '')
+                     || coalesce(result_text, '') LIKE '%ostrich%')",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(left, 0);
+}
+
+#[test]
 fn a_stopped_low_trust_reply_stays_in_its_own_chat() {
     let c = company();
     c.db.conn()

@@ -192,7 +192,7 @@ pub(crate) fn approvals_payload(
         chars += long;
         if left > 0 || long == 0 {
             shown.push(ApprovalPayloadPart {
-                label,
+                label: label.as_deref().map(visible),
                 text: text.chars().take(left).collect(),
             });
         }
@@ -209,11 +209,22 @@ pub(crate) fn approvals_payload(
 /// Text as the owner reads it. A character that would hide or turn around what comes after it is
 /// written out, so nothing is sent that he cannot see.
 fn visible(text: &str) -> String {
+    // The sign for a coloured emoji (U+FE0F) goes before a joiner.
+    let joins = |c: char| {
+        matches!(c, '\u{200C}' | '\u{200D}' | '\u{FE00}'..='\u{FE0E}') || c.is_whitespace()
+    };
     let mut out = String::with_capacity(text.len());
+    let mut last = None;
     for c in text.chars() {
         let odd = (c.is_control() && !matches!(c, '\n' | '\r' | '\t'))
-            || matches!(c, '\u{200B}' | '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202E}'
-                | '\u{2060}'..='\u{2069}' | '\u{FEFF}' | '\u{E0000}'..='\u{E007F}');
+            || matches!(c, '\u{00AD}' | '\u{034F}' | '\u{061C}' | '\u{115F}' | '\u{1160}'
+                | '\u{17B4}' | '\u{17B5}' | '\u{180B}'..='\u{180F}' | '\u{200B}'
+                | '\u{200E}' | '\u{200F}' | '\u{2028}'..='\u{202E}' | '\u{2060}'..='\u{206F}'
+                | '\u{3164}' | '\u{FEFF}' | '\u{FFA0}' | '\u{FFF9}'..='\u{FFFB}'
+                | '\u{E0000}'..='\u{E0FFF}')
+            // Emoji, Persian and Indic words are written with these, one at a time. Several in a row can only hide something.
+            || (matches!(c, '\u{200C}' | '\u{200D}' | '\u{FE00}'..='\u{FE0F}') && last.is_none_or(joins));
+        last = Some(c);
         if odd {
             out.push_str(&format!("⟨U+{:04X}⟩", u32::from(c)));
         } else {
@@ -263,4 +274,30 @@ pub(crate) async fn approvals_decide(
         })
     })
     .await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::visible;
+
+    #[test]
+    fn nothing_that_hides_words_is_left_out_of_what_the_owner_reads() {
+        for (hidden, shown) in [
+            ("a\u{200B}b", "a⟨U+200B⟩b"),
+            ("a\u{00AD}b\u{2028}c", "a⟨U+00AD⟩b⟨U+2028⟩c"),
+            ("a\u{E0101}\u{E0049}", "a⟨U+E0101⟩⟨U+E0049⟩"),
+            ("a\u{FE01}\u{FE02}", "a\u{FE01}⟨U+FE02⟩"),
+            ("a \u{200D}b\u{7}", "a ⟨U+200D⟩b⟨U+0007⟩"),
+        ] {
+            assert_eq!(visible(hidden), shown);
+        }
+        // Whole words of people are left as they are.
+        for text in [
+            "می\u{200C}خواهم",
+            "👩\u{200D}💻 ❤\u{FE0F}\u{200D}🔥",
+            "two\nlines\t",
+        ] {
+            assert_eq!(visible(text), text);
+        }
+    }
 }

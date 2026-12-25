@@ -2304,20 +2304,15 @@ impl CompanyDb {
                 tx.execute(&format!("DELETE FROM {table} = ?1"), [id])?;
             }
             tx.execute("DELETE FROM task_comments WHERE task_id = ?1", [id])?;
-            super::asks::forget_words(tx, thread)?;
+            super::chat_parity::forget_words(tx, thread, "Deleted thread")?;
             tx.execute(
                 "DELETE FROM ui_blocks WHERE coalesce(assistant_thread_id, task_id) = ?1",
                 [id],
             )?;
-            tx.execute("DELETE FROM inbox_items WHERE task_id = ?1", [id])?;
-            // The log keeps what happened. The thread's name can give away what it was about.
+            // A run in the thread can also have reported on another task, which has its own items.
             tx.execute(
-                "UPDATE activity SET details = json_remove(details, '$.title')
-                 WHERE entity_type = 'task' AND entity_id = ?1",
-                [id],
-            )?;
-            tx.execute(
-                "UPDATE runs SET result_text = NULL WHERE task_id = ?1",
+                "DELETE FROM inbox_items WHERE task_id = ?1 OR (task_id IS NULL
+                     AND run_id IN (SELECT id FROM runs WHERE task_id = ?1))",
                 [id],
             )?;
             tx.execute(

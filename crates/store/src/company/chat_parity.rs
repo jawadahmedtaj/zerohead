@@ -145,6 +145,33 @@ pub(super) fn reference(conn: &rusqlite::Connection, id: &TaskId) -> Result<Opti
     )?)
 }
 
+/// Takes the words of a conversation out of what its runs left behind: requests, approvals, errors,
+/// feedback and the log. The rows stay for costs and history. Its open requests are over by now.
+pub(super) fn forget_words(
+    tx: &rusqlite::Transaction<'_>,
+    chat: &TaskId,
+    title: &str,
+) -> Result<()> {
+    super::asks::forget_words(tx, chat)?;
+    for sql in [
+        "UPDATE run_feedback SET note='' WHERE run_id IN (SELECT id FROM runs WHERE task_id=?1)",
+        "UPDATE activity SET details='{}' WHERE (entity_type='task' AND entity_id=?1)
+          OR (entity_type='run' AND entity_id IN (SELECT id FROM runs WHERE task_id=?1))
+          OR (entity_type='approval' AND entity_id IN (SELECT id FROM approvals WHERE task_id=?1
+              OR run_id IN (SELECT id FROM runs WHERE task_id=?1)))",
+        "UPDATE runs SET result_text=NULL,error=NULL,session_id=NULL,chat_cleared=1 WHERE task_id=?1",
+    ] {
+        tx.execute(sql, [chat.as_str()])?;
+    }
+    tx.execute(
+        "UPDATE approvals SET title=?2, details='', reason=NULL, external=NULL, hire=NULL,
+             delete_agent=NULL, handoff=NULL
+         WHERE status!='pending' AND (task_id=?1 OR run_id IN (SELECT id FROM runs WHERE task_id=?1))",
+        params![chat.as_str(), title],
+    )?;
+    Ok(())
+}
+
 impl CompanyDb {
     /// End the epoch before cancellation. A late send or a second confirmation
     /// invalidates the snapshot, so new messages are never swept up.
@@ -236,18 +263,11 @@ impl CompanyDb {
                 "DELETE FROM chat_summaries WHERE chat_task_id=?1 OR source_chat_id=?1",
                 "DELETE FROM ui_blocks WHERE coalesce(assistant_thread_id,task_id)=?1 OR run_id IN (SELECT id FROM runs WHERE task_id=?1)",
                 "DELETE FROM task_comments WHERE task_id=?1",
-                "UPDATE run_feedback SET note='' WHERE run_id IN (SELECT id FROM runs WHERE task_id=?1)",
-                "UPDATE activity SET details='{}' WHERE (entity_type='task' AND entity_id=?1)
-                  OR (entity_type='run' AND entity_id IN (SELECT id FROM runs WHERE task_id=?1))
-                  OR (entity_type='approval' AND entity_id IN (SELECT id FROM approvals WHERE task_id=?1 OR run_id IN (SELECT id FROM runs WHERE task_id=?1)))",
-                "UPDATE approvals SET title='Cleared chat', details='', reason=NULL, external=NULL,
-                  hire=NULL, delete_agent=NULL, handoff=NULL WHERE status!='pending' AND (task_id=?1 OR run_id IN (SELECT id FROM runs WHERE task_id=?1))",
-                "UPDATE runs SET result_text=NULL,error=NULL,session_id=NULL,chat_cleared=1 WHERE task_id=?1",
                 "UPDATE bot_chats SET generation=generation+1, context_text=NULL, context_source='none',
                     source_chat_id=NULL,source_generation=NULL,source_through_seq=NULL,summary=NULL,brief=NULL,
                     starting_words=NULL WHERE task_id=?1",
             ] { tx.execute(sql,[id])?; }
-            super::asks::forget_words(tx,chat)?;
+            forget_words(tx, chat, "Cleared chat")?;
             let title=(current.title_source==super::TitleSource::Auto)
                 .then_some(if current.is_main {"Chat"} else {"New thread"});
             tx.execute("UPDATE tasks SET description='', invocation_json=NULL,

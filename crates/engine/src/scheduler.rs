@@ -1011,10 +1011,17 @@ impl Engine {
                     blockers: if is_chat {
                         Vec::new()
                     } else {
-                        db.blockers_of(&task.id)?
-                            .into_iter()
-                            .filter(|b| b.kind != zerohead_core::TaskKind::Personal)
-                            .collect()
+                        let mut blockers = db.blockers_of(&task.id)?;
+                        blockers.retain(|b| b.kind != zerohead_core::TaskKind::Personal);
+                        // A title of another conversation stays there, as in `task_get`.
+                        let ids: Vec<_> = blockers.iter().map(|b| b.id.clone()).collect();
+                        let hidden = db.hidden_tasks(run_id, &ids)?;
+                        for blocker in &mut blockers {
+                            if hidden.contains(&blocker.id) {
+                                blocker.title = "Work from another conversation".into();
+                            }
+                        }
+                        blockers
                     },
                     last_run: if is_chat { None } else { last_run(db, &task) },
                     team: if is_chat {
