@@ -169,7 +169,7 @@ export const DEVICE_PAGE_SCRIPT = `
     })();
   `;
 
-async function sha256Source(text: string): Promise<string> {
+export async function sha256Source(text: string): Promise<string> {
   const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text));
   return `'sha256-${btoa(String.fromCharCode(...new Uint8Array(digest)))}'`;
 }
