@@ -100,6 +100,8 @@ async function start(browser: Browser, { width, height }: { width: number; heigh
   use(computer, fake);
   const open = async (path: string) => {
     await page.goto(site.baseUrl + path);
+    // The page itself, and not the word that it is on its way.
+    await expect(page.locator("#root")).not.toBeEmpty();
     await expect(page.locator('[role="status"]', { hasText: /^(Loading|Opening)/ })).toHaveCount(0);
     await page.evaluate(() => document.fonts.ready);
     await settle(page);

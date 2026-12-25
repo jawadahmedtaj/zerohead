@@ -17,11 +17,18 @@ import { formatActor, TASK_STATUS_LABELS } from "./format";
 
 export const TRACKER_WRITE_KIND = "tracker_write";
 
-export function approvalKindLabel(kind: string): string {
-  if (kind === "automation_change") return "Automatic work";
-  if (kind === "ask_bot") return "Asks another agent";
-  return kind === TRACKER_WRITE_KIND ? "Tracker update" : kind;
-}
+/** The kinds zerohead itself makes. An agent can name any other one, and that is shown as it is. */
+const KIND_LABELS: Readonly<Record<string, string>> = {
+  approval: "Approval",
+  ask_bot: "Asks another agent",
+  automation_change: "Automatic work",
+  delete_agent: "Delete an agent",
+  external_action: "Outside action",
+  hire_agent: "New agent",
+  [TRACKER_WRITE_KIND]: "Tracker update",
+};
+
+export const approvalKindLabel = (kind: string): string => (Object.hasOwn(KIND_LABELS, kind) ? KIND_LABELS[kind]! : kind);
 
 export const TRACKER_STATUS_ROWS: readonly TaskStatus[] = [
   "backlog",
