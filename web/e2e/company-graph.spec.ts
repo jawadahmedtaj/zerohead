@@ -258,17 +258,21 @@ test("On a phone, a tapped item stays clear of the zoom buttons, and a project o
     /** Whole in the map, or at least from its start when it is wider, and above the zoom buttons. */
     const assertClear = async (picked: Locator) => {
       await expect(picked).toHaveAttribute("aria-pressed", "true");
+      await expect(picked).toHaveAttribute("data-state", "spot");
       await expect(async () => {
         const [n, bar, map] = [await rect(picked), await rect(zoomBar), await rect(page.locator(".graph-canvas"))];
+        expect(Math.min(n.width, n.height)).toBeGreaterThanOrEqual(43.5);
         expect(n.y).toBeGreaterThanOrEqual(map.y);
         expect(n.y + n.height).toBeLessThanOrEqual(bar.y);
         expect(n.x).toBeGreaterThanOrEqual(map.x - 1);
+        if (n.width <= map.width) expect(n.x + n.width).toBeLessThanOrEqual(map.x + map.width + 1);
+        else expect(n.x).toBeLessThanOrEqual(map.x + 1);
       }).toPass();
     };
     await assertControls();
     await saveScreenshot(page, "graph-phone-touch-overview.png");
 
-    // The lowest agent whose name can be tapped now: the details then take the space it was in.
+    // Opening the details shrinks the map around the picked agent.
     const uma = node(page, /^Agent Uma/);
     const before = await rect(uma);
     await page.touchscreen.tap(before.x + before.width / 2, before.y + before.height / 2);

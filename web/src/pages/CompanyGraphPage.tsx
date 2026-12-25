@@ -260,6 +260,7 @@ function GraphScreen({
 
   function reset() {
     setFilters(startFilters(graph));
+    setFiltersOpen(false);
     setPicked(null);
     setQuery("");
     setPlaceKey((k) => k + 1);
