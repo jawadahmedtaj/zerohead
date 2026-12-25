@@ -870,7 +870,7 @@ impl Chats {
         if closed {
             return items;
         }
-        if facts.parity() {
+        if facts.parity() && open.has_messages() {
             items.push(item(
                 'X',
                 "Delete the messages…",
@@ -1602,11 +1602,17 @@ impl Chats {
     /// Enter in the message box, or a command picked from the `/` menu.
     pub fn submit(&mut self, text: &str, facts: &Facts<'_>) -> Step {
         if facts.parity() && text.trim().eq_ignore_ascii_case("/clear") {
-            if let Some(chat) = self.open.as_ref().and_then(|o| o.chat.as_ref()) {
-                self.over = Some(Over::clear(chat));
+            if let Some(open) = &self.open
+                && let Some(chat) = &open.chat
+            {
+                if open.has_messages() {
+                    self.over = Some(Over::clear(chat));
+                    self.held = true;
+                } else {
+                    self.said = Some("There are no messages to delete.".into());
+                }
                 self.writing = false;
                 self.drafts.remove(&chat.task_id);
-                self.held = true;
             }
             return Step::default();
         }

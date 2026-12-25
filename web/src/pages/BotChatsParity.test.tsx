@@ -380,6 +380,10 @@ describe("deleting the messages", () => {
     await screen.findByRole("menuitem", { name: /Start fresh/ });
     expect(screen.queryByRole("menuitem", { name: /Delete the messages/ })).toBeNull();
     await userEvent.keyboard("{Escape}");
+    await send("/clear");
+    expect(await screen.findByText("There are no messages to delete.")).toBeInTheDocument();
+    expect(asked("send")).toEqual([]);
+    expect(asked("clear")).toHaveLength(1);
     await send("Again");
     expect(asked("send")[0]).toMatchObject({ body: "Again", generation: 2 });
   });

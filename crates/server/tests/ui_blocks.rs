@@ -470,6 +470,7 @@ async fn dismiss_waiting_card_answers_inbox_and_normal_answers_expire_it() {
 async fn standalone_chat_is_non_mutating_and_commits_answers_with_turns() {
     use std::os::unix::fs::PermissionsExt;
     let server = TestServer::start_unconnected().await;
+    server.server.enable_old_chat_for_test();
     let mut client = server.client().await;
     let company = client
         .ok("companies.create", json!({"name":"Context"}))

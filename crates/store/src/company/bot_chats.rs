@@ -827,7 +827,7 @@ fn settle_marker(tx: &Transaction<'_>, marker: &str, now: i64) -> Result<()> {
 
 /// Closes the input that asks for a thread's starting summary while no run has it, and forgets
 /// that it was asked for. The next message can ask for it again.
-fn withdraw_start_summary(tx: &Transaction<'_>, thread: &TaskId) -> Result<()> {
+pub(super) fn withdraw_start_summary(tx: &Transaction<'_>, thread: &TaskId) -> Result<()> {
     let waiting: Vec<(i64, String)> = {
         let mut statement = tx.prepare(
             "SELECT i.id, i.wakeup_id FROM wake_causes i JOIN wakeups w ON w.id = i.wakeup_id
@@ -1039,8 +1039,9 @@ macro_rules! below {
           SELECT id FROM below)"
     };
 }
+pub(super) const BELOW: &str = below!();
 const ONE_TASK: Reach = Reach {
-    tasks: below!(),
+    tasks: BELOW,
     runs: concat!("(SELECT id FROM runs WHERE task_id IN ", below!(), ")"),
     // A request to hire, and the input that tells of its decision, have no task. Only their run
     // says where they came from.
@@ -1185,7 +1186,7 @@ fn close_waiting(
     let questions = ids(&format!(
         "SELECT id FROM inbox_items WHERE done_at IS NULL
          AND kind IN ('question', 'action_needed', 'decision')
-         AND (task_id IN {its_tasks} OR run_id IN {its_runs})"
+         AND (task_id IN {its_tasks} OR (task_id IS NULL AND run_id IN {its_runs}))"
     ))?;
     for id in questions {
         ended
@@ -1533,19 +1534,22 @@ pub(super) fn stop_in(
     let ended = end_epoch_in(tx, chat, End::Stop, tell, now)?;
     for run in &ended.runs {
         // Its late end does not make this line any more.
-        let reply: bool = tx.query_row(
-            "SELECT EXISTS (SELECT 1 FROM runs WHERE id = ?1 AND task_id = ?2
-                 AND purpose IS NOT 'summary')",
-            params![run.as_str(), chat.as_str()],
-            |row| row.get(0),
-        )?;
-        if reply {
+        let trust = tx
+            .query_row(
+                "SELECT a.trust = 'low' FROM runs r JOIN agents a ON a.id = r.agent_id
+             WHERE r.id = ?1 AND r.task_id = ?2 AND r.purpose IS NOT 'summary'",
+                params![run.as_str(), chat.as_str()],
+                |row| row.get::<_, bool>(0),
+            )
+            .optional()?;
+        if let Some(low_trust) = trust {
             append_in(
                 tx,
                 chat,
                 &NewEntry {
                     points_to: Some(BotEntryRef::Run(run.clone())),
                     run_id: Some(run),
+                    low_trust,
                     ..NewEntry::of(BotEntryKind::Failure)
                 },
                 now,
@@ -2095,7 +2099,9 @@ impl CompanyDb {
                AND a.deleted_at IS NULL
                AND e.kind IN ('owner', 'reply', 'message', 'brought', 'result')
                AND (?2 IS NULL OR (e.generation = c.generation AND e.seq > c.context_from_seq
-                   AND (e.low_trust = 0 OR e.kind IN ('reply', 'result')
+                   AND (e.low_trust = 0 OR e.kind = 'reply'
+                       OR (e.kind = 'result' AND EXISTS (SELECT 1 FROM runs own
+                           WHERE own.id = e.run_id AND own.agent_id = c.agent_id))
                        OR (e.kind = 'message' AND e.run_id IS NOT NULL))))
                AND (?3 IS NULL OR (e.created_at, e.chat_task_id, e.seq) < (?3, ?4, ?5))
              ORDER BY e.created_at DESC, e.chat_task_id DESC, e.seq DESC",
@@ -2298,6 +2304,7 @@ impl CompanyDb {
                 tx.execute(&format!("DELETE FROM {table} = ?1"), [id])?;
             }
             tx.execute("DELETE FROM task_comments WHERE task_id = ?1", [id])?;
+            super::asks::forget_words(tx, thread)?;
             tx.execute(
                 "DELETE FROM ui_blocks WHERE coalesce(assistant_thread_id, task_id) = ?1",
                 [id],
@@ -2480,7 +2487,10 @@ impl CompanyDb {
             return Ok(if chat { Sight::State } else { Sight::All });
         };
         let mine = assignee.as_ref() == Some(&agent);
-        let here = from.as_ref() == Some(&of);
+        // A bot that works for this conversation because another bot asked it sees what belongs to
+        // its own request, and not what else the conversation does.
+        let here = from.as_ref() == Some(&of)
+            && (bot.as_ref() == Some(&agent) || super::guard::same_request(&conn, run, task)?);
         let seen = if chat {
             here && mine
         } else {

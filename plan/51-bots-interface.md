@@ -269,7 +269,7 @@ In the first bot's chat the owner sees:
 | **Its team** (start value) | Bots below it and in its own team. For any other bot, the owner is asked: **Allow once**, **Always allow**, **No** |
 | **Anyone in the company** | No question |
 
-A bot that works on its own always starts with the question. **Always allow** covers one bot asking one other bot for work, in that direction. It never approves an outside action. Settings lists these pairs and can remove them.
+A bot that works on its own always starts with the question. **Always allow** covers one bot asking one other bot for work, in that direction. It never approves an outside action. Settings lists these pairs and can remove them. A bot with low trust is asked about every time, also inside its team, and has no **Always allow**, because its words can come from outside.
 
 ### Limits, kept in the engine
 

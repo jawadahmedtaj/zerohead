@@ -165,7 +165,7 @@ export function useParity(props: ParityProps) {
       <ConfirmSheet
         open={sheet?.what === "clear"}
         title="Delete the messages?"
-        body={`Everything written here and every file sent here is gone for good. What ${name} does for this chat is stopped, and an open question is closed. What it cost stays in Spending, and ${name} keeps its own files and memory.`}
+        body={`Everything written here and every file sent here is gone for good. What ${name} does for this chat is stopped, and an open question is closed. What it cost stays in Spending, and ${name} keeps its own files and memory. Only threads you’ve written in keep their starting summaries.`}
         action="Delete the messages"
         calm
         onClose={close}

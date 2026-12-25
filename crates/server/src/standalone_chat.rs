@@ -1,9 +1,4 @@
-//! Standalone continuous chat runtime and RPC handlers (`plan/42`, API level 42).
-//!
-//! Runs directly against the 6 connected harnesses via `crates/runner` with optional memory-only MCP,
-//! an isolated `<data dir>/chats/<chat-id>/` working directory, locked-down read-only/plan
-//! harness permissions, bounded transcript / session resume, optional read-only quoted company
-//! context, and coalesced streaming deltas.
+//! Old chats stay readable. Keep the writer for compatibility tests until X2.
 
 use std::collections::HashMap;
 use std::path::Path;
@@ -163,6 +158,8 @@ impl Drop for TurnGuard {
 
 /// Manages active standalone chat turns and broadcasts install-level chat events.
 pub(crate) struct StandaloneChatRuntime {
+    #[cfg(feature = "test-old-chat")]
+    test_writer: AtomicBool,
     mcp_url: Option<String>,
     events: broadcast::Sender<InstallEvent>,
     active: StdMutex<HashMap<StandaloneChatId, Arc<ActiveTurn>>>,
@@ -177,6 +174,8 @@ impl StandaloneChatRuntime {
         events: broadcast::Sender<InstallEvent>,
     ) -> Self {
         Self {
+            #[cfg(feature = "test-old-chat")]
+            test_writer: AtomicBool::new(false),
             mcp_url,
             events,
             active: StdMutex::new(HashMap::new()),
@@ -185,7 +184,20 @@ impl StandaloneChatRuntime {
         }
     }
 
+    pub(crate) fn require_writer(&self) -> Outcome<()> {
+        #[cfg(feature = "test-old-chat")]
+        if self.test_writer.load(Ordering::Relaxed) {
+            return Ok(());
+        }
+        if accepts_messages() {
+            Ok(())
+        } else {
+            Err(RpcError::conflict("This chat can be read. Go on with a bot in Chats.").into())
+        }
+    }
+
     fn memory_url(&self, adapter: AdapterKind) -> Option<&str> {
+        self.require_writer().ok()?;
         self.mcp_url
             .as_deref()
             .filter(|url| !url.is_empty() && is_valid_chat_adapter(adapter))
@@ -308,7 +320,17 @@ impl StandaloneChatRuntime {
 
 /// X1 switches off new turns and edits here, keeping old conversations readable.
 pub(crate) fn accepts_messages() -> bool {
-    true
+    false
+}
+
+#[cfg(feature = "test-old-chat")]
+impl crate::Server {
+    pub fn enable_old_chat_for_test(&self) {
+        self.state
+            .standalone_chat
+            .test_writer
+            .store(true, Ordering::Relaxed);
+    }
 }
 
 /// Dispatches a `standalone_chat.*` RPC method. Allowed on both local and remote Connect sessions.
@@ -318,17 +340,6 @@ pub(crate) async fn dispatch(
     raw: Value,
     remote: bool,
 ) -> Outcome<Value> {
-    if !accepts_messages()
-        && matches!(
-            method,
-            "standalone_chat.create"
-                | "standalone_chat.update"
-                | "standalone_chat.send"
-                | "standalone_chat.resolve_ui_block"
-        )
-    {
-        return Err(RpcError::conflict("Continue this conversation with a bot in Chats.").into());
-    }
     match method {
         "standalone_chat.ui_blocks" => {
             let p: zerohead_core::StandaloneChatUiBlocksParams = rpc::params(raw)?;
@@ -336,7 +347,9 @@ pub(crate) async fn dispatch(
             rpc::result(blocking(move || Ok(store.standalone_ui_blocks(&p.chat_id)?)).await?)
         }
         "standalone_chat.resolve_ui_block" => {
-            rpc::result(crate::ui_blocks::resolve_chat(state, rpc::params(raw)?).await?)
+            let p = rpc::params(raw)?;
+            state.standalone_chat.require_writer()?;
+            rpc::result(crate::ui_blocks::resolve_chat(state, p).await?)
         }
         "standalone_chat.list" => {
             let p: StandaloneChatListParams = rpc::params(raw)?;
@@ -348,10 +361,12 @@ pub(crate) async fn dispatch(
         }
         "standalone_chat.create" => {
             let p: StandaloneChatCreateParams = rpc::params(raw)?;
+            state.standalone_chat.require_writer()?;
             rpc::result(create(state, p, remote).await?)
         }
         "standalone_chat.send" => {
             let p: StandaloneChatSendParams = rpc::params(raw)?;
+            state.standalone_chat.require_writer()?;
             rpc::result(send(state, p, remote).await?)
         }
         "standalone_chat.cancel" => {
@@ -360,6 +375,7 @@ pub(crate) async fn dispatch(
         }
         "standalone_chat.update" => {
             let p: StandaloneChatUpdateParams = rpc::params(raw)?;
+            state.standalone_chat.require_writer()?;
             rpc::result(update(state, p).await?)
         }
         "standalone_chat.delete" => {
@@ -1169,6 +1185,7 @@ pub(crate) async fn start_compaction(
     focus: Option<String>,
     invocation: SlashInvocation,
 ) -> Outcome<CompactionOutcome> {
+    state.standalone_chat.require_writer()?;
     let store = state.store.clone();
     let cid = chat_id.clone();
     let (stored, messages, latest_message_id) = blocking(move || {
@@ -1355,6 +1372,7 @@ async fn start_turn_with_input(
     StandaloneChatMessage,
     StandaloneChatMessage,
 )> {
+    state.standalone_chat.require_writer()?;
     // Use the exact snapshot captured during compaction planning or slash resolution so concurrent
     // adapter/model/effort/company changes are caught atomically at turn reservation.
     let (expected_adapter, expected_model, expected_effort, expected_company_id) =
@@ -2671,7 +2689,20 @@ mod tests {
             Duration::from_secs(5),
             events.clone(),
         ));
+        let turn = ActiveTurn::new(StandaloneChatMessageId::new());
+        assert!(
+            runtime
+                .grant_memory(
+                    &turn,
+                    AdapterKind::ClaudeCode,
+                    Some(&CompanyId::new()),
+                    false
+                )
+                .is_none()
+        );
+        runtime.test_writer.store(true, Ordering::Relaxed);
         let no_url = StandaloneChatRuntime::new(None, Duration::from_secs(5), events);
+        no_url.test_writer.store(true, Ordering::Relaxed);
         let company = CompanyId::new();
         for adapter in [
             AdapterKind::ClaudeCode,

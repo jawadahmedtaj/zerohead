@@ -530,7 +530,7 @@ impl Over {
                 generation: chat.generation,
             },
             "Delete the messages?",
-            "This permanently removes the messages and files in this conversation. It stops the work and closes open requests. The conversation and its spending stay.",
+            "This permanently removes the messages and files in this conversation. It stops the work and closes open requests. The conversation and its spending stay. Only threads you’ve written in keep their starting summaries.",
             "Delete messages",
             "Deleting…",
         )

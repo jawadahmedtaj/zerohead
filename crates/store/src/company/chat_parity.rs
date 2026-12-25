@@ -170,7 +170,13 @@ impl CompanyDb {
         })
     }
 
-    pub fn clear_messages(&self, before: &BotChat) -> Result<Vec<zerohead_core::AttachmentId>> {
+    pub fn clear_messages(
+        &self,
+        before: &BotChat,
+    ) -> Result<(
+        Vec<zerohead_core::AttachmentId>,
+        Vec<zerohead_core::InboxItem>,
+    )> {
         use super::bot_chats::{NewEntry, append_in};
         self.chat_tx(|tx,now| {
             let chat = &before.task_id;
@@ -189,25 +195,59 @@ impl CompanyDb {
                 WHERE task_id=?1 AND file_name IS NOT NULL AND NOT EXISTS(
                     SELECT 1 FROM attachments b WHERE b.task_id<>?1 AND b.file_name=a.file_name)", [id])?;
             tx.execute("INSERT OR IGNORE INTO chat_file_removals SELECT 'log',id FROM runs WHERE task_id=?",[id])?;
+            // A waiting start shares its marker with the owner's first message. Leave
+            // that message runnable. A finished thread keeps its own context_text.
+            let waiting = tx.prepare("SELECT chat_task_id FROM chat_summaries WHERE
+                source_chat_id=?1 AND chat_task_id<>?1 AND state='waiting'")?
+                .query_map([id], |row|get_id(row,"chat_task_id"))?.collect::<rusqlite::Result<Vec<TaskId>>>()?;
+            for thread in waiting {
+                super::bot_chats::withdraw_start_summary(tx, &thread)?;
+            }
+            // Return only closed, redacted items for the live Inbox. A run in the chat can
+            // also have reported on a separate task, which owns its own Inbox items.
+            let removed = tx.prepare("DELETE FROM inbox_items WHERE task_id=?1 OR
+                (task_id IS NULL AND run_id IN (SELECT id FROM runs WHERE task_id=?1)) RETURNING *")?
+                .query_map([id], |row| {
+                    let mut item = super::inbox::inbox_item_from_row(row)?;
+                    item.title = "Cleared chat".into();
+                    item.body.clear();
+                    item.options.clear();
+                    item.read_at = Some(now);
+                    item.done_at = Some(now);
+                    item.updated_at = now;
+                    Ok(item)
+                })?.collect::<rusqlite::Result<Vec<_>>>()?;
             for sql in [
                 "DELETE FROM attachments WHERE task_id=?1",
                 "DELETE FROM bot_chat_entries WHERE chat_task_id=?1",
                 "DELETE FROM bot_chat_sends WHERE task_id=?1 AND seq>0",
-                "DELETE FROM chat_summaries WHERE chat_task_id=?1",
+                // Detach the old references before SQLite can reuse a summary row number.
+                "UPDATE bot_chat_entries SET ref_type=NULL,ref_id=NULL WHERE ref_type='summary'
+                    AND CAST(ref_id AS INTEGER) IN (SELECT id FROM chat_summaries WHERE source_chat_id=?1)",
+                "UPDATE bot_chats SET context_text=NULL WHERE source_chat_id=?1
+                    AND (context_source='summary' OR (context_source='none' AND EXISTS (
+                        SELECT 1 FROM chat_summaries s WHERE s.source_chat_id=?1 AND s.text=bot_chats.context_text)))
+                    AND NOT EXISTS
+                    (SELECT 1 FROM bot_chat_entries e WHERE e.chat_task_id=bot_chats.task_id
+                     AND e.kind IN ('owner','message','reply'))",
+                "UPDATE bot_chats SET source_chat_id=NULL,source_generation=NULL,source_through_seq=NULL,
+                    context_source=CASE WHEN context_source='summary' AND context_text IS NULL THEN 'none' ELSE context_source END
+                    WHERE source_chat_id=?1",
+                "DELETE FROM chat_summaries WHERE chat_task_id=?1 OR source_chat_id=?1",
                 "DELETE FROM ui_blocks WHERE coalesce(assistant_thread_id,task_id)=?1 OR run_id IN (SELECT id FROM runs WHERE task_id=?1)",
-                "DELETE FROM inbox_items WHERE task_id=?1 OR run_id IN (SELECT id FROM runs WHERE task_id=?1)",
                 "DELETE FROM task_comments WHERE task_id=?1",
                 "UPDATE run_feedback SET note='' WHERE run_id IN (SELECT id FROM runs WHERE task_id=?1)",
                 "UPDATE activity SET details='{}' WHERE (entity_type='task' AND entity_id=?1)
                   OR (entity_type='run' AND entity_id IN (SELECT id FROM runs WHERE task_id=?1))
                   OR (entity_type='approval' AND entity_id IN (SELECT id FROM approvals WHERE task_id=?1 OR run_id IN (SELECT id FROM runs WHERE task_id=?1)))",
                 "UPDATE approvals SET title='Cleared chat', details='', reason=NULL, external=NULL,
-                  hire=NULL, delete_agent=NULL WHERE status!='pending' AND (task_id=?1 OR run_id IN (SELECT id FROM runs WHERE task_id=?1))",
+                  hire=NULL, delete_agent=NULL, handoff=NULL WHERE status!='pending' AND (task_id=?1 OR run_id IN (SELECT id FROM runs WHERE task_id=?1))",
                 "UPDATE runs SET result_text=NULL,error=NULL,session_id=NULL,chat_cleared=1 WHERE task_id=?1",
                 "UPDATE bot_chats SET generation=generation+1, context_text=NULL, context_source='none',
                     source_chat_id=NULL,source_generation=NULL,source_through_seq=NULL,summary=NULL,brief=NULL,
                     starting_words=NULL WHERE task_id=?1",
             ] { tx.execute(sql,[id])?; }
+            super::asks::forget_words(tx,chat)?;
             let title=(current.title_source==super::TitleSource::Auto)
                 .then_some(if current.is_main {"Chat"} else {"New thread"});
             tx.execute("UPDATE tasks SET description='', invocation_json=NULL,
@@ -218,7 +258,7 @@ impl CompanyDb {
             tx.execute("UPDATE bot_chats SET context_from_seq=?2,summary_through_seq=?2,
                 delivered_seq=?2,last_read_seq=?2 WHERE task_id=?1",params![id,seq])?;
             super::tasks::insert_activity(tx,&Actor::User,"chat.cleared","task",id,serde_json::json!({}),now)?;
-            Ok(ids)
+            Ok((ids,removed))
         })
     }
 

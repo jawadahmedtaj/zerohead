@@ -2,7 +2,7 @@
 //! schema is unpublished (see `ADAPTER-NOTES.md`).
 //!
 //! Recognized fields become structured `RunEvent`s. Any JSON object whose shape is not understood
-//! and any non-JSON or malformed line is kept verbatim as `RunEvent::Text` — never dropped and
+//! and any non-JSON or malformed line is kept in the log as `RunEvent::Stderr` — never dropped and
 //! never treated as a parse failure. The outcome is the exit code, except that an explicit
 //! `error` event fails the run even when the exit code is 0 (assumed, see `ADAPTER-NOTES.md`).
 
@@ -22,8 +22,20 @@ pub struct Parser {
     saw_session: bool,
     tools: HashMap<String, String>,
     parsed_result: Option<String>,
-    fallback_text: Option<String>,
     error_message: Option<String>,
+}
+
+// Some versions wrap reasoning or a copy of the prompt in a message event.
+fn answer_part(message: &Value) -> bool {
+    message["part"]["type"]
+        .as_str()
+        .is_none_or(|kind| kind == "text")
+        && message["message"]["type"]
+            .as_str()
+            .is_none_or(|kind| matches!(kind, "assistant" | "text" | "message"))
+        && [message, &message["message"]]
+            .iter()
+            .all(|part| part["role"].as_str().is_none_or(|role| role == "assistant"))
 }
 
 impl Parser {
@@ -32,9 +44,8 @@ impl Parser {
             return Vec::new();
         }
         let Ok(Value::Object(map)) = serde_json::from_str::<Value>(line) else {
-            self.fallback_text = Some(line.to_owned());
-            return vec![RunEvent::Text {
-                text: line.to_owned(),
+            return vec![RunEvent::Stderr {
+                line: line.to_owned(),
             }];
         };
         let message = Value::Object(map);
@@ -54,9 +65,8 @@ impl Parser {
         };
 
         if !understood {
-            self.fallback_text = Some(line.to_owned());
-            events.push(RunEvent::Text {
-                text: line.to_owned(),
+            events.push(RunEvent::Stderr {
+                line: line.to_owned(),
             });
         }
         events
@@ -84,6 +94,9 @@ impl Parser {
     }
 
     fn parse_text(&mut self, message: &Value, events: &mut Vec<RunEvent>) -> bool {
+        if !answer_part(message) {
+            return false;
+        }
         let text = message["part"]["text"]
             .as_str()
             .or_else(|| message["text"].as_str())
@@ -207,10 +220,11 @@ impl Parser {
         events: &mut Vec<RunEvent>,
     ) -> bool {
         let mut understood = false;
-        if let Some(result) = message["result"]
-            .as_str()
-            .or_else(|| message["part"]["text"].as_str())
-            .or_else(|| message["text"].as_str())
+        if answer_part(message)
+            && let Some(result) = message["result"]
+                .as_str()
+                .or_else(|| message["part"]["text"].as_str())
+                .or_else(|| message["text"].as_str())
         {
             self.parsed_result = Some(result.to_owned());
             understood = true;
@@ -255,8 +269,8 @@ impl Parser {
         // An error event whose message is not where we look still fails the run.
         let text = text.unwrap_or(UNKNOWN_ERROR);
         self.error_message = Some(text.to_owned());
-        events.push(RunEvent::Text {
-            text: text.to_owned(),
+        events.push(RunEvent::Stderr {
+            line: text.to_owned(),
         });
         true
     }
@@ -268,9 +282,7 @@ impl StreamParser for Parser {
     }
 
     fn result_text(&self) -> Option<String> {
-        self.parsed_result
-            .clone()
-            .or_else(|| self.fallback_text.clone())
+        self.parsed_result.clone()
     }
 
     fn failure_message(&self) -> Option<String> {
@@ -357,7 +369,7 @@ mod tests {
     }
 
     #[test]
-    fn unknown_and_malformed_lines_survive_as_text_and_never_fail() {
+    fn unknown_and_malformed_lines_stay_in_the_log_and_never_fail() {
         let mut parser = Parser::default();
         let unknown_json = r#"{"type":"unseen_v2_event","payload":{"nested":true}}"#;
         let malformed = "{not valid json at all";
@@ -367,36 +379,36 @@ mod tests {
 
         assert_eq!(
             parser.line(unknown_json),
-            vec![RunEvent::Text {
-                text: unknown_json.into()
+            vec![RunEvent::Stderr {
+                line: unknown_json.into()
             }]
         );
         assert_eq!(
             parser.line(malformed),
-            vec![RunEvent::Text {
-                text: malformed.into()
+            vec![RunEvent::Stderr {
+                line: malformed.into()
             }]
         );
         assert_eq!(
             parser.line(array),
-            vec![RunEvent::Text { text: array.into() }]
+            vec![RunEvent::Stderr { line: array.into() }]
         );
         assert_eq!(
             parser.line(no_type),
-            vec![RunEvent::Text {
-                text: no_type.into()
+            vec![RunEvent::Stderr {
+                line: no_type.into()
             }]
         );
         assert_eq!(
             parser.line(unknown_with_session),
             vec![
                 RunEvent::Session { id: "ses_1".into() },
-                RunEvent::Text {
-                    text: unknown_with_session.into()
+                RunEvent::Stderr {
+                    line: unknown_with_session.into()
                 },
             ]
         );
-        assert_eq!(parser.result_text().as_deref(), Some(unknown_with_session));
+        assert_eq!(parser.result_text().as_deref(), None);
         assert!(parser.zero_exit_succeeds());
     }
 
@@ -405,8 +417,8 @@ mod tests {
         let mut parser = Parser::default();
         assert_eq!(
             parser.line(r#"{"type":"error","error":{"message":"rate limited"}}"#),
-            vec![RunEvent::Text {
-                text: "rate limited".into()
+            vec![RunEvent::Stderr {
+                line: "rate limited".into()
             }]
         );
         assert_eq!(parser.failure_message().as_deref(), Some("rate limited"));
@@ -422,6 +434,23 @@ mod tests {
         let mut parser = Parser::default();
         parser.line(r#"{"type":"future_v2_event"}"#);
         assert!(parser.zero_exit_succeeds());
+    }
+
+    #[test]
+    fn only_recognised_reply_parts_reach_a_stopped_or_finished_chat() {
+        let mut parser = Parser::default();
+        parser.line(r#"{"type":"text","text":"visible"}"#);
+        for raw in [
+            r#"{"type":"reasoning","text":"secret"}"#,
+            r#"{"type":"message","part":{"type":"reasoning","text":"secret"}}"#,
+            r#"{"type":"assistant","message":{"type":"thinking","text":"secret"}}"#,
+            r#"{"type":"message","role":"user","text":"prompt"}"#,
+            r#"{"type":"result","part":{"type":"thinking","text":"secret"}}"#,
+            "not JSON",
+        ] {
+            assert_eq!(parser.line(raw), [RunEvent::Stderr { line: raw.into() }]);
+            assert_eq!(parser.result_text().as_deref(), Some("visible"));
+        }
     }
 
     #[test]

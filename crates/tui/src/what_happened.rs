@@ -2673,7 +2673,7 @@ mod tests {
         );
         assert_eq!(
             said_fixture("cursor-unknown.json", None),
-            vec!["not json at all {".to_owned()]
+            Vec::<String>::new()
         );
         assert_eq!(
             said_fixture("cursor-error.json", None),

@@ -7,13 +7,13 @@ use std::collections::HashSet;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use zerohead_core::{
-    AgentFlagKind, AgentId, ApprovalId, ApprovalStatus, EXTERNAL_APPROVAL_TTL_MS, ProjectId, Run,
-    RunId, Task, TaskId, TaskKind, enum_str, now_ms,
+    AgentFlagKind, AgentId, ApprovalId, ApprovalStatus, AttachmentId, EXTERNAL_APPROVAL_TTL_MS,
+    HandoffMode, HandoffReply, ProjectId, Run, RunId, Task, TaskId, TaskKind, enum_str, now_ms,
 };
 use zerohead_engine::{ApprovalAsk, Engine, RunContext, WorkRequest};
 use zerohead_store::{
-    AgentNoticeParams, BotChatHit, BotEntryKind, ChatSearch, ExternalRequest, RunCause,
-    ThreadControl,
+    AgentNoticeParams, AskOutcome, BotChatHit, BotEntryKind, ChatSearch, ExternalRequest, NewAsk,
+    RunCause, ThreadControl,
 };
 
 use super::{Caller, Tool, ToolOutcome, summary};
@@ -29,6 +29,8 @@ const ELSEWHERE: &str = "This belongs to another conversation. You see its state
 const MAX_THREAD_WORDS: usize = 10_000;
 const MAX_QUERY_CHARS: usize = 200;
 const MAX_MESSAGE_CHARS: usize = 1_000;
+/// How many bots or files the directory shows at once.
+const MAX_BOTS_LISTED: usize = 50;
 
 pub(super) const MESSAGE_FILE: Tool = Tool {
     name: "message_file",
@@ -110,6 +112,29 @@ const START_WORK: Tool = Tool {
     required: &["title", "brief"],
 };
 
+/// Asking another bot, from a chat or from a task.
+const ASK: [Tool; 2] = [
+    Tool {
+        name: "ask_bot",
+        description: "Ask another bot of this company for work and end your run. It becomes a task \
+                      of that bot. The brief is all it knows: it sees nothing of your conversation \
+                      or task. All answers of one run come back together, and then you go on once. \
+                      reply says what you want back: result (the work), advice, or none. For some \
+                      bots the owner is asked first. At most four times in one run, and never a bot \
+                      that waits for your own work.",
+        properties: r#"{"bot": {"type": "string", "description": "The bot's ID or its exact name (bot_directory)."}, "brief": {"type": "string", "maxLength": 8000}, "done_when": {"type": "string", "maxLength": 1000}, "reply": {"type": "string", "enum": ["result", "advice", "none"]}, "files": {"type": "array", "items": {"type": "string"}, "maxItems": 10, "description": "IDs of files of this conversation or task."}}"#,
+        required: &["bot", "brief"],
+    },
+    Tool {
+        name: "bot_directory",
+        description: "List the bots you can ask with ask_bot: their IDs, names and what they do, \
+                      and whether the owner is asked first. Also the files you can pass on. It \
+                      shows nothing of what a bot works on.",
+        properties: r#"{"query": {"type": "string"}}"#,
+        required: &[],
+    },
+];
+
 /// Which conversation a run talks in with the owner. Work that came from one is none of these.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Talk {
@@ -127,6 +152,8 @@ pub(super) struct Offer {
     pub answer_only: bool,
     pub message_files: Vec<zerohead_core::AttachmentId>,
     talk: Talk,
+    /// The owner lets bots ask each other, and the run has a place for the answer.
+    ask: bool,
 }
 
 /// Why a run gets no tools. A summary is not even told where they are, so for it this is the second
@@ -151,6 +178,7 @@ impl Offer {
                 answer_only: false,
                 message_files: vec![],
                 talk: Talk::None,
+                ask: false,
             };
         }
         let (store, company, run) = (
@@ -158,6 +186,7 @@ impl Offer {
             context.company_id.clone(),
             context.run_id.clone(),
         );
+        let has_task = context.task_id.is_some();
         let read = tokio::task::spawn_blocking(move || -> zerohead_store::Result<_> {
             let db = store.company(&company)?;
             let answer = db.answer_only(&run)?;
@@ -170,16 +199,21 @@ impl Offer {
             } else {
                 vec![]
             };
-            Ok((answer, files, db.chat_of_run(&run)?))
+            let ask = !answer
+                && has_task
+                && db.bot_chats_on()?
+                && db.handoff_settings()?.mode != HandoffMode::Off;
+            Ok((answer, files, db.chat_of_run(&run)?, ask))
         })
         .await;
-        let Ok(Ok((answer_only, message_files, chat))) = read else {
+        let Ok(Ok((answer_only, message_files, chat, ask))) = read else {
             return Self {
                 nothing: Some("Could not check this run's permissions."),
                 chat_search: false,
                 answer_only: false,
                 message_files: vec![],
                 talk: Talk::None,
+                ask: false,
             };
         };
         let chat = chat.filter(|c| c.own);
@@ -194,6 +228,7 @@ impl Offer {
                 Some(_) if talks => Talk::Main,
                 _ => Talk::None,
             },
+            ask,
         }
     }
 
@@ -202,7 +237,8 @@ impl Offer {
         let own = |tool: &&'static Tool| self.has(tool.name);
         let all = std::iter::once(&CHAT_SEARCH)
             .chain(&MAIN_CHAT)
-            .chain(std::iter::once(&START_WORK));
+            .chain(std::iter::once(&START_WORK))
+            .chain(&ASK);
         all.filter(own).collect::<Vec<_>>().into_iter()
     }
 
@@ -221,6 +257,8 @@ impl Offer {
                 self.chat_search
             } else if tool == START_WORK.name {
                 self.talk == Talk::Thread
+            } else if ASK.iter().any(|ask| ask.name == tool) {
+                self.ask
             } else if MAIN_CHAT.iter().any(|own| own.name == tool) {
                 self.talk == Talk::Main
             } else {
@@ -255,6 +293,24 @@ impl From<WorkArgs> for WorkRequest {
             effort: None,
         }
     }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct AskArgs {
+    bot: String,
+    brief: String,
+    done_when: Option<String>,
+    #[serde(default)]
+    reply: HandoffReply,
+    #[serde(default)]
+    files: Vec<AttachmentId>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct DirectoryArgs {
+    query: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -514,7 +570,13 @@ impl Caller<'_> {
                 let words = words.remove(&hit.seq);
                 let from = match hit.kind {
                     BotEntryKind::Owner => "the owner".to_owned(),
-                    BotEntryKind::Reply | BotEntryKind::Result => "you".to_owned(),
+                    // Another bot's answer has its author.
+                    BotEntryKind::Reply => "you".to_owned(),
+                    BotEntryKind::Result
+                        if words.as_ref().is_none_or(|words| words.author.is_none()) =>
+                    {
+                        "you".to_owned()
+                    }
                     // Only what the bot itself sent here from its main chat has no comment.
                     BotEntryKind::Message
                         if words.as_ref().is_none_or(|words| words.author.is_none()) =>
@@ -581,6 +643,107 @@ impl Caller<'_> {
             "note": "It works on its own now. End your reply. Its result comes back into this \
                      thread, and you answer then.",
         })
+        .to_string())
+    }
+
+    /// The bots this run can ask, as the directory shows them.
+    fn bots(&self, query: Option<&str>) -> Result<Vec<Value>, String> {
+        let query = query.unwrap_or_default().trim().to_lowercase();
+        let bots = self
+            .db
+            .bots_to_ask(&self.context.run_id, &self.context.agent_id)
+            .map_err(|error| error.to_string())?;
+        Ok(bots
+            .into_iter()
+            .filter(|(bot, _)| {
+                query.is_empty()
+                    || bot.name.to_lowercase().contains(&query)
+                    || bot.title.to_lowercase().contains(&query)
+            })
+            .take(MAX_BOTS_LISTED)
+            .map(|(bot, asks_owner)| {
+                json!({
+                    "id": bot.id,
+                    "name": bot.name,
+                    "title": bot.title,
+                    "owner_is_asked_first": asks_owner,
+                })
+            })
+            .collect())
+    }
+
+    pub(super) fn bot_directory(&self, args: DirectoryArgs) -> ToolOutcome {
+        let files: Vec<Value> = self
+            .db
+            .files_to_pass_on(&self.context.run_id)
+            .map_err(|error| error.to_string())?
+            .into_iter()
+            .rev()
+            .take(MAX_BOTS_LISTED)
+            .map(|file| json!({"id": file.attachment.id, "title": file.attachment.title}))
+            .collect();
+        Ok(json!({"bots": self.bots(args.query.as_deref())?, "files": files}).to_string())
+    }
+
+    pub(super) fn ask_bot(&self, args: AskArgs) -> ToolOutcome {
+        let wanted = args.bot.trim();
+        let named = |agent: &zerohead_core::Agent| {
+            agent.id.as_str() == wanted || agent.name.trim().eq_ignore_ascii_case(wanted)
+        };
+        let known = self.db.list_agents().map_err(|error| error.to_string())?;
+        let mut found = known.iter().filter(|agent| named(agent));
+        let bot = match (found.next(), found.next()) {
+            (Some(bot), None) => bot,
+            (Some(_), Some(_)) => {
+                return Err(format!(
+                    "More than one bot is called {wanted}. Use the ID.\n{}",
+                    Value::from(self.bots(Some(wanted))?)
+                ));
+            }
+            (None, _) => {
+                return Err(format!(
+                    "There is no bot with this name or ID. You can ask these:\n{}",
+                    Value::from(self.bots(None)?)
+                ));
+            }
+        };
+        let asked = self
+            .state
+            .engine
+            .ask_bot(
+                self.context,
+                &NewAsk {
+                    bot: &bot.id,
+                    brief: &args.brief,
+                    done_when: args.done_when.as_deref(),
+                    reply: args.reply,
+                    files: &args.files,
+                },
+            )
+            .map_err(|error| error.to_string())?;
+        let back = if args.reply == HandoffReply::None {
+            "Nothing comes back."
+        } else {
+            "End your run. The answer comes by itself, and then you go on."
+        };
+        Ok(match asked.outcome {
+            AskOutcome::Sent(task) => json!({
+                "id": asked.id,
+                "state": "sent",
+                "task": task.number,
+                "note": format!("{} has it. {back}", bot.name),
+            }),
+            AskOutcome::Asked(approval) => json!({
+                "id": asked.id,
+                "state": "waits_for_owner",
+                "approval_id": approval.id,
+                "note": format!(
+                    "Nothing was sent yet. The owner is asked whether you may ask {}. Do not ask \
+                     again. {back}",
+                    bot.name
+                ),
+            }),
+        }
         .to_string())
     }
 
@@ -886,8 +1049,15 @@ mod tests {
                 }),
                 chat_search: true,
                 talk: Talk::Main,
+                ask: true,
             };
-            for tool in ["task_get", "chat_search", "start_thread", "thread_send"] {
+            for tool in [
+                "task_get",
+                "chat_search",
+                "start_thread",
+                "thread_send",
+                "ask_bot",
+            ] {
                 assert_eq!(offer.has(tool), has, "{purpose} {final_answer} {tool}");
             }
             assert!(!offer.has("start_work"));

@@ -1556,9 +1556,25 @@ impl AttachmentUploadManager {
             .ok_or_else(|| RpcError::not_found("upload not found or expired").into())
     }
 
-    fn take_staged(&self, target: &UploadTarget, ids: &[String]) -> Outcome<Vec<UploadSession>> {
+    // Read the same metadata that will be placed, without consuming a single file
+    // when the owner needs to shorten the message and send it again.
+    pub(crate) fn chat_draft_files(
+        &self,
+        company: &CompanyId,
+        ids: &[String],
+    ) -> Outcome<Vec<OwnerUpload>> {
+        if ids.is_empty() {
+            return Ok(Vec::new());
+        }
         let mut inner = self.lock();
         sweep_expired(&mut inner);
+        Self::validate_staged(&inner, &UploadTarget::Company(company.clone()), ids)?;
+        ids.iter()
+            .map(|id| upload_metadata(&inner.sessions[id]))
+            .collect()
+    }
+
+    fn validate_staged(inner: &UploadInner, target: &UploadTarget, ids: &[String]) -> Outcome<()> {
         let mut seen = std::collections::HashSet::new();
         let mut bytes = 0;
         for id in ids {
@@ -1582,6 +1598,13 @@ impl AttachmentUploadManager {
                 .into());
             }
         }
+        Ok(())
+    }
+
+    fn take_staged(&self, target: &UploadTarget, ids: &[String]) -> Outcome<Vec<UploadSession>> {
+        let mut inner = self.lock();
+        sweep_expired(&mut inner);
+        Self::validate_staged(&inner, target, ids)?;
         // Claim the whole batch under one lock so concurrent finish/abort requests cannot split it.
         Ok(ids
             .iter()
@@ -1954,7 +1977,9 @@ pub(crate) async fn rpc_delete(
                 .delete_attachment(&attachment_id)
                 .map_err(Failure::from)?;
             if let Some(stored) = removed {
+                // Work another bot was asked for can have the same file.
                 if let Some(file_name) = stored.file_name
+                    && !db.names_file(&file_name).map_err(Failure::from)?
                     && let Some(path) = stored_path(
                         &store.company_attachments_dir(&company_id),
                         stored.attachment.kind,
@@ -2012,6 +2037,9 @@ pub(crate) async fn rpc_upload_start(
     state: &AppState,
     params: AttachmentsUploadStartParams,
 ) -> Outcome<serde_json::Value> {
+    if params.chat_id.is_some() && params.company_id.is_none() {
+        state.standalone_chat.require_writer()?;
+    }
     if params.kind == AttachmentKind::Link {
         return Err(Failure::from(RpcError::invalid(
             "owner uploads accept images, videos and audio only",
@@ -2224,8 +2252,28 @@ fn validate_complete_upload(session: &UploadSession) -> Outcome<SniffedFormat> {
     Ok(sniffed)
 }
 
+fn upload_metadata(session: &UploadSession) -> Outcome<OwnerUpload> {
+    let sniffed = validate_complete_upload(session)?;
+    let id = AttachmentId::new();
+    let file_name = media_name(&id, &sniffed);
+    let upload = OwnerUpload {
+        id,
+        kind: session.kind,
+        title: sanitize_title(
+            session.title.as_deref(),
+            session.file_name.as_deref().unwrap_or("Attachment"),
+        ),
+        caption: session.caption.clone(),
+        mime_type: sniffed.mime_type.into(),
+        file_name,
+        bytes: session.total_bytes,
+        sha256: hex_lower(&session.hasher.clone().finalize()),
+    };
+    Ok(upload)
+}
+
 fn prepare_upload(mut session: UploadSession) -> Outcome<(OwnerUpload, UploadPath)> {
-    let sniffed = validate_complete_upload(&session)?;
+    let upload = upload_metadata(&session)?;
     let io_failure = |error| RpcError::invalid(format!("could not store upload: {error}"));
     if let Some(mut file) = session.file.take() {
         #[cfg(unix)]
@@ -2238,21 +2286,6 @@ fn prepare_upload(mut session: UploadSession) -> Outcome<(OwnerUpload, UploadPat
             .and_then(|_| file.sync_all())
             .map_err(io_failure)?;
     }
-    let id = AttachmentId::new();
-    let file_name = media_name(&id, &sniffed);
-    let upload = OwnerUpload {
-        id,
-        kind: session.kind,
-        title: sanitize_title(
-            session.title.as_deref(),
-            session.file_name.as_deref().unwrap_or("Attachment"),
-        ),
-        caption: session.caption,
-        mime_type: sniffed.mime_type.into(),
-        file_name,
-        bytes: session.total_bytes,
-        sha256: hex_lower(&session.hasher.finalize()),
-    };
     Ok((upload, session.staging_path))
 }
 

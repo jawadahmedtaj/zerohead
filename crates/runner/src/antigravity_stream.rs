@@ -153,8 +153,8 @@ impl Parser {
 
         if step_type.eq_ignore_ascii_case("agent_response")
             || step_type.eq_ignore_ascii_case("text")
-            || step["text_delta"].is_string()
-            || step["agent_response"].is_object()
+            || (step_type.is_empty()
+                && (step["text_delta"].is_string() || step["agent_response"].is_object()))
         {
             if let Some(delta) = step["text_delta"]
                 .as_str()
@@ -632,6 +632,12 @@ mod tests {
         assert!(windows[0].2.is_some());
         assert_eq!(windows[1].0, "Gemini Models (5h)");
         assert!((windows[1].1 - 82.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn thinking_deltas_are_not_reply_words() {
+        let mut parser = Parser::default();
+        assert!(parser.line(r#"{"event":"step_update","step_update":{"step_type":"thinking","text_delta":"secret"}}"#).is_empty());
     }
 
     #[test]

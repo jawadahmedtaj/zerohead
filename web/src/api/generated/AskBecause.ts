@@ -3,4 +3,4 @@
 /**
  * Why the owner is asked whether one bot may ask another.
  */
-export type AskBecause = "other_team" | "on_its_own" | "program";
+export type AskBecause = "other_team" | "on_its_own" | "program" | "low_trust";

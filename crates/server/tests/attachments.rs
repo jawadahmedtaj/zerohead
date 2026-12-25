@@ -801,6 +801,7 @@ async fn standalone_chat_attach_blocks_enforce_confinement_and_no_mcp() {
     use std::os::unix::fs::PermissionsExt;
 
     let server = TestServer::start_unconnected().await;
+    server.server.enable_old_chat_for_test();
     let outside_dir = tempfile::tempdir().unwrap();
     let outside_png = outside_dir.path().join("outside.png");
     std::fs::write(&outside_png, sample_png()).unwrap();
@@ -1709,6 +1710,7 @@ async fn check_audio(client: &mut common::Client, mut target: Value, att: &Value
 #[tokio::test]
 async fn audio_uploads_on_tasks_comments_and_chat_messages_are_isolated() {
     let server = TestServer::start().await;
+    server.server.enable_old_chat_for_test();
     let mut client = server.client().await;
     let company = client.ok("companies.create", json!({"name":"Files"})).await;
     let cid = &company["company"]["id"];
@@ -1880,6 +1882,7 @@ async fn audio_uploads_on_tasks_comments_and_chat_messages_are_isolated() {
 #[tokio::test]
 async fn failed_chat_attachment_batch_leaves_no_turn_or_files() {
     let server = TestServer::start().await;
+    server.server.enable_old_chat_for_test();
     let mut client = server.client().await;
     let chat = client
         .ok("standalone_chat.create", json!({"adapter":"pi"}))
@@ -1970,6 +1973,15 @@ async fn a_file_only_bot_message_claims_once_and_clearing_removes_the_file() {
     .await;
     let file = stage_png(&mut c, company.as_str().unwrap(), "picture.png", true).await;
     let mut send = json!({"company_id":company,"task_id":task,"generation":1,"key":"img","body":"","staged_upload_ids":[file]});
+    c.ok(
+        "bot_chats.options",
+        json!({"company_id":company,"task_id":task,"adapter_override":"opencode"}),
+    )
+    .await;
+    let mut too_long = send.clone();
+    too_long["body"] = json!("x".repeat(19990));
+    c.fails("bot_chats.send", too_long).await;
+    // The failed size check did not consume the staged file or the key.
     c.ok("bot_chats.send", send.clone()).await;
     assert_eq!(
         c.ok("bot_chats.send", send.clone()).await["duplicate"],

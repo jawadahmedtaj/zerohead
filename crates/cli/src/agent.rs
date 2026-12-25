@@ -219,6 +219,23 @@ pub(crate) enum AgentAction {
         #[arg(long)]
         model: Option<String>,
     },
+    /// Ask another bot for work (`ask_bot`). The brief is all it knows.
+    Ask {
+        /// Its ID or exact name (`zerohead agent bots`).
+        bot: String,
+        brief: String,
+        /// How it knows that it is finished.
+        #[arg(long)]
+        done_when: Option<String>,
+        /// `result`, `advice` or `none`.
+        #[arg(long)]
+        reply: Option<String>,
+        /// The ID of a file of this conversation or task to pass on. Can be given several times.
+        #[arg(long = "file")]
+        files: Vec<String>,
+    },
+    /// List the bots you can ask and the files you can pass on (`bot_directory`).
+    Bots { query: Option<String> },
     /// Interact with the company's governed managed browser (`browser_*`).
     Browser {
         #[command(subcommand)]
@@ -1515,6 +1532,22 @@ fn outcome(action: AgentAction) -> Result<String, String> {
             "start_work".into(),
             work_arguments(title, brief, project_id, model),
         ),
+        AgentAction::Ask {
+            bot,
+            brief,
+            done_when,
+            reply,
+            files,
+        } => {
+            let mut arguments = object([("done_when", done_when), ("reply", reply)]);
+            arguments["bot"] = json!(bot);
+            arguments["brief"] = json!(brief);
+            if !files.is_empty() {
+                arguments["files"] = json!(files);
+            }
+            ("ask_bot".into(), arguments)
+        }
+        AgentAction::Bots { query } => ("bot_directory".into(), object([("query", query)])),
         AgentAction::Browser { action } => browser_action_to_tool(action),
         AgentAction::McpStdio => unreachable!("handled in run()"),
     };

@@ -1,7 +1,7 @@
 //! Resolve names against current server-side visibility on every invocation. A dispatch
 //! describes one requested action. It never starts a run or grants a caller new tools.
 mod controls;
-pub(crate) use controls::{ChatCommand, chat_command, is_control, validate_model};
+pub(crate) use controls::{ChatCommand, chat_command, clear_notice, is_control, validate_model};
 
 use std::collections::HashSet;
 use std::path::Path;
@@ -343,7 +343,7 @@ impl Context {
     }
 
     fn candidates(&self, state: &AppState, wanted: Option<&str>) -> Outcome<Vec<Candidate>> {
-        let mut all: Vec<_> = controls::entries(self.surface)
+        let mut all: Vec<_> = controls::entries(self.surface, self.bots)
             .into_iter()
             .map(Candidate::new)
             .collect();
@@ -707,8 +707,8 @@ fn execute_inner(
     remote: bool,
     allow_controls: bool,
 ) -> Outcome<ExecuteStep> {
-    if p.surface == SlashSurface::Chat && !crate::standalone_chat::accepts_messages() {
-        return Err(RpcError::conflict("Continue this conversation with a bot in Chats.").into());
+    if p.surface == SlashSurface::Chat {
+        state.standalone_chat.require_writer()?;
     }
     let ctx = Context::load(
         state,
@@ -744,7 +744,7 @@ fn execute_inner(
         });
     }
     let mut candidate = if reserved(name, p.surface) {
-        let control = controls::entries(p.surface)
+        let control = controls::entries(p.surface, ctx.bots)
             .into_iter()
             .find(|e| e.name == name)
             .ok_or_else(|| RpcError::invalid("This command is unavailable here."))?;

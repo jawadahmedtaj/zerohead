@@ -322,6 +322,7 @@ async fn dedicated_personal_skills_and_slash_commands_work_against_real_server()
         SkillsResult::Deleted { result: Ok(_), .. }
     ));
 
+    server.enable_old_chat_for_test();
     // 2. Standalone Chat: `/cost` returns command_notice, `/compact` on empty chat returns notice,
     //    and `/usr/local/bin/foo` returns DispatchReady { invocation: None }.
     let created_chat = client

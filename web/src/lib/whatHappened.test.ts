@@ -94,8 +94,7 @@ describe("one fixture per adapter, said in words", () => {
   });
 
   it("Cursor: lines that were kept as text because no parser knew them are not messages", () => {
-    // JSON of an event nobody knows is never a message; a plain line is.
-    expect(said(cursorUnknown as unknown[], {}, false, true)).toEqual(["not json at all {"]);
+    expect(said(cursorUnknown as unknown[], {}, false, true)).toEqual([]);
   });
 
   it("Pi: a tool call, and text that comes in pieces is one message", () => {

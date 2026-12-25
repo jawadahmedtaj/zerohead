@@ -13,14 +13,38 @@ fn select(agent: &mut Agent, adapter: AdapterKind) {
     }
 }
 
-pub(crate) fn for_task(db: &CompanyDb, mut agent: Agent, task: Option<&Task>) -> Result<Agent> {
+/// Only the selected primary can change. A fallback to the bot's own tool
+/// must still inherit its permissions, environment and command.
+pub(crate) struct AgentTools<'a> {
+    pub bot: &'a Agent,
+    pub answer_only: bool,
+    pub selected: std::borrow::Cow<'a, Agent>,
+}
+
+impl<'a> AgentTools<'a> {
+    pub fn new(bot: &'a Agent) -> Self {
+        Self {
+            bot,
+            answer_only: false,
+            selected: std::borrow::Cow::Borrowed(bot),
+        }
+    }
+}
+
+pub(crate) fn for_task<'a>(
+    db: &CompanyDb,
+    bot: &'a Agent,
+    task: Option<&Task>,
+) -> Result<AgentTools<'a>> {
+    let mut tools = AgentTools::new(bot);
     if let Some(task) = task.filter(|t| t.kind == TaskKind::Chat)
         && db.bot_chats_on()?
     {
         match db.bot_chat(&task.id) {
             Ok(chat) => {
+                tools.answer_only = chat.answer_only;
                 if let Some(tool) = chat.adapter_override {
-                    select(&mut agent, tool);
+                    select(tools.selected.to_mut(), tool);
                 }
             }
             // An old conversation with a script or a web service is no bot chat. An error here
@@ -29,7 +53,7 @@ pub(crate) fn for_task(db: &CompanyDb, mut agent: Agent, task: Option<&Task>) ->
             Err(error) => return Err(error.into()),
         }
     }
-    Ok(agent)
+    Ok(tools)
 }
 
 impl Engine {
@@ -45,11 +69,17 @@ impl Engine {
     /// Check the message in its prompt before consuming uploads or waking a bot.
     pub fn check_chat_message(
         &self,
+        company: &zerohead_core::CompanyId,
         db: &CompanyDb,
         send: &zerohead_store::ChatSend<'_>,
     ) -> Result<()> {
         use crate::{chat_context::Conversation, prompt::MemoryBrief};
         let agent = self.chat_agent(db, send.chat)?;
+        if let Err(error) = policy_support(agent.adapter, RunPolicy::BotAnswerOnly)
+            && db.bot_chat(send.chat)?.answer_only
+        {
+            return Err(EngineError::Invalid(error.to_string()));
+        }
         if let Some(reason) = self.too_long_for(&agent, send.body) {
             return Err(EngineError::Invalid(reason));
         }
@@ -59,12 +89,58 @@ impl Engine {
         let read = db.chat_draft(send)?;
         let task = db.get_task(send.chat)?;
         let (notes, notes_cut) = crate::bot_files::notes_for_prompt(&db.bot_notes(&agent.id)?);
+        let thread_notes = self.draft_notes(company, &read.chat)?;
+        let invoked_skill = if send.invocation.is_some() {
+            let teams = crate::memory::TeamMemory::for_agent(db, &agent)?;
+            self.memory_brief(
+                company,
+                db,
+                &agent,
+                agent.adapter,
+                Some(&task),
+                &crate::chat_context::commands(&read),
+                Some(&teams),
+                Some(i64::MIN),
+                Some(&crate::chat_context::what_was_said(&read)),
+            )
+            .and_then(|memory| memory.invoked_skill)
+        } else {
+            None
+        };
+        let dir = self.inner.store.company_attachments_dir(company);
+        let mut files = crate::scheduler::load_task_attachments(
+            self,
+            company,
+            db,
+            db.chat_files_for_draft(&read.chat)?,
+            false,
+        );
+        files.extend(
+            send.uploads
+                .iter()
+                .map(|file| crate::prompt::PromptAttachment {
+                    kind: file.kind,
+                    title: file.title.clone(),
+                    caption: file.caption.clone(),
+                    mime_type: Some(file.mime_type.clone()),
+                    bytes: Some(file.bytes),
+                    local_path: Some(dir.join(&file.file_name).display().to_string()),
+                    attached_by_owner: true,
+                    agent_name: None,
+                    url: None,
+                }),
+        );
         let memory = MemoryBrief {
+            invoked_skill,
             notes,
             notes_cut,
             ..Default::default()
         };
+        let handoffs = db.handoff_settings()?;
         let draft = Conversation {
+            // They are in the prompt whatever its length, so they count here too.
+            asks: &db.asks_of_chat(&read.chat.task_id)?,
+            can_ask: handoffs.mode != zerohead_core::HandoffMode::Off && !handoffs.paused,
             answer_only: read.chat.answer_only,
             agent: &agent,
             read: &read,
@@ -78,8 +154,8 @@ impl Engine {
             approvals: &[],
             memory: Some(&memory),
             connectors: !db.effective_connector_grants(Some(&agent.id))?.is_empty(),
-            notes: "",
-            files: &[],
+            notes: &thread_notes,
+            files: &files,
             work: &[],
             threads: &[],
             teams: &[],
@@ -133,10 +209,9 @@ impl Engine {
         {
             return Err(EngineError::Conflict(words));
         }
-        if answer && policy_support(tool, RunPolicy::AnswerOnly).is_err() {
-            return Err(EngineError::Invalid(
-                "Choose another tool for Answer only.".into(),
-            ));
+        if answer {
+            policy_support(tool, RunPolicy::BotAnswerOnly)
+                .map_err(|error| EngineError::Invalid(error.to_string()))?;
         }
         let changed = tool != before.adapter_override.unwrap_or(agent.adapter);
         let clear = if changed && (task.model_override.is_some() || task.effort_override.is_some())
@@ -181,7 +256,16 @@ impl Engine {
                 std::thread::sleep(std::time::Duration::from_millis(20));
             }
         }
-        for attachment_id in db.clear_messages(&before)? {
+        let (attachments, removed) = db.clear_messages(&before)?;
+        for item in removed {
+            self.publish(
+                company,
+                Event::InboxUpdated {
+                    item: Box::new(item),
+                },
+            );
+        }
+        for attachment_id in attachments {
             self.publish(
                 company,
                 Event::AttachmentDeleted {

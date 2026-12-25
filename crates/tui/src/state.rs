@@ -2982,7 +2982,15 @@ impl AppState {
                     .active_chat
                     .as_ref()
                     .map(|c| c.id.clone());
+                let refreshed = matches!(
+                    *result,
+                    crate::standalone_chat::StandaloneChatResult::Listed(Ok(_))
+                );
                 let follow_up = self.standalone_chat.apply(*result);
+                if refreshed && self.api_level >= zerohead_core::CHAT_PARITY_API_LEVEL {
+                    self.standalone_chat.check_selection();
+                }
+                self.check_history();
                 let chat_after = self
                     .standalone_chat
                     .active_chat
@@ -3485,7 +3493,7 @@ impl AppState {
         if self.is_first_company() {
             if matches!(key.code, KeyCode::Char('h') | KeyCode::Char('H'))
                 && key.modifiers.contains(KeyModifiers::CONTROL)
-                && self.api_level >= crate::standalone_chat::STANDALONE_CHAT_API_LEVEL
+                && self.shows_history()
             {
                 self.screen = Screen::StandaloneChat;
                 let calls = self.standalone_chat.ensure_loaded(self.api_level);
@@ -4719,7 +4727,10 @@ impl AppState {
             .any(|run| run.id.as_str() == id && run.status == RunStatus::Running)
     }
 
-    fn go_screen(&mut self, screen: Screen) -> KeyAction {
+    pub(crate) fn go_screen(&mut self, screen: Screen) -> KeyAction {
+        if screen == Screen::StandaloneChat && !self.shows_history() {
+            return KeyAction::None;
+        }
         if self.screen == Screen::Runs && screen == Screen::Runs {
             follow::close_run(&mut self.follow, &mut self.browse);
             self.scroll = 0;
@@ -5671,14 +5682,42 @@ impl AppState {
         list.into()
     }
 
+    fn check_history(&mut self) {
+        if self.api_level >= zerohead_core::CHAT_PARITY_API_LEVEL
+            && self.screen == Screen::StandaloneChat
+        {
+            if self.standalone_chat.active_chat.is_none() {
+                self.attachments_overlay.close();
+            }
+            if self.standalone_chat.loaded && self.standalone_chat.chats.is_empty() {
+                self.go_screen(Screen::Home);
+            }
+        }
+    }
+
+    pub(crate) fn shows_history(&self) -> bool {
+        self.api_level >= crate::standalone_chat::STANDALONE_CHAT_API_LEVEL
+            && (self.api_level < zerohead_core::CHAT_PARITY_API_LEVEL
+                || !self.standalone_chat.chats.is_empty()
+                || self.standalone_chat.error.is_some())
+    }
+
+    pub(crate) fn screen_label(&self, screen: Screen) -> &'static str {
+        if screen == Screen::StandaloneChat
+            && self.api_level >= zerohead_core::CHAT_PARITY_API_LEVEL
+        {
+            "Old chats"
+        } else {
+            screen.label()
+        }
+    }
+
     pub fn visible_more_screens(&self) -> Vec<Screen> {
         Screen::MORE
             .iter()
             .copied()
             .filter(|screen| match screen {
-                Screen::StandaloneChat => {
-                    self.api_level >= crate::standalone_chat::STANDALONE_CHAT_API_LEVEL
-                }
+                Screen::StandaloneChat => self.shows_history(),
                 Screen::Views => {
                     self.api_level >= zerohead_core::LENSES_API_LEVEL
                         && self.active_company_id.is_some()
@@ -6063,7 +6102,29 @@ impl AppState {
         calls_action(browse::open_task(&mut self.browse, &view, task))
     }
 
+    pub(crate) fn load_history_bots(&mut self) {
+        let asks = self.chats.enter();
+        self.ask_chats(asks);
+    }
+
+    pub(crate) fn continue_old_chat(
+        &mut self,
+        agent: AgentId,
+        from: zerohead_core::ThreadFrom,
+    ) -> KeyAction {
+        let asks = self.chats.show_list();
+        self.ask_chats(asks);
+        let step = self.chats.new_thread(agent, from);
+        if let KeyAction::Calls(calls) = self.go_screen(Screen::Chats) {
+            self.chat_calls.extend(calls);
+        }
+        self.chat_step(step)
+    }
+
     fn standalone_chat_key(&mut self, key: KeyEvent) -> Option<KeyAction> {
+        if self.api_level >= zerohead_core::CHAT_PARITY_API_LEVEL {
+            return crate::old_chats::key(self, key);
+        }
         if matches!(
             self.standalone_chat.view,
             crate::standalone_chat::StandaloneChatView::Chat { .. }
@@ -8118,6 +8179,7 @@ impl AppState {
             InstallEvent::StandaloneChatDeleted { chat_id } => {
                 self.standalone_chat.apply_install_event(&frame.event);
                 self.ui_blocks_overlay.close_for_standalone_chat(chat_id);
+                self.check_history();
             }
             InstallEvent::StandaloneChatUiBlockCreated { block, .. }
             | InstallEvent::StandaloneChatUiBlockUpdated { block, .. } => {

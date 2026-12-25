@@ -172,6 +172,8 @@ pub enum AskBecause {
     OnItsOwn,
     /// It runs the owner's own script or web service, and zerohead does not see what that does.
     Program,
+    /// The bot that asks has low trust, so the owner reads its words every time.
+    LowTrust,
 }
 
 /// How a hand-off stands.

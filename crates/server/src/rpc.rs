@@ -346,9 +346,12 @@ pub(crate) fn dispatch(
         "bot_chats.live" => call(raw, |p| Ok(state.engine.live_reply(&p)?)),
         "bot_chats.clear" => call(raw, |p| crate::bot_chats::clear(state, p)),
         "bot_chats.looking" => call(raw, |p| crate::bot_chats::looking(state, device, p)),
-        name if name.starts_with("handoffs.") => {
-            Err(RpcError::invalid("Not yet available.").into())
-        }
+        "handoffs.settings" => call(raw, |p| crate::handoffs::settings(state, p)),
+        "handoffs.configure" => call(raw, |p| crate::handoffs::configure(state, p)),
+        "handoffs.revoke" => call(raw, |p| crate::handoffs::revoke(state, p)),
+        "handoffs.decide" => call(raw, |p| crate::handoffs::decide(state, p)),
+        "handoffs.get" => call(raw, |p| crate::handoffs::get(state, p, remote)),
+        "handoffs.stop" => call(raw, |p| crate::handoffs::stop(state, p)),
         "bot_files.get" => call(raw, |p| crate::bot_files::get(state, p)),
         "bot_files.resolve" => call(raw, |p| crate::bot_files::resolve(state, p)),
         "bot_files.set_access" => call(raw, |p| crate::bot_files::set_access(state, p)),
