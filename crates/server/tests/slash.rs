@@ -1804,7 +1804,7 @@ async fn failed_before_launch_run_does_not_record_skill_usage() {
     let project_id = client
         .ok(
             "projects.create",
-            json!({"company_id":co_id,"name":"Missing","path":"/nonexistent/zerohead/path/xyz"}),
+            json!({"company_id":co_id,"name":"Missing","path":std::env::temp_dir().join("nonexistent/zerohead/path/xyz")}),
         )
         .await["project"]["id"]
         .clone();

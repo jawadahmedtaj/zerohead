@@ -745,7 +745,12 @@ async fn a_credential_is_in_no_answer_event_activity_record_log_or_file_not_even
     }
     assert!(files.len() >= 2);
     for file in files {
-        let bytes = std::fs::read(&file).unwrap();
+        let bytes = match std::fs::read(&file) {
+            Ok(bytes) => bytes,
+            // Windows keeps the index of an open database's log to its owner. It has no content.
+            Err(_) if cfg!(windows) && file.to_string_lossy().ends_with("-shm") => continue,
+            Err(error) => panic!("{}: {error}", file.display()),
+        };
         for secret in [SECRET, OTHER_SECRET] {
             assert!(
                 leaked_piece(&bytes, secret).is_none(),

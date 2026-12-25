@@ -1532,31 +1532,31 @@ pub(crate) fn transcribe_audio_with_settings(
                 return Err(VoiceError::Failed("transcription API timed out".into()));
             }
             let auth_header = Zeroizing::new(format!("Bearer {}", secret.as_str()));
-            let agent = build_http_agent(remaining);
-            let _cancel_guard = watch_http_cancel(&agent, cancel);
-            let mut resp = agent
-                .post(url)
-                .header("Authorization", auth_header.as_str())
-                .header(
-                    "Content-Type",
-                    &format!("multipart/form-data; boundary={boundary}"),
-                )
-                .send(body.as_slice())
-                .map_err(|e| {
-                    if cancel.is_cancelled() {
-                        VoiceError::Cancelled
-                    } else {
-                        VoiceError::Failed(format!("transcription API error: {e}"))
+            let (answered, answer) = std::sync::mpsc::sync_channel(1);
+            let (url, on_cancel) = (url.to_owned(), cancel.clone());
+            // On a thread of its own: closing the socket does not wake a read that waits on
+            // Windows, and the owner who cancels must not wait for the service.
+            std::thread::Builder::new()
+                .name("voice-http".into())
+                .spawn(move || {
+                    let agent = build_http_agent(remaining);
+                    let _cancel_guard = watch_http_cancel(&agent, &on_cancel);
+                    let _ = answered.send(post_audio(&agent, &url, &auth_header, &boundary, &body));
+                })
+                .map_err(|e| VoiceError::Failed(format!("transcription could not start: {e}")))?;
+            let (status, resp_text) = loop {
+                match answer.recv_timeout(Duration::from_millis(25)) {
+                    Ok(_) if cancel.is_cancelled() => return Err(VoiceError::Cancelled),
+                    Ok(answer) => break answer.map_err(VoiceError::Failed)?,
+                    Err(std::sync::mpsc::RecvTimeoutError::Timeout) if cancel.is_cancelled() => {
+                        return Err(VoiceError::Cancelled);
                     }
-                })?;
-            let status = resp.status().as_u16();
-            let resp_text = resp.body_mut().read_to_string().map_err(|e| {
-                if cancel.is_cancelled() {
-                    VoiceError::Cancelled
-                } else {
-                    VoiceError::Failed(format!("invalid transcription response: {e}"))
+                    Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+                    Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+                        return Err(VoiceError::Failed("transcription stopped".into()));
+                    }
                 }
-            })?;
+            };
             if cancel.is_cancelled() {
                 return Err(VoiceError::Cancelled);
             }
@@ -1580,6 +1580,30 @@ pub(crate) fn transcribe_audio_with_settings(
             Ok(text.to_owned())
         }
     }
+}
+
+/// Sends the audio and returns the status and the text of the answer.
+fn post_audio(
+    agent: &ureq::Agent,
+    url: &str,
+    authorization: &str,
+    boundary: &str,
+    body: &[u8],
+) -> Result<(u16, String), String> {
+    let mut resp = agent
+        .post(url)
+        .header("Authorization", authorization)
+        .header(
+            "Content-Type",
+            &format!("multipart/form-data; boundary={boundary}"),
+        )
+        .send(body)
+        .map_err(|e| format!("transcription API error: {e}"))?;
+    let text = resp
+        .body_mut()
+        .read_to_string()
+        .map_err(|e| format!("invalid transcription response: {e}"))?;
+    Ok((resp.status().as_u16(), text))
 }
 
 fn build_http_agent(timeout: Duration) -> ureq::Agent {

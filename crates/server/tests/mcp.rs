@@ -1094,7 +1094,7 @@ async fn tree_scoped_discovery_tools_isolate_subtrees_and_omit_secrets() {
             json!({
                 "company_id": c,
                 "name": "Core Repo",
-                "path": "/tmp/core-repo",
+                "path": std::env::temp_dir().join("core-repo"),
                 "sandbox_mode": "ssh",
                 "environment_config": {
                     "host": "build.internal",
@@ -1389,7 +1389,7 @@ async fn task_create_extended_and_task_update_enforce_scope_exclusivity_and_bloc
         .client
         .ok(
             "projects.create",
-            json!({"company_id": c, "name": "App", "path": "/tmp/app"}),
+            json!({"company_id": c, "name": "App", "path": std::env::temp_dir().join("app")}),
         )
         .await["project"]
         .clone();
@@ -2546,7 +2546,7 @@ async fn agent_projects_attach_detach_and_restrict_tasks_by_attachment() {
         .client
         .ok(
             "projects.create",
-            json!({"company_id": c, "name": "Alpha", "path": "/tmp/alpha"}),
+            json!({"company_id": c, "name": "Alpha", "path": std::env::temp_dir().join("alpha")}),
         )
         .await["project"]
         .clone();
@@ -2554,7 +2554,7 @@ async fn agent_projects_attach_detach_and_restrict_tasks_by_attachment() {
         .client
         .ok(
             "projects.create",
-            json!({"company_id": c, "name": "Beta", "path": "/tmp/beta"}),
+            json!({"company_id": c, "name": "Beta", "path": std::env::temp_dir().join("beta")}),
         )
         .await["project"]
         .clone();
@@ -2701,7 +2701,7 @@ async fn agent_projects_attach_detach_and_restrict_tasks_by_attachment() {
         .client
         .ok(
             "projects.create",
-            json!({"company_id": c, "name": "Gamma", "path": "/tmp/gamma"}),
+            json!({"company_id": c, "name": "Gamma", "path": std::env::temp_dir().join("gamma")}),
         )
         .await["project"]
         .clone();
