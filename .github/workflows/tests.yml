@@ -16,12 +16,15 @@ permissions:
 
 env:
   CARGO_TERM_COLOR: always
+  # Whole debug information makes the program larger than an update may be (400 MB), and builds slower.
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
 
 jobs:
   rust:
     name: Rust tests (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 40
+    # Windows builds and runs them slowest.
+    timeout-minutes: 90
     strategy:
       fail-fast: false
       matrix:

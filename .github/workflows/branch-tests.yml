@@ -25,6 +25,11 @@ on:
         description: 'Arguments of cargo test, several lists apart with ";" (example: -p zerohead-server --test bot_chats; -p zerohead-store --lib)'
         type: string
         default: ""
+      system:
+        description: Where the Rust tests run
+        type: choice
+        options: [ubuntu-latest, windows-latest, macos-latest]
+        default: ubuntu-latest
       web:
         description: 'Arguments of vitest, or "all"'
         type: string
@@ -86,8 +91,8 @@ jobs:
   rust:
     name: Rust tests
     if: inputs.rust != ''
-    runs-on: ubuntu-latest
-    timeout-minutes: 45
+    runs-on: ${{ inputs.system }}
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v7
         with:
@@ -103,6 +108,7 @@ jobs:
 
       # The words are split at spaces and never read as a command.
       - name: Test
+        shell: bash
         env:
           LISTS: ${{ inputs.rust }}
         run: |
@@ -118,6 +124,7 @@ jobs:
       # Types that changed write new TypeScript, which has to be committed.
       - name: Changed files
         if: "!cancelled()"
+        shell: bash
         run: |
           git add -A -- web/src/api/generated
           git diff --cached > "$RUNNER_TEMP/changed.patch"

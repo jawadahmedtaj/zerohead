@@ -2108,7 +2108,9 @@ printf '%s\n' '{{"type":"turn.completed","usage":{{"input_tokens":10,"output_tok
         assert!(fields["ARGS"].contains("--sandbox read-only"));
         assert!(fields["ARGS"].contains("features.shell_tool=false"));
         assert!(fields["ARGS"].contains("web_search=\"disabled\""));
-        assert!(fields["ARGS"].contains(&fields["PWD"]));
+        // On macOS the shell says `/private/var/…` for the `/var/…` it was given.
+        let folder = fields["PWD"].trim_start_matches("/private");
+        assert!(fields["ARGS"].contains(folder));
 
         // Web search event aborts Codex summary immediately.
         let search_codex = dir.path().join("codex-search");

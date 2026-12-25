@@ -35,6 +35,8 @@ fn git(dir: &Path, args: &[&str]) -> String {
 fn init_temp_repo() -> tempfile::TempDir {
     let dir = tempfile::tempdir().unwrap();
     git(dir.path(), &["init", "-b", "main"]);
+    // Git for Windows writes other line ends into a checkout unless told not to.
+    git(dir.path(), &["config", "core.autocrlf", "false"]);
     std::fs::write(dir.path().join("README.md"), "hello\n").unwrap();
     git(dir.path(), &["add", "."]);
     git(dir.path(), &["commit", "-m", "initial commit"]);

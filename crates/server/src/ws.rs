@@ -120,6 +120,10 @@ impl WsTransport {
             }))),
         )
         .await;
+        let _ = tokio::time::timeout(crate::connect::proxy::GOODBYE_WAIT, async {
+            while let Some(Ok(_)) = self.0.recv().await {}
+        })
+        .await;
     }
 }
 

@@ -112,7 +112,7 @@ async fn export_strips_secrets_and_runtime_and_reimports_cleanly_over_archive_ba
             json!({
                 "company_id": company_id,
                 "name": "Web App",
-                "path": "/tmp/secret-local-project"
+                "path": std::env::temp_dir().join("secret-local-project")
             }),
         )
         .await["project"]
@@ -218,7 +218,7 @@ async fn export_strips_secrets_and_runtime_and_reimports_cleanly_over_archive_ba
     }
     assert!(!toml_text.contains("super-secret-value-12345"));
     assert!(!toml_text.contains("MY_SECRET_KEY"));
-    assert!(!toml_text.contains("/tmp/secret-local-project"));
+    assert!(!toml_text.contains("secret-local-project"));
     assert!(!toml_text.contains("Private runtime task"));
     assert!(paths.contains(&"memory/teams/engineering/guide.md".to_owned()));
 

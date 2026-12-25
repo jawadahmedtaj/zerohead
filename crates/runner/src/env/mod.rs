@@ -248,12 +248,9 @@ mod tests {
         };
         let (cmd, extra) = driver.build_command(&plan, &ws).unwrap();
         assert!(extra.is_empty());
-        assert!(
-            cmd.as_std()
-                .get_program()
-                .to_string_lossy()
-                .ends_with("echo")
-        );
+        // On Windows the program is found with its ending.
+        let program = std::path::PathBuf::from(cmd.as_std().get_program());
+        assert_eq!(program.file_stem().unwrap(), "echo");
         assert!(!driver.kill_orphaned("ignored").await.unwrap());
     }
 

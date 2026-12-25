@@ -24,6 +24,8 @@ const MORE: u8 = 0x01;
 const MAX_RESPONSE: usize = 64 * 1024 * 1024;
 /// How long a close frame may take to leave. The socket is going away either way.
 pub(crate) const CLOSE_WAIT: Duration = Duration::from_secs(2);
+/// How long a socket that was closed waits for the other side to close it too.
+pub(crate) const GOODBYE_WAIT: Duration = Duration::from_millis(500);
 /// How long one local `/ws` text write may block before assuming the local reader is stuck.
 const LOCAL_WRITE_TIMEOUT: Duration = Duration::from_secs(10);
 const LOCAL_OUT_CAPACITY: usize = 64;
@@ -111,7 +113,7 @@ pub(crate) async fn run(socket: WebSocket, handoff: Handoff, shutdown: Cancellat
         loop {
             let incoming = tokio::select! {
                 biased;
-                () = stop_local.cancelled() => return,
+                () = stop_local.cancelled() => return ws_stream,
                 incoming = ws_stream.next() => incoming,
             };
             match incoming {
@@ -119,27 +121,27 @@ pub(crate) async fn run(socket: WebSocket, handoff: Handoff, shutdown: Cancellat
                     if let Some(answer) = blocked_answer(text.as_str()) {
                         let sent = tokio::select! {
                             biased;
-                            () = stop_local.cancelled() => return,
+                            () = stop_local.cancelled() => return ws_stream,
                             res = to_local_blocked.send(ToLocal::Text(answer)) => res,
                         };
                         if sent.is_err() {
-                            return;
+                            return ws_stream;
                         }
                         continue;
                     }
                     let queued = tokio::select! {
                         biased;
-                        () = stop_local.cancelled() => return,
+                        () = stop_local.cancelled() => return ws_stream,
                         res = to_remote_tx.send(text.as_str().to_owned()) => res,
                     };
                     if queued.is_err() {
-                        return;
+                        return ws_stream;
                     }
                 }
                 Some(Ok(Message::Ping(_) | Message::Pong(_) | Message::Binary(_))) => {}
                 _ => {
                     trigger_urgent(&sender_local, &urgent_local, &stop_local, UrgentStop::Drop);
-                    return;
+                    return ws_stream;
                 }
             }
         }
@@ -237,13 +239,19 @@ pub(crate) async fn run(socket: WebSocket, handoff: Handoff, shutdown: Cancellat
         sender.clone(),
     );
 
-    tokio::join!(
+    let ((), mut ws_stream, (), (), ()) = tokio::join!(
         control,
         read_local,
         forward_remote,
         read_remote,
         write_local
     );
+    // Until the other side has closed too. Windows drops the reason that was just sent when the
+    // socket goes with something unread.
+    let _ = tokio::time::timeout(GOODBYE_WAIT, async {
+        while let Some(Ok(_)) = ws_stream.next().await {}
+    })
+    .await;
 }
 
 fn trigger_urgent(

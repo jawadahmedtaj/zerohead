@@ -795,7 +795,8 @@ mod tests {
     #[test]
     fn scan_external_folder_sanitizes_and_deduplicates_slugs() {
         let dir = tempfile::tempdir().unwrap();
-        fs::write(dir.path().join("my..weird: name.md"), "# Weird\n").unwrap();
+        // No colon: Windows takes what follows it as the name of a stream inside the file.
+        fs::write(dir.path().join("my..weird; name.md"), "# Weird\n").unwrap();
         fs::write(dir.path().join("my weird name.md"), "# Weird 2\n").unwrap();
         fs::write(dir.path().join("CON.md"), "# Reserved\n").unwrap();
 
