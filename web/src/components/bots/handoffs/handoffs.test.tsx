@@ -51,7 +51,7 @@ describe("the line of one bot that asked another", () => {
   }
 
   it.each<[string, string, string, string[]]>([
-    ["yes", "Waiting for your yes", "needs", ["Open", "Answer"]],
+    ["yes", "Waiting for your yes", "needs", ["Open"]],
     ["turn", "Waiting: Bo does other work first. It starts by itself.", "still", ["Stop", "Open"]],
     ["room", "Waiting: this computer already does as much at once as you allow. It starts by itself.", "still", ["Stop", "Change the limit", "Open"]],
     ["usage", "Claude Code has no usage left until 14:00. It goes on by itself then.", "still", ["Stop", "Open"]],
@@ -62,9 +62,9 @@ describe("the line of one bot that asked another", () => {
     ["budget", "Bo’s monthly budget is used up. The work is kept and goes on when there is room.", "needs", ["Raise budget", "Stop", "Open"]],
     ["limit", "The bots worked 12 times on your message, which is the limit. Continue allows 12 more.", "needs", ["Continue", "Stop", "Open"]],
     ["tool", "Codex is not connected, so Bo can’t work.", "needs", ["Stop", "Open Agent tools", "Open"]],
-    ["approval", "Waiting on you: Add a file to Google Drive", "needs", ["Stop", "Look", "Open"]],
-    ["question", "Bo asks you: Which price list counts?", "needs", ["Stop", "Answer", "Open"]],
-    ["browser", "Bo needs you in the browser: Sign in to the shop", "needs", ["Stop", "Open the browser", "Open"]],
+    ["approval", "Waiting on you: Add a file to Google Drive", "needs", ["Stop", "Open"]],
+    ["question", "Bo asks you: Which price list counts?", "needs", ["Stop", "Open"]],
+    ["browser", "Bo needs you in the browser: Sign in to the shop", "needs", ["Stop", "Open"]],
     ["review", "In review, waiting on you", "needs", ["Stop", "Open"]],
     ["done", "Finished in 6 min · $0.42", "still", ["Open"]],
     ["advice", "Gave advice in 1 min · Price not known", "still", ["Open"]],
@@ -115,10 +115,10 @@ describe("the line of one bot that asked another", () => {
     expect(returnedWords(back).lead).toBe("was stopped:");
   });
 
-  it("leads to the request, the settings and the work", () => {
+  it("leads to the settings and the work", () => {
     for (const [id, name, href] of [
-      ["approval", "Look, for the work of Bo", "#request/a1"],
-      ["yes", "Answer, for the work of Bo", "#request/q1"],
+      ["room", "Change the limit, for the work of Bo", "#run_limit"],
+      ["tool", "Open Agent tools, for the work of Bo", "#agent_tools"],
       ["all_paused", "Open the setting, for the work of Bo", "#handoff_settings"],
       ["working", "Open what Ada asked Bo", "#work/working"],
     ] as const) {
@@ -431,15 +431,14 @@ describe("the work, opened", () => {
     expect(detailCost(each, askedLine(each, "Ada", NOW).live)).toBe(words);
   });
 
-  it("puts what the bot needs before the work, without a second button for it", () => {
+  it("puts what the bot needs before the work", () => {
     detail({ view: view(row("approval")), needs: <OutsideActionCard action={OUTSIDE} now={NOW} main onApprove={() => {}} /> });
     expect(headings().slice(0, 3)).toEqual(["What Ada sent", "What Bo needs from you", "What Bo did so far"]);
-    expect(screen.queryByRole("link", { name: /^Look/ })).toBeNull();
     expect(screen.getByRole("button", { name: "Stop the work" })).toBeInTheDocument();
   });
 
   it("does not say that something was sent before the owner said yes", () => {
-    detail({ view: view({ state: "asking", wait: { for: "yes", request_id: "q" }, story: [], files: [] }) });
+    detail({ view: view({ state: "asking", wait: { for: "yes" }, story: [], files: [] }) });
     expect(headings()).toEqual(["What Ada wants to send", "Who asked whom"]);
     expect(screen.getByText("Nothing is sent to Bo before you say yes.")).toBeInTheDocument();
   });

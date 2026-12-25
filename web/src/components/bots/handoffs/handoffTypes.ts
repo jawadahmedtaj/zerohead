@@ -43,8 +43,8 @@ export type AskedWait =
   | { for: "paused" }
   /** **Pause all** in Settings. */
   | { for: "all_paused" }
-  /** One request, the same one as in Needs you. */
-  | { for: "yes" | "approval" | "question" | "browser"; request_id: string; what?: string };
+  /** One request, the same one as in Needs you. It has a card of its own. */
+  | { for: "yes" | "approval" | "question" | "browser"; what?: string };
 
 /** One bot that asked another one for something. */
 export interface AskedRow {
@@ -89,9 +89,9 @@ export interface ReturnedRow {
   estimated?: boolean;
 }
 
-/** A place these parts lead to. The first four are those of a chat. */
+/** A place these parts lead to. The first three are those of a chat. */
 export type AskedPlace =
-  | Extract<ChatPlace, { to: "work" | "request" | "run_limit" | "agent_tools" }>
+  | Extract<ChatPlace, { to: "work" | "run_limit" | "agent_tools" }>
   /** Settings, "Agents that ask each other". */
   | { to: "handoff_settings" };
 

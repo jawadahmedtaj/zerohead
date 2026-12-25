@@ -64,13 +64,13 @@ const VIEWS: Record<string, AskedView | "loading" | "failed"> = {
   needs: view(APPROVAL),
   done: DONE_VIEW,
   hard: HARD_VIEW,
-  asking: view({ state: "asking", wait: { for: "yes", request_id: "q" }, story: [] }),
+  asking: view({ state: "asking", wait: { for: "yes" }, story: [] }),
   loading: "loading",
   failed: "failed",
 };
 
 const say = (seq: number, kind: "owner" | "reply", body: string): ChatEntry =>
-  kind === "owner" ? { seq, kind, created_at: NOW - 540_000, body } : { seq, kind, state: "done", created_at: NOW - 540_000, body };
+  kind === "owner" ? { seq, kind, created_at: NOW - 540_000, body } : { seq, kind, state: "done", created_at: NOW - 540_000, body, seconds: 6, steps: ["Looked at open work"], cost_e7: 200_000 };
 const card = (seq: number): ChatEntry => ({ seq, kind: "card", created_at: NOW - 540_000 });
 const OPENING = [say(1, "owner", "Are the prices on our site still right?"), say(2, "reply", "I’ll ask Bo to check every page. Keep talking to me while he works.")];
 /** The line in the middle of a long chat. */

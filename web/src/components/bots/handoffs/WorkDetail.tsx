@@ -1,4 +1,4 @@
-import { ArrowLeft, ChevronRight, X } from "lucide-react";
+import { ArrowLeft, ChevronRight } from "lucide-react";
 import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import type { PageBase } from "../../../lib/memory";
 import type { Passage } from "../../../lib/whatHappened";
@@ -43,7 +43,6 @@ export interface WorkDetailProps {
  */
 export function WorkDetail(props: WorkDetailProps) {
   const { view, from, onBack } = props;
-  const back = `Back to ${from}`;
   const root = useFocusWhileOpen();
   const ready = typeof view === "string" ? null : view;
   return (
@@ -55,11 +54,8 @@ export function WorkDetail(props: WorkDetailProps) {
     >
       <div className="handoff-open-top">
         <button type="button" className="btn btn-plain" onClick={onBack}>
-          <ArrowLeft className="icon handoff-back-arrow" aria-hidden="true" />
-          <span>{back}</span>
-        </button>
-        <button type="button" className="bot-square handoff-close" aria-label="Close" onClick={onBack}>
-          <X className="icon" aria-hidden="true" />
+          <ArrowLeft className="icon" aria-hidden="true" />
+          <span>Back to {from}</span>
         </button>
       </div>
       {ready ? (
@@ -83,8 +79,7 @@ function Detail({ view, now, onAct, link, needs, resultFiles, task, base = "/mem
   const { busy, error, press } = usePress<"go" | "stop">();
   const sent = view.state !== "asking" && view.state !== "refused";
   const act = (what: AskedAct) => void press(what.do === "stop" ? "stop" : "go", () => onAct(what));
-  // Its own request is a card further down, with its own buttons.
-  const button = needs && line.button?.place?.to === "request" ? undefined : line.button;
+  const { button } = line;
   // The line has the cost of work that has ended. Here it is a fact of its own.
   const { words } = askedLine({ ...view, cost_e7: undefined, unpriced: false }, asker, now);
   const facts = [cost, view.number ? `Task ${view.number}` : null].filter(Boolean).join(" · ");

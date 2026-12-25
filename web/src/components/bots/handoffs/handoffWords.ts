@@ -51,7 +51,7 @@ interface WaitWords {
 }
 
 function waitWords(wait: AskedWait, bot: string, id: string, now: number): WaitWords {
-  const needs = (words: string, button: AskedButton): WaitWords => ({ words, tone: "needs", button });
+  const needs = (words: string, button?: AskedButton): WaitWords => ({ words, tone: "needs", button });
   const still = (words: string, button?: AskedButton): WaitWords => ({ words, tone: "still", button });
   switch (wait.for) {
     case "turn":
@@ -92,23 +92,15 @@ function waitWords(wait: AskedWait, bot: string, id: string, now: number): WaitW
         word: "Open the setting",
         place: { to: "handoff_settings" },
       });
+    // The request has its own card, in this chat and in what **Open** shows. The line only names it.
     case "yes":
-      return needs("Waiting for your yes", { word: "Answer", place: { to: "request", id: wait.request_id } });
+      return needs("Waiting for your yes");
     case "approval":
-      return needs(wait.what ? `Waiting on you: ${wait.what}` : "Waiting for your approval", {
-        word: "Look",
-        place: { to: "request", id: wait.request_id },
-      });
+      return needs(wait.what ? `Waiting on you: ${wait.what}` : "Waiting for your approval");
     case "question":
-      return needs(wait.what ? `${bot} asks you: ${wait.what}` : `${bot} asks you something`, {
-        word: "Answer",
-        place: { to: "request", id: wait.request_id },
-      });
+      return needs(wait.what ? `${bot} asks you: ${wait.what}` : `${bot} asks you something`);
     case "browser":
-      return needs(wait.what ? `${bot} needs you in the browser: ${wait.what}` : `${bot} needs you in the browser`, {
-        word: "Open the browser",
-        place: { to: "request", id: wait.request_id },
-      });
+      return needs(wait.what ? `${bot} needs you in the browser: ${wait.what}` : `${bot} needs you in the browser`);
   }
 }
 

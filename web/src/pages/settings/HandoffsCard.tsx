@@ -175,7 +175,7 @@ export function HandoffsCard({ settings, onRetry, nameOf, held = 0, onMode, onPa
               <p className="handoffs-small" role="status">
                 {ready.paused
                   ? `No agent asks another one now. Work that was under way goes on to its end. ${heldWords(held)}`
-                  : "Nobody asks anybody anything new. Work under way goes on to its end, and its results wait until you resume."}
+                  : "No agent can ask another one. Work under way goes on to its end, and its results wait until you resume."}
               </p>
             </div>
             <Button size="sm" aria-disabled={busy !== null || undefined} onClick={() => void send("paused", () => onPaused(!ready.paused))}>

@@ -26,7 +26,7 @@ export function asked(over: Partial<AskedRow> = {}): AskedRow {
 /** Every state, in the order of the plan, with a name for the tests and the page. */
 export const EVERY_STATE: readonly (AskedRow & { id: string })[] = (
   [
-    ["yes", { state: "asking", task_id: undefined, wait: { for: "yes", request_id: "q1" } }],
+    ["yes", { state: "asking", task_id: undefined, wait: { for: "yes" } }],
     ["turn", { state: "waiting", wait: { for: "turn" } }],
     ["room", { state: "waiting", wait: { for: "room" } }],
     ["usage", { state: "waiting", wait: { for: "usage", tool: "Claude Code", resets_at: today(14, 0) } }],
@@ -37,9 +37,9 @@ export const EVERY_STATE: readonly (AskedRow & { id: string })[] = (
     ["budget", { state: "held", wait: { for: "budget" } }],
     ["limit", { state: "held", wait: { for: "limit", runs: 12 } }],
     ["tool", { state: "held", wait: { for: "tool", tool: "Codex" } }],
-    ["approval", { state: "needs", wait: { for: "approval", request_id: "a1", what: "Add a file to Google Drive" } }],
-    ["question", { state: "needs", wait: { for: "question", request_id: "q2", what: "Which price list counts?" } }],
-    ["browser", { state: "needs", wait: { for: "browser", request_id: "b1", what: "Sign in to the shop" } }],
+    ["approval", { state: "needs", wait: { for: "approval", what: "Add a file to Google Drive" } }],
+    ["question", { state: "needs", wait: { for: "question", what: "Which price list counts?" } }],
+    ["browser", { state: "needs", wait: { for: "browser", what: "Sign in to the shop" } }],
     ["review", { state: "review" }],
     ["done", { state: "done", seconds: 360, cost_e7: 4_200_000 }],
     ["advice", { state: "done", seconds: 95, reply: "advice", cost_e7: null }],
@@ -58,7 +58,7 @@ export const EVERY_STATE: readonly (AskedRow & { id: string })[] = (
 export const GROUP: AskedRow[] = [
   asked({ id: "g1", seconds: 240 }),
   asked({ id: "g2", bot: "Cy", what: "Find out which font loads faster", state: "done", seconds: 95, cost_e7: 1_200_000 }),
-  asked({ id: "g3", bot: "Dee", what: "Ask the printer for a date", state: "needs", wait: { for: "approval", request_id: "a2", what: "Send an email to Druckhaus Mitte" } }),
+  asked({ id: "g3", bot: "Dee", what: "Ask the printer for a date", state: "needs", wait: { for: "approval", what: "Send an email to Druckhaus Mitte" } }),
 ];
 
 export const HARD_ROWS: AskedRow[] = [
