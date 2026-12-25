@@ -29,7 +29,7 @@ impl CompanyDb {
         bot_tool: AdapterKind,
         adapter: Option<AdapterKind>,
         answer_only: bool,
-        clear_model: bool,
+        (clear_model, clear_effort): (bool, bool),
     ) -> Result<()> {
         self.chat_tx(|tx, now| {
             let id = before.task_id.as_str();
@@ -52,11 +52,13 @@ impl CompanyDb {
                     "Stop the reply before changing these settings.".into(),
                 ));
             }
-            if clear_model {
+            if clear_model || clear_effort {
                 tx.execute(
-                    "UPDATE tasks SET model_override = NULL, effort_override = NULL,
-                    model_override_set_by = NULL, updated_at = ?2 WHERE id = ?1",
-                    params![id, now],
+                    "UPDATE tasks SET model_override = iif(?3, NULL, model_override),
+                         effort_override = iif(?4, NULL, effort_override),
+                         model_override_set_by = CASE WHEN NOT ?3 AND model_override IS NOT NULL
+                             THEN model_override_set_by END, updated_at = ?2 WHERE id = ?1",
+                    params![id, now, clear_model, clear_effort],
                 )?;
             }
             tx.execute(
@@ -74,28 +76,63 @@ impl CompanyDb {
         }
         self.chat_tx(|tx, now| {
             chat_in(tx, chat)?;
-            if let Some((old, id)) = tx.query_row("SELECT seq, task_id FROM chat_tasks WHERE chat_task_id = ? AND key = ?",
-                params![chat.as_str(),key], |row| Ok((row.get::<_,i64>(0)?,get_id(row,"task_id")?))).optional()? {
-                if old != seq {return Err(StoreError::Conflict("This key was used for a different message.".into()));}
-                return Ok((get_task(tx,&id)?,false));
+            let existing = tx
+                .query_row(
+                    "SELECT seq, task_id FROM chat_tasks WHERE chat_task_id = ? AND key = ?",
+                    params![chat.as_str(), key],
+                    |row| Ok((row.get::<_, i64>(0)?, get_id(row, "task_id")?)),
+                )
+                .optional()?;
+            if let Some((old, id)) = existing {
+                if old != seq {
+                    return Err(StoreError::Conflict(
+                        "This key was used for a different message.".into(),
+                    ));
+                }
+                return Ok((get_task(tx, &id)?, false));
             }
-            let text: String = tx.query_row(&format!("SELECT coalesce({WORDS}, '') FROM {WORDS_FROM}
-                WHERE e.chat_task_id = ? AND e.seq = ? AND e.kind IN ('owner','reply','message','brought','result','failure')"),
-                params![chat.as_str(),seq], |r| r.get(0)).optional()?.filter(|s:&String| !s.trim().is_empty())
+            let sql = format!(
+                "SELECT coalesce({WORDS}, '') FROM {WORDS_FROM}
+                WHERE e.chat_task_id = ? AND e.seq = ?
+                AND e.kind IN ('owner','reply','message','brought','result','failure')"
+            );
+            let text = tx
+                .query_row(&sql, params![chat.as_str(), seq], |r| r.get::<_, String>(0))
+                .optional()?
+                .filter(|s| !s.trim().is_empty())
                 .ok_or_else(|| StoreError::Invalid("Choose a message with text.".into()))?;
             let task = NewTask {
-                title: text.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(100).collect(),
+                title: text
+                    .split_whitespace()
+                    .collect::<Vec<_>>()
+                    .join(" ")
+                    .chars()
+                    .take(100)
+                    .collect(),
                 description: format!("Quoted from a chat:\n\n> {}", text.replace('\n', "\n> ")),
-                kind: TaskKind::Work, status: TaskStatus::Todo, priority: TaskPriority::Medium,
-                created_by: Actor::User, assignee_agent_id: None, assignee_team_id: None,
-                project_id: None, inherit_default_project: false, parent_task_id: None, blocked_by: vec![],
-                workspace_mode: None, model_override: None, effort_override: None, model_override_set_by: None,
-                invoked_skill_path: None, invocation: None,
+                kind: TaskKind::Work,
+                status: TaskStatus::Todo,
+                priority: TaskPriority::Medium,
+                created_by: Actor::User,
+                assignee_agent_id: None,
+                assignee_team_id: None,
+                project_id: None,
+                inherit_default_project: false,
+                parent_task_id: None,
+                blocked_by: vec![],
+                workspace_mode: None,
+                model_override: None,
+                effort_override: None,
+                model_override_set_by: None,
+                invoked_skill_path: None,
+                invocation: None,
             };
             let id = insert_task_bundle(tx, &task, Start::OwnerTask, now)?;
-            tx.execute("INSERT INTO chat_tasks(chat_task_id,key,seq,task_id) VALUES(?,?,?,?)",
-                params![chat.as_str(),key,seq,id.as_str()])?;
-            Ok((get_task(tx,&id)?,true))
+            tx.execute(
+                "INSERT INTO chat_tasks(chat_task_id,key,seq,task_id) VALUES(?,?,?,?)",
+                params![chat.as_str(), key, seq, id.as_str()],
+            )?;
+            Ok((get_task(tx, &id)?, true))
         })
     }
 }
@@ -139,8 +176,11 @@ impl CompanyDb {
             let chat = &before.task_id;
             let current = chat_in(tx,chat)?;
             let id = chat.as_str();
-            if current.epoch != before.epoch || current.generation != before.generation || current.last_seq != before.last_seq
-                || tx.query_row("SELECT EXISTS(SELECT 1 FROM runs WHERE task_id=? AND status IN ('queued','running'))",[id],|row|row.get::<_,bool>(0))? {
+            let active:bool=tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM runs WHERE task_id=? AND status IN ('queued','running'))",
+                [id],|row|row.get(0))?;
+            if active || current.epoch != before.epoch || current.generation != before.generation
+                || current.last_seq != before.last_seq {
                 return Err(StoreError::Conflict("This chat changed. Check it again before deleting messages.".into()));
             }
             let ids = tx.prepare("SELECT id FROM attachments WHERE task_id=?")?
@@ -168,10 +208,11 @@ impl CompanyDb {
                     source_chat_id=NULL,source_generation=NULL,source_through_seq=NULL,summary=NULL,brief=NULL,
                     starting_words=NULL WHERE task_id=?1",
             ] { tx.execute(sql,[id])?; }
+            let title=(current.title_source==super::TitleSource::Auto)
+                .then_some(if current.is_main {"Chat"} else {"New thread"});
             tx.execute("UPDATE tasks SET description='', invocation_json=NULL,
-                title=CASE WHEN ?2 THEN 'New thread' ELSE title END,
-                origin_chat_generation=?3,updated_at=?4 WHERE id=?1",
-                params![id,!current.is_main && current.title_source==super::TitleSource::Auto,current.generation+1,now])?;
+                title=coalesce(?2,title), origin_chat_generation=?3,updated_at=?4 WHERE id=?1",
+                params![id,title,current.generation+1,now])?;
             // Never reuse entry numbers, including after reconnecting an older screen.
             let seq = append_in(tx,chat,&NewEntry::of(zerohead_core::BotEntryKind::Reset),now)?;
             tx.execute("UPDATE bot_chats SET context_from_seq=?2,summary_through_seq=?2,

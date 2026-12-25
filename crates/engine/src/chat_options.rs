@@ -85,7 +85,7 @@ impl Engine {
         Ok(())
     }
 
-    fn supports_selection(&self, adapter: AdapterKind, task: &Task) -> Result<bool> {
+    fn incompatible_settings(&self, adapter: AdapterKind, task: &Task) -> Result<(bool, bool)> {
         let models = self
             .inner
             .store
@@ -99,11 +99,11 @@ impl Engine {
                 m.id == *id || m.resolved_id.as_ref() == Some(id)
             })
         });
-        Ok(found.is_some_and(|m| {
-            task.effort_override
-                .as_ref()
-                .is_none_or(|level| m.effort_levels.iter().any(|e| enum_str(e) == *level))
-        }))
+        let clear_model = task.model_override.is_some() && found.is_none();
+        let clear_effort = task.effort_override.as_ref().is_some_and(|level| {
+            !found.is_some_and(|m| m.effort_levels.iter().any(|e| enum_str(e) == *level))
+        });
+        Ok((clear_model, clear_effort))
     }
 
     pub fn set_chat_options(&self, p: &BotChatsOptionsParams) -> Result<bool> {
@@ -130,13 +130,16 @@ impl Engine {
             ));
         }
         let changed = tool != before.adapter_override.unwrap_or(agent.adapter);
-        let clear = changed
-            && (task.model_override.is_some() || task.effort_override.is_some())
-            && !self.supports_selection(tool, &task)?;
+        let clear = if changed && (task.model_override.is_some() || task.effort_override.is_some())
+        {
+            self.incompatible_settings(tool, &task)?
+        } else {
+            (false, false)
+        };
         db.change_chat_options(&before, &task, agent.adapter, adapter, answer, clear)?;
         self.announce_chat(&p.company_id, &db.bot_chat(&p.task_id)?);
         self.inner.wake_scheduler.notify_one();
-        Ok(clear
+        Ok(clear.0
             || (changed
                 && before.adapter_override.unwrap_or(agent.adapter) == agent.adapter
                 && task.model_override.is_none()

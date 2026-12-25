@@ -10,6 +10,7 @@ import type {
   BotChatsClearParams,
   BotChatsMakeTaskParams,
   BotChatsOptionsParams,
+  OperatorPromoteParams,
   RunId,
   BotChatsContinueAsWorkParams,
   BotChatsCreateThreadParams,
@@ -566,6 +567,20 @@ export function useChatOptions() {
   return useChatCall(
     (client, params: BotChatsOptionsParams) => client.rpc("bot_chats.options", params),
     (r) => r.chat,
+  );
+}
+
+/** Continue the operator discussion in a bot thread without starting a run. */
+export function usePromoteToBot() {
+  const { connection } = useApi();
+  return useChatCall(
+    async (client, params: Omit<OperatorPromoteParams, "with_bot">) => {
+      if (!hasChatParity(connection.server)) throw new Error("Update zerohead to continue in Chats.");
+      const result = await client.rpc("operator.promote", { ...params, with_bot: true });
+      if (!("chat" in result)) throw new Error("This computer could not open a bot thread.");
+      return result;
+    },
+    (result) => result.chat,
   );
 }
 

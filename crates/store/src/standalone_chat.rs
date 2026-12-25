@@ -1530,6 +1530,39 @@ fn is_unique_constraint(err: &rusqlite::Error) -> bool {
     )
 }
 
+impl Store {
+    /// Freeze a window and verify ownership in the same snapshot, even across a company change.
+    pub fn thread_reference(
+        &self,
+        company: &CompanyId,
+        id: &StandaloneChatId,
+    ) -> Result<(Option<String>, Vec<StandaloneChatMessage>)> {
+        let mut conn = self.conn();
+        let tx = conn.transaction()?;
+        let stored = query_stored(&tx, id)?;
+        if stored
+            .chat
+            .company_id
+            .as_ref()
+            .is_some_and(|other| other != company)
+        {
+            return Err(StoreError::Invalid(
+                "Choose a chat of this company or an independent chat.".into(),
+            ));
+        }
+        let boundary = context_boundary(&tx, id)?;
+        let (mut messages, _) = query_messages(&tx, id, 24, None)?;
+        messages.retain(|m| {
+            m.status == StandaloneChatMessageStatus::Complete
+                && m.message_kind != Some(StandaloneChatMessageKind::CommandNotice)
+                && boundary
+                    .as_ref()
+                    .is_none_or(|(at, key)| (m.created_at, m.id.as_str()) > (*at, key.as_str()))
+        });
+        Ok((stored.compaction_summary, messages))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2071,38 +2104,5 @@ mod tests {
             },
         );
         assert!(matches!(err4, Err(StoreError::Conflict(_))));
-    }
-}
-
-impl Store {
-    /// Freeze a window and verify ownership in the same snapshot, even across a company change.
-    pub fn thread_reference(
-        &self,
-        company: &CompanyId,
-        id: &StandaloneChatId,
-    ) -> Result<(Option<String>, Vec<StandaloneChatMessage>)> {
-        let mut conn = self.conn();
-        let tx = conn.transaction()?;
-        let stored = query_stored(&tx, id)?;
-        if stored
-            .chat
-            .company_id
-            .as_ref()
-            .is_some_and(|other| other != company)
-        {
-            return Err(StoreError::Invalid(
-                "Choose a chat of this company or an independent chat.".into(),
-            ));
-        }
-        let boundary = context_boundary(&tx, id)?;
-        let (mut messages, _) = query_messages(&tx, id, 24, None)?;
-        messages.retain(|m| {
-            m.status == StandaloneChatMessageStatus::Complete
-                && m.message_kind != Some(StandaloneChatMessageKind::CommandNotice)
-                && boundary
-                    .as_ref()
-                    .is_none_or(|(at, key)| (m.created_at, m.id.as_str()) > (*at, key.as_str()))
-        });
-        Ok((stored.compaction_summary, messages))
     }
 }
