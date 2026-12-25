@@ -37,7 +37,8 @@ import {
   useUpdateAssistantThread,
 } from "../api/hooks";
 import { useApi } from "../api/provider";
-import { hasAssistants } from "../api/serverInfo";
+import { useBotChats, useOpenBotChat } from "../api/botChats";
+import { hasAssistants, hasBotChats } from "../api/serverInfo";
 import type {
   Agent,
   Approval,
@@ -221,13 +222,16 @@ export function AssistantsPage() {
   const teamsQuery = useTeams(activeCompanyId);
   const projectsQuery = useProjects(activeCompanyId);
 
+  // From API level 73 an agent in the team has a chat too. It is here when a link names it.
+  const chatsOn = hasBotChats(connection.server);
+  const botsQuery = useBotChats(activeCompanyId);
   const activeAssistants = useMemo(
-    () => (agentsQuery.data ?? []).filter((a) => a.independent),
-    [agentsQuery.data],
+    () => (agentsQuery.data ?? []).filter((a) => a.independent || (chatsOn && a.id === paramAgentId)),
+    [agentsQuery.data, chatsOn, paramAgentId],
   );
   const archivedAssistants = useMemo(
-    () => (archivedAgentsQuery.data ?? []).filter((a) => a.independent),
-    [archivedAgentsQuery.data],
+    () => (archivedAgentsQuery.data ?? []).filter((a) => a.independent || (chatsOn && a.id === paramAgentId)),
+    [archivedAgentsQuery.data, chatsOn, paramAgentId],
   );
   const allAssistants = useMemo(() => {
     const seen = new Set(activeAssistants.map((a) => a.id));
@@ -320,6 +324,7 @@ export function AssistantsPage() {
     task_id: selectedThreadId ?? undefined,
   });
 
+  const openBotChat = useOpenBotChat();
   const createThread = useCreateAssistantThread();
   const sendMessage = useSendAssistantMessage();
   const updateThread = useUpdateAssistantThread();
@@ -356,8 +361,13 @@ export function AssistantsPage() {
   const [promotedTask, setPromotedTask] = useState<Task | null>(null);
 
   const activeThread = taskQuery.data ?? null;
+  // The main chat keeps its agent's name and is never archived.
+  const isMainChat =
+    activeThread != null &&
+    botsQuery.data?.bots.some((bot) => bot.task_id === activeThread.id) === true;
+  // A run that only summed up the chat is no reply.
   const threadRuns = useMemo(
-    () => (selectedThreadId ? (runsQuery.data ?? []) : []),
+    () => (selectedThreadId ? (runsQuery.data ?? []).filter((r) => r.purpose !== "summary") : []),
     [runsQuery.data, selectedThreadId],
   );
   const runningRun = useMemo(
@@ -480,7 +490,20 @@ export function AssistantsPage() {
         setDraft("");
         return;
       }
-      if (!selectedThreadId) {
+      if (!selectedThreadId && !composingNew && botsQuery.data?.ready) {
+        // The first message to an agent goes to its main chat, which opening it makes.
+        const { chat } = await openBotChat.mutateAsync({
+          company_id: activeCompanyId,
+          agent_id: selectedAgent.id,
+        });
+        await sendMessage.mutateAsync({
+          company_id: activeCompanyId,
+          thread_id: chat.task_id,
+          body,
+        });
+        setDraft("");
+        void navigate(`/assistants/${selectedAgent.id}/${chat.task_id}`);
+      } else if (!selectedThreadId) {
         const res = await createThread.mutateAsync({
           company_id: activeCompanyId,
           agent_id: selectedAgent.id,
@@ -771,6 +794,8 @@ export function AssistantsPage() {
                         }
                       }}
                     />
+                  ) : activeThread && isMainChat ? (
+                    <h1 className="assistants-head-title-btn">{activeThread.title}</h1>
                   ) : activeThread ? (
                     <button
                       type="button"
@@ -818,7 +843,7 @@ export function AssistantsPage() {
                   <Settings className="h-3.5 w-3.5" aria-hidden="true" />
                   Settings
                 </Link>
-                {activeThread ? (
+                {activeThread && !isMainChat ? (
                   isArchivedThread ? (
                     <button
                       type="button"
@@ -870,8 +895,10 @@ export function AssistantsPage() {
               {!selectedThreadId ? (
                 <div className="assistants-empty">
                   <p className="text-secondary">
-                    Start a conversation with {selectedAgent.name}. {selectedAgent.name} keeps
-                    its own private memory across chats.
+                    Start a conversation with {selectedAgent.name}.
+                    {selectedAgent.independent
+                      ? ` ${selectedAgent.name} keeps its own private memory across chats.`
+                      : null}
                   </p>
                 </div>
               ) : streamEntries.length === 0 ? (

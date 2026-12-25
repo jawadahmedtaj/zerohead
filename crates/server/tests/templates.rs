@@ -248,7 +248,10 @@ async fn export_strips_secrets_and_runtime_and_reimports_cleanly_over_archive_ba
 
     // Introduce on resume queued an intro task while keeping agent paused
     let new_tasks = client
-        .ok("tasks.list", json!({ "company_id": new_id }))
+        .ok(
+            "tasks.list",
+            json!({ "company_id": new_id, "kind": "chat" }),
+        )
         .await["tasks"]
         .as_array()
         .unwrap()

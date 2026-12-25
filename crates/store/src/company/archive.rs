@@ -31,6 +31,8 @@ pub struct Archived {
     pub routines: Vec<RoutineId>,
     /// The teams that sat under it, now in its place (`plan/22`).
     pub teams: Vec<Team>,
+    /// What its conversations still had open, also with other agents. The caller cancels the runs.
+    pub ended: super::bot_chats::EndedWork,
 }
 
 /// What deleting removed.
@@ -197,6 +199,9 @@ pub(super) fn archive_in(
         params![id.as_str(), now],
     )?;
 
+    // Its conversations first, while the work that came from them is still known as theirs.
+    let ended = super::bot_chats::end_all_of(tx, id, &because, now)?;
+
     // Its pending wakeups: dropped, each said in the activity log.
     let wakeups: Vec<(String, Option<String>)> = {
         let mut statement = tx.prepare(
@@ -278,7 +283,10 @@ pub(super) fn archive_in(
     }
     // A task a retired approval unblocked that is not one of the above (given to another
     // agent, or to no one, since the approval was asked): it changed too, so it is said.
-    for task_id in unblocked {
+    for task_id in unblocked
+        .into_iter()
+        .chain(ended.tasks.iter().map(|task| task.id.clone()))
+    {
         if !tasks.iter().any(|t| t.id == task_id) {
             tasks.push(get_task(tx, &task_id)?);
         }
@@ -347,6 +355,7 @@ pub(super) fn archive_in(
         approvals,
         routines,
         teams,
+        ended,
     })
 }
 

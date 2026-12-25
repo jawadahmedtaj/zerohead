@@ -104,7 +104,7 @@ pub(super) fn insert(
             line.generation = generation;
         }
     }
-    let owner = matches!(input.start, Start::Message(_));
+    let owner = matches!(input.start, Start::Message(_) | Start::Again(..));
     let origin = match input.kind {
         "intro" | "report" | "occurrence" | "approval" | "retry" | "fallback" | "summary"
         | START_KIND => input.kind,

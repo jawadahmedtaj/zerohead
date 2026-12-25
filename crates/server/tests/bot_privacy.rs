@@ -107,10 +107,14 @@ impl World {
         })
         .await;
         let mut client = server.client().await;
-        let company = client.ok("companies.create", json!({"name": "Acme"})).await["company"]["id"]
-            .as_str()
+        // Made past the server, a company has no chats, as one where they could not be prepared.
+        let company = server
+            .server
+            .store()
+            .create_company("Acme")
             .unwrap()
-            .to_owned();
+            .id
+            .to_string();
         client
             .ok("events.subscribe", json!({"company_id": company}))
             .await;
@@ -213,6 +217,8 @@ impl World {
                 body: words,
                 reply_to_seq: None,
                 invocation: None,
+                upload_ids: &[],
+                uploads: &[],
             })
             .unwrap();
     }

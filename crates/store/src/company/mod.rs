@@ -11,10 +11,12 @@ mod bot_chats;
 pub use bot_chats::{
     Bot, BotChat, BotChatEntry, BotChatHit, BotChatPage, BotChatPlace, BotEntryKind, BotEntryRef,
     BotPatch, ChatCursor, ChatSearch, ChatSend, ContextSource, EndedWork, NewThread, Reconciled,
-    Sight, ThreadStart, ThreadsReturn, TitleSource,
+    SentToChat, Sight, ThreadStart, ThreadsReturn, TitleSource,
 };
 mod bot_files;
+mod bot_views;
 pub use bot_files::{BotFileReview, BotFileRow, BotReviewSource, BotReviewState, BotText};
+pub use bot_views::{BotView, ChatView, EntryView};
 mod browser;
 mod budgets;
 mod chat_context;
@@ -632,8 +634,19 @@ impl CompanyDb {
             }
             // A "Meet <Name>" chat stays open indefinitely; allow initial self-authored
             // instructions only while the assistant has none yet.
+            // Where every agent has its introduction in its chat, its first run there may still
+            // replace the draft of the agent that hired it, and its own first words.
             if kind == "chat" && !existing_instructions.trim().is_empty() && author.is_some() {
-                return Ok(None);
+                let first_words = run_lanes::chats_on(&tx)?
+                    && !tx.query_row(
+                        "SELECT EXISTS (SELECT 1 FROM runs WHERE agent_id = ?1 AND id != ?2
+                             AND purpose IS NOT 'summary' AND status = 'succeeded')",
+                        params![agent_id.as_str(), run_id.as_str()],
+                        |row| row.get::<_, bool>(0),
+                    )?;
+                if !first_words {
+                    return Ok(None);
+                }
             }
         }
         tx.execute(
@@ -1266,7 +1279,13 @@ fn insert_agent_with_introduction(
         serde_json::json!({}),
         now,
     )?;
-    let (intro_status, intro_kind) = if new.independent {
+    // An agent that can talk introduces itself in its main chat, which this makes.
+    let in_chat = if run_lanes::chats_on(conn)? {
+        !bot_chats::is_program(new.adapter)
+    } else {
+        new.independent
+    };
+    let (intro_status, intro_kind) = if in_chat {
         (TaskStatus::InProgress, TaskKind::Chat)
     } else {
         (TaskStatus::Todo, TaskKind::Work)
@@ -1383,6 +1402,14 @@ pub(super) fn write_agent(conn: &Connection, agent: &Agent) -> Result<()> {
         serde_json::to_string(&agent.fallback_chain).unwrap_or_else(|_| "[]".to_owned());
     let fallback_mode = agent.fallback_mode.map(|mode| enum_str(&mode));
     let now = now_ms();
+    // A model chosen for one chat belongs to the tool it was chosen for.
+    conn.execute(
+        "UPDATE tasks SET model_override = NULL, effort_override = NULL,
+             model_override_set_by = NULL
+         WHERE kind = 'chat' AND assignee_agent_id = ?1 AND model_override_set_by IS NOT NULL
+           AND EXISTS (SELECT 1 FROM agents WHERE id = ?1 AND adapter != ?2)",
+        params![agent.id.as_str(), enum_str(&agent.adapter)],
+    )?;
     conn.execute(
         "UPDATE agents SET name = ?2, title = ?3,
              reports_to = CASE WHEN team_id IS NULL THEN ?4 ELSE reports_to END, adapter = ?5,

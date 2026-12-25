@@ -461,6 +461,21 @@ impl CompanyDb {
             check_tool_task_patch(&tx, caller, &before_root, &patch)?;
         }
 
+        if before_root.kind == TaskKind::Chat
+            && (patch
+                .status
+                .is_some_and(|status| status != before_root.status)
+                || patch
+                    .assignee_agent_id
+                    .as_ref()
+                    .is_some_and(|agent| *agent != before_root.assignee_agent_id))
+            && super::run_lanes::chats_on(&tx)?
+        {
+            return Err(StoreError::Conflict(
+                "A chat is not closed or given away like a task. Archive its thread instead."
+                    .into(),
+            ));
+        }
         if patch.include_subtasks && before_root.kind == TaskKind::Chat {
             return Err(StoreError::Invalid(
                 "chat threads cannot cascade subtasks".into(),
@@ -972,6 +987,24 @@ impl CompanyDb {
             return Err(StoreError::Invalid(
                 "Personal todo comments are owner-only.".into(),
             ));
+        }
+        if task.kind == TaskKind::Chat
+            && actor == &Actor::User
+            && tool_run.is_none()
+            && super::run_lanes::chats_on(&tx)?
+        {
+            // Whichever way the owner writes in a chat, it is the same message.
+            let (_, comment) = super::assistants::owner_message_in(
+                &tx,
+                task_id,
+                body,
+                invocation,
+                block,
+                now_ms(),
+            )?;
+            let attachments = insert_owner_uploads(&tx, uploads, task_id, Some(&comment.id))?;
+            tx.commit()?;
+            return Ok((comment, None, attachments));
         }
         let comment = TaskComment {
             id: CommentId::new(),

@@ -996,6 +996,46 @@ async fn capture_audio_chunked_flow_create_handoffs_and_people_resolve() {
         .await;
     assert_eq!(chat2["task_id"].as_str().unwrap(), thread_id);
 
+    // A newer thread changes nothing: a note goes to the main chat, also of an agent in the team.
+    client
+        .ok(
+            "assistants.create_thread",
+            json!({"company_id": company_id, "agent_id": indie_id, "message": "Something else"}),
+        )
+        .await;
+    let ada = client
+        .ok(
+            "agents.create",
+            json!({"company_id": company_id, "name": "Ada", "title": "Engineer",
+                   "adapter": "claude_code", "paused": true}),
+        )
+        .await["agent"]["id"]
+        .clone();
+    for (agent, chat) in [(json!(indie_id), Some(&thread_id)), (ada, None)] {
+        let made = client
+            .ok(
+                "capture.create",
+                json!({
+                    "company_id": company_id,
+                    "text": "Third thought.",
+                    "source": "web_text",
+                    "handoff_agent_id": agent,
+                    "handoff_mode": "assistant_thread"
+                }),
+            )
+            .await;
+        let opened = client
+            .ok(
+                "bot_chats.open",
+                json!({"company_id": company_id, "agent_id": agent}),
+            )
+            .await;
+        assert_eq!(made["task_id"], opened["chat"]["task_id"]);
+        if let Some(chat) = chat {
+            assert_eq!(made["task_id"], json!(chat));
+        }
+    }
+
     standin.handle.abort();
     server.stop().await;
 }

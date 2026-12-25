@@ -825,7 +825,7 @@ pub fn check_chat_timeline(store: &Store) {
     let db = store
         .company(&CompanyId::from(COMPANY_ID))
         .expect("company db");
-    assert!(!db.bot_chats_on().unwrap(), "an update switches nothing on");
+    assert!(db.bot_chats_on().unwrap(), "the start of the server does");
     let dora = db.bot_chats(&AgentId::from(AGENT_DORA_ID)).unwrap();
     assert_eq!(dora.len(), 5);
     assert!(dora[0].is_main);

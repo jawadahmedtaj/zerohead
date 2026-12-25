@@ -499,6 +499,15 @@ describe("introductionUnderway", () => {
     expect(introductionUnderway(BO, [{ ...intro, status: "cancelled" }], r, false)).toBe(false);
   });
 
+  it("is only the first run where the introduction happens in the agent's chat (API level 73)", () => {
+    const chat: Task = { ...intro, title: "Bo", kind: "chat", status: "in_progress" };
+    expect(introductionUnderway(BO, [chat], [run("running")], false)).toBe(true);
+    const later = [run("running", { id: "r2" }), run("succeeded")];
+    expect(introductionUnderway(BO, [chat], later, false)).toBe(false);
+    expect(introductionWaits({ ...BO, status: "paused" }, [chat], [])).toBe(true);
+    expect(introductionWaits({ ...BO, status: "paused" }, [chat], [run("succeeded")])).toBe(false);
+  });
+
   it("is false for a run of any other task", () => {
     const other: Task = { ...intro, id: "t-other", created_at: 800 };
     const r = [run("running", { task_id: "t-other" })];

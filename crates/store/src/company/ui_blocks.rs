@@ -10,7 +10,7 @@ use zerohead_core::*;
 
 type Hashes = BTreeMap<String, String>;
 
-fn read(row: &Row<'_>) -> rusqlite::Result<UiBlockRecord> {
+pub(super) fn read(row: &Row<'_>) -> rusqlite::Result<UiBlockRecord> {
     Ok(UiBlockRecord {
         id: get_id(row, "id")?,
         company_id: get_id(row, "company_id")?,

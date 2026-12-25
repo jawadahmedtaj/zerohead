@@ -308,6 +308,8 @@ mod tests {
                     body: words,
                     reply_to_seq: None,
                     invocation: None,
+                    upload_ids: &[],
+                    uploads: &[],
                 })
                 .unwrap();
             self.start(chat)

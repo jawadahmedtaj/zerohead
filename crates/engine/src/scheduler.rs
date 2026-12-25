@@ -1023,6 +1023,11 @@ impl Engine {
             } else {
                 (Vec::new(), Vec::new())
             };
+            let teams = team_briefs(db, &agent.id).unwrap_or_default();
+            let has_reports = !teams.is_empty()
+                || db
+                    .agents_below(&agent.id)
+                    .is_ok_and(|below| !below.is_empty());
             // Only a new bot's introduction has one. It is over when older messages are.
             let new = talk.chat.generation == 1 && !talk.left_out && talk.chat.summary.is_none();
             let prompt = chat_context::Conversation {
@@ -1036,6 +1041,11 @@ impl Engine {
                 files: &brief.task_attachments,
                 work: &work,
                 threads: &threads,
+                teams: &teams,
+                has_reports,
+                full_subagent_control: db
+                    .effective_full_subagent_control(&agent.id)
+                    .unwrap_or(false),
             }
             .prompt(db, effective_adapter);
             let Some(prompt) = prompt else {

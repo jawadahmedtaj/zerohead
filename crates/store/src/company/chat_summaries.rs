@@ -8,8 +8,8 @@
 //! one. A summary makes no other one, wakes nobody and is nobody's answer.
 
 use rusqlite::{Connection, OptionalExtension, Row, Transaction, params};
-use serde::{Deserialize, Serialize};
 use zerohead_core::{Purpose, Run, RunId, RunStatus, TaskId, WakeReason, WakeupId, enum_str};
+pub use zerohead_core::{RunRefusal, SummaryKind, SummaryProblem, SummaryState};
 
 use super::CompanyDb;
 use super::bot_chats::{
@@ -29,56 +29,6 @@ const RANGE_CHARS: usize = WINDOW_CHARS;
 /// The longest summary of older messages, and of the start of a thread.
 pub const SUMMARY_MAX_CHARS: usize = 4_000;
 pub const START_MAX_CHARS: usize = 2_000;
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum SummaryKind {
-    /// Messages that left the window.
-    Older,
-    /// The main chat, for a thread that starts from it.
-    Start,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum SummaryState {
-    Waiting,
-    Running,
-    Done,
-    Failed,
-    /// The owner stopped it, or the conversation it was for.
-    Stopped,
-    /// The bot was told to start fresh meanwhile. The text is there to read and is never used.
-    Late,
-}
-
-/// Why there is no summary.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum SummaryProblem {
-    /// The bot's tool, or its version, cannot promise a run without tools.
-    ToolUnsupported,
-    /// The bot had no run left this hour, and the owner's message did not wait for the next one.
-    HourLimit,
-    /// The messages do not fit what the tool takes.
-    TooLong,
-    /// The tool wrote nothing.
-    Empty,
-    /// It reached ten minutes.
-    TimedOut,
-    Stopped,
-    Failed,
-}
-
-/// Why a run ended without starting an agent. The message it was for stays where it is.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum RunRefusal {
-    /// What must be in the prompt is more than the tool takes.
-    PromptTooLong,
-    /// A summary, and the tool cannot promise a run without tools.
-    ToolUnsupported,
-}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ChatSummary {
@@ -292,6 +242,59 @@ pub(super) fn after_reply(tx: &Transaction<'_>, run: &Run, now: i64) -> Result<(
         Start::Run(&run.id),
         now,
     )
+}
+
+/// The owner asks for a summary of everything since the last one. `false`: there is nothing. It is
+/// an instruction of his, so it has a start of its own.
+pub(super) fn ask_now(tx: &Transaction<'_>, chat: &BotChat, now: i64) -> Result<bool> {
+    if has_open(tx, &chat.task_id)? {
+        return Err(StoreError::Conflict(
+            "A summary of this chat is being made already.".into(),
+        ));
+    }
+    let after = chat.summary_through_seq.max(chat.context_from_seq);
+    let newest = lengths(
+        tx,
+        Stretch {
+            chat: &chat.task_id,
+            generation: chat.generation,
+            after,
+            through: chat.last_seq,
+            shared: false,
+        },
+    )?
+    .into_iter()
+    .find(|(_, chars, low_trust)| *chars > 0 && !low_trust);
+    let Some((through, ..)) = newest else {
+        return Ok(false);
+    };
+    // The same range may have failed before. This is the owner asking again.
+    tx.execute(
+        "DELETE FROM chat_summaries WHERE chat_task_id = ?1 AND source_chat_id = ?1
+             AND generation = ?2 AND from_seq = ?3 AND through_seq = ?4
+             AND state IN ('failed', 'stopped')",
+        params![chat.task_id.as_str(), chat.generation, after + 1, through],
+    )?;
+    ask(
+        tx,
+        &Wanted {
+            chat,
+            kind: SummaryKind::Older,
+            source: &chat.task_id,
+            generation: chat.generation,
+            from_seq: after + 1,
+            through_seq: through,
+        },
+        Start::Instruction,
+        now,
+    )?;
+    if has_open(tx, &chat.task_id)? {
+        Ok(true)
+    } else {
+        Err(StoreError::Conflict(
+            "This bot cannot make a summary now.".into(),
+        ))
+    }
 }
 
 /// The newest summary of the main chat that holds nothing said after the fixed place.

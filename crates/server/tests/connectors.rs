@@ -3363,6 +3363,9 @@ async fn note_policy_survives_an_owner_reply_and_keeps_the_source_on_approval() 
         .clone();
     let first = policy_result(agent.call(&rig, "x_stand_echo", json!({"to":"Alex"})).await);
     assert_eq!(first["status"], "hold_needs_info");
+    // As the refusal says: it asks. The owner's answer belongs to the note the question is about.
+    let question = json!({"kind":"question","title":"Which address does Alex have?"});
+    agent.call(&rig, "flag_for_owner", question).await.unwrap();
     finish_turn(&mut rig, &agent.run_id).await;
 
     rig.client

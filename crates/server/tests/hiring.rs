@@ -218,7 +218,10 @@ async fn a_hire_asked_and_approved_makes_one_paused_agent_under_the_asker_and_wa
     );
     // Its introduction waits, assigned to it.
     let tasks = client
-        .ok("tasks.list", json!({"company_id": company_id}))
+        .ok(
+            "tasks.list",
+            json!({"company_id": company_id, "kind": "chat"}),
+        )
         .await["tasks"]
         .clone();
     let intro: Vec<_> = tasks
@@ -228,11 +231,7 @@ async fn a_hire_asked_and_approved_makes_one_paused_agent_under_the_asker_and_wa
         .filter(|task| task["assignee_agent_id"] == bo_id)
         .collect();
     assert_eq!(intro.len(), 1, "{tasks}");
-    assert_eq!(
-        intro[0]["title"],
-        "Get to know the company and write your instructions"
-    );
-    assert_eq!(intro[0]["status"], "todo");
+    assert_eq!(intro[0]["title"], "Bo", "its main chat");
 
     // The decision woke Ada once; Bo never runs while paused.
     let woken = client.event_named("run.finished").await["data"]["run"].clone();
@@ -707,7 +706,7 @@ async fn a_hired_agent_once_resumed_writes_its_own_first_instructions() {
     assert!(
         intro
             .prompt
-            .contains("Get to know the company and write your instructions"),
+            .contains("You have just joined this company as \"Tester\""),
         "{}",
         intro.prompt
     );

@@ -741,12 +741,22 @@ async fn tui_m5_creates_agent_with_introduce_and_manages_projects_against_real_s
         .load_company_snapshot(&company_id, api_level, app.harnesses.as_deref())
         .await
         .unwrap();
-    assert!(
-        after
-            .tasks
-            .iter()
-            .any(|t| t.assignee_agent_id.as_ref() == Some(&created_agent.id)),
-        "introduce: true should create an introduction task for the new agent"
+    assert!(after.tasks.is_empty(), "an introduction is not work");
+    let chats: zerohead_core::AssistantsListThreadsResult = client
+        .call(
+            "assistants.list_threads",
+            &zerohead_core::AssistantsListThreadsParams {
+                company_id: company_id.clone(),
+                agent_id: Some(created_agent.id.clone()),
+                include_archived: None,
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        chats.threads.len(),
+        1,
+        "introduce: true should start the introduction in the new agent's chat"
     );
 
     // Switch to Projects (6) and create a project.

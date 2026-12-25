@@ -288,6 +288,7 @@ import type {
   Task,
   TaskComment,
   TaskId,
+  TaskKind,
   TaskStatus,
   TasksCommentParams,
   LensesCreateParams,
@@ -772,11 +773,15 @@ export function useTasks(
     assignee_agent_id?: AgentId;
     project_id?: ProjectId;
     routine_id?: RoutineId;
+    /** `"chat"` for the conversations, which the list leaves out otherwise. */
+    kind?: TaskKind;
   },
+  enabled = true,
 ) {
   const { client } = useApi();
   const connected = useIsConnected();
   const cleanFilter = {
+    ...(filter?.kind ? { kind: filter.kind } : {}),
     ...(filter?.routine_id ? { routine_id: filter.routine_id } : {}),
     ...(filter?.status ? { status: filter.status } : {}),
     ...(filter?.assignee_agent_id
@@ -794,7 +799,7 @@ export function useTasks(
           ...cleanFilter,
         })
       ).tasks,
-    enabled: connected && Boolean(companyId),
+    enabled: enabled && connected && Boolean(companyId),
   });
 }
 

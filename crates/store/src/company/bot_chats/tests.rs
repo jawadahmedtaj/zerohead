@@ -13,13 +13,13 @@ use crate::company::tests::{company_db, new_agent};
 use crate::company::wakeups::{self, Eligibility, Input};
 use crate::company::{ApprovalRequest, ExternalRequest, MIGRATIONS, NewCost, RunFinish, TaskPatch};
 
-fn assistant(db: &CompanyDb, name: &str) -> AgentId {
+pub(super) fn assistant(db: &CompanyDb, name: &str) -> AgentId {
     let mut new = new_agent(name, None);
     new.independent = true;
     db.create_agent(new).unwrap().id
 }
 
-fn finish(status: RunStatus, text: &str) -> RunFinish {
+pub(super) fn finish(status: RunStatus, text: &str) -> RunFinish {
     RunFinish {
         status,
         exit_code: None,
@@ -29,7 +29,7 @@ fn finish(status: RunStatus, text: &str) -> RunFinish {
 }
 
 /// Starts the run of the oldest waiting input of `task`.
-fn start(db: &CompanyDb, task: &TaskId) -> RunId {
+pub(super) fn start(db: &CompanyDb, task: &TaskId) -> RunId {
     let wakeup = db
         .ready_wakeups()
         .unwrap()
@@ -39,14 +39,14 @@ fn start(db: &CompanyDb, task: &TaskId) -> RunId {
     db.claim_wakeup(&wakeup).unwrap().expect("admitted").id
 }
 
-fn answer(db: &CompanyDb, task: &TaskId, text: &str) -> RunId {
+pub(super) fn answer(db: &CompanyDb, task: &TaskId, text: &str) -> RunId {
     let run = start(db, task);
     db.finish_run(&run, finish(RunStatus::Succeeded, text))
         .unwrap();
     run
 }
 
-fn kinds(db: &CompanyDb, chat: &TaskId) -> Vec<BotEntryKind> {
+pub(super) fn kinds(db: &CompanyDb, chat: &TaskId) -> Vec<BotEntryKind> {
     let page = db.chat_entries(chat, ChatCursor::Newest, 1_000).unwrap();
     let seqs: Vec<i64> = page.entries.iter().map(|e| e.seq).collect();
     assert_eq!(
@@ -57,7 +57,7 @@ fn kinds(db: &CompanyDb, chat: &TaskId) -> Vec<BotEntryKind> {
     page.entries.iter().map(|e| e.kind).collect()
 }
 
-fn ask(db: &CompanyDb, run: &RunId, agent: &AgentId, task: Option<&TaskId>) -> Approval {
+pub(super) fn ask(db: &CompanyDb, run: &RunId, agent: &AgentId, task: Option<&TaskId>) -> Approval {
     db.request_approval(&request(run, agent, task)).unwrap()
 }
 
@@ -381,13 +381,16 @@ fn a_send_happens_once_for_each_key_and_not_into_a_chat_that_started_fresh() {
             body,
             reply_to_seq: reply,
             invocation: None,
+            upload_ids: &[],
+            uploads: &[],
         })
     };
-    let (first, seq, again) = send("Hello", "k", 1, None).unwrap();
-    assert!(!again);
-    let (repeated, same, again) = send("Hello", "k", 1, None).unwrap();
-    assert!(again);
-    assert_eq!((repeated.id, same), (first.id, seq));
+    let first = send("Hello", "k", 1, None).unwrap();
+    assert!(!first.duplicate);
+    let seq = first.seq;
+    let repeated = send("Hello", "k", 1, None).unwrap();
+    assert!(repeated.duplicate);
+    assert_eq!(repeated.seq, seq);
     assert!(matches!(
         send("Other", "k", 1, None),
         Err(StoreError::Conflict(_))
@@ -396,7 +399,7 @@ fn a_send_happens_once_for_each_key_and_not_into_a_chat_that_started_fresh() {
         send("Hello", " ", 1, None),
         Err(StoreError::Invalid(_))
     ));
-    let (_, quoting, _) = send("About that", "k2", 1, Some(seq)).unwrap();
+    let quoting = send("About that", "k2", 1, Some(seq)).unwrap().seq;
     let page = db.chat_entries(&chat, ChatCursor::Newest, 1).unwrap();
     assert_eq!(page.entries[0].seq, quoting);
     assert_eq!(page.entries[0].reply_to_seq, Some(seq));
@@ -423,7 +426,7 @@ fn a_send_happens_once_for_each_key_and_not_into_a_chat_that_started_fresh() {
         Err(StoreError::Conflict(_))
     ));
     // But what was sent before it is still recognised.
-    assert!(send("Hello", "k", 1, None).unwrap().2);
+    assert!(send("Hello", "k", 1, None).unwrap().duplicate);
     assert!(matches!(
         send("Late", "k4", 1, None),
         Err(StoreError::Conflict(_))

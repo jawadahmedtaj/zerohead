@@ -44,6 +44,7 @@ import {
   hasAntigravity,
   hasArchive,
   hasBlockTools,
+  hasBotChats,
   hasBotFiles,
   hasConnectorToolControls,
   hasFallbackModels,
@@ -144,6 +145,12 @@ export function AgentDetailPage() {
   const knownQuery = useKnownAgents(activeCompanyId);
   const tasksQuery = useTasks(activeCompanyId, agentId ? { assignee_agent_id: agentId } : undefined);
   const allTasksQuery = useTasks(activeCompanyId);
+  // From API level 73 the introduction happens in the agent's chat, which the list above leaves out.
+  const chatsQuery = useTasks(
+    activeCompanyId,
+    { assignee_agent_id: agentId, kind: "chat" },
+    Boolean(agentId) && hasBotChats(connection.server),
+  );
   const projectsQuery = useProjects(
     hasAgentProjects(connection.server) ? activeCompanyId : null,
   );
@@ -356,14 +363,15 @@ export function AgentDetailPage() {
   const deleted = agent.deleted_at != null;
   // Archived or deleted: nothing here starts, wakes or changes it, but Restore and Delete now.
   const retired = archived || deleted;
+  const introTasks = [...(tasksQuery.data ?? []), ...(chatsQuery.data ?? [])];
   const introducing = introductionUnderway(
     agent,
-    tasksQuery.data ?? [],
+    introTasks,
     runs,
     Boolean(toolWaiting) || holds.length > 0,
   );
   // Made with "Wait before its first run" (`plan/16` §4): Resume is what starts its introduction.
-  const waitsForResume = introductionWaits(agent, tasksQuery.data ?? [], runs);
+  const waitsForResume = introductionWaits(agent, introTasks, runs);
   const memoryWords = agent.independent ? "its own memory" : "company memory";
   const files = botFiles && !deleted ? filesQuery.data : undefined;
   const questions = fileQuestions(files);

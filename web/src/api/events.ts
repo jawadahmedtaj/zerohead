@@ -6,6 +6,8 @@ import type {
   Approval,
   Attachment,
   AttachmentId,
+  BotEntriesPage,
+  BotEntry,
   BudgetsListResult,
   Company,
   CompanyId,
@@ -232,6 +234,15 @@ export const queryKeys = {
   botFiles: (companyId: CompanyId, agentId: AgentId) => ["bot-files", companyId, agentId] as const,
   /** The agents whose files were opened here or named in an event (`hearBotFiles`). */
   botFilesHeard: (companyId: CompanyId) => ["bot-files-heard", companyId] as const,
+  botChats: (companyId: CompanyId) => ["bot-chats", companyId] as const,
+  botChat: (companyId: CompanyId, taskId: TaskId) => ["bot-chat", companyId, taskId] as const,
+  botChatsAll: (companyId: CompanyId) => ["bot-chat", companyId] as const,
+  botArchivedAll: (companyId: CompanyId) => ["bot-archived", companyId] as const,
+  botArchived: (companyId: CompanyId, agentId: AgentId) => ["bot-archived", companyId, agentId] as const,
+  botResultsAll: (companyId: CompanyId) => ["bot-results", companyId] as const,
+  botResults: (companyId: CompanyId, agentId: AgentId) => ["bot-results", companyId, agentId] as const,
+  botSearch: (companyId: CompanyId, query: string, agentId?: AgentId | null) =>
+    ["bot-search", companyId, agentId ?? "all", query] as const,
   uiBlocksAll: (companyId: CompanyId) => ["ui-blocks", companyId] as const,
   uiBlocks: (companyId: CompanyId, filter?: UiBlocksFilter) =>
     ["ui-blocks", companyId, filter ?? {}] as const,
@@ -331,9 +342,11 @@ function updateLoadedRunLists(
     }
     const updated = upsertIfLoaded(prev, run, true);
     if (!updated) continue;
+    // Many short replies must not push out a run that is still going.
+    const limit = filter.limit;
     const capped =
-      typeof filter.limit === "number" && updated.length > filter.limit
-        ? updated.slice(0, filter.limit)
+      typeof limit === "number" && updated.length > limit
+        ? updated.filter((r, place) => place < limit || r.status === "running" || r.status === "queued")
         : updated;
     queryClient.setQueryData<Run[]>(key, capped);
   }
@@ -367,6 +380,44 @@ export function hearBotFiles(queryClient: QueryClient, companyId: CompanyId, age
   queryClient.setQueryData<AgentId[]>(queryKeys.botFilesHeard(companyId), (prev = []) =>
     prev.includes(agentId) ? prev : [...prev, agentId],
   );
+}
+
+/** The bots whose rows are out of date, so the list asks for these and not for all of them. */
+const staleBots = new WeakMap<QueryClient, Map<CompanyId, Set<AgentId>>>();
+
+/** Takes the bots to ask for again. Empty: the whole list. */
+export function takeStaleBots(queryClient: QueryClient, companyId: CompanyId): AgentId[] {
+  const stale = staleBots.get(queryClient)?.get(companyId);
+  if (!stale) return [];
+  const ids = [...stale];
+  stale.clear();
+  return ids;
+}
+
+/** One bot's row changed: the list asks for that bot again, if it is shown. */
+export function hearBot(queryClient: QueryClient, companyId: CompanyId, agentId: AgentId | null | undefined): void {
+  if (!agentId || queryClient.getQueryState(queryKeys.botChats(companyId)) === undefined) return;
+  const companies = staleBots.get(queryClient) ?? new Map<CompanyId, Set<AgentId>>();
+  staleBots.set(queryClient, companies);
+  companies.set(companyId, (companies.get(companyId) ?? new Set()).add(agentId));
+  // A request that is on its way may have been answered before this change, so it is asked again.
+  void queryClient.invalidateQueries({ queryKey: queryKeys.botChats(companyId) });
+}
+
+/** Puts a change into the entries that are already there, in whichever chat they are. */
+function changeLoadedEntries(
+  queryClient: QueryClient,
+  companyId: CompanyId,
+  fits: (entry: BotEntry) => boolean,
+  change: (entry: BotEntry) => BotEntry,
+): void {
+  for (const [key, page] of queryClient.getQueriesData<BotEntriesPage>({ queryKey: queryKeys.botChatsAll(companyId) })) {
+    if (!page?.entries.some(fits)) continue;
+    queryClient.setQueryData<BotEntriesPage>(key, {
+      ...page,
+      entries: page.entries.map((entry) => (fits(entry) ? change(entry) : entry)),
+    });
+  }
 }
 
 export function applyEventToQueryCache(
@@ -420,6 +471,11 @@ export function applyEventToQueryCache(
         void queryClient.invalidateQueries({ queryKey: queryKeys.deletedAgents(companyId) });
       }
       queryClient.setQueryData<Agent>(queryKeys.agent(companyId, agent.id), agent);
+      hearBot(queryClient, companyId, agent.id);
+      // An open chat shows its bot's model and whether it can be written to.
+      for (const [key, page] of queryClient.getQueriesData<BotEntriesPage>({ queryKey: queryKeys.botChatsAll(companyId) })) {
+        if (page?.chat.agent_id === agent.id) void queryClient.invalidateQueries({ queryKey: key });
+      }
       void queryClient.invalidateQueries({ queryKey: queryKeys.activityAll(companyId) });
       // Switched to work on its own, from any client: its own memory may exist now (`plan/14`).
       void queryClient.invalidateQueries({
@@ -433,6 +489,7 @@ export function applyEventToQueryCache(
     case "agent.deleted": {
       void queryClient.invalidateQueries({ queryKey: queryKeys.slashCatalog });
       const agentId: AgentId = frame.data.agent_id;
+      hearBot(queryClient, companyId, agentId);
       queryClient.setQueryData<Agent[]>(queryKeys.agents(companyId), (prev) =>
         removeIfLoaded(prev, agentId),
       );
@@ -539,6 +596,7 @@ export function applyEventToQueryCache(
           ? { ...incoming, seen_at: known.seen_at }
           : incoming;
       queryClient.setQueryData<Run>(queryKeys.run(companyId, run.id), run);
+      hearBot(queryClient, companyId, run.agent_id);
       updateLoadedRunLists(queryClient, companyId, run);
       void queryClient.invalidateQueries({ queryKey: queryKeys.runUsageAll() });
       void queryClient.invalidateQueries({ queryKey: queryKeys.runsAll(companyId) });
@@ -740,6 +798,13 @@ export function applyEventToQueryCache(
         queryKeys.approval(companyId, approval.id),
         approval,
       );
+      hearBot(queryClient, companyId, approval.agent_id);
+      changeLoadedEntries(
+        queryClient,
+        companyId,
+        (entry) => entry.approval_id === approval.id,
+        (entry) => ({ ...entry, approval }),
+      );
       void queryClient.invalidateQueries({ queryKey: queryKeys.activityAll(companyId) });
       void queryClient.invalidateQueries({ queryKey: queryKeys.inbox(companyId) });
       if (frame.event === "approval.decided") {
@@ -828,9 +893,20 @@ export function applyEventToQueryCache(
       return;
     }
 
+    case "bot_chat.changed": {
+      const { agent_id, task_id } = frame.data;
+      hearBot(queryClient, companyId, agent_id);
+      // The chat asks for its newest entries only and keeps the rest (`useBotChat`).
+      if (task_id) void queryClient.invalidateQueries({ queryKey: queryKeys.botChat(companyId, task_id) });
+      void queryClient.invalidateQueries({ queryKey: queryKeys.botArchived(companyId, agent_id) });
+      void queryClient.invalidateQueries({ queryKey: queryKeys.botResults(companyId, agent_id) });
+      return;
+    }
+
     case "root.updated":
     case "inbox.updated":
     case "inbox.bulk_read": {
+      if (frame.event === "inbox.updated") hearBot(queryClient, companyId, frame.data.item.agent_id);
       void queryClient.invalidateQueries({ queryKey: queryKeys.inbox(companyId) });
       // Ordinary Inbox answers, replacement flags, and bulk reads retire waiting UI blocks via
       // SQLite trigger 0039 without emitting `ui_block.updated`.
@@ -977,7 +1053,14 @@ export function applyEventToQueryCache(
 
     case "ui_block.created":
     case "ui_block.updated": {
-      applyUiBlockEvent(queryClient, companyId, frame.data.block);
+      const { block } = frame.data;
+      applyUiBlockEvent(queryClient, companyId, block);
+      changeLoadedEntries(
+        queryClient,
+        companyId,
+        (entry) => entry.card?.id === block.id,
+        (entry) => ({ ...entry, card: block }),
+      );
       return;
     }
 

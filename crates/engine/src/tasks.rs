@@ -489,7 +489,7 @@ impl Engine {
     /// overrides; otherwise the value goes through the adapter's own settings check, OpenRouter
     /// slug validation, and install OpenRouter key check. An unassigned or team task is checked
     /// for hygiene and effort only; the adapter check runs again when assigned to an agent.
-    fn validate_overrides(
+    pub(crate) fn validate_overrides(
         &self,
         kind: TaskKind,
         agent: Option<&Agent>,
@@ -582,7 +582,7 @@ fn normalize_override_value(raw: Option<&str>, field: &str) -> Result<Option<Str
     }
 }
 
-fn normalize_overrides(
+pub(crate) fn normalize_overrides(
     model: Option<&str>,
     effort: Option<&str>,
 ) -> Result<(Option<String>, Option<String>)> {

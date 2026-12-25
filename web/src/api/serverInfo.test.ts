@@ -7,6 +7,7 @@ import {
   hasRunUsage,
   hasRunLimits,
   hasBotFiles,
+  hasBotChats,
   hasManagedBrowser,
   hasNoteRecall,
   hasPersonalSkills,
@@ -41,6 +42,7 @@ it.each([
   ["run usage", 70, hasRunUsage],
   ["run limits", 71, hasRunLimits],
   ["bot files", 72, hasBotFiles],
+  ["bot chats", 73, hasBotChats],
 ] as const)("enables %s starting at API level %i", (_, level, supported) => {
   const server = { version: null, apiLevel: level, minAppLevel: 1 };
   expect(supported(null)).toBe(false);

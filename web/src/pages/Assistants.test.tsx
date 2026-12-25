@@ -1,7 +1,7 @@
 import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { ASSISTANTS_API_LEVEL } from "../api/serverInfo";
+import { ASSISTANTS_API_LEVEL, BOT_CHATS_API_LEVEL } from "../api/serverInfo";
 import type { Agent, Approval, ChatThreadSummary, Run, Task, TaskComment } from "../api/types";
 import { ADA, renderInShell } from "../test/harness";
 import { AssistantsPage } from "./AssistantsPage";
@@ -290,4 +290,70 @@ it("opens the thread created by /new without sending a model turn", async () => 
       (c) => c.method === "assistants.create_thread" || c.method === "assistants.send_message",
     ),
   ).toHaveLength(0);
+});
+
+describe("where every agent has a main chat (API level 73)", () => {
+  const TEAM: Agent = { ...ADA, independent: false };
+  const main = makeThreadTask({ id: "main", title: "Ada", assignee_agent_id: TEAM.id });
+  const routes = [
+    { path: "assistants/:agentId", element: <AssistantsPage /> },
+    { path: "assistants/:agentId/:threadId", element: <AssistantsPage /> },
+  ];
+  const handlers = {
+    "agents.list": () => ({ agents: [TEAM] }),
+    "bot_chats.list": () => ({ ready: true, revision: 1, bots: [{ agent_id: TEAM.id, name: "Ada", task_id: "main" }] }),
+    "assistants.list_threads": () => ({ threads: [makeSummary({ id: "main", agent_id: TEAM.id, title: "Ada" })] }),
+    "tasks.get": () => ({ task: main }),
+    "tasks.comments": () => ({ comments: [] }),
+    "runs.list": () => ({ runs: [makeRun({ id: "sum", task_id: "main", purpose: "summary", result_text: "SUMMARY" })] }),
+    "slash.catalog": () => ({ entries: [] }),
+  };
+
+  it("shows the chat of an agent in the team, which is not renamed or archived", async () => {
+    await renderInShell({ entry: `/assistants/${TEAM.id}/main`, routes, serverApiLevel: BOT_CHATS_API_LEVEL, handlers });
+    expect(await screen.findByRole("heading", { level: 1, name: "Ada" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Archive" })).toBeNull();
+    expect(screen.queryByTitle("Rename chat")).toBeNull();
+    // A run that only summed up the chat is no reply.
+    expect(await screen.findByText("No messages yet.")).toBeInTheDocument();
+    expect(screen.queryByText("SUMMARY")).toBeNull();
+  });
+
+  it("stays in the main chat after /new and says what happened", async () => {
+    const user = userEvent.setup();
+    const { router } = await renderInShell({
+      entry: `/assistants/${TEAM.id}/main`,
+      routes,
+      serverApiLevel: BOT_CHATS_API_LEVEL,
+      handlers: {
+        ...handlers,
+        "slash.execute": () => ({
+          outcome: { kind: "control_notice", created_thread_id: "main", notice: "This chat started fresh." },
+        }),
+      },
+    });
+    await user.type(await screen.findByRole("combobox", { name: "Message Ada" }), "/new{Enter}");
+    expect(await screen.findByText("This chat started fresh.")).toBeInTheDocument();
+    expect(router.state.location.pathname).toBe(`/assistants/${TEAM.id}/main`);
+  });
+
+  it("writes the first message to the main chat, which it makes", async () => {
+    const user = userEvent.setup();
+    const { calls } = await renderInShell({
+      entry: `/assistants/${TEAM.id}`,
+      routes,
+      serverApiLevel: BOT_CHATS_API_LEVEL,
+      handlers: {
+        ...handlers,
+        "assistants.list_threads": () => ({ threads: [] }),
+        "bot_chats.open": () => ({ bot: {}, chat: { task_id: "main", agent_id: TEAM.id } }),
+        "assistants.send_message": () => ({ comment: makeComment({ task_id: "main" }), thread: main }),
+      },
+    });
+    await waitFor(() => expect(calls.some((c) => c.method === "bot_chats.list")).toBe(true));
+    await user.type(await screen.findByRole("combobox", { name: "Message Ada" }), "Hello{Enter}");
+    await waitFor(() => expect(calls.filter((c) => c.method === "assistants.send_message")).toHaveLength(1));
+    expect(calls.find((c) => c.method === "assistants.send_message")?.params.thread_id).toBe("main");
+    expect(calls.some((c) => c.method === "assistants.create_thread")).toBe(false);
+  });
 });

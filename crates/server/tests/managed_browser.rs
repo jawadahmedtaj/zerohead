@@ -1055,6 +1055,8 @@ async fn a_bot_that_talks_and_works_uses_the_browser_from_one_of_them() {
         body: "How is it going?",
         reply_to_seq: None,
         invocation: None,
+        upload_ids: &[],
+        uploads: &[],
     })
     .unwrap();
     let talk = next_run(&mut specs).await;

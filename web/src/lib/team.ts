@@ -378,8 +378,8 @@ export function deleteQuestion(agent: Pick<Agent, "name">): { title: string; bod
  * Whether the agent's page may say the agent is reading memory and writing its instructions
  * (`plan/13`): only while it has none, it is active, not archived or deleted and nothing holds it
  * (`held`: its tool is not connected, or a hold stops its runs), its introduction task is open and
- * a run of it for that task is queued or running. Read from the page's own queries, so a reload
- * says the same. The introduction task is the one `agents.create {introduce}` made in the same
+ * its first run is queued or running. In a chat (API level 73) the runs after the first are
+ * ordinary replies. Read from the page's own queries, so a reload says the same. The introduction task is the one `agents.create {introduce}` made in the same
  * transaction as the agent, so it is assigned to it, by the owner, with the agent's `created_at`
  * (`create_agent_with_introduction`).
  */
@@ -392,9 +392,9 @@ export function introductionUnderway(
   if (held || agent.status !== "active") return false;
   const intro = openIntroduction(agent, tasks);
   if (!intro) return false;
-  return runs.some(
-    (r) => r.agent_id === agent.id && r.task_id === intro.id && (r.status === "queued" || r.status === "running"),
-  );
+  const its = runs.filter((r) => r.agent_id === agent.id && r.task_id === intro.id);
+  const going = its.filter((r) => r.status === "queued" || r.status === "running");
+  return going.length > 0 && (intro.kind !== "chat" || going.length === its.length);
 }
 
 /** The agent's introduction task while it is still to do, for an agent with no instructions. */
