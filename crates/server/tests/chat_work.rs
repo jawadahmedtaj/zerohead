@@ -566,7 +566,8 @@ async fn the_phone_is_quiet_about_a_chat_that_is_looked_at_and_a_muted_bot() {
     let ask = json!({"title": "Print in colour?", "details": "It costs more."});
     let asked = w.tool(&going.token, "approval_request", ask).await;
     asked.unwrap();
-    w.told_of("Approval needed").await;
+    let (_, body, _) = w.told_of("Approval needed").await;
+    assert_eq!(body, "Ada needs you in your chat.");
     let approval = w.ok("approvals.list", json!({"status": "pending"})).await;
     let id = approval["approvals"][0]["id"].clone();
     w.ok(

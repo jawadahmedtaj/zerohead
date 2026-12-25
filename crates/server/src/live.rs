@@ -7,10 +7,10 @@ use std::time::Duration;
 
 use tokio::sync::broadcast;
 use zerohead_core::{
-    Agent, AgentHold, AgentStatus, Approval, ApprovalStatus, BudgetScope, CompanyId, Connector,
-    ConnectorKind, Event, InboxItem, InboxItemKind, InboxItemSource, Purpose, RoutineNotify, Run,
-    RunEvent, RunId, RunStatus, Task, TaskId, TaskStatus, TriggerRule, WorkStep, enum_str,
-    inbox_body_preview, now_ms, text_contains_question,
+    Agent, AgentHold, AgentStatus, Approval, ApprovalId, ApprovalStatus, BudgetScope, CompanyId,
+    Connector, ConnectorKind, Event, InboxItem, InboxItemKind, InboxItemSource, Purpose,
+    RoutineNotify, Run, RunEvent, RunId, RunStatus, Task, TaskId, TaskStatus, TriggerRule,
+    WorkStep, enum_str, inbox_body_preview, now_ms, text_contains_question,
 };
 use zerohead_engine::Published;
 use zerohead_engine::openrouter::needs_install_key;
@@ -766,6 +766,31 @@ fn work_news(
         .collect()
 }
 
+/// What a notification says of something in a chat that needs the owner, and where it leads. `None`
+/// when it belongs to no chat, and its own words are shown.
+pub(crate) fn asked_in_chat(
+    db: &zerohead_store::CompanyDb,
+    name: &str,
+    task: Option<&TaskId>,
+    run: Option<&RunId>,
+    approval: Option<&ApprovalId>,
+) -> Option<(String, String)> {
+    let chat = db.conversation_of(task, run, approval);
+    let chat = chat.unwrap_or_else(|error| {
+        tracing::warn!(%error, "could not tell whether a notification is about a chat");
+        None
+    })?;
+    let thread = if chat.is_main {
+        String::new()
+    } else {
+        format!("/{}", chat.task_id)
+    };
+    Some((
+        format!("{name} needs you in your chat."),
+        format!("/chats/{}{thread}", chat.agent_id),
+    ))
+}
+
 struct InboxSummary {
     alerts: Vec<Alert>,
     flagged_tasks: HashSet<TaskId>,
@@ -807,6 +832,7 @@ fn inbox_summary(
             .and_then(|id| agents.iter().find(|a| a.id == *id))
             .map(|a| a.name.as_str())
             .unwrap_or("An agent");
+        let before = alerts.len();
 
         match (item.source, item.kind) {
             (InboxItemSource::Agent, InboxItemKind::Question) => {
@@ -1006,6 +1032,20 @@ fn inbox_summary(
             }
             _ => {}
         }
+        // The title of what a bot asks in a chat is what it wrote there.
+        if item.source == InboxItemSource::Agent
+            && let Some(alert) = alerts.get_mut(before)
+            && let Some((body, navigate)) = asked_in_chat(
+                db,
+                agent_name,
+                item.task_id.as_ref(),
+                item.run_id.as_ref(),
+                item.approval_id.as_ref(),
+            )
+        {
+            alert.notice.body = body;
+            alert.notice.navigate = navigate;
+        }
     }
 
     InboxSummary {
@@ -1114,12 +1154,16 @@ fn questions_of(
         } else {
             one_line(&item.title)
         };
+        let (body, navigate) = asked_in_chat(db, name, Some(&task.id), None, None).unwrap_or((
+            clip(&format!("{name} asks: {snippet}"), 200),
+            format!("/tasks/{}", task.id),
+        ));
         out.push(Alert {
             id: task.id.to_string(),
             notice: Notice {
                 title: "Question".into(),
-                body: clip(&format!("{name} asks: {snippet}"), 200),
-                navigate: format!("/tasks/{}", task.id),
+                body,
+                navigate,
             },
         });
     }
@@ -1176,12 +1220,16 @@ fn action_needed_of(
         } else {
             one_line(&item.title)
         };
+        let (body, navigate) = asked_in_chat(db, name, Some(&task.id), None, None).unwrap_or((
+            clip(&format!("{name}: {snippet}"), 200),
+            format!("/tasks/{}", task.id),
+        ));
         out.push(Alert {
             id: task.id.to_string(),
             notice: Notice {
                 title: "Action needed".into(),
-                body: clip(&format!("{name}: {snippet}"), 200),
-                navigate: format!("/tasks/{}", task.id),
+                body,
+                navigate,
             },
         });
     }
