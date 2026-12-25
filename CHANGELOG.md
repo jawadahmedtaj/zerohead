@@ -25,6 +25,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Graph on a phone:** The filters stay on the screen, and **Reset** shows the first view again.
 - A double click on **Confirm approval** sends one answer.
 - No agent starts any more while zerohead is shutting down.
+- zerohead can start again right after it stops, also while another program is just starting.
 - A usage limit you clear in **Spending** stays cleared.
 - `/stop` in a chat or task also stops a run that is just starting.
 - Work that was ended while it was starting no longer shows as running and holds up the next reply.
