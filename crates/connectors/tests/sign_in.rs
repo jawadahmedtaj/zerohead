@@ -361,10 +361,6 @@ async fn renewed_tokens_replace_the_old_ones_and_a_fault_is_told_from_a_refusal(
             token_status: Some(302),
             ..Faults::default()
         },
-        Faults {
-            token_delay_ms: 4000,
-            ..Faults::default()
-        },
     ] {
         rig.standin.fault(|f| *f = fault.clone());
         let problem = rig.client.renew(&server, &third).await.unwrap_err();
@@ -397,6 +393,19 @@ async fn renewed_tokens_replace_the_old_ones_and_a_fault_is_told_from_a_refusal(
     });
     let kept = rig.client.renew(&server, &third).await.unwrap();
     assert!(kept.can_renew());
+
+    // An answer that comes too late is a fault, though the app used the refresh token up. It
+    // refuses that one from then on.
+    rig.standin.fault(|f| *f = Faults::default());
+    let (server, slow, _) = rig.sign_in().await;
+    rig.standin.fault(|f| f.token_delay_ms = 4000);
+    let problem = rig.client.renew(&server, &slow).await.unwrap_err();
+    assert!(problem.is_temporary(), "{problem:?}");
+    rig.standin.fault(|f| f.token_delay_ms = 0);
+    assert_eq!(
+        rig.client.renew(&server, &slow).await.unwrap_err(),
+        SignInProblem::Refused
+    );
 }
 
 #[tokio::test]

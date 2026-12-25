@@ -337,7 +337,10 @@ mod tests {
         );
         assert!(connector.credential_set && !shown.needs_sign_in);
         assert!(!serde_json::to_string(&connector).unwrap().contains("v1."));
-        assert_eq!(db.list_connectors().unwrap(), [connector.clone()]);
+        assert_eq!(
+            db.list_connectors().unwrap(),
+            std::slice::from_ref(&connector)
+        );
         // A connector with a pasted key has none.
         db.delete_connector(&connector.id).unwrap();
         assert!(db.list_connectors().unwrap().is_empty());
