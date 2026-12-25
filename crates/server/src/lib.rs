@@ -222,7 +222,7 @@ impl PairingFailures {
 
 /// A running server.
 pub struct Server {
-    _server_lock: Arc<std::fs::File>,
+    server_lock: Arc<std::fs::File>,
     address: SocketAddr,
     state: AppState,
     serving: JoinHandle<()>,
@@ -612,7 +612,7 @@ impl Server {
             }
         });
         Ok(Self {
-            _server_lock: server_lock,
+            server_lock,
             address,
             state,
             serving,
@@ -822,6 +822,11 @@ impl Server {
             .standalone_chat
             .shutdown(Duration::from_secs(10))
             .await;
+        // Given back here and not only by closing the file: a program that is just starting has a
+        // copy of it for a moment, and the next server would be refused.
+        if let Err(error) = self.server_lock.unlock() {
+            tracing::warn!(%error, "could not give the data directory's lock back");
+        }
     }
 }
 
