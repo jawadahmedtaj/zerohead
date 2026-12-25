@@ -11,7 +11,7 @@ import type {
 import { botRun, type Failure, type FakeBotChats } from "./botChats";
 
 /*
- * What a computer with API level 77 answers about bots that ask each other, for the page tests and
+ * What a computer with API level 78 answers about bots that ask each other, for the page tests and
  * the browser test. It keeps the rules the screens rely on: a question is answered once and settles
  * everywhere, `approvals.decide` refuses it, a change of the settings needs the revision it was made
  * from, and what is sent is told only by `approvals.payload`. The entries in the chat hold the same

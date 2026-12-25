@@ -1216,7 +1216,9 @@ fn blocks(
     let shown: Vec<&BotEntry> = open
         .entries
         .iter()
-        .filter(|entry| !facts.handoffs() || !chats.is_question_of_a_line(entry))
+        .filter(|entry| {
+            !facts.handoffs() || !super::asked::is_question_of_a_line(&open.entries, entry)
+        })
         .collect();
     let asked = |at: usize| {
         shown

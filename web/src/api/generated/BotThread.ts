@@ -39,6 +39,6 @@ unpriced: boolean,
  */
 brought: boolean, 
 /**
- * What the bot started it for (API level 74). Its state is in `state` above.
+ * What the bot started it for (API level 75). Its state is in `state` above.
  */
 work?: BotWork, };

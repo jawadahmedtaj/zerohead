@@ -1,4 +1,4 @@
-//! `handoffs.*`: bots that ask each other for work, for the owner (`plan/51` §5, API level 77). The
+//! `handoffs.*`: bots that ask each other for work, for the owner (`plan/51` §5, API level 78). The
 //! bots' own tools are in `mcp/conversation.rs`.
 
 use std::sync::Arc;

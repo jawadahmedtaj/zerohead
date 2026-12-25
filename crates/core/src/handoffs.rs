@@ -1,4 +1,4 @@
-//! Bots that ask each other for work (`plan/51` §5 and appendix D, API level 77).
+//! Bots that ask each other for work (`plan/51` §5 and appendix D, API level 78).
 //!
 //! One hand-off is one bot asking one other bot once. It is named `<id>:<generation>`, where the
 //! generation is the try. Before the owner said yes there is no task, and the name is the same.

@@ -35,6 +35,7 @@ import {
   hasInstanceSettings,
   hasRunUsage,
   hasManagedBrowser,
+  hasMemoryGraph,
   hasModelCatalog,
   hasOpenRouter,
   hasOperator,
@@ -205,6 +206,7 @@ import type {
   CompaniesImportPreviewResult,
   ImportResult,
   TemplateSummary,
+  MemoryGraphResult,
 } from "./types";
 import type {
   Agent,
@@ -1171,6 +1173,35 @@ export function useMemoryPages(
           ...(folder ? { folder } : {}),
         })
       ).pages,
+    enabled: connected && Boolean(companyId),
+  });
+}
+
+export function useMemoryGraph(companyId: CompanyId | null) {
+  const { client, connection } = useApi();
+  const connected = useIsConnected();
+  const rich = hasMemoryGraph(connection.server);
+  return useQuery<MemoryGraphResult>({
+    queryKey: companyId
+      ? queryKeys.memoryGraph(companyId)
+      : ["memory-graph", "none"],
+    queryFn: async () => {
+      if (rich) {
+        return await client.rpc("memory.graph", { company_id: companyId! });
+      }
+      const { pages } = await client.rpc("memory.list", { company_id: companyId! });
+      return {
+        pages: pages.map((page) => ({
+          path: page.path,
+          title: page.title,
+          folder: page.path.split("/")[0] ?? "",
+          changed_at: page.changed_at ?? undefined,
+          changed_by: page.changed_by ?? undefined,
+          tags: [],
+        })),
+        links: [],
+      };
+    },
     enabled: connected && Boolean(companyId),
   });
 }

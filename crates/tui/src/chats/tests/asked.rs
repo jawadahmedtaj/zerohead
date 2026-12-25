@@ -246,6 +246,8 @@ fn the_question_before_a_line_is_said_once_and_keeps_no_group_apart() {
     let seen = said(&app);
     assert!(seen.contains("Ada asked 2 bots · 2 wait on you"), "{seen}");
     assert_eq!(seen.matches("wants to ask Bo").count(), 2, "{seen}");
+    // The first unread entry is a question that is not drawn, so the mark is on its line.
+    assert!(seen.contains("── New"), "{seen}");
 }
 
 #[test]

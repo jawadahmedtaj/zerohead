@@ -4,11 +4,11 @@ import type { TaskId } from "./TaskId";
 
 /**
  * Which conversation this app shows and the owner looks at, so he gets no push about work in it
- * (API level 74). Send it when it opens, about every 25 seconds while it is in front, and without
+ * (API level 75). Send it when it opens, about every 25 seconds while it is in front, and without
  * `task_id` when it is not any more. It is kept for a minute and stored nowhere.
  */
 export type BotChatsLookingParams = { 
 /**
- * Subscribe this connection to bot_chat.delta while looking (level 76).
+ * Subscribe this connection to bot_chat.delta while looking (level 77).
  */
 live?: boolean, company_id: CompanyId, task_id?: TaskId, };

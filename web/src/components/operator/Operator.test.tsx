@@ -1483,7 +1483,7 @@ describe("Operator streaming, cancel, multi-turn, promote, and proposal apply/dr
     });
   });
 
-  it("goes on in a thread with a bot from API level 76, and says why when it cannot", async () => {
+  it("goes on in a thread with a bot from API level 77, and says why when it cannot", async () => {
     const user = userEvent.setup();
     let ready = false;
     const { calls, emitInstall, router } = await renderInShell({

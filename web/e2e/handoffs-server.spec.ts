@@ -71,7 +71,8 @@ test("one bot asks another, an outside step waits for the owner, and the result 
     await set(ada, TALKS);
     expect(await runs(bo), "nothing runs before his yes").toEqual([]);
     await question.getByRole("button", { name: "Always allow" }).click();
-    await expect(pane(page).getByText(/^You let Ada always ask Bo/)).toBeVisible();
+    await expect(question).toHaveCount(0);
+    await expect(pane(page).getByText(/^Ada asked Bo/)).toHaveCount(1);
 
     // ---- The step outside, word for word ----
     const step = pane(page).getByRole("region").filter({ hasText: "Bo, for Ada" });

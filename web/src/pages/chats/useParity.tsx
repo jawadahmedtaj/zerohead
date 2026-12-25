@@ -18,7 +18,7 @@ import { OldChatSheet } from "./OldChats";
 import { hasOwnChoice, useChatTool } from "./useChatTool";
 import type { BotModel } from "./useBotModel";
 
-/** Level 76. What the computer can do stays known while the connection is gone. */
+/** Level 77. What the computer can do stays known while the connection is gone. */
 export function useHasParity(): boolean {
   const { connection } = useApi();
   const [server, setServer] = useState(connection.server);
@@ -52,7 +52,7 @@ export interface ParityProps {
 }
 
 /**
- * What today's Chat has and a bot's chat got with API level 76: its own tool, Answer only, a task from
+ * What today's Chat has and a bot's chat got with API level 77: its own tool, Answer only, a task from
  * a message, deleting the messages, and a thread from an old chat.
  */
 export function useParity(props: ParityProps) {

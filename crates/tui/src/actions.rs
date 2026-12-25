@@ -181,7 +181,7 @@ pub enum DialogOutcome {
     AcknowledgeFault(BudgetsAcknowledgeFaultParams),
     SetBudget(BudgetsSetParams),
     CreateTask(TasksCreateParams),
-    /// The exact words of a step outside, or whether one bot may ask another (API level 77).
+    /// The exact words of a step outside, or whether one bot may ask another (API level 78).
     Handoffs(crate::handoffs::HandoffsCall),
 }
 

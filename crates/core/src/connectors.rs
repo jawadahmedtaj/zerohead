@@ -191,7 +191,7 @@ pub struct Connector {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub composio: Option<ConnectorComposio>,
-    /// Present when the owner signed in to the app instead of pasting a key (API level 75).
+    /// Present when the owner signed in to the app instead of pasting a key (API level 76).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub sign_in: Option<ConnectorSignIn>,

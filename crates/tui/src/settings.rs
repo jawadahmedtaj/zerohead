@@ -465,7 +465,7 @@ pub enum SettingsCall {
     },
     /// `operator.config_get` (API level 65).
     LoadOperator,
-    /// `handoffs.settings`, `handoffs.configure` and `handoffs.revoke` (API level 77).
+    /// `handoffs.settings`, `handoffs.configure` and `handoffs.revoke` (API level 78).
     Handoffs(crate::handoffs::RulesCall),
 }
 
@@ -1213,7 +1213,7 @@ pub struct Settings {
     pub operator: Load<OperatorConfigView>,
     /// Maximum vertical scroll offset computed by the last `Section::Operator` render.
     pub operator_max_scroll: std::cell::Cell<usize>,
-    /// `handoffs.settings` for the active company (`export_company`, API level 77).
+    /// `handoffs.settings` for the active company (`export_company`, API level 78).
     pub handoffs: crate::handoffs::Rules,
 }
 

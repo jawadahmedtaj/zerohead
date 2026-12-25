@@ -8,7 +8,7 @@ import { APPEARANCES, ensureScreenshotDirs, saveScreenshot, setAppearance, watch
 
 /**
  * Bots that ask each other in the built app (`plan/51` §5), under the hosted app's policy. The test
- * answers the page's socket itself as a computer with API level 77, so no server and no agent is
+ * answers the page's socket itself as a computer with API level 78, so no server and no agent is
  * needed. `handoffs-server.spec.ts` tries it with a real one.
  */
 
@@ -83,7 +83,7 @@ async function start(browser: Browser, { width, height }: { width: number; heigh
   const watch = watchPage(page);
   watch.setAllowedHost(new URL(site.baseUrl).host);
   const computer = await answer(page, fake.chats);
-  computer.level = 77;
+  computer.level = 78;
   Object.assign(computer.rest, {
     "companies.settings": () => ({ settings: { outside_calls_need_approval: true } }),
     "attachments.list": () => ({ attachments: [] }),
@@ -248,7 +248,8 @@ test("the question is answered in the chat and is gone from Needs you", async ({
   const question = pane(page).getByRole("region", { name: "Ada wants to ask Dee" });
   await expect(question.getByRole("button")).toHaveText(["Allow once", "Always allow", "No"]);
   await question.getByRole("button", { name: "Allow once" }).dblclick();
-  await expect(pane(page).getByText(/^You let Ada ask Dee this once/)).toBeVisible();
+  // The line that it was asked says it from here on.
+  await expect(question).toHaveCount(0);
   expect(calls(fake, "handoffs.decide")).toEqual([{ company_id: "acme", approval_id: "ap-h4", decision: "once" }]);
   await expect(pane(page).getByText(/^Working/).last()).toBeVisible();
   await open("/inbox");
@@ -303,7 +304,7 @@ test("Stop asks first and stops once, and a message found in a group is found", 
 test("an older computer is asked nothing of this and shows nothing of it", async ({ browser }) => {
   const fake = new FakeHandoffs(company());
   const { page, context, watch, computer, open } = await start(browser, DESKTOP, fake);
-  computer.level = 76;
+  computer.level = 77;
   await open("/chats/ada?work=h1%3A1");
   await expect(box(page)).toBeVisible();
   await expect(page.locator(".chats-work")).toHaveCount(0);

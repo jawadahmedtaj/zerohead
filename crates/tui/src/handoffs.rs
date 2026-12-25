@@ -1,4 +1,4 @@
-//! Bots that ask each other (`plan/51` §5, API level 77), outside of Chats: the question whether one
+//! Bots that ask each other (`plan/51` §5, API level 78), outside of Chats: the question whether one
 //! may ask another, the exact words of a step outside before **Approve**, and who may ask whom in
 //! Settings. An older computer is asked none of this.
 

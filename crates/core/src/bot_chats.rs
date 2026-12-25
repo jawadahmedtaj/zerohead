@@ -515,7 +515,7 @@ pub struct BotThread {
     pub unpriced: bool,
     /// The owner brought something of it to the main chat since its last reply.
     pub brought: bool,
-    /// What the bot started it for (API level 74). Its state is in `state` above.
+    /// What the bot started it for (API level 75). Its state is in `state` above.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub work: Option<Box<BotWork>>,
 }
@@ -681,10 +681,10 @@ pub struct BotConversation {
     /// The newest summary of its older messages.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub summary: Option<BotSummary>,
-    /// What the bot started this thread for (API level 74).
+    /// What the bot started this thread for (API level 75).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub work: Option<Box<BotWork>>,
-    /// The final answer of a thread this bot starts goes to its main chat by itself (level 74).
+    /// The final answer of a thread this bot starts goes to its main chat by itself (level 75).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     #[ts(as = "Option<bool>")]
     pub returns_by_itself: bool,
@@ -797,15 +797,15 @@ pub struct BotEntry {
     /// The task it is about.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub task: Option<BotTask>,
-    /// The lines of a card about work (API level 74): everything one reply started, or one thread.
+    /// The lines of a card about work (API level 75): everything one reply started, or one thread.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     #[ts(as = "Option<Vec<BotWork>>")]
     pub work: Vec<BotWork>,
     /// One bot that was asked, in an entry of kind `handoff`, and in one of kind `result` that says
-    /// what came back from it (API level 77).
+    /// what came back from it (API level 78).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub handoff: Option<Box<crate::handoffs::BotAsk>>,
-    /// A final answer that came over without a press (API level 74).
+    /// A final answer that came over without a press (API level 75).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     #[ts(as = "Option<bool>")]
     pub by_itself: bool,
@@ -1217,12 +1217,12 @@ pub struct BotChatsBringParams {
     /// The `last_seq` of the thread the owner saw. When it has grown since, nothing goes over.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expected_last_seq: Option<i64>,
-    /// `BotWork.id` of a thread the bot started, while it is `held` (API level 74).
+    /// `BotWork.id` of a thread the bot started, while it is `held` (API level 75).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub result_id: Option<String>,
 }
 
-/// `bot_chats.stop_work` and `bot_chats.dismiss_result` (API level 74). `work_id` is `BotWork.id`.
+/// `bot_chats.stop_work` and `bot_chats.dismiss_result` (API level 75). `work_id` is `BotWork.id`.
 /// Stopping ends the work and everything it started. Dismissing ends only the bot's waiting.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[ts(export)]
@@ -1253,12 +1253,12 @@ pub struct BotChatsContinueAsWorkParams {
 }
 
 /// Which conversation this app shows and the owner looks at, so he gets no push about work in it
-/// (API level 74). Send it when it opens, about every 25 seconds while it is in front, and without
+/// (API level 75). Send it when it opens, about every 25 seconds while it is in front, and without
 /// `task_id` when it is not any more. It is kept for a minute and stored nowhere.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[ts(export, optional_fields)]
 pub struct BotChatsLookingParams {
-    /// Subscribe this connection to bot_chat.delta while looking (level 76).
+    /// Subscribe this connection to bot_chat.delta while looking (level 77).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     #[ts(as = "Option<bool>")]
     pub live: bool,

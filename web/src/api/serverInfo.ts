@@ -721,7 +721,7 @@ export function hasBotChats(server: ServerInfo | null): boolean {
  * From this level a bot starts threads and work from its chat: `BotWork` on cards and threads,
  * `bot_chats.stop_work`, `retry_work`, `dismiss_result`, `continue_as_work` and `looking`.
  */
-export const CHAT_WORK_API_LEVEL = 74;
+export const CHAT_WORK_API_LEVEL = 75;
 
 export function hasChatWork(server: ServerInfo | null): boolean {
   return (server?.apiLevel ?? 0) >= CHAT_WORK_API_LEVEL;
@@ -731,7 +731,7 @@ export function hasChatWork(server: ServerInfo | null): boolean {
  * From this level the owner signs in to an app from zerohead instead of pasting a key
  * (`app_sign_in.*`, `app_sign_in.changed`, `sign_in` on a connector; `plan/52`).
  */
-export const APP_SIGN_IN_API_LEVEL = 75;
+export const APP_SIGN_IN_API_LEVEL = 76;
 
 export function hasAppSignIn(server: ServerInfo | null): boolean {
   return (server?.apiLevel ?? 0) >= APP_SIGN_IN_API_LEVEL;
@@ -743,7 +743,7 @@ export function hasRunLimits(server: ServerInfo | null): boolean {
   return (server?.apiLevel ?? 0) >= RUN_LIMIT_API_LEVEL;
 }
 
-export const CHAT_PARITY_API_LEVEL = 76;
+export const CHAT_PARITY_API_LEVEL = 77;
 
 export function hasChatParity(server: ServerInfo | null): boolean {
   return (server?.apiLevel ?? 0) >= CHAT_PARITY_API_LEVEL;
@@ -760,8 +760,18 @@ export function hasCompanyFreeSettings(server: ServerInfo | null): boolean {
 }
 
 /** Bots that ask each other (`handoffs.*`, `plan/51` §5). */
-export const HANDOFFS_API_LEVEL = 77;
+export const HANDOFFS_API_LEVEL = 78;
 
 export function hasHandoffs(server: ServerInfo | null): boolean {
   return (server?.apiLevel ?? 0) >= HANDOFFS_API_LEVEL;
+}
+
+/**
+ * From this level the computer serves `memory.graph`: safe metadata and resolved links
+ * between company memory pages, notes and people.
+ */
+export const MEMORY_GRAPH_API_LEVEL = 74;
+
+export function hasMemoryGraph(server: ServerInfo | null): boolean {
+  return (server?.apiLevel ?? 0) >= MEMORY_GRAPH_API_LEVEL;
 }

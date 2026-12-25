@@ -32,7 +32,7 @@ delete?: DeleteRequest,
  */
 handoff?: ApprovalHandoff, 
 /**
- * Set for an approval of kind `ask_bot` (API level 77): the request it is about. Only
+ * Set for an approval of kind `ask_bot` (API level 78): the request it is about. Only
  * `handoffs.decide` answers it.
  */
 ask?: AskRequest, created_at: number, updated_at: number, };

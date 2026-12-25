@@ -207,7 +207,7 @@ const saved = (work: Promise<unknown>) =>
     throw error;
   });
 
-/** The card with the company's own setting, from API level 77. */
+/** The card with the company's own setting, from API level 78. */
 export function CompanyHandoffsCard() {
   const { activeCompanyId, connection } = useApi();
   const supported = hasHandoffs(connection.server);

@@ -24,6 +24,6 @@ to_memory?: boolean,
  */
 expected_last_seq?: number, 
 /**
- * `BotWork.id` of a thread the bot started, while it is `held` (API level 74).
+ * `BotWork.id` of a thread the bot started, while it is `held` (API level 75).
  */
 result_id?: string, };

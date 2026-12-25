@@ -27,7 +27,7 @@ test.afterAll(async () => {
 // The message box and reading mode belong to computers before Old chats.
 async function olderComputer(page: Page) {
   const computer = await answer(page, company());
-  computer.level = 75;
+  computer.level = 76;
   const chats = [longChat, shortChat].map((id) => ({
     id, title: id === longChat ? "Itinerary" : "Packing", adapter: "claude_code",
     company_id: null, company_name: null, is_running: false, last_message_at: Date.now(), archived_at: null,

@@ -1,4 +1,4 @@
-//! What one bot asked another (`plan/51` §5, API level 77): its menu on the line in the chat, and
+//! What one bot asked another (`plan/51` §5, API level 78): its menu on the line in the chat, and
 //! everything about it on a page of its own over the chat. The page asks for itself again when
 //! something about it changed, and only while it is open.
 
@@ -492,29 +492,6 @@ impl Chats {
         Some(keys.join("  "))
     }
 
-    /// The computer writes the question whether one bot may ask another as a request of its own,
-    /// right before the line that it was asked. That line says it already.
-    pub(super) fn is_question_of_a_line(&self, entry: &BotEntry) -> bool {
-        if entry.kind != BotEntryKind::Request {
-            return false;
-        }
-        // The ID without its try.
-        let name = |id: &str| id.split(':').next().unwrap_or(id).to_owned();
-        let asked = entry
-            .approval
-            .as_ref()
-            .and_then(|approval| approval.ask.as_ref())
-            .map(|ask| name(&ask.handoff_id));
-        self.open
-            .iter()
-            .flat_map(|open| &open.entries)
-            .filter_map(|entry| entry.handoff.as_deref())
-            .any(|line| match &asked {
-                Some(asked) => *asked == name(&line.id),
-                None => entry.approval_id.is_some() && line.approval_id == entry.approval_id,
-            })
-    }
-
     /// Requests that a line of this chat shows with its own way to answer.
     pub(super) fn is_on_a_line(&self, ask: &InboxItem) -> bool {
         self.open
@@ -531,6 +508,37 @@ impl Chats {
                     .is_some_and(|need| need.item_id == ask.id),
             })
     }
+}
+
+/// The computer writes the question whether one bot may ask another as a request of its own, right
+/// before the line that it was asked. That line says it already.
+pub(super) fn is_question_of_a_line(entries: &[BotEntry], entry: &BotEntry) -> bool {
+    if entry.kind != BotEntryKind::Request {
+        return false;
+    }
+    // The ID without its try.
+    let name = |id: &str| id.split(':').next().unwrap_or(id).to_owned();
+    let asked = entry
+        .approval
+        .as_ref()
+        .and_then(|approval| approval.ask.as_ref())
+        .map(|ask| name(&ask.handoff_id));
+    entries
+        .iter()
+        .filter_map(|entry| entry.handoff.as_deref())
+        .any(|line| match &asked {
+            Some(asked) => *asked == name(&line.id),
+            None => entry.approval_id.is_some() && line.approval_id == entry.approval_id,
+        })
+}
+
+/// The place of an entry on the screen: for a question that is not drawn, the line after it.
+pub(super) fn drawn_seq(entries: &[BotEntry], seq: i64) -> i64 {
+    let hidden = entries
+        .iter()
+        .find(|entry| entry.seq == seq)
+        .is_some_and(|entry| is_question_of_a_line(entries, entry));
+    if hidden { seq + 1 } else { seq }
 }
 
 /// "Ada asked Bo: …" with how it stands.

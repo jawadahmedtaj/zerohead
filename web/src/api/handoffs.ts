@@ -15,7 +15,7 @@ import type {
   HandoffsRevokeParams,
 } from "./types";
 
-/** `handoffs.*`: bots that ask each other for work (`plan/51` §5, API level 77). */
+/** `handoffs.*`: bots that ask each other for work (`plan/51` §5, API level 78). */
 
 function useSupported(): boolean {
   const { connection } = useApi();

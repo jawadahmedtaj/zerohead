@@ -3,6 +3,8 @@ import type { Agent, AgentHold, Run, Task } from "../api/types";
 import {
   PERSONAL, UNASSIGNED,
   applyExtraFilters,
+  askedFor,
+  canChat,
   filterTasks,
   groupTasks,
   keepTaskGrouping,
@@ -21,6 +23,31 @@ import {
 } from "./tasks";
 
 const NOW = Date.UTC(2026, 10, 30, 12, 0, 0);
+
+describe("who asked for a task", () => {
+  const ada = { id: "ada", name: "Ada" };
+  const known = new Map([[ada.id, ada]]);
+
+  it("names the agent that gave it to another one, and nobody else", () => {
+    expect(askedFor(task("t1", { created_by: "agent:ada", assignee_agent_id: "bo" }), known)).toBe(ada);
+    for (const other of [
+      { created_by: "user", assignee_agent_id: "bo" },
+      { created_by: "agent:ada", assignee_agent_id: "ada" },
+      { created_by: "agent:ada", assignee_agent_id: null },
+      { created_by: "agent:gone", assignee_agent_id: "bo" },
+      { created_by: "agent:ada", assignee_agent_id: "bo", kind: "chat" as const },
+    ]) {
+      expect(askedFor(task("t1", other), known)).toBeNull();
+    }
+  });
+
+  it("links to a chat only where there is one", () => {
+    expect(canChat({ adapter: "claude_code", deleted_at: null })).toBe(true);
+    expect(canChat({ adapter: "http", deleted_at: null })).toBe(false);
+    expect(canChat({ adapter: "process", deleted_at: null })).toBe(false);
+    expect(canChat({ adapter: "claude_code", deleted_at: 1 })).toBe(false);
+  });
+});
 
 function task(id: string, extra: Partial<Task> = {}): Task {
   return {

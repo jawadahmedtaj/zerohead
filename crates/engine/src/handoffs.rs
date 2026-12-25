@@ -1,4 +1,4 @@
-//! Bots that ask each other for work (`plan/51` §5, API level 77). The store decides everything in
+//! Bots that ask each other for work (`plan/51` §5, API level 78). The store decides everything in
 //! one transaction (`company/asks.rs`). This tells the apps, cancels runs that ended with a
 //! request, and wakes the scheduler.
 

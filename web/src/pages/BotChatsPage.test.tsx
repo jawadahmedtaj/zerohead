@@ -48,7 +48,7 @@ async function open(entry = "/chats", options: { level?: number; handlers?: RpcH
   );
   const shell = await renderInShell({
     entry,
-    serverApiLevel: options.level ?? 74,
+    serverApiLevel: options.level ?? 75,
     handlers,
     routes: [
       { path: "/chats/:agentId?/:taskId?", element: page },

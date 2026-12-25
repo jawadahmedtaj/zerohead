@@ -3,10 +3,10 @@ import { installLoopbackConnectCspSimulation } from "./connectCsp";
 import { VIEWPORTS } from "./helpers";
 import { answer, company, COMPANY, serveApp } from "./chatsSite";
 
-// Level 76 no longer accepts standalone writes. Exercise the hosted app with a level 75 computer.
+// Level 77 no longer accepts standalone writes. Exercise the hosted app with a level 76 computer.
 async function olderComputer(page: Page, long = false) {
   const computer = await answer(page, company());
-  computer.level = 75;
+  computer.level = 76;
   const chat = {
     id: "trip", title: "Itinerary", adapter: "claude_code", model: null, effort: null,
     company_id: null, company_name: null, is_running: false, last_message_at: Date.now(), archived_at: null,
@@ -35,7 +35,7 @@ test("an upgrade leaves the old window's draft for its owner to copy", async ({ 
     await page.goto(`${server.baseUrl}/chat/${chat.id}`);
     await page.getByLabel("Chat message").fill("Still deciding what to share.");
     await computer.cut();
-    computer.level = 76;
+    computer.level = 77;
     computer.back();
     await expect(page.getByText("Still deciding what to share.")).toBeVisible({ timeout: 15_000 });
     await expect(page.getByLabel("Chat message")).toHaveCount(0);

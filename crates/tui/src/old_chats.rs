@@ -292,7 +292,7 @@ pub fn key(app: &mut AppState, key: KeyEvent) -> Option<KeyAction> {
         },
         _ => return handled,
     }
-    // Only the read keys above reach the pre-76 handler.
+    // Only the read keys above reach the pre-77 handler.
     match state.on_key(key, &[], &[], &app.model_catalogs, app.api_level)? {
         StandaloneChatEffect::Calls(calls) => Some(KeyAction::Calls(
             calls.into_iter().map(Call::StandaloneChat).collect(),

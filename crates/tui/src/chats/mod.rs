@@ -1928,8 +1928,13 @@ impl Chats {
             open.seen = read;
         }
         if first || matches!(place, Place::Around(_)) {
+            // What is not drawn has no place on the screen.
+            open.first_new = open
+                .first_new
+                .map(|seq| asked::drawn_seq(&open.entries, seq));
             let asked = open.at.take().filter(|_| !open.follow);
             let start = asked.or(open.first_new.filter(|_| first));
+            let start = start.map(|seq| asked::drawn_seq(&open.entries, seq));
             match start.filter(|seq| open.entry(*seq).is_some()) {
                 Some(seq) => {
                     open.chosen = Some(ItemId::Entry(seq));

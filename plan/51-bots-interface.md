@@ -517,7 +517,7 @@ One package is one worktree and one pull request. Packages on one line can run a
 
 - `scheduler.rs`, `tasks.rs`, `runs.rs`, `mcp.rs`, `rpc.rs`, `ws.rs`, `connect.rs`, the generated TypeScript, `events.ts`, `hooks.ts` and `AGENTS.md` have one owner at a time, in the order R1, R2, F1, C0, L, C1, C2, J, H0, H1, H3, G1. This is why most waves have two packages and not ten.
 - Threads need no package of their own. C0 makes the tables with them, L counts lanes per conversation, C1 keeps them out of the main chat's prompts, C2 switches them on, F0 and F1 add `threads/`, and V1 to V3 draw them. J adds `start_thread`, the `thread_*` tools and the held results, together with `start_work`.
-- Migration numbers and API levels are given out in merge order (company 0043 to 0050, levels 71 to 75, then G1). Generated types are made again after each merge and never edited by hand.
+- Migration numbers and API levels are given out in merge order (company 0043 to 0050, levels 71 to 78, with 74 for the memory graph). Generated types are made again after each merge and never edited by hand.
 - Before wave 7 is merged, an update is tried on a copy of a real company with the network off.
 - Routines, triggers and heartbeats that exist before the update keep running as they are.
 

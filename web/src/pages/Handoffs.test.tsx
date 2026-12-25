@@ -14,7 +14,7 @@ import { InboxPage } from "./InboxPage";
 import { CompanyHandoffsCard } from "./settings/HandoffsCard";
 import { TaskDetailPage } from "./TaskDetailPage";
 
-/* Bots that ask each other, in the app (`plan/51` §5): the pages against a computer of level 77. */
+/* Bots that ask each other, in the app (`plan/51` §5): the pages against a computer of level 78. */
 
 const ADA: Agent = { ...AGENT, id: "ada", name: "Ada" };
 const BO: Agent = { ...AGENT, id: "bo", name: "Bo", title: "Researcher" };
@@ -64,7 +64,7 @@ async function open(entry: string, options: { level?: number; handlers?: RpcHand
   };
   const shell = await renderInShell({
     entry,
-    serverApiLevel: options.level ?? 77,
+    serverApiLevel: options.level ?? 78,
     handlers,
     routes: [
       { index: true, element: <HomePage /> },
@@ -199,7 +199,7 @@ describe("in the chat", () => {
   });
 
   it("asks an older computer nothing about this", async () => {
-    const { calls } = await open("/chats/ada?work=h1%3A1", { level: 76 });
+    const { calls } = await open("/chats/ada?work=h1%3A1", { level: 77 });
     await waitFor(() => expect(transcript().getByText("I’ll ask Bo.")).toBeInTheDocument());
     expect(calls.filter(({ method }) => method.startsWith("handoffs.") || method === "approvals.payload")).toEqual([]);
     expect(document.querySelector(".chats-work")).toBeNull();
@@ -377,7 +377,7 @@ describe("the setting", () => {
   });
 
   it("is not there on an older computer", async () => {
-    const { calls } = await open("/company-settings", { level: 76 });
+    const { calls } = await open("/company-settings", { level: 77 });
     expect(screen.queryByText("Agents that ask each other")).toBeNull();
     expect(calls.some(({ method }) => method.startsWith("handoffs."))).toBe(false);
   });
@@ -390,7 +390,7 @@ describe("a task another agent asked for", () => {
     expect(screen.getByRole("link", { name: "Open the chat with Ada" })).toHaveAttribute("href", "/chats/ada");
   });
   it("says nothing of it on an older computer", async () => {
-    await open("/tasks/task-h1", { level: 76 });
+    await open("/tasks/task-h1", { level: 77 });
     await screen.findByRole("heading", { name: TASK.title });
     expect(screen.queryByTestId("task-asked")).toBeNull();
   });

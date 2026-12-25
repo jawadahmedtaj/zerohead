@@ -1,4 +1,4 @@
-//! Work a bot starts from a chat, over the protocol (`plan/51` §4.2 and §5, API level 74): the card,
+//! Work a bot starts from a chat, over the protocol (`plan/51` §4.2 and §5, API level 75): the card,
 //! what the owner can press, two devices at once, and what his phone is told.
 
 mod common;

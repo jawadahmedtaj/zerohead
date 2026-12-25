@@ -702,7 +702,7 @@ async fn apply_all_preserves_existing_connector_and_budget_rules() {
 #[tokio::test]
 async fn saved_views_are_scoped_bounded_and_transient() {
     const {
-        assert!(API_LEVEL == 73 && zerohead_core::LENSES_API_LEVEL == 66);
+        assert!(API_LEVEL == 74 && zerohead_core::LENSES_API_LEVEL == 66);
     }
     let server = TestServer::start().await;
     let mut client = server.client().await;

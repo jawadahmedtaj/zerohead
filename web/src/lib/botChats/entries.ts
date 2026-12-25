@@ -184,7 +184,7 @@ export function chatEntry(entry: BotEntry, facts: EntryFacts): ChatEntry | null 
         const rows = entry.work.flatMap((work) => workRow(work, threads, bot, facts.now, failureWords) ?? []);
         if (rows.length > 0) return { ...base, kind: "work", rows };
       }
-      // A computer below API level 74 names only the thread.
+      // A computer below API level 75 names only the thread.
       const thread = source && threads.get(source.task_id);
       const row: WorkRow | null = thread
         ? threadWork(thread, bot, facts.now, failureWords)

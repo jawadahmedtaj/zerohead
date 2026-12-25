@@ -14,7 +14,7 @@ import type {
 import type { BotChatsListResult } from "../api/types";
 
 /*
- * A small computer that answers `bot_chats.*` (API level 74, and 76 with `answer_only` and the like) from memory, for component tests and
+ * A small computer that answers `bot_chats.*` (API level 75, and 77 with `answer_only` and the like) from memory, for component tests and
  * for the browser test, which answers the page's socket with it. It keeps the rules the page relies
  * on: places go up by one, a key is used once, reading never goes back, and every change is told
  * with `bot_chat.changed`. It runs no bot: a test calls `reply`, `write` and the like.
@@ -233,7 +233,7 @@ export class FakeBotChats {
     return runId;
   }
 
-  /** The bot writes on. Only an open chat of a computer with level 76 hears it. */
+  /** The bot writes on. Only an open chat of a computer with level 77 hears it. */
   write(taskId: string, text: string) {
     const chat = this.of(taskId);
     chat.written = (chat.written ?? "") + text;

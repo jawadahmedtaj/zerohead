@@ -115,7 +115,7 @@ pub enum InboxResult {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum InboxEffect {
     Handled,
-    /// The owner wants to answer this approval (API level 77).
+    /// The owner wants to answer this approval (API level 78).
     Approve(zerohead_core::ApprovalId),
     Calls(Vec<InboxCall>),
 }
