@@ -83,7 +83,7 @@ describe("the list of apps", () => {
     const { user } = await open(fake);
     const list = await main().findByRole("list", { name: "Apps to connect" });
     const rows = within(list).getAllByRole("listitem");
-    expect(rows.slice(0, 5).map((r) => within(r).getByRole("button").textContent)).toEqual([
+    expect(rows.slice(0, 5).map((r) => within(r).getByRole("button").getAttribute("aria-label"))).toEqual([
       "Linear", "ClickUp", "Notion", "Granola", "Gmail",
     ]);
     expect(rows[0]).not.toHaveTextContent("Composio");

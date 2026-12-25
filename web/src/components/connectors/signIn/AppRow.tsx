@@ -28,17 +28,17 @@ export function AppRow({
 }) {
   return (
     <li className="app-row">
+      {/* It covers the line, so the line is the target. Its name stands under it once. */}
+      {to ? (
+        <Link to={to} className="app-open" aria-label={name} />
+      ) : (
+        <button type="button" className="app-open" aria-haspopup="dialog" aria-label={name} onClick={onPress} />
+      )}
       <AppMark name={name} />
       <div className="app-text">
-        {to ? (
-          <Link to={to} className="app-open">
-            {name}
-          </Link>
-        ) : (
-          <button type="button" className="app-open" aria-haspopup="dialog" onClick={onPress}>
-            {name}
-          </button>
-        )}
+        <span className="app-name" aria-hidden="true">
+          {name}
+        </span>
         {children}
       </div>
       {act ? <span className="app-act">{act}</span> : <ChevronRight aria-hidden="true" />}

@@ -137,7 +137,7 @@ async function start(browser: Browser, vp: Viewport, computer = new Computer()) 
   await computer.serve(page);
   const open = async (to: string) => {
     await page.goto(site.baseUrl + to);
-    await expect(page.getByRole("main").getByRole("heading", { level: 1 })).toBeVisible();
+    await expect(page.locator("main h1")).toBeVisible();
     await page.evaluate(() => document.fonts.ready);
   };
   return { context, page, watch, computer, open };
@@ -241,7 +241,7 @@ for (const vp of [desktop, phone]) {
           if (plain) expect(await sheet(page).evaluate(withoutDetails), full).not.toMatch(TECHNICAL);
         } else {
           await assertScreenLayout(page, full, vp);
-          if (plain) expect(await page.getByRole("main").evaluate(withoutDetails), full).not.toMatch(TECHNICAL);
+          if (plain) expect(await page.locator("main").evaluate(withoutDetails), full).not.toMatch(TECHNICAL);
         }
         await csp.assertNoCspViolations(full);
         await page.screenshot({ path: path.join(SHOTS, `${full}.png`), animations: "disabled", fullPage: (await sheet(page).count()) === 0 });
