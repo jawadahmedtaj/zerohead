@@ -53,6 +53,7 @@ import { UiBlockStream } from "../../components/ui-blocks";
 import { fileOf, fileQuestions, textDiff, type FileQuestion } from "../../lib/botFiles";
 import { chatPath } from "../../lib/botChats/address";
 import { aroundMapper, closedHold, entryMapper, stillOut, type FileAsk } from "../../lib/botChats/entries";
+import { keptPlace } from "../../lib/botChats/kept";
 import { liveReply, replySteps } from "../../lib/botChats/live";
 import type { Outbox } from "../../lib/botChats/outbox";
 import { botState, doingWords, threadAsBot, type WireBot } from "../../lib/botChats/rows";
@@ -86,6 +87,8 @@ export interface ConversationProps {
   covered: boolean;
   /** The message box gets the focus, as after New thread. */
   focusBox: boolean;
+  /** He comes back to this chat, so it is where he left it. */
+  back: boolean;
   /** What was done on the way here, as archiving a thread. */
   said?: string;
   /** The search stays in the address while other chats are opened. */
@@ -249,6 +252,7 @@ export function Conversation(props: ConversationProps) {
   const paneRef = useRef<HTMLDivElement>(null);
   const boxRef = useRef<HTMLDivElement>(null);
   const rootRef = useRef<HTMLElement>(null);
+  const [kept] = useState(() => keptPlace(chatKey, props.back));
   const reading = useReadingMode({
     enabled: phone && Boolean(entries) && !covered,
     blocked: false,
@@ -690,6 +694,7 @@ export function Conversation(props: ConversationProps) {
         older={page.data?.has_before ? older : undefined}
         newer={page.data?.has_after ? { ...newer, onNewest: newest.onLoad } : undefined}
         target={target}
+        kept={kept}
         sent={sent}
         onRead={noteRead}
         onFind={(seq) => void find(Math.floor(seq))}

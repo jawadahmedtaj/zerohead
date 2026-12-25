@@ -38,6 +38,7 @@ import { fallbackOpenRouterCatalog, openRouterCatalogCaption, validEffortLevels 
 import { ModelPicker } from "./agent/ModelPicker";
 import { ToolIcon } from "./agent/toolIcons";
 import { AgentFace } from "./AgentFace";
+import { chatPath } from "../lib/botChats/address";
 import { useUnsavedGuard } from "./UnsavedGuard";
 import { VoiceDictateButton } from "./voice/VoiceDictateButton";
 
@@ -118,11 +119,12 @@ function orderAgentsTree(agents: readonly Agent[]): Agent[] {
 }
 
 /** What the new agent does first, or what it waits for: only what is true is said. */
-function firstWords(onItsOwn: boolean, waits: string | null): string {
+function firstWords(onItsOwn: boolean, waits: string | null, inChat: boolean): string {
   const memory = onItsOwn ? "its own memory" : "your company's memory";
+  const then = inChat ? " Its chat shows what it writes, and you can answer there." : "";
   return waits
-    ? `${waits} Then it reads ${memory} and writes its own instructions.`
-    : `It starts by reading ${memory} and writing its own instructions.`;
+    ? `${waits} Then it reads ${memory} and writes its own instructions.${then}`
+    : `It starts by reading ${memory} and writing its own instructions.${then}`;
 }
 
 export interface NewAgentDialogProps {
@@ -501,13 +503,14 @@ function NewAgentDialogBody({
     onClose();
   }
 
+  const inChat = introduces && introducesInChat;
   function handleOpenAgent() {
     if (!createdAgent) return;
     handedOver.current = true;
     setUnsavedGuard(false);
     onClose();
     void navigate(
-      introduces && introducesInChat ? `/assistants/${createdAgent.id}` : `/agents/${createdAgent.id}`,
+      inChat ? chatPath({ agentId: createdAgent.id }) : `/agents/${createdAgent.id}`,
     );
   }
 
@@ -687,7 +690,7 @@ function NewAgentDialogBody({
                       </Dialog.Title>
                       <Dialog.Description className="onboard-subtitle">
                         {introduces
-                          ? firstWords(independent, waits)
+                          ? firstWords(independent, waits, inChat)
                           : "Give it a task when you are ready."}
                       </Dialog.Description>
                     </div>
@@ -697,7 +700,7 @@ function NewAgentDialogBody({
                         className="btn btn-main"
                         onClick={handleOpenAgent}
                       >
-                        Open {createdAgent.name}
+                        {inChat ? "Talk to" : "Open"} {createdAgent.name}
                       </button>
                       <button
                         type="button"
@@ -1152,7 +1155,7 @@ function NewAgentDialogBody({
 
                       {isLastStep && !noToolAvailable && introduces && !paused ? (
                         <p className="onboard-note">
-                          {firstWords(independent, waits)}
+                          {firstWords(independent, waits, inChat)}
                         </p>
                       ) : null}
                     </div>

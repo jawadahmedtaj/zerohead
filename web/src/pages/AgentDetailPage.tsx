@@ -36,6 +36,7 @@ import {
   useUsageWindows,
 } from "../api/hooks";
 import { useBotFiles, useSaveBotNotes, useSetBotAccess } from "../api/botFiles";
+import { useBotChats } from "../api/botChats";
 import { useApi } from "../api/provider";
 import type { Run } from "../api/types";
 import {
@@ -73,6 +74,8 @@ import { nextWords, scheduleWords } from "../lib/routines";
 import { ToolNotice, useToolWaiting } from "../components/ToolNotice";
 import { ErrorState, InlineAlert, OfflineState } from "../components/ui";
 import { fileQuestions, PRIVATE_FILES_WARNING, type FileQuestion } from "../lib/botFiles";
+import { countWords } from "../components/bots/botList";
+import { chatPath } from "../lib/botChats/address";
 import { formatErrorMessage } from "../lib/errors";
 import { clockTime } from "../lib/agentsState";
 import { ADAPTER_LABELS, formatCostE7 } from "../lib/format";
@@ -151,6 +154,8 @@ export function AgentDetailPage() {
     { assignee_agent_id: agentId, kind: "chat" },
     Boolean(agentId) && hasBotChats(connection.server),
   );
+  // The shell asks for it too, to count what is new.
+  const bot = useBotChats(activeCompanyId).data?.bots.find((one) => one.agent_id === agentId);
   const projectsQuery = useProjects(
     hasAgentProjects(connection.server) ? activeCompanyId : null,
   );
@@ -363,6 +368,8 @@ export function AgentDetailPage() {
   const deleted = agent.deleted_at != null;
   // Archived or deleted: nothing here starts, wakes or changes it, but Restore and Delete now.
   const retired = archived || deleted;
+  // The owner's own script or web service takes tasks and has no chat.
+  const talks = hasBotChats(connection.server) && agent.adapter !== "http" && agent.adapter !== "process";
   const introTasks = [...(tasksQuery.data ?? []), ...(chatsQuery.data ?? [])];
   const introducing = introductionUnderway(
     agent,
@@ -433,8 +440,25 @@ export function AgentDetailPage() {
                 {spend ? <span>{spend}{budget ? " this month" : ""}</span> : null}
               </p>
             </div>
-            {retired ? null : (
+            {retired ? (
+              talks && archived && bot ? (
+                <div className="top-acts">
+                  <Link to={chatPath({ agentId: agent.id })} className="btn">Read the chat</Link>
+                </div>
+              ) : null
+            ) : (
             <div className="top-acts">
+              {talks ? (
+                <Link to={chatPath({ agentId: agent.id })} className="btn" data-testid="talk-to">
+                  Talk to {agent.name}
+                  {bot && bot.unread > 0 ? (
+                    <>
+                      <span className="view-unread" aria-hidden="true">{countWords(bot.unread)}</span>
+                      <span className="sr-only">, {bot.unread} new</span>
+                    </>
+                  ) : null}
+                </Link>
+              ) : null}
               <button
                 type="button"
                 className="btn"
@@ -513,7 +537,7 @@ export function AgentDetailPage() {
           {waitsForResume ? (
             <p className="home-note" role="status">
               {agent.name} is paused. Resume starts its introduction: it reads {memoryWords} and
-              writes its instructions.
+              writes its instructions.{talks ? " What it says is in its chat." : ""}
             </p>
           ) : null}
           {actionError ? <InlineAlert className="mt-4">{actionError}</InlineAlert> : null}

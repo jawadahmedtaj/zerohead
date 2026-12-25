@@ -3,7 +3,8 @@ import { useState } from "react";
 import { Link } from "react-router";
 import { useCreateCapture, useVoiceStatus } from "../../api/hooks";
 import { useApi } from "../../api/provider";
-import { hasPersonalTodos } from "../../api/serverInfo";
+import { hasBotChats, hasPersonalTodos } from "../../api/serverInfo";
+import { conversationPath } from "../../lib/botChats/links";
 import { PERSONAL } from "../../lib/tasks";
 import type { Agent, CompanyId } from "../../api/types";
 import { formatErrorMessage } from "../../lib/errors";
@@ -28,7 +29,8 @@ interface Props {
 }
 
 export function QuickCaptureSheet({ companyId, agents, close }: Props) {
-  const canPersonal = hasPersonalTodos(useApi().connection.server);
+  const { connection } = useApi();
+  const canPersonal = hasPersonalTodos(connection.server);
   const voice = useVoiceStatus();
   const mode = voice.data?.mode ?? "off";
   const voiceReady = isVoiceReady(voice.data);
@@ -78,9 +80,9 @@ export function QuickCaptureSheet({ companyId, agents, close }: Props) {
           <Link autoFocus to={memoryPageHref(saved.note_path)} onClick={navigate}>Open note</Link>
           {saved.task_id && (
             <Link onClick={navigate} to={assistant
-              ? `/assistants/${create.variables?.handoff_agent_id}/${saved.task_id}`
+              ? conversationPath(connection.server, create.variables?.handoff_agent_id ?? "", saved.task_id)
               : `/tasks/${saved.task_id}`}>
-              {create.variables?.handoff_mode === "personal_todo" ? "Open personal todo" : assistant ? "Open assistant thread" : "Open task"}
+              {create.variables?.handoff_mode === "personal_todo" ? "Open personal todo" : assistant ? (hasBotChats(connection.server) ? "Open chat" : "Open assistant thread") : "Open task"}
             </Link>
           )}
           {saved.handoff_error && <p role="alert">Handoff failed. {saved.handoff_error}</p>}

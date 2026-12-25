@@ -112,6 +112,22 @@ export function useKeptPlace(paneRef: RefObject<HTMLElement | null>, canFollow: 
       following.current = mayFollow.current && fromEnd(pane) < 1;
       note();
     },
+    /** The entry he reads and how far it stands under the top, or null at the end. */
+    current(): { seq: number; top: number } | null {
+      const at = place.current;
+      const pane = paneRef.current;
+      if (!pane || (following.current && mayFollow.current) || !(at?.el instanceof HTMLElement)) return null;
+      return { seq: Number(at.el.dataset.seq), top: at.top - pane.getBoundingClientRect().top };
+    },
+    /** Puts an entry back where it stood. */
+    toPlace(el: Element, top: number) {
+      const pane = paneRef.current;
+      if (!pane) return;
+      pressed.current = null;
+      pane.scrollTop += el.getBoundingClientRect().top - pane.getBoundingClientRect().top - top;
+      following.current = mayFollow.current && fromEnd(pane) < 1;
+      note();
+    },
     /** For presses in the messages: a fold or a card that opens in place. */
     onPress(target: EventTarget) {
       const el = target instanceof Element ? target.closest("summary, [aria-expanded]") : null;

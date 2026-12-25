@@ -6,6 +6,7 @@ import {
   CheckCircle2,
   CheckSquare,
   FileText,
+  MessagesSquare,
   Play,
   XCircle,
 } from "lucide-react";
@@ -36,6 +37,7 @@ import {
 } from "../components/ui";
 import { hasAgentProjects } from "../api/serverInfo";
 import { findApprovalDecisionPath } from "../lib/approvals";
+import { useChatOfTask } from "../lib/botChats/links";
 import { formatErrorMessage } from "../lib/errors";
 import { formatActor, formatTimestamp } from "../lib/format";
 import { memoryPageHref } from "../lib/memory";
@@ -68,6 +70,7 @@ function ApprovalDetailView({ approvalId }: { approvalId: string | undefined }) 
   const agentQuery = useAgent(activeCompanyId, hasAgent ? approval!.agent_id : null);
   const knownAgentsQuery = useKnownAgents(activeCompanyId);
   const taskQuery = useTask(activeCompanyId, approval?.task_id ?? null);
+  const chat = useChatOfTask(activeCompanyId, taskQuery.data, { approval_id: approval?.id });
   const memoryQuery = useMemoryPages(activeCompanyId);
   const projectsQuery = useProjects(
     hasAgentProjects(connection.server) ? activeCompanyId : null,
@@ -182,12 +185,16 @@ function ApprovalDetailView({ approvalId }: { approvalId: string | undefined }) 
           )}
           {approval.task_id ? (
             <Link
-              to={`/tasks/${approval.task_id}`}
+              to={chat ? chat.path : `/tasks/${approval.task_id}`}
               className="inline-flex min-h-11 min-w-0 items-center gap-1.5 text-[var(--accent-text)] hover:underline sm:min-h-0"
             >
-              <CheckSquare className="h-4 w-4 shrink-0" aria-hidden="true" />
+              {chat ? (
+                <MessagesSquare className="h-4 w-4 shrink-0" aria-hidden="true" />
+              ) : (
+                <CheckSquare className="h-4 w-4 shrink-0" aria-hidden="true" />
+              )}
               <span className="min-w-0 [overflow-wrap:anywhere]">
-                {task ? `#${task.number} ${task.title}` : `Task ${approval.task_id.slice(0, 8)}`}
+                {chat ? (chat.thread ? `Thread: ${chat.thread}` : `The chat with ${agentName}`) : task ? `#${task.number} ${task.title}` : `Task ${approval.task_id.slice(0, 8)}`}
               </span>
             </Link>
           ) : null}

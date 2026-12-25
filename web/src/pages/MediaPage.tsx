@@ -5,7 +5,7 @@ import { Link } from "react-router";
 import { queryKeys } from "../api/events";
 import { useAgents } from "../api/hooks";
 import { useApi } from "../api/provider";
-import { hasAudioAttachments, hasMediaLibrary } from "../api/serverInfo";
+import { hasAudioAttachments, hasBotChats, hasMediaLibrary } from "../api/serverInfo";
 import type { AttachmentsListCompanyParams, MediaLibraryItem, MediaSourceKind } from "../api/types";
 import { useMediaInView } from "../components/attachments/AttachmentGallery";
 import { AttachmentLightbox } from "../components/attachments/AttachmentLightbox";
@@ -28,7 +28,7 @@ function scopeFor(item: MediaLibraryItem, companyId: string): AttachmentScope {
 
 function sourceLabel(item: MediaLibraryItem) {
   if (item.source_kind === "standalone_chat") return item.chat_title || "Chat";
-  if (item.source_kind === "assistant") return item.task_title || "Assistants";
+  if (item.source_kind === "assistant") return item.task_title || "Chat";
   return [item.task_number != null && `#${item.task_number}`, item.task_title].filter(Boolean).join(" ") || "Task";
 }
 
@@ -192,7 +192,7 @@ function Library({ companyId }: { companyId: string }) {
           onChange={(e) => setSource(e.target.value as MediaSourceKind | "")}>
           <option value="">All sources</option>
           <option value="task">Tasks</option>
-          <option value="assistant">Assistants</option>
+          <option value="assistant">{hasBotChats(connection.server) ? "Chats with bots" : "Assistants"}</option>
           <option value="standalone_chat">Chat</option>
         </select>
         <select aria-label="Uploader" value={uploader} onChange={(e) => setUploader(e.target.value)}>

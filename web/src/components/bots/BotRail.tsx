@@ -51,6 +51,8 @@ export interface BotRailProps {
   onNewBot: () => void;
   /** Everything in the Inbox that waits for the owner, not only what bots ask. */
   needsYou: number;
+  /** The running line as Workspace draws it, which also knows work and holds outside the chats. */
+  line?: { needsYou: boolean; running: boolean };
   companies: readonly CompanyChoice[];
   companyId: string;
   onCompany: (id: string) => void;
@@ -94,8 +96,8 @@ export function BotRail(props: BotRailProps) {
       <div
         className="runline"
         aria-hidden="true"
-        data-tone={needsYou > 0 ? "amber" : "still"}
-        data-running={running || undefined}
+        data-tone={(props.line?.needsYou ?? needsYou > 0) ? "amber" : "still"}
+        data-running={(props.line?.running ?? running) || undefined}
       />
       <div className="bot-list">
         {props.state === "loading" ? (

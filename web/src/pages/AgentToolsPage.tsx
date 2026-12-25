@@ -2,13 +2,14 @@ import { useEffect, useRef, useState } from "react";
 import { Link } from "react-router";
 import {
   useCheckHarness,
+  useCompanies,
   useConnectHarness,
   useDisconnectHarness,
   useHarnesses,
   useInstallHarness,
 } from "../api/hooks";
 import { useApi } from "../api/provider";
-import { hasHarnesses } from "../api/serverInfo";
+import { hasBotChats, hasHarnesses } from "../api/serverInfo";
 import type { HarnessInfo } from "../api/types";
 import { CopyCommand } from "../components/CopyCommand";
 import { ToolIcon } from "../components/agent/toolIcons";
@@ -25,6 +26,8 @@ export function AgentToolsPage() {
   const { connection, reconnectNow } = useApi();
   const supported = hasHarnesses(connection.server);
   const query = useHarnesses();
+  // With no company yet the first start sent the owner here (`plan/51` §3).
+  const firstStart = useCompanies().data?.length === 0 && hasBotChats(connection.server);
   const offline =
     supported && query.data === undefined && !query.isError && connection.state !== "connected";
 
@@ -83,6 +86,11 @@ export function AgentToolsPage() {
               </Link>
             </p>
           </header>
+          {firstStart ? (
+            <p className="home-note">
+              <Link to="/" className="btn">Back to your first bot</Link>
+            </p>
+          ) : null}
           {body}
         </div>
       </div>
