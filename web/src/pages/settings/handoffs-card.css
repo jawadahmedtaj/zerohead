@@ -1,0 +1,92 @@
+/* Settings, "Agents that ask each other" (plan 51 §5). Tokens only (DESIGN.md). */
+.handoffs-modes {
+  border-top: 1px solid var(--line);
+}
+.handoffs-mode {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 9px 0;
+  border-bottom: 1px solid var(--line);
+  cursor: pointer;
+}
+.handoffs-mode input {
+  flex: none;
+  margin-top: 3px;
+  accent-color: var(--action);
+}
+.handoffs-mode > span {
+  min-width: 0;
+}
+.handoffs-name {
+  display: block;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--text);
+}
+.handoffs-small {
+  display: block;
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.45;
+  color: var(--text-muted);
+  overflow-wrap: anywhere;
+}
+.handoffs-part {
+  padding-top: 12px;
+  border-top: 1px solid var(--line);
+}
+.handoffs-part h3 {
+  margin: 0 0 2px;
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--text);
+}
+.handoffs-part h3:focus {
+  outline: 0;
+}
+.handoffs-part ul {
+  margin: 4px 0 0;
+  padding: 0;
+  list-style: none;
+}
+.handoffs-part li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px 12px;
+  padding: 2px 0;
+  font-size: 14px;
+  color: var(--text);
+}
+.handoffs-part li + li {
+  border-top: 1px solid var(--line);
+}
+.handoffs-part li > span {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.handoffs-part :is(li, .handoffs-pause) > button,
+.handoffs-pause > button {
+  flex: none;
+}
+.handoffs-pause {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 16px;
+}
+.handoffs-pause > div {
+  flex: 1 1 260px;
+  min-width: 0;
+}
+.handoffs-pause > button[aria-disabled="true"] {
+  opacity: 0.5;
+  cursor: default;
+}
+@media (max-width: 599.98px) {
+  .handoffs-mode {
+    min-height: 44px;
+  }
+}

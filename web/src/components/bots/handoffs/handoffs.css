@@ -1,0 +1,270 @@
+/*
+ * Bots that ask each other (plan 51 §5, `plan/51-mockups/bots.html`): the group in the chat, the
+ * question, a step outside, and the work that is opened beside the chat. What they share with the
+ * rest of a conversation is in ../botChat.css. Tokens only, and no inline style, for the hosted
+ * app's policy. A phone is below 600 px.
+ */
+
+/* ---------- Several asked in one reply ---------- */
+
+.handoff-group {
+  width: min(100%, 560px);
+  border: 1px solid var(--line);
+  border-radius: var(--rounded-card);
+}
+.handoff-group-head {
+  margin: 0;
+  padding: 10px 13px 8px;
+  overflow-wrap: anywhere;
+}
+.handoff-group-head b {
+  font-weight: 650;
+}
+.handoff-group-head > span {
+  display: block;
+}
+.handoff-group ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.handoff-group li,
+.handoff-group-note {
+  border-top: 1px solid var(--line);
+}
+.handoff-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px 14px;
+  padding: 8px 13px;
+}
+.chat-small.handoff-group-note {
+  padding: 8px 13px;
+}
+.handoff-error {
+  margin: 4px 0 0;
+  font-size: 13px;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+.chat-card > .handoff-error {
+  margin-top: 8px;
+}
+:is(.chat-line, .handoff-row, .chat-card, .handoff-open) .btn[aria-disabled="true"] {
+  opacity: 0.5;
+  cursor: default;
+}
+.handoff-settled:focus {
+  outline: 0;
+}
+
+/* ---------- The exact words, files and facts ---------- */
+
+.handoff-words {
+  margin-top: 9px;
+}
+.handoff-words > .chat-as-typed {
+  margin: 3px 0 0;
+  padding: 10px 12px;
+  border-radius: var(--rounded-control);
+  background: var(--page);
+}
+.handoff-words > .btn {
+  margin: 2px 0 0 -9px;
+}
+.handoff-files {
+  display: grid;
+  gap: 6px;
+  margin: 9px 0 0;
+  padding: 0;
+  list-style: none;
+}
+.handoff-files > li {
+  min-width: 0;
+}
+/* A file that leads nowhere is only named. */
+.handoff-files div.chat-file {
+  cursor: default;
+}
+.handoff-files div.chat-file:hover {
+  background: none;
+}
+.chat-card > .handoff-warning {
+  margin-top: 9px;
+  color: var(--text-secondary);
+}
+.handoff-facts {
+  margin: 6px 0 0;
+  font-size: 13px;
+  line-height: 1.45;
+}
+.handoff-facts > div {
+  display: grid;
+  grid-template-columns: minmax(5.2em, auto) minmax(0, 1fr);
+  gap: 0 10px;
+}
+.handoff-facts dt {
+  color: var(--text-muted);
+}
+.handoff-facts dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+.handoff-words + .chat-small {
+  margin-top: 6px;
+}
+
+/* ---------- The work, beside the chat ---------- */
+
+.handoff-open {
+  flex: none;
+  width: clamp(320px, 34vw, 480px);
+  min-height: 0;
+  overflow-y: auto;
+  padding: 8px 18px 28px;
+  border-left: 1px solid var(--line);
+  background: var(--page);
+  font-size: 14.5px;
+  line-height: 1.5;
+  color: var(--text);
+  font-variant-numeric: tabular-nums;
+  scroll-padding-block: 6px;
+  scrollbar-width: thin;
+  scrollbar-color: var(--field-line) transparent;
+}
+.handoff-open:focus {
+  outline: 0;
+}
+.handoff-open-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 44px;
+}
+.handoff-open-top > .btn {
+  gap: 7px;
+  min-width: 0;
+  margin-left: -9px;
+}
+.handoff-open-top > .btn > span {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.handoff-open .btn {
+  height: auto;
+  min-height: 34px;
+  max-width: 100%;
+  padding-block: 6px;
+  font-size: 14.5px;
+  font-weight: 400;
+  line-height: 1.35;
+  text-align: left;
+}
+.handoff-open .btn-main {
+  font-weight: 600;
+}
+.handoff-open-body {
+  overflow-wrap: anywhere;
+}
+.handoff-open h2 {
+  margin: 8px 0 8px;
+  font: 500 26px/1.16 var(--font-title);
+  letter-spacing: -0.02em;
+  text-wrap: balance;
+}
+.handoff-open-body > .chat-acts {
+  gap: 8px;
+  margin: 12px 0 0;
+}
+.handoff-open section {
+  margin-top: 24px;
+}
+/* A card inside keeps its own space. */
+.handoff-open section section {
+  margin-top: 0;
+}
+.handoff-open h3 {
+  margin: 0 0 6px;
+  font-size: 14.5px;
+  font-weight: 650;
+}
+/* On the page's own colour the words stand on the raised one, and on a card the other way round. */
+.handoff-open-body > section > .handoff-words {
+  margin-top: 0;
+}
+.handoff-open-body > section > .handoff-words + .handoff-words {
+  margin-top: 10px;
+}
+.handoff-open-body > section > .handoff-words > .chat-as-typed,
+.handoff-result {
+  padding: 12px 14px;
+  border-radius: var(--rounded-card);
+  background: var(--raised);
+}
+.handoff-open section > .chat-small {
+  margin-top: 6px;
+}
+.handoff-open .chat-card {
+  width: 100%;
+}
+.handoff-open .round-fold,
+.handoff-open .story {
+  margin: 0;
+}
+.handoff-above {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.handoff-above > li + li {
+  border-top: 1px solid var(--line);
+}
+.handoff-step {
+  display: block;
+  width: 100%;
+  min-height: 34px;
+  padding: 7px 0;
+  text-align: left;
+}
+:is(a, button).handoff-step {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+  cursor: pointer;
+}
+.handoff-step b {
+  font-weight: 650;
+}
+
+/* ---------- A phone: the whole screen, with Back ---------- */
+
+@media (max-width: 599.98px) {
+  .handoff-open {
+    width: 100%;
+    padding: 8px 16px 28px;
+    border-left: 0;
+  }
+  .handoff-open .handoff-close {
+    display: none;
+  }
+  .handoff-open .btn,
+  .chat-card .btn,
+  .handoff-row .btn,
+  .handoff-step,
+  .handoff-files .chat-file {
+    min-height: 44px;
+  }
+  .handoff-open .btn,
+  .handoff-row .btn {
+    min-width: 44px;
+  }
+  .handoff-step {
+    padding: 11px 0;
+  }
+}
+@media (min-width: 600px) {
+  .handoff-open .handoff-back-arrow {
+    display: none;
+  }
+}
