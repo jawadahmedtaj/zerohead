@@ -8,6 +8,7 @@ mod attachments;
 mod automation;
 pub use automation::{AutomationEdit, Provision, Provisioned};
 mod bot_chats;
+mod chat_parity;
 pub use bot_chats::{
     Bot, BotChat, BotChatEntry, BotChatHit, BotChatPage, BotChatPlace, BotEntryKind, BotEntryRef,
     BotPatch, ChatCursor, ChatSearch, ChatSend, ContextSource, EndedWork, NewThread, Reconciled,
@@ -145,6 +146,7 @@ pub(crate) const MIGRATIONS: &[&str] = &[
     include_str!("../../migrations/company/0047_run_lanes.sql"),
     include_str!("../../migrations/company/0048_chat_summaries.sql"),
     include_str!("../../migrations/company/0049_chat_work.sql"),
+    include_str!("../../migrations/company/0052_chat_parity.sql"),
 ];
 
 pub struct CompanyDb {
@@ -1413,6 +1415,7 @@ pub(super) fn write_agent(conn: &Connection, agent: &Agent) -> Result<()> {
         "UPDATE tasks SET model_override = NULL, effort_override = NULL,
              model_override_set_by = NULL
          WHERE kind = 'chat' AND assignee_agent_id = ?1 AND model_override_set_by IS NOT NULL
+           AND NOT EXISTS (SELECT 1 FROM bot_chats WHERE task_id = tasks.id AND adapter_override IS NOT NULL)
            AND EXISTS (SELECT 1 FROM agents WHERE id = ?1 AND adapter != ?2)",
         params![agent.id.as_str(), enum_str(&agent.adapter)],
     )?;

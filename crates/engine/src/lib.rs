@@ -12,6 +12,7 @@ mod bot_chats;
 pub mod bot_files;
 mod budgets;
 mod chat_context;
+mod chat_options;
 mod chat_work;
 pub use chat_work::{ThreadLine, WorkRequest};
 pub mod fallback;

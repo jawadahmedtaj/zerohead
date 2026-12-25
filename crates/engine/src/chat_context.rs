@@ -66,6 +66,7 @@ the text first. After approval, send it with approval_run.
 
 /// What a run of a conversation says in its prompt besides the agent's own settings.
 pub(crate) struct Conversation<'a> {
+    pub answer_only: bool,
     pub agent: &'a Agent,
     pub read: &'a ChatForRun,
     /// The last run of its start: it answers and starts nothing.
@@ -330,12 +331,16 @@ impl Conversation<'_> {
         } else {
             prompt::TWO_MEMORIES
         };
+        if self.answer_only {
+            prompt.push_str("\nAnswer only. You can read your memory, allowed company memory and files sent with this message. Do not act, change anything or start work.\n");
+        } else {
         prompt::how_to_chat(&mut prompt, whose, more, agent.adapter != AdapterKind::Http);
         if self.connectors {
             prompt.push_str(prompt::CONNECTORS_NOTE);
         }
         if agent.browser_enabled {
             prompt.push_str(prompt::MANAGED_BROWSER_NOTE);
+        }
         }
         match self.memory {
             Some(memory) if kept.memory => prompt::memory_section(&mut prompt, memory),
@@ -352,7 +357,7 @@ impl Conversation<'_> {
             None => {}
         }
         prompt::thread_notes_section(&mut prompt, self.notes);
-        if kept.lists {
+        if kept.lists && !self.answer_only {
             self.lists(&mut prompt);
         }
 
@@ -535,11 +540,9 @@ pub(crate) fn what_was_said(read: &ChatForRun) -> String {
             .collect::<Vec<_>>()
             .join("\n")
     };
-    let mut said = words(&mut read.inputs.iter().rev());
-    if said.is_empty() {
-        let owner = |line: &&ChatLine| line.entry.kind == BotEntryKind::Owner;
-        said = words(&mut read.older.iter().rev().filter(owner).take(1));
-    }
+    let owner = |line: &&ChatLine| line.entry.kind == BotEntryKind::Owner && !line.text.trim().is_empty();
+    let mut said = words(&mut read.inputs.iter().rev().chain(read.older.iter().rev()).filter(owner).take(3));
+    if said.is_empty() { said = words(&mut read.inputs.iter().rev()); }
     truncate_chars(&said, QUERY_CHARS)
 }
 

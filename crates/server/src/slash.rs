@@ -1,7 +1,7 @@
 //! Resolve names against current server-side visibility on every invocation. A dispatch
 //! describes one requested action. It never starts a run or grants a caller new tools.
 mod controls;
-pub(crate) use controls::{ChatCommand, chat_command};
+pub(crate) use controls::{ChatCommand, chat_command, validate_model, is_control};
 
 use std::collections::HashSet;
 use std::path::Path;
@@ -29,6 +29,7 @@ use crate::skills::connector_statuses;
 use crate::standalone_chat::CompactionOutcome;
 
 struct Context {
+    bots: bool,
     surface: SlashSurface,
     company: Option<CompanyId>,
     agent: Option<Agent>,
@@ -82,10 +83,14 @@ impl Context {
         } else {
             None
         };
+        let bots = surface == SlashSurface::Assistants && require_db()?.bot_chats_on()?;
         let mut teams = TeamMemory::default();
         let agent = if let Some(id) = agent_id {
             let db = require_db()?;
-            let agent = db.get_agent(&id)?;
+            let agent = match &task {
+                Some(task) if bots && task.kind == zerohead_core::TaskKind::Chat => state.engine.chat_agent(db,&task.id)?,
+                _ => db.get_agent(&id)?,
+            };
             if agent.archived_at.is_some() || agent.deleted_at.is_some() {
                 return Err(RpcError::not_found("Agent unavailable.").into());
             }
@@ -101,6 +106,7 @@ impl Context {
             .or_else(|| agent.as_ref().map(|a| a.adapter))
             .or(p.adapter);
         Ok(Self {
+            bots,
             surface,
             company,
             agent,
@@ -127,7 +133,7 @@ impl Context {
                 .chars()
                 .any(|c| c.is_whitespace() || c.is_control())
             && (meta.surfaces.is_empty()
-                || meta.surfaces.iter().any(|s| s == "all" || s == &surface))
+                || meta.surfaces.iter().any(|s| s == "all" || s == &surface || (self.bots && s == "chat")))
             && self.teams.reaches(&meta.path)
             && (meta.applies_to.is_all()
                 || self

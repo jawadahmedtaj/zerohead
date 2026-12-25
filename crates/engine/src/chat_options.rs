@@ -1,0 +1,64 @@
+//! Use the chosen tool for one conversation, including its summaries and fallbacks.
+use zerohead_core::{AdapterKind, Agent, BotChatsOptionsParams, Task, TaskId, TaskKind, enum_str};
+use zerohead_runner::{RunPolicy, policy_support};
+use zerohead_store::CompanyDb;
+
+use crate::{Engine, EngineError, Result};
+
+/// Never carry a command, environment or model from one adapter to another.
+fn select(agent: &mut Agent, adapter: AdapterKind) {
+    if agent.adapter != adapter {
+        agent.adapter = adapter;
+        agent.adapter_config = serde_json::json!({});
+    }
+}
+
+pub(crate) fn for_task(db: &CompanyDb, mut agent: Agent, task: Option<&Task>) -> Result<Agent> {
+    if let Some(task) = task.filter(|t| t.kind == TaskKind::Chat)
+        && db.bot_chats_on()? && let Some(tool) = db.bot_chat(&task.id)?.adapter_override {
+        select(&mut agent, tool);
+    }
+    Ok(agent)
+}
+
+impl Engine {
+    pub fn chat_agent(&self, db: &CompanyDb, chat: &TaskId) -> Result<Agent> {
+        let view = db.bot_chat(chat)?;
+        let mut agent = db.get_agent(&view.agent_id)?;
+        if let Some(tool) = view.adapter_override { select(&mut agent,tool); }
+        Ok(agent)
+    }
+
+    fn supports_selection(&self, adapter: AdapterKind, task: &Task) -> Result<bool> {
+        let models = self.inner.store.model_catalog(&enum_str(&adapter))?
+            .map_or_else(||zerohead_runner::models::fallback_catalog(adapter).models, |c|c.models);
+        let found = models.iter().find(|m|task.model_override.as_ref().map_or(m.is_default, |id|m.id == *id || m.resolved_id.as_ref() == Some(id)));
+        Ok(found.is_some_and(|m| task.effort_override.as_ref().is_none_or(|level| m.effort_levels.iter().any(|e|enum_str(e) == *level))))
+    }
+
+    pub fn set_chat_options(&self, p: &BotChatsOptionsParams) -> Result<bool> {
+        let db = self.inner.store.company(&p.company_id)?;
+        let before = db.bot_chat(&p.task_id)?;
+        let agent = db.get_working_agent(&before.agent_id)?;
+        let task = db.get_task(&p.task_id)?;
+        let adapter = p.adapter_override.unwrap_or(before.adapter_override);
+        let tool = adapter.unwrap_or(agent.adapter);
+        let answer = p.answer_only.unwrap_or(before.answer_only);
+        if !zerohead_runner::harness::is_harness(tool) {
+            return Err(EngineError::Invalid("Choose a connected agent tool.".into()));
+        }
+        if p.adapter_override.is_some() && let Some(words) = self.harness_block(tool)? {
+            return Err(EngineError::Conflict(words));
+        }
+        if answer && policy_support(tool, RunPolicy::AnswerOnly).is_err() {
+            return Err(EngineError::Invalid("Choose another tool for Answer only.".into()));
+        }
+        let changed = tool != before.adapter_override.unwrap_or(agent.adapter);
+        let clear = changed && (task.model_override.is_some() || task.effort_override.is_some())
+            && !self.supports_selection(tool, &task)?;
+        db.change_chat_options(&before,&task,agent.adapter,adapter,answer,clear)?;
+        self.announce_chat(&p.company_id, &db.bot_chat(&p.task_id)?);
+        self.inner.wake_scheduler.notify_one();
+        Ok(clear || (changed && task.model_override.is_none() && agent.adapter_config["model"].is_string()))
+    }
+}

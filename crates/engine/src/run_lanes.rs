@@ -296,6 +296,7 @@ impl Engine {
         let until = self.below_limit_at(&db, &agent, used, now)?;
         agent.limited_until = automatic.then(|| until.unwrap_or(i64::MAX));
         let task = db.get_task(task_id)?;
+        let agent = crate::chat_options::for_task(&db,agent,Some(&task))?;
         let check = self.check_start(company_id, &db, &agent, Some(&task), &wakeup, &input, now)?;
         Ok(Some(match check {
             // Nobody waits an hour for the summary a thread starts from. The next pass leaves it

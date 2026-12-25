@@ -401,8 +401,8 @@ fn summary_from_row(row: &Row<'_>) -> rusqlite::Result<BotSummary> {
     })
 }
 
-const WORDS: &str = "coalesce(e.text, m.body, r.result_text, s.text)";
-const WORDS_FROM: &str = "bot_chat_entries e
+pub(super) const WORDS: &str = "coalesce(e.text, m.body, r.result_text, s.text)";
+pub(super) const WORDS_FROM: &str = "bot_chat_entries e
     LEFT JOIN task_comments m ON e.ref_type = 'comment' AND m.id = e.ref_id
     LEFT JOIN runs r ON e.ref_type = 'run' AND r.id = e.ref_id
     LEFT JOIN chat_summaries s ON e.ref_type = 'summary' AND s.id = CAST(e.ref_id AS INTEGER)";

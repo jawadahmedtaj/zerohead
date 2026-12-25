@@ -136,6 +136,8 @@ pub struct BotChatPlace {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BotChat {
+    pub adapter_override: Option<zerohead_core::AdapterKind>,
+    pub answer_only: bool,
     pub task_id: TaskId,
     pub agent_id: AgentId,
     pub is_main: bool,
@@ -348,6 +350,9 @@ pub struct Reconciled {
 pub(super) fn chat_from_row(row: &Row<'_>) -> rusqlite::Result<BotChat> {
     let source: Option<TaskId> = get_opt_id(row, "source_chat_id")?;
     Ok(BotChat {
+        adapter_override: row.get::<_, Option<String>>("adapter_override")?.map(|name|
+            zerohead_core::parse_enum(&name).ok_or_else(|| crate::db::bad_value("adapter_override", &name))).transpose()?,
+        answer_only: row.get("answer_only")?,
         task_id: get_id(row, "task_id")?,
         agent_id: get_id(row, "agent_id")?,
         is_main: row.get("is_main")?,
@@ -1828,7 +1833,7 @@ impl CompanyDb {
         self.chat_tx(|tx, now| {
             let view = chat_in(tx, chat)?;
             let agent = super::get_working_agent_in(tx, &view.agent_id)?;
-            if agent.adapter != checked_for {
+            if view.adapter_override.unwrap_or(agent.adapter) != checked_for {
                 return Err(StoreError::Conflict(format!(
                     "{} was moved to another tool. Choose again.",
                     agent.name

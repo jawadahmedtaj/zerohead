@@ -467,7 +467,7 @@ impl Engine {
         effort: Option<&str>,
     ) -> Result<()> {
         let db = self.inner.store.company(company_id)?;
-        let agent = db.get_working_agent(&db.bot_chat(chat)?.agent_id)?;
+        let agent = self.chat_agent(&db,chat)?;
         let (model, effort) = crate::tasks::normalize_overrides(model, effort)?;
         self.validate_overrides(TaskKind::Work, Some(&agent), &model, &effort)?;
         let task = db.set_chat_model(chat, model.as_deref(), effort.as_deref(), agent.adapter)?;
@@ -479,7 +479,7 @@ impl Engine {
     pub fn chat_model(&self, company_id: &CompanyId, chat: &TaskId) -> Result<BotChatModel> {
         let db = self.inner.store.company(company_id)?;
         let task = db.get_task(chat)?;
-        let agent = db.get_agent(&db.bot_chat(chat)?.agent_id)?;
+        let agent = self.chat_agent(&db,chat)?;
         let (config, _) = crate::fallback::overlay_task_overrides(&agent, Some(&task));
         let text = |name: &str| {
             let value = config.get(name)?.as_str()?.trim();

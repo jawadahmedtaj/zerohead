@@ -367,8 +367,8 @@ fn conversation(
         })
     };
     Ok(BotConversation {
-        adapter_override: None,
-        answer_only: false,
+        adapter_override: chat.adapter_override,
+        answer_only: chat.answer_only,
         state: state_of(&view, wait.as_ref()),
         wait,
         reply: match &view.reply {
@@ -736,6 +736,9 @@ pub(crate) fn say(state: &AppState, said: Said<'_>) -> Outcome<SentToChat> {
             }
         });
     }
+    if !said.uploads.is_empty() && said.body.trim_start().starts_with('/') && crate::slash::is_control(said.body) {
+        return Err(RpcError::invalid("Send files separately from commands.").into());
+    }
     let invocation = match resolve_comment_slash(
         state,
         SlashSurface::Assistants,
@@ -755,7 +758,7 @@ pub(crate) fn say(state: &AppState, said: Said<'_>) -> Outcome<SentToChat> {
             return Ok(state.engine.answer_chat_command(company, &send, &notice)?);
         }
     };
-    let agent = db.get_agent(&chat.agent_id)?;
+    let agent = state.engine.chat_agent(&db,said.chat)?;
     if let Some(problem) = state.engine.too_long_for(&agent, said.body) {
         return Err(RpcError::invalid(problem).into());
     }
@@ -1017,6 +1020,10 @@ pub(crate) fn set_start(state: &AppState, p: BotChatsSetStartParams) -> Outcome<
 
 pub(crate) fn set_model(state: &AppState, p: BotChatsSetModelParams) -> Outcome<BotChatResult> {
     let db = ready(state, &p.company_id)?;
+    if let Some(adapter) = db.bot_chat(&p.task_id)?.adapter_override {
+        let config = serde_json::json!({"model":p.model,"effort":p.effort});
+        crate::slash::validate_model(state, adapter, &config, "model")?;
+    }
     state.engine.set_chat_model(
         &p.company_id,
         &p.task_id,
@@ -1214,4 +1221,19 @@ pub(crate) fn update_thread(
         _ => {}
     }
     Ok(task)
+}
+
+pub(crate) fn options(state: &AppState, p: zerohead_core::BotChatsOptionsParams) -> Outcome<zerohead_core::BotChatsOptionsResult> {
+    let db = ready(state, &p.company_id)?;
+    let model_cleared = state.engine.set_chat_options(&p)?;
+    Ok(zerohead_core::BotChatsOptionsResult {
+        chat: conversation(state, &db, &p.company_id, &p.task_id)?, model_cleared,
+    })
+}
+
+pub(crate) fn make_task(state: &AppState, p: zerohead_core::BotChatsMakeTaskParams) -> Outcome<zerohead_core::rpc::TaskResult> {
+    let db = ready(state, &p.company_id)?;
+    let (task,created) = db.make_chat_task(&p.task_id,p.seq,&p.key)?;
+    if created { state.engine.publish(&p.company_id,Event::TaskCreated{task:task.clone()}); }
+    Ok(zerohead_core::rpc::TaskResult{task})
 }

@@ -414,7 +414,9 @@ impl CompanyDb {
              LEFT JOIN bot_chat_entries e ON e.chat_task_id = c.task_id
                  AND e.ref_type = 'comment' AND e.ref_id = a.comment_id
              LEFT JOIN runs r ON r.id = a.run_id
-             WHERE own.id = ?1 AND CASE
+             WHERE own.id = ?1 AND (NOT own.answer_only OR EXISTS (
+                 SELECT 1 FROM bot_chat_run_inputs i WHERE i.run_id = own.id
+                    AND i.chat_task_id = c.task_id AND i.seq = e.seq)) AND CASE
                  WHEN a.comment_id IS NOT NULL THEN e.generation = c.generation
                      AND e.seq <= coalesce(own.chat_through_seq, c.last_seq)
                  WHEN a.run_id IS NOT NULL

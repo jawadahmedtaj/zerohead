@@ -304,6 +304,11 @@ impl StandaloneChatRuntime {
     }
 }
 
+/// X1 switches off new turns and edits here, keeping old conversations readable.
+pub(crate) fn accepts_messages() -> bool {
+    true
+}
+
 /// Dispatches a `standalone_chat.*` RPC method. Allowed on both local and remote Connect sessions.
 pub(crate) async fn dispatch(
     state: &AppState,
@@ -311,6 +316,9 @@ pub(crate) async fn dispatch(
     raw: Value,
     remote: bool,
 ) -> Outcome<Value> {
+    if !accepts_messages() && matches!(method, "standalone_chat.create" | "standalone_chat.update" | "standalone_chat.send" | "standalone_chat.resolve_ui_block") {
+        return Err(RpcError::conflict("Continue this conversation with a bot in Chats.").into());
+    }
     match method {
         "standalone_chat.ui_blocks" => {
             let p: zerohead_core::StandaloneChatUiBlocksParams = rpc::params(raw)?;

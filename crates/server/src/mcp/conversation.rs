@@ -117,6 +117,7 @@ pub(super) struct Offer {
     /// Why it gets none at all.
     pub nothing: Option<&'static str>,
     pub chat_search: bool,
+    pub answer_only: bool,
     talk: Talk,
 }
 
@@ -139,6 +140,7 @@ impl Offer {
             return Self {
                 nothing,
                 chat_search: false,
+                answer_only: false,
                 talk: Talk::None,
             };
         }
@@ -147,14 +149,18 @@ impl Offer {
             context.company_id.clone(),
             context.run_id.clone(),
         );
-        let chat = tokio::task::spawn_blocking(move || store.company(&company)?.chat_of_run(&run));
-        let chat = match chat.await {
-            Ok(Ok(Some(chat))) if chat.own => Some(chat),
-            _ => None,
+        let read = tokio::task::spawn_blocking(move || -> zerohead_store::Result<_> {
+            let db = store.company(&company)?;
+            Ok((db.answer_only(&run)?, db.chat_of_run(&run)?))
+        }).await;
+        let Ok(Ok((answer_only,chat))) = read else {
+            return Self {nothing: Some("Could not check this run's permissions."), chat_search:false,answer_only:false,talk:Talk::None};
         };
+        let chat = chat.filter(|c| c.own);
         let talks = context.cause.purpose == "chat";
         Self {
             nothing,
+            answer_only,
             chat_search: chat.is_some(),
             talk: match chat {
                 Some(chat) if talks && chat.thread => Talk::Thread,
@@ -174,6 +180,9 @@ impl Offer {
     }
 
     pub fn has(&self, tool: &str) -> bool {
+        if self.answer_only {
+            return matches!(tool, "memory_read" | "memory_list" | "memory_search" | "people_resolve");
+        }
         self.nothing.is_none()
             && if tool == CHAT_SEARCH.name {
                 self.chat_search

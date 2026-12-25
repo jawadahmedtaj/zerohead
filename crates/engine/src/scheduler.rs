@@ -588,6 +588,7 @@ impl Engine {
             let Some(slot) = self.slot(input.for_owner()) else {
                 continue;
             };
+            let agent = crate::chat_options::for_task(db,agent,task.as_ref())?;
             let check =
                 self.check_start(company_id, db, &agent, task.as_ref(), &wakeup, &input, now);
             if let Some(kind) = input.summary
@@ -670,7 +671,9 @@ impl Engine {
                 if faults.contains_key(company_id) {
                     return Ok(());
                 }
-                if last_run {
+                if let Some(chat) = task.as_ref().filter(|t| chats_on && t.kind == zerohead_core::TaskKind::Chat) {
+                    db.admit_chat(&wakeup, &target_info, &admission,last_run,agent.adapter,chat)?
+                } else if last_run {
                     db.admit_final_answer(&wakeup, &target_info, &admission)?
                 } else {
                     db.admit_run(&wakeup, &target_info, &admission)?
@@ -1039,7 +1042,8 @@ impl Engine {
                 })
         });
         if let (Some(talk), Some(brief)) = (&talk, &brief) {
-            let main = talk.chat.is_main;
+            let answer_only = db.answer_only(run_id)?;
+            let main = talk.chat.is_main && !answer_only;
             let (threads, work) = if main {
                 (
                     self.threads_for_prompt(company_id, db, talk)?,
@@ -1061,6 +1065,7 @@ impl Engine {
                 Vec::new()
             };
             let prompt = chat_context::Conversation {
+                answer_only,
                 agent,
                 read: talk,
                 last_run: context.cause.final_answer,
@@ -1093,7 +1098,7 @@ impl Engine {
                 sandbox_project: project,
                 disable_slash_commands,
                 invoked_skill_ref,
-                policy: RunPolicy::Normal,
+                policy: if answer_only {RunPolicy::AnswerOnly} else {RunPolicy::Normal},
             });
         }
         // The teams it is the agent above of (`plan/22`), so it knows whom it may move. Read
@@ -1874,16 +1879,14 @@ impl Engine {
                 // available right now (`plan/32` §2).
                 if !had_successful_tool
                     && let Ok(agent) = db.get_agent(&context.agent_id)
+                    && let Ok(task) = context.task_id.as_ref().map(|id| db.get_task(id)).transpose()
+                    && let Ok(agent) = crate::chat_options::for_task(db,agent,task.as_ref())
                     && let Ok(attempted) = db.wakeup_attempted_for_run(&context.run_id)
                     && matches!(
                         self.resolve_target(
                             db,
                             &agent,
-                            context
-                                .task_id
-                                .as_ref()
-                                .and_then(|id| db.get_task(id).ok())
-                                .as_ref(),
+                            task.as_ref(),
                             &attempted,
                             clock,
                         ),
