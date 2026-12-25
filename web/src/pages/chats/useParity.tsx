@@ -74,15 +74,16 @@ export function useParity(props: ParityProps) {
     // On a phone its button is not shown, and the focus goes to the menu it was opened from.
     else if (phone) setTimeout(() => document.querySelector<HTMLElement>('.chat-top [aria-haspopup="menu"]')?.focus());
   }
-  // The button is off while a choice is saved, and a button that is off loses the focus.
-  const wasSaving = useRef(false);
+  // A model without levels takes the button of the level away, and the focus that went back to it.
+  const saved = useRef(false);
   useEffect(() => {
-    if (wasSaving.current && !tool.saving && document.activeElement === document.body) {
+    if (tool.saving) saved.current = true;
+    else if (saved.current && !picking && document.activeElement === document.body) {
+      saved.current = false;
       const row = phone ? '[aria-haspopup="menu"]' : ".ems-split-left";
       document.querySelector<HTMLElement>(`.chat-top ${row}`)?.focus({ preventScroll: true });
     }
-    wasSaving.current = tool.saving;
-  }, [tool.saving, phone]);
+  }, [tool.saving, model, picking, phone]);
   const mineTool = !chat?.adapter_override || chat.adapter_override === agent?.adapter;
   const picker: ReactNode =
     canChange && chat && tool.tool ? (
@@ -96,12 +97,11 @@ export function useParity(props: ParityProps) {
         valueOpenRouter={model.openrouter}
         defaultOption={resolveModelOption(model.id, model.models)?.option}
         triggerLabel={model.name}
-        effort={chat.model.effort_from === "chat" ? model.level : ""}
+        effort={tool.level ?? (chat.model.effort_from === "chat" ? model.level : "")}
         effortDefaultLabel={chat.model.effort_from === "chat" ? undefined : model.effort}
         inheritedEffort={mineTool ? own.level : ""}
         showEffortPane
         enableFavoriteShortcuts
-        disabled={tool.saving}
         open={picking}
         onOpenChange={pick}
         onSelect={(selection) => void act(() => tool.choose(selection), "It could not be saved.")}

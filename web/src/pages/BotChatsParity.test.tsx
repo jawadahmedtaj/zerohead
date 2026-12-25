@@ -155,6 +155,38 @@ describe("tool, model and thinking level", () => {
     expect(fake.of("chat-ada").conversation.adapter_override).toBeUndefined();
   });
 
+  it("stays open while a level is saved, and keeps the last one of several quick steps", async () => {
+    const waiting: (() => void)[] = [];
+    const { sockets } = await open("/chats/agent-1", {
+      handlers: {
+        "bot_chats.set_model": (params) => {
+          const answer = fake.answer("bot_chats.set_model", params);
+          const id = sockets[0]!.sent.at(-1)!.id;
+          waiting.push(() => sockets[0]!.replyOk(id, answer));
+          return NEVER_ANSWERED;
+        },
+      },
+    });
+    const level = () => within(document.querySelector<HTMLElement>(".chat-top")!).getByRole("button", { name: /^Reasoning effort: / });
+    await userEvent.click(level());
+    const sheet = await screen.findByRole("dialog", { name: "Reasoning effort" });
+    await userEvent.click(within(sheet).getByRole("button", { name: "Low" }));
+    expect(level()).toHaveAccessibleName("Reasoning effort: Low");
+    await userEvent.click(within(sheet).getByRole("button", { name: "Medium" }));
+    await userEvent.click(within(sheet).getByRole("button", { name: "High" }));
+    expect(level()).toHaveAccessibleName("Reasoning effort: High");
+    expect(sheet).toBeInTheDocument();
+    expect(asked("set_model")).toHaveLength(1);
+    await act(async () => waiting[0]!());
+    await waitFor(() => expect(waiting).toHaveLength(2));
+    await act(async () => waiting[1]!());
+    expect(asked("set_model").map((params) => params.effort)).toEqual(["low", "high"]);
+    expect(level()).toHaveAccessibleName("Reasoning effort: High");
+    expect(screen.getByRole("dialog", { name: "Reasoning effort" })).toBe(sheet);
+    await userEvent.keyboard("{Escape}");
+    expect(level()).toHaveFocus();
+  });
+
   it("says that the model from before went with the old tool", async () => {
     fake.change("chat-ada", { model: { model: "opus", model_from: "chat", effort_from: "bot" } });
     await open();
