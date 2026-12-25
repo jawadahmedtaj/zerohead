@@ -449,6 +449,13 @@ async fn expired_wrong_and_malformed_pairing_requests_are_refused() {
 async fn the_first_request_must_be_auth_login() {
     let server = TestServer::start().await;
     let token = server.pair("Laptop").await;
+    // The slow part first: a socket has ten seconds to log in.
+    let mut other = server.client().await;
+    let company =
+        other.ok("companies.create", json!({"name": "Acme"})).await["company"]["id"].clone();
+    other
+        .ok("events.subscribe", json!({"company_id": company}))
+        .await;
     let mut client = server.connect().await;
 
     for method in [
@@ -475,8 +482,9 @@ async fn the_first_request_must_be_auth_login() {
     );
 
     // Nothing is pushed to a socket that has not logged in.
-    let mut other = server.client().await;
-    other.ok("companies.create", json!({"name": "Acme"})).await;
+    let rename = json!({"company_id": company, "name": "Apex"});
+    other.ok("companies.update", rename).await;
+    other.event_named("company.updated").await;
     assert!(client.no_event_within(Duration::from_millis(200)).await);
 
     client.ok("auth.login", json!({"token": token})).await;
