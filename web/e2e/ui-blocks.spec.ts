@@ -689,7 +689,7 @@ for (const design of ["classic", "alpine"] as const) {
           await expect(chatChecklist).toContainText("2 / 2");
           await cspCheck.assertNoCspViolations("standalone-chat");
 
-          // 4. Assistants deep link (/assistants): EntitySnapshot & MetricTable under assistant run.
+          // 4. A bot's chat, through its old address: EntitySnapshot & MetricTable under its reply.
           const createdThread = await rpc<{ thread: { id: string } }>(
             page,
             "assistants.create_thread",

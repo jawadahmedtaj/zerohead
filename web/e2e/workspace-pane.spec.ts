@@ -655,19 +655,15 @@ test("Workspace pane scrolling stays isolated across shell routes", async ({ pag
             expect(await scrollTop(inboxPane), "Inbox with fitting content should stay still on wheel").toBe(inboxTop);
             await assertStationaryFrame(page, "Inbox");
 
+            // Assistants became Chats, a view of its own with a list that scrolls by itself.
             await page.goto(`${server.baseUrl}/assistants`);
-            await expect(page.locator(".assistants-rail-label").first()).toHaveText("Assistants");
-            const rail = page.locator(".assistants-rail");
-            const stream = page.locator(".assistants-stream");
-            if ((await rail.count()) > 0) {
-              await expect(rail).toContainText("Maya", { timeout: 12_000 });
-              const railMax = await rail.evaluate((el) => Math.max(0, el.scrollHeight - el.clientHeight));
-              expect(railMax, "Assistants rail should overflow with seeded threads").toBeGreaterThan(0);
-              const streamBefore = await scrollTop(stream);
-              await wheelToBottom(rail);
-              await page.waitForTimeout(80);
-              expect(await scrollTop(stream), "Assistants rail wheel should not move stream").toBe(streamBefore);
-            }
+            await expect(page).toHaveURL(/\/chats$/);
+            const rail = page.getByRole("navigation", { name: "Chats" });
+            await expect(rail.getByRole("link", { name: /^Maya/ })).toBeVisible({ timeout: 12_000 });
+            await rail.hover();
+            await page.mouse.wheel(0, 600);
+            await page.waitForTimeout(80);
+            expect(await page.evaluate(() => window.scrollY), "Chats itself does not scroll").toBe(0);
 
             await page.goto(`${server.baseUrl}/agents`);
             await expect(page).toHaveURL(/\/agents$/);

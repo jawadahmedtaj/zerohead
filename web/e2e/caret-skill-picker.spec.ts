@@ -6,7 +6,7 @@ import { startZeroheadServer } from "./server";
 type Call = { method: string; params: Record<string, unknown> };
 
 /** Every write the page itself sends, apart from the calls the test makes to set things up. */
-const WRITES = ["slash.execute", "standalone_chat.send", "assistants.send_message", "tasks.comment", "tasks.create"];
+const WRITES = ["slash.execute", "standalone_chat.send", "bot_chats.send", "tasks.comment", "tasks.create"];
 
 async function draft(input: Locator) {
   return input.evaluate((el: HTMLTextAreaElement) =>
@@ -67,8 +67,8 @@ test("picks skills at the caret on every message box", async ({ page }) => {
 
     const surfaces = [
       { name: "Chat", path: `/chat/${chat.id}`, label: "Chat message", write: "standalone_chat.send", body: "content" },
-      { name: "Assistants", path: `/assistants/${agent.id}/${thread.id}`, label: "Message Sol",
-        write: "assistants.send_message", body: "body" },
+      { name: "Chats", path: `/chats/${agent.id}/${thread.id}`, label: /^(Message Sol|Write in this thread)/,
+        write: "bot_chats.send", body: "body" },
       { name: "New task", path: "/", label: "New task", write: "tasks.create", body: "title" },
       { name: "Task reply", path: `/tasks/${task.id}`, label: "Write a comment on this task",
         write: "tasks.comment", body: "body" },
@@ -120,11 +120,11 @@ test("picks skills at the caret on every message box", async ({ page }) => {
               expect(edited).toBe("/weekly-digest Look back\nSummarize the weekend");
               const sent = await send(input, surface);
               expect(sent).toEqual([
-                ...(surface.name === "New task" ? [] : [{ method: "slash.execute", text: edited }]),
+                ...(["New task", "Chats"].includes(surface.name) ? [] : [{ method: "slash.execute", text: edited }]),
                 { method: surface.write, text: edited },
               ]);
 
-              // Home sends the task itself, and the computer resolves the skill as it writes it.
+              // Home and Chats send the text itself, and the computer resolves the skill as it writes it.
               const stored = async (title: string) => {
                 const { tasks } = await rpc<{ tasks: { title: string; invocation?: unknown }[] }>(
                   page, "tasks.list", { company_id });

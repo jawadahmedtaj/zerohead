@@ -174,13 +174,20 @@ for (const vp of VIEWPORTS) {
       await expect(dialog.getByRole("button", { name: "Done" })).toBeVisible();
       await shoot(page, vp, "onboard-meet");
 
-      // Open Bo goes to Bo's chat, where its introduction happens, and from there to its page.
-      await dialog.getByRole("button", { name: "Open Bo" }).click();
+      // On a phone the panel with the way to Workspace is behind a button.
+      const toItsPage = async (name: string) => {
+        const link = page.getByRole("link", { name: "Open in Workspace" });
+        if (vp.isPhone) await page.getByRole("button", { name: `${name}’s work and files` }).click();
+        await link.click();
+      };
+
+      // Talk to Bo goes to Bo's chat, where its introduction happens, and from there to its page.
+      await dialog.getByRole("button", { name: "Talk to Bo" }).click();
       await expect(dialog).toBeHidden();
-      await expect(page).toHaveURL(/\/assistants\//);
+      await expect(page).toHaveURL(/\/chats\//);
       await expect(page.getByRole("main").getByRole("heading", { level: 1, name: "Bo" })).toBeVisible({ timeout: 30_000 });
       await expect(page.getByRole("main").getByText("What Bo did").first()).toBeVisible({ timeout: 30_000 });
-      await page.getByRole("main").getByRole("link", { name: "Settings" }).click();
+      await toItsPage("Bo");
 
       // Wait for the introduction run to write Bo's instructions.
       const instructionsSection = page.getByTestId("agent-instructions");
@@ -213,9 +220,9 @@ for (const vp of VIEWPORTS) {
       await expect(
         own.getByText("It starts by reading its own memory and writing its own instructions."),
       ).toBeVisible();
-      await own.getByRole("button", { name: "Open Cy" }).click();
+      await own.getByRole("button", { name: "Talk to Cy" }).click();
       await expect(own).toBeHidden();
-      await page.getByRole("main").getByRole("link", { name: "Settings" }).click();
+      await toItsPage("Cy");
       await expect(page.getByTestId("agent-instructions")).toContainText(/Written by Cy on /, {
         timeout: 30_000,
       });
@@ -436,7 +443,7 @@ test("records a short desktop video of the full-screen New agent flow", async ({
     await expect(dialog.getByRole("heading", { name: "Meet Bo" })).toBeVisible();
     await page.waitForTimeout(1400);
 
-    await dialog.getByRole("button", { name: "Open Bo" }).click();
+    await dialog.getByRole("button", { name: "Talk to Bo" }).click();
     await expect(dialog).toBeHidden();
     await page.waitForTimeout(450);
 
