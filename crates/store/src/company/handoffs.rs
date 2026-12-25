@@ -378,58 +378,64 @@ fn asking(conn: &Connection, run: &RunId) -> Result<Asking> {
             "This conversation was started fresh or ended, so nothing new starts from it.".into(),
         )
     };
-    let (agent, task, root, purpose, generation, going, last): (
-        AgentId,
-        Option<TaskId>,
-        Option<String>,
-        Option<String>,
-        Option<i64>,
-        bool,
-        bool,
-    ) = conn
+    struct Facts {
+        agent: AgentId,
+        task: Option<TaskId>,
+        root: Option<String>,
+        generation: Option<i64>,
+        talks: bool,
+        going: bool,
+        last: bool,
+    }
+    let facts = conn
         .query_row(
-            "SELECT agent_id, task_id, root_id, purpose, origin_chat_generation,
-                 status IN ('queued', 'running') AS going, final_answer FROM runs WHERE id = ?1",
+            "SELECT agent_id, task_id, root_id, origin_chat_generation, final_answer,
+                 status IN ('queued', 'running') AS going, purpose IS 'chat' AS talks
+             FROM runs WHERE id = ?1",
             [run.as_str()],
             |row| {
-                Ok((
-                    get_id(row, "agent_id")?,
-                    get_opt_id(row, "task_id")?,
-                    row.get("root_id")?,
-                    row.get("purpose")?,
-                    row.get("origin_chat_generation")?,
-                    row.get("going")?,
-                    row.get("final_answer")?,
-                ))
+                Ok(Facts {
+                    agent: get_id(row, "agent_id")?,
+                    task: get_opt_id(row, "task_id")?,
+                    root: row.get("root_id")?,
+                    generation: row.get("origin_chat_generation")?,
+                    talks: row.get("talks")?,
+                    going: row.get("going")?,
+                    last: row.get("final_answer")?,
+                })
             },
         )
         .optional()?
         .ok_or_else(|| StoreError::NotFound(format!("run {run}")))?;
-    if last {
+    if facts.last {
         return Err(StoreError::Conflict(
             "A final answer cannot start work.".into(),
         ));
     }
-    let root = root.ok_or_else(|| {
+    let root = facts.root.ok_or_else(|| {
         StoreError::Conflict("What started this run is unknown, so it starts nothing.".into())
     })?;
-    let chat = match &task {
-        Some(task) if purpose.as_deref() == Some("chat") => chat_opt(conn, task)?,
+    let chat = match &facts.task {
+        Some(task) if facts.talks => chat_opt(conn, task)?,
         _ => None,
     };
     let chat = chat
-        .filter(|chat| chat.agent_id == agent)
+        .filter(|chat| chat.agent_id == facts.agent)
         .ok_or_else(|| StoreError::Invalid("This works only in a chat with the owner.".into()))?;
     if !super::run_lanes::chats_on(conn)?
-        || !going
+        || !facts.going
         || chat.archived_at.is_some()
         || chat.deleted_at.is_some()
-        || generation != Some(chat.generation)
+        || facts.generation != Some(chat.generation)
         || bot_chats::was_ended(conn, run)?
     {
         return Err(gone());
     }
-    Ok(Asking { chat, agent, root })
+    Ok(Asking {
+        chat,
+        agent: facts.agent,
+        root,
+    })
 }
 
 fn checked<'a>(work: &NewWork<'a>, title_chars: usize) -> Result<(&'a str, &'a str)> {
