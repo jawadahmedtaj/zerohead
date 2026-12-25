@@ -496,7 +496,13 @@ fn render_main(
     palette: &Palette,
 ) {
     let pad_x = if area.width >= 60 { 2 } else { 1 };
-    let max_w = area.width.saturating_sub(pad_x * 2).min(MAX_MAIN_COLUMN);
+    // Chats keeps the list beside the conversation when there is room for both.
+    let most = if app.screen == Screen::Chats {
+        u16::MAX
+    } else {
+        MAX_MAIN_COLUMN
+    };
+    let max_w = area.width.saturating_sub(pad_x * 2).min(most);
     let inner = Rect::new(
         area.x + pad_x,
         area.y.saturating_add(1),
@@ -554,6 +560,10 @@ fn render_main(
     }
     if app.screen == Screen::Assistants {
         crate::assistants::render(frame, inner, app, now_ms, palette);
+        return;
+    }
+    if app.screen == Screen::Chats {
+        crate::chats::render(frame, inner, app, now_ms, palette);
         return;
     }
     if app.screen == Screen::StandaloneChat {
@@ -1581,6 +1591,8 @@ fn render_keybar(
         } else {
             format!("{}  q Quit", crate::assistants::keybar(app))
         }
+    } else if app.screen == Screen::Chats {
+        crate::chats::keybar(app)
     } else if app.screen == Screen::StandaloneChat {
         if app.standalone_chat.is_capturing_text() {
             crate::standalone_chat::keybar(app).to_owned()

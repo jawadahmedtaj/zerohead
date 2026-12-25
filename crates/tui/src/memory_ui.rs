@@ -1060,7 +1060,7 @@ pub fn editor_rows(text: &str, cursor: usize, width: usize) -> EditorRows {
 }
 
 /// One row of the editor, with the cursor drawn as a reversed cell.
-fn cursor_line(row: &str, col: Option<usize>, style: Style) -> Line<'static> {
+pub(crate) fn cursor_line(row: &str, col: Option<usize>, style: Style) -> Line<'static> {
     let Some(col) = col else {
         return Line::from(Span::styled(row.to_owned(), style));
     };

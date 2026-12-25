@@ -41,7 +41,7 @@ The server requires the first message on `/ws` to be `auth.login {token}` within
 | Key | Action |
 |---|---|
 | `1` / `2` / `3` / `4` | Switch to **Home**, **Tasks**, **Team**, **Memory** |
-| `m` | Open/close **More** menu (`5` Runs, `6` Projects, `7` Spending, `8` Connectors, `9` Activity, `0` Approvals, `,` Settings) |
+| `m` | Open/close **More** menu (`5` Runs, `6` Projects, `7` Spending, `8` Connectors, `9` Activity, `0` Approvals, `,` Settings, and from API level 73 `A` **Chats**) |
 | `c` | Switch company (when more than one company exists) |
 | `C` | Switch computer (a menu: This computer, each remembered one, Add a computer…, Manage computers). Hidden below API level 7 and while no computer is remembered. On First company, `Esc` opens it |
 | `j` / `k` or `↑` / `↓` | Scroll / move selection |
@@ -65,6 +65,7 @@ The server requires the first message on `/ws` to be `auth.login {token}` within
 | `MemoryPagesPage`, `MemoryPageViewPage`, `MemoryNewPage`, `MemorySearchPage`, `MemoryChangesPage`, `MemoryProposalsPage` | **Memory** (`4`) with sub-views (`p` Pages, `/` Search, `h` History/Changes, `v` Proposals) | Read Markdown, `n` new page / `e` edit (`$EDITOR` or inline editor), `x` delete (confirmation), search via `memory.search`, view commit diff & `u` Undo (confirmation), review proposals (`a` Approve / `d` Reject, both with confirmation) | No unconfirmed destructive changes |
 | `RunsPage` | **Runs** (`m` → `5`) | Filter by agent/task/status, list newest first, `Enter` open run | Never calls `runs.mark_seen` on the list |
 | `RunDetailPage` | **Run detail** | Plain-sentence summary + `g` toggle raw log, live streaming `run.event` tail, `x` Cancel run (confirmation) | Calls `runs.mark_seen` when opened for an unseen failed run; never elsewhere |
+| `BotChatsPage` | **Chats** (`A`, or `m` → Chats, API level 73; below it nothing changes) | The bots with their threads, one conversation, search over all chats, archived threads (§10) | Opening, reading and searching start nothing. One press, one call. Only what was on the screen is marked read |
 | `ProjectsPage` | **Projects** (`m` → `6`) | List projects with paths, `n` create, `e` rename/update path | Plain rows |
 | `BudgetsPage`, `CostsPage`, `UsagePage` | **Spending** (`m` → `7`) with sub-tabs (`b` Budgets, `o` Costs, `u` Usage) | Spend fault banner (`K`, or `k` at the top, Acknowledge with confirmation), `Enter` set/change company & agent budgets (the Home form; the only key that opens it), `x` delete a budget (confirmation), incidents log (`L` older); costs by agent/day and `f` period; usage windows + `x` Clear window (confirmation) | Integer `$0.0000001` money formatting; unpriced usage never shown as `$0.00` and never counted in a dollar total or budget |
 | `ConnectorsPage`, `ConnectorDetailPage` | **Connectors** (`m` → `8`) | Presets + list, `n` add preset/custom (masked credential input), `t` Test (`connectors.test`), `Space` per-tool approval on/off (off is confirmed), `A` require approval for every tool, `o` switch the connector on or off, `C` replace the credential (masked), `g` grant (no agent is chosen until the owner picks one) / `x` revoke agents (revoke is confirmed), call log (`L` older), `D` remove (confirmation) | Credentials never echoed, returned, logged or kept after they are sent |
@@ -104,7 +105,7 @@ Stone, water and light — quiet, dark, flat, with no red, green or blue.
 
 - **One-colour rule:** `light` (amber) is used exclusively for what needs the owner (`Needs`/`Stopped` state underline, Home needs count, waiting/held agent lines, unseen failed runs, amber running line).
 - **Water is never text:** `water` is used only on the running line's moving segment (`┃`), the brand mark's dot, and running agent dots (`●`). The words beside them use `text` or `text-secondary`.
-- **No red, green or blue:** Seen failures use plain text with an alert glyph (`▲`) and the word `"Failed"`. Completed items are plain text.
+- **No red, green or blue:** Seen failures use plain text with an alert glyph (`▲`) and the word `"Failed"`. Completed items are plain text, except a finished thread in Chats, which is green (`done`), as in `DESIGN.md`.
 - **Four agents' states:** `Stopped` > `Needs` > `Working` > `Quiet`. The state selects the subtle surface tint, the Home title sentence, and the running line (still stone `│` when quiet; stone `│` with a 2-cell water `┃` travelling down it while running; amber `│` when needs/stopped, with the travelling water `┃` if an agent is still running). Setting `ZEROHEAD_NO_MOTION=1` freezes the moving segment while keeping the state visible in glyphs and words.
 
 ## 6. Live updates
@@ -121,6 +122,7 @@ Stone, water and light — quiet, dark, flat, with no red, green or blue.
 | `>= 96` cols (e.g. `120×40`) | 26-col sidebar + 1-col vertical running line + main area (capped at 84 cols) + 1-line bottom keybar |
 | `72..=95` cols (including `80×24`) | 22-col compact sidebar + 1-col vertical running line + main area + 1-line bottom keybar; agent lines and meta text truncate cleanly with `…` |
 | `40..=71` cols | Sidebar collapses to a 1-line top navigation strip + 1-line horizontal running line (no moving segment, matching phone layout in `DESIGN.md`) + full-width main area + 1-line keybar |
+| `>= 124` cols, only Chats | The list (36 cols) stays beside the conversation (at most 92 cols), so the main area is not capped there. Alone, the list is at most 92 cols |
 | `< 40` cols or `< 12` rows | Centered message `"Terminal too small (need at least 40x12)"`; never panics or clips |
 
 ## 8. Milestones
@@ -243,3 +245,22 @@ Decisions 16 and 29 stay as the record of what M3 and M4 intended. This corrects
 62. **The press that sent in Settings is latched, whatever closes the form or question.** Rename, Add, Remove, Revoke, Install and the rest set the screen's latch to the key that sent (as Connectors does), so the answer closing the overlay leaves a held Enter or Space with nothing to do; before this, the next repeat landed on Other computers and switched computer. The sweep test applies each call's success, and counts a switch of computer as a write after a send (it still lets a fresh Enter switch when nothing was sent).
 63. **One pairing at a time, one control attempt at a time.** `RpcClient::connect_local` holds a lock while it pairs: after a revocation the shown socket's reconnect and the control socket's retry both find the saved token refused, and the one that waits finds the token the other saved and uses it, so only one device is paired. The control socket keeps pairing through the same function (so it still comes back while another computer is on show), not saved-token only as review 66 suggested. An attempt to open it again clears its own in-flight flag when it ends (even into a note channel a switch replaced), so attempts never overlap. `r` on a problem screen is latched and the latch is carried into the state that replaces it (`Computers::retry_held`), so a held `r` dials once; the next deliberate `r` needs another key first, as everywhere.
 64. **The event loop's computer-on-show state is a struct a test can drive.** `session.rs` holds the shown socket, the control socket, both channels, the refresh gate, the generation and the epoch, with `switch`, `on_opened`, `on_reconnect`, `tick_control` and `on_control`; `event_loop` only selects on its channels and calls them. Its tests start a real server and check that a switch closes the old socket, leaves its channels without a receiver, bumps the epoch, and that an opening or a reconnect of an older switch closes its own socket and changes nothing. The terminal itself (drawing, real key events, key repeat) is still not driven by a test. One masked secret type (`connectors::Masked`) serves the connector credential, the pairing code and the password.
+
+## 10. Chats (`plan/51`, API level 73)
+
+`crates/tui/src/chats/`: `mod.rs` holds the state and takes the answers, `calls.rs` asks, `keys.rs` takes the keys, `forms.rs` has the menus and questions, `words.rs` says it as the web does and `render.rs` draws. The old Chat (`H`) stays until package X1 of `plan/51`.
+
+| Where | Keys |
+|---|---|
+| The list | `↑↓` / `j` `k`, `Enter` open (or the toggle above three threads), `/` find (names at once, `Enter` searches all messages), `n` new thread, `.` the menu of the bot or thread (pin, mute, lead, messages an hour, archived threads, start fresh, rename, archive, try again, stop), `r` refresh |
+| A conversation | `↑↓` the next entry (a long one is read to its end first), `PgUp` `PgDn`, `g` `G`, `p` older, `n` newer, `c` write, `R` reply, `Enter` what the entry is about (decide, answer, card, task, that chat, files), `e` all of a long text or a folded line, `o` what the line above the box offers, `x` stop, `y` try again or send again, `a` everything else, `t` `T` new thread (from here, from the entry), `b` bring over, `s` the start of a thread, `M` model, `u` cards, `v` files, `d` what a reply did, `h` main chat, `.` the bot's menu, `Esc` back |
+| Writing | `Enter` sends, `Ctrl-J`, `Alt-Enter` or `Shift-Enter` a new line, `/` commands, `Esc` stops writing and keeps the draft |
+| Archived threads | `Enter` read, `u` restore, `D` delete (confirmation) |
+
+65. **Nothing is asked per row or on a timer.** `bot_chat.changed` names a bot, and only that bot is asked for again, one request at a time. What cannot be laid to one bot (a budget, a usage window, a spend fault) asks for the list once. The program's 250 ms clock only looks at what was drawn and sends `bot_chats.read` when a new entry was seen.
+66. **An answer belongs to a screen.** Each `Chats` has a number that every request carries. A switch of company or computer makes a new `Chats`, so an answer on its way finds nobody.
+67. **The conversation is wrapped by `render.rs`, not by the widget.** The keys then know the row of each entry. The place on the screen is an entry and a row in it, so older or newer entries never move the line being read. An entry counts as read once its last row was on the screen and nothing lay over it.
+68. **A message has one key for its whole life.** When the answer is lost it says that it may have arrived, and `y` sends it with the same key, so it is never written twice. Messages go one after the other. The draft stays with its conversation until Chats is made new.
+69. **A paste is one text.** Only while a field of Chats has the keys the terminal is asked for bracketed paste, so a line break in it never sends. The other screens get a paste as keys, as before.
+70. **`/model` and `/effort` open the form** instead of going to the computer, because there they change the bot's own default and ask first. Every other command goes as a message, and its answer is an entry.
+71. **What is not here:** starting a bot, files sent with a message, changes to a bot's own files (the list says to look in the app), the bot's panel with its results, and what later API levels bring.

@@ -49,7 +49,7 @@ pub(crate) fn log_offset(app: &AppState, line_count: usize, height: u16) -> u16 
 }
 
 /// Keep events already received, add the ones a load brought, and keep the newest 2,000.
-pub(crate) fn merge_run_log(
+pub fn merge_run_log(
     existing: &mut Vec<RunLogEntry>,
     incoming: impl IntoIterator<Item = RunLogEntry>,
 ) {
@@ -220,12 +220,14 @@ pub enum Screen {
     Settings,
     Inbox,
     Assistants,
+    /// Every bot with its chat and threads (API level 73). Below it Assistants stays.
+    Chats,
     StandaloneChat,
     Skills,
 }
 
 impl Screen {
-    pub const MORE: [Screen; 11] = [
+    pub const MORE: [Screen; 12] = [
         Screen::Runs,
         Screen::Projects,
         Screen::Spending,
@@ -235,6 +237,7 @@ impl Screen {
         Screen::Approvals,
         Screen::Settings,
         Screen::Inbox,
+        Screen::Chats,
         Screen::StandaloneChat,
         Screen::Skills,
     ];
@@ -255,6 +258,7 @@ impl Screen {
             Screen::Settings => "Settings",
             Screen::Inbox => "Inbox",
             Screen::Assistants => "Assistants",
+            Screen::Chats => "Chats",
             Screen::StandaloneChat => "Chat",
             Screen::Skills => "Skills",
         }
@@ -276,6 +280,7 @@ impl Screen {
             Screen::Settings => ",",
             Screen::Inbox => "I",
             Screen::Assistants => "",
+            Screen::Chats => "A",
             Screen::StandaloneChat => "H",
             Screen::Skills => "S",
         }
@@ -479,6 +484,9 @@ pub struct AppState {
     pub activity: crate::activity::ActivityState,
     pub inbox: crate::inbox::InboxState,
     pub assistants: crate::assistants::AssistantsState,
+    pub chats: crate::chats::Chats,
+    /// What Chats asks for because of an event, a clock or an answer. The loop sends it.
+    pub chat_calls: Vec<Call>,
     pub standalone_chat: crate::standalone_chat::StandaloneChatState,
     pub skills: crate::skills::SkillsState,
     pub slash: crate::slash::SlashState,
@@ -688,6 +696,7 @@ pub enum ActionResult {
         company_id: CompanyId,
         result: crate::inbox::InboxResult,
     },
+    Chats(Box<crate::chats::Answer>),
     Assistants {
         company_id: CompanyId,
         result: crate::assistants::AssistantsResult,
@@ -771,6 +780,8 @@ impl Default for AppState {
             activity: crate::activity::ActivityState::default(),
             inbox: crate::inbox::InboxState::default(),
             assistants: crate::assistants::AssistantsState::default(),
+            chats: crate::chats::Chats::default(),
+            chat_calls: Vec::new(),
             standalone_chat: crate::standalone_chat::StandaloneChatState::default(),
             skills: crate::skills::SkillsState::default(),
             slash: crate::slash::SlashState::default(),
@@ -2907,6 +2918,13 @@ impl AppState {
                     )
                 }
             }
+            ActionResult::Chats(answer) => {
+                let step = self.with_chats(|chats, facts| chats.apply(*answer, facts));
+                match self.chat_step(step) {
+                    KeyAction::Calls(calls) => ActionPostEffect::Calls(calls),
+                    _ => ActionPostEffect::None,
+                }
+            }
             ActionResult::Assistants { company_id, result } => {
                 if !self.same_company(&company_id) {
                     return ActionPostEffect::None;
@@ -3219,6 +3237,10 @@ impl AppState {
                     scope: crate::ui_blocks::UiBlockListScope::Inbox,
                 }));
             }
+        }
+        if self.screen == Screen::Chats {
+            let asks = self.chats.enter();
+            self.ask_chats(asks);
         }
         if self.screen == Screen::Assistants
             && let Some(company_id) = self.active_company_id.clone()
@@ -3707,6 +3729,11 @@ impl AppState {
         }
         if self.screen == Screen::Assistants
             && let Some(action) = self.assistants_key(key)
+        {
+            return action;
+        }
+        if self.screen == Screen::Chats
+            && let Some(action) = self.chats_key(key)
         {
             return action;
         }
@@ -4548,6 +4575,10 @@ impl AppState {
             self.scroll_rows.set(0);
             return self.start_decided_load();
         }
+        if self.screen == Screen::Chats && screen == Screen::Chats {
+            let asks = self.chats.show_list();
+            return calls_action(self.chat_requests(asks));
+        }
         if self.screen == Screen::Team && screen == Screen::Team {
             self.team.close_agent();
             self.scroll = 0;
@@ -5226,6 +5257,19 @@ impl AppState {
                     })
                     .collect()
             }
+            Screen::Chats => {
+                let Some(company_id) = &self.active_company_id else {
+                    return Vec::new();
+                };
+                self.chats
+                    .cards()
+                    .into_iter()
+                    .map(|block| crate::ui_blocks::UiBlockTarget::Company {
+                        company_id: company_id.clone(),
+                        block: Box::new(block),
+                    })
+                    .collect()
+            }
             Screen::Assistants => {
                 let (Some(company_id), Some(thread_id)) = (
                     self.active_company_id.as_ref(),
@@ -5277,6 +5321,7 @@ impl AppState {
     }
 
     fn upsert_company_ui_block(&mut self, block: zerohead_core::UiBlockRecord) {
+        self.chats.hear_card(&block);
         if let Some(task_id) = &block.task_id {
             let entry = self
                 .browse
@@ -5438,8 +5483,11 @@ impl AppState {
     }
 
     /// Returns the attachment list for whichever detail/chat view is currently active.
-    pub fn active_attachments(&self) -> &[zerohead_core::Attachment] {
-        match self.screen {
+    pub fn active_attachments(&self) -> std::borrow::Cow<'_, [zerohead_core::Attachment]> {
+        if self.screen == Screen::Chats {
+            return self.chats.attachments().into();
+        }
+        let list: &[zerohead_core::Attachment] = match self.screen {
             Screen::Tasks => self
                 .browse
                 .open_id
@@ -5459,7 +5507,8 @@ impl AppState {
                 &self.standalone_chat.attachments
             }
             _ => &[],
-        }
+        };
+        list.into()
     }
 
     pub fn visible_more_screens(&self) -> Vec<Screen> {
@@ -5474,6 +5523,10 @@ impl AppState {
                     self.api_level >= zerohead_core::LENSES_API_LEVEL
                         && self.active_company_id.is_some()
                 }
+                Screen::Chats => {
+                    self.api_level >= crate::chats::BOT_CHATS_API_LEVEL
+                        && self.active_company_id.is_some()
+                }
                 Screen::Skills => crate::skills::SkillsState::is_supported(
                     self.api_level,
                     self.active_company_id.is_some(),
@@ -5481,6 +5534,323 @@ impl AppState {
                 _ => true,
             })
             .collect()
+    }
+
+    /// What Chats may read of the rest of the screen.
+    pub fn chat_facts(&self, now: i64) -> crate::chats::Facts<'_> {
+        static NONE: std::sync::LazyLock<CompanyId> =
+            std::sync::LazyLock::new(|| CompanyId::from(""));
+        crate::chats::Facts {
+            company_id: self.active_company_id.as_ref().unwrap_or(&NONE),
+            agents: &self.company_data.agents,
+            catalogs: &self.model_catalogs,
+            run_logs: &self.company_data.run_logs,
+            connected: self.connection == ConnectionStatus::Connected,
+            clock: crate::chats::Clock {
+                now,
+                zone: &self.local_zone,
+            },
+        }
+    }
+
+    fn with_chats<R>(
+        &mut self,
+        act: impl FnOnce(&mut crate::chats::Chats, &crate::chats::Facts<'_>) -> R,
+    ) -> R {
+        let mut chats = std::mem::take(&mut self.chats);
+        let done = act(&mut chats, &self.chat_facts(zerohead_core::now_ms()));
+        self.chats = chats;
+        done
+    }
+
+    fn chat_requests(&self, asks: Vec<crate::chats::Ask>) -> Vec<Call> {
+        let Some(company_id) = &self.active_company_id else {
+            return Vec::new();
+        };
+        asks.into_iter()
+            .map(|ask| Call::Chats(Box::new(self.chats.request(company_id, ask))))
+            .collect()
+    }
+
+    fn ask_chats(&mut self, asks: Vec<crate::chats::Ask>) {
+        let calls = self.chat_requests(asks);
+        self.chat_calls.extend(calls);
+    }
+
+    /// The program's clock: tells the computer what was read on the screen.
+    pub fn poll_chats(&mut self) {
+        if self.screen == Screen::Chats && self.connection == ConnectionStatus::Connected {
+            let asks = self.chats.poll();
+            self.ask_chats(asks);
+        }
+    }
+
+    /// Everything Chats shows once more, after a connection came back or events were lost.
+    pub fn reload_chats(&mut self) {
+        if self.api_level < crate::chats::BOT_CHATS_API_LEVEL {
+            return;
+        }
+        if self.screen == Screen::Chats {
+            let asks = self.chats.reload();
+            self.ask_chats(asks);
+        } else {
+            self.chats.lost_events();
+        }
+    }
+
+    fn hear_for_chats(&mut self, event: &Event) {
+        if self.api_level < crate::chats::BOT_CHATS_API_LEVEL {
+            return;
+        }
+        let shown = self.screen == Screen::Chats;
+        let asks = match event {
+            Event::BotChatChanged {
+                agent_id,
+                task_id,
+                revision,
+                ..
+            } => self
+                .chats
+                .hear_chat(agent_id, task_id.as_ref(), *revision, shown),
+            Event::AgentCreated { agent } | Event::AgentUpdated { agent } => {
+                self.chats.hear_agent(&agent.id, shown)
+            }
+            Event::AgentDeleted { agent_id } => self.chats.hear_agent(agent_id, shown),
+            Event::RunStarted { run } | Event::RunUpdated { run } | Event::RunFinished { run } => {
+                self.chats.hear_bot(&run.agent_id, shown)
+            }
+            Event::ApprovalRequested { approval } | Event::ApprovalDecided { approval } => {
+                self.chats.hear_approval(approval);
+                self.chats.hear_bot(&approval.agent_id, shown)
+            }
+            Event::InboxUpdated { item } => match &item.agent_id {
+                Some(agent) => self.chats.hear_bot(agent, shown),
+                None => Vec::new(),
+            },
+            // These can hold or free any bot.
+            Event::BudgetUpdated { .. }
+            | Event::BudgetDeleted { .. }
+            | Event::BudgetFaultRaised { .. }
+            | Event::BudgetFaultCleared {}
+            | Event::UsageLimited { .. }
+            | Event::UsageCleared { .. } => self.chats.hear_all(shown),
+            _ => Vec::new(),
+        };
+        self.ask_chats(asks);
+    }
+
+    pub fn chat_picker(&self) -> crate::slash::PickerContext<'_> {
+        let open = self.chats.open.as_ref();
+        crate::slash::PickerContext {
+            adapter: open
+                .and_then(|open| self.chats.bot(&open.agent))
+                .map(|bot| bot.adapter),
+            active_model: open
+                .and_then(|open| open.chat.as_ref())
+                .and_then(|chat| chat.model.model.as_deref()),
+            model_catalogs: &self.model_catalogs,
+            harnesses: self.harnesses.as_deref().unwrap_or(&[]),
+            companies: &self.companies,
+        }
+    }
+
+    fn chats_key(&mut self, key: KeyEvent) -> Option<KeyAction> {
+        let writing = self.chats.over.is_none() && self.chats.writing;
+        if writing && !crate::chats::is_new_line(key) {
+            let text = self
+                .chats
+                .composer()
+                .map_or_else(String::new, |(_, text)| text.to_owned());
+            let mut slash = std::mem::take(&mut self.slash);
+            let result = slash.on_composer_key(key, &text, &self.chat_picker(), self.api_level);
+            self.slash = slash;
+            match result {
+                crate::slash::SlashKeyResult::Consumed => return Some(KeyAction::None),
+                crate::slash::SlashKeyResult::UpdateBuffer(next) => {
+                    self.chats.set_composer(next);
+                    return Some(KeyAction::None);
+                }
+                // The chat itself takes the commands, so they come back as entries in order.
+                crate::slash::SlashKeyResult::ExecuteNow(command) => {
+                    self.chats.set_composer(command.clone());
+                    let step = self.with_chats(|chats, facts| chats.submit(&command, facts));
+                    self.slash.reset_overlay();
+                    return Some(self.chat_step(step));
+                }
+                crate::slash::SlashKeyResult::PassThrough => {
+                    if key.code == KeyCode::Esc {
+                        self.slash.reset_overlay();
+                    } else if key.code != KeyCode::Enter {
+                        self.slash.on_buffer_edited();
+                    }
+                }
+            }
+        }
+        if !self.chats.is_capturing_text() && key.code == KeyCode::Char('r') {
+            // Without a connection it is opened again, and that loads Chats too.
+            if self.connection == ConnectionStatus::Connected {
+                self.reload_chats();
+            }
+            return None;
+        }
+        let step = self.with_chats(|chats, facts| chats.key(key, facts))?;
+        let mut action = self.chat_step(step);
+        if let Some(key) = self.active_composer_catalog_key()
+            && let Some(call) = self.slash.ensure_catalog(key, self.api_level)
+        {
+            match &mut action {
+                KeyAction::Calls(calls) => calls.push(Call::Slash(call)),
+                _ => action = KeyAction::Calls(vec![Call::Slash(call)]),
+            }
+        }
+        Some(action)
+    }
+
+    /// Whether a field of Chats has the keys, so a paste is text for it.
+    pub fn takes_paste(&self) -> bool {
+        let covered = self.dialog.is_some()
+            || self.more_open
+            || self.help_open
+            || self.company_picker_open
+            || self.new_company_open
+            || self.computers.picker.is_some()
+            || self.computers.blocked()
+            || self.ui_blocks_overlay.open
+            || self.attachments_overlay.open
+            || self.slash.pending_confirm.is_some();
+        self.screen == Screen::Chats
+            && !covered
+            && !self.is_first_company()
+            && self.chats.is_capturing_text()
+    }
+
+    pub fn paste(&mut self, text: &str) {
+        if self.takes_paste() {
+            self.slash.on_buffer_edited();
+            self.chats.paste(text);
+        }
+    }
+
+    fn chat_step(&mut self, step: crate::chats::Step) -> KeyAction {
+        use crate::chats::Outside;
+        let mut calls = self.chat_requests(step.asks);
+        let action = match step.outside {
+            None => KeyAction::None,
+            Some(Outside::Approve(approval)) => {
+                self.open_approve_for(*approval);
+                KeyAction::None
+            }
+            Some(Outside::Budget {
+                scope,
+                budget,
+                agent,
+            }) => {
+                self.open_chat_budget(scope, budget.as_ref(), &agent);
+                KeyAction::None
+            }
+            Some(Outside::Task(task)) => {
+                let shown = self.go_screen(Screen::Tasks);
+                if let KeyAction::Calls(more) = shown {
+                    calls.extend(more);
+                }
+                self.open_task_page(&task)
+            }
+            Some(Outside::Spending) => self.go_screen(Screen::Spending),
+            Some(Outside::AgentTools) => self.go_settings(crate::settings::Section::Tools),
+            Some(Outside::OpenRouter) => self.go_settings(crate::settings::Section::OpenRouter),
+            Some(Outside::Log(run_id)) => {
+                if let Some(company_id) = self.active_company_id.clone() {
+                    calls.push(Call::LoadRunLog { company_id, run_id });
+                }
+                KeyAction::None
+            }
+            Some(Outside::Cards) => {
+                let targets = self.active_ui_block_targets();
+                if !self.ui_blocks_overlay.open_for(targets) {
+                    self.chats.said = Some("There is no card to answer here.".into());
+                }
+                KeyAction::None
+            }
+            Some(Outside::Files) => {
+                let count = self.active_attachments().len();
+                self.attachments_overlay.toggle(count);
+                KeyAction::None
+            }
+        };
+        match action {
+            KeyAction::None => calls_action(calls),
+            KeyAction::Calls(more) => {
+                calls.extend(more);
+                KeyAction::Calls(calls)
+            }
+            other => other,
+        }
+    }
+
+    fn go_settings(&mut self, section: crate::settings::Section) -> KeyAction {
+        let mut calls = match self.go_screen(Screen::Settings) {
+            KeyAction::Calls(calls) => calls,
+            _ => Vec::new(),
+        };
+        calls.extend(self.settings_go(section));
+        calls_action(calls)
+    }
+
+    fn open_chat_budget(
+        &mut self,
+        scope: BudgetScope,
+        budget: Option<&zerohead_core::BudgetId>,
+        agent: &AgentId,
+    ) {
+        let known = budget
+            .and_then(|id| {
+                self.company_data
+                    .budgets
+                    .budgets
+                    .iter()
+                    .find(|budget| &budget.id == id)
+            })
+            .cloned();
+        if scope == BudgetScope::Team {
+            let team = known
+                .as_ref()
+                .and_then(|budget| budget.team_id.as_ref())
+                .and_then(|id| self.company_data.teams.iter().find(|team| &team.id == id))
+                .cloned();
+            if let (Some(team), Some(budget)) = (team, known) {
+                self.open_team_budget(&team, &budget);
+            }
+            return;
+        }
+        let agent = self
+            .company_data
+            .agents
+            .iter()
+            .find(|known| &known.id == agent)
+            .cloned();
+        self.open_budget_for(scope, agent.as_ref());
+    }
+
+    fn open_task_page(&mut self, task: &zerohead_core::TaskId) -> KeyAction {
+        let Some(company_id) = self.active_company_id.clone() else {
+            return KeyAction::None;
+        };
+        let view = browse::View {
+            company_id: &company_id,
+            api_level: self.api_level,
+            connected: matches!(self.connection, ConnectionStatus::Connected),
+            tasks: &self.company_data.tasks,
+            runs: &self.company_data.runs,
+            unseen_failed: &self.company_data.unseen_failed,
+            approvals: &self.company_data.approvals,
+            agents: &self.company_data.agents,
+            projects: &self.company_data.projects,
+            projects_known: self.company_data.projects_known,
+            run_logs: &self.company_data.run_logs,
+            teams: task_teams(self.api_level, &self.company_data),
+            model_catalogs: &self.model_catalogs,
+        };
+        calls_action(browse::open_task(&mut self.browse, &view, task))
     }
 
     fn standalone_chat_key(&mut self, key: KeyEvent) -> Option<KeyAction> {
@@ -6580,6 +6950,22 @@ impl AppState {
                     None
                 }
             }
+            Screen::Chats => {
+                let (open, _) = self.chats.composer()?;
+                let agent = self
+                    .company_data
+                    .agents
+                    .iter()
+                    .find(|agent| agent.id == open.agent)?;
+                Some(crate::slash::CatalogKey {
+                    surface: zerohead_core::SlashSurface::Assistants,
+                    company_id: self.active_company_id.clone(),
+                    agent_id: Some(agent.id.clone()),
+                    team_id: agent.team_id.clone(),
+                    chat_id: None,
+                    adapter: Some(agent.adapter),
+                })
+            }
             Screen::Assistants => {
                 let company_id = self.active_company_id.as_ref()?;
                 let mode = self.assistants.compose.as_ref()?;
@@ -6803,6 +7189,10 @@ impl AppState {
                 }
                 calls
             }
+            Screen::Chats => {
+                let asks = self.chats.enter();
+                self.chat_requests(asks)
+            }
             Screen::Assistants => self
                 .assistants
                 .ensure_loaded(&company_id, self.api_level)
@@ -6965,6 +7355,7 @@ impl AppState {
             return EventSideEffect::None;
         }
 
+        self.hear_for_chats(&frame.event);
         match &frame.event {
             Event::AgentCreated { agent } | Event::AgentUpdated { agent } => {
                 place_agent(&mut self.company_data, agent.clone());
@@ -7528,6 +7919,7 @@ fn screen_for_shortcut(code: KeyCode, api_level: u32) -> Option<Screen> {
         KeyCode::Char('0') => Some(Screen::Approvals),
         KeyCode::Char(',') => Some(Screen::Settings),
         KeyCode::Char('I') => Some(Screen::Inbox),
+        KeyCode::Char('A') if api_level >= crate::chats::BOT_CHATS_API_LEVEL => Some(Screen::Chats),
         KeyCode::Char('H') if api_level >= crate::standalone_chat::STANDALONE_CHAT_API_LEVEL => {
             Some(Screen::StandaloneChat)
         }

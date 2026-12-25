@@ -3,7 +3,7 @@
 //! Rules from `DESIGN.md`:
 //! - Amber (`light`) is ONLY for what needs the owner.
 //! - Water (`water`) is ONLY for what is running, NEVER as text.
-//! - No red, green or blue.
+//! - No red, green or blue, except `done` for a finished thread in Chats.
 //! - `NO_COLOR` / `TERM=dumb` falls back to `Color::Reset` with text weight and glyphs.
 
 use ratatui::style::Color;
@@ -61,6 +61,8 @@ pub struct Palette {
     pub water: Color,
     /// Light (amber): ONLY for what needs the owner.
     pub light: Color,
+    /// Only for a finished thread in Chats.
+    pub done: Color,
     pub is_plain: bool,
 }
 
@@ -78,6 +80,7 @@ impl Palette {
                 text_muted: Color::Reset,
                 water: Color::Reset,
                 light: Color::Reset,
+                done: Color::Reset,
                 is_plain: true,
             },
             ColorMode::TrueColor => {
@@ -114,6 +117,7 @@ impl Palette {
                     text_muted: Color::Rgb(0xa8, 0xa2, 0x95),
                     water: Color::Rgb(0x9f, 0xcd, 0xc4),
                     light: Color::Rgb(0xe9, 0xa4, 0x3e),
+                    done: Color::Rgb(0x8f, 0xce, 0x5c),
                     is_plain: false,
                 }
             }
@@ -141,6 +145,7 @@ impl Palette {
                     text_muted: Color::Indexed(247),
                     water: Color::Indexed(116),
                     light: Color::Indexed(214),
+                    done: Color::Indexed(113),
                     is_plain: false,
                 }
             }
