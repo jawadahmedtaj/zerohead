@@ -1539,6 +1539,61 @@ pub fn latest_step_sentence(entries: &[RunLogEntry], context: &SayContext<'_>) -
     }
 }
 
+/// The reply being written, from the log of its run as it comes in.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct LiveReply {
+    /// What the bot has written so far. Empty before the first word.
+    pub text: String,
+    /// What it does now, in words, when it does not only write.
+    pub step: Option<String>,
+}
+
+fn is_words(step: &Step, entries: &[RunLogEntry]) -> bool {
+    entries.iter().any(|entry| {
+        matches!(entry.event, RunEvent::Text { .. }) && entry.seq.to_string() == step.key
+    })
+}
+
+pub fn live_reply(entries: &[RunLogEntry], adapter: Option<AdapterKind>) -> LiveReply {
+    let context = SayContext {
+        adapter,
+        ..SayContext::default()
+    };
+    let options = DescribeOptions {
+        live: true,
+        ..DescribeOptions::default()
+    };
+    let run = describe_run(Some(entries), &context, &options);
+    // The newest words stay on the screen while it does something else, until it writes again.
+    let text = run
+        .steps
+        .iter()
+        .rfind(|step| is_words(step, entries))
+        .map(|step| step.full.clone().unwrap_or_else(|| parts_text(&step.parts)))
+        .unwrap_or_default();
+    let step = run
+        .pending
+        .as_ref()
+        .or_else(|| run.steps.last().filter(|step| !is_words(step, entries)))
+        .map(|step| step_text(step).trim_end_matches(['.', ' ']).to_owned())
+        .filter(|step| !step.is_empty());
+    LiveReply { text, step }
+}
+
+/// What a reply did, a line for each step, without what it said.
+pub fn reply_steps(entries: &[RunLogEntry], adapter: Option<AdapterKind>) -> Vec<String> {
+    let context = SayContext {
+        adapter,
+        ..SayContext::default()
+    };
+    describe_run(Some(entries), &context, &DescribeOptions::default())
+        .steps
+        .iter()
+        .filter(|step| !is_words(step, entries))
+        .map(step_text)
+        .collect()
+}
+
 pub struct RunInput<'a> {
     pub run: &'a Run,
     pub agent_name: String,

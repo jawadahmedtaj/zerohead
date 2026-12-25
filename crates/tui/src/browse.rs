@@ -233,6 +233,7 @@ pub struct TaskBoard<'a> {
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Call {
+    Chats(Box<crate::chats::Request>),
     /// Spending, Connectors and Activity (Milestone 7) keep their own calls and results; each is
     /// sent for one company and its answer is dropped if the owner has switched company.
     Spending {

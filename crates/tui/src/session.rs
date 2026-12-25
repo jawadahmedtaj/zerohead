@@ -203,6 +203,7 @@ impl Session {
                     );
                 }
                 self.auto_used = false;
+                app.reload_chats();
                 crate::request_refresh(
                     &self.client,
                     app,

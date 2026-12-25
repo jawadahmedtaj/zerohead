@@ -1,0 +1,214 @@
+name: Branch tests
+
+# Chosen checks and tests of one branch, only when someone asks for them (Actions, "Branch tests",
+# or `gh workflow run branch-tests.yml --ref main -f ref=<branch> ...`). For work in progress: it
+# takes the building off the developer's machine. It has no secret and deploys nothing. The full
+# run on all systems is tests.yml.
+run-name: ${{ inputs.label || inputs.ref }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: The branch or commit to test
+        required: true
+        type: string
+      label:
+        description: A name for this run
+        type: string
+        default: ""
+      lint:
+        description: cargo fmt and clippy, the web app's types and the design check
+        type: boolean
+        default: false
+      rust:
+        description: 'Arguments of cargo test, several lists apart with ";" (example: -p zerohead-server --test bot_chats; -p zerohead-store --lib)'
+        type: string
+        default: ""
+      web:
+        description: 'Arguments of vitest, or "all"'
+        type: string
+        default: ""
+      browser:
+        description: 'Playwright spec files (example: chats-page.spec.ts)'
+        type: string
+        default: ""
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+
+jobs:
+  lint:
+    name: Lint
+    if: inputs.lint
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.ref }}
+
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.98.1
+          components: clippy, rustfmt
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: branch-lint
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 12
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+
+      - name: Format
+        run: cargo fmt --all --check
+
+      - name: Clippy
+        if: "!cancelled()"
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: Web types and design
+        if: "!cancelled()"
+        run: |
+          pnpm --dir web install --frozen-lockfile
+          pnpm --dir web typecheck
+          node --test design/scripts/check.mjs
+
+  rust:
+    name: Rust tests
+    if: inputs.rust != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.ref }}
+
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.98.1
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: branch-rust
+
+      # The words are split at spaces and never read as a command.
+      - name: Test
+        env:
+          LISTS: ${{ inputs.rust }}
+        run: |
+          failed=0
+          while IFS= read -r list; do
+            read -ra words <<<"$list"
+            [ "${#words[@]}" -gt 0 ] || continue
+            echo "== cargo test ${words[*]}"
+            cargo test --no-fail-fast "${words[@]}" || failed=1
+          done < <(tr ';' '\n' <<<"$LISTS")
+          exit "$failed"
+
+      # Types that changed write new TypeScript, which has to be committed.
+      - name: Changed files
+        if: "!cancelled()"
+        run: |
+          git add -A -- web/src/api/generated
+          git diff --cached > "$RUNNER_TEMP/changed.patch"
+
+      - uses: actions/upload-artifact@v4
+        if: "!cancelled()"
+        with:
+          name: changed-files
+          path: ${{ runner.temp }}/changed.patch
+          retention-days: 3
+
+  web:
+    name: Web tests
+    if: inputs.web != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.ref }}
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 12
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+          cache-dependency-path: web/pnpm-lock.yaml
+
+      - name: Test
+        env:
+          FILES: ${{ inputs.web }}
+        run: |
+          pnpm --dir web install --frozen-lockfile
+          [ "$FILES" != all ] || FILES=""
+          read -ra words <<<"$FILES"
+          pnpm --dir web exec vitest run "${words[@]}"
+
+  browser:
+    name: Browser tests
+    if: inputs.browser != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.ref }}
+
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.98.1
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: branch-browser
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 12
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+          cache-dependency-path: web/pnpm-lock.yaml
+
+      - name: Build
+        run: |
+          pnpm --dir web install --frozen-lockfile
+          pnpm --dir web exec playwright install --with-deps chromium &
+          browser=$!
+          pnpm --dir web build
+          cargo build -p zerohead -p zerohead-fake-agent
+          wait "$browser"
+
+      - name: Test
+        env:
+          SPECS: ${{ inputs.browser }}
+          ZEROHEAD_E2E_SCREENSHOT_COPY_DIR: ${{ runner.temp }}/pictures
+        run: |
+          read -ra words <<<"$SPECS"
+          pnpm --dir web e2e "${words[@]}"
+
+      - uses: actions/upload-artifact@v4
+        if: "!cancelled()"
+        with:
+          name: pictures
+          path: |
+            ${{ runner.temp }}/pictures
+            web/test-results
+          retention-days: 3
+          if-no-files-found: ignore

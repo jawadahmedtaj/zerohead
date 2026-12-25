@@ -7,6 +7,7 @@ pub mod assistants;
 pub mod attachments;
 pub mod auth;
 pub mod browse;
+pub mod chats;
 pub mod client;
 pub mod composio;
 pub mod composio_app;
@@ -162,8 +163,19 @@ pub async fn run(options: TuiOptions) -> Result<(), TuiError> {
         addr,
     )
     .await;
+    set_paste(false);
     ratatui::restore();
     result
+}
+
+/// Asks the terminal to send a paste as one text. One that does not know this ignores it.
+fn set_paste(on: bool) {
+    let mut out = std::io::stdout();
+    let _ = if on {
+        crossterm::execute!(out, crossterm::event::EnableBracketedPaste)
+    } else {
+        crossterm::execute!(out, crossterm::event::DisableBracketedPaste)
+    };
 }
 
 enum LoopNote {
@@ -234,7 +246,25 @@ async fn event_loop(
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let mut s = Session::new(opened, control, control_rx);
 
+    let mut pasting = false;
     loop {
+        for call in std::mem::take(&mut app.chat_calls) {
+            spawn_browse_call(
+                &s.client,
+                &s.control,
+                call,
+                &s.action_tx,
+                &s.note_tx,
+                s.generation,
+            );
+        }
+        // A paste into the box of Chats comes as one text, so a line break in it never sends. The
+        // other screens get it as keys, as before.
+        let paste = app.takes_paste();
+        if paste != pasting {
+            pasting = paste;
+            set_paste(paste);
+        }
         terminal.draw(|frame| ui::render(frame, app, now_ms(), mode))?;
 
         tokio::select! {
@@ -242,7 +272,9 @@ async fn event_loop(
                 if !app.reduce_motion {
                     app.running_line_tick = app.running_line_tick.wrapping_add(1);
                 }
+                app.poll_chats();
                 if s.flags.overflow.swap(false, Ordering::Relaxed) {
+                    app.reload_chats();
                     request_refresh(
                         &s.client, app, s.api_level, s.generation, false, &s.note_tx, &mut s.gate,
                     );
@@ -394,6 +426,9 @@ async fn event_loop(
                 let Some(Ok(event)) = maybe_event else {
                     break;
                 };
+                if let CrosstermEvent::Paste(text) = &event {
+                    app.paste(text);
+                }
                 if let CrosstermEvent::Key(key) = event
                     && key.kind == KeyEventKind::Press
                 {
@@ -438,6 +473,8 @@ async fn event_loop(
                             app.activity = crate::activity::ActivityState::default();
                             app.inbox = crate::inbox::InboxState::default();
                             app.assistants = crate::assistants::AssistantsState::default();
+                            app.chats = crate::chats::Chats::default();
+                            app.chat_calls.clear();
                             app.skills.reset_company();
                             app.invalidate_slash();
                             app.ui_blocks_overlay.close();
@@ -936,6 +973,14 @@ pub(crate) fn spawn_browse_call(
             tokio::spawn(async move {
                 let result = crate::inbox::execute(&c, call).await;
                 let _ = tx.send(ActionResult::Inbox { company_id, result });
+            });
+        }
+        Call::Chats(request) => {
+            let c = client.clone();
+            let tx = action_tx.clone();
+            tokio::spawn(async move {
+                let answer = crate::chats::execute(&c, *request).await;
+                let _ = tx.send(ActionResult::Chats(Box::new(answer)));
             });
         }
         Call::Assistants { company_id, call } => {

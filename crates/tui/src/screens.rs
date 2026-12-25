@@ -58,7 +58,7 @@ pub fn render_tasks(frame: &mut Frame, area: Rect, app: &AppState, now_ms: i64, 
             frame,
             area,
             &app.attachments_overlay,
-            app.active_attachments(),
+            &app.active_attachments(),
             app.computers.is_remote(),
             palette,
         );
