@@ -1,8 +1,8 @@
 import { ChevronRight, RefreshCw } from "lucide-react";
-import { useRef, useState, type ReactNode } from "react";
-import { Link, useNavigate } from "react-router";
+import { Fragment, useRef, useState, type ReactNode } from "react";
+import { Link, useNavigate, useSearchParams } from "react-router";
 import { useSignInApps } from "../../../api/appSignIn";
-import { useCompanySettings, useDeleteConnector, useUpdateConnector } from "../../../api/hooks";
+import { useCompanySettings, useConnectors, useDeleteConnector, useUpdateConnector } from "../../../api/hooks";
 import type { CompanyId, Connector } from "../../../api/types";
 import { dailyCalls, whatBotsMay } from "../../../lib/appSignIn";
 import { capOutsideText } from "../../../lib/connectors";
@@ -43,6 +43,10 @@ export function SignedInApp({
   const update = useUpdateConnector();
   const remove = useDeleteConnector();
   const navigate = useNavigate();
+  const others = (useConnectors(companyId).data ?? []).filter((c) => c.sign_in?.app_id === signIn.app_id && c.id !== connector.id);
+  // In the address, as in the list of apps, so a reload goes on with it.
+  const [params, setParams] = useSearchParams();
+  const adding = params.has("add");
   const [signingIn, setSigningIn] = useState(false);
   const [finishing, setFinishing] = useState(false);
   const [removing, setRemoving] = useState(false);
@@ -108,14 +112,27 @@ export function SignedInApp({
           {connector.enabled ? "Turn off" : "Turn on"}
         </button>
         {app ? (
-          <Link to={`/connectors?app=${app.id}`} className="btn">
+          <button type="button" className="btn" onClick={() => setParams({ add: "account" })}>
             Add another account
-          </Link>
+          </button>
         ) : null}
         <button type="button" className="btn btn-plain" onClick={() => setRemoving(true)}>
           Remove
         </button>
       </div>
+
+      {others.length > 0 ? (
+        <p className="apps-note">
+          Your other {others.length === 1 ? "account" : "accounts"}:{" "}
+          {others.map((c, at) => (
+            <Fragment key={c.id}>
+              {at > 0 ? ", " : null}
+              <Link to={`/connectors/${c.id}`}>{c.name}</Link>
+              {c.sign_in?.account ? ` (${capOutsideText(c.sign_in.account, 60)})` : null}
+            </Fragment>
+          ))}
+        </p>
+      ) : null}
 
       {settings?.granular_connector_access ? (
         <div className="app-section">{access}</div>
@@ -187,6 +204,9 @@ export function SignedInApp({
           connectorId={connector.id}
           onClose={() => setSigningIn(false)}
         />
+      ) : null}
+      {adding && app ? (
+        <SignInSheet companyId={companyId} appId={app.id} appName={appName} onClose={() => setParams({}, { replace: true })} />
       ) : null}
       <ConfirmSheet
         open={removing}
