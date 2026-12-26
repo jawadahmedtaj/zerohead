@@ -175,6 +175,16 @@ impl Rig {
         answer
     }
 
+    async fn wait_for_poll_retry(&self, before: usize) {
+        tokio::time::timeout(PATIENCE, async {
+            while self.standin.account_get_count() < before + 2 {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("the sign-in poller did not retry");
+    }
+
     async fn wait_connector_status(&mut self, connector_id: &str, want: &str) -> Value {
         let deadline = Instant::now() + PATIENCE;
         loop {
@@ -900,8 +910,8 @@ async fn unfinished_sign_in_ends_failed_not_expired_and_handles_polling_faults()
     let mut rig = Rig::with_options(
         limits,
         Duration::from_millis(30),
-        // Long enough that a busy computer still sees the sign-in while it is pending.
-        Some(Duration::from_secs(1)),
+        // Drive the deadline ourselves, after observing the retry.
+        Some(Duration::from_secs(60)),
     )
     .await;
     rig.client
@@ -909,6 +919,7 @@ async fn unfinished_sign_in_ends_failed_not_expired_and_handles_polling_faults()
         .await;
 
     // 1. Unfinished sign-in (stays INITIATED past poll_max) ends `failed`, never `expired`.
+    let before = rig.standin.account_get_count();
     let conn1 = rig
         .client
         .ok(
@@ -917,7 +928,10 @@ async fn unfinished_sign_in_ends_failed_not_expired_and_handles_polling_faults()
         )
         .await;
     let gmail_id = conn1["connector"]["id"].as_str().unwrap().to_owned();
+    rig.wait_for_poll_retry(before).await;
+    rig.server.server.advance_composio_poll_deadline_for_test();
     let failed = rig.wait_connector_status(&gmail_id, "failed").await;
+    assert!(rig.standin.account_get_count() >= before + 3);
     assert_eq!(failed["composio"]["account_status"], "failed");
 
     // 1b. Composio later calls that never-finished account EXPIRED: a refresh keeps it `failed`
@@ -944,6 +958,7 @@ async fn unfinished_sign_in_ends_failed_not_expired_and_handles_polling_faults()
     // 2. Transient faults (429/500/bad JSON) during polling don't stop it; if user finishes
     //    before the deadline check, the final check at deadline sees ACTIVE and marks `active`.
     rig.standin.set_account_get_fault(Some(Fault::RateLimited));
+    let before = rig.standin.account_get_count();
     let conn2 = rig
         .client
         .ok(
@@ -953,7 +968,7 @@ async fn unfinished_sign_in_ends_failed_not_expired_and_handles_polling_faults()
         .await;
     let slack_id = conn2["connector"]["id"].as_str().unwrap().to_owned();
     let slack_acct = conn2["connected_account_id"].as_str().unwrap().to_owned();
-    tokio::time::sleep(Duration::from_millis(60)).await;
+    rig.wait_for_poll_retry(before).await;
     // Still pending while fault is active.
     let list = rig
         .client
@@ -983,6 +998,7 @@ async fn unfinished_sign_in_ends_failed_not_expired_and_handles_polling_faults()
         ("unreadable_json", Fault::UnreadableJson),
     ] {
         rig.standin.set_account_get_fault(Some(fault));
+        let before = rig.standin.account_get_count();
         let conn3 = rig
             .client
             .ok(
@@ -995,7 +1011,10 @@ async fn unfinished_sign_in_ends_failed_not_expired_and_handles_polling_faults()
             "{label}"
         );
         let linear_id = conn3["connector"]["id"].as_str().unwrap().to_owned();
+        rig.wait_for_poll_retry(before).await;
+        rig.server.server.advance_composio_poll_deadline_for_test();
         let linear_failed = rig.wait_connector_status(&linear_id, "failed").await;
+        assert!(rig.standin.account_get_count() >= before + 3, "{label}");
         assert_eq!(
             linear_failed["composio"]["account_status"], "failed",
             "polling through {label}"

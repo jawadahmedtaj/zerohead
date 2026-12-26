@@ -1554,9 +1554,12 @@ async fn late_browser_approval(restart: bool) {
         .await;
         client = server.client().await;
     } else {
-        // The production reaper ticks every 15s. Reading browser.sessions here would
-        // touch the tab and restart its idle timer.
-        tokio::time::timeout(Duration::from_secs(65), async {
+        // Cross the 30s idle threshold and wake the 15s reaper. Reading
+        // browser.sessions here would touch the tab and reset its idle timer.
+        tokio::time::pause();
+        tokio::time::advance(Duration::from_secs(31)).await;
+        tokio::time::resume();
+        tokio::time::timeout(Duration::from_secs(10), async {
             while !session.cdp().is_closed() {
                 tokio::time::sleep(Duration::from_millis(100)).await;
             }

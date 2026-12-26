@@ -662,6 +662,8 @@ async fn a_failed_run_leaves_a_system_comment_and_is_not_retried() {
     assert_eq!(runs[0].status, RunStatus::Failed);
     assert_eq!(runs[0].error.as_deref(), Some("boom"));
     assert_eq!(runs[0].exit_code, Some(1));
+    assert_eq!(h.db.get_task(&task.id).unwrap().status, TaskStatus::Todo);
+    assert!(auto_done_entries(&h).is_empty());
     assert_eq!(
         h.comments(&task),
         [(
@@ -1223,8 +1225,10 @@ async fn a_heartbeat_wakes_an_agent_once_its_interval_has_passed() {
     let fast = h.agent_with("Fast", |new| new.heartbeat_interval_s = Some(1));
     h.agent("Only when woken");
 
-    tokio::time::sleep(Duration::from_millis(1100)).await;
-    h.run_once().await;
+    h.engine.tick_at(fast.created_at + 1000).await.unwrap();
+    tokio::time::timeout(PATIENCE, h.engine.idle())
+        .await
+        .unwrap();
 
     let runs = h.runs();
     assert_eq!(runs.len(), 1);
@@ -1285,25 +1289,38 @@ async fn enabling_a_heartbeat_starts_its_interval_at_the_change() {
 async fn heartbeats_wait_for_the_run_to_end_and_count_from_there() {
     let h = harness(Mode::Hold);
     let agent = h.agent_with("Steady", |new| new.heartbeat_interval_s = Some(2));
-    tokio::time::sleep(Duration::from_millis(2100)).await;
-    h.engine.tick().await.unwrap();
+    // Make the first run older than an interval by the time it finishes.
+    let created = agent.created_at - 5_000;
+    let due = created + 2_000;
+    let path = h.store.company_dir(&h.company.id).join("company.sqlite");
+    let conn = Connection::open(path).unwrap();
+    conn.execute(
+        "UPDATE agents SET created_at = ?2, heartbeat_set_at = ?2 WHERE id = ?1",
+        rusqlite::params![agent.id.as_str(), created],
+    )
+    .unwrap();
+    h.engine.tick_at(due).await.unwrap();
     assert_eq!(h.runs().len(), 1);
-
-    // The run has now been going for longer than the interval.
-    tokio::time::sleep(Duration::from_millis(2100)).await;
-    h.engine.tick().await.unwrap();
+    let run_id = h.runs()[0].id.clone();
+    conn.execute(
+        "UPDATE runs SET created_at = ?2 WHERE id = ?1",
+        rusqlite::params![run_id.as_str(), due],
+    )
+    .unwrap();
+    h.engine.tick_at(due + 2_100).await.unwrap();
     assert!(
         h.pending().is_empty(),
         "no heartbeat is queued behind a run that is still going"
     );
 
-    // When it ends, the next heartbeat is a full interval away, not immediate.
-    let run_id = h.runs()[0].id.clone();
+    // When it ends, the next heartbeat is a full interval away.
     h.engine.cancel_run(&h.company.id, &run_id).unwrap();
     tokio::time::timeout(PATIENCE, h.engine.idle())
         .await
         .unwrap();
-    h.run_once().await;
+    let finished = h.db.get_run(&run_id).unwrap().finished_at.unwrap();
+    h.engine.tick_at(finished + 1_999).await.unwrap();
+    assert!(h.pending().is_empty());
     assert_eq!(
         h.runs().len(),
         1,
@@ -2147,13 +2164,7 @@ async fn an_unconnected_harness_starts_no_run_and_connecting_it_lets_the_wakeup_
     // The owner connects: the same wake-up runs once.
     connect_fake_claude(&store);
     engine.tick().await.unwrap();
-    for _ in 0..200 {
-        let runs = db.list_runs(&RunFilter::default(), 50).unwrap();
-        if runs.len() == 1 && runs[0].finished_at.is_some() {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
+    tokio::time::timeout(PATIENCE, engine.idle()).await.unwrap();
     let runs = db.list_runs(&RunFilter::default(), 50).unwrap();
     assert_eq!(runs.len(), 1, "{runs:?}");
     assert_eq!(runs[0].status, zerohead_core::RunStatus::Succeeded);
@@ -2643,71 +2654,32 @@ async fn a_task_given_to_another_agent_during_the_run_stays_open() {
 }
 
 #[tokio::test]
-async fn the_status_the_agent_set_wins() {
-    for kept in [
-        TaskStatus::InReview,
-        TaskStatus::Blocked,
-        TaskStatus::Cancelled,
+async fn the_status_set_during_the_run_wins_unless_the_agent_only_started_work() {
+    use TaskStatus::{Backlog, Blocked, Cancelled, Done, InProgress, InReview};
+    let h = harness(Mode::Succeed);
+    for (name, owner, set, expected) in [
+        ("Ada", false, InReview, InReview),
+        ("Bo", false, Blocked, Blocked),
+        ("Cy", false, Cancelled, Cancelled),
+        ("Dee", true, Backlog, Backlog),
+        ("Eve", false, InProgress, Done),
     ] {
-        let h = harness(Mode::Succeed);
-        let agent = h.agent("Ada");
+        let agent = h.agent(name);
         let task = h.task("Ship it", Some(&agent));
-        let (company_id, task_id, actor) = (h.company.id.clone(), task.id.clone(), me(&agent));
+        let actor = if owner { Actor::User } else { me(&agent) };
+        let (company_id, task_id) = (h.company.id.clone(), task.id.clone());
         let after = run_with(&h, &task, move |engine, _| {
             engine
-                .update_task(&company_id, &actor, &task_id, status(kept))
+                .update_task(&company_id, &actor, &task_id, status(set))
                 .unwrap();
         })
         .await;
-        assert_eq!(after.status, kept, "condition 2: {kept:?} is kept");
-        assert!(auto_done_entries(&h).is_empty());
-        assert!(h.comments(&task).is_empty());
+        assert_eq!(after.status, expected, "condition 2: {name}, {set:?}");
+        if expected == set {
+            assert!(auto_done_entries(&h).is_empty());
+            assert!(h.comments(&task).is_empty());
+        }
     }
-}
-
-#[tokio::test]
-async fn an_agent_that_only_starts_its_task_still_gets_it_done() {
-    let h = harness(Mode::Succeed);
-    let agent = h.agent("Ada");
-    let task = h.task("Ship it", Some(&agent));
-    let (company_id, task_id, actor) = (h.company.id.clone(), task.id.clone(), me(&agent));
-    let after = run_with(&h, &task, move |engine, _| {
-        engine
-            .update_task(
-                &company_id,
-                &actor,
-                &task_id,
-                status(TaskStatus::InProgress),
-            )
-            .unwrap();
-    })
-    .await;
-    assert_eq!(after.status, TaskStatus::Done);
-}
-
-#[tokio::test]
-async fn a_status_the_owner_set_during_the_run_wins_even_an_open_one() {
-    let h = harness(Mode::Succeed);
-    let agent = h.agent("Ada");
-    let task = h.task("Ship it", Some(&agent));
-    let (company_id, task_id) = (h.company.id.clone(), task.id.clone());
-    let after = run_with(&h, &task, move |engine, _| {
-        engine
-            .update_task(
-                &company_id,
-                &Actor::User,
-                &task_id,
-                status(TaskStatus::Backlog),
-            )
-            .unwrap();
-    })
-    .await;
-    assert_eq!(
-        after.status,
-        TaskStatus::Backlog,
-        "condition 2: the owner's status"
-    );
-    assert!(auto_done_entries(&h).is_empty());
 }
 
 #[tokio::test]
@@ -2752,7 +2724,7 @@ async fn a_pending_approval_keeps_the_task_open() {
 }
 
 #[tokio::test]
-async fn an_open_blocker_keeps_the_task_open() {
+async fn an_open_blocker_or_child_keeps_the_task_open() {
     let h = harness(Mode::Succeed);
     let agent = h.agent("Ada");
     let blocker = h.task("First", None);
@@ -2768,24 +2740,22 @@ async fn an_open_blocker_keeps_the_task_open() {
         "condition 4"
     );
     assert!(auto_done_entries(&h).is_empty());
-}
 
-#[tokio::test]
-async fn an_open_child_task_keeps_the_task_open() {
-    let h = harness(Mode::Succeed);
-    let agent = h.agent("Ada");
+    let agent = h.agent("Bo");
     let task = h.task("Parent", Some(&agent));
     let mut child = new_task("Child", None, Actor::User);
     child.parent_task_id = Some(task.id.clone());
     h.engine.create_task(&h.company.id, child).unwrap();
 
     h.run_once().await;
-    assert_eq!(h.runs().len(), 1);
+    assert_eq!(h.runs().len(), 2);
+    assert_eq!(h.runs()[1].task_id.as_ref(), Some(&task.id));
     assert_eq!(
         h.db.get_task(&task.id).unwrap().status,
         TaskStatus::Todo,
         "condition 5"
     );
+    assert!(auto_done_entries(&h).is_empty());
 }
 
 #[tokio::test]
@@ -2831,7 +2801,7 @@ async fn an_introduction_stays_open_until_the_agent_has_instructions() {
         full_subagent_control: None,
     };
     let (_agent, intro) =
-        h.db.create_agent_with_introduction(new, "Introduce yourself", "Read memory.")
+        h.db.create_agent_with_introduction(new.clone(), "Introduce yourself", "Read memory.")
             .unwrap();
 
     h.run_once().await;
@@ -2842,28 +2812,10 @@ async fn an_introduction_stays_open_until_the_agent_has_instructions() {
         "condition 7"
     );
     assert!(auto_done_entries(&h).is_empty());
-}
 
-#[tokio::test]
-async fn an_introduction_is_done_once_the_agent_wrote_its_instructions() {
-    let h = harness(Mode::Succeed);
     let new = NewAgent {
-        name: "Ada".into(),
-        title: "Engineer".into(),
-        reports_to: None,
-        adapter: AdapterKind::ClaudeCode,
-        adapter_config: json!({}),
-        trust: AgentTrust::Trusted,
-        heartbeat_interval_s: None,
-        instructions: String::new(),
-        paused: false,
-        independent: false,
-        project_ids: vec![],
-        default_project_id: None,
-        fallback_chain: Vec::new(),
-        fallback_mode: None,
-        workspace_mode: None,
-        full_subagent_control: None,
+        name: "Bo".into(),
+        ..new
     };
     let (agent, intro) =
         h.db.create_agent_with_introduction(new, "Introduce yourself", "Read memory.")
@@ -2882,16 +2834,6 @@ async fn an_introduction_is_done_once_the_agent_wrote_its_instructions() {
     })
     .await;
     assert_eq!(after.status, TaskStatus::Done);
-}
-
-#[tokio::test]
-async fn a_failed_run_leaves_its_task_open() {
-    let h = harness(Mode::Fail);
-    let agent = h.agent("Ada");
-    let task = h.task("Ship it", Some(&agent));
-    h.run_once().await;
-    assert_eq!(h.db.get_task(&task.id).unwrap().status, TaskStatus::Todo);
-    assert!(auto_done_entries(&h).is_empty());
 }
 
 #[tokio::test]
@@ -3280,10 +3222,18 @@ async fn run_usage_counts_the_rolling_hour_and_says_when_the_next_run_can_start(
     let ada = h.agent("Ada");
     let bo = h.agent("Bo");
     h.agent("Never ran");
-    for agent in [&bo, &ada, &ada, &ada] {
+    let path = h.store.company_dir(&h.company.id).join("company.sqlite");
+    let conn = Connection::open(path).unwrap();
+    let first = zerohead_core::now_ms() - 4_000;
+    for (index, agent) in [&bo, &ada, &ada, &ada].into_iter().enumerate() {
         h.engine.run_now(&h.company.id, &agent.id, None).unwrap();
         h.run_once().await;
-        tokio::time::sleep(Duration::from_millis(3)).await;
+        // Admission uses wall time. Give each completed run a distinct start in this hour.
+        conn.execute(
+            "UPDATE runs SET created_at = ?2 WHERE id = ?1",
+            rusqlite::params![h.spec(index).run_id, first + index as i64 * 1000],
+        )
+        .unwrap();
     }
     let now = zerohead_core::now_ms();
     let usage = h.engine.run_usage(now).unwrap();

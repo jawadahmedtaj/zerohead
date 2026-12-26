@@ -614,9 +614,11 @@ fn stopped_work_asks_for_nothing_until_the_owner_opens_it_again() {
     let w = world();
     let run = w.start(&w.work);
     let id = w.approved(&run);
-    let now = now_ms();
+    // Put the stop strictly between the old approval and the owner's fresh run.
     w.sql(&format!(
-        "UPDATE handoffs SET state = 'dismissed', ended = 'stopped', ended_at = {now};
+        "UPDATE runs SET created_at = 1 WHERE id = '{run}';
+         UPDATE approvals SET created_at = 2 WHERE id = '{id}';
+         UPDATE handoffs SET state = 'dismissed', ended = 'stopped', ended_at = 3;
          UPDATE tasks SET status = 'cancelled' WHERE title = 'Part'"
     ));
     let over = |run: &RunId| w.db.asked_work_of_run(run).unwrap().unwrap().over;
@@ -627,7 +629,6 @@ fn stopped_work_asks_for_nothing_until_the_owner_opens_it_again() {
         Some(STOPPED)
     );
     w.end(&run);
-    std::thread::sleep(std::time::Duration::from_millis(3));
     let todo = TaskPatch {
         status: Some(TaskStatus::Todo),
         ..Default::default()

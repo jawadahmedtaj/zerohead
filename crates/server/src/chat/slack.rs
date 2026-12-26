@@ -12,35 +12,6 @@ use crate::chat::telegram::InlineButton;
 
 pub(crate) const DEFAULT_SLACK_BASE_URL: &str = "https://slack.com/api";
 
-/// One-click Slack App Manifest offered in Settings and docs.
-#[cfg(test)]
-pub(crate) const SLACK_APP_MANIFEST: &str = r#"{
-  "display_information": {
-    "name": "zerohead",
-    "description": "Private bridge to your local zerohead instance"
-  },
-  "features": {
-    "bot_user": {
-      "display_name": "zerohead",
-      "always_online": true
-    }
-  },
-  "oauth_config": {
-    "scopes": {
-      "bot": ["im:history", "im:read", "im:write", "chat:write"]
-    }
-  },
-  "settings": {
-    "event_subscriptions": {
-      "bot_events": ["message.im"]
-    },
-    "interactivity": {
-      "is_enabled": true
-    },
-    "socket_mode_enabled": true
-  }
-}"#;
-
 #[derive(Clone)]
 pub(crate) struct SlackClient {
     base_url: String,
@@ -353,12 +324,6 @@ mod tests {
                 envelope_id: Some("env-2".into())
             })
         );
-    }
-
-    #[test]
-    fn slack_manifest_is_valid_json_with_socket_mode() {
-        let parsed: Value = serde_json::from_str(SLACK_APP_MANIFEST).unwrap();
-        assert_eq!(parsed["settings"]["socket_mode_enabled"], true);
     }
 
     #[test]

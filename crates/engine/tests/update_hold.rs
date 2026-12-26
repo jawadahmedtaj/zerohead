@@ -10,8 +10,8 @@ use rusqlite::Connection;
 use serde_json::json;
 use tokio::sync::{Notify, Semaphore, mpsc};
 use zerohead_core::{
-    Actor, AdapterKind, Agent, AgentTrust, Company, Run, RunEvent, RunOutcome, RunStatus, TaskKind,
-    TaskPriority, TaskStatus, WakeReason,
+    Actor, AdapterKind, Agent, AgentTrust, Company, Event, Run, RunEvent, RunOutcome, RunStatus,
+    TaskKind, TaskPriority, TaskStatus, WakeReason,
 };
 use zerohead_engine::{Engine, EngineConfig, EngineError};
 use zerohead_runner::{AgentAdapter, CancelHandle, RunHandle, RunSpec, RunnerError};
@@ -356,16 +356,15 @@ async fn a_hold_waits_for_a_pass_in_progress_and_counts_the_run_it_claimed() {
     let pass = tokio::spawn(async move { engine.tick().await });
     parked.entered.notified().await;
 
-    let engine = f.engine.clone();
-    let hold = tokio::spawn(async move { engine.hold_for_update().await });
-    tokio::time::sleep(Duration::from_millis(300)).await;
-    assert!(
-        !hold.is_finished(),
-        "the hold waits for the pass that is claiming a wakeup"
-    );
+    let mut hold = std::pin::pin!(f.engine.hold_for_update());
+    tokio::select! {
+        biased;
+        _ = &mut hold => panic!("the hold did not wait for the launch"),
+        _ = std::future::ready(()) => {}
+    }
 
     parked.gate.add_permits(1);
-    let hold = hold.await.unwrap();
+    let hold = tokio::time::timeout(PATIENCE, hold).await.unwrap();
     assert_eq!(hold.runs_going(), 1, "the claimed run counts");
     pass.await.unwrap().unwrap();
     parked.finish_all();
@@ -379,15 +378,28 @@ async fn the_count_is_not_zero_until_a_runs_end_is_recorded() {
     let f = fixture_with(Duration::from_secs(30), parked.factory());
     let agent = f.agent("Ada", "", None);
     f.task("Ends slowly", &agent);
+    let mut events = f.engine.subscribe();
     f.engine.tick().await.unwrap();
     assert_eq!(f.engine.runs_going(), 1);
     // The run's start is written; now the database refuses writes for a moment.
-    tokio::time::sleep(Duration::from_millis(300)).await;
+    let run = tokio::time::timeout(Duration::from_secs(3), async {
+        loop {
+            if let Event::RunStarted { run } = events.recv().await.unwrap().event {
+                break run;
+            }
+        }
+    })
+    .await
+    .unwrap();
+    let token = f.engine.run_cancel_token(&run.id).unwrap();
     let path = f.store.company_dir(&f.company.id).join("company.sqlite");
     let writer = Connection::open(path).unwrap();
     writer.execute_batch("BEGIN EXCLUSIVE").unwrap();
     parked.finish_all();
-    tokio::time::sleep(Duration::from_millis(500)).await;
+    // finish removes the active run and cancels its token before the final write.
+    tokio::time::timeout(Duration::from_secs(3), token.cancelled())
+        .await
+        .unwrap();
     assert_eq!(
         f.engine.runs_going(),
         1,

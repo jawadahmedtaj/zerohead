@@ -6,7 +6,7 @@
 //! - no self-waking loop after a chat reply finishes
 
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use async_trait::async_trait;
 use serde_json::json;
@@ -126,22 +126,15 @@ impl Harness {
 
     async fn run_one_turn(&self, expected_total_runs: usize) {
         self.engine.tick().await.unwrap();
-        let deadline = Instant::now() + PATIENCE;
-        loop {
-            let runs = self.db.list_runs(&RunFilter::default(), 50).unwrap();
-            let finished = runs
-                .iter()
-                .filter(|r| matches!(r.status, RunStatus::Succeeded | RunStatus::Failed))
-                .count();
-            if finished >= expected_total_runs {
-                break;
-            }
-            assert!(
-                Instant::now() < deadline,
-                "timed out waiting for {expected_total_runs} finished runs (got {finished})"
-            );
-            tokio::time::sleep(Duration::from_millis(15)).await;
-        }
+        tokio::time::timeout(PATIENCE, self.engine.idle())
+            .await
+            .unwrap();
+        let runs = self.db.list_runs(&RunFilter::default(), 50).unwrap();
+        let finished = runs
+            .iter()
+            .filter(|r| matches!(r.status, RunStatus::Succeeded | RunStatus::Failed))
+            .count();
+        assert_eq!(finished, expected_total_runs);
     }
 }
 
@@ -250,7 +243,6 @@ async fn budget_and_hourly_rate_limit_block_chat_runs() {
 
     h.db.send_chat_message(&thread.id, "Turn 2").unwrap();
     h.engine.tick().await.unwrap();
-    tokio::time::sleep(Duration::from_millis(50)).await;
     assert_eq!(
         h.stub.specs.lock().unwrap().len(),
         1,
@@ -270,7 +262,6 @@ async fn budget_and_hourly_rate_limit_block_chat_runs() {
 
     h2.db.send_chat_message(&thread2.id, "Second").unwrap();
     h2.engine.tick().await.unwrap();
-    tokio::time::sleep(Duration::from_millis(50)).await;
     assert_eq!(
         h2.stub.specs.lock().unwrap().len(),
         1,
@@ -340,7 +331,6 @@ async fn chat_run_stays_open_and_does_not_self_wake() {
     // Subsequent ticks must not wake the assistant again without a new owner message.
     h.engine.tick().await.unwrap();
     h.engine.tick().await.unwrap();
-    tokio::time::sleep(Duration::from_millis(50)).await;
     assert_eq!(
         h.stub.specs.lock().unwrap().len(),
         1,

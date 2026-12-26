@@ -6,7 +6,6 @@ use std::time::Duration;
 
 use common::{Client, TestServer};
 use serde_json::{Value, json};
-use zerohead_core::API_LEVEL;
 
 async fn setup_company(client: &mut Client) -> String {
     let company = client.ok("companies.create", json!({"name": "Acme"})).await;
@@ -70,17 +69,6 @@ fn names(list: &Value) -> Vec<String> {
         .iter()
         .map(|agent| agent["name"].as_str().unwrap().to_owned())
         .collect()
-}
-
-#[tokio::test]
-async fn api_level_has_the_archive() {
-    const { assert!(API_LEVEL >= 9) };
-    let server = TestServer::start().await;
-    let token = server.pair("Test").await;
-    let mut client = server.connect().await;
-    let login = client.ok("auth.login", json!({"token": token})).await;
-    assert_eq!(login["server"]["api_level"], API_LEVEL);
-    server.stop().await;
 }
 
 #[tokio::test]

@@ -11,6 +11,7 @@ use zerohead_store::{NewAgent, Store, TaskPatch};
 
 #[derive(Default)]
 struct Remote {
+    check_overlap: bool,
     active: usize,
     peak: usize,
     writes: usize,
@@ -29,12 +30,16 @@ async fn endpoint(
     uri: Uri,
     body: Bytes,
 ) -> (StatusCode, Json<Value>) {
-    {
+    let check_overlap = {
         let mut r = lock(&shared);
         r.active += 1;
         r.peak = r.peak.max(r.active);
+        r.check_overlap
+    };
+    if check_overlap {
+        // Give concurrent requests time to overlap in the serialization test.
+        tokio::time::sleep(Duration::from_millis(5)).await;
     }
-    tokio::time::sleep(Duration::from_millis(5)).await;
     let mut r = lock(&shared);
     r.active -= 1;
     if r.fail {
@@ -294,6 +299,7 @@ impl Fixture {
 #[tokio::test]
 async fn serialized_poll_and_webhook_import_once_and_never_bounce() {
     let f = Fixture::new(TrackerSyncMode::default()).await;
+    lock(&f.remote).check_overlap = true;
     let (_, _, signal) = tokio::join!(f.sync(), f.sync(), f.webhook());
     signal.unwrap();
     assert_eq!(lock(&f.remote).peak, 1);

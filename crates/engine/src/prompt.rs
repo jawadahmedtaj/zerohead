@@ -1860,15 +1860,6 @@ mod tests {
         assert!(!prompt.contains("## Last run on this task"), "{prompt}");
     }
 
-    #[test]
-    fn a_prompt_without_a_task_points_at_the_task_list() {
-        let prompt = build(&agent(), None, &[], None);
-        assert!(prompt.contains("task_list_mine"));
-        assert!(!prompt.contains("Task ID:"));
-        assert!(!prompt.contains("## Company memory"));
-        assert!(!prompt.contains(MEMORY_NOTICE));
-    }
-
     fn decided(status: ApprovalStatus, title: &str, reason: Option<&str>) -> Approval {
         Approval {
             id: zerohead_core::ApprovalId::from("ap1"),

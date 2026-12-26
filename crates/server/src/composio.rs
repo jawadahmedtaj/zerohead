@@ -50,6 +50,8 @@ pub(crate) struct ComposioRuntime {
     next_poll_id: AtomicU64,
     poll_interval: Duration,
     poll_max: Duration,
+    #[cfg(feature = "test-composio")]
+    poll_offset: StdMutex<Duration>,
     pub(crate) cli: crate::composio_cli::CliSession,
 }
 
@@ -77,8 +79,23 @@ impl ComposioRuntime {
             next_poll_id: AtomicU64::new(1),
             poll_interval,
             poll_max,
+            #[cfg(feature = "test-composio")]
+            poll_offset: StdMutex::default(),
             cli: crate::composio_cli::CliSession::default(),
         }
+    }
+
+    fn poll_now(&self) -> Instant {
+        let now = Instant::now();
+        #[cfg(feature = "test-composio")]
+        let now = now + *self.poll_offset.lock().unwrap();
+        now
+    }
+
+    /// Advance only sign-in deadlines. Transport timeouts still use real time.
+    #[cfg(feature = "test-composio")]
+    pub(crate) fn advance_poll_deadline(&self) {
+        *self.poll_offset.lock().unwrap() += self.poll_max;
     }
 
     pub(crate) fn subscribe(&self) -> broadcast::Receiver<ComposioStatus> {
@@ -811,7 +828,7 @@ fn spawn_connect_poller(
             .composio
             .register_poll(&company_id, &connector_id, &state.shutdown);
     let interval = state.composio.poll_interval;
-    let deadline = Instant::now() + state.composio.poll_max;
+    let deadline = state.composio.poll_now() + state.composio.poll_max;
     tokio::spawn(async move {
         let client = state.connectors.gateway.composio_client();
         loop {
@@ -823,7 +840,7 @@ fn spawn_connect_poller(
                 }
                 () = tokio::time::sleep(interval) => {}
             }
-            let at_deadline = Instant::now() >= deadline;
+            let at_deadline = state.composio.poll_now() >= deadline;
             let api_key = {
                 let s = state.clone();
                 match tokio::task::spawn_blocking(move || open_api_key(&s.store, &s.connectors))

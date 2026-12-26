@@ -219,6 +219,22 @@ where
     );
 }
 
+// The bridge saves the next offset only after the entire handler has returned.
+async fn wait_for_telegram_cursor(server: &TestServer, next: &str) {
+    wait_for(|| {
+        server
+            .server
+            .store()
+            .get_chat_bridge(zerohead_core::ChatPlatform::Telegram)
+            .unwrap()
+            .unwrap()
+            .cursor
+            .as_deref()
+            == Some(next)
+    })
+    .await;
+}
+
 fn hmac_sha256_hex(secret: &str, body: &[u8]) -> String {
     const BLOCK: usize = 64;
     let mut k = [0u8; BLOCK];
@@ -400,7 +416,7 @@ async fn telegram_pairing_stranger_drop_mirror_buttons_delete_guard_reply_and_ra
             "text": "/status"
         }
     }));
-    tokio::time::sleep(Duration::from_millis(250)).await;
+    wait_for_telegram_cursor(&server, "4").await;
     assert_eq!(
         standin.sent().len(),
         sent_before_stranger,
@@ -5909,7 +5925,7 @@ async fn telegram_same_chat_repair_rejects_pre_pairing_ui_block_callbacks_and_re
     assert!(!old_voice_reply.contains("OldSecretBeta"));
 
     // Verify ZERO mutations, edits, comments, or stray tasks across all pre-pairing attempts.
-    tokio::time::sleep(Duration::from_millis(120)).await;
+    wait_for_telegram_cursor(&server, "207").await;
     assert_eq!(
         db.ui_block(&old_standalone.id).unwrap().0.status,
         UiBlockStatus::Active
@@ -7164,7 +7180,7 @@ async fn telegram_pre_pairing_common_callbacks_and_voice_titles_only_redaction()
             .to_owned();
         assert_eq!(toast, "This button has expired.", "qid={qid}");
     }
-    tokio::time::sleep(Duration::from_millis(120)).await;
+    wait_for_telegram_cursor(&server, "406").await;
     assert_eq!(
         standin.edited().len(),
         edits_before,
@@ -7229,7 +7245,7 @@ async fn telegram_pre_pairing_common_callbacks_and_voice_titles_only_redaction()
         !stale_task_reply.contains("Pre-pair generic task secret"),
         "must not replay old task details: {stale_task_reply}"
     );
-    tokio::time::sleep(Duration::from_millis(120)).await;
+    wait_for_telegram_cursor(&server, "408").await;
     assert_eq!(
         db.get_approval(&typed_approval.id).unwrap().status,
         ApprovalStatus::Pending,
