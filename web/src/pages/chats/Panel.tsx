@@ -3,14 +3,18 @@ import { useBotResults, useBotSettings } from "../../api/botChats";
 import { useBotFiles } from "../../api/botFiles";
 import { useBudgets, useCostsSummary, useRoutines, useTasks } from "../../api/hooks";
 import type { Agent, BotResultItem, CompanyId, Task, TaskId } from "../../api/types";
+import { useApi } from "../../api/provider";
+import { hasBotCharacter } from "../../api/serverInfo";
+import { CharacterSheet } from "../../components/bots/CharacterSheet";
+import { toneLabel } from "../../components/bots/CharacterFields";
+import { lookOf } from "../../components/character/look";
 import { BotFileSheet } from "../../components/agent/BotFileSheet";
-import { BotPanel } from "../../components/bots/BotPanel";
+import { BotPanel, type PanelFold } from "../../components/bots/BotPanel";
 import { whenWords } from "../../components/bots/botList";
 import type { Loadable, PanelFile, PanelRow, PanelSetting, PanelWork } from "../../components/bots/types";
 import { fileLineWords, fileQuestions, NOTES_FILE, SOUL_FILE, type FileQuestion } from "../../lib/botFiles";
 import { chatPath } from "../../lib/botChats/address";
 import { isListed, threadRow, type WireBot } from "../../lib/botChats/rows";
-import { toolName } from "../../lib/botChats/wait";
 import { formatErrorMessage } from "../../lib/errors";
 import { agentMemoryBase } from "../../lib/memoryScope";
 import { nextWords } from "../../lib/routines";
@@ -65,6 +69,8 @@ export function Panel({
   go,
   onClose,
   onNewThread,
+  openFolds,
+  onToggleFold,
 }: {
   companyId: CompanyId;
   bot: WireBot;
@@ -77,8 +83,11 @@ export function Panel({
   go: GoTo;
   onClose: () => void;
   onNewThread?: () => void;
+  openFolds: readonly PanelFold[];
+  onToggleFold: (fold: PanelFold) => void;
 }) {
   const { name, agent_id: agentId } = bot;
+  const server = useApi().connection.server;
   const tasks = useTasks(companyId);
   const results = useBotResults(companyId, agentId);
   const files = useBotFiles(companyId, agentId);
@@ -87,7 +96,7 @@ export function Panel({
   const costs = useCostsSummary(companyId, month, "agent");
   const budgets = useBudgets(companyId).data?.budgets ?? [];
   const settings = useBotSettings();
-  const [sheet, setSheet] = useState<{ what: "model" | "per_hour" } | { what: "file"; question: FileQuestion } | null>(null);
+  const [sheet, setSheet] = useState<{ what: "model" | "per_hour" | "character" } | { what: "file"; question: FileQuestion } | null>(null);
   const [trouble, setTrouble] = useState<string | null>(null);
 
   const change = (what: Parameters<typeof settings.mutateAsync>[0] extends infer P ? Omit<P, "company_id" | "agent_id"> : never) => {
@@ -170,8 +179,15 @@ export function Panel({
             .filter((routine) => routine.agent_id === agentId)
             .map((routine) => ({ id: routine.id, title: routine.title, note: nextWords(routine, now), ...linkTo(go, `/routines/${routine.id}`) })),
         )}
-        spending={spent ? { ...spent, budget_e7: agentBudget(agentId, budgets)?.limit_e7 ?? null, tool: toolName(bot.adapter), ...linkTo(go, "/budgets") } : undefined}
+        spending={spent ? { ...spent, budget_e7: agentBudget(agentId, budgets)?.limit_e7 ?? null, ...linkTo(go, "/budgets") } : undefined}
         settings={rows}
+        character={
+          hasBotCharacter(server) && !bot.closed
+            ? { value: toneLabel(bot.voice?.tone) ?? (bot.voice ? "Your own" : ""), onPress: () => setSheet({ what: "character" }) }
+            : undefined
+        }
+        openFolds={openFolds}
+        onToggleFold={onToggleFold}
         workspace={linkTo(go, `/agents/${agentId}`)}
         onRetry={(section) => {
           const query = { work: tasks, results, files, routines, threads: null }[section];
@@ -183,6 +199,15 @@ export function Panel({
       ) : null}
       {sheet?.what === "file" && view ? (
         <BotFileSheet companyId={companyId} agentName={name} view={view} question={sheet.question} onClose={() => setSheet(null)} onDecided={() => setSheet(null)} />
+      ) : null}
+      {sheet?.what === "character" ? (
+        <CharacterSheet
+          bot={name}
+          look={bot.look ?? lookOf(agentId)}
+          voice={bot.voice}
+          onSave={(change) => settings.mutateAsync({ company_id: companyId, agent_id: agentId, ...change })}
+          onClose={() => setSheet(null)}
+        />
       ) : null}
       {sheet?.what === "per_hour" ? (
         <LineSheet

@@ -233,13 +233,14 @@ export function TestChat({ panel, onPanel }: { panel: boolean; onPanel: () => vo
         bot={bot}
         state={scene.state ?? "idle"}
         doing={scene.doing ?? ""}
+        botId={bot.toLowerCase()}
         role={bot === "Ada" ? "Lead" : undefined}
         thread={scene.title ? { title: scene.title, main: link() } : undefined}
         model={{ name: "Opus 5.6", effort: "High", onPress: () => {} }}
         answerOnly={params.has("only")}
         onNewThread={scene.title ? undefined : () => {}}
         menu={() => [
-          ...(scene.title ? [{ id: "rename", label: "Rename", onPress: () => {} }, { id: "archive", label: "Archive thread", note: `You find it in the menu of ${bot}’s chat`, onPress: () => {} }] : [{ id: "fresh", label: "Start fresh", note: `${bot} forgets this chat. You keep the messages.`, onPress: () => {} }]),
+          ...(scene.title ? [{ id: "rename", label: "Rename", onPress: () => {} }, { id: "archive", label: "Archive thread", note: `You find it in the menu of ${bot}’s chat`, onPress: () => {} }] : [{ id: "fresh", label: "Start fresh", note: `${bot} forgets this chat. You keep the messages.`, onPress: () => {} }, { id: "pin", label: "Pin", note: "Stays at the top", onPress: () => {} }]),
         ]}
         panelOpen={panel}
         onPanel={onPanel}

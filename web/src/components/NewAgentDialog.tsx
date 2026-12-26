@@ -680,6 +680,7 @@ function NewAgentDialogBody({
                   >
                     <div className="onboard-meet-face">
                       <AgentFace
+                        id={createdAgent.id}
                         name={createdAgent.name}
                         ring={waits || !introduces ? null : "working"}
                       />

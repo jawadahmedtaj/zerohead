@@ -207,7 +207,7 @@ export function TasksPage() {
     const name = agent?.name ?? "An agent";
     return (
       <Link to={`/agents/${group.agentId}`} className="who">
-        <AgentFace name={agent?.name ?? "?"} small />
+        <AgentFace id={agent?.id} name={agent?.name ?? "?"} small />
         {name}
       </Link>
     );

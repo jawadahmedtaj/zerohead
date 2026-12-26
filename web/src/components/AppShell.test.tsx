@@ -131,10 +131,10 @@ describe("the app shell", () => {
     const [list] = await screen.findAllByRole("list", { name: "Agents" });
     const ada = await within(list!).findByRole("link", { name: /Ada/ });
     expect(ada).toHaveTextContent("Waiting on you");
-    expect(ada.querySelector(".face")).toHaveAttribute("data-ring", "you");
+    expect(ada.querySelector(".character")).toHaveAttribute("data-mood", "needs");
     const bo = within(list!).getByRole("link", { name: /Bo/ });
     await waitFor(() => expect(bo).toHaveTextContent("Redesign the invoice email"));
-    expect(bo.querySelector(".face")).toHaveAttribute("data-ring", "working");
+    expect(bo.querySelector(".character")).toHaveAttribute("data-mood", "build");
     const cy = within(list!).getByRole("link", { name: /Cy/ });
     expect(cy).toHaveTextContent("Held, budget used up");
 

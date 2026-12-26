@@ -16,7 +16,7 @@ import {
 } from "lucide-react";
 import { useId, useRef, type ReactNode } from "react";
 import { AgentFace } from "../AgentFace";
-import { botLine, botName, botRing, countWords, findNames, orderBots, whenWords } from "./botList";
+import { botLine, botName, moodOfRow, countWords, findNames, orderBots, whenWords } from "./botList";
 import { GoTo } from "./GoTo";
 import { ThreadLines } from "./ThreadLines";
 import type { BotRow, CompanyChoice, Go, RailPlace, ThreadRow } from "./types";
@@ -49,6 +49,8 @@ export interface BotRailProps {
   /** The messages found, drawn under the names found here. It says itself when it found none. */
   searchResults?: ReactNode;
   onNewBot: () => void;
+  /** Starts a thread with a bot from its row. Unset: no row has the button. */
+  onNewThread?: (agentId: string) => void;
   /** Everything in the Inbox that waits for the owner, not only what bots ask. */
   needsYou: number;
   /** The running line as Workspace draws it, which also knows work and holds outside the chats. */
@@ -125,7 +127,13 @@ export function BotRail(props: BotRailProps) {
               const here = current && "agent_id" in current && current.agent_id === id ? current : undefined;
               return (
                 <li key={id} data-threads={bot.threads.length > 0 || undefined}>
-                  <BotLink bot={bot} now={now} go={link({ to: "bot", agent_id: id })} current={here?.to === "bot"} />
+                  <BotLink
+                    bot={bot}
+                    now={now}
+                    go={link({ to: "bot", agent_id: id })}
+                    current={here?.to === "bot"}
+                    onNewThread={props.onNewThread}
+                  />
                   <ThreadLines
                     botName={bot.name}
                     threads={bot.threads}
@@ -179,16 +187,28 @@ function SearchBox({ search, onSearch }: Pick<BotRailProps, "search" | "onSearch
   );
 }
 
-function BotLink({ bot, now, go, current }: { bot: BotRow; now: number; go: Go; current: boolean }) {
+function BotLink({
+  bot,
+  now,
+  go,
+  current,
+  onNewThread,
+}: {
+  bot: BotRow;
+  now: number;
+  go: Go;
+  current: boolean;
+  onNewThread: BotRailProps["onNewThread"];
+}) {
   const when = whenWords(bot.last_at, now);
-  return (
+  const row = (
     <GoTo
       go={go}
       className="bot-row"
       aria-current={current ? "page" : undefined}
       aria-label={botName(bot, when)}
     >
-      <AgentFace name={bot.name} ring={botRing(bot.state)} />
+      <AgentFace id={bot.agent_id} name={bot.name} look={bot.look} mood={moodOfRow(bot)} />
       <span className="bot-text">
         <span className="bot-head">
           <b className="bots-cut" dir="auto">{bot.name}</b>
@@ -204,10 +224,25 @@ function BotLink({ bot, now, go, current }: { bot: BotRow; now: number; go: Go; 
       </span>
     </GoTo>
   );
+  if (!onNewThread || bot.read_only || bot.state === "archived") return row;
+  return (
+    <div className="bot-item">
+      {row}
+      <button
+        type="button"
+        className="bot-add"
+        aria-label={`New thread with ${bot.name}`}
+        title="New thread"
+        onClick={() => onNewThread(bot.agent_id)}
+      >
+        <Plus className="icon" aria-hidden="true" />
+      </button>
+    </div>
+  );
 }
 
 /** What the search finds by name, and under it the messages the screen found. */
-function Found({ bots, search, now, link, searchResults }: BotRailProps) {
+function Found({ bots, search, now, link, searchResults, onNewThread }: BotRailProps) {
   const hits = findNames(bots, search);
   if (hits.length === 0 && !searchResults) {
     return (
@@ -225,7 +260,13 @@ function Found({ bots, search, now, link, searchResults }: BotRailProps) {
               {thread ? (
                 <ThreadHit bot={bot} thread={thread} link={link} />
               ) : (
-                <BotLink bot={bot} now={now} go={link({ to: "bot", agent_id: bot.agent_id })} current={false} />
+                <BotLink
+                  bot={bot}
+                  now={now}
+                  go={link({ to: "bot", agent_id: bot.agent_id })}
+                  current={false}
+                  onNewThread={onNewThread}
+                />
               )}
             </li>
           ))}
@@ -239,7 +280,7 @@ function Found({ bots, search, now, link, searchResults }: BotRailProps) {
 function ThreadHit({ bot, thread, link }: { bot: BotRow; thread: ThreadRow; link: BotRailProps["link"] }) {
   return (
     <GoTo go={link({ to: "thread", agent_id: bot.agent_id, task_id: thread.task_id })} className="bot-row">
-      <AgentFace name={bot.name} />
+      <AgentFace id={bot.agent_id} name={bot.name} look={bot.look} mood={moodOfRow(bot)} />
       <span className="bot-text">
         <b className="bots-cut" dir="auto">{thread.title}</b>
         <span className="bot-line bots-cut">Thread with {bot.name}</span>

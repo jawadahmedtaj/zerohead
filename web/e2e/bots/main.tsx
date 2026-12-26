@@ -1,7 +1,7 @@
 import { StrictMode, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { MemoryRouter } from "react-router";
-import { BotPanel } from "../../src/components/bots/BotPanel";
+import { BotPanel, type PanelFold } from "../../src/components/bots/BotPanel";
 import { ChatSearch } from "../../src/components/bots/ChatSearch";
 import { BotRail } from "../../src/components/bots/BotRail";
 import { NewBotSheet } from "../../src/components/bots/NewBotSheet";
@@ -30,7 +30,7 @@ import "./page.css";
 /*
  * The parts of Chats with made-up data, for the browser test and for looking at them. The address
  * says what to show: ?scene=list | many | empty | loading | failed, and &panel, &sheet=tools | none |
- * failed | loading, and &state= the agents' state. &chat= opens a chat beside the list (chat.tsx),
+ * failed | loading, &folds with everything in the panel open, and &state= the agents' state. &chat= opens a chat beside the list (chat.tsx),
  * &handoffs= bots that ask each other (handoffs.tsx). It is not part of the app.
  */
 
@@ -56,6 +56,7 @@ function Page() {
   const [open, setOpen] = useState<string[]>([]);
   const [search, setSearch] = useState(params.get("search") ?? "");
   const [panel, setPanel] = useState(params.has("panel"));
+  const [folds, setFolds] = useState<readonly PanelFold[]>(params.has("folds") ? ["closed", "files", "routines", "settings"] : []);
   const [sheet, setSheet] = useState(params.has("sheet"));
   const bots = many ? MANY_BOTS : BOTS;
   const tools = params.get("sheet");
@@ -85,6 +86,7 @@ function Page() {
           ) : undefined
         }
         onNewBot={() => setSheet(true)}
+        onNewThread={() => {}}
         needsYou={scene === "empty" ? 0 : 5}
         companies={[{ id: "acme", name: "Acme" }, { id: "personal", name: "Personal" }]}
         companyId="acme"
@@ -119,6 +121,8 @@ function Page() {
           spending={{ ...SPENDING, unpriced: many }}
           settings={SETTINGS}
           workspace={{ onPress: () => {} }}
+          openFolds={folds}
+          onToggleFold={(id) => setFolds(folds.includes(id) ? folds.filter((x) => x !== id) : [...folds, id])}
           onRetry={() => {}}
         />
       ) : null}

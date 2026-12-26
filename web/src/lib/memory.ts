@@ -85,6 +85,10 @@ export function decodeMemoryPageSplat(splat: string | undefined): string | null 
   }
 }
 
+/** The agent who wrote it, if one did. */
+export const memoryAuthorAgent = (authorId: string | undefined): string | undefined =>
+  authorId?.startsWith("agent:") ? authorId.slice("agent:".length) : undefined;
+
 export function formatMemoryAuthor(
   authorId: string,
   authorName: string,

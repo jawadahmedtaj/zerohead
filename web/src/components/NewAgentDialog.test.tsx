@@ -223,7 +223,7 @@ describe("NewAgentDialog and agent onboarding", () => {
     expect(
       within(dialog).getByText("It starts by reading your company's memory and writing its own instructions."),
     ).toBeInTheDocument();
-    expect(dialog.querySelector(".face[data-ring='working']")).not.toBeNull();
+    expect(dialog.querySelector(".character[data-mood='build']")).not.toBeNull();
     expect(within(dialog).getByRole("button", { name: "Done" })).toBeInTheDocument();
 
     await user.click(within(dialog).getByRole("button", { name: "Open Cy" }));
@@ -823,7 +823,7 @@ describe("NewAgentDialog: what the steps keep from the small sheet", () => {
     });
     // No face at work: the run waits for the key.
     expect(await within(dialog).findByRole("heading", { name: "Meet Cy" })).toBeInTheDocument();
-    expect(dialog.querySelector(".face[data-ring='working']")).toBeNull();
+    expect(dialog.querySelector(".character[data-mood='build']")).toBeNull();
     expect(within(dialog).getByText(/It waits for your OpenRouter key\./)).toBeInTheDocument();
   });
 
@@ -1066,7 +1066,7 @@ describe("NewAgentDialog: what the steps keep from the small sheet", () => {
     await waitFor(() => expect(sent).toHaveLength(1));
     expect(sent[0]).toMatchObject({ adapter: "claude_code", introduce: true });
     expect(await within(dialog).findByRole("heading", { name: "Meet Cy" })).toBeInTheDocument();
-    expect(dialog.querySelector(".face[data-ring='working']")).toBeNull();
+    expect(dialog.querySelector(".character[data-mood='build']")).toBeNull();
   });
 
   it("says 'Checking connected agent tools…' and waits while the list has not come", async () => {

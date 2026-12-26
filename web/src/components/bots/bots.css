@@ -33,15 +33,10 @@
   background: var(--side);
 }
 .bot-rail .face {
-  --ring-gap: var(--side);
   width: 34px;
   height: 34px;
   font-size: 13px;
   font-weight: 650;
-}
-/* The ring alone says it here. */
-.bot-rail .face[data-ring] {
-  color: var(--text-secondary);
 }
 .bot-rail-top {
   display: grid;
@@ -251,6 +246,65 @@
   font-weight: 700;
   color: var(--text);
 }
+/* Starting a thread from the row. It takes the place of the time while the row is pointed at, and is
+   there for the keyboard too. On a phone New thread is in the chat. */
+.bot-item {
+  position: relative;
+}
+.bot-add {
+  position: absolute;
+  top: 50%;
+  right: 7px;
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  border-radius: var(--rounded-control);
+  color: var(--text-secondary);
+  opacity: 0;
+  transform: translateY(-50%);
+  transition: opacity var(--motion-fast);
+  cursor: pointer;
+}
+.bot-add:hover {
+  background: var(--current);
+  color: var(--text);
+}
+.bot-item:has(.bot-row[aria-current]) .bot-add:hover {
+  background: var(--hover);
+}
+.bot-add:focus-visible {
+  opacity: 1;
+}
+.bot-item:has(.bot-add:focus-visible) .bot-when {
+  min-width: 28px;
+  visibility: hidden;
+}
+@media (hover: hover) and (min-width: 600px) {
+  .bot-item:hover .bot-add {
+    opacity: 1;
+  }
+  .bot-item:hover > .bot-row {
+    background: var(--hover);
+  }
+  .bot-item:hover > .bot-row[aria-current] {
+    background: var(--current);
+  }
+  .bot-item:hover .bot-when {
+    min-width: 28px;
+    visibility: hidden;
+  }
+}
+@media (hover: none), (max-width: 599.98px) {
+  .bot-add {
+    display: none;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .bot-add {
+    transition: none;
+  }
+}
 .bot-menu {
   max-width: min(300px, 100vw - 16px);
   max-height: var(--radix-dropdown-menu-content-available-height);
@@ -260,7 +314,8 @@
 /* ---------- Thread lines ---------- */
 
 /* A bot and its threads stand closer together than two bots. */
-li[data-threads] > .bot-row {
+li[data-threads] > .bot-row,
+li[data-threads] > .bot-item > .bot-row {
   min-height: 54px;
   padding-bottom: 4px;
 }
@@ -399,8 +454,19 @@ li[data-threads]:not(:last-child) {
 .bot-panel section {
   margin-top: 16px;
 }
+/* The name of a part, with its one button at the end. */
+.panel-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  min-height: 24px;
+  margin-bottom: 2px;
+}
+.panel-head > .bot-square {
+  margin: -4px -8px -4px 0;
+}
 .bot-panel h3 {
-  margin: 0 0 2px;
+  margin: 0;
   font-size: 13px;
   font-weight: 650;
   line-height: 1.4;
@@ -452,6 +518,54 @@ li[data-threads]:not(:last-child) {
   flex: none;
   white-space: nowrap;
 }
+.panel-note {
+  flex: none;
+  white-space: nowrap;
+}
+/* The parts that are one line until they are pressed. */
+.panel-folds {
+  margin-top: 16px;
+  padding-top: 8px;
+  border-top: 1px solid var(--line);
+}
+.panel-folds > section {
+  margin-top: 0;
+}
+.panel-folds h3 {
+  font-size: inherit;
+  font-weight: inherit;
+  color: inherit;
+}
+.panel-fold > .icon {
+  flex: none;
+  width: 14px;
+  height: 14px;
+  color: var(--text-muted);
+  transition: transform var(--motion-fast);
+}
+.panel-fold[aria-expanded="true"] > .icon {
+  transform: rotate(90deg);
+}
+.panel-row > .panel-fold-title {
+  flex: 1 0 auto;
+  max-width: 100%;
+}
+.panel-fold > .panel-value {
+  flex: 0 1 auto;
+}
+.panel-inside {
+  margin: 0 0 10px;
+  padding-left: 23px;
+}
+/* In line with the names of the parts above it, which have an arrow before them. */
+.panel-plain {
+  padding-left: 31px;
+}
+@media (prefers-reduced-motion: reduce) {
+  .panel-fold > .icon {
+    transition: none;
+  }
+}
 .panel-more {
   color: var(--text-secondary);
 }
@@ -478,12 +592,6 @@ li[data-threads]:not(:last-child) {
   font-size: 12.5px;
   line-height: 1.45;
   color: var(--text-muted);
-}
-.bot-panel .panel-workspace {
-  width: 100%;
-  min-height: 34px;
-  height: auto;
-  margin-top: 18px;
 }
 
 /* ---------- Alpine: the list is the pine rail ---------- */
@@ -533,9 +641,6 @@ li[data-threads]:not(:last-child) {
   .bot-rail {
     background: var(--page);
   }
-  .bot-rail .face {
-    --ring-gap: var(--page);
-  }
   .bot-rail-top {
     padding: 12px 16px;
     background: var(--side);
@@ -558,8 +663,7 @@ li[data-threads]:not(:last-child) {
   .panel-row.panel-thread,
   .bot-say .btn,
   .panel-say .btn,
-  .bot-menu .menu-item,
-  .bot-panel .panel-workspace {
+  .bot-menu .menu-item {
     min-height: 44px;
   }
   .bot-square {

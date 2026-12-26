@@ -222,7 +222,7 @@ When a choice changes, a circle of squares expands from the button across the vi
 ## Colors
 
 - **Light** uses amber for work that needs the owner, such as a pending approval, a hold or an unseen failure. State the need in words too.
-- **Water** marks running work through dots, rings and the running line. Use a text token for its label.
+- **Water** marks running work through dots and the running line. Use a text token for its label.
 - **Done** is the green of a finished thread in Chats: its line, its dot and its word. Nothing else is green.
 - **Pine** uses the same foregrounds and selected fill on the desktop sidebar and the website's platform band in both themes.
 - **Sun** is the vermilion dot in the mark and the landscape. Short site labels use the theme's editorial colour for contrast.
@@ -252,7 +252,7 @@ Keep controls and panels flat. Separate them with thin lines or one step of surf
 
 - Controls (buttons, nav items, filters): 7 px corners.
 - Cards: 8 px. The write box and dialogs: 10 px.
-- **Agents are the only round things**: their faces are circles. Status dots are small circles too.
+- **Agents are the only soft things**: their characters have fur and no edge. Status dots are small circles.
 - The mark is two peaks holding a dot.
 
 ## Components
@@ -295,11 +295,13 @@ Sidebar items: icon, word, count on the right. The current desktop item gets the
 
 ### The running line (signature)
 
-The sidebar's right edge is a 1 px line. It is still when the company is quiet. While any agent runs, a short 2 px segment of water travels down it every 6.5 seconds. It turns amber when something needs the owner (and the segment keeps travelling if an agent is still running). On a phone it is the 1 px line under the agent strip, in the state's colour (the plain line colour, or amber when something needs the owner or the company is stopped), and nothing moves along it: there is no water segment on a phone. A working agent's face still pulses in the strip.
+The sidebar's right edge is a 1 px line. It is still when the company is quiet. While any agent runs, a short 2 px segment of water travels down it every 6.5 seconds. It turns amber when something needs the owner (and the segment keeps travelling if an agent is still running). On a phone it is the 1 px line under the agent strip, in the state's colour (the plain line colour, or amber when something needs the owner or the company is stopped), and nothing moves along it: there is no water segment on a phone. A working agent's character still moves in the strip.
 
 ### Agent faces (signature)
 
-A 26 px circle with the agent's initial. Working: a water ring that slowly pulses outward. Waiting on the owner, or held by a budget: an amber ring. Paused (a full usage window, or waiting for room in the budget) and idle: no ring. Next to the face, in the sidebar, one line says what the agent is doing (the wording is listed in `plan/07` §3). It is cut to one line with an ellipsis; the full line is on the agent's page.
+Every agent is a small fuzzy character with a shape and a colour of its own (`web/src/components/character/`), drawn on a canvas and the same on every screen. It acts out what the agent does, with something in its paws where that helps: it reads a book, looks through a magnifying glass, writes, types, talks to another bot, waves with a question mark when it needs the owner, jumps when it is done, cries when it failed, pants beside an empty battery when its usage is used up, holds an empty purse when its budget is, and sleeps when it is paused. There are no rings. The words beside it always say the same, so the character is hidden from screen readers. Its fur colours belong to the characters and never mean a state.
+
+A character stands in a place of 22, 26 or 34 px and is drawn about half as large again, so ears and paws go over the edge. Calm ones move less often, none moves off screen or in a hidden tab, and with reduced motion each stands still in its pose. For a team, or somebody who is not known any more, there is a circle with an initial. Next to the face, in the sidebar, one line says what the agent is doing (the wording is listed in `plan/07` §3). It is cut to one line with an ellipsis; the full line is on the agent's page.
 
 ### Thread lines (signature)
 

@@ -88,3 +88,9 @@ export function useOutMessages(outbox: Outbox, chat: string): readonly OutMessag
   const all = useSyncExternalStore(outbox.subscribe, outbox.all);
   return useMemo(() => all.filter((message) => message.chat === chat), [all, chat]);
 }
+
+/** Whether something is written there. It changes with the first letter and not with each. */
+export function useWriting(chat: string): boolean {
+  const store = drafts();
+  return useSyncExternalStore(store.subscribe, () => store.get(chat).text.trim() !== "");
+}

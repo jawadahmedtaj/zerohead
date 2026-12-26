@@ -704,6 +704,38 @@ fn strip_inline_markdown(line: &str) -> String {
     owned.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
+/// A Markdown text as one plain line, for a list or a quote: its words without the marks. The
+/// lines that only draw something (a fence, a rule, the line under a table's head) are left out.
+pub fn plain_line(text: &str) -> String {
+    let mut fence = None;
+    let mut out: Vec<String> = Vec::new();
+    for line in text.lines() {
+        let (in_code, _) = step_markdown_fence(line, &mut fence);
+        if in_code {
+            // The fence itself is no word, and what is in it is not Markdown.
+            let line = line.trim();
+            if !line.starts_with("```") && !line.starts_with("~~~") {
+                out.push(line.to_owned());
+            }
+        } else if is_horizontal_rule(line) || is_table_divider(line) {
+        } else if is_table_row(line) {
+            let cells = line.trim().trim_matches('|').split('|');
+            out.push(
+                cells
+                    .map(strip_inline_markdown)
+                    .collect::<Vec<_>>()
+                    .join(", "),
+            );
+        } else {
+            out.push(strip_inline_markdown(line));
+        }
+    }
+    out.iter()
+        .flat_map(|line| line.split_whitespace())
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
 fn boilerplate_label_len(trimmed: &str) -> Option<usize> {
     let bytes = trimmed.as_bytes();
     if bytes.len() >= 4 && bytes[..2].eq_ignore_ascii_case(b"tl") {

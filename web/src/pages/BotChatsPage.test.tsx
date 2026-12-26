@@ -506,6 +506,16 @@ describe("messages", () => {
 });
 
 describe("threads", () => {
+  it("starts one from the bot's row in the list", async () => {
+    const { path, news } = await open("/chats/agent-1");
+    await said("Hello Ada");
+    const rail = screen.getByRole("navigation", { name: "Chats" });
+    await userEvent.click(within(rail).getByRole("button", { name: "New thread with Ada" }));
+    await news();
+    expect(path()).toBe("/chats/agent-1/thread-1");
+    await waitFor(() => expect(box()).toHaveFocus());
+  });
+
   it("starts one, shows what it starts from, and leaves nothing behind when nothing is written", async () => {
     const { path, news, router } = await open("/chats/agent-1");
     await said("Hello Ada");
@@ -811,8 +821,10 @@ describe("search, results and the panel", () => {
     expect(await within(panel).findByText("Check the prices")).toBeInTheDocument();
     expect(within(panel).queryByText("A chat")).toBeNull();
     expect(within(panel).queryByText("Of Bo")).toBeNull();
+    expect(await within(panel).findByText("$3.20")).toBeInTheDocument();
+    await userEvent.click(within(panel).getByRole("button", { name: /^Files and memory/ }));
     expect(within(panel).getByText("soul.md")).toBeInTheDocument();
-    expect(await within(panel).findByText("$3.20 · Claude Code")).toBeInTheDocument();
+    await userEvent.click(within(panel).getByRole("button", { name: /^Settings/ }));
     await userEvent.click(within(panel).getByRole("button", { name: /^Muted/ }));
     expect(asked("settings")).toEqual([{ company_id: "comp-1", agent_id: "agent-1", muted: true }]);
     await waitFor(() => expect(within(panel).getByRole("button", { name: /^Muted/ })).toHaveTextContent("On"));
@@ -829,6 +841,24 @@ describe("search, results and the panel", () => {
     expect(screen.queryByRole("complementary", { name: "Ada’s work and files" })).toBeNull();
     expect(path()).toBe("/chats/agent-1");
     expect(localStorage.getItem("zerohead.bot_panel")).toBe("closed");
+  });
+
+  it("changes how a bot looks and talks", async () => {
+    await open("/chats/agent-1", { level: 79 });
+    const panel = await screen.findByRole("complementary", { name: "Ada’s work and files" });
+    await userEvent.click(within(panel).getByRole("button", { name: /^Look and voice/ }));
+    const sheet = await screen.findByRole("dialog", { name: "Look and voice of Ada" });
+    await userEvent.click(within(sheet).getByRole("radio", { name: "Bunny" }));
+    await userEvent.click(within(sheet).getByRole("radio", { name: "Sky" }));
+    await userEvent.selectOptions(within(sheet).getByLabelText("How it talks"), "dry");
+    expect(within(sheet).getByText(/A bold strategy/)).toBeInTheDocument();
+    await userEvent.type(within(sheet).getByLabelText("In your own words"), " Call me boss. ");
+    await userEvent.click(within(sheet).getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(asked("settings")).toEqual([
+      { company_id: "comp-1", agent_id: "agent-1", look: { shape: "bunny", color: "sky" }, voice: { tone: "dry", words: "Call me boss." } },
+    ]);
+    expect(within(panel).getByRole("button", { name: /^Look and voice/ })).toHaveTextContent("Dry humour");
   });
 
   it("makes a bot and opens its chat", async () => {
@@ -880,6 +910,7 @@ describe("search, results and the panel", () => {
     const update = vi.fn((params: Record<string, unknown>) => ({ agent: { ...ADA, adapter_config: params.adapter_config as never } }));
     await open("/chats/agent-1", { handlers: { "agents.update": update } });
     await said("Hello Ada");
+    await userEvent.click(within(screen.getByRole("complementary", { name: /Ada/ })).getByRole("button", { name: /^Settings/ }));
     await userEvent.click(within(screen.getByRole("complementary", { name: /Ada/ })).getByRole("button", { name: /^Model/ }));
     const sheet = await screen.findByRole("dialog", { name: "How Ada answers" });
     expect(within(sheet).getByText(/in every task of Ada/)).toBeInTheDocument();

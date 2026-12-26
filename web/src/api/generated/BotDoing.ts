@@ -6,8 +6,17 @@ import type { InboxItemKind } from "./InboxItemKind";
 import type { Purpose } from "./Purpose";
 import type { RunId } from "./RunId";
 import type { TaskId } from "./TaskId";
+import type { WorkStep } from "./WorkStep";
 
 /**
  * What a bot's line says next to its state, as parts and not as a sentence.
  */
-export type BotDoing = { "is": "run", run_id: RunId, purpose?: Purpose, task?: BotTask, started_at?: number, } | { "is": "ask", kind: InboxItemKind, item_id: InboxItemId, title: string, task_id?: TaskId, } | { "is": "waits", wait: BotWait, };
+export type BotDoing = { "is": "run", run_id: RunId, purpose?: Purpose, task?: BotTask, started_at?: number, 
+/**
+ * What it does at this moment. From API level 79.
+ */
+step?: WorkStep, 
+/**
+ * It asks another bot at this moment.
+ */
+asking?: boolean, } | { "is": "ask", kind: InboxItemKind, item_id: InboxItemId, title: string, task_id?: TaskId, } | { "is": "waits", wait: BotWait, };

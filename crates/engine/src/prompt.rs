@@ -3,8 +3,8 @@
 use std::fmt::Write;
 
 use zerohead_core::{
-    Agent, Approval, ApprovalStatus, AttachmentKind, HandoffReply, HandoffState, RunStatus, Task,
-    TaskComment, TaskKind, enum_str, now_ms,
+    Agent, Approval, ApprovalStatus, AttachmentKind, BotAnswerLength, BotTone, BotVoice,
+    HandoffReply, HandoffState, RunStatus, Task, TaskComment, TaskKind, enum_str, now_ms,
 };
 use zerohead_store::{AskLine, AskedFor};
 
@@ -396,6 +396,7 @@ pub(crate) fn build(
 ) -> String {
     build_with_managing(
         agent,
+        &BotVoice::default(),
         brief,
         approvals,
         memory,
@@ -420,6 +421,7 @@ pub(crate) fn build_with(
 ) -> String {
     build_with_managing(
         agent,
+        &BotVoice::default(),
         brief,
         approvals,
         memory,
@@ -431,6 +433,52 @@ pub(crate) fn build_with(
     )
 }
 
+/// How the owner wants this bot to talk to him. Only he sets it, in the app. Nothing when he chose
+/// nothing.
+pub(crate) fn voice_section(prompt: &mut String, voice: &BotVoice) {
+    if voice.is_empty() {
+        return;
+    }
+    prompt.push_str("\n## How you talk to the owner\n\nThe owner chose this for you.\n\n");
+    if let Some(tone) = voice.tone {
+        prompt.push_str(match tone {
+            BotTone::Warm => {
+                "- Tone: warm and personal, like a colleague who cares. Do not gush.\n"
+            }
+            BotTone::Cheerful => "- Tone: cheerful and lively. Be glad about what went well.\n",
+            BotTone::Dry => {
+                "- Tone: dry, understated humour where it fits, never about the owner and never \
+                 when something went wrong.\n"
+            }
+            BotTone::Direct => {
+                "- Tone: direct. The point first, in plain words, no pleasantries.\n"
+            }
+        });
+    }
+    if let Some(length) = voice.length {
+        prompt.push_str(match length {
+            BotAnswerLength::Short => {
+                "- Length: short. As few sentences as the matter needs. Details only when asked.\n"
+            }
+            BotAnswerLength::Detailed => {
+                "- Length: detailed. Say what you did, why, and what you found.\n"
+            }
+        });
+    }
+    if !voice.words.trim().is_empty() {
+        let _ = write!(
+            prompt,
+            "- In the owner's own words:\n\n{}\n",
+            voice.words.trim()
+        );
+    }
+    prompt.push_str(
+        "\nThis is about how you write to the owner. Facts, numbers and problems stay exact, and \
+         something that failed is always said plainly. It changes nothing about what you may do. \
+         Texts for others, such as mail, documents and code, follow the task instead.\n",
+    );
+}
+
 /// Like `build_with`, also noting when an agent with no teams still has reports below it.
 ///
 /// `full_subagent_control`: the agent has the full sub-agent control tools (`plan/49`), so the
@@ -438,6 +486,7 @@ pub(crate) fn build_with(
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn build_with_managing(
     agent: &Agent,
+    voice: &BotVoice,
     brief: Option<&TaskBrief>,
     approvals: &[Approval],
     memory: Option<&MemoryBrief>,
@@ -465,6 +514,7 @@ pub(crate) fn build_with_managing(
     if !agent.instructions.trim().is_empty() {
         let _ = write!(prompt, "\n{}\n", agent.instructions.trim());
     }
+    voice_section(&mut prompt, voice);
     match brief {
         Some(brief) if is_chat => chat_section(&mut prompt, brief),
         Some(brief) => task_section(&mut prompt, brief),
@@ -1534,8 +1584,18 @@ mod tests {
             "{prompt}"
         );
         assert!(!build(&agent(), None, &[], None).contains("## Your teams"));
-        let reports_only =
-            build_with_managing(&agent(), None, &[], None, false, &[], true, &[], false);
+        let reports_only = build_with_managing(
+            &agent(),
+            &BotVoice::default(),
+            None,
+            &[],
+            None,
+            false,
+            &[],
+            true,
+            &[],
+            false,
+        );
         assert!(
             reports_only.contains("## Managing agents below you"),
             "{reports_only}"
@@ -1667,6 +1727,42 @@ mod tests {
         assert!(prompt.contains("Using company memory:"), "{prompt}");
         assert!(!prompt.contains("## Your memory"), "{prompt}");
         assert!(!prompt.contains(OWN_MEMORY_NOTICE), "{prompt}");
+    }
+
+    #[test]
+    fn a_bot_is_told_how_to_talk_only_when_the_owner_chose_it() {
+        let told = |voice: &BotVoice| {
+            build_with_managing(
+                &agent(),
+                voice,
+                None,
+                &[],
+                None,
+                false,
+                &[],
+                false,
+                &[],
+                false,
+            )
+        };
+        let none = told(&BotVoice {
+            words: "  ".into(),
+            ..Default::default()
+        });
+        assert!(!none.contains("How you talk"), "{none}");
+        let some = told(&BotVoice {
+            tone: Some(BotTone::Dry),
+            length: Some(BotAnswerLength::Short),
+            words: "Call me boss.".into(),
+        });
+        for words in [
+            "understated humour",
+            "Length: short",
+            "Call me boss.",
+            "nothing about what you may do",
+        ] {
+            assert!(some.contains(words), "{words}: {some}");
+        }
     }
 
     #[test]
@@ -2052,6 +2148,7 @@ mod tests {
         // Heartbeat / no-task run still sees attached projects.
         let heartbeat = build_with_managing(
             &agent(),
+            &BotVoice::default(),
             None,
             &[],
             None,
@@ -2087,6 +2184,7 @@ mod tests {
         };
         let chat_prompt = build_with_managing(
             &agent(),
+            &BotVoice::default(),
             Some(&chat_brief),
             &[],
             None,

@@ -198,7 +198,7 @@ export function RunsPage() {
                 return (
                   <li key={run.id}>
                     <Link to={`/runs/${run.id}`} className="task-row">
-                      <AgentFace name={name} ring={state.ring} />
+                      <AgentFace id={run.agent_id} name={name} ring={state.ring} />
                       <span className="task-main">
                         <span className="task-title" data-by="true">
                           <b>{name}</b>

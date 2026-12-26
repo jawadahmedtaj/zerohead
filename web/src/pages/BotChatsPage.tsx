@@ -1,12 +1,13 @@
 import { useQueryClient } from "@tanstack/react-query";
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import { Navigate, useLocation, useNavigate, useNavigationType, useParams, useSearchParams } from "react-router";
-import { newChatKey, useBotChats, useCreateThread, useOpenBotChat } from "../api/botChats";
+import { newChatKey, useBotChats, useBotSettings, useCreateThread, useOpenBotChat } from "../api/botChats";
 import { hearBot } from "../api/events";
 import { useAgents, useCompanies, useCreateAgent, useHarnesses, useHarnessModels, useInbox, useKnownAgents, useMarkInboxReadForTarget, useStandaloneChats } from "../api/hooks";
 import { useApi } from "../api/provider";
-import { hasBotChats, hasChatParity, hasChatWriter, hasHandoffs } from "../api/serverInfo";
+import { hasBotCharacter, hasBotChats, hasChatParity, hasChatWriter, hasHandoffs } from "../api/serverInfo";
 import type { AgentId, CompanyId, TaskId } from "../api/types";
+import type { PanelFold } from "../components/bots/BotPanel";
 import { BotRail } from "../components/bots/BotRail";
 import { NewBotSheet } from "../components/bots/NewBotSheet";
 import type { BotTool, Go, Loadable, NewBot, RailPlace } from "../components/bots/types";
@@ -32,6 +33,7 @@ import { AskedOpen } from "./chats/AskedOpen";
 import { Conversation, Gone } from "./chats/Conversation";
 import { ArchivedOver, ResultsOver } from "./chats/Over";
 import { Panel } from "./chats/Panel";
+import { PanelEdge, usePanelWidth } from "./chats/PanelEdge";
 import { linkTo, type GoTo } from "./chats/places";
 import { SearchHits } from "./chats/SearchHits";
 import { useBotModel } from "./chats/useBotModel";
@@ -203,6 +205,9 @@ function Chats({ companyId }: { companyId: CompanyId }) {
   );
 
   const [panelChoice, setPanelChoice] = usePanelChoice();
+  const [panelWidth, setPanelWidth] = usePanelWidth();
+  // What he opened in the panel stays open with the next bot.
+  const [folds, setFolds] = useState<readonly PanelFold[]>([]);
   // The work of another bot stands where the panel does, and that one comes back with Back.
   const work = bot && chatId && hasHandoffs(connection.server) ? address.work : undefined;
   const panelOpen = Boolean(bot) && !work && (narrow ? address.panel === true : panelChoice);
@@ -219,12 +224,12 @@ function Chats({ companyId }: { companyId: CompanyId }) {
 
   const createThread = useCreateThread();
   const startingThread = useRef(false);
-  function newThread() {
-    if (!bot || startingThread.current) return;
+  function newThread(withBot: AgentId) {
+    if (startingThread.current) return;
     startingThread.current = true;
     createThread
-      .mutateAsync({ company_id: companyId, agent_id: bot.agent_id, key: newChatKey() })
-      .then(({ chat }) => go(chatPath({ agentId: bot.agent_id, taskId: chat.task_id, search: searched }), { state: { focusBox: true } }))
+      .mutateAsync({ company_id: companyId, agent_id: withBot, key: newChatKey() })
+      .then(({ chat }) => go(chatPath({ agentId: withBot, taskId: chat.task_id, search: searched }), { state: { focusBox: true } }))
       .catch((error: unknown) => setNotice(formatErrorMessage(error, "The thread could not be started.")))
       .finally(() => {
         startingThread.current = false;
@@ -364,6 +369,7 @@ function Chats({ companyId }: { companyId: CompanyId }) {
           searched && search.trim() ? <SearchHits companyId={companyId} search={searched} mainOf={bots ?? []} now={now} go={go} /> : undefined
         }
         onNewBot={() => setNewBot(true)}
+        onNewThread={connected ? newThread : undefined}
         needsYou={needsYou}
         line={state ? { needsYou: state.state === "needs" || state.state === "stopped", running: state.running.length > 0 } : undefined}
         companies={companies}
@@ -376,7 +382,11 @@ function Chats({ companyId }: { companyId: CompanyId }) {
           keepList(listKey, { open });
         }}
       />
-      <div className="chats-main">
+      <div
+        className="chats-main"
+        data-sized={panelWidth === null ? undefined : ""}
+        style={panelWidth === null ? undefined : ({ "--panel-width": `${panelWidth}px` } as CSSProperties)}
+      >
         <div className="chats-middle">
           {middle()}
           {notice ? (
@@ -388,6 +398,7 @@ function Chats({ companyId }: { companyId: CompanyId }) {
           {bot && view === "results" ? <ResultsOver {...over} bot={bot} /> : null}
           {bot && view === "archived" ? <ArchivedOver {...over} bot={bot} /> : null}
         </div>
+        {!narrow && (panelOpen || (bot && work)) ? <PanelEdge width={panelWidth} onWidth={setPanelWidth} /> : null}
         {bot && work ? (
           <AskedOpen
             companyId={companyId}
@@ -415,7 +426,9 @@ function Chats({ companyId }: { companyId: CompanyId }) {
             search={searched}
             go={go}
             onClose={() => (narrow ? uncover() : setPanelChoice(false))}
-            onNewThread={bot.closed ? undefined : newThread}
+            openFolds={folds}
+            onToggleFold={(id) => setFolds(folds.includes(id) ? folds.filter((one) => one !== id) : [...folds, id])}
+            onNewThread={bot.closed ? undefined : () => newThread(bot.agent_id)}
           />
         ) : null}
       </div>
@@ -477,6 +490,8 @@ function NewBotIn({
   const harnesses = useHarnesses();
   const catalogs = useHarnessModels(undefined, open).data;
   const create = useCreateAgent();
+  const settings = useBotSettings();
+  const character = hasBotCharacter(useApi().connection.server);
   const { data, isError, refetch } = harnesses;
   const tools = useMemo<Loadable<BotTool>>(() => {
     if (!data) return isError ? "failed" : "loading";
@@ -494,6 +509,11 @@ function NewBotIn({
 
   async function make(bot: NewBot) {
     const agent = await create.mutateAsync({ ...newBotParams(companyId, bot), introduce: true });
+    if (character && bot.look) {
+      const voice = bot.tone ? { voice: { tone: bot.tone, words: "" } } : {};
+      // The bot exists already. Without this it only has the look of its ID.
+      await settings.mutateAsync({ company_id: companyId, agent_id: agent.id, look: bot.look, ...voice }).catch(() => {});
+    }
     onMade(agent.id);
   }
 
@@ -503,6 +523,7 @@ function NewBotIn({
       onOpenChange={onOpenChange}
       tools={tools}
       onRetryTools={() => void refetch()}
+      plain={!character}
       agentTools={linkTo(go, AGENT_TOOLS_PATH)}
       onCreate={make}
     />

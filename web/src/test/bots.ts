@@ -131,7 +131,6 @@ export const SPENDING: PanelSpending = {
   spent_e7: 32_000_000,
   unpriced: false,
   budget_e7: 200_000_000,
-  tool: "Claude Code",
   onPress: nothing,
 };
 export const SETTINGS: PanelSetting[] = [

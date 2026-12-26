@@ -10,6 +10,7 @@ import type {
 } from "../../api/types";
 import type { WorkRow } from "../../components/bots/chatTypes";
 import type { BotRow, BotState, ThreadRow, ThreadState } from "../../components/bots/types";
+import { botMood } from "./mood";
 import { waitHold, waitLine, waitNeedsYou } from "./wait";
 
 /* From what the computer says of the bots to the rows of the list (`components/bots/types.ts`). */
@@ -83,6 +84,8 @@ export function botRow(bot: WireBot, drafts: ReadonlySet<string>, now: number, o
   return {
     agent_id: bot.agent_id,
     name: bot.name,
+    look: bot.look,
+    mood: botMood(bot),
     state: botState(bot),
     doing: doingWords(bot.doing, now),
     preview: previewWords(bot.preview),

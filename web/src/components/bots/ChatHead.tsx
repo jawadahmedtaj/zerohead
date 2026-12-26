@@ -3,7 +3,9 @@ import type { ReactNode } from "react";
 import { usePhone } from "../../lib/usePhone";
 import { AgentFace } from "../AgentFace";
 import { AnswerOnlySwitch, type AnswerOnlyProps } from "./AnswerOnly";
-import { botRing } from "./botList";
+import { moodOfRow } from "./botList";
+import type { BotLook } from "../../api/types";
+import type { Mood } from "../character/moods";
 import { ChatMenu } from "./ChatMenu";
 import type { BotState, Go, MenuChoice } from "./types";
 import "./bots.css";
@@ -11,6 +13,10 @@ import "./botChat.css";
 
 export interface ChatHeadProps {
   bot: string;
+  botId?: string;
+  look?: BotLook;
+  /** What its character acts out here. Unset: what `state` says. */
+  mood?: Mood;
   /** Of what is shown: the bot, or the thread. */
   state: BotState;
   /** What it does or waits for, in words ("Waiting for Bo", "Done"). */
@@ -57,7 +63,7 @@ export function ChatHead(props: ChatHeadProps) {
       <button type="button" className="bot-square chat-back" aria-label="Back to chats" onClick={props.onBack}>
         <ArrowLeft className="icon" aria-hidden="true" />
       </button>
-      <AgentFace name={bot} ring={botRing(state)} />
+      <AgentFace id={props.botId ?? bot} name={bot} look={props.look} mood={moodOfRow({ state, mood: props.mood })} />
       <div className="chat-who">
         <h1 className="bots-cut" dir="auto">{thread?.title ?? bot}</h1>
         <p className="bots-cut" dir="auto">

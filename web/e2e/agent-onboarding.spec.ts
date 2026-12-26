@@ -171,7 +171,7 @@ for (const vp of VIEWPORTS) {
       await expect(
         dialog.getByText("It starts by reading your company's memory and writing its own instructions."),
       ).toBeVisible();
-      await expect(dialog.locator(".face[data-ring='working']")).toBeVisible();
+      await expect(dialog.locator(".character:not([data-mood='idle'])")).toBeVisible();
       await expect(dialog.getByRole("button", { name: "Done" })).toBeVisible();
       await shoot(page, vp, "onboard-meet");
 

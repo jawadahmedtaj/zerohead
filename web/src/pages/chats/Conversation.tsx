@@ -65,15 +65,17 @@ import { askGrouper, drawnSeq, nameIn, withoutQuestions } from "../../lib/botCha
 import { keptPlace } from "../../lib/botChats/kept";
 import { replySteps } from "../../lib/botChats/live";
 import type { Outbox } from "../../lib/botChats/outbox";
+import { botMood, THREAD_MOOD } from "../../lib/botChats/mood";
 import { botState, doingWords, threadAsBot, workKey, type WireBot } from "../../lib/botChats/rows";
 import { threadStart } from "../../lib/botChats/start";
-import { drafts, useOutMessages } from "../../lib/botChats/useStores";
+import { drafts, useOutMessages, useWriting } from "../../lib/botChats/useStores";
 import { waitHold, waitLine } from "../../lib/botChats/wait";
 import { formatErrorMessage } from "../../lib/errors";
 import { usePhone } from "../../lib/usePhone";
 import { useReadingMode } from "../../lib/useReadingMode";
 import { ChatBox } from "./ChatBox";
 import { LiveWords, useLive } from "./Live";
+import { useHeadMood } from "./useHeadMood";
 import { linkOver, linkTo, outsidePath, type GoTo } from "./places";
 import { ApproveIn, LineSheet, ModelSheet, openWords, StopSheet, TaskSheet } from "./sheets";
 import { useBotModel, type BotModel } from "./useBotModel";
@@ -750,6 +752,7 @@ export function Conversation(props: ConversationProps) {
     ];
   };
 
+  const mood = useHeadMood(isMain ? botMood(bot) : THREAD_MOOD[state], Boolean(reply), useWriting(chatKey));
   const gone = page.isError && !page.data && isApiError(page.error) && page.error.code === "not_found";
   const headDoing = isMain
     ? (doingWords(bot.doing, now) ?? HEAD_WORDS[botState(bot)])
@@ -773,6 +776,9 @@ export function Conversation(props: ConversationProps) {
     >
       <ChatHead
         bot={name}
+        botId={agentId}
+        look={bot.look}
+        mood={mood}
         state={isMain ? botState(bot) : threadAsBot(state)}
         doing={headDoing}
         role={isMain ? (bot.lead ? "Lead" : bot.title) || undefined : undefined}

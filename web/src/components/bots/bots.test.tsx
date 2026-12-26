@@ -19,8 +19,8 @@ import {
   thread,
 } from "../../test/bots";
 import { botLine,
-  botRing, findNames, foldThreads, orderBots, orderThreads, whenWords } from "./botList";
-import { BotPanel, spendingWords, type BotPanelProps } from "./BotPanel";
+  moodOfRow, findNames, foldThreads, orderBots, orderThreads, whenWords } from "./botList";
+import { BotPanel, spendingWords, type BotPanelProps, type PanelFold } from "./BotPanel";
 import { BotRail, type BotRailProps } from "./BotRail";
 import { NewBotSheet, type NewBotSheetProps } from "./NewBotSheet";
 import { ThreadLines } from "./ThreadLines";
@@ -78,12 +78,9 @@ describe("the words of a row", () => {
 
   it("never shows an unknown price as $0", () => {
     const base = { spent_e7: 0, unpriced: false, tool: "Codex" };
-    expect(spendingWords(base)).toBe("Nothing yet · Codex");
-    expect(spendingWords({ ...base, unpriced: true })).toBe("Price not known · Codex");
-    expect(spendingWords({ ...base, unpriced: true, budget_e7: 50_000_000 })).toBe("Price not known · budget $5.00 · Codex");
-    expect(spendingWords({ ...base, spent_e7: 32_000_000, unpriced: true, budget_e7: 50_000_000 })).toBe(
-      "$3.20 of $5.00 · some replies have no known price · Codex",
-    );
+    expect(spendingWords(base)).toBe("Nothing yet");
+    expect(spendingWords({ ...base, unpriced: true, budget_e7: 50_000_000 })).toBe("Price not known");
+    expect(spendingWords({ ...base, spent_e7: 32_000_000, unpriced: true, budget_e7: 50_000_000 })).toBe("at least $3.20 of $5.00");
   });
 
   it("finds bots and threads whatever the case and accents", () => {
@@ -236,8 +233,8 @@ describe("BotRail", () => {
   it("shows a bot that goes on by itself without the owner’s colour", () => {
     expect(botLine(bot("A", { state: "waiting", doing: "Waits until 12:01, no usage left" }))).toBe("Waits until 12:01, no usage left");
     expect(botLine(bot("A", { state: "waiting" }))).toBe("Waiting");
-    expect(botRing("waiting")).toBeNull();
-    expect(botRing("held")).toBe("you");
+    expect(moodOfRow({ state: "waiting" })).toBe("idle");
+    expect(moodOfRow({ state: "held" })).toBe("broke");
   });
 
   it("names each bot with its state, time and unread count, and marks the open one", () => {
@@ -348,6 +345,7 @@ describe("BotRail", () => {
 });
 
 function Panel(props: Partial<BotPanelProps>) {
+  const [folds, setFolds] = useState<readonly PanelFold[]>([]);
   return (
     <BotPanel
       botName="Ada"
@@ -361,61 +359,52 @@ function Panel(props: Partial<BotPanelProps>) {
       routines={ROUTINES}
       spending={SPENDING}
       settings={SETTINGS}
+      openFolds={folds}
+      onToggleFold={(id) => setFolds(folds.includes(id) ? folds.filter((one) => one !== id) : [...folds, id])}
       {...props}
     />
   );
 }
 
 describe("BotPanel", () => {
-  const titles = () => screen.getAllByRole("heading", { level: 3 }).map((heading) => heading.textContent);
+  const titles = () => screen.getAllByRole("region").map((part) => part.querySelector("h3")!.textContent);
+  const fold = (name: RegExp) => userEvent.click(screen.getByRole("button", { name }));
 
-  it("has its sections in order, and leaves out the ones with nothing in them", () => {
+  it("shows what goes on, keeps the rest to one line each, and leaves out what is empty", async () => {
     const { rerender } = render(<Panel companyMemory={{ href: "/memory" }} threadNotes={{ href: "/notes" }} />);
     expect(titles()).toEqual([
-      "Needs you", "In progress", "Planned", "Closed", "Threads", "Results", "This thread", "Ada’s files",
-      "Shared with every bot in a team", "Routines", "Spending this month", "Settings",
+      "Needs you", "In progress", "Planned", "Threads", "Results",
+      "Finished work4", "Files and memory", `Routines${ROUTINES.length}`, "SettingsOpus 5.6, High",
     ]);
+    expect(screen.queryByText("soul.md")).toBeNull();
+    await fold(/^Files and memory/);
+    const files = screen.getByRole("region", { name: "Files and memory" });
+    expect(files).toHaveTextContent("Notes of this threadsoul.mdmemory.mdNotes, people, skillsCompany memory");
+    expect(files).toHaveTextContent("could open another bot’s files");
+    expect(files).toHaveTextContent("cannot take back what a bot has already read");
     rerender(<Panel work={[]} threads={[]} results={[]} routines={[]} spending={undefined} settings={[]} />);
-    expect(titles()).toEqual(["Threads", "Results", "Ada’s files"]);
-    expect(screen.getByText("Nothing yet.")).toBeInTheDocument();
+    expect(titles()).toEqual(["Threads", "Files and memory"]);
     expect(screen.getByRole("button", { name: "New thread" })).toBeInTheDocument();
   });
 
-  it("says where the files are shown what is not protected", () => {
-    render(<Panel />);
-    const files = screen.getByRole("region", { name: "Ada’s files" });
-    expect(files).toHaveTextContent("soul.mdmemory.mdNotes, people, skills");
-    expect(files).toHaveTextContent("could open another bot’s files");
-    expect(files).toHaveTextContent("cannot take back what a bot has already read");
-  });
-
-  it("lists every thread with its word, and the archived ones at the end", () => {
+  it("shows five threads, then all of them, and the archived ones at the end", async () => {
     render(<Panel currentThreadId="t8" archivedThreads={{ count: 2, href: "/archived" }} />);
     const threads = screen.getByRole("region", { name: "Threads" });
-    const rows = within(threads).getAllByRole("link").map((row) => row.textContent);
-    expect(rows).toHaveLength(9);
-    expect(rows[0]).toBe("Party for the launchNeeds you");
-    expect(rows.at(-1)).toBe("Archived threads2");
+    const rows = () => within(threads).getAllByRole("link").map((row) => row.textContent);
+    expect(rows()).toHaveLength(6);
+    expect(rows()[0]).toBe("Party for the launchNeeds you");
+    expect(rows().at(-1)).toBe("Archived threads2");
+    await userEvent.click(within(threads).getByRole("button", { name: "Show all 8" }));
     expect(within(threads).getByRole("link", { current: "page" })).toHaveAttribute("href", "/t/t8");
+    expect(within(threads).getByRole("button", { name: "Show less" })).toHaveFocus();
   });
 
-  it("cuts a long list of closed work and shows it whole when asked", async () => {
-    render(<Panel />);
-    const closed = screen.getByRole("region", { name: "Closed" });
-    expect(within(closed).getAllByRole("listitem")).toHaveLength(3);
-    await userEvent.click(within(closed).getByRole("button", { name: "Show all 4" }));
-    expect(within(closed).getAllByRole("listitem")).toHaveLength(4);
-    expect(within(closed).getByRole("button", { name: "Show less" })).toHaveFocus();
-  });
-
-  it("says of each section that it loads or failed, and tries that one again", async () => {
+  it("says that a part failed or needs him while it is folded, and tries that one again", async () => {
     const onRetry = vi.fn();
-    const { rerender } = render(<Panel work="loading" />);
-    expect(within(screen.getByRole("region", { name: "Work" })).getByRole("status")).toHaveTextContent("Loading…");
-    rerender(<Panel routines="failed" onRetry={onRetry} />);
-    const routines = screen.getByRole("region", { name: "Routines" });
-    expect(within(routines).getByRole("alert")).toHaveTextContent("Could not be loaded.");
-    await userEvent.click(within(routines).getByRole("button", { name: "Try again" }));
+    render(<Panel routines="failed" files={[{ id: "soul", title: "soul.md", note: "Changed", onPress: () => {} }]} onRetry={onRetry} />);
+    expect(screen.getByRole("button", { name: "Files and memory Needs you" })).toBeInTheDocument();
+    await fold(/^Routines Not loaded/);
+    await userEvent.click(within(screen.getByRole("region", { name: "Routines" })).getByRole("button", { name: "Try again" }));
     expect(onRetry.mock.calls).toEqual([["routines"]]);
   });
 
@@ -460,7 +449,7 @@ describe("NewBotSheet", () => {
     await userEvent.click(screen.getByLabelText("Model"));
     await userEvent.click(screen.getByRole("option", { name: /GPT 6\.3 Astra/ }));
     await create();
-    expect(onCreate).toHaveBeenCalledWith({ name: "Mia", what: "Answers customers", harness: "codex", model: "astra" });
+    expect(onCreate).toHaveBeenCalledWith({ name: "Mia", what: "Answers customers", harness: "codex", model: "astra", look: expect.any(Object) });
     await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
   });
 

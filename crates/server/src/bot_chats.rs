@@ -21,8 +21,8 @@ use zerohead_core::{
     BotEntriesPage, BotEntry, BotFacts, BotResult, BotRow, BotSearchHit, BotSourceChat, BotStart,
     BotState, BotThread, BotWait, BotWork, CHAT_ANSWER_BYTES, CHAT_PAGE_ENTRIES,
     CHAT_PAGE_MAX_ENTRIES, ChatClosed, CompanyId, ContextSource, DeviceId, Event, InboxItem,
-    RpcError, RunStatus, SlashSurface, SummaryKind, TaskComment, TaskId, TaskStatus, ThreadFacts,
-    ThreadFrom, ThreadState, ThreadsReturn, now_ms,
+    MAX_VOICE_WORDS, RpcError, RunStatus, SlashSurface, SummaryKind, TaskComment, TaskId,
+    TaskStatus, ThreadFacts, ThreadFrom, ThreadState, ThreadsReturn, now_ms,
 };
 use zerohead_engine::agent_config::mask_approval;
 use zerohead_store::{
@@ -223,7 +223,7 @@ fn bot_row(
     let doing = match bot_state {
         BotState::Archived => None,
         BotState::Needs => ask,
-        BotState::Working => view.running,
+        BotState::Working => view.running.map(|doing| with_step(state, doing)),
         _ => wait.map(|wait| BotDoing::Waits { wait }),
     };
     let main = view.main;
@@ -249,6 +249,8 @@ fn bot_row(
         lead: view.bot.lead,
         threads_return: view.bot.threads_return,
         owner_per_hour: view.bot.owner_per_hour,
+        look: view.bot.look,
+        voice: (!view.bot.voice.is_empty()).then_some(view.bot.voice),
         closed: view.closed,
         threads: view
             .threads
@@ -258,6 +260,21 @@ fn bot_row(
         more_threads: 0,
         archived_threads: view.archived_threads,
     }
+}
+
+/// What a run does at this moment, which only the engine knows.
+fn with_step(state: &AppState, mut doing: BotDoing) -> BotDoing {
+    if let BotDoing::Run {
+        run_id,
+        step,
+        asking,
+        ..
+    } = &mut doing
+        && let Some((now, asks)) = state.engine.doing_of_run(run_id)
+    {
+        (*step, *asking) = (Some(now), asks);
+    }
+    doing
 }
 
 fn rows(
@@ -933,6 +950,15 @@ pub(crate) fn settings(state: &AppState, p: BotChatsSettingsParams) -> Outcome<B
         ))
         .into());
     }
+    if p.voice
+        .as_ref()
+        .is_some_and(|voice| voice.words.chars().count() > MAX_VOICE_WORDS)
+    {
+        return Err(RpcError::invalid(format!(
+            "Say how it should talk in at most {MAX_VOICE_WORDS} characters."
+        ))
+        .into());
+    }
     let lead = if p.lead == Some(true) {
         db.lead_bot()?.filter(|lead| *lead != p.agent_id)
     } else {
@@ -946,6 +972,8 @@ pub(crate) fn settings(state: &AppState, p: BotChatsSettingsParams) -> Outcome<B
             lead: p.lead,
             threads_return: p.threads_return,
             owner_per_hour: p.owner_per_hour,
+            look: p.look,
+            voice: p.voice,
         },
     )?;
     for agent in lead.iter().chain([&p.agent_id]) {

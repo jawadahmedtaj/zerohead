@@ -138,6 +138,7 @@ impl Engine {
         };
         let handoffs = db.handoff_settings()?;
         let draft = Conversation {
+            voice: &db.bot(&agent.id)?.voice,
             // They are in the prompt whatever its length, so they count here too.
             asks: &db.asks_of_chat(&read.chat.task_id)?,
             can_ask: handoffs.mode != zerohead_core::HandoffMode::Off && !handoffs.paused,

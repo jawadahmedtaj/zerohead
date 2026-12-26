@@ -24,6 +24,9 @@ use crate::{Result, StoredAttachment};
 
 const QUOTE_CHARS: usize = 200;
 const PREVIEW_CHARS: usize = 120;
+/// How much of a message is read for one line of it. Far more than is shown, so that a pair of
+/// Markdown marks is whole when it is taken out.
+const READ_CHARS: usize = 8_000;
 const BLANK: &str = "' ' || char(9, 10, 13)";
 /// What the owner did not write himself and zerohead does not only note. The card of a thread he
 /// started himself (`ref_type` 'thread') is not new to him either.
@@ -149,6 +152,9 @@ impl Open {
                         purpose: purpose.as_deref().and_then(parse_enum),
                         task: task.is_some().then(|| task_from_row(row)).transpose()?,
                         started_at: row.get("started_at")?,
+                        // Only the engine knows.
+                        step: None,
+                        asking: false,
                     },
                     run,
                     task,
@@ -297,11 +303,11 @@ fn chat_views(
     Ok(views)
 }
 
-/// The last line of a main chat that is worth a look in the list.
+/// The last line of a main chat that is worth a look in the list, without its Markdown marks.
 fn preview(conn: &Connection, chat: &TaskId) -> Result<Option<BotPreview>> {
     Ok(conn
         .prepare_cached(&format!(
-            "SELECT e.kind, substr(coalesce(e.text, m.body, r.result_text, ''), 1, 1000) AS words
+            "SELECT e.kind, substr(coalesce(e.text, m.body, r.result_text, ''), 1, {READ_CHARS}) AS words
              FROM bot_chat_entries e
              LEFT JOIN task_comments m ON e.ref_type = 'comment' AND m.id = e.ref_id
              LEFT JOIN runs r ON e.ref_type = 'run' AND r.id = e.ref_id
@@ -330,7 +336,11 @@ fn preview(conn: &Connection, chat: &TaskId) -> Result<Option<BotPreview>> {
 }
 
 fn one_line(text: &str, max: usize) -> String {
-    let line = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let end = text
+        .char_indices()
+        .nth(READ_CHARS)
+        .map_or(text.len(), |(at, _)| at);
+    let line = zerohead_core::plain_line(&text[..end]);
     if line.chars().count() <= max {
         return line;
     }

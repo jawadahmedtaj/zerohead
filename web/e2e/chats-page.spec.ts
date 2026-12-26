@@ -318,6 +318,28 @@ test.describe("on a computer", () => {
     await context.close();
   });
 
+  test("the panel is as wide as he drags it, also after a reload", async ({ browser }) => {
+    const { page, context, open } = await start(browser, { width: 1280, height: 800 });
+    await open("/chats/ada");
+    const wide = async () => (await page.locator(".bot-panel").boundingBox())!.width;
+    const edge = page.getByRole("separator", { name: "Width of the panel" });
+    const before = await wide();
+    const at = (await edge.boundingBox())!;
+    await page.mouse.move(at.x + 5, 400);
+    await page.mouse.down();
+    await page.mouse.move(at.x - 145, 400, { steps: 5 });
+    await page.mouse.up();
+    expect(await wide()).toBeCloseTo(before + 150, -1);
+    await page.reload();
+    await expect.poll(wide).toBeCloseTo(before + 150, -1);
+    // The chat keeps its room, whatever he asks for.
+    await edge.press("Home");
+    expect((await page.locator(".chats-middle").boundingBox())!.width).toBeGreaterThanOrEqual(379);
+    await edge.dblclick();
+    await expect.poll(wide).toBe(before);
+    await context.close();
+  });
+
   test("below 1000 px the panel takes the place of the chat, which stays as it was", async ({ browser }) => {
     const { page, context, open } = await start(browser, { width: 800, height: 700 });
     await open("/chats/ada");

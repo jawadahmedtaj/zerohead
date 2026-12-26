@@ -109,7 +109,7 @@ for (const size of SIZES) {
       await expect(tree).toBeVisible();
       await expect(tree.getByRole("link", { name: /^Ada/ })).toContainText("Leads Bo and Cy");
       await expect(tree.getByRole("link", { name: /^Bo/ })).toContainText("Reports to Ada");
-      await expect(tree.getByRole("link", { name: /^Ada/ }).locator(".face[data-ring='working']")).toBeVisible({ timeout: 60_000 });
+      await expect(tree.getByRole("link", { name: /^Ada/ }).locator(".character:not([data-mood='idle'])")).toBeVisible({ timeout: 60_000 });
       await shoot(page, size, "team");
 
       // ---- One agent, running ----

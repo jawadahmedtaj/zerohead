@@ -47,7 +47,8 @@ import { useAgentRows } from "../lib/useAgentRows";
 import { useAgentsState, useAgentsStateAttribute, useAgentsStateTab } from "../lib/useAgentsState";
 import { useNow, useThisMonth } from "../lib/useNow";
 import { AddComputerSheet } from "./AddComputerSheet";
-import { AgentFace } from "./AgentFace";
+import { AgentFace, CastContext } from "./AgentFace";
+import { castOf } from "../lib/botChats/mood";
 import { CompanySwitcher } from "./CompanySwitcher";
 import { ComputerSwitcher } from "./ComputerSwitcher";
 import { CommandBarProvider, type CommandBarOpenOptions } from "./CommandBarContext";
@@ -273,7 +274,9 @@ export function AppShell({ companies }: { companies: Company[] }) {
   // Chats has its own list, menu and way back (`plan/51` §3): no sidebar and no bar at the bottom.
   const isChats = isChatsPath(location.pathname);
   const chatsOn = hasBotChats(connection.server) && companies.length > 0;
-  const unread = unreadChats(useBotChats(activeCompanyId, chatsOn).data);
+  const bots = useBotChats(activeCompanyId, chatsOn).data;
+  const unread = unreadChats(bots);
+  const cast = useMemo(() => castOf(bots?.bots), [bots]);
   const isSettingsGridRoute =
     /^\/settings(?:\/(?:general|company|tools|notifications|devices))?\/?$/.test(location.pathname);
   const inboxOn = hasInbox(connection.server);
@@ -399,6 +402,7 @@ export function AppShell({ companies }: { companies: Company[] }) {
 
   return (
     <UnsavedGuardProvider>
+      <CastContext.Provider value={cast}>
       <CommandBarProvider value={commandBarValue}>
       <div className={isChats ? "shell shell-bots" : isStandaloneChat ? "shell shell-chat" : "shell"}>
         <a href="#content" className="skip-link">
@@ -523,7 +527,7 @@ export function AppShell({ companies }: { companies: Company[] }) {
                           to={`/agents/${agent.id}`}
                           className="agent-row"
                         >
-                          <AgentFace name={agent.name} ring={line.ring} />
+                          <AgentFace id={agent.id} name={agent.name} ring={line.ring} />
                           <span className="agent-text">
                             <span className="agent-name">{agent.name}</span>
                             {line.more ? (
@@ -560,7 +564,7 @@ export function AppShell({ companies }: { companies: Company[] }) {
             {orderedRows.map(({ agent, line }) => (
               <li key={agent.id}>
                 <Link to={`/agents/${agent.id}`} className="agent-row" aria-label={`${agent.name}: ${line.text}`}>
-                  <AgentFace name={agent.name} ring={line.ring} />
+                  <AgentFace id={agent.id} name={agent.name} ring={line.ring} />
                   <span className="agent-name">{agent.name}</span>
                 </Link>
               </li>
@@ -747,6 +751,7 @@ export function AppShell({ companies }: { companies: Company[] }) {
         ) : null}
       </div>
       </CommandBarProvider>
+      </CastContext.Provider>
     </UnsavedGuardProvider>
   );
 }

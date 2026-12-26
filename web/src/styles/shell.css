@@ -437,10 +437,9 @@
   color: var(--text-muted);
 }
 
-/* An agent's face carries its state: a pulsing water ring while it runs, an amber ring while it
-   waits on the owner or is held by a budget, no ring when paused or idle. */
+/* An agent's face is its character, which acts out its state (components/character). For a team, or
+   somebody who is not known any more, it is a circle with an initial. */
 .face {
-  --ring-gap: var(--side);
   position: relative;
   flex: none;
   display: grid;
@@ -452,48 +451,21 @@
   font-size: 12px;
   font-weight: 700;
   color: var(--text-secondary);
-  transition: background-color 0.5s var(--ease);
 }
 .side .agents .face {
   width: 22px;
   height: 22px;
   font-size: 11px;
 }
-.face[data-ring="working"] {
-  color: var(--text);
-  box-shadow:
-    0 0 0 1.5px var(--ring-gap),
-    0 0 0 3px var(--water);
+.face.face-character {
+  background: none;
 }
-.face[data-ring="working"]::after {
-  content: "";
+/* Larger than its place: ears, a hop and what it holds go over the edge, and the body fills it. */
+.face-character > .character {
   position: absolute;
-  inset: -3px;
-  border-radius: var(--rounded-agent);
-  /* An outline, not a scaled border: an outline never counts toward a list's scroll height, so
-     the last agent's ring cannot make the sidebar's list grow a scrollbar while it runs. */
-  outline: 1px solid var(--water);
-  outline-offset: 0;
-  animation: zh-ring 2.4s var(--ease) infinite;
-}
-.face[data-ring="you"] {
-  color: var(--light);
-  box-shadow:
-    0 0 0 1.5px var(--ring-gap),
-    0 0 0 3px var(--light);
-}
-.main .face {
-  --ring-gap: var(--page);
-}
-@keyframes zh-ring {
-  from {
-    outline-offset: 0;
-    opacity: 0.65;
-  }
-  to {
-    outline-offset: 10px;
-    opacity: 0;
-  }
+  inset: 50% auto auto 50%;
+  width: 156%;
+  translate: -50% -50%;
 }
 
 .side-foot {
@@ -664,6 +636,8 @@
   display: flex;
   align-items: center;
   gap: 10px;
+  /* An item that is a button is else only as wide as its words. */
+  width: 100%;
   min-height: 34px;
   padding: 0 8px;
   border-radius: var(--rounded-control);
@@ -1560,17 +1534,12 @@
   .runline,
   .slip,
   .write,
-  .face,
   .home-dock {
     transition: none;
   }
   .runline::after {
     animation: none !important;
     opacity: 0 !important;
-  }
-  .face[data-ring="working"]::after {
-    animation: none;
-    opacity: 0;
   }
 }
 

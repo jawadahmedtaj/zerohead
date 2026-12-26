@@ -63,6 +63,50 @@
   margin: 0;
   border-left: 1px solid var(--line);
 }
+/* The edge he drags. It takes no room: half of it lies over the chat, half over the panel. */
+.panel-edge {
+  position: relative;
+  z-index: 2;
+  flex: none;
+  width: 11px;
+  margin-inline: -5px -6px;
+  cursor: col-resize;
+  touch-action: none;
+  outline: none;
+}
+.panel-edge::before {
+  content: "";
+  position: absolute;
+  inset: 0 auto 0 4px;
+  width: 3px;
+  background: var(--text-muted);
+  opacity: 0;
+  transition: opacity var(--motion-fast);
+}
+.panel-edge:is(:hover, :active)::before {
+  opacity: 0.6;
+}
+.panel-edge:focus-visible::before {
+  background: var(--text);
+  opacity: 1;
+}
+@media (min-width: 1000px) {
+  .chats-main[data-sized] > :is(.chats-panel, .chats-work) {
+    width: clamp(264px, var(--panel-width), max(264px, 100% - 380px));
+  }
+  .chats-main[data-sized] > .chats-work {
+    min-width: 320px;
+  }
+  .chats-main[data-sized] > .chats-panel > .bot-panel,
+  .chats-main[data-sized] > .chats-work > .handoff-open {
+    width: 100%;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .panel-edge::before {
+    transition: none;
+  }
+}
 .chats-over {
   position: absolute;
   inset: 0;

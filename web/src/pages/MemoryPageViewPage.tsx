@@ -40,7 +40,7 @@ import { memoryName, readOnlyNote, scopeParams, useMemoryScope } from "../lib/me
 import {
   crumbPath,
   decodeMemoryPageSplat,
-  formatMemoryAuthor,
+  formatMemoryAuthor, memoryAuthorAgent,
   formatProposalAuthor,
   isHandoffPath,
   withoutTitleHeading,
@@ -497,7 +497,7 @@ export function MemoryPageViewPage() {
               <p className="meta-row">
                 {lastAuthor ? (
                   <span className="who">
-                    <AgentFace name={lastAuthor} small />
+                    <AgentFace id={memoryAuthorAgent(page?.changed_by?.id)} name={lastAuthor} small />
                     {lastAuthor}
                   </span>
                 ) : null}

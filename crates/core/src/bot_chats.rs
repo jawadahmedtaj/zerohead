@@ -375,6 +375,85 @@ pub struct BotTask {
     pub status: TaskStatus,
 }
 
+/// The body of a bot's character.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(export)]
+pub enum BotShape {
+    Puff,
+    Bear,
+    Cat,
+    Bunny,
+    Cloud,
+    Ghost,
+    Loaf,
+    Drop,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(export)]
+pub enum BotColor {
+    Coral,
+    Tangerine,
+    Honey,
+    Moss,
+    Lagoon,
+    Sky,
+    Violet,
+    Pink,
+    Cream,
+    Ash,
+}
+
+/// How a bot looks. Each gets one when it is made, and the owner can choose another.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct BotLook {
+    pub shape: BotShape,
+    pub color: BotColor,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(export)]
+pub enum BotTone {
+    Warm,
+    Cheerful,
+    Dry,
+    Direct,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(export)]
+pub enum BotAnswerLength {
+    Short,
+    Detailed,
+}
+
+/// The longest own words of a [`BotVoice`], in characters.
+pub const MAX_VOICE_WORDS: usize = 1000;
+
+/// How a bot talks to the owner. With nothing in it, the bot talks as it does by itself.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export, optional_fields)]
+pub struct BotVoice {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tone: Option<BotTone>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub length: Option<BotAnswerLength>,
+    /// The owner's own words. Empty when there are none.
+    #[serde(default)]
+    pub words: String,
+}
+
+impl BotVoice {
+    pub fn is_empty(&self) -> bool {
+        self.tone.is_none() && self.length.is_none() && self.words.trim().is_empty()
+    }
+}
+
 /// What a bot's line says next to its state, as parts and not as a sentence.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "snake_case", tag = "is")]
@@ -389,6 +468,13 @@ pub enum BotDoing {
         task: Option<BotTask>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         started_at: Option<i64>,
+        /// What it does at this moment. From API level 79.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        step: Option<WorkStep>,
+        /// It asks another bot at this moment.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        #[ts(as = "Option<bool>")]
+        asking: bool,
     },
     /// The oldest thing that waits for the owner. `item_id` is its Inbox item.
     Ask {
@@ -574,6 +660,12 @@ pub struct BotRow {
     pub threads_return: ThreadsReturn,
     /// How many of the owner's messages it answers in an hour. `0` answers none.
     pub owner_per_hour: i64,
+    /// Left out by a computer below API level 79.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub look: Option<BotLook>,
+    /// How the owner wants it to talk to him.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub voice: Option<BotVoice>,
     /// Set when nothing can be written to it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub closed: Option<ChatClosed>,
@@ -1104,6 +1196,11 @@ pub struct BotChatsSettingsParams {
     /// 0 to 600.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub owner_per_hour: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub look: Option<BotLook>,
+    /// Replaces the whole of it. One with nothing in it takes it away.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub voice: Option<BotVoice>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
