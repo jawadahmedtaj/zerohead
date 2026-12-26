@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.33.2] - 2026-12-26
+
+### Fixed
+
+- **Windows:** When zerohead stopped an agent left running after a restart, it could in rare cases also close another program that had nothing to do with it. It now closes only what that agent started.
+
 ## [0.33.1] - 2026-12-26
 
 ### Changed
