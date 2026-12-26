@@ -397,7 +397,7 @@ Going back is switching the view. The messages and files of the old Chat and of 
 1. **Two views**, with today's as the default.
 2. **A bot may ask its own team freely.** For any other bot the owner is asked once.
 3. **One message may start 12 runs** before the bot stops and asks to continue.
-4. **A lead bot:** the owner can pin any bot as the lead. It is first in the list and is not a new kind of bot.
+4. **A lead bot:** the owner can pin any bot as the lead. It is first in the list and is not a new kind of bot. The first bot of a company is the lead from the start (the owner, 2026-12-27).
 5. **Every agent is a bot by itself**, with two ways of working (§2.1).
 6. **The Chat without a bot is removed** once a bot's chat can do the same (§4.1).
 7. **The build is shared by several agents**, after he has tried the mockup and said go.

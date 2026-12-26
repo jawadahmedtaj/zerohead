@@ -2,8 +2,8 @@ use std::collections::BTreeMap;
 
 use rusqlite::params;
 use zerohead_core::{
-    Actor, AgentTrust, ApprovalDecision, ApprovalStatus, HireRequest, RunStatus, TaskStatus,
-    WakeReason,
+    Actor, AdapterKind, AgentTrust, ApprovalDecision, ApprovalStatus, HireRequest, RunStatus,
+    TaskStatus, WakeReason,
 };
 
 use super::*;
@@ -1060,6 +1060,73 @@ fn a_captured_note_belongs_to_the_work_of_its_own_message() {
     db.send_chat_message(&chat, "Something else").unwrap();
     let run = start(&db, &chat);
     assert_eq!(db.capture_of_run(&run).unwrap(), None);
+}
+
+#[test]
+fn the_first_agent_is_the_lead() {
+    let (_dir, db) = company_db();
+    let lead = || db.lead_bot().unwrap();
+    let mut program = new_agent("Script", None);
+    program.adapter = AdapterKind::Process;
+    db.create_agent(program).unwrap();
+    assert_eq!(lead(), None, "a program has no chat");
+    let bo = db
+        .create_agent_with_introduction(new_agent("Bo", None), "Meet Bo", "")
+        .unwrap()
+        .0
+        .id;
+    assert_eq!(lead(), Some(bo.clone()));
+    let cy = assistant(&db, "Cy");
+    assert_eq!(lead(), Some(bo.clone()), "the second one takes nothing");
+
+    // The owner's choice stays.
+    db.update_bot(
+        &cy,
+        &BotPatch {
+            lead: Some(true),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assistant(&db, "Dee");
+    assert_eq!(lead(), Some(cy.clone()));
+
+    // With all of them archived, the next one is the first again.
+    for agent in db.list_agents().unwrap() {
+        if agent.adapter != AdapterKind::Process {
+            db.archive_agent(&agent.id).unwrap();
+        }
+    }
+    let eve = assistant(&db, "Eve");
+    assert_eq!(lead(), Some(eve));
+}
+
+#[test]
+fn an_update_makes_the_oldest_agent_the_lead_where_there_is_none() {
+    let upgraded = |bots: &str| {
+        let dir = tempfile::tempdir().unwrap();
+        let before = &crate::company::MIGRATIONS[..54];
+        let conn = crate::db::open(&dir.path().join("company.sqlite"), before).unwrap();
+        conn.execute_batch(&format!(
+            "INSERT INTO agents (id, name, title, adapter, adapter_config, instructions,
+                 created_at, updated_at, archived_at)
+             VALUES ('old', 'Old', '', 'claude_code', '{{}}', '', 1, 1, 9),
+                 ('run', 'Run', '', 'process', '{{}}', '', 2, 2, NULL),
+                 ('ada', 'Ada', '', 'claude_code', '{{}}', '', 3, 3, NULL),
+                 ('bo', 'Bo', '', 'claude_code', '{{}}', '', 4, 4, NULL);
+             {bots}"
+        ))
+        .unwrap();
+        drop(conn);
+        let db = CompanyDb::open(dir.path()).unwrap();
+        let lead = db.lead_bot().unwrap().unwrap();
+        (lead.to_string(), db.bot(&"ada".into()).unwrap().pinned)
+    };
+    assert_eq!(upgraded(""), ("ada".into(), false));
+    let pinned = "INSERT INTO bots (agent_id, pinned) VALUES ('ada', 1);";
+    assert_eq!(upgraded(pinned), ("ada".into(), true));
+    let chosen = "INSERT INTO bots (agent_id, lead) VALUES ('bo', 1);";
+    assert_eq!(upgraded(chosen), ("bo".into(), false));
 }
 
 #[test]

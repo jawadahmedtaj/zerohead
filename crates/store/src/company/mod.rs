@@ -161,6 +161,7 @@ pub(crate) const MIGRATIONS: &[&str] = &[
     include_str!("../../migrations/company/0052_chat_parity.sql"),
     include_str!("../../migrations/company/0053_handoffs.sql"),
     include_str!("../../migrations/company/0054_bot_character.sql"),
+    include_str!("../../migrations/company/0055_first_lead.sql"),
 ];
 
 pub struct CompanyDb {
