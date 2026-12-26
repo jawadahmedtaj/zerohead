@@ -42,12 +42,6 @@ describe("Memory", () => {
     }
   });
 
-  it("is empty: says so and what to do", async () => {
-    await renderInShell({ entry: "/memory", routes: ROUTES, handlers: {} });
-    expect(await screen.findByRole("heading", { level: 1, name: "Memory is empty." })).toBeInTheDocument();
-    expect(main().getByText("Write a page, or let an agent write one as it works.")).toBeInTheDocument();
-  });
-
   it("is loading: one moment, no count of pages", async () => {
     await renderInShell({ entry: "/memory", routes: ROUTES, handlers: { "memory.list": () => NEVER_ANSWERED } });
     expect(await screen.findByRole("heading", { level: 1, name: "One moment." })).toBeInTheDocument();

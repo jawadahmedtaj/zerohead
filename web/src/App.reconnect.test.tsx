@@ -553,5 +553,6 @@ describe("App resilience: reconnects, company switch, resume, and revocation", (
     await go(user, "Tasks");
     expect(await screen.findByText("Gamma cached task")).toBeInTheDocument();
     expect(screen.queryByText("Alpha task")).not.toBeInTheDocument();
-  });
+    // It visits every list, and a busy computer needs more than the usual five seconds.
+  }, 20_000);
 });

@@ -301,7 +301,7 @@ mod tests {
         }
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn a_message_goes_at_once_and_those_soon_after_a_frame_are_gathered() {
         let (mut t, _tx, mut rx) = transport();
         // Nothing sent for a while: it goes at once, alone.
@@ -338,7 +338,7 @@ mod tests {
         assert!(quiet.elapsed() < HOLD, "{:?}", quiet.elapsed());
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn messages_that_wait_for_room_go_as_one_batch() {
         // The link's queue has room for one message, and nobody takes it yet.
         let (mut t, _tx, mut rx) = transport_with(1);
@@ -362,7 +362,7 @@ mod tests {
         );
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn a_batch_is_never_larger_than_one_piece() {
         let (mut t, _tx, mut rx) = transport_with(1);
         t.send_text("{}".into()).await.unwrap();

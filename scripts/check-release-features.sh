@@ -21,6 +21,7 @@ tree="$(cargo tree --locked -p zerohead --features "$features" --target "$target
 update_line="$(grep -m1 '^zerohead-update v' <<<"$tree" || true)"
 core_line="$(grep -m1 '^zerohead-core v' <<<"$tree" || true)"
 cli_line="$(grep -m1 '^zerohead v' <<<"$tree" || true)"
+store_line="$(grep -m1 '^zerohead-store v' <<<"$tree" || true)"
 connectors_line="$(grep -m1 '^zerohead-connectors v' <<<"$tree" || true)"
 server_line="$(grep -m1 '^zerohead-server v' <<<"$tree" || true)"
 [ -n "$update_line" ] || { echo "the release program does not depend on zerohead-update" >&2; exit 1; }
@@ -54,9 +55,14 @@ case ",${server_line##*|}," in
 esac
 case ",${server_line##*|}," in
   *,test-trackers,*) echo "tracker test support is enabled" >&2; exit 1 ;;
+  *,test-clock,*) echo "the release program would be built with zerohead-server's test-clock: $server_line" >&2; exit 1 ;;
   *,test-app-sign-in,*) echo "the release program would be built with zerohead-server's test-app-sign-in: $server_line" >&2; exit 1 ;;
   *,test-old-chat,*) echo "the release program would include test-old-chat" >&2; exit 1 ;;
   *,test-chat,*) echo "the release program would be built with zerohead-server's test-chat: $server_line" >&2; exit 1 ;;
+esac
+[ -n "$store_line" ] || { echo "the release program does not depend on zerohead-store" >&2; exit 1; }
+case ",${store_line##*|}," in
+  *,test-support,*) echo "the release program would be built with zerohead-store's test-support: $store_line" >&2; exit 1 ;;
 esac
 [ -n "$connectors_line" ] || { echo "the release program does not depend on zerohead-connectors" >&2; exit 1; }
 case ",${connectors_line##*|}," in

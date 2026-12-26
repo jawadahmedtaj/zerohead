@@ -436,34 +436,9 @@ describe("NewAgentDialog and agent onboarding", () => {
     }
   });
 
-  it("has all three steps when one tool is connected and agents already exist", async () => {
-    const user = userEvent.setup();
-    await renderInShell({
-      entry: "/agents",
-      routes: ROUTES,
-      serverApiLevel: 6,
-      handlers: {
-        "agents.list": () => ({ agents: [ADA] }),
-        "harness.list": () => ({ harnesses: ONE_CONNECTED }),
-      },
-    });
-
-    await user.click(await screen.findByRole("button", { name: "New agent" }));
-    const dialog = await screen.findByRole("dialog");
-    expect(within(dialog).getByText("1 of 3")).toBeInTheDocument();
-    await user.type(within(dialog).getByLabelText("Name"), "Bo");
-    await user.type(within(dialog).getByLabelText("What it does"), "Designs screens");
-    await user.click(within(dialog).getByRole("button", { name: "Next" }));
-    expect(within(dialog).getByRole("heading", { name: "Which tool runs it?" })).toBeInTheDocument();
-    await user.click(within(dialog).getByRole("button", { name: "Next" }));
-
-    expect(within(dialog).getByRole("heading", { name: "Who does it report to?" })).toBeInTheDocument();
-    expect(within(dialog).getByText("3 of 3")).toBeInTheDocument();
-  });
-
   it("says when no tool is connected, links to Agent tools, and disables Create", async () => {
     const user = userEvent.setup();
-    const { router } = await renderInShell({
+    const { router, calls } = await renderInShell({
       entry: "/agents",
       routes: ROUTES,
       serverApiLevel: 6,
@@ -484,9 +459,16 @@ describe("NewAgentDialog and agent onboarding", () => {
     expect(within(dialog).queryByTestId("limit-note")).toBeNull();
     // Nothing is said of a first run that cannot start.
     expect(within(dialog).queryByText(/writing its own instructions/)).toBeNull();
-    expect(within(dialog).getByRole("button", { name: "Create" })).toBeDisabled();
-
+    // The link is where the keyboard starts: there is no card to land on.
     const link = within(dialog).getByRole("link", { name: /Agent tools/i });
+    await waitFor(() => expect(link).toHaveFocus());
+    expect(within(dialog).queryByRole("radiogroup")).toBeNull();
+    expect(within(dialog).queryByRole("radio")).toBeNull();
+    const create = within(dialog).getByRole("button", { name: "Create" });
+    expect(create).toBeDisabled();
+    await user.click(create);
+    expect(calls.filter((c) => c.method === "agents.create")).toHaveLength(0);
+
     expect(link).toHaveAttribute("href", "/settings/agent-tools");
     await user.click(link);
     await waitFor(() => expect(router.state.location.pathname).toBe("/settings/agent-tools"));
@@ -580,53 +562,6 @@ describe("NewAgentDialog and agent onboarding", () => {
     const main = screen.getByRole("main");
     await user.click(await within(main).findByRole("link", { name: "Team" }));
     expect(await screen.findByRole("heading", { name: "What should it do?" })).toBeInTheDocument();
-  });
-
-  it("shows 'Written by <name> on <date>' on the agent page and removes it after the owner changes the instructions", async () => {
-    const user = userEvent.setup();
-    let currentAgent: Agent = {
-      ...ADA,
-      instructions: "Read memory first and keep PRs small.",
-      instructions_author: `agent:${ADA.id}`,
-      instructions_updated_at: Date.UTC(2026, 11, 2, 10, 0, 0),
-    };
-
-    await renderInShell({
-      entry: `/agents/${ADA.id}`,
-      routes: ROUTES,
-      serverApiLevel: 6,
-      handlers: {
-        "agents.list": () => ({ agents: [currentAgent] }),
-        "agents.get": () => ({ agent: currentAgent }),
-        "agents.update": (params) => {
-          currentAgent = {
-            ...currentAgent,
-            instructions: String(params.instructions ?? currentAgent.instructions),
-            instructions_author: "user",
-            instructions_updated_at: Date.UTC(2026, 11, 2, 11, 0, 0),
-          };
-          return { agent: currentAgent };
-        },
-      },
-    });
-
-    const writtenLine = await screen.findByText(/Written by Ada on 2 December 2026/);
-    expect(writtenLine).toBeInTheDocument();
-
-    // The instructions are a line: pressing them turns them into their field, on the page.
-    const instrSection = writtenLine.closest("[data-testid='agent-instructions']") as HTMLElement;
-    await user.click(within(instrSection).getByRole("button", { name: /^Instructions/ }));
-
-    const field = await screen.findByLabelText("Instructions");
-    expect(screen.queryByRole("dialog")).toBeNull();
-    // Who wrote them stays in view while they are changed.
-    expect(screen.getByText(/Written by Ada on 2 December 2026/)).toBeInTheDocument();
-    await user.clear(field);
-    await user.type(field, "Owner-written instructions.");
-    await user.click(within(instrSection).getByRole("button", { name: "Save" }));
-
-    expect(await screen.findByText("Owner-written instructions.")).toBeInTheDocument();
-    expect(screen.queryByText(/Written by Ada/)).toBeNull();
   });
 });
 
@@ -1069,13 +1004,6 @@ describe("NewAgentDialog: what the steps keep from the small sheet", () => {
     expect(dialog.querySelector(".character[data-mood='build']")).toBeNull();
   });
 
-  it("says 'Checking connected agent tools…' and waits while the list has not come", async () => {
-    const { dialog, next } = await openSteps({ agents: [], harnessList: () => NEVER_ANSWERED });
-    await next();
-    expect(within(dialog).getByText("Checking connected agent tools…")).toBeInTheDocument();
-    expect(within(dialog).getByRole("button", { name: "Create" })).toBeDisabled();
-  });
-
   it("gives the focus back to New agent after Cancel and after Discard", async () => {
     const user = userEvent.setup();
     await renderInShell({
@@ -1173,32 +1101,6 @@ describe("NewAgentDialog: no full form (plan 16)", () => {
     expect(cards(dialog)).toEqual(["Claude Code"]);
     expect(within(dialog).getByRole("radio", { name: "Claude Code" })).toBeChecked();
     expect(within(dialog).queryByRole("button", { name: "More settings" })).toBeNull();
-  });
-
-  it("offers no program and no web service, whatever is connected (2026-12-08)", async () => {
-    const two = await openSteps({ agents: [], harnesses: TWO_CONNECTED });
-    await two.next();
-    expect(cards(two.dialog)).toEqual(["Claude Code", "Codex"]);
-    expect(within(two.dialog).queryByRole("radio", { name: "A program" })).toBeNull();
-    expect(within(two.dialog).queryByRole("radio", { name: "A web service" })).toBeNull();
-    expect(within(two.dialog).queryByLabelText("Command")).toBeNull();
-    expect(within(two.dialog).queryByLabelText("Address")).toBeNull();
-    expect(two.dialog.textContent).not.toMatch(/program or web service/);
-  });
-
-  it("with no tool connected it asks to connect one, has no card, and Create waits", async () => {
-    const { dialog, next, sent, user } = await openSteps({ agents: [], harnesses: NONE_CONNECTED });
-    await next();
-    expect(within(dialog).getByText(/No agent tool is connected yet. Connect one first/)).toBeInTheDocument();
-    const link = within(dialog).getByRole("link", { name: "Open Agent tools" });
-    // The link is where the keyboard starts: there is no card to land on.
-    await waitFor(() => expect(link).toHaveFocus());
-    expect(within(dialog).queryByRole("radiogroup")).toBeNull();
-    expect(within(dialog).queryByRole("radio")).toBeNull();
-    const create = within(dialog).getByRole("button", { name: "Create" });
-    expect(create).toBeDisabled();
-    await user.click(create);
-    expect(sent).toHaveLength(0);
   });
 
   it("shows no switch on the last step while no tool is connected or the tools are being checked", async () => {

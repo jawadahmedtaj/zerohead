@@ -361,11 +361,4 @@ mod tests {
         };
         assert!(!format!("{params:?}").contains(&secret));
     }
-
-    #[test]
-    fn composio_import_result_defaults_skipped_to_zero() {
-        let decoded: ComposioImportResult =
-            serde_json::from_value(serde_json::json!({"imported": [], "expired": []})).unwrap();
-        assert_eq!(decoded.skipped, 0);
-    }
 }

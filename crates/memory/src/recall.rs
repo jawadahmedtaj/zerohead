@@ -951,15 +951,22 @@ mod tests {
     fn legacy_lexical_search_honors_limits_above_max_overfetch() {
         let dir = tempfile::tempdir().unwrap();
         let repo = MemoryRepo::open(dir.path()).unwrap();
-        let knowledge_dir = dir.path().join("memory/knowledge");
-        for i in 0..2_005usize {
-            std::fs::write(
-                knowledge_dir.join(format!("item-{i:04}.md")),
-                format!("# Item {i}\n\nShared sapphire marker.\n"),
-            )
-            .unwrap();
+        let mut conn = Connection::open(dir.path().join("memory-index.sqlite")).unwrap();
+        let tx = conn.transaction().unwrap();
+        {
+            let mut stmt = tx
+                .prepare("INSERT INTO pages (path, title, body) VALUES (?1, ?2, ?3)")
+                .unwrap();
+            for i in 0..2_005usize {
+                stmt.execute(params![
+                    format!("knowledge/item-{i:04}.md"),
+                    format!("Item {i}"),
+                    format!("# Item {i}\n\nShared sapphire marker.\n"),
+                ])
+                .unwrap();
+            }
         }
-        repo.sync_external().unwrap();
+        tx.commit().unwrap();
 
         let exact_2001 = repo.search("sapphire", 2_001).unwrap();
         assert_eq!(exact_2001.len(), 2_001);

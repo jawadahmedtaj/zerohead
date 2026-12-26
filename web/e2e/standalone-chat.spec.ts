@@ -1,6 +1,6 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
 import { installLoopbackConnectCspSimulation } from "./connectCsp";
-import { VIEWPORTS } from "./helpers";
+import { lookFor, setAppearance, VIEWPORTS } from "./helpers";
 import { answer, company, COMPANY, serveApp } from "./chatsSite";
 
 // Level 77 no longer accepts standalone writes. Exercise the hosted app with a level 76 computer.
@@ -9,7 +9,7 @@ async function olderComputer(page: Page, long = false) {
   computer.level = 76;
   const chat = {
     id: "trip", title: "Itinerary", adapter: "claude_code", model: null, effort: null,
-    company_id: null, company_name: null, is_running: false, last_message_at: Date.now(), archived_at: null,
+    company_id: long ? COMPANY.id : null, company_name: long ? "North" : null, is_running: false, last_message_at: Date.now(), archived_at: null,
   };
   const messages = long ? [{
     id: "one", chat_id: chat.id, role: "user", status: "complete", created_at: Date.now(),
@@ -21,9 +21,6 @@ async function olderComputer(page: Page, long = false) {
   computer.rest["standalone_chat.get"] = () => ({ chat, messages, has_more: false });
   computer.rest["standalone_chat.attachments"] = () => ({ attachments: [] });
   computer.rest["standalone_chat.ui_blocks"] = () => [];
-  computer.rest["standalone_chat.update"] = ({ company_id }) => ({
-    chat: Object.assign(chat, { company_id, company_name: company_id ? "North" : null }),
-  });
   computer.rest["instance.settings"] = () => ({ settings: { max_runs: 2, runs_per_hour: 12 } });
   return { chat, computer };
 }
@@ -44,31 +41,6 @@ test("an upgrade leaves the old window's draft for its owner to copy", async ({ 
     expect(computer.asked).not.toContain("standalone_chat.send");
     expect(computer.asked).not.toContain("bot_chats.create_thread");
     expect(computer.asked).not.toContain("bot_chats.send");
-  } finally {
-    server.close();
-  }
-});
-
-test("Chat shows read-only memory until the owner disconnects", async ({ page }) => {
-  const server = await serveApp();
-  try {
-    const { chat } = await olderComputer(page);
-    await page.goto(`${server.baseUrl}/chat/${chat.id}`);
-    const pill = page.getByTestId("company-context-pill");
-    for (const { width, height } of VIEWPORTS) {
-      await page.setViewportSize({ width, height });
-      await expect(pill).toHaveText("Independent");
-      await pill.click();
-      await page.getByRole("menuitem", { name: "North" }).click();
-      await expect(pill).toContainText("North");
-      await expect(pill.getByText(/Read-only/)).toBeVisible();
-      await expect(pill).toBeInViewport({ ratio: 1 });
-      await expect(page.getByTestId("context-notice")).toContainText("read-only access to company memory");
-      await pill.click();
-      await page.getByRole("menuitem", { name: /Disconnect/ }).click();
-      await expect(pill).toHaveText("Independent");
-      await expect(page.getByTestId("context-notice")).toContainText("fresh independent session");
-    }
   } finally {
     server.close();
   }
@@ -98,7 +70,10 @@ async function checkChatPanes(page: Page, isPhone: boolean) {
   await page.evaluate(() => document.fonts.ready);
   await expect.poll(() => scrollTop(messages)).toBeGreaterThan(0);
   await expectStationaryShell(page);
-  const anchors = [header, composer, page.locator(".side"), ...(isPhone ? [] : [rail, search])];
+  // With a company its pill is as wide as it gets. On a phone it is behind a button (`chat-reading.spec.ts`).
+  const pill = page.getByTestId("company-context-pill");
+  await expect(pill).toHaveText(/North.*Read-only/);
+  const anchors = [header, composer, page.locator(".side"), ...(isPhone ? [] : [pill, rail, search])];
   for (const anchor of anchors) await expect(anchor).toBeInViewport({ ratio: 1 });
   const positions = () => Promise.all(anchors.map((el) => el.boundingBox()));
   const before = await positions();
@@ -160,22 +135,16 @@ test("Chat scrolls messages and chat cards independently", async ({ page }) => {
     const csp = await installLoopbackConnectCspSimulation(page, server.dir, server.baseUrl);
     const { chat } = await olderComputer(page, true);
     await page.goto(`${server.baseUrl}/chat`);
-    for (const design of ["classic", "alpine"]) {
-      for (const theme of ["light", "dark"]) {
-        await page.evaluate(({ design, theme }) => {
-          localStorage.setItem("zerohead.design", design);
-          localStorage.setItem("zerohead.theme", theme);
-        }, { design, theme });
-        for (const { width, height, isPhone } of VIEWPORTS) {
-          await test.step(`${design} ${theme} at ${width}px`, async () => {
-            await page.setViewportSize({ width, height });
-            await page.goto(`${server.baseUrl}/chat/${chat.id}`);
-            await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
-            expect(await page.locator("html").getAttribute("data-design") ?? "classic").toBe(design);
-            await checkChatPanes(page, isPhone);
-          });
-        }
-      }
+    for (const { width, height, isPhone } of VIEWPORTS) {
+      await test.step(`${width}px`, async () => {
+        const look = lookFor(isPhone);
+        await setAppearance(page, look);
+        await page.setViewportSize({ width, height });
+        await page.goto(`${server.baseUrl}/chat/${chat.id}`);
+        await expect(page.locator("html")).toHaveAttribute("data-theme", look.theme);
+        expect(await page.locator("html").getAttribute("data-design") ?? "classic").toBe(look.design);
+        await checkChatPanes(page, isPhone);
+      });
     }
     await csp.assertNoCspViolations("Chat");
 

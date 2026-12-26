@@ -239,12 +239,14 @@ async fn a_sign_in_that_is_never_approved_links_nothing() {
     service.set_approve(false);
     let dir = tempfile::tempdir().unwrap();
     let url = service.url.as_str().trim_end_matches('/').to_owned();
-    let run = tokio::time::timeout(
-        std::time::Duration::from_secs(3),
-        zerohead(dir.path(), &["connect", "--url", &url]),
-    )
-    .await;
-    assert!(run.is_err(), "it waits for the approval");
+    let home = dir.path().to_path_buf();
+    let linking = tokio::spawn(async move { zerohead(&home, &["connect", "--url", &url]).await });
+    service
+        .wait_device_token_polls(2, Duration::from_secs(10))
+        .await;
+    assert!(!linking.is_finished(), "it waits for the approval");
+    linking.abort();
+    let _ = linking.await;
     assert!(!linked(dir.path()));
     assert!(service.computer_id().is_none());
 }
@@ -289,10 +291,15 @@ async fn the_sign_in_keeps_waiting_through_a_service_that_does_not_answer_for_a_
     let url = service.url.as_str().trim_end_matches('/').to_owned();
     let home = dir.path().to_path_buf();
     let linking = tokio::spawn(async move { zerohead(&home, &["connect", "--url", &url]).await });
-    // The CLI has its code and polls; the service then fails for a few polls.
-    tokio::time::sleep(Duration::from_millis(1_500)).await;
+    // Wait for the first pending poll (proves the CLI has its code and is polling), then fail the
+    // service for two polls before bringing it back approved.
+    service
+        .wait_device_token_polls(1, Duration::from_secs(10))
+        .await;
     service.set_down(true);
-    tokio::time::sleep(Duration::from_millis(2_500)).await;
+    service
+        .wait_device_token_polls(3, Duration::from_secs(10))
+        .await;
     service.set_down(false);
     service.set_approve(true);
     let run = tokio::time::timeout(Duration::from_secs(20), linking)

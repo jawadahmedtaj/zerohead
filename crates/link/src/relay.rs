@@ -43,6 +43,7 @@ pub(crate) const DEFAULT_WS_SILENCE_LIMIT: Duration = Duration::from_secs(90);
 /// How long a device socket may stay open before its handshake (Message 0) arrives. The same
 /// time a `/ws` connection has to sign in.
 pub(crate) const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
+pub(crate) const DEFAULT_HANDSHAKE_SWEEP: Duration = Duration::from_secs(1);
 /// The relay closes a computer socket that sends more than 600 messages in 10 seconds
 /// (PROTOCOL.md §6.5). The link sends at most this many data frames per window and holds the rest, so
 /// a busy session waits (and its application sees the backpressure) instead of every device
@@ -66,19 +67,27 @@ pub(crate) const OUTBOUND_HARD_LIMIT: usize = 590;
 
 /// What the computer has written in the last [`OUTBOUND_WINDOW`], and the `CLOSE` frames that
 /// wait for room.
-#[derive(Default)]
 struct Pacer {
+    window: Duration,
     sent: VecDeque<Instant>,
     deferred: VecDeque<(u32, CloseFrame)>,
 }
 
 impl Pacer {
+    fn new(window: Duration) -> Self {
+        Self {
+            window,
+            sent: VecDeque::new(),
+            deferred: VecDeque::new(),
+        }
+    }
+
     fn prune(&mut self) {
         let now = Instant::now();
         while self
             .sent
             .front()
-            .is_some_and(|first| now.duration_since(*first) >= OUTBOUND_WINDOW)
+            .is_some_and(|first| now.duration_since(*first) >= self.window)
         {
             self.sent.pop_front();
         }
@@ -101,7 +110,7 @@ impl Pacer {
     fn next_room(&self) -> Instant {
         self.sent
             .front()
-            .map_or_else(Instant::now, |first| *first + OUTBOUND_WINDOW)
+            .map_or_else(Instant::now, |first| *first + self.window)
     }
 }
 
@@ -350,6 +359,11 @@ impl Link {
 
     pub fn status(&self) -> LinkStatus {
         read_status(&self.status)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn is_task_finished(&self) -> bool {
+        self.task.as_ref().is_none_or(|t| t.is_finished())
     }
 
     pub async fn shutdown(mut self) {
@@ -661,9 +675,9 @@ async fn connect_once(
     // Device sockets whose handshake has not arrived yet, with when they opened.
     let mut expect_open: HashMap<u32, (String, Instant)> = HashMap::new();
     let mut next_session_id = 1u64;
-    let mut pacer = Pacer::default();
+    let mut pacer = Pacer::new(cfg.outbound_window);
     let (control_tx, mut control_rx) = mpsc::unbounded_channel::<CloseRequest>();
-    let mut sweep = tokio::time::interval(Duration::from_secs(1));
+    let mut sweep = tokio::time::interval(cfg.handshake_sweep);
     sweep.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     // The computer pings the relay, and a link that hears nothing at all for the silence limit
     // is dead (a half-open socket after a sleep or a network change): it is dropped and dialled
@@ -733,7 +747,7 @@ async fn connect_once(
                 let now = Instant::now();
                 let late: Vec<u32> = expect_open
                     .iter()
-                    .filter(|(_, (_, opened))| now.duration_since(*opened) >= HANDSHAKE_TIMEOUT)
+                    .filter(|(_, (_, opened))| now.duration_since(*opened) >= cfg.handshake_timeout)
                     .map(|(conn_id, _)| *conn_id)
                     .collect();
                 for conn_id in late {

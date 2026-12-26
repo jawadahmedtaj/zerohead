@@ -243,6 +243,13 @@ impl BrowserRuntime {
 
     /// A quiet tab is not idle while a run owns it, even between calls.
     pub(crate) async fn reap_idle_sessions(&self) -> Vec<CompanyId> {
+        // BrowserSession timestamps use std. Tests can advance the reaper's
+        // clock while leaving the mock CDP connection and its activity intact.
+        #[cfg(feature = "test-clock")]
+        let idle_for = |last| tokio::time::Instant::from_std(last).elapsed();
+        #[cfg(not(feature = "test-clock"))]
+        let idle_for = |last: Instant| last.elapsed();
+
         let cfg = self.manager.config().await;
         let timeout = Duration::from_secs(u64::from(cfg.idle_shutdown_secs));
         let active_ids = self.manager.active_company_ids().await;
@@ -252,7 +259,7 @@ impl BrowserRuntime {
             let Some(session) = self.manager.get_session(&id).await else {
                 continue;
             };
-            if session.last_activity().await.elapsed() < timeout {
+            if idle_for(session.last_activity().await) < timeout {
                 continue;
             }
             let _permit = {
@@ -265,7 +272,7 @@ impl BrowserRuntime {
                 };
                 permit
             };
-            if session.last_activity().await.elapsed() >= timeout && self.stop_company(&cid).await {
+            if idle_for(session.last_activity().await) >= timeout && self.stop_company(&cid).await {
                 stopped.push(cid);
             }
         }

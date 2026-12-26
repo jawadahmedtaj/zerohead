@@ -426,7 +426,6 @@ async fn auto_sync_asks_the_owner_in_work_another_bot_asked_for() {
 async fn delivery_is_bounded_authenticated_debounced_and_revocable() {
     let mut f = Fixture::new("clickup").await;
     f.task().await;
-    f.server.server.engine().pause_tracker_checks(false);
     let body = b"{ \"hint\": true }";
     let tag = ring::hmac::sign(
         &ring::hmac::Key::new(ring::hmac::HMAC_SHA256, SIGNING.as_bytes()),
@@ -454,7 +453,20 @@ async fn delivery_is_bounded_authenticated_debounced_and_revocable() {
     for _ in 0..8 {
         assert_eq!(f.hook(&f.path, body.to_vec(), signature.clone()).await, 202);
     }
-    tokio::time::sleep(Duration::from_millis(4200)).await;
+    // The regular check takes all eight hints in one pass. The next one finds no work.
+    let engine = f.server.server.engine().clone();
+    engine.pause_tracker_checks(false);
+    tokio::time::timeout(Duration::from_secs(20), async {
+        while f.remote.lock().unwrap().pulls < 2 {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("the regular check took no hint");
+    engine.pause_tracker_checks(true);
+    let id = serde_json::from_value(f.params["integration_id"].clone()).unwrap();
+    drop(engine.lock_tracker(&f.company, &id).await);
+    engine.poll_trackers().await;
     assert_eq!(f.remote.lock().unwrap().pulls, 2);
     let rotation = f.update(json!({"rotate_webhook_token":true})).await;
     assert_ne!(rotation["webhook_path"], f.path);

@@ -1,8 +1,8 @@
 import { chromium, expect, test, type Browser, type Locator, type Page } from "@playwright/test";
 import { installLoopbackConnectCspSimulation } from "./connectCsp";
-import { APPEARANCES, saveViewport, setAppearance, TOUCH_PHONES } from "./helpers";
+import { lookFor, saveViewport, setAppearance, settle, TOUCH_PHONES } from "./helpers";
 import { FAKE_MICROPHONE } from "./mockVoice";
-import { answer, company, serveApp } from "./chatsSite";
+import { answer, company, COMPANY, serveApp } from "./chatsSite";
 
 let server: Awaited<ReturnType<typeof serveApp>>;
 let browser: Browser;
@@ -30,7 +30,7 @@ async function olderComputer(page: Page) {
   computer.level = 76;
   const chats = [longChat, shortChat].map((id) => ({
     id, title: id === longChat ? "Itinerary" : "Packing", adapter: "claude_code",
-    company_id: null, company_name: null, is_running: false, last_message_at: Date.now(), archived_at: null,
+    company_id: COMPANY.id, company_name: COMPANY.name, is_running: false, last_message_at: Date.now(), archived_at: null,
   }));
   computer.rest["standalone_chat.list"] = () => ({ chats });
   computer.rest["standalone_chat.get"] = ({ chat_id }) => ({
@@ -133,74 +133,72 @@ for (const size of TOUCH_PHONES) {
     const page = await phonePage(size);
     const csp = await installLoopbackConnectCspSimulation(page, server.dir, server.baseUrl);
     await openChat(page);
-    for (const look of APPEARANCES) {
-      await test.step(`${look.design} ${look.theme}`, async () => {
-        await setAppearance(page, look);
-        await openChat(page);
-        await expect(page.locator("html")).toHaveAttribute("data-theme", look.theme);
-        // One row above and one below by default, every control one tap away.
-        expect(await height(pane(page))).toBeGreaterThan(size.height * 0.55);
-        const settings = page.getByRole("button", { name: "Model and company" });
-        await expect(page.getByTestId("company-context-pill")).toBeHidden();
-        await settings.tap();
-        await expect(page.getByTestId("company-context-pill")).toBeInViewport({ ratio: 1 });
-        await settings.tap();
-        for (const target of await page.locator(".chat-head button, .chat-composer button").all()) {
-          if (!(await target.isVisible())) continue;
-          const { width, height } = (await target.boundingBox())!;
-          expect(Math.min(width, height)).toBeGreaterThanOrEqual(43.5);
-        }
-
-        await box(page).fill("First line\nSecond line");
-        await page.locator('input[type="file"]').setInputFiles({ name: "ridge.png", mimeType: "image/png", buffer: PNG });
-        await expect(composer(page).getByText(/ridge\.png/)).toBeVisible();
-        await pane(page).evaluate((el) => { el.scrollTop = el.scrollHeight; });
-        await watchShifts(page);
-        const before = await height(pane(page));
-
-        await readBack(page);
-        for (const hidden of [composer(page), page.locator(".chat-head"), page.locator(".side"), page.locator(".workspace-bar")]) {
-          await expect(hidden).toBeHidden();
-        }
-        expect(await height(pane(page))).toBeGreaterThan(before + 180);
-        expect(await height(pane(page))).toBeGreaterThan(size.height * 0.8);
-        expect(await height(restore(page))).toBeGreaterThanOrEqual(44);
-        await saveViewport(page, `reading-${size.width}x${size.height}-${look.design}-${look.theme}.png`);
-        // Nothing brings the controls back by itself.
-        await page.waitForTimeout(500);
-        expect(await shifts(page)).toHaveLength(1);
-
-        await restore(page).tap();
-        await expect(composer(page)).toBeVisible();
-        await expect(box(page)).toHaveValue("First line\nSecond line");
-        await expect(composer(page).getByText(/ridge\.png/)).toBeVisible();
-        expect(await fromLatest(page)).toBeGreaterThan(80);
-        await saveViewport(page, `restored-${size.width}x${size.height}-${look.design}-${look.theme}.png`);
-        await page.waitForTimeout(400);
-        const moved = await shifts(page);
-        console.log(`shift ${size.width}x${size.height} ${look.design} ${look.theme}:`, JSON.stringify(moved));
-        expect(moved.map((s) => s.reading)).toEqual([true, false]);
-        for (const { px } of moved) expect(Math.abs(px)).toBeLessThanOrEqual(1);
-
-        // A small scroll leaves the controls the owner asked for. A deliberate one hides them.
-        await box(page).blur();
-        await drag(page, 60);
-        await page.waitForTimeout(400);
-        await expect(composer(page)).toBeVisible();
-        await readBack(page);
-        await returnToLatest(page);
-        await page.waitForTimeout(500);
-        await expect(composer(page)).toBeVisible();
-        expect(await fromLatest(page)).toBeLessThanOrEqual(32);
-        await expect(box(page)).toHaveValue("First line\nSecond line");
-        await expect(composer(page).getByText(/ridge\.png/)).toBeVisible();
-        // Close to the latest message there is no switching back and forth.
-        await drag(page, 40);
-        await drag(page, -40);
-        await page.waitForTimeout(300);
-        expect(await shifts(page)).toHaveLength(4);
-      });
+    const look = lookFor(true);
+    await setAppearance(page, look);
+    await openChat(page);
+    await expect(page.locator("html")).toHaveAttribute("data-theme", look.theme);
+    // One row above and one below by default, every control one tap away.
+    expect(await height(pane(page))).toBeGreaterThan(size.height * 0.55);
+    const settings = page.getByRole("button", { name: "Model and company" });
+    await expect(page.getByTestId("company-context-pill")).toBeHidden();
+    await settings.tap();
+    await expect(page.getByTestId("company-context-pill")).toHaveText(/Read-only/);
+    await expect(page.getByTestId("company-context-pill")).toBeInViewport({ ratio: 1 });
+    await settings.tap();
+    for (const target of await page.locator(".chat-head button, .chat-composer button").all()) {
+      if (!(await target.isVisible())) continue;
+      const { width, height } = (await target.boundingBox())!;
+      expect(Math.min(width, height)).toBeGreaterThanOrEqual(43.5);
     }
+
+    await box(page).fill("First line\nSecond line");
+    await page.locator('input[type="file"]').setInputFiles({ name: "ridge.png", mimeType: "image/png", buffer: PNG });
+    await expect(composer(page).getByText(/ridge\.png/)).toBeVisible();
+    await pane(page).evaluate((el) => { el.scrollTop = el.scrollHeight; });
+    await watchShifts(page);
+    const before = await height(pane(page));
+
+    await readBack(page);
+    for (const hidden of [composer(page), page.locator(".chat-head"), page.locator(".side"), page.locator(".workspace-bar")]) {
+      await expect(hidden).toBeHidden();
+    }
+    expect(await height(pane(page))).toBeGreaterThan(before + 180);
+    expect(await height(pane(page))).toBeGreaterThan(size.height * 0.8);
+    expect(await height(restore(page))).toBeGreaterThanOrEqual(44);
+    await saveViewport(page, `reading-${size.width}x${size.height}-${look.design}-${look.theme}.png`);
+    // Nothing brings the controls back by itself.
+    await page.waitForTimeout(500);
+    expect(await shifts(page)).toHaveLength(1);
+
+    await restore(page).tap();
+    await expect(composer(page)).toBeVisible();
+    await expect(box(page)).toHaveValue("First line\nSecond line");
+    await expect(composer(page).getByText(/ridge\.png/)).toBeVisible();
+    expect(await fromLatest(page)).toBeGreaterThan(80);
+    await saveViewport(page, `restored-${size.width}x${size.height}-${look.design}-${look.theme}.png`);
+    await settle(page);
+    const moved = await shifts(page);
+    console.log(`shift ${size.width}x${size.height} ${look.design} ${look.theme}:`, JSON.stringify(moved));
+    expect(moved.map((s) => s.reading)).toEqual([true, false]);
+    for (const { px } of moved) expect(Math.abs(px)).toBeLessThanOrEqual(1);
+
+    // A small scroll leaves the controls the owner asked for. A deliberate one hides them.
+    await box(page).blur();
+    await drag(page, 60);
+    await settle(page);
+    await expect(composer(page)).toBeVisible();
+    await readBack(page);
+    await returnToLatest(page);
+    await settle(page);
+    await expect(composer(page)).toBeVisible();
+    expect(await fromLatest(page)).toBeLessThanOrEqual(32);
+    await expect(box(page)).toHaveValue("First line\nSecond line");
+    await expect(composer(page).getByText(/ridge\.png/)).toBeVisible();
+    // Close to the latest message there is no switching back and forth.
+    await drag(page, 40);
+    await drag(page, -40);
+    await settle(page);
+    expect(await shifts(page)).toHaveLength(4);
     await csp.assertNoCspViolations("Chat reading");
     await page.context().close();
   });
@@ -210,21 +208,21 @@ test("only the owner's scroll starts reading", async () => {
   const page = await phonePage(TOUCH_PHONES[0]);
   await openChat(page);
   await pane(page).evaluate((el) => { el.scrollTop -= 900; });
-  await page.waitForTimeout(400);
+  await settle(page);
   await expect(composer(page)).toBeVisible();
   for (const height of [420, 667]) {
     await page.setViewportSize({ width: 375, height });
-    await page.waitForTimeout(400);
+    await settle(page);
     await expect(composer(page)).toBeVisible();
   }
   await box(page).fill("One\nTwo\nThree\nFour");
-  await page.waitForTimeout(300);
+  await settle(page);
   await expect(composer(page)).toBeVisible();
 
   // Reading survives a resize, and leaving the phone layout ends it.
   await readBack(page);
   await page.setViewportSize({ width: 375, height: 500 });
-  await page.waitForTimeout(400);
+  await settle(page);
   await expect(restore(page)).toBeVisible();
   await page.setViewportSize({ width: 1024, height: 700 });
   await expect(composer(page)).toBeVisible();
@@ -234,7 +232,7 @@ test("only the owner's scroll starts reading", async () => {
 
   await openChat(page, shortChat);
   await drag(page, 200);
-  await page.waitForTimeout(400);
+  await settle(page);
   await expect(composer(page)).toBeVisible();
   await page.context().close();
 });
@@ -256,7 +254,7 @@ test("the keyboard can start and leave reading", async () => {
   await expect(box(page)).toHaveValue("Half a thought, finished");
   // Writing keeps the box, even when the owner scrolls to check something.
   await drag(page, 240);
-  await page.waitForTimeout(300);
+  await settle(page);
   await expect(box(page)).toBeFocused();
   await page.context().close();
 });
@@ -281,7 +279,8 @@ test("dictation carries on while the owner reads back", async () => {
   await readBack(page);
   await expect(restore(page)).toHaveText(/Recording.*Show message box/);
   await expect(restore(page).locator(".chat-restore-dot")).toBeVisible();
-  await page.waitForTimeout(1200);
+  // It counts on under the messages.
+  await expect(composer(page).getByRole("timer", { includeHidden: true })).not.toHaveText("0:00");
   await restore(page).tap();
   await expect(composer(page).getByRole("timer")).not.toHaveText("0:00");
 
@@ -302,20 +301,16 @@ test("a computer keeps every control while reading back", async () => {
   const page = await context.newPage();
   await olderComputer(page);
   await openChat(page);
-  for (const look of APPEARANCES) {
-    await setAppearance(page, look);
-    await openChat(page);
-    const parts = [pane(page), composer(page), page.locator(".chat-head"), page.locator(".workspace-bar")];
-    const places = () => Promise.all(parts.map((part) => part.boundingBox()));
-    const before = await places();
-    await pane(page).hover();
-    await page.mouse.wheel(0, -900);
-    await expect.poll(() => fromLatest(page)).toBeGreaterThan(500);
-    await page.waitForTimeout(300);
-    expect(await places()).toEqual(before);
-    await expect(restore(page)).toHaveCount(0);
-    await expect(page.getByTestId("company-context-pill")).toBeVisible();
-    await expect(page.getByRole("button", { name: "Model and company" })).toHaveCount(0);
-  }
+  const parts = [pane(page), composer(page), page.locator(".chat-head"), page.locator(".workspace-bar")];
+  const places = () => Promise.all(parts.map((part) => part.boundingBox()));
+  const before = await places();
+  await pane(page).hover();
+  await page.mouse.wheel(0, -900);
+  await expect.poll(() => fromLatest(page)).toBeGreaterThan(500);
+  await settle(page);
+  expect(await places()).toEqual(before);
+  await expect(restore(page)).toHaveCount(0);
+  await expect(page.getByTestId("company-context-pill")).toBeVisible();
+  await expect(page.getByRole("button", { name: "Model and company" })).toHaveCount(0);
   await context.close();
 });

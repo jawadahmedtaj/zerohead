@@ -119,8 +119,9 @@ impl Engine {
         }
     }
 
-    #[cfg(test)]
-    async fn poll_trackers(&self) {
+    /// Drive one full pass, including its jobs, while automatic checks are paused.
+    #[cfg(any(test, feature = "test-trackers"))]
+    pub async fn poll_trackers(&self) {
         let mut jobs = tokio::task::JoinSet::new();
         self.schedule_trackers(&mut jobs).await;
         while jobs.join_next().await.is_some() {}

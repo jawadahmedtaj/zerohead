@@ -2335,16 +2335,6 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn tasks_are_numbered_from_one() {
-        let (_dir, db) = company_db();
-        let numbers: Vec<_> = ["a", "b", "c"]
-            .iter()
-            .map(|title| db.create_task(new_task(title, None)).unwrap().number)
-            .collect();
-        assert_eq!(numbers, [1, 2, 3]);
-    }
-
-    #[test]
     fn list_tasks_filters_by_status_assignee_and_project() {
         let (_dir, db) = company_db();
         let agent = db.create_agent(new_agent("A", None)).unwrap();
@@ -2554,6 +2544,8 @@ pub(crate) mod tests {
         let b = db.create_task(new_task("B", None)).unwrap();
         let c = db.create_task(new_task("C", None)).unwrap();
         let d = db.create_task(new_task("D", None)).unwrap();
+
+        assert_eq!([a.number, b.number, c.number], [1, 2, 3]);
 
         // Self-loop rejected.
         let err = db

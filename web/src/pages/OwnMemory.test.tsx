@@ -107,6 +107,7 @@ describe("Agents on their own", () => {
       return found!;
     });
     expect(link).toBeInTheDocument();
+    expect(main().getByText(/It waits for your review before Sol can read it\./)).toBeInTheDocument();
   });
 
   it("an older computer is never asked about an agent's own memory", async () => {
@@ -177,11 +178,6 @@ describe("Home with agents on their own", () => {
           .some((a) => a.getAttribute("href") === "/agents/agent-sol/memory/proposals"),
       ).toBe(true),
     );
-  });
-
-  it("says who reads a page waiting in an agent's own memory", async () => {
-    await renderInShell({ entry: "/", routes: ROUTES, handlers, serverApiLevel: 10 });
-    expect(await main().findByText(/It waits for your review before Sol can read it\./)).toBeInTheDocument();
   });
 });
 

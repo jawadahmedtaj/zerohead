@@ -32,6 +32,7 @@ jiff = { version = "1.0.3", default-features = false, features = ["std", "tz-sys
 zerohead-runner.workspace = true
 
 [dev-dependencies]
+zerohead-store = { workspace = true, features = ["test-support"] }
 axum.workspace = true
 tempfile.workspace = true
 zerohead-engine.workspace = true

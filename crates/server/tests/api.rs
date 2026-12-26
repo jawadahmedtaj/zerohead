@@ -69,6 +69,13 @@ async fn health_answers_and_unknown_api_routes_do_not() {
 
     let (status, _) = get(&server.url("/mcp")).await;
     assert_eq!(status, 405, "the tool endpoint only takes POST");
+
+    // Without a built web app, only app routes get the placeholder.
+    for path in ["/", "/pair", "/some/app/route"] {
+        let (status, body) = get(&server.url(path)).await;
+        assert_eq!(status, 200, "{path}");
+        assert!(body.contains("zerohead is running"), "{path}: {body}");
+    }
     server.stop().await;
 }
 
@@ -269,17 +276,6 @@ async fn pairing_failures_are_rate_limited_server_wide() {
         status, 200,
         "a successful pairing is never throttled: {body}"
     );
-    server.stop().await;
-}
-
-#[tokio::test]
-async fn without_a_built_web_app_a_placeholder_page_is_served() {
-    let server = TestServer::start().await;
-    for path in ["/", "/pair", "/some/app/route"] {
-        let (status, body) = get(&server.url(path)).await;
-        assert_eq!(status, 200, "{path}");
-        assert!(body.contains("zerohead is running"), "{path}: {body}");
-    }
     server.stop().await;
 }
 
@@ -541,12 +537,33 @@ async fn the_first_request_must_be_auth_login() {
 
 #[tokio::test]
 async fn an_unauthenticated_socket_is_closed_after_ten_seconds() {
+    use futures_util::{SinkExt, StreamExt};
+    use tokio_tungstenite::tungstenite::Message;
+
     let server = TestServer::start().await;
-    let mut client = server.connect().await;
-    let frame = tokio::time::timeout(Duration::from_secs(12), client.frame())
+    let url = format!("ws://{}/ws", server.server.address());
+    let start = tokio::time::Instant::now();
+    let (mut socket, _) = tokio_tungstenite::connect_async(url).await.unwrap();
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(12);
+    // A pong proves the server has entered its receive loop and armed the
+    // login deadline. No application request or credentials are sent.
+    socket
+        .send(Message::Ping(Default::default()))
+        .await
+        .unwrap();
+    let pong = tokio::time::timeout_at(deadline, socket.next())
+        .await
+        .unwrap();
+    assert!(matches!(pong, Some(Ok(Message::Pong(_)))));
+    let mut client = Client::from_socket(socket);
+    tokio::time::pause();
+    tokio::time::advance(Duration::from_secs(9)).await;
+    tokio::time::resume();
+    let frame = tokio::time::timeout_at(deadline, client.frame())
         .await
         .expect("login timeout closed the socket");
     assert!(frame.is_none(), "an idle unauthenticated socket is closed");
+    assert!(start.elapsed() >= Duration::from_secs(10));
     server.stop().await;
 }
 

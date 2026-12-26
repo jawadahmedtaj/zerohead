@@ -354,6 +354,8 @@ describe("one run", () => {
     expect(back).toHaveAttribute("href", "/tasks");
     expect(back).toHaveClass("back-link");
     expect(back.closest(".page-state-stack")).not.toBeNull();
+    expect(within(main()).getByText("Could not load run")).toBeInTheDocument();
+    expect(within(main()).getByText("no such run")).toBeInTheDocument();
   });
 
   it("shows the Back link and offline state when disconnected", async () => {

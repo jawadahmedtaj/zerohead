@@ -174,18 +174,32 @@ test.describe("on a computer", () => {
     await expect(jump(page)).toHaveText("1 new message");
     await settle(page);
     expect(Math.abs((await top(entry(page, line.seq))) - line.y)).toBeLessThanOrEqual(1);
+    computer.fake.add("chat-ada", "reply", { text: "One more.", run: botRun("r-more") });
+    await expect(jump(page)).toHaveText("2 new messages");
+    // The button leads to the New line, and at the end what comes is followed.
+    await jump(page).click();
+    await expect(jump(page)).toHaveCount(0);
+    await expect(page.locator(".chat-new")).toBeInViewport();
+    await expect(entry(page, 242)).toBeInViewport();
+    await expect(pane(page)).toBeFocused();
+    computer.fake.add("chat-ada", "reply", { text: "And the last.", run: botRun("r-last") });
+    await expect(entry(page, 243)).toBeInViewport();
+    await expect(jump(page)).toHaveCount(0);
     // A message he sends takes him to the end.
+    await wheelBack(page, async () => (await fromEnd(page)) > 700, -150);
     await box(page).fill("Go on");
     await box(page).press("Enter");
-    await expect(entry(page, 242)).toBeInViewport();
+    await expect(entry(page, 244)).toBeInViewport();
     await expect.poll(() => fromEnd(page)).toBeLessThan(1);
     await context.close();
   });
 
   test("it opens where unread starts, and only what was on the screen is read", async ({ browser }) => {
     const { page, context, computer, open } = await start(browser, DESKTOP, long(200, 40));
+    await page.clock.install();
     await open("/chats/ada");
     await expect(page.locator(".chat-new")).toBeInViewport();
+    expect((await top(page.locator(".chat-new"))) - (await top(pane(page)))).toBeLessThan(60);
     await expect.poll(() => readTo(computer).length).toBeGreaterThan(0);
     const first = readTo(computer).at(-1)!;
     expect(first).toBeGreaterThan(160);
@@ -195,7 +209,9 @@ test.describe("on a computer", () => {
     await page.getByRole("menuitem", { name: /^Results/ }).click();
     const told = readTo(computer).length;
     computer.fake.add("chat-ada", "reply", { text: "While away.", run: botRun("r-new") });
-    await page.waitForTimeout(700);
+    await settle(page);
+    await page.clock.runFor(700);
+    await settle(page);
     expect(readTo(computer)).toHaveLength(told);
     await page.goBack();
     await expect(page.locator(".chat-new")).toBeInViewport();
@@ -216,8 +232,14 @@ test.describe("on a computer", () => {
     await expect(entry(page, 101)).toBeInViewport({ ratio: 1 });
     await expect(jump(page)).toHaveText("Go to the newest messages");
     await expect(page.getByRole("searchbox")).toHaveValue("Question 101");
+    // Asked for again after he went on, it is there again.
+    await wheelBack(page, async () => !(await entry(page, 101).isVisible()) || (await top(entry(page, 101))) > 900);
+    await page.getByRole("region", { name: "Messages found" }).getByRole("link").first().click();
+    await expect(entry(page, 101)).toBeInViewport({ ratio: 1 });
     await jump(page).click();
     await expect(entry(page, 400)).toBeInViewport();
+    // Once for each time it was asked for.
+    await page.goBack();
     await page.goBack();
     await expect(page).toHaveURL(/\/chats\?q=Question\+101$/);
     await context.close();
@@ -303,6 +325,7 @@ test.describe("on a computer", () => {
 
   test("Ctrl+K opens the search of the app, and a chat needs no request per row", async ({ browser }) => {
     const { page, context, computer, open } = await start(browser, DESKTOP);
+    await page.clock.install();
     await open("/chats/ada");
     await expect(entry(page, 8)).toBeVisible();
     await settle(page);
@@ -311,7 +334,8 @@ test.describe("on a computer", () => {
     expect(count("bot_chats.entries")).toBe(1);
     expect(count("runs.log")).toBe(0);
     const quiet = computer.asked.length;
-    await page.waitForTimeout(3_000);
+    await page.clock.runFor(3_000);
+    await settle(page);
     expect(computer.asked.slice(quiet), "asks nothing while nothing happens").toEqual([]);
     await page.keyboard.press("Control+k");
     await expect(page.getByRole("dialog")).toBeVisible();
@@ -380,19 +404,51 @@ test.describe("on a phone", () => {
   });
 
   test("reading back hides the top and the box, and moves nothing", async ({ browser }) => {
-    const { page, context, open } = await start(browser, PHONE, long(120), true);
+    const { page, context, computer, open } = await start(browser, PHONE, long(120), true);
     await open("/chats/ada");
     await expect(entry(page, 120)).toBeInViewport();
+    await box(page).fill("Half a thought");
     await drag(page, 300);
     await drag(page, 300);
+    const restore = page.getByTestId("chat-restore");
     await expect(page.locator(".chat-top")).toBeHidden();
-    await expect(page.getByTestId("chat-restore")).toBeVisible();
-    const before = await reading(page);
+    await expect(box(page)).toBeHidden();
+    await expect(restore).toBeVisible();
+    let before = await reading(page);
+    const assertStays = async () => {
+      await settle(page);
+      expect(Math.abs((await top(entry(page, before.seq))) - before.y)).toBeLessThanOrEqual(1);
+    };
     await page.waitForTimeout(400);
-    expect(Math.abs((await top(entry(page, before.seq))) - before.y)).toBeLessThanOrEqual(1);
-    await page.getByTestId("chat-restore").tap();
+    await assertStays();
+
+    // A new message while he reads: the button, and not a move.
+    computer.fake.add("chat-ada", "reply", { text: "A new answer.", run: botRun("r-new") });
+    await expect(jump(page)).toHaveText("1 new message");
+    await assertStays();
+    await expect(restore).toBeVisible();
+
+    // Older ones load under his finger.
+    computer.delay = 400;
+    const loads = () => computer.fake.calls.filter((call) => call.params.before_seq !== undefined).length;
+    const oldest = () => page.locator(".bot-transcript [data-seq]").first().getAttribute("data-seq");
+    const first = await oldest();
+    await pane(page).evaluate((el) => { el.scrollTop = 1_500; });
+    for (let i = 0; i < 10 && loads() === 0; i++) await drag(page, 300);
+    expect(loads()).toBeGreaterThan(0);
+    before = await reading(page);
+    await expect(page.getByRole("button", { name: "Loading…" })).toHaveCount(0);
+    expect(Number(await oldest())).toBeLessThan(Number(first));
+    await assertStays();
+
+    // The rows come back around the same line, with what was typed.
+    await restore.tap();
     await expect(page.locator(".chat-top")).toBeVisible();
-    await expect(box(page)).toBeVisible();
+    await expect(box(page)).toHaveValue("Half a thought");
+    await assertStays();
+    await jump(page).tap();
+    await expect(entry(page, 121)).toBeInViewport();
+    await expect(jump(page)).toHaveCount(0);
     await context.close();
   });
 });

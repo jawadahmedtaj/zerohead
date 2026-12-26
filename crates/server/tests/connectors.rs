@@ -2644,11 +2644,13 @@ async fn one_socket_may_have_four_connection_tests_running_and_a_finished_one_fr
             .all(|frame| frame["ok"] == true && frame["result"]["ok"] == false),
         "{frames:?}"
     );
-    // They finished, so their places are free: a new test is taken (and ends at its limit).
+    // The finished requests freed their places. Let the next one succeed.
+    rig.standin.trick(|tricks| tricks.hang_on = None);
     rig.client.send_text(&test("t6")).await;
     let sixth = next(&mut rig).await;
     assert_eq!(sixth["id"], "t6");
     assert_eq!(sixth["ok"], true, "{sixth}");
+    assert_eq!(sixth["result"]["ok"], true, "{sixth}");
     rig.stop().await;
 }
 

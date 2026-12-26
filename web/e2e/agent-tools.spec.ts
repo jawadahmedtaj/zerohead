@@ -10,6 +10,7 @@ import {
   watchPage,
   createAgent,
   onlyCompany,
+  schedulerPass,
 } from "./helpers";
 
 // Agent tools against the real server and the stand-in program: nothing is connected after an
@@ -97,7 +98,7 @@ for (const size of SIZES) {
       await page.getByLabel("New task").press("Enter");
       await expect(page.getByRole("dialog", { name: "New task" })).toBeHidden();
       await expect(page.locator(".home-dock .dock-note")).toContainText("given to Ada.");
-      await page.waitForTimeout(2_500);
+      await schedulerPass(page);
       await expect(page.getByRole("heading", { level: 1 })).toHaveText("One thing needs you.");
       await expect(page.getByRole("region", { name: "Running now" })).toHaveCount(0);
 

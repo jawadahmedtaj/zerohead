@@ -62,7 +62,9 @@ async fn online(link: &Link) {
     .expect("the link came online");
 }
 
-async fn start() -> (
+async fn start_with(
+    customize: impl FnOnce(ConnectConfig) -> ConnectConfig,
+) -> (
     FakeService,
     ConnectConfig,
     ComputerLink,
@@ -72,10 +74,22 @@ async fn start() -> (
 ) {
     let service = FakeService::start().await;
     let (cfg, computer, keys) = linked(&service).await;
+    let cfg = customize(cfg);
     let pins = Arc::new(Pins::default());
     let (link, sessions) = Link::start(cfg.clone(), computer.clone(), keys, pins.clone());
     online(&link).await;
     (service, cfg, computer, link, sessions, pins)
+}
+
+async fn start() -> (
+    FakeService,
+    ConnectConfig,
+    ComputerLink,
+    Link,
+    mpsc::Receiver<Session>,
+    Arc<Pins>,
+) {
+    start_with(|cfg| cfg).await
 }
 
 #[tokio::test]
@@ -138,8 +152,11 @@ async fn a_refused_device_is_turned_away_at_open_and_no_session_is_delivered() {
 }
 
 #[tokio::test]
-async fn a_socket_that_never_sends_its_handshake_is_closed_after_ten_seconds() {
-    let (service, _, _, link, _sessions, _) = start().await;
+async fn a_socket_that_never_sends_its_handshake_is_closed_in_time() {
+    let (service, _, _, link, _sessions, _) = start_with(|cfg| {
+        cfg.with_handshake_timeout(Duration::from_millis(200), Duration::from_millis(20))
+    })
+    .await;
     let device = service.add_device("phone");
     let started = std::time::Instant::now();
     let mut channel = service.open_socket(&device.id);
@@ -150,7 +167,7 @@ async fn a_socket_that_never_sends_its_handshake_is_closed_after_ten_seconds() {
     );
     let waited = started.elapsed();
     assert!(
-        waited >= Duration::from_secs(9) && waited < Duration::from_secs(13),
+        waited >= Duration::from_millis(180) && waited < Duration::from_secs(3),
         "{waited:?}"
     );
     link.shutdown().await;
@@ -158,7 +175,8 @@ async fn a_socket_that_never_sends_its_handshake_is_closed_after_ten_seconds() {
 
 #[tokio::test]
 async fn outbound_frames_are_paced_below_the_relay_limit() {
-    let (service, _, _, link, mut sessions, _) = start().await;
+    let (service, _, _, link, mut sessions, _) =
+        start_with(|cfg| cfg.with_outbound_window(Duration::from_secs(4))).await;
     let device = service.add_device("phone");
     let mut channel = service.connect(&device);
     let session = sessions.recv().await.unwrap();
@@ -171,15 +189,15 @@ async fn outbound_frames_are_paced_below_the_relay_limit() {
         }
     });
     let mut received = 0;
-    let first_window = tokio::time::Instant::now() + Duration::from_secs(8);
-    while tokio::time::Instant::now() < first_window {
-        match tokio::time::timeout_at(first_window, channel.recv(PATIENCE)).await {
-            Ok(Ok(_)) => received += 1,
-            Ok(Err(end)) => panic!("closed: {end:?}"),
-            Err(_) => break,
-        }
+    while received < 500 {
+        channel.recv(PATIENCE).await.expect("a paced frame");
+        received += 1;
     }
-    assert_eq!(received, 500, "at most 500 frames in the first ten seconds");
+    // The 501st frame is held back until the outbound pacing window moves.
+    assert!(
+        matches!(channel.recv(Duration::from_millis(200)).await, Err((0, _))),
+        "at most 500 frames in the first window"
+    );
     while received < 600 {
         channel.recv(PATIENCE).await.unwrap();
         received += 1;
@@ -256,7 +274,8 @@ async fn a_close_takes_effect_at_once_even_when_the_budget_is_spent() {
 
 #[tokio::test]
 async fn sockets_opened_quickly_by_a_refused_device_never_push_the_computer_past_the_relay_limit() {
-    let (service, _, _, link, _sessions, pins) = start().await;
+    let (service, _, _, link, _sessions, pins) =
+        start_with(|cfg| cfg.with_outbound_window(Duration::from_secs(4))).await;
     let device = service.add_device("phone");
     pins.refused.lock().unwrap().insert(device.id.clone());
     let mut channels: Vec<_> = (0..700).map(|_| service.open_socket(&device.id)).collect();
@@ -264,10 +283,11 @@ async fn sockets_opened_quickly_by_a_refused_device_never_push_the_computer_past
     for channel in &mut channels {
         assert_eq!(channel.closed(Duration::from_secs(30)).await, Some(4401));
     }
-    let most = service.most_computer_frames_in(Duration::from_secs(10));
+    // The relay counts ten seconds and the computer sixteen. Here both are four times shorter.
+    let most = service.most_computer_frames_in(Duration::from_millis(2_500));
     assert!(
         most <= 590,
-        "the computer wrote {most} frames in ten seconds"
+        "the computer wrote {most} frames in one arrival window"
     );
     link.shutdown().await;
 }

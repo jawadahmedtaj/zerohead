@@ -1,7 +1,7 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { ApiProvider } from "../api/provider";
 import { ZeroheadClient } from "../api/ws";
 import type { PushBrowser, PushSubscriptionLike } from "../lib/push";
@@ -236,9 +236,13 @@ describe("Notifications on this device", () => {
     expect(view.calls.some((c) => c.method === "push.subscribe")).toBe(false);
 
     // Once connected, it tries, fails once, and retries automatically.
+    vi.useFakeTimers();
+    onTestFinished(() => void vi.useRealTimers());
     await view.open();
-    await waitFor(() => expect(attempts).toBe(1));
-    await waitFor(() => expect(attempts).toBe(2), { timeout: 3000 });
+    await act(() => vi.advanceTimersByTimeAsync(0));
+    expect(attempts).toBe(1);
+    await act(() => vi.advanceTimersByTimeAsync(3_000));
+    expect(attempts).toBe(2);
   });
 
   it("on a computer that has it, a desktop starts with live status off and the switch saves", async () => {

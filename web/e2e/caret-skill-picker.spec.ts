@@ -1,6 +1,6 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
 import { installLoopbackConnectCspSimulation } from "./connectCsp";
-import { rpc, VIEWPORTS, onlyCompany } from "./helpers";
+import { lookFor, rpc, setAppearance, VIEWPORTS, onlyCompany } from "./helpers";
 import { startZeroheadServer } from "./server";
 
 type Call = { method: string; params: Record<string, unknown> };
@@ -78,79 +78,73 @@ test("picks skills at the caret on every message box", async ({ page }) => {
       return calls.map((c) => ({ method: c.method, text: c.params.input ?? c.params[surface.body] }));
     }
 
-    for (const design of ["classic", "alpine"]) {
-      for (const theme of ["light", "dark"]) {
-        await page.evaluate(({ design, theme }) => {
-          localStorage.setItem("zerohead.design", design);
-          localStorage.setItem("zerohead.theme", theme);
-        }, { design, theme });
-        for (const { width, height, isPhone, name } of VIEWPORTS) {
-          await page.setViewportSize({ width, height });
-          for (const surface of surfaces) {
-            await test.step(`${surface.name} · ${design} ${theme} ${name}`, async () => {
-              await page.goto(server.baseUrl + surface.path);
-              await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
-              const input = page.getByRole("combobox", { name: surface.label, exact: false })
-                .and(page.locator("textarea"));
-              await expect(input).toBeEnabled();
-              await expect(page.getByRole("button", { name: "Show slash commands" })).toHaveCount(0);
+    for (const { width, height, isPhone, name } of VIEWPORTS) {
+      const look = lookFor(isPhone);
+      await setAppearance(page, look);
+      await page.setViewportSize({ width, height });
+      for (const surface of surfaces) {
+        await test.step(`${surface.name} · ${name}`, async () => {
+          await page.goto(server.baseUrl + surface.path);
+          await expect(page.locator("html")).toHaveAttribute("data-theme", look.theme);
+          const input = page.getByRole("combobox", { name: surface.label, exact: false })
+            .and(page.locator("textarea"));
+          await expect(input).toBeEnabled();
+          await expect(page.getByRole("button", { name: "Show slash commands" })).toHaveCount(0);
 
-              // On a later line, right before a word.
-              await input.fill("Look back\nSummarize the week");
-              await input.press("Home");
-              for (let i = 0; i < "Summarize ".length; i++) await input.press("ArrowRight");
-              await input.pressSequentially("/weekly");
-              const before = await draft(input);
-              expect(before).toBe("Look back\nSummarize /weekly|the week");
-              calls.length = 0;
-              const option = await checkMenu(page, input, isPhone);
-              if (isPhone) await option.click();
-              else await input.press("Enter");
-              const after = await draft(input);
-              expect(after).toBe("/weekly-digest Look back\nSummarize |the week");
-              await expect(input).toBeFocused();
-              expect(calls).toEqual([]);
-              await input.press("End");
-              await input.pressSequentially("end");
-              const edited = await input.inputValue();
-              expect(edited).toBe("/weekly-digest Look back\nSummarize the weekend");
-              const sent = await send(input, surface);
-              expect(sent).toEqual([
-                ...(["New task", "Chats"].includes(surface.name) ? [] : [{ method: "slash.execute", text: edited }]),
-                { method: surface.write, text: edited },
-              ]);
+          // On a later line, right before a word.
+          await input.fill("Look back\nSummarize the week");
+          await input.press("Home");
+          for (let i = 0; i < "Summarize ".length; i++) await input.press("ArrowRight");
+          await input.pressSequentially("/weekly");
+          const before = await draft(input);
+          expect(before).toBe("Look back\nSummarize /weekly|the week");
+          calls.length = 0;
+          const option = await checkMenu(page, input, isPhone);
+          if (isPhone) await option.click();
+          else await input.press("Enter");
+          const after = await draft(input);
+          expect(after).toBe("/weekly-digest Look back\nSummarize |the week");
+          await expect(input).toBeFocused();
+          expect(calls).toEqual([]);
+          await input.press("End");
+          await input.pressSequentially("end");
+          const edited = await input.inputValue();
+          expect(edited).toBe("/weekly-digest Look back\nSummarize the weekend");
+          const sent = await send(input, surface);
+          expect(sent).toEqual([
+            ...(["New task", "Chats"].includes(surface.name) ? [] : [{ method: "slash.execute", text: edited }]),
+            { method: surface.write, text: edited },
+          ]);
 
-              // Home and Chats send the text itself, and the computer resolves the skill as it writes it.
-              const stored = async (title: string) => {
-                const { tasks } = await rpc<{ tasks: { title: string; invocation?: unknown }[] }>(
-                  page, "tasks.list", { company_id });
-                return tasks.filter((t) => t.title === title).map((t) => t.invocation ?? null);
-              };
-              const invocations = surface.name === "New task" ? await stored(edited) : undefined;
-              for (const invocation of invocations ?? [])
-                expect(JSON.stringify(invocation)).toContain("weekly-digest");
-              if (invocations) expect(invocations.length).toBeGreaterThan(0);
+          // Home and Chats send the text itself, and the computer resolves the skill as it writes it.
+          const stored = async (title: string) => {
+            const { tasks } = await rpc<{ tasks: { title: string; invocation?: unknown }[] }>(
+              page, "tasks.list", { company_id });
+            return tasks.filter((t) => t.title === title).map((t) => t.invocation ?? null);
+          };
+          const invocations = surface.name === "New task" ? await stored(edited) : undefined;
+          for (const invocation of invocations ?? [])
+            expect(JSON.stringify(invocation)).toContain("weekly-digest");
+          if (invocations) expect(invocations.length).toBeGreaterThan(0);
 
-              // Dismissed and never offered tokens are sent as written.
-              await page.goto(server.baseUrl + surface.path);
-              await expect(input).toBeEnabled();
-              await input.pressSequentially("Explain /weekly");
-              await expect(page.getByRole("listbox")).toBeVisible();
-              await input.press("Escape");
-              await input.pressSequentially("-digest and /model fast");
-              await expect(page.getByRole("listbox")).toHaveCount(0);
-              const literal = await send(input, surface);
-              expect(literal).toEqual([
-                { method: surface.write, text: "Explain /weekly-digest and /model fast" },
-              ]);
-              if (surface.name === "New task")
-                for (const invocation of await stored("Explain /weekly-digest and /model fast"))
-                  expect(invocation).toBeNull();
-              if (design === "classic" && theme === "light" && !isPhone)
-                console.log(JSON.stringify({ surface: surface.name, before, after, edited, sent, invocations, literal }, null, 1));
-            });
-          }
-        }
+          // Dismissed and never offered tokens are sent as written.
+          await page.goto(server.baseUrl + surface.path);
+          await expect(input).toBeEnabled();
+          await input.pressSequentially("Explain /weekly");
+          await expect(page.getByRole("listbox")).toBeVisible();
+          await input.press("Escape");
+          await input.pressSequentially("-digest and /model fast");
+          await expect(page.getByRole("listbox")).toHaveCount(0);
+          const literal = await send(input, surface);
+          expect(literal).toEqual([
+            { method: surface.write, text: "Explain /weekly-digest and /model fast" },
+          ]);
+          if (surface.name === "New task")
+            for (const invocation of await stored("Explain /weekly-digest and /model fast"))
+              expect(invocation).toBeNull();
+          if (!isPhone)
+            console.log(JSON.stringify({ surface: surface.name, before, after, edited, sent, invocations, literal }, null, 1));
+        });
       }
     }
     await csp.assertNoCspViolations("message boxes");

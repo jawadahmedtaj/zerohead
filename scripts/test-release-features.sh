@@ -41,6 +41,10 @@ expect refused "embedded-web,updater,zerohead-core/test-version" "test-version"
 expect refused "embedded-web,updater,test-composio" "test-composio"
 expect refused "embedded-web,updater,zerohead-connectors/test-support" "test-support"
 expect refused "embedded-web,updater,zerohead-server/test-composio" "test-composio"
+# Tests copy one migrated database. A release runs every migration.
+expect refused "embedded-web,updater,zerohead-store/test-support" "test-support"
+# The clock of the browser tests.
+expect refused "embedded-web,updater,zerohead-server/test-clock" "test-clock"
 # The OpenRouter test override (plan/15): refused on the program and on the server by name.
 expect refused "embedded-web,updater,test-openrouter" "test-openrouter"
 expect refused "embedded-web,updater,zerohead-server/test-openrouter" "test-openrouter"

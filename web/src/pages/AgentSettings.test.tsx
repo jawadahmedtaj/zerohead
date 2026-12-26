@@ -209,11 +209,16 @@ describe("the agent's page at rest", () => {
   });
 
   it("an archived agent's lines are plain text: nothing on the page edits it", async () => {
-    await page({ agent: { ...CODER, archived_at: 5 }, level: 14 });
+    const tools = "Tools allowed without asking";
+    await page({
+      agent: { ...CODER, adapter_config: { model: "sonnet", allowed_tools: "Bash", env: { API_KEY: { set: true } } }, archived_at: 5 },
+      level: 14,
+    });
     const settings = await screen.findByTestId("agent-settings");
     expect(within(settings).getByText("Claude Sonnet")).toBeInTheDocument();
+    expect(within(settings).getByText(tools)).toBeInTheDocument();
     expect(screen.getByText("API_KEY")).toBeInTheDocument();
-    for (const label of ["Name", "What it does", "Reports to", "Wakes", "Memory trust", "Runs on", "Model", "Environment", "Instructions"]) {
+    for (const label of ["Name", "What it does", "Reports to", "Wakes", "Memory trust", "Runs on", "Model", tools, "Environment", "Instructions"]) {
       expect(screen.queryByRole("button", { name: new RegExp(`^${label}\\b`) })).toBeNull();
     }
     expect(screen.queryByText("Press a line to change it.")).toBeNull();
@@ -491,19 +496,7 @@ describe("each kind of line", () => {
     await waitFor(() => expect(sent).toHaveLength(1));
     expect(sent[0]).toEqual({ ...IDS, instructions: "Read memory first.\nThen test." });
     await waitFor(() => expect(screen.queryByText(/Written by/)).toBeNull());
-  });
-
-  it("a tool's setting sends the tool's whole settings, every kept secret as the marker", async () => {
-    const { user, sent } = await page({ agent: CODER });
-    await user.click(await findLine("Model"));
-    await pickModel(user, "Claude Opus");
-    await user.click(save());
-    await waitFor(() => expect(sent).toHaveLength(1));
-    // No `adapter`, no status: the settings, with the saved variable kept by its marker.
-    expect(sent[0]).toEqual({
-      ...IDS,
-      adapter_config: { model: "opus", env: { API_KEY: { set: true } } },
-    });
+    expect(line("Instructions")).toHaveTextContent("Read memory first. Then test.");
   });
 
   it("an emptied setting is left out, a choice is sent as its value", async () => {
@@ -513,6 +506,7 @@ describe("each kind of line", () => {
     await user.click(save());
     await waitFor(() => expect(sent).toHaveLength(1));
     expect(sent[0]).toEqual({ ...IDS, adapter_config: { env: { API_KEY: { set: true } } } });
+    expect(await findLine("Model")).toHaveTextContent("Default");
 
     await user.click(await findLine("Permission mode"));
     await user.selectOptions(screen.getByLabelText("Permission mode"), "plan");
@@ -597,16 +591,6 @@ describe("pickers for the tool's settings", () => {
       await waitFor(() => expect(sent).toHaveLength(1));
       expect(sent[0]).toEqual({ ...IDS, adapter_config: { model: "haiku", env: { API_KEY: { set: true } } } });
       expect(await findLine("Model")).toHaveTextContent("Claude Haiku");
-    });
-
-    it("Default is today's blank: the model is left out", async () => {
-      const { user, sent } = await page({ agent: CODER });
-      await user.click(await findLine("Model"));
-      await pickModel(user, /^Default\b/);
-      await user.click(save());
-      await waitFor(() => expect(sent).toHaveLength(1));
-      expect(sent[0]).toEqual({ ...IDS, adapter_config: { env: { API_KEY: { set: true } } } });
-      expect(await findLine("Model")).toHaveTextContent("Default");
     });
 
     it("a saved model that is not in the list shows as itself, chosen, and stays until changed", async () => {
@@ -973,13 +957,6 @@ describe("pickers for the tool's settings", () => {
       await user.click(save());
       await waitFor(() => expect(sent).toHaveLength(1));
       expect(sent[0]).toEqual({ ...IDS, adapter_config: { allowed_tools: "Read" } });
-    });
-
-    it("an archived agent's tools are plain text", async () => {
-      await page({ agent: { ...on("claude_code", { allowed_tools: "Bash" }), archived_at: 5, status: "paused" } });
-      const settings = await screen.findByTestId("agent-settings");
-      expect(within(settings).getByText(TOOLS)).toBeInTheDocument();
-      expect(screen.queryByRole("button", { name: new RegExp(`^${TOOLS}`) })).toBeNull();
     });
   });
 

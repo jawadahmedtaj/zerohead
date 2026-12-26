@@ -79,9 +79,10 @@ async fn link_named(service: &FakeService, name: &str) -> StoredLink {
     }
 }
 
-async fn start_node(origin: &str, link: StoredLink) -> Node {
+async fn start_node(connect: Option<(&str, StoredLink)>) -> Node {
     let dir = tempfile::tempdir().unwrap();
-    let mut config = Config {
+    let connect_url = connect.as_ref().map(|(origin, _)| (*origin).to_owned());
+    let config = Config {
         home: dir.path().join("data"),
         bind: IpAddr::V4(Ipv4Addr::LOCALHOST),
         port: 0,
@@ -94,7 +95,7 @@ async fn start_node(origin: &str, link: StoredLink) -> Node {
         max_runs_override: None,
         runs_per_hour_override: None,
         push: Some(Arc::new(NoPush)),
-        connect_url: Some(origin.to_owned()),
+        connect_url,
         update: Default::default(),
         composio_cli: Default::default(),
         harness: zerohead_server::harness::HarnessOptions {
@@ -103,8 +104,9 @@ async fn start_node(origin: &str, link: StoredLink) -> Node {
             ..Default::default()
         },
     };
-    connect_link::save(&config.home, &link).unwrap();
-    config.connect_url = Some(origin.to_owned());
+    if let Some((_, link)) = connect {
+        connect_link::save(&config.home, &link).unwrap();
+    }
     let server = Server::start(config).await.unwrap();
     let fake = zerohead_fake_agent::binary_path();
     server
@@ -208,8 +210,8 @@ async fn pair_of_computers() -> Pair {
     let home_link = link_named(&service, "Home").await;
     let work_link = link_named(&service, "Work").await;
     let origin = service.url.as_str().trim_end_matches('/').to_owned();
-    let home = start_node(&origin, home_link).await;
-    let work = start_node(&origin, work_link).await;
+    let home = start_node(Some((&origin, home_link))).await;
+    let work = start_node(Some((&origin, work_link))).await;
     // A company each, with names that tell the two computers apart.
     for (node, name) in [(&home, "Home Co"), (&work, "Work Co")] {
         let (client, _, _events, _) = RpcClient::connect_local(&node.home(), node.addr())
@@ -508,13 +510,79 @@ async fn a_refused_computer_says_so_and_how_to_allow_it() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn agent_tools_check_disconnect_and_connect_a_path_with_confirmations() {
-    let pair = pair_of_computers().await;
-    let (opened, control) = open_local(&pair.work).await;
+    let local = start_node(None).await;
+    let (seed_client, _, _events, _) = RpcClient::connect_local(&local.home(), local.addr())
+        .await
+        .unwrap();
+    seed_client
+        .create_company(&CompaniesCreateParams {
+            name: "Work Co".into(),
+        })
+        .await
+        .unwrap();
+    let (opened, control) = open_local(&local).await;
+    // The update state came with the first read, so Home could use it.
+    let first = opened
+        .update
+        .clone()
+        .expect("API level 8 answers update.status when the computer opens");
     let mut app = state_for(&AppState::default(), &opened, None);
     app.computers.local_api_level = opened.api_level;
     app.computers.held = false;
+    assert_eq!(app.settings.updates.data.as_ref(), Some(&first));
     let on_open = calls(press(&mut app, KeyCode::Char(',')));
     run(&opened.client, &control, &mut app, on_open).await;
+    assert!(frame_text(&app).contains("Updates"));
+
+    // Settings → Updates: read state and change mode on the real server.
+    press(&mut app, KeyCode::Char('u'));
+    let updates_text = frame_text(&app);
+    assert!(
+        updates_text.contains(&format!("zerohead {}", first.running)),
+        "{updates_text}"
+    );
+    assert!(updates_text.contains("Mode"), "{updates_text}");
+    // A program built from source cannot update itself, and says why; Update now is not offered.
+    assert!(!first.can_update, "a test build cannot update itself");
+    assert!(!updates_text.contains("u  Update now"), "{updates_text}");
+    // One press of a mode sends one call, and a held key sends nothing more.
+    let key = if first.mode == UpdateMode::Off {
+        'n'
+    } else {
+        'o'
+    };
+    let want = if first.mode == UpdateMode::Off {
+        UpdateMode::Notify
+    } else {
+        UpdateMode::Off
+    };
+    let sent = calls(press(&mut app, KeyCode::Char(key)));
+    assert_eq!(
+        sent,
+        vec![Call::Settings(SettingsCall::Update(UpdateCall::SetMode(
+            want
+        )))]
+    );
+    assert_eq!(press(&mut app, KeyCode::Char(key)), KeyAction::None);
+    for _ in 0..10 {
+        assert_eq!(press(&mut app, KeyCode::Enter), KeyAction::None);
+        assert_eq!(press(&mut app, KeyCode::Char(' ')), KeyAction::None);
+    }
+    run(&opened.client, &control, &mut app, sent).await;
+    assert_eq!(
+        app.settings.updates.data.as_ref().map(|s| s.mode),
+        Some(want)
+    );
+    // The computer's own answer is what is on the screen after a reload.
+    let status: UpdateStatus = opened
+        .client
+        .call("update.status", &Empty {})
+        .await
+        .unwrap();
+    assert_eq!(status.mode, want);
+
+    // Return to Settings overview, then open Agent tools.
+    press(&mut app, KeyCode::Esc);
     press(&mut app, KeyCode::Char('t'));
     let text = frame_text(&app);
     assert!(text.contains("Agent tools"), "{text}");
@@ -610,68 +678,5 @@ async fn agent_tools_check_disconnect_and_connect_a_path_with_confirmations() {
         zerohead_core::harness::HarnessState::Connected
     );
     // The pairing code never leaves this screen: the Pair section shows it only after `g`.
-    let _ = (&pair.home, Screen::Settings);
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn settings_updates_reads_the_state_and_changes_the_mode_on_a_real_server() {
-    let pair = pair_of_computers().await;
-    let (opened, control) = open_local(&pair.work).await;
-    // The state came with the first read, so Home could use it.
-    let first = opened
-        .update
-        .clone()
-        .expect("API level 8 answers update.status when the computer opens");
-    let mut app = state_for(&AppState::default(), &opened, None);
-    app.computers.local_api_level = opened.api_level;
-    app.computers.held = false;
-    assert_eq!(app.settings.updates.data.as_ref(), Some(&first));
-    let on_open = calls(press(&mut app, KeyCode::Char(',')));
-    run(&opened.client, &control, &mut app, on_open).await;
-    assert!(frame_text(&app).contains("Updates"));
-    press(&mut app, KeyCode::Char('u'));
-    let text = frame_text(&app);
-    assert!(
-        text.contains(&format!("zerohead {}", first.running)),
-        "{text}"
-    );
-    assert!(text.contains("Mode"), "{text}");
-    // A program built from source cannot update itself, and says why; Update now is not offered.
-    assert!(!first.can_update, "a test build cannot update itself");
-    assert!(!text.contains("u  Update now"), "{text}");
-    // One press of a mode sends one call, and a held key sends nothing more.
-    let key = if first.mode == UpdateMode::Off {
-        'n'
-    } else {
-        'o'
-    };
-    let want = if first.mode == UpdateMode::Off {
-        UpdateMode::Notify
-    } else {
-        UpdateMode::Off
-    };
-    let sent = calls(press(&mut app, KeyCode::Char(key)));
-    assert_eq!(
-        sent,
-        vec![Call::Settings(SettingsCall::Update(UpdateCall::SetMode(
-            want
-        )))]
-    );
-    assert_eq!(press(&mut app, KeyCode::Char(key)), KeyAction::None);
-    for _ in 0..10 {
-        assert_eq!(press(&mut app, KeyCode::Enter), KeyAction::None);
-        assert_eq!(press(&mut app, KeyCode::Char(' ')), KeyAction::None);
-    }
-    run(&opened.client, &control, &mut app, sent).await;
-    assert_eq!(
-        app.settings.updates.data.as_ref().map(|s| s.mode),
-        Some(want)
-    );
-    // The computer's own answer is what is on the screen after a reload.
-    let status: UpdateStatus = opened
-        .client
-        .call("update.status", &Empty {})
-        .await
-        .unwrap();
-    assert_eq!(status.mode, want);
+    let _ = Screen::Settings;
 }

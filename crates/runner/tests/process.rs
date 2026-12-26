@@ -252,21 +252,31 @@ async fn cancel_kills_the_whole_process_tree() {
     }
 }
 
+/// Long enough for a busy computer to start the program first.
+const HANG_TIMEOUT: Duration = Duration::from_secs(2);
+
 #[tokio::test]
 async fn a_run_past_its_timeout_is_killed_with_its_tree() {
+    let mut set = tokio::task::JoinSet::new();
     for kind in ADAPTERS {
-        let started = Instant::now();
-        let mut run = start(spec(kind, "hang", Duration::from_secs(2))).await;
-        let port = leaf_port(&mut run).await;
+        set.spawn(async move {
+            let started = Instant::now();
+            let mut run = start(spec(kind, "hang", HANG_TIMEOUT)).await;
+            let port = leaf_port(&mut run).await;
 
-        let events = all_events(run).await;
-        assert!(started.elapsed() >= Duration::from_secs(2), "{kind:?}");
-        let RunEvent::Finished { outcome, error, .. } = events.last().unwrap() else {
-            panic!("{kind:?}: the stream must end with Finished: {events:?}");
-        };
-        assert_eq!(*outcome, RunOutcome::TimedOut, "{kind:?}");
-        assert_eq!(error.as_deref(), Some("timed out after 2 s"), "{kind:?}");
-        assert_leaf_dies(port).await;
+            let events = all_events(run).await;
+            assert!(started.elapsed() >= HANG_TIMEOUT, "{kind:?}");
+            let RunEvent::Finished { outcome, error, .. } = events.last().unwrap() else {
+                panic!("{kind:?}: the stream must end with Finished: {events:?}");
+            };
+            assert_eq!(*outcome, RunOutcome::TimedOut, "{kind:?}");
+            let expected = format!("timed out after {} s", HANG_TIMEOUT.as_secs());
+            assert_eq!(error.as_deref(), Some(expected.as_str()), "{kind:?}");
+            assert_leaf_dies(port).await;
+        });
+    }
+    while let Some(res) = set.join_next().await {
+        res.unwrap();
     }
 }
 
@@ -526,88 +536,95 @@ async fn the_mcp_config_file_is_private_and_removed_however_the_run_ends() {
     let endings = [
         ("text_only", PATIENCE, "success"),
         ("fail", PATIENCE, "failure"),
-        ("hang", Duration::from_secs(2), "timeout"),
+        ("hang", HANG_TIMEOUT, "timeout"),
         ("hang", PATIENCE, "cancel"),
     ];
-    for (scenario, timeout, ending) in endings {
-        for kind in ADAPTERS {
-            let report = std::env::temp_dir().join(format!(
-                "zerohead-report-{}-{}-{ending}",
-                std::process::id(),
-                match kind {
-                    AdapterKind::ClaudeCode => "claude",
-                    AdapterKind::Codex => "codex",
-                    _ => "other",
-                }
-            ));
-            let _ = std::fs::remove_file(&report);
-            let mut spec = with_secret(kind, scenario, timeout);
-            spec.config["env"]["ZEROHEAD_FAKE_REPORT"] = json!(report);
-            let mut run = start(spec).await;
-            let info = wait_for_report(&report).await;
-            let raw = std::fs::read_to_string(&report).unwrap();
-            assert!(!raw.contains(SENTINEL), "{kind:?} {ending}: {raw}");
-            assert!(!raw.contains(EXTRA), "{kind:?} {ending}: {raw}");
-            assert_eq!(
-                info["argv_has_token"],
-                json!(false),
-                "{kind:?} {ending} {info}"
-            );
-
-            let started = next(&mut run).await.expect("started");
-            let RunEvent::Started { pid } = started else {
-                panic!("{kind:?} {ending}: {started:?}");
-            };
-            if scenario == "hang" {
-                #[cfg(target_os = "linux")]
-                assert!(
-                    !process_cmdline(pid).contains(SENTINEL),
-                    "{kind:?} cmdline still has the token"
+    let mut set = tokio::task::JoinSet::new();
+    for kind in ADAPTERS {
+        set.spawn(async move {
+            for (scenario, timeout, ending) in endings {
+                let report = std::env::temp_dir().join(format!(
+                    "zerohead-report-{}-{}-{ending}",
+                    std::process::id(),
+                    match kind {
+                        AdapterKind::ClaudeCode => "claude",
+                        AdapterKind::Codex => "codex",
+                        _ => "other",
+                    }
+                ));
+                let _ = std::fs::remove_file(&report);
+                let mut spec = with_secret(kind, scenario, timeout);
+                spec.config["env"]["ZEROHEAD_FAKE_REPORT"] = json!(report);
+                let mut run = start(spec).await;
+                let info = wait_for_report(&report).await;
+                let raw = std::fs::read_to_string(&report).unwrap();
+                assert!(!raw.contains(SENTINEL), "{kind:?} {ending}: {raw}");
+                assert!(!raw.contains(EXTRA), "{kind:?} {ending}: {raw}");
+                assert_eq!(
+                    info["argv_has_token"],
+                    json!(false),
+                    "{kind:?} {ending} {info}"
                 );
-                // Only Linux exposes another process's command line to read back.
-                #[cfg(not(target_os = "linux"))]
-                let _ = pid;
-            }
-            if kind == AdapterKind::ClaudeCode {
-                assert_eq!(info["token_in_file"], json!(true), "{ending} {info}");
-                let mcp_path = std::path::PathBuf::from(info["mcp_config_path"].as_str().unwrap());
-                let dir = std::path::PathBuf::from(info["dir"].as_str().unwrap());
+
+                let started = next(&mut run).await.expect("started");
+                let RunEvent::Started { pid } = started else {
+                    panic!("{kind:?} {ending}: {started:?}");
+                };
                 if scenario == "hang" {
-                    let text = std::fs::read_to_string(&mcp_path).unwrap();
-                    assert!(text.contains(SENTINEL), "{ending}");
-                    #[cfg(unix)]
-                    {
-                        assert_eq!(info["mode"], json!(0o600), "{info}");
-                        assert_eq!(info["dir_mode"], json!(0o700), "{info}");
+                    #[cfg(target_os = "linux")]
+                    assert!(
+                        !process_cmdline(pid).contains(SENTINEL),
+                        "{kind:?} cmdline still has the token"
+                    );
+                    // Only Linux exposes another process's command line to read back.
+                    #[cfg(not(target_os = "linux"))]
+                    let _ = pid;
+                }
+                if kind == AdapterKind::ClaudeCode {
+                    assert_eq!(info["token_in_file"], json!(true), "{ending} {info}");
+                    let mcp_path =
+                        std::path::PathBuf::from(info["mcp_config_path"].as_str().unwrap());
+                    let dir = std::path::PathBuf::from(info["dir"].as_str().unwrap());
+                    if scenario == "hang" {
+                        let text = std::fs::read_to_string(&mcp_path).unwrap();
+                        assert!(text.contains(SENTINEL), "{ending}");
+                        #[cfg(unix)]
+                        {
+                            assert_eq!(info["mode"], json!(0o600), "{info}");
+                            assert_eq!(info["dir_mode"], json!(0o700), "{info}");
+                        }
                     }
-                }
-                if ending == "cancel" {
-                    run.cancel.cancel();
-                }
-                let events = all_events(run).await;
-                assert_eq!(finished_count(&events), 1, "{kind:?} {ending}");
-                assert_no_secret(&events, kind, ending);
-                assert!(!mcp_path.exists(), "{kind:?} {ending}: config file remains");
-                assert!(!dir.exists(), "{kind:?} {ending}: config directory remains");
-                if scenario == "hang" {
-                    let port = events.iter().find_map(|event| match event {
-                        RunEvent::Text { text } => text.strip_prefix("leaf port "),
-                        _ => None,
-                    });
-                    if let Some(port) = port {
-                        assert_leaf_dies(port.parse().unwrap()).await;
+                    if ending == "cancel" {
+                        run.cancel.cancel();
                     }
+                    let events = all_events(run).await;
+                    assert_eq!(finished_count(&events), 1, "{kind:?} {ending}");
+                    assert_no_secret(&events, kind, ending);
+                    assert!(!mcp_path.exists(), "{kind:?} {ending}: config file remains");
+                    assert!(!dir.exists(), "{kind:?} {ending}: config directory remains");
+                    if scenario == "hang" {
+                        let port = events.iter().find_map(|event| match event {
+                            RunEvent::Text { text } => text.strip_prefix("leaf port "),
+                            _ => None,
+                        });
+                        if let Some(port) = port {
+                            assert_leaf_dies(port.parse().unwrap()).await;
+                        }
+                    }
+                } else {
+                    if ending == "cancel" {
+                        run.cancel.cancel();
+                    }
+                    let events = all_events(run).await;
+                    assert_eq!(finished_count(&events), 1, "{kind:?} {ending}");
+                    assert_no_secret(&events, kind, ending);
                 }
-            } else {
-                if ending == "cancel" {
-                    run.cancel.cancel();
-                }
-                let events = all_events(run).await;
-                assert_eq!(finished_count(&events), 1, "{kind:?} {ending}");
-                assert_no_secret(&events, kind, ending);
+                let _ = std::fs::remove_file(&report);
             }
-            let _ = std::fs::remove_file(&report);
-        }
+        });
+    }
+    while let Some(res) = set.join_next().await {
+        res.unwrap();
     }
 }
 

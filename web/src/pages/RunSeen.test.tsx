@@ -1,5 +1,5 @@
 import { act, screen, waitFor } from "@testing-library/react";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Run } from "../api/types";
 import { ADA, RpcFailure, renderInShell } from "../test/harness";
 import { RunDetailPage } from "./RunDetailPage";
@@ -44,7 +44,13 @@ const TASK = {
   updated_at: 1,
 };
 
-afterEach(() => window.localStorage.clear());
+afterEach(() => {
+  vi.useRealTimers();
+  window.localStorage.clear();
+});
+
+/** 100 ms on the page's clock, which the test holds: whatever it would ask late, it has asked. */
+const pass = () => act(() => vi.advanceTimersByTimeAsync(100));
 
 describe("the seen mark", () => {
   it("is set when the owner opens a failed run, once", async () => {
@@ -68,20 +74,22 @@ describe("the seen mark", () => {
   });
 
   it("is not asked for a run that succeeded, is still running, or was already seen", async () => {
+    vi.useFakeTimers();
     for (const shown of [run("a", "succeeded"), run("b", "running"), run("c", "failed", { seen_at: 9 })]) {
       const { calls } = await renderInShell({
         entry: `/runs/${shown.id}`,
         routes: [{ path: "runs/:runId", element: <RunDetailPage /> }],
         handlers: { "runs.get": () => ({ run: shown }), "runs.log": () => ({ entries: [] }) },
       });
-      await waitFor(() => expect(calls.some((c) => c.method === "runs.get")).toBe(true));
-      await new Promise((r) => setTimeout(r, 50));
+      await pass();
+      expect(calls.some((c) => c.method === "runs.get")).toBe(true);
       expect(calls.some((c) => c.method === "runs.mark_seen")).toBe(false);
       document.body.innerHTML = "";
     }
   });
 
   it("is tried again when the page is looked at again after a failure, then never again", async () => {
+    vi.useFakeTimers();
     const failed = run("run-f", "failed");
     let fail = true;
     const { calls } = await renderInShell({
@@ -97,23 +105,24 @@ describe("the seen mark", () => {
       },
     });
     const marks = () => calls.filter((c) => c.method === "runs.mark_seen").length;
-    await waitFor(() => expect(marks()).toBe(1));
     // No loop: nothing more happens by itself.
-    await new Promise((r) => setTimeout(r, 100));
+    await pass();
     expect(marks()).toBe(1);
     fail = false;
     await act(async () => {
       window.dispatchEvent(new Event("focus"));
     });
-    await waitFor(() => expect(marks()).toBe(2));
+    await pass();
+    expect(marks()).toBe(2);
     await act(async () => {
       window.dispatchEvent(new Event("focus"));
     });
-    await new Promise((r) => setTimeout(r, 100));
+    await pass();
     expect(marks()).toBe(2);
   });
 
   it("is never asked of a computer older than the seen mark", async () => {
+    vi.useFakeTimers();
     const failed = run("run-f", "failed");
     const { calls } = await renderInShell({
       entry: "/runs/run-f",
@@ -121,8 +130,8 @@ describe("the seen mark", () => {
       handlers: { "runs.get": () => ({ run: failed }), "runs.log": () => ({ entries: [] }) },
       serverApiLevel: 1,
     });
-    await screen.findByText(/^Failed .+, after/);
-    await new Promise((r) => setTimeout(r, 50));
+    await pass();
+    expect(screen.getByText(/^Failed .+, after/)).toBeInTheDocument();
     expect(calls.some((c) => c.method === "runs.mark_seen")).toBe(false);
   });
 
@@ -145,6 +154,7 @@ describe("the seen mark", () => {
   });
 
   it("is tried again for every failed run of a task, not only the one asked last", async () => {
+    vi.useFakeTimers();
     let fail = true;
     const seen = new Set<string>();
     const { calls } = await renderInShell({
@@ -166,22 +176,23 @@ describe("the seen mark", () => {
       },
     });
     const asked = () => calls.filter((c) => c.method === "runs.mark_seen").map((c) => c.params.run_id);
-    await waitFor(() => expect(asked()).toEqual(["r3", "r2"]));
-    await new Promise((r) => setTimeout(r, 100));
-    expect(asked()).toHaveLength(2);
+    await pass();
+    expect(asked()).toEqual(["r3", "r2"]);
     fail = false;
     await act(async () => {
       window.dispatchEvent(new Event("focus"));
     });
-    await waitFor(() => expect(asked()).toEqual(["r3", "r2", "r3", "r2"]));
+    await pass();
+    expect(asked()).toEqual(["r3", "r2", "r3", "r2"]);
     await act(async () => {
       window.dispatchEvent(new Event("focus"));
     });
-    await new Promise((r) => setTimeout(r, 100));
+    await pass();
     expect(asked()).toHaveLength(4);
   });
 
   it("is not asked again once the computer has said no", async () => {
+    vi.useFakeTimers();
     const failed = run("run-f", "failed");
     const { calls } = await renderInShell({
       entry: "/runs/run-f",
@@ -195,12 +206,12 @@ describe("the seen mark", () => {
       },
     });
     const marks = () => calls.filter((c) => c.method === "runs.mark_seen").length;
-    await waitFor(() => expect(marks()).toBe(1));
-    await new Promise((r) => setTimeout(r, 50));
+    await pass();
+    expect(marks()).toBe(1);
     await act(async () => {
       window.dispatchEvent(new Event("focus"));
     });
-    await new Promise((r) => setTimeout(r, 100));
+    await pass();
     expect(marks()).toBe(1);
   });
 });

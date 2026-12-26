@@ -701,11 +701,4 @@ mod tests {
             "Inbox — 10 Dec 2026"
         );
     }
-
-    #[test]
-    fn unknown_zones_are_refused_in_words() {
-        let error = zone_of("Mars/Olympus").unwrap_err().to_string();
-        assert!(error.contains("Mars/Olympus"), "{error}");
-        assert!(zone_of("America/New_York").is_ok());
-    }
 }

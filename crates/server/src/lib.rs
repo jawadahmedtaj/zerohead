@@ -280,6 +280,11 @@ impl Server {
         Self::start_inner(config, connectors, composio).await
     }
 
+    #[cfg(feature = "test-composio")]
+    pub fn advance_composio_poll_deadline_for_test(&self) {
+        self.state.composio.advance_poll_deadline();
+    }
+
     /// Test-only constructor that also shortens the Connect Link poll deadline.
     #[cfg(feature = "test-composio")]
     pub async fn start_with_composio_poll_for_test(

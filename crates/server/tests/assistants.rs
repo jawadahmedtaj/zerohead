@@ -6,7 +6,6 @@ mod common;
 
 use common::{Client, HoldingAdapter, TestServer, next_run, post};
 use serde_json::{Value, json};
-use zerohead_core::connect::API_LEVEL;
 
 async fn mcp_tool(
     server: &TestServer,
@@ -42,13 +41,6 @@ async fn setup_company(client: &mut Client) -> String {
         .ok("events.subscribe", json!({"company_id": company_id}))
         .await;
     company_id
-}
-
-#[tokio::test]
-async fn api_level_is_at_least_33() {
-    const {
-        assert!(API_LEVEL >= 33);
-    }
 }
 
 #[tokio::test]

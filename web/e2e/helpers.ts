@@ -1,7 +1,37 @@
 import fs from "node:fs";
 import path from "node:path";
-import { expect, type Locator, type Page } from "@playwright/test";
-import { WEB_DIR } from "./server";
+import { expect, type Browser, type Page } from "@playwright/test";
+import { FAKE_AGENT_BIN, startZeroheadServer, WEB_DIR, type RunningServer, type StartServerOptions } from "./server";
+
+/**
+ * One server for several tests, each with a company of its own. A pairing code works once, so every
+ * test after the first uses the same device: `enter` signs the page in and opens a new, empty company.
+ */
+export async function shareServer(
+  browser: Browser,
+  options?: StartServerOptions,
+): Promise<RunningServer & { enter: (page: Page, company: string) => Promise<string> }> {
+  const server = await startZeroheadServer(options);
+  const context = await browser.newContext();
+  const first = await context.newPage();
+  await first.goto(`${server.baseUrl}/pair#code=${server.pairingCode}`);
+  await onlyCompany(first);
+  const device = await first.evaluate(() => ({ ...localStorage }));
+  await context.close();
+  return {
+    ...server,
+    async enter(page, company) {
+      // Any page of the address will do, and this one asks for nothing.
+      await page.goto(`${server.baseUrl}/api/health`);
+      await page.evaluate((stored) => Object.assign(localStorage, stored), device);
+      const made = await rpc<{ company: { id: string } }>(page, "companies.create", { name: company });
+      await page.evaluate((id) => localStorage.setItem("zerohead.active_company_id", id), made.company.id);
+      await page.goto(server.baseUrl);
+      await expect(page.getByRole("heading", { level: 1, name: "All quiet." })).toBeVisible();
+      return made.company.id;
+    },
+  };
+}
 
 /** On the first screen: a company without a bot, for a test that makes its own agents. */
 export async function onlyCompany(page: Page): Promise<void> {
@@ -41,6 +71,10 @@ export function ensureScreenshotDirs(): void {
   }
 }
 
+/** Two frames: the layout, its observers, and what they changed. */
+export const settle = (page: Page) =>
+  page.evaluate(() => new Promise<void>((done) => requestAnimationFrame(() => requestAnimationFrame(() => done()))));
+
 export async function saveScreenshot(page: Page, filename: string): Promise<void> {
   const localPath = path.join(LOCAL_SCREENSHOT_DIR, filename);
   // Grow the window to the whole page first, so the sticky header and bottom bar sit at the
@@ -56,7 +90,7 @@ export async function saveScreenshot(page: Page, filename: string): Promise<void
   if (original) {
     const height = await page.evaluate(() => document.documentElement.scrollHeight);
     await page.setViewportSize({ width: original.width, height: Math.max(original.height, Math.min(height, 6000)) });
-    await page.waitForTimeout(150);
+    await settle(page);
   }
   await page.screenshot({ path: localPath, fullPage: true, animations: "disabled" });
   if (original) await page.setViewportSize(original);
@@ -88,6 +122,13 @@ export const APPEARANCES = [
   { design: "alpine", theme: "light" },
   { design: "alpine", theme: "dark" },
 ] as const;
+
+/**
+ * The one look of a test that checks no colour: Classic light on a computer and Alpine dark on a
+ * phone, so between them both designs and both themes are used.
+ */
+export const lookFor = (isPhone: boolean): (typeof APPEARANCES)[number] =>
+  isPhone ? { design: "alpine", theme: "dark" } : { design: "classic", theme: "light" };
 
 export async function setAppearance(
   page: Page,
@@ -214,8 +255,9 @@ export function watchPage(page: Page) {
     }
   });
   page.on("requestfailed", (req) => {
-    // A page that is left while a font or a script is on its way ends the request itself.
-    const left = ["font", "script"].includes(req.resourceType()) && req.failure()?.errorText === "net::ERR_ABORTED";
+    // A page that is left while a font, a script or a picture is on its way ends the request itself.
+    // One that is missing or blocked fails in another way.
+    const left = ["font", "script", "image"].includes(req.resourceType()) && req.failure()?.errorText === "net::ERR_ABORTED";
     if (!state.paused && !left) {
       failedRequests.push(`${req.method()} ${req.url()} (${req.failure()?.errorText ?? "failed"})`);
     }
@@ -465,6 +507,25 @@ export async function rpc<T = Record<string, unknown>>(
     },
     { method, params },
   ) as Promise<T>;
+}
+
+/**
+ * Waits until everything that could start a run when this was called had its turn: a program of its
+ * own is asked for later, and its run is over. For a check that nothing else ran. The program needs
+ * no agent tool, has no task, and is archived again.
+ */
+export async function schedulerPass(page: Page): Promise<void> {
+  const company_id = await page.evaluate(() => localStorage.getItem("zerohead.active_company_id")!);
+  const { agent } = await rpc<{ agent: { id: string } }>(page, "agents.create", {
+    company_id, name: "Tick", title: "Runs once", adapter: "process",
+    adapter_config: { command: FAKE_AGENT_BIN, env: { ZEROHEAD_FAKE_SCENARIO: "text_only" } },
+  });
+  const of = { company_id, agent_id: agent.id };
+  await rpc(page, "agents.run_now", of);
+  await expect
+    .poll(async () => (await rpc<{ runs: { status: string }[] }>(page, "runs.list", of)).runs.map((run) => run.status), { intervals: [100] })
+    .toEqual(["succeeded"]);
+  await rpc(page, "agents.archive", of);
 }
 
 /**

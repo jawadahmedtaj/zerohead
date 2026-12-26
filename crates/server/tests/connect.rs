@@ -1143,13 +1143,18 @@ async fn a_cli_refusal_or_unlinking_closes_the_session_at_once_once_the_server_s
     client
         .ok("connect.allow", json!({"connect_device_id": phone.id}))
         .await;
-    let mut again = open_remote(&service, &phone).await;
-    // Let the link's 16-second window pass so this spends a fresh budget.
-    tokio::time::sleep(OUTBOUND_WINDOW).await;
-    spend_the_budget(&service, &server, &mut client, &mut again, bound).await;
+    // The same device can open a session again after Allow.
+    drop(open_remote(&service, &phone).await);
+    server.stop().await;
+
+    // Unlink under load on a fresh relay with its own outbound budget.
+    let (service, server, mut client) = linked_server().await;
+    let phone = service.add_device("phone");
+    let mut remote = open_remote(&service, &phone).await;
+    spend_the_budget(&service, &server, &mut client, &mut remote, bound).await;
     let started = std::time::Instant::now();
     connect_link::remove(&home(&server)).unwrap();
-    closes_at_once(&mut again, 4002, bound, started).await;
+    closes_at_once(&mut remote, 4002, bound, started).await;
     server.stop().await;
 }
 
@@ -1344,7 +1349,17 @@ async fn entries_left_by_an_unlinking_while_the_server_was_stopped_go_at_start()
     })
     .await;
     let mut client = server.client().await;
-    tokio::time::sleep(Duration::from_secs(2)).await;
+    // Reconciliation clears the seeded owner only after removing its entries.
+    until("startup to reconcile the old link", || {
+        server
+            .server
+            .store()
+            .get_setting("connect_entries_for")
+            .unwrap()
+            .as_deref()
+            == Some("")
+    })
+    .await;
     let devices = client.ok("devices.list", json!({})).await["devices"].clone();
     assert!(
         devices

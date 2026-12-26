@@ -2,7 +2,7 @@ import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { useState } from "react";
 import { MemoryRouter } from "react-router";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import type { ModelOption } from "../../api/types";
 import { saveModelFavorites } from "../../lib/modelFavorites";
 import { EffortSliderPopover } from "./EffortSliderPopover";
@@ -360,6 +360,9 @@ describe("UnifiedModelSelector (Editorial Instrument Sheet)", () => {
     const haikuRow = within(listbox).getByRole("option", { name: /^Claude Haiku/ }).closest(".ems-row")!;
     const consoleEl = screen.getByRole("region", { name: "Reasoning effort" });
 
+    vi.useFakeTimers();
+    onTestFinished(() => void vi.useRealTimers());
+
     // Hover Opus at y=100 -> preview switches to Opus.
     fireEvent(opusRow, new MouseEvent("pointerover", { bubbles: true, clientY: 100 }));
     expect(within(consoleEl).getByText("Opus")).toBeInTheDocument();
@@ -376,8 +379,8 @@ describe("UnifiedModelSelector (Editorial Instrument Sheet)", () => {
     fireEvent(listbox, new MouseEvent("pointerout", { bubbles: true, clientY: 220 }));
     fireEvent(consoleEl, new MouseEvent("pointerover", { bubbles: true, clientY: 240 }));
 
-    // Even after waiting past HOVER_DWELL_MS, leaving the list cancelled the dwell so Opus remains targeted.
-    await new Promise((r) => setTimeout(r, 220));
+    // Even past HOVER_DWELL_MS, leaving the list cancelled the dwell so Opus remains targeted.
+    act(() => void vi.advanceTimersByTime(1_000));
     expect(within(consoleEl).getByText("Opus")).toBeInTheDocument();
     fireEvent.click(within(consoleEl).getByRole("button", { name: "Max" }));
     expect(onSelect).toHaveBeenCalledWith({

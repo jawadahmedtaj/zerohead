@@ -1,6 +1,6 @@
 import { expect, test, type Page } from "@playwright/test";
 import { box, pane } from "./chatChecks";
-import { createAgent, rpc, watchPage, onlyCompany } from "./helpers";
+import { createAgent, rpc, schedulerPass, watchPage, onlyCompany } from "./helpers";
 import { FAKE_AGENT_BIN, startZeroheadServer } from "./server";
 
 /**
@@ -47,7 +47,7 @@ test("a chat, a thread, a stop, a retry and a fresh start with a real server", a
     const bo = await make("Bo", "hang");
     const cy = await make("Cy", "fail");
     const runs = async (agent_id: string) =>
-      (await rpc<{ runs: { status: string; effective_effort?: string }[] }>(page, "runs.list", { company_id, agent_id })).runs;
+      (await rpc<{ runs: { status: string; purpose?: string; effective_effort?: string }[] }>(page, "runs.list", { company_id, agent_id })).runs;
 
     // ---- The list, and a main chat that is made when it is first opened ----
     await page.goto(`${server.baseUrl}/chats`);
@@ -83,11 +83,11 @@ test("a chat, a thread, a stop, a retry and a fresh start with a real server", a
     await expect(page).toHaveURL(new RegExp(`/chats/${ada}/`));
     await expect(box(page)).toBeFocused();
     const before = (await runs(ada)).length;
-    await page.waitForTimeout(1_000);
-    expect(await runs(ada), "an empty thread runs nothing").toHaveLength(before);
     await send(page, "Plan the launch");
     await expect(page.getByRole("heading", { name: "Plan the launch", level: 1 })).toBeVisible();
     await expect(said(page, HELLO)).toHaveCount(1, { timeout: 60_000 });
+    // Written to, it got its summary and answered. The empty thread ran nothing before that.
+    expect((await runs(ada)).slice(0, -before).map((run) => run.purpose)).toEqual(["chat", "summary"]);
     await expect(said(page, "And again")).toHaveCount(0);
     await menu(page, "More for this thread", /^Bring over/);
     const over = page.getByRole("dialog");
@@ -96,7 +96,7 @@ test("a chat, a thread, a stop, a retry and a fresh start with a real server", a
     await over.getByRole("button", { name: /^Bring/ }).click();
     await page.getByRole("link", { name: "Open the main chat" }).click();
     await expect(said(page, "The launch is on Friday.")).toBeVisible();
-    await page.waitForTimeout(1_000);
+    await schedulerPass(page);
     expect(await runs(ada), "bringing over runs nothing").toHaveLength(ran);
 
     // ---- Archive, restore and delete the thread ----
@@ -192,7 +192,6 @@ test("the first start, files, questions, two windows and a restart with a real s
     const ada = agents[0]!.id;
     const runs = async (agent_id: string) =>
       (await rpc<{ runs: { status: string }[] }>(page, "runs.list", { company_id, agent_id })).runs.map((run) => run.status);
-    await page.waitForTimeout(1_500);
     expect(await runs(ada), "a first start runs nothing").toEqual([]);
 
     // ---- A file goes with the message, and is still there after a reload ----
@@ -204,7 +203,7 @@ test("the first start, files, questions, two windows and a restart with a real s
     await expect.poll(() => picture.evaluate((img: HTMLImageElement) => img.naturalWidth)).toBe(1);
     await page.reload();
     await expect(picture).toHaveCount(1);
-    expect(await runs(ada)).toEqual(["succeeded"]);
+    expect(await runs(ada), "only what he wrote ran").toEqual(["succeeded"]);
 
     // ---- A thread from one message, whose summary cannot be written, is written by the owner ----
     const threadFrom = async () => {
@@ -327,8 +326,8 @@ test("the first start, files, questions, two windows and a restart with a real s
     await expect(mine(page, "Take your time")).toHaveCount(1);
     await expect(page.locator(".chat-status").getByRole("button", { name: "Stop" })).toHaveCount(0);
     await expect(pane(page).getByText("This reply was stopped.")).toBeVisible();
-    await page.waitForTimeout(1_000);
-    expect((await runs(sol))[0], "nothing answers by itself").toBe("cancelled");
+    await schedulerPass(page);
+    expect(await runs(sol), "nothing answers by itself").toEqual(["cancelled", ...Array(4).fill("succeeded")]);
     await rpc(page, "agents.update", { company_id, agent_id: sol, adapter_config: { command: FAKE_AGENT_BIN, env: { ZEROHEAD_FAKE_SCENARIO: "text_only" } } });
     await again.click();
     await expect.poll(async () => (await runs(sol)).slice(0, 2)).toEqual(["succeeded", "cancelled"]);

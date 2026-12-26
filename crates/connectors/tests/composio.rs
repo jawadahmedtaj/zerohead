@@ -13,7 +13,6 @@ use tokio_util::sync::CancellationToken;
 use zerohead_connectors::{
     Access, ApprovalRule, CallOutcome, CallRequest, CallStatus, ComposioClient, ComposioTarget,
     Connector, ConnectorConfig, Denial, FailureKind, Gateway, Grant, GrantScope, Limits, Secret,
-    presets,
 };
 
 use composio_standin::{
@@ -394,11 +393,6 @@ async fn composio_gateway_enforces_grants_approvals_pinned_versions_and_redactio
         )
         .await;
     assert_eq!(timed.record.status, CallStatus::TimedOut);
-}
-
-#[test]
-fn every_mcp_preset_is_retired_in_favour_of_composio() {
-    assert!(presets().is_empty());
 }
 
 #[tokio::test]

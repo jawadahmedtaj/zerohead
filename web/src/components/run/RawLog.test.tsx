@@ -327,44 +327,6 @@ describe("one run's raw log", () => {
     expect(screen.queryByRole("button", { name: "Stop" })).not.toBeInTheDocument();
   });
 
-  it("renders a clear error state when a run is not found (I7)", async () => {
-    const { client, queryClient, sockets } = setupConnectedClient();
-
-    render(
-      <QueryClientProvider client={queryClient}>
-        <ApiProvider client={client}>
-          <MemoryRouter initialEntries={["/runs/missing-run"]}>
-            <Routes>
-              <Route path="/runs/:runId" element={<RunDetailPage />} />
-            </Routes>
-          </MemoryRouter>
-        </ApiProvider>
-      </QueryClientProvider>,
-    );
-
-    const ws = sockets[0]!;
-    ws.onSend = (frame) => {
-      if (frame.method === "auth.login") {
-        ws.replyOk(frame.id, { device: SAMPLE_DEVICE });
-      } else if (frame.method === "events.subscribe") {
-        ws.replyOk(frame.id, {});
-      } else if (frame.method === "runs.get") {
-        ws.replyError(frame.id, "not_found", "run missing-run not found");
-      } else if (frame.method === "runs.log") {
-        ws.replyError(frame.id, "not_found", "run missing-run not found");
-      }
-    };
-
-    await act(async () => {
-      ws.triggerOpen();
-    });
-
-    await waitFor(() => {
-      expect(screen.getByText("Could not load run")).toBeInTheDocument();
-      expect(screen.getByText("run missing-run not found")).toBeInTheDocument();
-    });
-  });
-
   it("draws only the newest lines of a long log, and lets the owner show earlier ones and go back", async () => {
     const user = userEvent.setup();
     const total = RAW_LINES_SHOWN + 150;

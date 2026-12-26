@@ -26,6 +26,8 @@ test-old-chat = []
 # `scripts/check-release-features.sh` refuses it.
 test-app-sign-in = ["zerohead-connectors/test-support"]
 test-trackers = ["zerohead-engine/test-trackers"]
+# Let integration tests advance the browser reaper's clock with Tokio.
+test-clock = ["tokio/test-util"]
 
 [dependencies]
 zerohead-trackers.workspace = true
@@ -66,7 +68,8 @@ zip = { version = "9", default-features = false, features = ["deflate-flate2"] }
 libc = "0.2"
 
 [dev-dependencies]
-zerohead-server = { path = ".", features = ["test-composio", "test-openrouter", "test-chat", "test-old-chat", "test-trackers", "test-app-sign-in"] }
+zerohead-store = { workspace = true, features = ["test-support"] }
+zerohead-server = { path = ".", features = ["test-clock", "test-composio", "test-openrouter", "test-chat", "test-old-chat", "test-trackers", "test-app-sign-in"] }
 zerohead-connectors = { workspace = true, features = ["test-support"] }
 zerohead-link = { workspace = true, features = ["test-support"] }
 tracing-subscriber.workspace = true

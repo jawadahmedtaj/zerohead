@@ -56,6 +56,8 @@ impl Store {
     pub fn open(root: impl Into<PathBuf>) -> Result<Self> {
         let root = root.into();
         std::fs::create_dir_all(root.join("companies"))?;
+        #[cfg(any(test, feature = "test-support"))]
+        db::start_from_copy(&root.join("instance.sqlite"), MIGRATIONS)?;
         let instance = db::open(&root.join("instance.sqlite"), MIGRATIONS)?;
         Ok(Self {
             root,

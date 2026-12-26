@@ -1351,20 +1351,26 @@ async fn a_push_carries_a_vapid_signature_that_verifies_against_the_servers_key(
 /// A transport that takes its time, so a reply that waits for it shows.
 struct Slow {
     started: Mutex<u32>,
+    release: Mutex<Option<std::sync::mpsc::Receiver<()>>>,
 }
 
 impl PushTransport for Slow {
     fn send(&self, _: &PushMessage) -> Result<u16, String> {
         *self.started.lock().unwrap() += 1;
-        std::thread::sleep(Duration::from_millis(1500));
+        let release = self.release.lock().unwrap().take().expect("one send");
+        release
+            .recv_timeout(Duration::from_secs(5))
+            .expect("push.test did not release the waiting send");
         Ok(201)
     }
 }
 
 #[tokio::test]
 async fn push_test_answers_once_the_send_is_queued() {
+    let (release, wait) = std::sync::mpsc::sync_channel(0);
     let slow = Arc::new(Slow {
         started: Mutex::new(0),
+        release: Mutex::new(Some(wait)),
     });
     let transport = slow.clone();
     let server =
@@ -1385,6 +1391,7 @@ async fn push_test_answers_once_the_send_is_queued() {
         asked.elapsed()
     );
     wait_for("the send", async || *slow.started.lock().unwrap() == 1).await;
+    release.send(()).expect("the send stopped waiting too soon");
     server.stop().await;
 }
 

@@ -263,7 +263,7 @@ impl Fixture {
             .find(|run| run.task_id.as_ref() == Some(task))
     }
 
-    async fn end(&self, run: &RunId, outcome: RunOutcome) {
+    async fn send_finished(&self, run: &RunId, outcome: RunOutcome) {
         let sender = {
             let going = self.stage.going.lock().unwrap();
             going
@@ -273,6 +273,10 @@ impl Fixture {
                 .expect("the agent of this run was started")
         };
         sender.send(finished(outcome)).await.unwrap();
+    }
+
+    async fn end(&self, run: &RunId, outcome: RunOutcome) {
+        self.send_finished(run, outcome).await;
         self.ended(run).await;
     }
 
@@ -826,6 +830,15 @@ async fn only_a_message_the_owner_wrote_gets_the_extra_place() {
 #[tokio::test]
 async fn sixty_messages_and_twelve_other_runs_are_counted_apart() {
     let f = fixture(|_| {});
+    // Only one run at a time here, so we can join its event pump directly.
+    let finish = async |run: &RunId| {
+        f.send_finished(run, RunOutcome::Succeeded).await;
+        tokio::time::timeout(PATIENCE, f.engine.idle())
+            .await
+            .unwrap();
+        assert!(f.going().is_empty());
+        assert!(f.engine.run_cancel_token(run).is_none());
+    };
     let ada = f.bot("Ada");
     let chat = f.main(&ada);
     f.db.update_bot(
@@ -839,13 +852,12 @@ async fn sixty_messages_and_twelve_other_runs_are_counted_apart() {
     for _ in 0..2 {
         f.say(&chat);
         f.tick().await;
-        f.end(&f.run_of(&chat.task_id).unwrap().id, RunOutcome::Succeeded)
-            .await;
+        finish(&f.run_of(&chat.task_id).unwrap().id).await;
     }
     for _ in 0..12 {
         f.engine.run_now(&f.company.id, &ada.id, None).unwrap();
         f.tick().await;
-        f.end(&f.going()[0].id, RunOutcome::Succeeded).await;
+        finish(&f.going()[0].id).await;
     }
     // The thirteenth waits, and a message is still answered: the third of three.
     let task = f.task("Work", &ada, None);
@@ -862,7 +874,7 @@ async fn sixty_messages_and_twelve_other_runs_are_counted_apart() {
     assert_eq!(agent.limited_until, Some(until));
     let bars = f.engine.run_usage(now_ms()).unwrap();
     assert_eq!((bars[0].runs, bars[0].next_start_at), (12, Some(until)));
-    f.end(&answer.id, RunOutcome::Succeeded).await;
+    finish(&answer.id).await;
 
     // The fourth message waits for the first one to leave the hour, and only that is said.
     f.say(&chat);
@@ -1197,7 +1209,7 @@ async fn an_update_waits_for_a_launch_and_nothing_new_starts_meanwhile() {
     .await;
     let chat = f.main(&ada);
     f.say(&chat);
-    tokio::time::sleep(Duration::from_millis(200)).await;
+    tokio::time::timeout(PATIENCE, f.tick()).await.unwrap();
     assert!(!hold.is_finished(), "a run is still launching");
     assert!(f.run_of(&chat.task_id).is_none());
     f.gate.open.add_permits(1);
@@ -1224,8 +1236,11 @@ async fn a_shutdown_ends_a_run_that_is_only_launching() {
     f.engine.start();
     f.gate.entered.acquire().await.unwrap().forget();
     let engine = f.engine.clone();
+    let token = f.engine.run_cancel_token(&f.going()[0].id).unwrap();
     let down = tokio::spawn(async move { engine.shutdown().await });
-    tokio::time::sleep(Duration::from_millis(100)).await;
+    tokio::time::timeout(PATIENCE, token.cancelled())
+        .await
+        .unwrap();
     assert!(!down.is_finished());
     f.gate.open.add_permits(1);
     tokio::time::timeout(PATIENCE, down).await.unwrap().unwrap();

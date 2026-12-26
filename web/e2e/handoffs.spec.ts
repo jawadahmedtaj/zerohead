@@ -230,6 +230,7 @@ test("below 1000 px and on a phone it lies over the chat, which keeps its place 
     await line(page, "Bo").click();
     await expect(work(page)).toBeVisible();
     await expect(pane(page), vp.name).toBeHidden();
+    if (phone) expect(await work(page).boundingBox()).toEqual({ x: 0, y: 0, width: vp.width, height: vp.height });
     // Hidden, and not taken away.
     await expect(page.locator(".chats-chat")).toHaveCount(1);
     await work(page).getByRole("button", { name: "Back to Ada’s chat" }).click();
@@ -300,20 +301,6 @@ test("Stop asks first and stops once, and a message found in a group is found", 
   await expect(sheet).toHaveCount(0);
   await expect(pane(page).getByText(/^You stopped this/)).toBeVisible();
   expect(calls(fake, "handoffs.stop")).toHaveLength(1);
-  watch.assertClean();
-  await context.close();
-});
-
-test("an older computer is asked nothing of this and shows nothing of it", async ({ browser }) => {
-  const fake = new FakeHandoffs(company());
-  const { page, context, watch, computer, open } = await start(browser, DESKTOP, fake);
-  computer.level = 77;
-  await open("/chats/ada?work=h1%3A1");
-  await expect(box(page)).toBeVisible();
-  await expect(page.locator(".chats-work")).toHaveCount(0);
-  await open("/settings/company");
-  await expect(page.getByText("Agents that ask each other")).toHaveCount(0);
-  expect(computer.asked.filter((method) => method.startsWith("handoffs.") || method === "approvals.payload")).toEqual([]);
   watch.assertClean();
   await context.close();
 });

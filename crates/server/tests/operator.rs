@@ -298,7 +298,7 @@ async fn hard_stop_and_timeout_do_not_retry() {
     c.ok("budgets.set", budget(0)).await;
     c.fails("operator.ask", ask.clone()).await;
     c.ok("budgets.set", budget(5000000)).await;
-    let start = std::time::Instant::now();
+    let start = tokio::time::Instant::now();
     c.ok("operator.ask", ask.clone()).await;
     let ready = c.event_named("operator.delta").await;
     let dir = std::path::Path::new(
@@ -310,7 +310,11 @@ async fn hard_stop_and_timeout_do_not_retry() {
             .unwrap(),
     );
     c.fails("operator.ask", ask).await;
-    tokio::time::sleep(Duration::from_secs(20)).await;
+    // The fake process is running. Skip the quiet part of the 45s deadline,
+    // then let the process exit and the socket deliver the failure in real time.
+    tokio::time::pause();
+    tokio::time::advance(Duration::from_secs(42)).await;
+    tokio::time::resume();
     let event = c.event_named("operator.failed").await;
     assert_eq!(event["data"]["message"], "Operator timed out.");
     assert!((44..55).contains(&start.elapsed().as_secs()));

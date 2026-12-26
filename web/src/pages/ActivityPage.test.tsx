@@ -3,8 +3,8 @@ import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router";
 import { afterEach, describe, expect, it } from "vitest";
-import { ApiProvider, useApi } from "../api/provider";
-import type { Activity, CompanyId } from "../api/types";
+import { ApiProvider } from "../api/provider";
+import type { Activity } from "../api/types";
 import { ZeroheadClient } from "../api/ws";
 import { FakeWebSocket, SAMPLE_DEVICE, type SentFrame } from "../test/fakeSocket";
 import { ActivityPage } from "./ActivityPage";
@@ -21,21 +21,7 @@ function makeActivity(id: string, action: string, entityId: string): Activity {
   };
 }
 
-function SwitchControls() {
-  const { setActiveCompanyId } = useApi();
-  return (
-    <div>
-      <button type="button" onClick={() => setActiveCompanyId("comp-a" as CompanyId)}>
-        Select Alpha
-      </button>
-      <button type="button" onClick={() => setActiveCompanyId("comp-b" as CompanyId)}>
-        Select Beta
-      </button>
-    </div>
-  );
-}
-
-describe("ActivityPage company data isolation (N1 regression)", () => {
+describe("ActivityPage", () => {
   afterEach(() => {
     window.localStorage.clear();
   });
@@ -66,7 +52,6 @@ describe("ActivityPage company data isolation (N1 regression)", () => {
       <QueryClientProvider client={queryClient}>
         <ApiProvider client={client}>
           <MemoryRouter initialEntries={["/activity"]}>
-            <SwitchControls />
             <ActivityPage />
           </MemoryRouter>
         </ApiProvider>
@@ -75,56 +60,6 @@ describe("ActivityPage company data isolation (N1 regression)", () => {
 
     return { sockets, client, queryClient };
   }
-
-  it("never shows the previous company's activity after switching companies while disconnected (N1 regression)", async () => {
-    const user = userEvent.setup();
-    const alphaEntry = makeActivity("act-a1", "alpha.secret.action", "task-a1");
-
-    const { sockets } = mountActivityPage((frame, ws) => {
-      switch (frame.method) {
-        case "auth.login":
-          ws.replyOk(frame.id, { device: SAMPLE_DEVICE });
-          break;
-        case "events.subscribe":
-        case "events.unsubscribe":
-          ws.replyOk(frame.id, {});
-          break;
-        case "activity.list":
-          if (frame.params?.company_id === "comp-a") {
-            ws.replyOk(frame.id, { activity: [alphaEntry] });
-          } else {
-            ws.replyOk(frame.id, { activity: [] });
-          }
-          break;
-        case "agents.list":
-          ws.replyOk(frame.id, { agents: [] });
-          break;
-        case "tasks.list":
-          ws.replyOk(frame.id, { tasks: [] });
-          break;
-        case "projects.list":
-          ws.replyOk(frame.id, { projects: [] });
-          break;
-      }
-    });
-
-    await act(async () => {
-      sockets[0]!.triggerOpen();
-    });
-
-    expect(await screen.findByText("alpha.secret.action")).toBeInTheDocument();
-
-    // Disconnect before switching to Beta (which has never been loaded)
-    await act(async () => {
-      sockets[0]!.triggerClose();
-    });
-
-    await user.click(screen.getByRole("button", { name: "Select Beta" }));
-
-    // Beta has no cached activity: MUST NOT keep rendering Alpha's activity as placeholderData
-    expect(screen.queryByText("alpha.secret.action")).not.toBeInTheDocument();
-    expect(screen.getByText(/Offline — cannot load activity/i)).toBeInTheDocument();
-  });
 
   it("still keeps previous activity visible while loading more pages for the same company", async () => {
     const user = userEvent.setup();

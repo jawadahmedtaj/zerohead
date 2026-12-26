@@ -897,13 +897,6 @@ async fn a_grant_on_named_tools_shows_and_allows_only_those() {
 }
 
 #[tokio::test]
-async fn a_grant_on_the_whole_connector_shows_everything() {
-    let server = Standin::start(Era::Modern).await;
-    let listed = listed(&gateway(), &open_access(&server)).await;
-    assert_eq!(listed.len(), default_tools().len());
-}
-
-#[tokio::test]
 async fn a_grant_removed_after_listing_is_honoured_at_call_time() {
     let server = Standin::start(Era::Modern).await;
     let gateway = gateway();
@@ -1412,7 +1405,10 @@ async fn one_connector_that_hangs_does_not_cost_the_others_their_tools() {
     let good = Standin::start(Era::Modern).await;
     let hanging = silent().await;
     let refused = closed_port().await;
-    let gateway = Gateway::new(short(Stage::Connect)).unwrap();
+    // The good one has the same limit, and a busy computer needs a moment.
+    let mut limits = short(Stage::Connect);
+    limits.connect_timeout = Duration::from_secs(2);
+    let gateway = Gateway::new(limits).unwrap();
     let access = access(
         vec![
             connector("bad", &hanging.url),

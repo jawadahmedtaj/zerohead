@@ -257,6 +257,7 @@ describe("Memory screens", () => {
     });
     // Nothing waits and nothing is written: memory says it is empty
     await waitFor(() => expect(title()).toHaveTextContent("Memory is empty."));
+    expect(screen.getByText("Write a page, or let an agent write one as it works.")).toBeInTheDocument();
 
     // Populate pages with server-supplied changed_at & changed_by (no memory.changes call needed)
     const now = Date.now() - 30_000;

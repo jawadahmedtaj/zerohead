@@ -120,7 +120,7 @@ function TestField({ onValueChange, ...props }: FieldProps) {
 
 declare global {
   interface Window {
-    chat: { arrive: (count: number) => void; write: (text: string, done?: boolean) => void; grow: (seq: number) => void; go: (seq: number) => void; read: number[]; loads: number };
+    chat: { write: (text: string, done?: boolean) => void; grow: (seq: number) => void; loads: number };
   }
 }
 
@@ -137,7 +137,7 @@ export function TestChat({ panel, onPanel }: { panel: boolean; onPanel: () => vo
   const [loadingNewer, setLoadingNewer] = useState(false);
   const [draft, setDraft] = useState(params.get("draft") ?? "");
   const [sent, setSent] = useState(0);
-  const [target, setTarget] = useState<{ seq: number } | undefined>(() =>
+  const [target] = useState<{ seq: number } | undefined>(() =>
     params.has("at") ? { seq: Number(params.get("at")) } : undefined,
   );
   const [quote, setQuote] = useState<Quote | null>(params.has("quote") ? { seq: 3, from: "owner", text: "Write the launch email and find a printer. Do both at once." } : null);
@@ -162,9 +162,7 @@ export function TestChat({ panel, onPanel }: { panel: boolean; onPanel: () => vo
     window.addEventListener("quote", onQuote);
     const lastSeq = (list: ChatEntry[]) => list.at(-1)?.seq ?? 0;
     window.chat = {
-      read: [],
       loads: 0,
-      arrive: (count) => setEntries((old = []) => [...old, ...longChat(count, lastSeq(old) + 1).map((e): ChatEntry => ({ seq: e.seq, kind: "reply", state: "done", created_at: NOW, body: `New answer ${e.seq}` }))]),
       write: (text, end) => setEntries((old = []) => {
         const last = old.at(-1);
         const open = last?.kind === "reply" && last.state === "writing";
@@ -172,7 +170,6 @@ export function TestChat({ panel, onPanel }: { panel: boolean; onPanel: () => vo
         return [...(open ? old.slice(0, -1) : old), { seq, kind: "reply", state: end ? "done" : "writing", created_at: NOW, body: text }];
       }),
       grow: (seq) => setEntries((old) => old?.map((e) => (e.seq === seq && "body" in e ? { ...e, body: `${e.body}\n\n${"More text came. ".repeat(80)}` } as ChatEntry : e))),
-      go: (seq) => setTarget({ seq }),
     };
     return () => window.removeEventListener("quote", onQuote);
   }, []);
@@ -259,7 +256,7 @@ export function TestChat({ panel, onPanel }: { panel: boolean; onPanel: () => vo
         newer={newer}
         target={target}
         sent={sent}
-        onRead={(seq) => window.chat?.read.push(seq)}
+        onRead={() => {}}
         onAct={(act) => act.do === "bring" && setBring(true)}
         link={link}
         messageMenu={messageMenu}

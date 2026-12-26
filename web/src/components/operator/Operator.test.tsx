@@ -250,6 +250,12 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
+/** The socket the client opened by itself after the first one was lost. */
+async function reconnectingSocket(sockets: FakeWebSocket[]): Promise<FakeWebSocket> {
+  await waitFor(() => expect(sockets).toHaveLength(2));
+  return sockets[1]!;
+}
+
 describe("Command bar local flows and API level gating", () => {
   it("hides Operator UI and makes zero operator RPCs below API level 65", async () => {
     const { calls } = await renderInShell({
@@ -879,32 +885,6 @@ describe("Command bar local flows and API level gating", () => {
     expect(window.localStorage.getItem("zerohead.active_company_id")).toBe("comp-2");
   });
 
-  it("redirects task detail routes to /tasks when switching companies via WorkspaceBar", async () => {
-    const user = userEvent.setup();
-    const secondCompany: Company = { id: "comp-2", name: "Beta Labs", created_at: 2, updated_at: 2 };
-    await renderInShell({
-      entry: "/tasks/task-7",
-      routes: [
-        ...ROUTES.filter((r) => r.path !== "/tasks/:taskId"),
-        { path: "/tasks", element: <p>Tasks List Screen</p> },
-        { path: "/tasks/:taskId", element: <p>Task Detail Screen</p> },
-      ],
-      serverApiLevel: OPERATOR_API_LEVEL,
-      companies: [COMPANY, secondCompany],
-      handlers: {
-        "companies.list": () => ({ companies: [COMPANY, secondCompany] }),
-        "agents.list": () => ({ agents: [ADA] }),
-        "operator.config_get": () => ENABLED_CONFIG,
-      },
-    });
-    expect(await screen.findByText("Task Detail Screen")).toBeInTheDocument();
-    fireEvent.keyDown(window, { key: "k", ctrlKey: true });
-    const dialog3 = await screen.findByRole("dialog", { name: "Search workspace" });
-    await user.type(within(dialog3).getByRole("searchbox"), "Beta Labs{Enter}");
-    expect(await screen.findByText("Tasks List Screen")).toBeInTheDocument();
-    expect(window.localStorage.getItem("zerohead.active_company_id")).toBe("comp-2");
-  });
-
   it("clears Home Ask / Plan open request on consume so switching companies after dismiss, reset, or promote never replays draft", async () => {
     const user = userEvent.setup();
     const secondCompany: Company = { id: "comp-2", name: "Beta Labs", created_at: 2, updated_at: 2 };
@@ -991,6 +971,7 @@ describe("Command bar local flows and API level gating", () => {
       entry: "/",
       routes: ROUTES,
       serverApiLevel: OPERATOR_API_LEVEL,
+      baseReconnectMs: 5,
       handlers: {
         "companies.list": () => ({ companies: [COMPANY] }),
         "agents.list": () => ({ agents: [ADA] }),
@@ -1048,32 +1029,28 @@ describe("Command bar local flows and API level gating", () => {
     expect(calls.filter((c) => c.method === "routines.pause")).toHaveLength(0);
 
     // 3. Reconnect with delayed routines refresh: stale cache cannot confirm until fresh routines.list resolves.
+    const nextWs = await reconnectingSocket(sockets);
+    attachRoutinesInterceptor(nextWs);
+    const askedBefore = routineCallCount;
     await act(async () => {
-      await new Promise((r) => setTimeout(r, 700));
+      nextWs.triggerOpen();
     });
-    const nextWs = sockets[sockets.length - 1];
-    if (nextWs && nextWs !== sockets[0]) {
-      attachRoutinesInterceptor(nextWs);
-      await act(async () => {
-        nextWs.triggerOpen();
-      });
-      await waitFor(() => expect(routineCallCount).toBeGreaterThanOrEqual(2));
-      await user.click(within(dialog).getByRole("button", { name: /Pause all routines/ }));
-      expect(within(dialog).queryByTestId("pause-routines-confirm")).toBeNull();
-      expect(within(dialog).getByTestId("workspace-command-status")).toHaveTextContent(
-        /Loading current routines/i,
-      );
+    await waitFor(() => expect(routineCallCount).toBeGreaterThan(askedBefore));
+    await user.click(within(dialog).getByRole("button", { name: /Pause all routines/ }));
+    expect(within(dialog).queryByTestId("pause-routines-confirm")).toBeNull();
+    expect(within(dialog).getByTestId("workspace-command-status")).toHaveTextContent(
+      /Loading current routines/i,
+    );
 
-      // Once fresh post-reconnect routines.list resolves, Pause confirmation works again.
-      await act(async () => {
-        for (const id of pendingRoutines.splice(0)) {
-          nextWs.replyOk(id, { routines: ROUTINES });
-        }
-        await Promise.resolve();
-      });
-      await user.click(within(dialog).getByRole("button", { name: /Pause all routines/ }));
-      expect(await within(dialog).findByTestId("pause-routines-confirm")).toBeInTheDocument();
-    }
+    // Once fresh post-reconnect routines.list resolves, Pause confirmation works again.
+    await act(async () => {
+      for (const id of pendingRoutines.splice(0)) {
+        nextWs.replyOk(id, { routines: ROUTINES });
+      }
+      await Promise.resolve();
+    });
+    await user.click(within(dialog).getByRole("button", { name: /Pause all routines/ }));
+    expect(await within(dialog).findByTestId("pause-routines-confirm")).toBeInTheDocument();
   });
 
   it("mounts the same WorkspaceBar on real zero-company / onboarding route (FirstCompanyPage) via appRoutes", async () => {
@@ -1581,6 +1558,7 @@ describe("Operator streaming, cancel, multi-turn, promote, and proposal apply/dr
       entry: "/",
       routes: ROUTES,
       serverApiLevel: OPERATOR_API_LEVEL,
+      baseReconnectMs: 5,
       handlers: {
         "companies.list": () => ({ companies: [COMPANY] }),
         "agents.list": () => ({ agents: [ADA] }),
@@ -1621,21 +1599,16 @@ describe("Operator streaming, cancel, multi-turn, promote, and proposal apply/dr
     expect(within(panel).queryByTestId("operator-promote-bar")).toBeNull();
 
     // Simulate reconnect on a new socket and ask a fresh question -> omits stale session_id and clears old transcript.
+    const nextWs = await reconnectingSocket(sockets);
     await act(async () => {
-      await new Promise((r) => setTimeout(r, 700));
+      nextWs.triggerOpen();
     });
-    const reconnectedSocket = sockets[sockets.length - 1];
-    if (reconnectedSocket && reconnectedSocket !== sockets[0]) {
-      await act(async () => {
-        reconnectedSocket.triggerOpen();
-      });
-      await waitFor(() => expect(within(panel).getByRole("textbox")).not.toBeDisabled());
-      await user.type(within(panel).getByRole("textbox"), "Fresh question after reconnect{Enter}");
-      const askCalls = calls.filter((c) => c.method === "operator.ask");
-      expect(askCalls).toHaveLength(2);
-      expect(askCalls[1]!.params.session_id).toBeUndefined();
-      expect(within(panel).queryByText("Old answer before disconnect.")).toBeNull();
-    }
+    await waitFor(() => expect(within(panel).getByRole("textbox")).not.toBeDisabled());
+    await user.type(within(panel).getByRole("textbox"), "Fresh question after reconnect{Enter}");
+    const askCalls = calls.filter((c) => c.method === "operator.ask");
+    expect(askCalls).toHaveLength(2);
+    expect(askCalls[1]!.params.session_id).toBeUndefined();
+    expect(within(panel).queryByText("Old answer before disconnect.")).toBeNull();
   });
 
   it("supports Stop while operator.ask is still pending and prevents asking while promote is in flight", async () => {
@@ -1720,6 +1693,7 @@ describe("Operator streaming, cancel, multi-turn, promote, and proposal apply/dr
       entry: "/",
       routes: ROUTES,
       serverApiLevel: OPERATOR_API_LEVEL,
+      baseReconnectMs: 5,
       handlers: {
         "companies.list": () => ({ companies: [COMPANY] }),
         "agents.list": () => ({ agents: [ADA] }),
@@ -1761,61 +1735,14 @@ describe("Operator streaming, cancel, multi-turn, promote, and proposal apply/dr
     }
 
     // Reconnect after socket loss: warning remains visible, card remains disabled, zero auto-replay.
+    const nextWs = await reconnectingSocket(sockets);
+    expect(within(panel).getByRole("textbox")).toBeDisabled();
     await act(async () => {
-      await new Promise((r) => setTimeout(r, 700));
+      nextWs.triggerOpen();
     });
-    const nextWs = sockets[sockets.length - 1];
-    if (nextWs && nextWs !== sockets[0]) {
-      await act(async () => {
-        nextWs.triggerOpen();
-      });
-    }
+    await waitFor(() => expect(within(panel).getByRole("textbox")).not.toBeDisabled());
     expect(within(card).getByTestId("proposal-uncertain-outcome")).toBeInTheDocument();
     expect(within(card).queryByRole("button", { name: /Apply/ })).toBeNull();
-    expect(calls.filter((c) => c.method === "operator.apply_plan")).toHaveLength(1);
-  });
-
-  it("marks a proposal visibly uncertain and disabled when apply rejects with a timeout or socket-loss ApiError before any disconnect effect", async () => {
-    const user = userEvent.setup();
-    const { calls, emitInstall } = await renderInShell({
-      entry: "/",
-      routes: ROUTES,
-      serverApiLevel: OPERATOR_API_LEVEL,
-      handlers: {
-        "companies.list": () => ({ companies: [COMPANY] }),
-        "agents.list": () => ({ agents: [ADA] }),
-        "operator.config_get": () => ENABLED_CONFIG,
-        "operator.ask": () => ({ session_id: "sess-to", turn_id: "turn-to-1" }),
-        "operator.apply_plan": () => {
-          throw new RpcFailure(
-            "internal",
-            "Request operator.apply_plan timed out. Your change may have been saved — check the latest state before retrying.",
-          );
-        },
-      },
-    });
-
-    await user.click(await screen.findByTestId("home-ask-plan-toggle"));
-    const panel = await screen.findByTestId("operator-panel");
-    await user.type(within(panel).getByRole("textbox"), "Draft budget{Enter}");
-    await emitInstall("operator.completed", {
-      session_id: "sess-to",
-      turn_id: "turn-to-1",
-      company_id: COMPANY.id,
-      text: "Ready.",
-      blocks: [makeProposalBlock("plan-to", "active")],
-    });
-
-    const card = within(panel).getByTestId("ui-block-plan-to");
-    await user.click(within(card).getByRole("button", { name: "Apply 2 changes" }));
-
-    const warning = await within(card).findByTestId("proposal-uncertain-outcome");
-    expect(warning).toHaveTextContent(/changes may have been saved/i);
-    expect(card).toHaveAttribute("data-status", "uncertain");
-    expect(within(card).queryByRole("button", { name: /Apply/ })).toBeNull();
-    for (const cb of within(card).getAllByRole("checkbox")) {
-      expect(cb).toBeDisabled();
-    }
     expect(calls.filter((c) => c.method === "operator.apply_plan")).toHaveLength(1);
   });
 

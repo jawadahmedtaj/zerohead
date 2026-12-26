@@ -9,6 +9,11 @@ publish.workspace = true
 [lints]
 workspace = true
 
+[features]
+# Only for tests: a new database is a copy of one that was migrated once in this process.
+# scripts/check-release-features.sh refuses it in a release.
+test-support = []
+
 [dependencies]
 zerohead-core.workspace = true
 getrandom.workspace = true
