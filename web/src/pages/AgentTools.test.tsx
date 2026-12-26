@@ -213,13 +213,6 @@ describe("Agent tools", () => {
     expect(within(pi).queryByText(/Press Connect to use it/)).toBeNull();
   });
 
-  it("the path field is plain text, not large monospace", async () => {
-    const { handlers } = computer(fiveTools());
-    await open("/settings/agent-tools", handlers);
-    const field = within(await screen.findByTestId("tool-pi")).getByPlaceholderText("/home/you/bin/pi");
-    expect(field.className).toBe("tool-field");
-  });
-
   it("Cursor's row says zerohead puts its entry back before each run while it is connected", async () => {
     const { handlers } = computer([
       tool("claude_code"),

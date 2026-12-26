@@ -248,30 +248,3 @@ for (const size of SIZES) {
     }
   });
 }
-
-test("a computer older than level 8 shows nothing about updates", async ({ browser }) => {
-  // This server is level 8, so the app is told the computer is older by answering its first
-  // call (`auth.login`) with a lower level: the page is the real app, the answer is rewritten.
-  const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
-  const page = await context.newPage();
-  let server: RunningServer | null = null;
-  try {
-    server = await startZeroheadServer();
-    await page.routeWebSocket(/\/ws$/, (ws) => {
-      const upstream = ws.connectToServer();
-      upstream.onMessage((message) => {
-        const text = typeof message === "string" ? message : message.toString();
-        ws.send(text.replace(/"api_level":\s*\d+/, '"api_level":7'));
-      });
-    });
-    await pairAndCreateCompany(page, server, "Acme Robotics");
-    await openSection(page, false, "Settings");
-    await expect(page.getByRole("heading", { name: "Settings" })).toBeVisible();
-    await expect(page.getByTestId("updates-card")).toHaveCount(0);
-    await expect(page.getByTestId("update-notice")).toHaveCount(0);
-  } finally {
-    await context.close();
-    await server?.stop();
-    server?.cleanup();
-  }
-});

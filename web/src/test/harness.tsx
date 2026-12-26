@@ -242,6 +242,8 @@ export async function renderInShell(options: {
   handlers: RpcHandlers;
   /** The computer's `api_level` in its answer to `auth.login` (default: 7; 8 has `update.*`). */
   serverApiLevel?: number;
+  /** The first wait before the client opens its next socket (`sockets[1]`). The app's own when left out. */
+  baseReconnectMs?: number;
   companies?: Company[];
   /** The whole tree of routes in place of the shell with `routes`: `appRoutes` for the app itself. */
   root?: RouteObject[];
@@ -254,6 +256,7 @@ export async function renderInShell(options: {
   const sockets: FakeWebSocket[] = [];
   const calls: Array<{ method: string; params: Record<string, unknown> }> = [];
   const client = new ZeroheadClient({
+    baseReconnectMs: options.baseReconnectMs,
     createSocket: () => {
       const ws = new FakeWebSocket();
       ws.onSend = (frame, socket) => {

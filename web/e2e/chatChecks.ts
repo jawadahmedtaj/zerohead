@@ -1,5 +1,7 @@
 import { expect, type Locator, type Page } from "@playwright/test";
 
+export { settle } from "./helpers";
+
 /* What every browser test of a conversation asks and does: places on the screen, a real wheel and real touches. */
 
 export const pane = (page: Page) => page.getByRole("region", { name: /^Messages with/ });
@@ -12,10 +14,6 @@ export const jump = (page: Page) => page.locator(".chat-jump");
 export const entry = (page: Page, seq: number) => page.locator(`[data-seq="${seq}"]`);
 export const fromEnd = (page: Page) => pane(page).evaluate((el) => el.scrollHeight - el.clientHeight - el.scrollTop);
 export const top = async (el: Locator) => (await el.boundingBox())!.y;
-
-/** Two frames: the layout, its observers, and what they changed. */
-export const settle = (page: Page) =>
-  page.evaluate(() => new Promise<void>((done) => requestAnimationFrame(() => requestAnimationFrame(() => done()))));
 
 /** The first entry that begins in view, by number and place: the line being read. */
 export const reading = (page: Page) =>

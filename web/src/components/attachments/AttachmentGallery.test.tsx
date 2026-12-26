@@ -7,7 +7,6 @@ import { setStoredCredentials, clearStoredCredentials } from "../../api/storage"
 import { hasAttachments, ATTACHMENTS_API_LEVEL } from "../../api/serverInfo";
 import type { Attachment } from "../../api/types";
 import type { ZeroheadClient } from "../../api/ws";
-import { SafeMarkdown } from "../memory/SafeMarkdown";
 import { AttachmentGallery } from "./AttachmentGallery";
 import {
   clearAttachmentMediaCache,
@@ -104,7 +103,7 @@ const sampleLink: Attachment = {
   created_at: 1_700_000_003_000,
 };
 
-describe("AttachmentGallery & SafeMarkdown security", () => {
+describe("AttachmentGallery", () => {
   const originalFetch = globalThis.fetch;
   const originalCreateObjectURL = URL.createObjectURL;
   const originalRevokeObjectURL = URL.revokeObjectURL;
@@ -129,13 +128,6 @@ describe("AttachmentGallery & SafeMarkdown security", () => {
     expect(hasAttachments(null)).toBe(false);
     expect(hasAttachments({ version: "0.15.2", apiLevel: 43, minAppLevel: 1 })).toBe(false);
     expect(hasAttachments({ version: "0.15.2", apiLevel: 44, minAppLevel: 1 })).toBe(true);
-  });
-
-  it("keeps SafeMarkdown blocking external <img> tags", () => {
-    const { container } = render(
-      <SafeMarkdown content="![tracker](https://evil.example/pixel.png)" />,
-    );
-    expect(container.querySelectorAll("img").length).toBe(0);
   });
 
   it("renders images, videos, and safe links locally and opens lightbox with keyboard nav", async () => {

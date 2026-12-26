@@ -1,8 +1,5 @@
-import fs from "node:fs";
-import os from "node:os";
-import path from "node:path";
 import { expect, test, type Page } from "@playwright/test";
-import { WEB_DIR, startZeroheadServer, type RunningServer } from "./server";
+import { startZeroheadServer, type RunningServer } from "./server";
 import {
   keepAgentSettingsOpen,
   DARK_PAGES,
@@ -18,6 +15,7 @@ import {
   watchPage,
   type Viewport,
   onlyCompany,
+  schedulerPass,
 } from "./helpers";
 
 const WRITTEN_INSTRUCTIONS =
@@ -200,9 +198,20 @@ for (const vp of VIEWPORTS) {
       await expect(instructionsSection).not.toContainText(/Written by Bo on /);
 
       // An agent on its own gets its introduction too, about the owner.
-      await openSection(page, vp.isPhone, "Team");
-      await page.getByRole("main").getByRole("button", { name: "New agent" }).click();
       const own = page.getByRole("dialog");
+      if (vp.isPhone) {
+        await openSection(page, true, "Team");
+        await page.getByRole("main").getByRole("button", { name: "New agent" }).click();
+      } else {
+        // The plus beside Agents opens the steps from any screen, and again while already on Team.
+        const plus = page.getByRole("complementary", { name: "Sidebar" }).getByRole("link", { name: "New agent" });
+        await plus.click();
+        await expect(own.getByRole("heading", { name: "What should it do?" })).toBeVisible();
+        await own.getByRole("button", { name: "Cancel" }).click();
+        await expect(own).toBeHidden();
+        await expect(page).toHaveURL(/\/agents$/);
+        await plus.click();
+      }
       await own.getByLabel("Name").fill("Cy");
       await own.getByLabel("What it does").fill("Keeps my week in order");
       await own.getByRole("button", { name: "Next" }).click();
@@ -252,7 +261,7 @@ for (const vp of VIEWPORTS) {
         ),
       ).toBeVisible();
       await expect(fiMain.getByText(/is reading company memory/)).toHaveCount(0);
-      await page.waitForTimeout(2_500);
+      await schedulerPass(page);
       await expect(fiMain.getByText("Fi has not run yet.")).toBeVisible();
       await page.evaluate(() => window.scrollTo(0, 0));
       await shoot(page, vp, "onboard-paused-page");
@@ -355,149 +364,3 @@ for (const vp of VIEWPORTS) {
     }
   });
 }
-
-test("records a short desktop video of the full-screen New agent flow", async ({ browser }) => {
-  ensureScreenshotDirs();
-  const videoTmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "zerohead-onboard-video-"));
-  const finalVideoPath = path.join(WEB_DIR, "e2e", "screenshots", "onboard-flow-desktop.webm");
-
-  let server: RunningServer | null = null;
-  const context = await browser.newContext({
-    viewport: { width: 1280, height: 800 },
-    colorScheme: "dark",
-    reducedMotion: "no-preference",
-    recordVideo: { dir: videoTmpDir, size: { width: 1280, height: 800 } },
-  });
-  await keepAgentSettingsOpen(context);
-  const page = await context.newPage();
-  const watch = watchPage(page);
-  let contextClosed = false;
-  try {
-    server = await startZeroheadServer({
-      fakeScenario: "introduce",
-      env: { ZEROHEAD_FAKE_INSTRUCTIONS: WRITTEN_INSTRUCTIONS },
-    });
-    watch.setAllowedHost(new URL(server.baseUrl).host);
-
-    await page.goto(`${server.baseUrl}/pair#code=${server.pairingCode}`);
-    await onlyCompany(page);
-    await page.getByLabel("Company name").fill("Acme Robotics");
-    await page.getByRole("button", { name: "Create company" }).click();
-    await expect(page.getByRole("heading", { level: 1, name: "All quiet." })).toBeVisible();
-
-    const companyId = await page.evaluate(() =>
-      window.localStorage.getItem("zerohead.active_company_id"),
-    );
-    expect(companyId).toBeTruthy();
-    await rpc(page, "agents.create", {
-      company_id: companyId,
-      name: "Ada",
-      title: "Principal Engineer",
-      adapter: "claude_code",
-    });
-
-    await openSection(page, false, "Team");
-    await expect(page.getByRole("main").getByRole("button", { name: "New agent" })).toBeVisible();
-    await page.waitForTimeout(350);
-
-    await page.getByRole("button", { name: "New agent" }).click();
-    const dialog = page.getByRole("dialog");
-    await expect(dialog.getByRole("heading", { name: "What should it do?" })).toBeVisible();
-    await page.waitForTimeout(450);
-
-    await dialog.getByLabel("Name").fill("Bo");
-    await page.waitForTimeout(250);
-    await dialog.getByLabel("What it does").fill("Builds and tests backend services");
-    await page.waitForTimeout(350);
-
-    // Step 1 -> Step 2 (forward slide + progress bar growth + square icon cards).
-    await dialog.getByRole("button", { name: "Next" }).click();
-    await expect(dialog.getByRole("heading", { name: "Which tool runs it?" })).toBeVisible();
-    await page.waitForTimeout(450);
-
-    // Pick another card to show hover lift and settle, then go Back and Next again.
-    await dialog.getByRole("radio", { name: "Cursor" }).click();
-    await page.waitForTimeout(350);
-    await dialog.getByRole("button", { name: "Back" }).click();
-    await expect(dialog.getByRole("heading", { name: "What should it do?" })).toBeVisible();
-    await page.waitForTimeout(400);
-    await dialog.getByRole("button", { name: "Next" }).click();
-    await expect(dialog.getByRole("heading", { name: "Which tool runs it?" })).toBeVisible();
-    await page.waitForTimeout(350);
-    await dialog.getByRole("radio", { name: "Claude Code" }).click();
-    await page.waitForTimeout(350);
-
-    // Step 2 -> Step 3.
-    await dialog.getByRole("button", { name: "Next" }).click();
-    await expect(dialog.getByRole("heading", { name: "Who does it report to?" })).toBeVisible();
-    await page.waitForTimeout(450);
-
-    // Create -> Meet Bo (let working pulse play clearly).
-    await dialog.getByRole("button", { name: "Create" }).click();
-    await expect(dialog.getByRole("heading", { name: "Meet Bo" })).toBeVisible();
-    await page.waitForTimeout(1400);
-
-    await dialog.getByRole("button", { name: "Talk to Bo" }).click();
-    await expect(dialog).toBeHidden();
-    await page.waitForTimeout(450);
-
-    watch.assertClean();
-
-    const video = page.video();
-    await context.close();
-    contextClosed = true;
-    expect(video).not.toBeNull();
-    await video!.saveAs(finalVideoPath);
-    expect(fs.existsSync(finalVideoPath)).toBe(true);
-    expect(fs.statSync(finalVideoPath).size).toBeGreaterThan(0);
-  } finally {
-    if (!contextClosed) {
-      await context.close();
-    }
-    fs.rmSync(videoTmpDir, { recursive: true, force: true });
-    if (server) {
-      await server.stop();
-      server.cleanup();
-    }
-  }
-});
-
-test("the plus beside Agents in the sidebar opens the New agent flow from any screen", async ({ browser }) => {
-  ensureScreenshotDirs();
-  let server: RunningServer | null = null;
-  const context = await browser.newContext({ viewport: { width: 1280, height: 800 }, colorScheme: "dark" });
-  await keepAgentSettingsOpen(context);
-  const page = await context.newPage();
-  const watch = watchPage(page);
-  try {
-    server = await startZeroheadServer({ fakeScenario: "introduce" });
-    watch.setAllowedHost(new URL(server.baseUrl).host);
-    await page.goto(`${server.baseUrl}/pair#code=${server.pairingCode}`);
-    await onlyCompany(page);
-    await page.getByLabel("Company name").fill("Acme Robotics");
-    await page.getByRole("button", { name: "Create company" }).click();
-    await expect(page.getByRole("heading", { level: 1, name: "All quiet." })).toBeVisible();
-
-    const plus = page.getByRole("complementary").getByRole("link", { name: "New agent" });
-    await expect(plus).toBeVisible();
-    await saveScreenshot(page, "sidebar-new-agent-dark.png");
-    await plus.click();
-    const dialog = page.getByRole("dialog");
-    await expect(dialog.getByRole("heading", { name: "What should it do?" })).toBeVisible();
-    await dialog.getByRole("button", { name: "Cancel" }).click();
-    await expect(dialog).toBeHidden();
-
-    // Again while already on Team: the same press opens it.
-    await expect(page).toHaveURL(/\/agents$/);
-    await plus.click();
-    await expect(page.getByRole("dialog").getByRole("heading", { name: "What should it do?" })).toBeVisible();
-
-    watch.assertClean();
-  } finally {
-    await context.close();
-    if (server) {
-      await server.stop();
-      server.cleanup();
-    }
-  }
-});

@@ -2,20 +2,14 @@ import fs from "node:fs";
 import path from "node:path";
 import { expect, test, type Page } from "@playwright/test";
 import { box } from "./chatChecks";
-import { FAKE_AGENT_BIN, startZeroheadServer, type RunningServer } from "./server";
-import { createAgent, rpc, watchPage, onlyCompany } from "./helpers";
+import { FAKE_AGENT_BIN, WEB_DIST_DIR } from "./server";
+import { createAgent, rpc, shareServer, watchPage } from "./helpers";
 
-async function pairAndCreateCompany(page: Page, server: RunningServer, name: string) {
-  await page.goto(`${server.baseUrl}/pair#code=${server.pairingCode}`);
-  await onlyCompany(page);
-  await page.getByLabel("Company name").fill(name);
-  await page.getByRole("button", { name: "Create company" }).click();
-  await expect(page.getByRole("heading", { level: 1, name: "All quiet." })).toBeVisible();
-}
+type SharedServer = Awaited<ReturnType<typeof shareServer>>;
 
 /** The chat of a new bot, Ada, on Claude Code. Its top row has the choice of tool, model and level. */
-async function openAdasChat(page: Page, server: RunningServer): Promise<string> {
-  await pairAndCreateCompany(page, server, "Acme");
+async function openAdasChat(page: Page, server: SharedServer): Promise<string> {
+  await server.enter(page, "Acme");
   const agentId = await createAgent(page, { name: "Ada", title: "Engineer", command: FAKE_AGENT_BIN });
   await page.goto(`${server.baseUrl}/chats/${agentId}`);
   await expect(box(page)).toBeEnabled();
@@ -31,7 +25,7 @@ async function openModelFromMenu(page: Page, said: RegExp = /^Model: /) {
 
 /** What the computer kept: the choice of this chat, and that the bot itself was not changed. */
 async function savedChoice(page: Page, agent_id: string) {
-  const company_id = (await rpc<{ companies: { id: string }[] }>(page, "companies.list")).companies[0]!.id;
+  const company_id = await page.evaluate(() => localStorage.getItem("zerohead.active_company_id")!);
   const { chat } = await rpc<{ chat: { adapter_override?: string; model: { model?: string; effort?: string; effort_from?: string } } }>(
     page, "bot_chats.open", { company_id, agent_id },
   );
@@ -64,15 +58,20 @@ async function assertElementInsideViewport(page: Page, selector: string, label: 
 }
 
 test.describe("Editorial Instrument Sheet model and effort selector", () => {
-  let server: RunningServer;
+  let server: SharedServer;
 
-  test.beforeEach(async () => {
-    server = await startZeroheadServer({ connectHarnesses: true });
+  test.beforeAll(async ({ browser }) => {
+    server = await shareServer(browser);
   });
 
-  test.afterEach(async () => {
-    await server.stop();
-    server.cleanup();
+  test.afterEach(() => {
+    // One test serves the page of the hosted app in its place.
+    fs.copyFileSync(path.join(WEB_DIST_DIR, "index.html"), path.join(server.webDir, "index.html"));
+  });
+
+  test.afterAll(async () => {
+    await server?.stop();
+    server?.cleanup();
   });
 
   test("positions model and effort popovers inside viewport within centered TaskCreateSheet and handles Escape cleanly", async ({
@@ -82,7 +81,7 @@ test.describe("Editorial Instrument Sheet model and effort selector", () => {
     watcher.setAllowedHost(new URL(server.baseUrl).host);
     await page.setViewportSize({ width: 1280, height: 800 });
 
-    await pairAndCreateCompany(page, server, "Acme");
+    await server.enter(page, "Acme");
     const agentId = await createAgent(page, {
       name: "Ada",
       title: "Engineer",
@@ -139,15 +138,14 @@ test.describe("Editorial Instrument Sheet model and effort selector", () => {
     watcher.setAllowedHost(new URL(server.baseUrl).host);
     await page.setViewportSize({ width: 1280, height: 800 });
 
-    await pairAndCreateCompany(page, server, "Acme");
+    const company_id = await server.enter(page, "Acme");
     const agentId = await createAgent(page, {
       name: "Ada",
       title: "Engineer",
       command: FAKE_AGENT_BIN,
     });
-    const companies = await rpc<{ companies: { id: string }[] }>(page, "companies.list");
     const madeTask = await rpc<{ task: { id: string } }>(page, "tasks.create", {
-      company_id: companies.companies[0]!.id,
+      company_id,
       title: "Verify override popover bounds",
       assignee_agent_id: agentId,
       status: "todo",
@@ -876,7 +874,7 @@ test.describe("Editorial Instrument Sheet model and effort selector", () => {
     watcher.setAllowedHost(new URL(server.baseUrl).host);
     await page.setViewportSize({ width: 390, height: 844 });
 
-    await pairAndCreateCompany(page, server, "Acme");
+    const company_id = await server.enter(page, "Acme");
     const agentId = await createAgent(page, {
       name: "Ada",
       title: "Engineer",
@@ -984,9 +982,8 @@ test.describe("Editorial Instrument Sheet model and effort selector", () => {
     expect(createResetBox!.height, "TaskCreateSheet reset height >= 44").toBeGreaterThanOrEqual(44);
 
     // Close TaskCreateSheet, open a TaskDetailPage on mobile, set an override, and audit "Clear override" >= 44x44.
-    const companies = await rpc<{ companies: { id: string }[] }>(page, "companies.list");
     const madeTask = await rpc<{ task: { id: string } }>(page, "tasks.create", {
-      company_id: companies.companies[0]!.id,
+      company_id,
       title: "Mobile task reset target audit",
       assignee_agent_id: agentId,
       status: "todo",

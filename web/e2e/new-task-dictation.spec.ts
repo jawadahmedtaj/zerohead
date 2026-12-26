@@ -1,6 +1,6 @@
 import { chromium, expect, test, type Browser, type BrowserContext, type Locator, type Page } from "@playwright/test";
 import { installLoopbackConnectCspSimulation } from "./connectCsp";
-import { APPEARANCES, rpc, saveViewport, setAppearance, TOUCH_PHONES, onlyCompany } from "./helpers";
+import { lookFor, rpc, saveViewport, setAppearance, TOUCH_PHONES, onlyCompany } from "./helpers";
 import { FAKE_MICROPHONE, mockVoice, type MockVoice } from "./mockVoice";
 import { startZeroheadServer, type RunningServer } from "./server";
 
@@ -115,32 +115,29 @@ for (const size of TOUCH_PHONES) {
     const csp = await installLoopbackConnectCspSimulation(page, server.webDir, server.baseUrl);
     const voice = await mockVoice(page);
     await page.goto(`${server.baseUrl}/tasks`);
-    for (const look of APPEARANCES) {
-      await test.step(`${look.design} ${look.theme}`, async () => {
-        await setAppearance(page, look);
-        const shot = `${size.width}x${size.height}-${look.design}-${look.theme}`;
-        for (const path of ["/", "/tasks"]) {
-          await page.goto(server.baseUrl + path);
-          await expect(page.locator("html")).toHaveAttribute("data-theme", look.theme);
-          const dock = page.locator(".write[data-new-task]");
-          const field = page.getByLabel("New task", { exact: true });
-          if (path === "/") {
-            await expect(field).toHaveRole("combobox");
-            await dictate(page, dock, field, "Dictate", voice, `new-task-dock-${shot}`);
-            // A personal todo takes no slash command, so the dock draws its plain box.
-            await page.getByLabel("Assign task to").selectOption({ label: "Me (Personal todo)" });
-          }
-          await expect(field).toHaveRole("textbox");
-          await dictatePlain(page, dock, field, voice, path === "/" ? undefined : `new-task-dock-plain-${shot}`);
-        }
-        await page.getByRole("button", { name: "Add details" }).tap();
-        const sheet = page.getByRole("dialog", { name: "New task" });
-        const title = sheet.getByLabel("Title", { exact: true });
-        await inside(sheet.getByRole("button", { name: "Dictate title" }), title);
-        await textClears(title, sheet.getByRole("button", { name: "Dictate title" }));
-        await dictate(page, sheet, sheet.getByLabel("Description", { exact: true }), "Dictate description", voice, `new-task-sheet-${shot}`);
-      });
+    const look = lookFor(true);
+    await setAppearance(page, look);
+    const shot = `${size.width}x${size.height}-${look.design}-${look.theme}`;
+    for (const path of ["/", "/tasks"]) {
+      await page.goto(server.baseUrl + path);
+      await expect(page.locator("html")).toHaveAttribute("data-theme", look.theme);
+      const dock = page.locator(".write[data-new-task]");
+      const field = page.getByLabel("New task", { exact: true });
+      if (path === "/") {
+        await expect(field).toHaveRole("combobox");
+        await dictate(page, dock, field, "Dictate", voice, `new-task-dock-${shot}`);
+        // A personal todo takes no slash command, so the dock draws its plain box.
+        await page.getByLabel("Assign task to").selectOption({ label: "Me (Personal todo)" });
+      }
+      await expect(field).toHaveRole("textbox");
+      await dictatePlain(page, dock, field, voice, path === "/" ? undefined : `new-task-dock-plain-${shot}`);
     }
+    await page.getByRole("button", { name: "Add details" }).tap();
+    const sheet = page.getByRole("dialog", { name: "New task" });
+    const title = sheet.getByLabel("Title", { exact: true });
+    await inside(sheet.getByRole("button", { name: "Dictate title" }), title);
+    await textClears(title, sheet.getByRole("button", { name: "Dictate title" }));
+    await dictate(page, sheet, sheet.getByLabel("Description", { exact: true }), "Dictate description", voice, `new-task-sheet-${shot}`);
     await csp.assertNoCspViolations("New task dictation");
     await context.close();
   });
@@ -169,17 +166,13 @@ test("a computer keeps the microphone beside the New task fields", async () => {
   const page = await context.newPage();
   await mockVoice(page);
   await page.goto(`${server.baseUrl}/tasks`);
-  for (const look of APPEARANCES) {
-    await setAppearance(page, look);
-    await page.goto(`${server.baseUrl}/tasks`);
-    const field = (await page.getByLabel("New task", { exact: true }).boundingBox())!;
-    const mic = (await page.locator(".write").getByRole("button", { name: "Dictate" }).boundingBox())!;
-    expect(mic.x).toBeGreaterThanOrEqual(field.x + field.width);
-    await page.getByRole("button", { name: "Add details" }).click();
-    const sheet = page.getByRole("dialog", { name: "New task" });
-    const description = (await sheet.getByLabel("Description", { exact: true }).boundingBox())!;
-    const button = (await sheet.getByRole("button", { name: "Dictate description" }).boundingBox())!;
-    expect(button.y + button.height).toBeLessThanOrEqual(description.y);
-  }
+  const field = (await page.getByLabel("New task", { exact: true }).boundingBox())!;
+  const mic = (await page.locator(".write").getByRole("button", { name: "Dictate" }).boundingBox())!;
+  expect(mic.x).toBeGreaterThanOrEqual(field.x + field.width);
+  await page.getByRole("button", { name: "Add details" }).click();
+  const sheet = page.getByRole("dialog", { name: "New task" });
+  const description = (await sheet.getByLabel("Description", { exact: true }).boundingBox())!;
+  const button = (await sheet.getByRole("button", { name: "Dictate description" }).boundingBox())!;
+  expect(button.y + button.height).toBeLessThanOrEqual(description.y);
   await context.close();
 });

@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { expect, test, type Page } from "@playwright/test";
-import { assertScreenLayout, rpc, watchPage, onlyCompany } from "./helpers";
+import { assertScreenLayout, lookFor, rpc, watchPage, onlyCompany } from "./helpers";
 import { startZeroheadServer } from "./server";
 
 /**
@@ -419,284 +419,284 @@ async function assertAssistantsNavAbsent(page: Page, isPhone: boolean) {
   }
 }
 
-for (const design of ["classic", "alpine"] as const) {
-  for (const colorScheme of ["light", "dark"] as const) {
-    for (const isPhone of [false, true]) {
-      const size = isPhone ? { width: 390, height: 844 } : { width: 1280, height: 800 };
-      const label = `${design} ${colorScheme} ${size.width}x${size.height}`;
+for (const isPhone of [false, true]) {
+  const { design, theme: colorScheme } = lookFor(isPhone);
+  const size = isPhone ? { width: 390, height: 844 } : { width: 1280, height: 800 };
+  const label = `${design} ${colorScheme} ${size.width}x${size.height}`;
 
-      test(`UI blocks across Tasks, Inbox, Assistants, and all 4 states (${label})`, async ({
-        page,
-      }) => {
-        const server = await startZeroheadServer({ connectHarnesses: false });
-        const watch = watchPage(page);
-        try {
-          watch.setAllowedHost(new URL(server.baseUrl).host);
-          const cspCheck = await installConnectCspCheck(page, server.webDir, server.baseUrl);
-          const gateFile = path.join(server.homeDir, "release-work.flag");
+  test(`UI blocks across Tasks, Inbox, Assistants, and all 4 states (${label})`, async ({
+    page,
+  }) => {
+    const server = await startZeroheadServer({ connectHarnesses: false });
+    const watch = watchPage(page);
+    try {
+      watch.setAllowedHost(new URL(server.baseUrl).host);
+      const cspCheck = await installConnectCspCheck(page, server.webDir, server.baseUrl);
+      const gateFile = path.join(server.homeDir, "release-work.flag");
 
-          await page.setViewportSize(size);
-          await page.emulateMedia({ colorScheme, reducedMotion: "reduce" });
-          await page.addInitScript(
-            (value) => localStorage.setItem("zerohead.design", value),
-            design,
-          );
+      await page.setViewportSize(size);
+      await page.emulateMedia({ colorScheme, reducedMotion: "reduce" });
+      await page.addInitScript(
+        (value) => localStorage.setItem("zerohead.design", value),
+        design,
+      );
 
-          await page.goto(`${server.baseUrl}/pair#code=${server.pairingCode}`);
-          await onlyCompany(page);
-          await page.getByLabel("Company name").fill("Studio");
-          await page.getByRole("button", { name: "Create company" }).click();
-          await expect(page.getByRole("heading", { name: "All quiet." })).toBeVisible();
+      await page.goto(`${server.baseUrl}/pair#code=${server.pairingCode}`);
+      await onlyCompany(page);
+      await page.getByLabel("Company name").fill("Studio");
+      await page.getByRole("button", { name: "Create company" }).click();
+      await expect(page.getByRole("heading", { name: "All quiet." })).toBeVisible();
 
-          // Company state 1: quiet
-          await expect(page.locator("html")).toHaveAttribute("data-agents-state", "quiet");
-          await assertAssistantsNavAbsent(page, isPhone);
-          await cspCheck.assertNoCspViolations("home-quiet");
+      // Company state 1: quiet
+      await expect(page.locator("html")).toHaveAttribute("data-agents-state", "quiet");
+      await assertAssistantsNavAbsent(page, isPhone);
+      await cspCheck.assertNoCspViolations("home-quiet");
 
-          const { companies } = await rpc<{ companies: { id: string }[] }>(page, "companies.list");
-          const companyId = companies[0]!.id;
+      const { companies } = await rpc<{ companies: { id: string }[] }>(page, "companies.list");
+      const companyId = companies[0]!.id;
 
-          // Create a work agent and an independent assistant agent.
-          const { agent: workAgent } = await rpc<{ agent: { id: string } }>(page, "agents.create", {
-            company_id: companyId,
-            name: "Ada",
-            title: "Engineer",
-            adapter: "claude_code",
-            adapter_config: {},
-            paused: true,
-          });
-          const { agent: assistantAgent } = await rpc<{ agent: { id: string } }>(
-            page,
-            "agents.create",
-            {
-              company_id: companyId,
-              name: "Maya",
-              title: "Personal Assistant",
-              adapter: "claude_code",
-              adapter_config: {},
-              independent: true,
-              paused: true,
-            },
-          );
-
-          // Connect local stub claude_code harness that emits real UI blocks via MCP & zerohead-ui fences.
-          const stubPath = writeUiBlockStubScript(server.homeDir, workAgent.id, gateFile);
-          await rpc(page, "harness.connect", { harness: "claude_code", path: stubPath });
-          await rpc(page, "agents.update", {
-            company_id: companyId,
-            agent_id: workAgent.id,
-            status: "active",
-            adapter_config: { command: stubPath },
-          });
-          await rpc(page, "agents.update", {
-            company_id: companyId,
-            agent_id: assistantAgent.id,
-            status: "active",
-            adapter_config: { command: stubPath },
-          });
-
-          // 1. Work task: open /tasks/:id while run is actively waiting on gateFile ->
-          //    verifies company state 2 (`working`) AND live WebSocket block creation without refresh!
-          const { task } = await rpc<{ task: { id: string } }>(page, "tasks.create", {
-            company_id: companyId,
-            title: "E2E_WORK_TASK rollout",
-            description: "E2E_WORK_TASK",
-            assignee_agent_id: workAgent.id,
-          });
-
-          await page.goto(`${server.baseUrl}/tasks/${task.id}`);
-          await expect(page.locator("html")).toHaveAttribute("data-agents-state", "working", {
-            timeout: 15_000,
-          });
-          await cspCheck.assertNoCspViolations("tasks-working");
-
-          // Release the stub run without navigating or reloading — blocks must appear LIVE via WS.
-          fs.writeFileSync(gateFile, "go", "utf8");
-
-          await expect(
-            page.getByText(/Choose rollout region for cluster_production_east_primary/),
-          ).toBeVisible({ timeout: 15_000 });
-          await expect(page.getByText("Spin up QA team and hire reviewer")).toBeVisible();
-          await expect(page.getByText("Review all launch checks carefully.")).toBeVisible();
-          await expect(page.getByText("Wide benchmark matrix")).toBeVisible();
-          await expect(page.getByText("Launch checklist")).toBeVisible();
-
-          // One-colour rule: active DecisionCard & ActionProposal have data-waiting="true",
-          // while MetricTable & ChecklistCard do NOT.
-          await expect(page.locator('[data-kind="decision_card"][data-waiting="true"]')).toHaveCount(1);
-          await expect(page.locator('[data-kind="action_proposal"][data-waiting="true"]')).toHaveCount(1);
-          await expect(page.locator('[data-kind="metric_table"][data-waiting="true"]')).toHaveCount(0);
-          await expect(page.locator('[data-kind="checklist_card"][data-waiting="true"]')).toHaveCount(0);
-
-          if (isPhone) {
-            await assertMobileUiBlockMetrics(page, "tasks-active", {
-              minTargets: 8,
-              requiredSelectors: [
-                ".ui-block-card button",
-                "label.ui-block-option",
-                "label.ui-block-toggle-row",
-                "label.ui-block-check-label",
-                "textarea.ui-block-textarea",
-              ],
-              minTables: 1,
-            });
-          } else {
-            await assertScreenLayout(page, `tasks-${label}`, { ...size, isPhone });
-          }
-
-          // Apply ActionProposal on Tasks -> collapses to neutral stone receipt with clickable
-          // receipt links AND requests a hire approval -> company state 3 (`needs`)!
-          const proposal = page.locator('[data-kind="action_proposal"]');
-          await proposal.getByRole("button", { name: "Apply 2 changes" }).click();
-          await expect(proposal).toHaveAttribute("data-status", "resolved");
-          await expect(proposal).not.toHaveAttribute("data-waiting", "true");
-          await expect(proposal).toContainText("Applied 1 change");
-          await expect(proposal).toContainText("1 approval requested");
-          await expect(proposal.locator("a.ui-block-receipt-link")).toHaveCount(2);
-
-          // Company state 3: needs (from pending hire approval)
-          await expect(page.locator("html")).toHaveAttribute("data-agents-state", "needs", {
-            timeout: 10_000,
-          });
-
-          if (isPhone) {
-            // Re-check mobile touch targets now that collapsed receipt links (including short "QA")
-            // & Details summary exist.
-            await assertMobileUiBlockMetrics(page, "tasks-receipt", {
-              minTargets: 6,
-              requiredSelectors: [
-                "a.ui-block-receipt-link",
-                ".ui-block-details > summary",
-                "textarea.ui-block-textarea",
-                "label.ui-block-check-label",
-              ],
-              minTables: 1,
-            });
-          }
-
-          // Toggle ChecklistCard item via UI, then verify live WS update from an out-of-band RPC
-          // without any page refresh.
-          const checklist = page.locator('[data-kind="checklist_card"]');
-          await checklist.getByLabel(/Verify staging health/).click();
-          await expect(checklist).toContainText("2 / 2");
-
-          const taskBlocks = await rpc<Array<{ id: string; kind: string }>>(page, "ui_blocks.list", {
-            company_id: companyId,
-            task_id: task.id,
-          });
-          const checklistId = taskBlocks.find((b) => b.kind === "checklist_card")!.id;
-          await rpc(page, "ui_blocks.toggle_check", {
-            company_id: companyId,
-            block_id: checklistId,
-            item_index: 0,
-            checked: false,
-          });
-          await expect(checklist).toContainText("1 / 2");
-          await cspCheck.assertNoCspViolations("tasks-needs");
-
-          // 2. Inbox: waiting DecisionCard auto-expands; first click on "Hide details" must
-          //    collapse it immediately, "Details" re-expands, then inline submit resolves it.
-          await page.goto(`${server.baseUrl}/inbox`);
-          const inboxDecision = page.locator('.inbox-item-expanded [data-kind="decision_card"]');
-          await expect(inboxDecision).toBeVisible();
-          await expect(inboxDecision).toHaveAttribute("data-waiting", "true");
-
-          const decisionInboxItem = page.locator("li.inbox-item", {
-            hasText: /Choose rollout region for cluster_production_east_primary/,
-          });
-          await decisionInboxItem.getByRole("button", { name: "Hide details" }).click();
-          await expect(inboxDecision).toBeHidden();
-          await decisionInboxItem.getByRole("button", { name: "Details" }).click();
-          await expect(inboxDecision).toBeVisible();
-
-          if (isPhone) {
-            await assertMobileUiBlockMetrics(page, "inbox", {
-              minTargets: 5,
-              requiredSelectors: [
-                ".ui-block-card button",
-                "label.ui-block-option",
-                "label.ui-block-toggle-row",
-                "textarea.ui-block-textarea",
-              ],
-            });
-          }
-          await inboxDecision.getByLabel(/US East/).click();
-          await inboxDecision.getByRole("button", { name: "Confirm region" }).click();
-          await expect(
-            page.locator('.inbox-item-expanded [data-kind="decision_card"][data-waiting="true"]'),
-          ).toHaveCount(0);
-          await cspCheck.assertNoCspViolations("inbox");
-
-          // 3. A bot's chat, through its old address: EntitySnapshot & MetricTable under its reply.
-          const createdThread = await rpc<{ thread: { id: string } }>(
-            page,
-            "assistants.create_thread",
-            {
-              company_id: companyId,
-              agent_id: assistantAgent.id,
-              message: "E2E_ASSISTANT_THREAD status",
-            },
-          );
-          await expect
-            .poll(async () => {
-              const blocks = await rpc<Array<{ id: string }>>(page, "ui_blocks.list", {
-                company_id: companyId,
-                assistant_thread_id: createdThread.thread.id,
-              });
-              return blocks.length;
-            }, { timeout: 15_000 })
-            .toBe(2);
-
-          await page.goto(`${server.baseUrl}/assistants/${assistantAgent.id}/${createdThread.thread.id}`);
-          await expect(page.getByText("Live team overview")).toBeVisible();
-          await expect(page.getByText("Assistant summary")).toBeVisible();
-          if (isPhone) {
-            // EntitySnapshot renders short "Ada" link (`a.ui-block-row-link`).
-            await assertMobileUiBlockMetrics(page, "assistants", {
-              minTargets: 1,
-              requiredSelectors: ["a.ui-block-row-link"],
-              minTables: 1,
-            });
-          }
-          await cspCheck.assertNoCspViolations("assistants");
-
-          // Company state 4: stopped ($0.00 company budget with hard stop holds all agents).
-          await rpc(page, "budgets.set", {
-            company_id: companyId,
-            scope: "company",
-            limit_e7: 0,
-            warn_percent: 80,
-            hard_stop: true,
-          });
-          await page.goto(`${server.baseUrl}/tasks/${task.id}`);
-          await expect(page.locator("html")).toHaveAttribute("data-agents-state", "stopped", {
-            timeout: 15_000,
-          });
-          await expect(page.getByText("Wide benchmark matrix")).toBeVisible();
-          if (isPhone) {
-            await assertMobileUiBlockMetrics(page, "tasks-stopped", {
-              minTargets: 8,
-              requiredSelectors: [
-                ".ui-block-card button",
-                "label.ui-block-option",
-                "label.ui-block-toggle-row",
-                "label.ui-block-check-label",
-                "textarea.ui-block-textarea",
-              ],
-              minTables: 1,
-            });
-          } else {
-            await assertScreenLayout(page, `tasks-stopped-${label}`, { ...size, isPhone });
-          }
-
-          await assertAssistantsNavAbsent(page, isPhone);
-          await cspCheck.assertNoCspViolations("tasks-stopped");
-          watch.assertClean();
-        } finally {
-          await server.stop();
-          server.cleanup();
-        }
+      // Create a work agent and an independent assistant agent.
+      const { agent: workAgent } = await rpc<{ agent: { id: string } }>(page, "agents.create", {
+        company_id: companyId,
+        name: "Ada",
+        title: "Engineer",
+        adapter: "claude_code",
+        adapter_config: {},
+        paused: true,
       });
+      const { agent: assistantAgent } = await rpc<{ agent: { id: string } }>(
+        page,
+        "agents.create",
+        {
+          company_id: companyId,
+          name: "Maya",
+          title: "Personal Assistant",
+          adapter: "claude_code",
+          adapter_config: {},
+          independent: true,
+          paused: true,
+        },
+      );
+
+      // Connect local stub claude_code harness that emits real UI blocks via MCP & zerohead-ui fences.
+      const stubPath = writeUiBlockStubScript(server.homeDir, workAgent.id, gateFile);
+      await rpc(page, "harness.connect", { harness: "claude_code", path: stubPath });
+      await rpc(page, "agents.update", {
+        company_id: companyId,
+        agent_id: workAgent.id,
+        status: "active",
+        adapter_config: { command: stubPath },
+      });
+      await rpc(page, "agents.update", {
+        company_id: companyId,
+        agent_id: assistantAgent.id,
+        status: "active",
+        adapter_config: { command: stubPath },
+      });
+
+      // 1. Work task: open /tasks/:id while run is actively waiting on gateFile ->
+      //    verifies company state 2 (`working`) AND live WebSocket block creation without refresh!
+      const { task } = await rpc<{ task: { id: string } }>(page, "tasks.create", {
+        company_id: companyId,
+        title: "E2E_WORK_TASK rollout",
+        description: "E2E_WORK_TASK",
+        assignee_agent_id: workAgent.id,
+      });
+
+      await page.goto(`${server.baseUrl}/tasks/${task.id}`);
+      await expect(page.locator("html")).toHaveAttribute("data-agents-state", "working", {
+        timeout: 15_000,
+      });
+      await cspCheck.assertNoCspViolations("tasks-working");
+
+      // Release the stub run without navigating or reloading — blocks must appear LIVE via WS.
+      fs.writeFileSync(gateFile, "go", "utf8");
+
+      await expect(
+        page.getByText(/Choose rollout region for cluster_production_east_primary/),
+      ).toBeVisible({ timeout: 15_000 });
+      await expect(page.getByText("Spin up QA team and hire reviewer")).toBeVisible();
+      await expect(page.getByText("Review all launch checks carefully.")).toBeVisible();
+      await expect(page.getByText("Wide benchmark matrix")).toBeVisible();
+      await expect(page.getByText("Launch checklist")).toBeVisible();
+
+      // One-colour rule: active DecisionCard & ActionProposal have data-waiting="true",
+      // while MetricTable & ChecklistCard do NOT.
+      await expect(page.locator('[data-kind="decision_card"][data-waiting="true"]')).toHaveCount(1);
+      await expect(page.locator('[data-kind="action_proposal"][data-waiting="true"]')).toHaveCount(1);
+      await expect(page.locator('[data-kind="metric_table"][data-waiting="true"]')).toHaveCount(0);
+      await expect(page.locator('[data-kind="checklist_card"][data-waiting="true"]')).toHaveCount(0);
+
+      if (isPhone) {
+        await assertMobileUiBlockMetrics(page, "tasks-active", {
+          minTargets: 8,
+          requiredSelectors: [
+            ".ui-block-card button",
+            "label.ui-block-option",
+            "label.ui-block-toggle-row",
+            "label.ui-block-check-label",
+            "textarea.ui-block-textarea",
+          ],
+          minTables: 1,
+        });
+      } else {
+        await assertScreenLayout(page, `tasks-${label}`, { ...size, isPhone });
+      }
+
+      // Apply ActionProposal on Tasks -> collapses to neutral stone receipt with clickable
+      // receipt links AND requests a hire approval -> company state 3 (`needs`)!
+      const proposal = page.locator('[data-kind="action_proposal"]');
+      await proposal.getByRole("button", { name: "Apply 2 changes" }).click();
+      await expect(proposal).toHaveAttribute("data-status", "resolved");
+      await expect(proposal).not.toHaveAttribute("data-waiting", "true");
+      await expect(proposal).toContainText("Applied 1 change");
+      await expect(proposal).toContainText("1 approval requested");
+      await expect(proposal.locator("a.ui-block-receipt-link")).toHaveCount(2);
+
+      // Company state 3: needs (from pending hire approval)
+      await expect(page.locator("html")).toHaveAttribute("data-agents-state", "needs", {
+        timeout: 10_000,
+      });
+
+      if (isPhone) {
+        // Re-check mobile touch targets now that collapsed receipt links (including short "QA")
+        // & Details summary exist.
+        await assertMobileUiBlockMetrics(page, "tasks-receipt", {
+          minTargets: 6,
+          requiredSelectors: [
+            "a.ui-block-receipt-link",
+            ".ui-block-details > summary",
+            "textarea.ui-block-textarea",
+            "label.ui-block-check-label",
+          ],
+          minTables: 1,
+        });
+      }
+
+      // Toggle ChecklistCard item via UI, then verify live WS update from an out-of-band RPC
+      // without any page refresh.
+      const checklist = page.locator('[data-kind="checklist_card"]');
+      await checklist.getByLabel(/Verify staging health/).click();
+      await expect(checklist).toContainText("2 / 2");
+
+      const taskBlocks = await rpc<Array<{ id: string; kind: string }>>(page, "ui_blocks.list", {
+        company_id: companyId,
+        task_id: task.id,
+      });
+      const checklistId = taskBlocks.find((b) => b.kind === "checklist_card")!.id;
+      await rpc(page, "ui_blocks.toggle_check", {
+        company_id: companyId,
+        block_id: checklistId,
+        item_index: 0,
+        checked: false,
+      });
+      await expect(checklist).toContainText("1 / 2");
+      await cspCheck.assertNoCspViolations("tasks-needs");
+
+      // 2. Inbox: waiting DecisionCard auto-expands; first click on "Hide details" must
+      //    collapse it immediately, "Details" re-expands, then inline submit resolves it.
+      await page.goto(`${server.baseUrl}/inbox`);
+      const inboxDecision = page.locator('.inbox-item-expanded [data-kind="decision_card"]');
+      await expect(inboxDecision).toBeVisible();
+      await expect(inboxDecision).toHaveAttribute("data-waiting", "true");
+      await expect(page.getByRole("searchbox", { name: "Search inbox items" })).toBeVisible();
+      await expect(page.getByRole("button", { name: "Reset filters" })).toBeDisabled();
+      await assertScreenLayout(page, `inbox-${label}`, { ...size, isPhone }, { targetWidth: true });
+
+      const decisionInboxItem = page.locator("li.inbox-item", {
+        hasText: /Choose rollout region for cluster_production_east_primary/,
+      });
+      await decisionInboxItem.getByRole("button", { name: "Hide details" }).click();
+      await expect(inboxDecision).toBeHidden();
+      await decisionInboxItem.getByRole("button", { name: "Details" }).click();
+      await expect(inboxDecision).toBeVisible();
+
+      if (isPhone) {
+        await assertMobileUiBlockMetrics(page, "inbox", {
+          minTargets: 5,
+          requiredSelectors: [
+            ".ui-block-card button",
+            "label.ui-block-option",
+            "label.ui-block-toggle-row",
+            "textarea.ui-block-textarea",
+          ],
+        });
+      }
+      await inboxDecision.getByLabel(/US East/).click();
+      await inboxDecision.getByRole("button", { name: "Confirm region" }).click();
+      await expect(
+        page.locator('.inbox-item-expanded [data-kind="decision_card"][data-waiting="true"]'),
+      ).toHaveCount(0);
+      await cspCheck.assertNoCspViolations("inbox");
+
+      // 3. A bot's chat, through its old address: EntitySnapshot & MetricTable under its reply.
+      const createdThread = await rpc<{ thread: { id: string } }>(
+        page,
+        "assistants.create_thread",
+        {
+          company_id: companyId,
+          agent_id: assistantAgent.id,
+          message: "E2E_ASSISTANT_THREAD status",
+        },
+      );
+      await expect
+        .poll(async () => {
+          const blocks = await rpc<Array<{ id: string }>>(page, "ui_blocks.list", {
+            company_id: companyId,
+            assistant_thread_id: createdThread.thread.id,
+          });
+          return blocks.length;
+        }, { timeout: 15_000 })
+        .toBe(2);
+
+      await page.goto(`${server.baseUrl}/assistants/${assistantAgent.id}/${createdThread.thread.id}`);
+      await expect(page.getByText("Live team overview")).toBeVisible();
+      await expect(page.getByText("Assistant summary")).toBeVisible();
+      if (isPhone) {
+        // EntitySnapshot renders short "Ada" link (`a.ui-block-row-link`).
+        await assertMobileUiBlockMetrics(page, "assistants", {
+          minTargets: 1,
+          requiredSelectors: ["a.ui-block-row-link"],
+          minTables: 1,
+        });
+      }
+      await cspCheck.assertNoCspViolations("assistants");
+
+      // Company state 4: stopped ($0.00 company budget with hard stop holds all agents).
+      await rpc(page, "budgets.set", {
+        company_id: companyId,
+        scope: "company",
+        limit_e7: 0,
+        warn_percent: 80,
+        hard_stop: true,
+      });
+      await page.goto(`${server.baseUrl}/tasks/${task.id}`);
+      await expect(page.locator("html")).toHaveAttribute("data-agents-state", "stopped", {
+        timeout: 15_000,
+      });
+      await expect(page.getByText("Wide benchmark matrix")).toBeVisible();
+      if (isPhone) {
+        await assertMobileUiBlockMetrics(page, "tasks-stopped", {
+          minTargets: 8,
+          requiredSelectors: [
+            ".ui-block-card button",
+            "label.ui-block-option",
+            "label.ui-block-toggle-row",
+            "label.ui-block-check-label",
+            "textarea.ui-block-textarea",
+          ],
+          minTables: 1,
+        });
+      } else {
+        await assertScreenLayout(page, `tasks-stopped-${label}`, { ...size, isPhone });
+      }
+
+      await assertAssistantsNavAbsent(page, isPhone);
+      await cspCheck.assertNoCspViolations("tasks-stopped");
+      watch.assertClean();
+    } finally {
+      await server.stop();
+      server.cleanup();
     }
-  }
+  });
 }

@@ -39,23 +39,14 @@ import "./handoffs.css";
  * Bots that ask each other, on the test page: ?handoffs=flow | ask | script | states | group | hard |
  * limit | long | two | settings. With &open=work | needs | done | hard | asking | loading | failed for
  * the work beside the chat, &dialog=stop | approve, and for the settings &off, &paused, &none.
- * It plays the screen's part: it opens and closes, and keeps what was pressed in `window.handoffs`.
+ * It plays the screen's part: it opens and closes.
  */
 
 const params = new URLSearchParams(location.search);
 type OutsideAnswer = Settled<"approved" | "rejected" | "ended">;
 
-declare global {
-  interface Window {
-    handoffs: { calls: unknown[] };
-  }
-}
-window.handoffs = { calls: [] };
 /** As slow as a computer that answers, so that a second press would be seen. */
-const call = (what: unknown) => {
-  window.handoffs.calls.push(what);
-  return new Promise<void>((done) => setTimeout(done, 200));
-};
+const call = () => new Promise<void>((done) => setTimeout(done, 200));
 
 const file = { id: "f", title: "price-list.pdf", go: { onPress: () => {} } };
 const APPROVAL = EVERY_STATE.find((row) => row.id === "approval")!;
@@ -110,11 +101,10 @@ function TestChat({ scene }: { scene: string }) {
   const composer = useRef<HTMLDivElement>(null);
   const link = (place: { to: string }) => ({
     onPress: () => {
-      window.handoffs.calls.push(place);
       if (place.to === "work") setOpen(scene === "flow" ? "needs" : "work");
     },
   });
-  const onAct = (act: { do: string }) => (act.do === "stop" ? setStopping(true) : call(act));
+  const onAct = (act: { do: string }) => (act.do === "stop" ? setStopping(true) : call());
   const line = (row: AskedRow, seq: number) => (
     <HandoffCard key={seq} bot="Ada" rows={[stopped ? { ...row, state: "stopped", wait: null } : row]} now={NOW} onAct={onAct} link={link} />
   );
@@ -147,7 +137,7 @@ function TestChat({ scene }: { scene: string }) {
           />
         );
       case "limit":
-        return <LimitCard bot="Ada" others={["Bo", "Cy"]} runs={12} more={12} onContinue={() => call("continue")} onStop={() => setStopping(true)} />;
+        return <LimitCard bot="Ada" others={["Bo", "Cy"]} runs={12} more={12} onContinue={() => call()} onStop={() => setStopping(true)} />;
       case "group":
         return entry.seq === 3 ? (
           <HandoffCard bot="Ada" rows={GROUP} now={NOW} onAct={onAct} link={link} />
@@ -206,7 +196,7 @@ function TestChat({ scene }: { scene: string }) {
         reach={REACH}
         onClose={() => setStopping(false)}
         onStop={async () => {
-          await call("stop");
+          await call();
           setStopped(true);
         }}
       />
@@ -226,7 +216,7 @@ function Confirmation({ action, onClose, onDone }: { action: OutsideAction | nul
     <Sheet open onOpenChange={(open) => { if (!open) onClose(); }} title={action.title} description="This will call an outside tool">
       <OutsideDetails action={action} />
       <SheetStub out={<Button variant="ghost" autoFocus onClick={onClose}>Not now</Button>}>
-        <Button variant="primary" onClick={() => void call("approve").then(() => { onDone(); onClose(); })}>Confirm approval</Button>
+        <Button variant="primary" onClick={() => void call().then(() => { onDone(); onClose(); })}>Confirm approval</Button>
       </SheetStub>
     </Sheet>
   ) : null;
@@ -263,7 +253,7 @@ function TestSettings() {
     paused: params.has("paused"),
     pairs: params.has("none") ? [] : [...HANDOFF_SETTINGS.pairs, ...(params.has("long") ? [{ from_id: "long", to_id: "long" }] : [])],
   });
-  const change = (next: Partial<HandoffSettings>) => call(next).then(() => setSettings((old) => ({ ...old, ...next })));
+  const change = (next: Partial<HandoffSettings>) => call().then(() => setSettings((old) => ({ ...old, ...next })));
   return (
     <div className="page-chat page-settings">
       <div className="settings-cards">

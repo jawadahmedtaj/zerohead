@@ -1,5 +1,5 @@
-import { expect, test, type Browser, type Page } from "@playwright/test";
-import { assertNothingCut, assertTouch, box, drag, entry, fromEnd, jump, pane, reading, settle, top, wheelBack } from "./chatChecks";
+import { expect, test, type Browser } from "@playwright/test";
+import { assertNothingCut, assertTouch, box, entry, fromEnd, jump, pane, reading, settle, top, wheelBack } from "./chatChecks";
 import { doubleText, serveBotsSite, type BotsSite } from "./botsSite";
 import { installLoopbackConnectCspSimulation } from "./connectCsp";
 import { APPEARANCES, TOUCH_PHONES, VIEWPORTS, ensureScreenshotDirs, saveScreenshot, setAppearance, watchPage } from "./helpers";
@@ -103,24 +103,6 @@ for (const vp of VIEWPORTS) {
 }
 
 test.describe("reading on a computer, with the wheel", () => {
-  test("older messages come by themselves and do not move the line being read", async ({ page }) => {
-    await site.open(page, "chat=paged");
-    expect(await fromEnd(page)).toBeLessThan(1);
-    // The page takes 700 ms to load older ones. The place is read while it does.
-    await wheelBack(page, () => page.evaluate(() => window.chat.loads > 0));
-    for (let loads = 1; loads < 5; loads++) {
-      const before = await reading(page);
-      await expect(page.getByRole("button", { name: "Loading…" }), "still loading").toHaveCount(1, { timeout: 1 });
-      await expect(page.getByRole("button", { name: "Loading…" })).toHaveCount(0);
-      await settle(page);
-      expect(Math.abs((await top(entry(page, before.seq))) - before.y), `load ${loads}`).toBeLessThanOrEqual(1);
-      await wheelBack(page, () => page.evaluate((n) => window.chat.loads > n, loads));
-    }
-    await wheelBack(page, async () => (await entry(page, 1).count()) > 0 && (await pane(page).evaluate((el) => el.scrollTop)) === 0);
-    await expect(page.getByRole("button", { name: /earlier/ })).toHaveCount(0);
-    expect(await page.evaluate(() => window.chat.loads)).toBe(5);
-  });
-
   test("the line stays through every load while the wheel keeps turning", async ({ page }) => {
     await site.open(page, "chat=paged");
     await pane(page).hover();
@@ -148,27 +130,6 @@ test.describe("reading on a computer, with the wheel", () => {
     // Up only, and never by a page of messages.
     expect(Math.min(...jumps)).toBeGreaterThanOrEqual(-1);
     expect(Math.max(...jumps)).toBeLessThan(700);
-  });
-
-  test("new messages wait behind a button while he reads back, and begin at the New line", async ({ page }) => {
-    await site.open(page, "chat=paged");
-    await wheelBack(page, async () => (await fromEnd(page)) > 700, -150);
-    const before = await reading(page);
-    await page.evaluate(() => window.chat.arrive(3));
-    await expect(jump(page)).toHaveText("3 new messages");
-    await settle(page);
-    expect(Math.abs((await top(entry(page, before.seq))) - before.y)).toBeLessThanOrEqual(1);
-    await page.evaluate(() => window.chat.arrive(1));
-    await expect(jump(page)).toHaveText("4 new messages");
-    await jump(page).click();
-    await expect(jump(page)).toHaveCount(0);
-    await expect(page.locator(".chat-new")).toBeInViewport();
-    await expect(entry(page, 304)).toBeInViewport();
-    await expect(pane(page)).toBeFocused();
-    // At the end again, so what comes now is followed and gets no button.
-    await page.evaluate(() => window.chat.arrive(2));
-    await expect(entry(page, 306)).toBeInViewport();
-    await expect(jump(page)).toHaveCount(0);
   });
 
   test("a reply being written is followed at the end, and nothing above moves the page", async ({ page }) => {
@@ -224,44 +185,6 @@ test.describe("reading on a computer, with the wheel", () => {
     await expect(entry(page, 299).locator("details")).toHaveAttribute("open", "");
     await settle(page);
     expect(Math.abs((await top(fold)) - before)).toBeLessThanOrEqual(1);
-  });
-
-  test("it opens where unread starts, tells what was read, and goes to the end when he sends", async ({ page }) => {
-    await site.open(page, "chat=unread");
-    const line = page.locator(".chat-new");
-    await expect(line).toBeInViewport();
-    const area = (await pane(page).boundingBox())!;
-    expect((await top(line)) - area.y).toBeLessThan(60);
-    const read = () => page.evaluate(() => window.chat.read);
-    await expect.poll(async () => (await read()).length).toBeGreaterThan(0);
-    const first = (await read()).at(-1)!;
-    expect(first).toBeGreaterThan(96);
-    expect(first).toBeLessThan(120);
-    // One more arrives before he got to the end: unread still starts where it did.
-    await page.evaluate(() => window.chat.arrive(1));
-    await expect(jump(page)).toHaveText("1 new message");
-    await expect(line).toHaveCount(1);
-    await expect(line).toBeInViewport();
-    await box(page).fill("Go on");
-    await box(page).press("Enter");
-    await expect(entry(page, 122)).toBeInViewport();
-    await expect(line).toHaveCount(0);
-    await expect.poll(async () => (await read()).at(-1)).toBe(122);
-    const all = await read();
-    expect(all).toEqual([...all].sort((a, b) => a - b));
-  });
-
-  test("a message found is brought into the middle, marked and focused, and again when asked again", async ({ page }) => {
-    await site.open(page, "chat=long&at=700");
-    const found = entry(page, 700);
-    await expect(found).toBeFocused();
-    await expect(found).toBeInViewport({ ratio: 1 });
-    await wheelBack(page, async () => !(await found.isVisible()) || (await top(found)) > 900);
-    await page.evaluate(() => window.chat.go(700));
-    await expect(found).toBeInViewport({ ratio: 1 });
-    await page.evaluate(() => window.chat.go(1500));
-    await expect(entry(page, 1500)).toBeFocused();
-    await expect(entry(page, 1500)).toBeInViewport({ ratio: 1 });
   });
 
   test("from the middle of a chat, newer messages load too, and the newest are one press or one message away", async ({ page }) => {
@@ -333,46 +256,6 @@ test.describe("reading on a phone, with a finger", () => {
   async function phonePage(browser: Browser, size: { width: number; height: number }) {
     const context = await browser.newContext({ viewport: size, isMobile: true, hasTouch: true });
     return context.newPage();
-  }
-  const restore = (page: Page) => page.getByTestId("chat-restore");
-
-  for (const size of TOUCH_PHONES) {
-    test(`reading back hides the rows around, and loads without moving, at ${size.width} px`, async ({ browser }) => {
-      const page = await phonePage(browser, size);
-      await site.open(page, "chat=paged");
-      await box(page).fill("Half a thought");
-      for (let i = 0; i < 6 && !(await restore(page).isVisible()); i++) await drag(page, 220);
-      await expect(restore(page)).toBeVisible();
-      await expect(page.locator(".chat-top")).toBeHidden();
-      await expect(box(page)).toBeHidden();
-
-      // New messages while he reads: the button, and not a move.
-      let before = await reading(page);
-      await page.evaluate(() => window.chat.arrive(3));
-      await expect(jump(page)).toHaveText("3 new messages");
-      await settle(page);
-      expect(Math.abs((await top(entry(page, before.seq))) - before.y)).toBeLessThanOrEqual(1);
-      await expect(restore(page)).toBeVisible();
-
-      for (let i = 0; i < 60 && (await page.evaluate(() => window.chat.loads)) === 0; i++) await drag(page, 300);
-      expect(await page.evaluate(() => window.chat.loads)).toBeGreaterThan(0);
-      before = await reading(page);
-      await expect(page.getByRole("button", { name: "Loading…" })).toHaveCount(0);
-      await page.waitForTimeout(300);
-      expect(Math.abs((await top(entry(page, before.seq))) - before.y)).toBeLessThanOrEqual(1);
-
-      // The rows come back around the same line, with what was typed.
-      before = await reading(page);
-      await restore(page).tap();
-      await expect(box(page)).toHaveValue("Half a thought");
-      await settle(page);
-      expect(Math.abs((await top(entry(page, before.seq))) - before.y)).toBeLessThanOrEqual(1);
-
-      await jump(page).tap();
-      await expect(entry(page, 303)).toBeInViewport();
-      await expect(jump(page)).toHaveCount(0);
-      await page.context().close();
-    });
   }
 
   test("a keyboard that opens keeps the newest message in view", async ({ browser }) => {

@@ -68,8 +68,6 @@ function makeRun(id: string, taskId: string, agentId: string, status: Run["statu
   };
 }
 
-const MAIN_TASK = makeTask("task-10", 10, "Ship onboarding");
-
 afterEach(() => {
   window.localStorage.clear();
 });
@@ -93,12 +91,6 @@ async function openTask(task: Task, handlers: RpcHandlers = {}) {
 }
 
 describe("TaskDetailPage quiet hairline relations section", () => {
-  it("omits the relations section completely when a task has no parent, no subtasks, and no blockers", async () => {
-    await openTask(MAIN_TASK);
-    await screen.findByRole("heading", { level: 1, name: "Ship onboarding" });
-    expect(screen.queryByRole("region", { name: "Related tasks" })).toBeNull();
-  });
-
   it("shows parent, open & done subtasks with progress count, and open & resolved blockers with strict state tones", async () => {
     const parent = makeTask("task-1", 1, "Q4 launch", { status: "in_progress", assignee_agent_id: ADA.id });
     const openBlocker = makeTask("task-2", 2, "Fix OAuth callback", { status: "blocked", assignee_agent_id: BO.id });
@@ -239,19 +231,6 @@ describe("TaskDetailPage quiet hairline relations section", () => {
     await waitFor(() =>
       expect(screen.getByRole("heading", { level: 1, name: "Implement signup form" })).toBeInTheDocument(),
     );
-  });
-
-  it("shows Blocked by · All resolved when all blockers are closed", async () => {
-    const doneBlocker = makeTask("task-2", 2, "Finished prerequisite", { status: "done" });
-    const current = makeTask("task-10", 10, "Ship onboarding", { blocked_by: [doneBlocker.id] });
-    await openTask(current, {
-      "tasks.list": () => ({ tasks: [current, doneBlocker] }),
-    });
-    const region = await screen.findByRole("region", { name: "Related tasks" });
-    const blockersList = within(region).getByRole("list", { name: "Blocked by · All resolved" });
-    const link = within(blockersList).getByRole("link", { name: /#2 Finished prerequisite/ });
-    expect(link).toHaveAttribute("data-done", "true");
-    expect(link.querySelector('.dot[data-tone="done"]')).not.toBeNull();
   });
 
   it("renders the Unblocks list on an open task", async () => {

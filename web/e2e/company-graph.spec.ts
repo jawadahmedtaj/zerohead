@@ -1,7 +1,7 @@
 import { expect, test, type Browser, type BrowserContext, type Locator, type Page } from "@playwright/test";
 import { installLoopbackConnectCspSimulation } from "./connectCsp";
-import { assertScreenLayout, ensureScreenshotDirs, openSection, rpc, saveScreenshot, watchPage, onlyCompany } from "./helpers";
-import { FAKE_AGENT_BIN, startZeroheadServer } from "./server";
+import { assertScreenLayout, ensureScreenshotDirs, openSection, rpc, saveScreenshot, shareServer, watchPage } from "./helpers";
+import { FAKE_AGENT_BIN } from "./server";
 
 // Graph against the real server with a made-up company: one agent runs, one waits on the owner, the
 // rest are paused. Every page is served under the hosted app's Content-Security-Policy. Pictures
@@ -19,9 +19,7 @@ const LOOKS = [
 const node = (page: Page, name: RegExp) => page.locator("[data-node]").and(page.getByRole("button", { name }));
 const kinds = (page: Page) => page.getByRole("group", { name: "Show on the graph" });
 
-async function seed(page: Page, projectDir: string) {
-  const { companies } = await rpc<{ companies: { id: string }[] }>(page, "companies.list");
-  const company_id = companies[0]!.id;
+async function seed(page: Page, projectDir: string, company_id: string) {
   const agent = async (name: string, title: string, { team_id, ...extra }: Record<string, unknown> = {}) => {
     const { agent: made } = await rpc<{ agent: { id: string } }>(page, "agents.create", {
       company_id,
@@ -90,21 +88,29 @@ async function seed(page: Page, projectDir: string) {
     content:
       "---\ncaptured_at: 2026-12-20T10:00:00Z\nsource: manual\npeople:\n  - people/alice.md\ntags:\n  - design\n---\n# Design Sync\n\nSee [palette](../decisions/palette.md).\n",
   });
-  return { company_id };
 }
 
 const placeOf = (page: Page) => page.getByTestId("graph-scene").getAttribute("transform");
 const zoomIn = async (page: Page) => Number(/scale\((\S+)\)/.exec((await placeOf(page))!)![1]);
+
+let server: Awaited<ReturnType<typeof shareServer>>;
+test.beforeAll(async ({ browser }) => {
+  ensureScreenshotDirs();
+  // In each company one run never ends, and it keeps its place.
+  server = await shareServer(browser, { env: { ZEROHEAD_MAX_RUNS: "16" } });
+});
+test.afterAll(async () => {
+  await server?.stop();
+  server?.cleanup();
+});
 
 /** The made-up company's Graph, under the hosted app's policy, for one test of how it is worked. */
 async function withGraph(
   browser: Browser,
   viewport: typeof DESKTOP,
   work: (page: Page, context: BrowserContext, company_id: string) => Promise<void>,
+  sideProjects = 0,
 ) {
-  test.setTimeout(60_000);
-  ensureScreenshotDirs();
-  const server = await startZeroheadServer();
   const context = await browser.newContext({
     viewport,
     colorScheme: "light",
@@ -113,17 +119,17 @@ async function withGraph(
     isMobile: viewport.isPhone,
   });
   context.setDefaultTimeout(20_000);
+  let csp: Awaited<ReturnType<typeof installLoopbackConnectCspSimulation>> | undefined;
   try {
     const page = await context.newPage();
     const watch = watchPage(page);
     watch.setAllowedHost(new URL(server.baseUrl).host);
-    const csp = await installLoopbackConnectCspSimulation(page, server.webDir, server.baseUrl);
-    await page.goto(`${server.baseUrl}/pair#code=${server.pairingCode}`);
-    await onlyCompany(page);
-    await page.getByLabel("Company name").fill("Fieldnotes");
-    await page.getByRole("button", { name: "Create company" }).click();
-    await expect(page.getByRole("heading", { name: "All quiet." })).toBeVisible();
-    const { company_id } = await seed(page, server.projectDir);
+    csp = await installLoopbackConnectCspSimulation(page, server.webDir, server.baseUrl);
+    const company_id = await server.enter(page, "Fieldnotes");
+    await seed(page, server.projectDir, company_id);
+    for (let i = 1; i <= sideProjects; i += 1) {
+      await rpc(page, "projects.create", { company_id, name: `Side project ${i}`, path: server.projectDir, environment: "local", workspace_mode: "in_place" });
+    }
     await openSection(page, viewport.isPhone, "Graph");
     await expect(node(page, /^Agent Cora/)).toBeVisible();
     await work(page, context, company_id);
@@ -131,32 +137,14 @@ async function withGraph(
     watch.assertClean();
   } finally {
     await context.close();
-    await server.stop();
-    server.cleanup();
+    csp?.restore();
   }
 }
 
 test("Graph shows a company, its work and every look", async ({ browser }) => {
   test.setTimeout(300_000);
-  ensureScreenshotDirs();
-  const server = await startZeroheadServer();
-  const context = await browser.newContext({ viewport: DESKTOP, colorScheme: "light", reducedMotion: "reduce" });
-  try {
-    context.setDefaultTimeout(20_000);
-    const page = await context.newPage();
+  await withGraph(browser, DESKTOP, async (page) => {
     page.setDefaultTimeout(10_000);
-    const watch = watchPage(page);
-    watch.setAllowedHost(new URL(server.baseUrl).host);
-    const csp = await installLoopbackConnectCspSimulation(page, server.webDir, server.baseUrl);
-    await page.goto(`${server.baseUrl}/pair#code=${server.pairingCode}`);
-    await onlyCompany(page);
-    await page.getByLabel("Company name").fill("Fieldnotes");
-    await page.getByRole("button", { name: "Create company" }).click();
-    await expect(page.getByRole("heading", { name: "All quiet." })).toBeVisible();
-    await seed(page, server.projectDir);
-
-    // ---- The way in, from the sidebar ----
-    await openSection(page, false, "Graph");
     await expect(page.getByRole("heading", { level: 1, name: "Fieldnotes has seven agents and three teams." })).toBeVisible();
     await expect(node(page, /^Agent Eli\..*Fix the sign-in screen/)).toBeVisible();
     await expect(node(page, /^Agent Max\..*Waiting on you/)).toBeVisible();
@@ -206,7 +194,6 @@ test("Graph shows a company, its work and every look", async ({ browser }) => {
         await assertScreenLayout(page, `${name}-selected`, viewport, { targetWidth: true });
         await saveScreenshot(page, `${name}-selected.png`);
         await assertPrivate();
-        await csp.assertNoCspViolations(name);
       }
       await page.getByRole("button", { name: "Close details" }).click();
       await page.getByRole("button", { name: /^Filters/ }).click();
@@ -214,37 +201,13 @@ test("Graph shows a company, its work and every look", async ({ browser }) => {
       await assertScreenLayout(page, `graph-${viewport.name}-filters`, viewport, { targetWidth: true });
       await saveScreenshot(page, `graph-${viewport.name}-alpine-dark-filters.png`);
     }
-    watch.assertClean();
-  } finally {
-    await context.close();
-    await server.stop();
-    server.cleanup();
-  }
+  });
 });
 
 test("On a phone, a tapped item stays clear of the zoom buttons, and a project opens at its row", async ({ browser }) => {
   test.setTimeout(120_000);
-  ensureScreenshotDirs();
-  const server = await startZeroheadServer();
-  const context = await browser.newContext({ viewport: PHONE, colorScheme: "light", reducedMotion: "reduce", hasTouch: true, isMobile: true });
-  context.setDefaultTimeout(20_000);
-  try {
-    const page = await context.newPage();
-    const watch = watchPage(page);
-    watch.setAllowedHost(new URL(server.baseUrl).host);
-    await page.goto(`${server.baseUrl}/pair#code=${server.pairingCode}`);
-    await onlyCompany(page);
-    await page.getByLabel("Company name").fill("Fieldnotes");
-    await page.getByRole("button", { name: "Create company" }).tap();
-    await expect(page.getByRole("heading", { name: "All quiet." })).toBeVisible();
-    const { company_id } = await seed(page, server.projectDir);
-    // Enough projects that the last one starts below the fold.
-    for (let i = 1; i <= 12; i += 1) {
-      await rpc(page, "projects.create", { company_id, name: `Side project ${i}`, path: server.projectDir, environment: "local", workspace_mode: "in_place" });
-    }
-    await openSection(page, true, "Graph");
-    await expect(node(page, /^Agent Cora/)).toBeVisible();
-
+  // Enough projects that the last one starts below the fold.
+  await withGraph(browser, PHONE, async (page) => {
     const rect = async (of: Locator) => (await of.boundingBox())!;
     const zoomBar = page.getByRole("group", { name: "Zoom" });
     const assertControls = async () => {
@@ -303,12 +266,7 @@ test("On a phone, a tapped item stays clear of the zoom buttons, and a project o
     await expect(row).toBeInViewport({ ratio: 1 });
     await expect(page.getByRole("dialog")).toHaveCount(0);
     await page.screenshot({ path: "e2e/screenshots/graph-phone-touch-project-row.png" });
-    watch.assertClean();
-  } finally {
-    await context.close();
-    await server.stop();
-    server.cleanup();
-  }
+  }, 12);
 });
 
 test("By touch, one finger pans, two pinch, and a tap right after picks and opens the agent", async ({ browser }) => {

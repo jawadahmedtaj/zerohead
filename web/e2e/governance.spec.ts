@@ -22,6 +22,8 @@ import {
   openNewTaskForm,
   createAgent,
   onlyCompany,
+  rpc,
+  schedulerPass,
 } from "./helpers";
 
 // Screens added with budgets, approvals, usage windows and notifications, against the real
@@ -110,12 +112,16 @@ function runCompanySql(homeDir: string, sql: string): void {
   );
 }
 
+/** How many runs there are, once Runs shows all of them. */
 async function runCount(page: Page, vp: Viewport): Promise<number> {
   await openSection(page, vp.isPhone, "Runs");
-  await expect(page.getByRole("navigation", { name: "Show runs" })).toBeVisible();
-  // Let the list settle before counting.
-  await page.waitForTimeout(400);
-  return page.locator('main a[href^="/runs/"]').count();
+  const company_id = await page.evaluate(() => localStorage.getItem("zerohead.active_company_id")!);
+  let count = 0;
+  await expect(async () => {
+    count = (await rpc<{ runs: unknown[] }>(page, "runs.list", { company_id })).runs.length;
+    expect(await page.locator('main a[href^="/runs/"]').count()).toBe(count);
+  }).toPass();
+  return count;
 }
 
 for (const vp of VIEWPORTS) {
@@ -357,9 +363,14 @@ for (const vp of VIEWPORTS) {
       await saveScreenshot(page, `${vp.name}-approval-decided-light.png`);
 
       // The agent is woken and runs exactly once more (that run asks again, which wakes nobody).
-      await expect.poll(() => runCount(page, vp), { timeout: 30_000, intervals: [1500] }).toBe(2);
-      await page.waitForTimeout(3_000);
-      expect(await runCount(page, vp)).toBe(2);
+      await expect.poll(() => runCount(page, vp), { timeout: 30_000, intervals: [100] }).toBe(2);
+      const company_id = await page.evaluate(() => localStorage.getItem("zerohead.active_company_id")!);
+      await expect
+        .poll(async () => (await rpc<{ runs: { status: string }[] }>(page, "runs.list", { company_id })).runs.map((run) => run.status))
+        .toEqual(["succeeded", "succeeded"]);
+      await schedulerPass(page);
+      // Ada's two, and the one of the pass.
+      expect(await runCount(page, vp)).toBe(3);
 
       // The decision list: what was decided, by whom, the reason, and the memory page.
       await openApprovals(page, vp);

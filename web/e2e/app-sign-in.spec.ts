@@ -349,11 +349,14 @@ test("a reload, a second window, a lost connection and a phone all go on with th
 
 test("nothing is asked again and again while it waits", async ({ browser }) => {
   const { page, context, computer, open } = await start(browser, desktop);
+  await page.clock.install();
   await open("/connectors?app=linear");
   await waiting(page);
-  await page.waitForTimeout(500);
+  await page.clock.runFor(500);
+  await settle(page);
   const before = computer.asked.length;
-  await page.waitForTimeout(4_000);
+  await page.clock.runFor(4_000);
+  await settle(page);
   expect(computer.asked.slice(before).filter((m) => m.startsWith("app_sign_in") || m.startsWith("connectors"))).toEqual([]);
   await context.close();
 });

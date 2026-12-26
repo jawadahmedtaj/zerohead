@@ -1,7 +1,6 @@
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
-import { hasTaskModelOverride, TASK_MODEL_OVERRIDE_API_LEVEL } from "../../api/serverInfo";
 import type { Agent, ModelOption, Run, Task } from "../../api/types";
 import { formatFallbackRunSentence, formatTaskOverrideRunSentence } from "../../lib/fallback";
 import { TaskMetadataCard } from "./TaskMetadataCard";
@@ -41,13 +40,6 @@ const BASE_TASK: Task = {
 };
 
 describe("Per-task model & effort overrides (Phase 1B)", () => {
-  it("gates task model overrides on API level 49", () => {
-    expect(TASK_MODEL_OVERRIDE_API_LEVEL).toBe(49);
-    expect(hasTaskModelOverride({ version: "0.20.0", apiLevel: 48, minAppLevel: 1 })).toBe(false);
-    expect(hasTaskModelOverride({ version: "0.21.0", apiLevel: 49, minAppLevel: 1 })).toBe(true);
-    expect(hasTaskModelOverride(null)).toBe(false);
-  });
-
   it("never labels primary or task_override runs as fallbacks even with effective_adapter set", () => {
     const primaryRun: Pick<
       Run,

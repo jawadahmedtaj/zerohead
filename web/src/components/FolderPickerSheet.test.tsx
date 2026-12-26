@@ -1,7 +1,7 @@
-import { fireEvent, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { useState } from "react";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { FOLDER_PICKER_API_LEVEL } from "../api/serverInfo";
 import { FolderPickerSheet } from "./FolderPickerSheet";
 import { RpcFailure, renderInShell } from "../test/harness";
@@ -602,9 +602,11 @@ describe("FolderPickerSheet", () => {
     });
 
     const countBeforeFilter = calls.length;
+    vi.useFakeTimers();
+    onTestFinished(() => void vi.useRealTimers());
     fireEvent.change(screen.getByLabelText("Filter folders"), { target: { value: "alp" } });
-    // Wait past the 200ms debounce window and confirm no extra server query was sent
-    await new Promise((r) => setTimeout(r, 260));
+    // Past the 200ms debounce window, no extra server query was sent
+    await act(() => vi.advanceTimersByTimeAsync(1_000));
     expect(calls.length).toBe(countBeforeFilter);
 
     // Go to path Cancel clears pathError

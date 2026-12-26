@@ -81,6 +81,7 @@ describe("agents that ask each other", () => {
     expect(screen.getByRole("status")).toHaveTextContent("1 result waits for you to resume.");
     again({ settings: paused, held: 2 });
     expect(screen.getByRole("status")).toHaveTextContent("2 results wait for you to resume.");
+    expect(screen.getByRole("button", { name: "Resume" })).toHaveFocus();
     await userEvent.click(screen.getByRole("button", { name: "Resume" }));
     expect(props.onPaused).toHaveBeenLastCalledWith(false);
   });
