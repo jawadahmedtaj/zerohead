@@ -333,6 +333,8 @@ describe("FolderPickerSheet", () => {
     await waitFor(() => {
       expect(screen.getByTitle("/home/user/fresh")).toBeInTheDocument();
     });
+    // Its name is there before the folder is loaded.
+    await waitFor(() => expect(screen.getByRole("button", { name: "Select this folder" })).toBeEnabled());
 
     // Cmd/Ctrl+Enter confirms selection
     fireEvent.keyDown(screen.getByRole("listbox", { name: "Folders" }), {
