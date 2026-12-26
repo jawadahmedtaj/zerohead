@@ -66,6 +66,7 @@ zip = { version = "9", default-features = false, features = ["deflate-flate2"] }
 libc = "0.2"
 
 [dev-dependencies]
+zerohead-store = { workspace = true, features = ["test-support"] }
 zerohead-server = { path = ".", features = ["test-composio", "test-openrouter", "test-chat", "test-old-chat", "test-trackers", "test-app-sign-in"] }
 zerohead-connectors = { workspace = true, features = ["test-support"] }
 zerohead-link = { workspace = true, features = ["test-support"] }

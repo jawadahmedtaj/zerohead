@@ -21,6 +21,46 @@ pub(crate) fn open(path: &Path, migrations: &[&str]) -> Result<Connection> {
     Ok(conn)
 }
 
+/// Puts a copy of an empty, fully migrated database where a test wants a new one. Running every
+/// migration takes a tenth of a second and more, and thousands of tests need it. The first one in a
+/// process is made by the real migrations. A database that is there already is left alone.
+#[cfg(any(test, feature = "test-support"))]
+pub(crate) fn start_from_copy(path: &Path, migrations: &[&str]) -> Result<()> {
+    use std::collections::HashMap;
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::sync::{Mutex, PoisonError};
+
+    /// By the text of the migrations.
+    static EMPTY: Mutex<Option<HashMap<String, Vec<u8>>>> = Mutex::new(None);
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+
+    if path.exists() {
+        return Ok(());
+    }
+    let beside = path.with_extension(format!(
+        "copy-{}-{}",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    ));
+    let mut empty = EMPTY.lock().unwrap_or_else(PoisonError::into_inner);
+    let empty = empty.get_or_insert_default();
+    let key = migrations.concat();
+    if !empty.contains_key(&key) {
+        // Closing it takes the write-ahead log into the file.
+        drop(open(&beside, migrations)?);
+        empty.insert(key.clone(), std::fs::read(&beside)?);
+    } else {
+        std::fs::write(&beside, &empty[&key])?;
+    }
+    // Whole or not at all, and never over one that somebody else made meanwhile.
+    let placed = std::fs::hard_link(&beside, path);
+    std::fs::remove_file(&beside)?;
+    match placed {
+        Err(error) if error.kind() != std::io::ErrorKind::AlreadyExists => Err(error.into()),
+        _ => Ok(()),
+    }
+}
+
 /// Opens an existing database to look at it: read-only, so nothing is created, migrated or
 /// written, and only when its schema is exactly the one this program knows. An older or newer one
 /// is refused in words (the server, or a command that writes, brings an older one up to date).

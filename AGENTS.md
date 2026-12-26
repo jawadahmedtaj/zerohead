@@ -551,6 +551,10 @@ Needs stable Rust 1.89 or newer. Run from the repo root.
 - Leave `TMPDIR` at the system default for Rust tests. A temporary home under the worktree
   can inherit ancestor tool settings. Memory fault tests remove their own `.git` and Git
   can then discover the enclosing checkout and commit test files there.
+- In tests a new company or instance database is a copy of one that this process migrated once
+  (`start_from_copy` in `crates/store/src/db.rs`, feature `test-support` of `zerohead-store`, refused in a
+  release). A test of a migration calls `db::open` with the steps it needs. That never uses the copy.
+- Write no test that sleeps for a fixed time. Wait for the event or the state, or use tokio's paused clock.
 - The end-to-end gate is `crates/server/tests/e2e.rs`. Every change must keep it green.
 - Connect tests in Rust use `zerohead_link::testing` (feature `test-support`): a stand-in service on
   loopback that issues real access passes. Nothing contacts a real service.

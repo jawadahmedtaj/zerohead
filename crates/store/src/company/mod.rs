@@ -340,6 +340,8 @@ fn new_status(paused: bool) -> AgentStatus {
 
 impl CompanyDb {
     pub(crate) fn open(dir: &Path) -> Result<Self> {
+        #[cfg(any(test, feature = "test-support"))]
+        db::start_from_copy(&dir.join("company.sqlite"), MIGRATIONS)?;
         let conn = db::open(&dir.join("company.sqlite"), MIGRATIONS)?;
         skills::settle_skill_memories(&conn, dir)?;
         Ok(Self::from_conn(conn))

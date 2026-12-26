@@ -58,6 +58,7 @@ serde_json.workspace = true
 ureq.workspace = true
 
 [dev-dependencies]
+zerohead-store = { workspace = true, features = ["test-support"] }
 zerohead-server = { workspace = true, features = ["test-trackers"] }
 axum.workspace = true
 # The server's test helpers (`crates/server/tests/common`), used by `tests/agent.rs`.
