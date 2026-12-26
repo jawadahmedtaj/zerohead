@@ -8,4 +8,7 @@ private val platform by lazy { IosPlatform() }
 
 /** The app's one screen, for `iosApp`. */
 @Suppress("unused", "FunctionName")
-fun MainViewController(): UIViewController = ComposeUIViewController { ZeroheadApp(platform) }
+fun MainViewController(): UIViewController {
+    selfCheckIfAsked()
+    return ComposeUIViewController { ZeroheadApp(platform) }
+}

@@ -81,16 +81,19 @@ jobs:
             -destination 'generic/platform=iOS Simulator' -derivedDataPath build/ios \
             CODE_SIGN_IDENTITY=- | tail -n 80
 
-      # It asks the Keychain for a sign-in before it shows its first screen.
-      - name: The app starts
+      # The app itself uses the Keychain and the device key (SelfCheck.kt), then starts as usual.
+      - name: The app keeps its secrets and starts
+        timeout-minutes: 15
         run: |
           phone=$(xcrun simctl list devices available --json | jq -r '[.devices[][] | select(.name | startswith("iPhone"))][0].udid')
           xcrun simctl bootstatus "$phone" -b
           xcrun simctl install "$phone" build/ios/Build/Products/Debug-iphonesimulator/zerohead.app
-          xcrun simctl launch "$phone" app.zerohead.mobile
+          SIMCTL_CHILD_ZEROHEAD_SELF_CHECK=1 xcrun simctl launch --console-pty "$phone" app.zerohead.mobile | tee build/self-check.txt || true
+          xcrun simctl launch --terminate-running-process "$phone" app.zerohead.mobile
           sleep 15
           xcrun simctl io "$phone" screenshot build/iphone.png
           xcrun simctl spawn "$phone" launchctl list | grep app.zerohead.mobile
+          grep -q "self-check passed" build/self-check.txt
 
       - uses: actions/upload-artifact@v4
         if: "!cancelled()"

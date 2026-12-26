@@ -8,6 +8,7 @@ import io.ktor.client.HttpClient
 import io.ktor.client.HttpClientConfig
 import io.ktor.client.engine.darwin.Darwin
 import kotlinx.cinterop.BetaInteropApi
+import kotlinx.cinterop.CPointer
 import kotlinx.cinterop.ExperimentalForeignApi
 import kotlinx.cinterop.addressOf
 import kotlinx.cinterop.alloc
@@ -17,16 +18,21 @@ import kotlinx.cinterop.usePinned
 import kotlinx.cinterop.value
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import platform.CoreFoundation.CFDictionaryCreateMutable
 import platform.CoreFoundation.CFDictionaryRef
+import platform.CoreFoundation.CFDictionarySetValue
 import platform.CoreFoundation.CFErrorRefVar
 import platform.CoreFoundation.CFRelease
 import platform.CoreFoundation.CFTypeRef
 import platform.CoreFoundation.CFTypeRefVar
 import platform.CoreFoundation.kCFBooleanTrue
+import platform.CoreFoundation.kCFTypeDictionaryKeyCallBacks
+import platform.CoreFoundation.kCFTypeDictionaryValueCallBacks
 import platform.Foundation.CFBridgingRelease
 import platform.Foundation.CFBridgingRetain
 import platform.Foundation.NSBundle
 import platform.Foundation.NSData
+import platform.Foundation.NSNumber
 import platform.Foundation.create
 import platform.Security.SecAccessControlCreateWithFlags
 import platform.Security.SecItemAdd
@@ -80,20 +86,32 @@ class IosPlatform : Platform {
     override fun httpClient(configure: HttpClientConfig<*>.() -> Unit) = HttpClient(Darwin) { configure() }
 }
 
-/** A Keychain query as Core Foundation wants it. Released after [use]. */
-private inline fun <T> query(vararg entries: Pair<CFTypeRef?, Any?>, use: (CFDictionaryRef) -> T): T {
-    val map = entries.associate { (key, value) -> bridge(key) to value }
-    val dictionary = CFBridgingRetain(map)
-    try {
-        @Suppress("UNCHECKED_CAST")
-        return use(dictionary as CFDictionaryRef)
-    } finally {
-        CFRelease(dictionary)
+/**
+ * A dictionary for the Keychain, made in Core Foundation itself. A Kotlin map handed over instead
+ * turns `kCFBooleanTrue` into a number on the way. Whoever calls this releases it.
+ */
+private fun dictionary(vararg entries: Pair<CFTypeRef?, Any?>): CFDictionaryRef {
+    val made = CFDictionaryCreateMutable(null, 0, kCFTypeDictionaryKeyCallBacks.ptr, kCFTypeDictionaryValueCallBacks.ptr)
+    for ((key, value) in entries) {
+        if (value is CPointer<*>) {
+            CFDictionarySetValue(made, key, value)
+        } else {
+            val held = CFBridgingRetain(value)
+            CFDictionarySetValue(made, key, held)
+            CFRelease(held)
+        }
     }
+    return checkNotNull(made)
 }
 
-/** A Core Foundation constant as an object. It is retained first, because the release gives one back. */
-private fun bridge(ref: CFTypeRef?): Any? = CFBridgingRelease(platform.CoreFoundation.CFRetain(ref))
+private inline fun <T> query(vararg entries: Pair<CFTypeRef?, Any?>, use: (CFDictionaryRef) -> T): T {
+    val made = dictionary(*entries)
+    try {
+        return use(made)
+    } finally {
+        CFRelease(made)
+    }
+}
 
 private fun ByteArray.toData(): NSData =
     if (isEmpty()) NSData() else usePinned { NSData.create(bytes = it.addressOf(0), length = size.toULong()) }
@@ -117,17 +135,17 @@ private class IosDeviceKeys : DeviceKeyStore {
 
     override suspend fun delete() = lock.withLock {
         loaded = null
-        query(kSecClass to bridge(kSecClassKey), kSecAttrApplicationTag to tag) { SecItemDelete(it) }
+        query(kSecClass to kSecClassKey, kSecAttrApplicationTag to tag) { SecItemDelete(it) }
         Unit
     }
 
     private fun find(): SecKeyRef? = memScoped {
         val found = alloc<CFTypeRefVar>()
         val status = query(
-            kSecClass to bridge(kSecClassKey),
+            kSecClass to kSecClassKey,
             kSecAttrApplicationTag to tag,
-            kSecAttrKeyType to bridge(kSecAttrKeyTypeECSECPrimeRandom),
-            kSecReturnRef to bridge(kCFBooleanTrue),
+            kSecAttrKeyType to kSecAttrKeyTypeECSECPrimeRandom,
+            kSecReturnRef to kCFBooleanTrue,
         ) { SecItemCopyMatching(it, found.ptr) }
         when (status) {
             errSecSuccess -> {
@@ -147,18 +165,23 @@ private class IosDeviceKeys : DeviceKeyStore {
             if (enclave) kSecAccessControlPrivateKeyUsage else 0u,
             null,
         ) ?: return null
-        val private = mapOf(
-            bridge(kSecAttrIsPermanent) to bridge(kCFBooleanTrue),
-            bridge(kSecAttrApplicationTag) to tag,
-            bridge(kSecAttrAccessControl) to CFBridgingRelease(access),
+        val private = dictionary(
+            kSecAttrIsPermanent to kCFBooleanTrue,
+            kSecAttrApplicationTag to tag,
+            kSecAttrAccessControl to access,
         )
         val base = arrayOf<Pair<CFTypeRef?, Any?>>(
-            kSecAttrKeyType to bridge(kSecAttrKeyTypeECSECPrimeRandom),
-            kSecAttrKeySizeInBits to 256,
+            kSecAttrKeyType to kSecAttrKeyTypeECSECPrimeRandom,
+            kSecAttrKeySizeInBits to NSNumber(int = 256),
             kSecPrivateKeyAttrs to private,
         )
-        val all = if (enclave) base + (kSecAttrTokenID to bridge(kSecAttrTokenIDSecureEnclave)) else base
-        query(*all) { SecKeyCreateRandomKey(it, null) }
+        val all = if (enclave) base + (kSecAttrTokenID to kSecAttrTokenIDSecureEnclave) else base
+        try {
+            query(*all) { SecKeyCreateRandomKey(it, null) }
+        } finally {
+            CFRelease(private)
+            CFRelease(access)
+        }
     }
 }
 
@@ -174,8 +197,8 @@ private class IosKey(private val private: SecKeyRef) : AgreementKey {
         requirePoint(peer)
         val data = CFBridgingRetain(peer.toData())
         val other = query(
-            kSecAttrKeyType to bridge(kSecAttrKeyTypeECSECPrimeRandom),
-            kSecAttrKeyClass to bridge(kSecAttrKeyClassPublic),
+            kSecAttrKeyType to kSecAttrKeyTypeECSECPrimeRandom,
+            kSecAttrKeyClass to kSecAttrKeyClassPublic,
         ) {
             @Suppress("UNCHECKED_CAST")
             SecKeyCreateWithData(data as platform.CoreFoundation.CFDataRef, it, null)
@@ -201,10 +224,10 @@ private class IosSecrets : SecretStore {
     override suspend fun get(name: String): String? = memScoped {
         val found = alloc<CFTypeRefVar>()
         val status = query(
-            kSecClass to bridge(kSecClassGenericPassword),
+            kSecClass to kSecClassGenericPassword,
             kSecAttrService to service,
             kSecAttrAccount to name,
-            kSecReturnData to bridge(kCFBooleanTrue),
+            kSecReturnData to kCFBooleanTrue,
         ) { SecItemCopyMatching(it, found.ptr) }
         when (status) {
             errSecSuccess -> (CFBridgingRelease(found.value) as NSData).toBytes().decodeToString()
@@ -217,10 +240,10 @@ private class IosSecrets : SecretStore {
         remove(kSecAttrAccount to name)
         if (value == null) return
         val status = query(
-            kSecClass to bridge(kSecClassGenericPassword),
+            kSecClass to kSecClassGenericPassword,
             kSecAttrService to service,
             kSecAttrAccount to name,
-            kSecAttrAccessible to bridge(kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly),
+            kSecAttrAccessible to kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly,
             kSecValueData to value.encodeToByteArray().toData(),
         ) { SecItemAdd(it, null) }
         check(status == errSecSuccess) { "The Keychain answered $status." }
@@ -230,7 +253,7 @@ private class IosSecrets : SecretStore {
 
     private fun remove(vararg more: Pair<CFTypeRef?, Any?>) {
         val status = query(
-            kSecClass to bridge(kSecClassGenericPassword),
+            kSecClass to kSecClassGenericPassword,
             kSecAttrService to service,
             *more,
         ) { SecItemDelete(it) }
