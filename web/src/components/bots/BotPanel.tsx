@@ -197,7 +197,7 @@ export function BotPanel(props: BotPanelProps) {
 
         {spending ? (
           <GoTo go={spending} className="panel-row panel-plain">
-            <span className="panel-text">Spent this month</span>
+            <span className="panel-text">Spending</span>
             <span className="panel-value">{spendingWords(spending)}</span>
           </GoTo>
         ) : null}
