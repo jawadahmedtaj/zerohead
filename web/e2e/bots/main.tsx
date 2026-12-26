@@ -85,6 +85,7 @@ function Page() {
           ) : undefined
         }
         onNewBot={() => setSheet(true)}
+        onNewThread={() => {}}
         needsYou={scene === "empty" ? 0 : 5}
         companies={[{ id: "acme", name: "Acme" }, { id: "personal", name: "Personal" }]}
         companyId="acme"

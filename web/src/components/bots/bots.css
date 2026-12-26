@@ -251,6 +251,65 @@
   font-weight: 700;
   color: var(--text);
 }
+/* Starting a thread from the row. It takes the place of the time while the row is pointed at, and is
+   there for the keyboard too. On a phone New thread is in the chat. */
+.bot-item {
+  position: relative;
+}
+.bot-add {
+  position: absolute;
+  top: 50%;
+  right: 7px;
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  border-radius: var(--rounded-control);
+  color: var(--text-secondary);
+  opacity: 0;
+  transform: translateY(-50%);
+  transition: opacity var(--motion-fast);
+  cursor: pointer;
+}
+.bot-add:hover {
+  background: var(--current);
+  color: var(--text);
+}
+.bot-item:has(.bot-row[aria-current]) .bot-add:hover {
+  background: var(--hover);
+}
+.bot-add:focus-visible {
+  opacity: 1;
+}
+.bot-item:has(.bot-add:focus-visible) .bot-when {
+  min-width: 28px;
+  visibility: hidden;
+}
+@media (hover: hover) and (min-width: 600px) {
+  .bot-item:hover .bot-add {
+    opacity: 1;
+  }
+  .bot-item:hover > .bot-row {
+    background: var(--hover);
+  }
+  .bot-item:hover > .bot-row[aria-current] {
+    background: var(--current);
+  }
+  .bot-item:hover .bot-when {
+    min-width: 28px;
+    visibility: hidden;
+  }
+}
+@media (hover: none), (max-width: 599.98px) {
+  .bot-add {
+    display: none;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .bot-add {
+    transition: none;
+  }
+}
 .bot-menu {
   max-width: min(300px, 100vw - 16px);
   max-height: var(--radix-dropdown-menu-content-available-height);
@@ -260,7 +319,8 @@
 /* ---------- Thread lines ---------- */
 
 /* A bot and its threads stand closer together than two bots. */
-li[data-threads] > .bot-row {
+li[data-threads] > .bot-row,
+li[data-threads] > .bot-item > .bot-row {
   min-height: 54px;
   padding-bottom: 4px;
 }

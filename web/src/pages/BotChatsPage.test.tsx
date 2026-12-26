@@ -506,6 +506,16 @@ describe("messages", () => {
 });
 
 describe("threads", () => {
+  it("starts one from the bot's row in the list", async () => {
+    const { path, news } = await open("/chats/agent-1");
+    await said("Hello Ada");
+    const rail = screen.getByRole("navigation", { name: "Chats" });
+    await userEvent.click(within(rail).getByRole("button", { name: "New thread with Ada" }));
+    await news();
+    expect(path()).toBe("/chats/agent-1/thread-1");
+    await waitFor(() => expect(box()).toHaveFocus());
+  });
+
   it("starts one, shows what it starts from, and leaves nothing behind when nothing is written", async () => {
     const { path, news, router } = await open("/chats/agent-1");
     await said("Hello Ada");

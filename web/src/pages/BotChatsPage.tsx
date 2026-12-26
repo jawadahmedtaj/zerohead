@@ -219,12 +219,12 @@ function Chats({ companyId }: { companyId: CompanyId }) {
 
   const createThread = useCreateThread();
   const startingThread = useRef(false);
-  function newThread() {
-    if (!bot || startingThread.current) return;
+  function newThread(withBot: AgentId) {
+    if (startingThread.current) return;
     startingThread.current = true;
     createThread
-      .mutateAsync({ company_id: companyId, agent_id: bot.agent_id, key: newChatKey() })
-      .then(({ chat }) => go(chatPath({ agentId: bot.agent_id, taskId: chat.task_id, search: searched }), { state: { focusBox: true } }))
+      .mutateAsync({ company_id: companyId, agent_id: withBot, key: newChatKey() })
+      .then(({ chat }) => go(chatPath({ agentId: withBot, taskId: chat.task_id, search: searched }), { state: { focusBox: true } }))
       .catch((error: unknown) => setNotice(formatErrorMessage(error, "The thread could not be started.")))
       .finally(() => {
         startingThread.current = false;
@@ -364,6 +364,7 @@ function Chats({ companyId }: { companyId: CompanyId }) {
           searched && search.trim() ? <SearchHits companyId={companyId} search={searched} mainOf={bots ?? []} now={now} go={go} /> : undefined
         }
         onNewBot={() => setNewBot(true)}
+        onNewThread={connected ? newThread : undefined}
         needsYou={needsYou}
         line={state ? { needsYou: state.state === "needs" || state.state === "stopped", running: state.running.length > 0 } : undefined}
         companies={companies}
@@ -415,7 +416,7 @@ function Chats({ companyId }: { companyId: CompanyId }) {
             search={searched}
             go={go}
             onClose={() => (narrow ? uncover() : setPanelChoice(false))}
-            onNewThread={bot.closed ? undefined : newThread}
+            onNewThread={bot.closed ? undefined : () => newThread(bot.agent_id)}
           />
         ) : null}
       </div>

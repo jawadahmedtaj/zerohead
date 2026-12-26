@@ -602,6 +602,13 @@ fn the_list_says_what_each_conversation_does() {
         (preview.kind, preview.text.as_str()),
         (BotEntryKind::Owner, "Hello there")
     );
+
+    // The marks go before the words are cut, so a cut leaves no half of a pair.
+    let long = format!("**{}** end", "word ".repeat(200).trim_end());
+    c.say(&c.main, &long);
+    let text = bot(&c.ada).main.unwrap().preview.unwrap().text;
+    assert!(text.starts_with("word word"), "{text}");
+    assert!(!text.contains('*'), "{text}");
     c.db.update_bot(
         &bo,
         &BotPatch {
