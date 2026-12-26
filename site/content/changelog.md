@@ -1,11 +1,21 @@
 ---
 title: Changelog
-description: Shipped releases of zerohead through v0.33.0, including updates to the local server, web app, terminal UI, adapters, and safety controls.
+description: Shipped releases of zerohead through v0.33.1, including updates to the local server, web app, terminal UI, adapters, and safety controls.
 seo:
   title: Changelog · zerohead
 ---
 
 Every shipped release of zerohead is signed and published at zerohead.app. By default, zerohead checks once a day for a newer release and installs it between runs without cutting active work short. Read [Updates](/docs/using-zerohead/updates) to switch to notify-only or turn checks off, or follow the [Install guide](/docs/get-started/install) to install the latest release.
+
+## 0.33.1 — 2026-12-26
+
+### Changed
+
+- **Less at the top of the screen on a phone:** Your agents are at the top of **Home** only, and **Team** lists them all. **Settings** no longer has the row with search, capture and **New task**.
+
+### Fixed
+
+- On a phone, a long company name stays in the first row instead of taking a second one.
 
 ## 0.33.0 — 2026-12-26
 
