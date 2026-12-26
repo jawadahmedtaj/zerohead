@@ -135,6 +135,37 @@ fn probe(args: &[String]) -> Option<ExitCode> {
             println!("Logged in as stand-in");
             Some(ExitCode::SUCCESS)
         }
+        ["app-server"] => {
+            let mut reader = BufReader::new(std::io::stdin());
+            let mut line = String::new();
+            while reader.read_line(&mut line).unwrap_or(0) > 0 {
+                let done = line.contains("\"model/list\"");
+                line.clear();
+                if done {
+                    break;
+                }
+            }
+            println!(r#"{{"id":1,"result":{{"userAgent":"fake-agent/1.0.0"}}}}"#);
+            println!(r#"{{"id":2,"result":{{"account":{{"type":"chatgpt","planType":"free"}}}}}}"#);
+            println!(
+                r#"{{"id":3,"result":{{"data":[{{"id":"gpt-5.4","model":"gpt-5.4","displayName":"GPT-5.4","isDefault":true}}],"nextCursor":null}}}}"#
+            );
+            let _ = std::io::stdout().flush();
+            Some(ExitCode::SUCCESS)
+        }
+        _ if args
+            .windows(2)
+            .any(|pair| pair == ["--input-format", "stream-json"])
+            && args.contains(&"--setting-sources") =>
+        {
+            let mut line = String::new();
+            let _ = BufReader::new(std::io::stdin()).read_line(&mut line);
+            println!(
+                r#"{{"type":"control_response","response":{{"subtype":"success","request_id":"init-1","response":{{"claude_code_version":"1.0.0","models":[{{"value":"opus","resolvedModel":"claude-opus-4-6","displayName":"Claude Opus"}}]}}}}}}"#
+            );
+            let _ = std::io::stdout().flush();
+            Some(ExitCode::SUCCESS)
+        }
         _ => None,
     }
 }

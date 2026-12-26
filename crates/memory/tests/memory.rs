@@ -775,7 +775,7 @@ fn summary_for_matches_relevant_pages_on_multi_word_text() {
 /// but a run's summary leaves them out.
 #[test]
 fn summary_for_leaves_out_old_handoff_pages() {
-    let (_dir, repo) = setup();
+    let (dir, repo) = setup();
     repo.write(
         "handoffs/task-1.md",
         "# Handoff: Task #1 — Build billing ledger\n\nHalfway through the billing ledger.",
@@ -796,15 +796,17 @@ fn summary_for_leaves_out_old_handoff_pages() {
     assert_eq!(repo.search("billing ledger", 10).unwrap().len(), 2);
 
     // Many old handoff pages that match better must not crowd the one lasting fact out.
+    let handoffs_dir = dir.path().join("memory/handoffs");
     for n in 2..=30 {
-        repo.write(
-            &format!("handoffs/task-{n}.md"),
-            &format!("# Handoff: Task #{n} — Build billing ledger\n\nBuild billing ledger, build billing ledger."),
-            &ada(),
-            "old handoff",
+        std::fs::write(
+            handoffs_dir.join(format!("task-{n}.md")),
+            format!(
+                "# Handoff: Task #{n} — Build billing ledger\n\nBuild billing ledger, build billing ledger."
+            ),
         )
         .unwrap();
     }
+    repo.sync_external().unwrap();
     let summary = repo.summary_for("Build billing ledger", 4000).unwrap();
     assert!(summary.contains("knowledge/billing.md"), "{summary}");
     assert!(!summary.contains("handoffs/"), "{summary}");

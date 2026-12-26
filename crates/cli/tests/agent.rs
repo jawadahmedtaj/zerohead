@@ -166,10 +166,12 @@ async fn a_session_naming_another_endpoint_is_refused() {
 }
 
 #[tokio::test]
-async fn tools_and_call_work_as_the_agent_and_a_refusal_is_the_tools_words() {
+async fn each_short_form_calls_its_tool() {
     let mut held = held().await;
     let session = Some(held.session.as_path());
+    let task = held.task_id.clone();
 
+    // `tools` and `call` work as the agent, and a refusal is the tool's words.
     let said = agent(session, &["tools"], "").await;
     assert!(said.ok, "{}", said.err);
     for tool in [
@@ -240,14 +242,6 @@ async fn tools_and_call_work_as_the_agent_and_a_refusal_is_the_tools_words() {
         format!("agent:{}", held.agent_id),
         "{entry}"
     );
-    held.server.stop().await;
-}
-
-#[tokio::test]
-async fn each_short_form_calls_its_tool() {
-    let mut held = held().await;
-    let session = Some(held.session.as_path());
-    let task = held.task_id.clone();
 
     let said = agent(session, &["tasks"], "").await;
     assert!(said.ok && said.out.contains("Ship it"), "{}", said.err);
@@ -591,14 +585,8 @@ async fn each_short_form_calls_its_tool() {
         .await["approvals"]
         .clone();
     assert_eq!(approvals[0]["title"], "Ship on Friday?", "{approvals}");
-    held.server.stop().await;
-}
 
-#[tokio::test]
-async fn a_session_of_a_run_that_ended_is_refused() {
-    let mut held = held().await;
-    let said = agent(Some(&held.session), &["tasks"], "").await;
-    assert!(said.ok, "{}", said.err);
+    // Once the run ends, the same session file is refused.
     held.client
         .ok("events.subscribe", json!({"company_id": held.company_id}))
         .await;
@@ -609,7 +597,7 @@ async fn a_session_of_a_run_that_ended_is_refused() {
         )
         .await;
     held.client.event_named("run.finished").await;
-    let said = agent(Some(&held.session), &["tasks"], "").await;
+    let said = agent(session, &["tasks"], "").await;
     assert!(!said.ok);
     assert!(said.err.contains("has ended"), "{}", said.err);
     held.server.stop().await;

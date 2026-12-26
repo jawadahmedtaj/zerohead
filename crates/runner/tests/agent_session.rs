@@ -95,75 +95,87 @@ async fn finish(mut run: RunHandle) -> Vec<RunEvent> {
     events
 }
 
+const HANG_TIMEOUT: Duration = if cfg!(windows) {
+    Duration::from_millis(1200)
+} else {
+    Duration::from_millis(400)
+};
+
 #[tokio::test]
 async fn every_adapter_gives_the_run_a_private_session_file_and_removes_it_however_it_ends() {
     let endings = [
         ("text_only", PATIENCE, "success"),
         ("fail", PATIENCE, "failure"),
-        ("hang", Duration::from_secs(2), "timeout"),
+        ("hang", HANG_TIMEOUT, "timeout"),
         ("hang", PATIENCE, "cancel"),
     ];
+    let mut set = tokio::task::JoinSet::new();
     for kind in KINDS {
-        for (scenario, timeout, ending) in endings {
-            let place = Place {
-                home: tempfile::tempdir().unwrap(),
-                project: tempfile::tempdir().unwrap(),
-            };
-            let spec = place.spec(kind, scenario, timeout);
-            let run = adapter(kind).unwrap().start(spec).await.unwrap();
-            let info = wait_for_report(&place.home.path().join("report.json")).await;
-            let what = format!("{kind:?} {ending}: {info}");
+        set.spawn(async move {
+            for (scenario, timeout, ending) in endings {
+                let place = Place {
+                    home: tempfile::tempdir().unwrap(),
+                    project: tempfile::tempdir().unwrap(),
+                };
+                let spec = place.spec(kind, scenario, timeout);
+                let run = adapter(kind).unwrap().start(spec).await.unwrap();
+                let info = wait_for_report(&place.home.path().join("report.json")).await;
+                let what = format!("{kind:?} {ending}: {info}");
 
-            let session = PathBuf::from(info["session_path"].as_str().expect(&what));
-            assert!(session.is_absolute(), "{what}");
-            assert_eq!(info["session_has_token"], json!(true), "{what}");
-            assert!(
-                !session.starts_with(place.project.path()),
-                "the session file is outside the working folder: {what}"
-            );
-            #[cfg(unix)]
-            {
-                assert_eq!(info["session_mode"], json!(0o600), "{what}");
-                assert_eq!(info["session_dir_mode"], json!(0o700), "{what}");
-            }
-            let bin = info["bin"].as_str().expect(&what);
-            assert!(Path::new(bin).is_absolute(), "{what}");
-            assert_eq!(info["argv_has_token"], json!(false), "{what}");
-            // Neither new variable holds the token. Claude Code and a program get it from a file
-            // only; the others already took it from a variable of their own.
-            let env_with_token: Vec<String> =
-                serde_json::from_value(info["env_with_token"].clone()).unwrap();
-            for name in ["ZEROHEAD_AGENT_SESSION", "ZEROHEAD_BIN"] {
-                assert!(!env_with_token.iter().any(|n| n == name), "{what}");
-            }
-            if matches!(
-                kind,
-                AdapterKind::ClaudeCode | AdapterKind::Antigravity | AdapterKind::Process
-            ) {
-                assert!(env_with_token.is_empty(), "{what}");
-            }
-
-            // Nothing about the CLI goes into Cursor's settings (or any `.cursor`).
-            let cursor = place.home.path().join(".cursor").join("mcp.json");
-            if let Ok(text) = std::fs::read_to_string(&cursor) {
-                for needle in ["ZEROHEAD_AGENT_SESSION", "ZEROHEAD_BIN", "session.json"] {
-                    assert!(!text.contains(needle), "{what}: {text}");
+                let session = PathBuf::from(info["session_path"].as_str().expect(&what));
+                assert!(session.is_absolute(), "{what}");
+                assert_eq!(info["session_has_token"], json!(true), "{what}");
+                assert!(
+                    !session.starts_with(place.project.path()),
+                    "the session file is outside the working folder: {what}"
+                );
+                #[cfg(unix)]
+                {
+                    assert_eq!(info["session_mode"], json!(0o600), "{what}");
+                    assert_eq!(info["session_dir_mode"], json!(0o700), "{what}");
                 }
+                let bin = info["bin"].as_str().expect(&what);
+                assert!(Path::new(bin).is_absolute(), "{what}");
+                assert_eq!(info["argv_has_token"], json!(false), "{what}");
+                // Neither new variable holds the token. Claude Code and a program get it from a
+                // file only; the others already took it from a variable of their own.
+                let env_with_token: Vec<String> =
+                    serde_json::from_value(info["env_with_token"].clone()).unwrap();
+                for name in ["ZEROHEAD_AGENT_SESSION", "ZEROHEAD_BIN"] {
+                    assert!(!env_with_token.iter().any(|n| n == name), "{what}");
+                }
+                if matches!(
+                    kind,
+                    AdapterKind::ClaudeCode | AdapterKind::Antigravity | AdapterKind::Process
+                ) {
+                    assert!(env_with_token.is_empty(), "{what}");
+                }
+
+                // Nothing about the CLI goes into Cursor's settings (or any `.cursor`).
+                let cursor = place.home.path().join(".cursor").join("mcp.json");
+                if let Ok(text) = std::fs::read_to_string(&cursor) {
+                    for needle in ["ZEROHEAD_AGENT_SESSION", "ZEROHEAD_BIN", "session.json"] {
+                        assert!(!text.contains(needle), "{what}: {text}");
+                    }
+                }
+                if ending == "cancel" {
+                    run.cancel.cancel();
+                }
+                let events = finish(run).await;
+                assert!(
+                    matches!(events.last(), Some(RunEvent::Finished { .. })),
+                    "{what} {events:?}"
+                );
+                assert!(!session.exists(), "the session file remains: {what}");
+                assert!(
+                    !session.parent().unwrap().exists(),
+                    "the session folder remains: {what}"
+                );
             }
-            if ending == "cancel" {
-                run.cancel.cancel();
-            }
-            let events = finish(run).await;
-            assert!(
-                matches!(events.last(), Some(RunEvent::Finished { .. })),
-                "{what} {events:?}"
-            );
-            assert!(!session.exists(), "the session file remains: {what}");
-            assert!(
-                !session.parent().unwrap().exists(),
-                "the session folder remains: {what}"
-            );
-        }
+        });
+    }
+    while let Some(res) = set.join_next().await {
+        res.unwrap();
     }
 }
 

@@ -295,20 +295,27 @@ async fn with_no_provider_key_pis_own_error_ends_the_run_failed_and_is_redacted(
     }
 }
 
+const HANG_TIMEOUT: Duration = if cfg!(windows) {
+    Duration::from_millis(1200)
+} else {
+    Duration::from_millis(400)
+};
+
 #[tokio::test]
 async fn timeout_and_cancel_kill_the_whole_process_tree() {
     let started = Instant::now();
-    let mut run = start(spec("hang", Duration::from_secs(2))).await;
+    let mut run = start(spec("hang", HANG_TIMEOUT)).await;
     let port = leaf_port(&mut run).await;
     let events = all_events(run).await;
-    assert!(started.elapsed() >= Duration::from_secs(2));
+    assert!(started.elapsed() >= HANG_TIMEOUT);
+    let expected = format!("timed out after {} s", HANG_TIMEOUT.as_secs());
     assert!(matches!(
         events.last(),
         Some(RunEvent::Finished {
             outcome: RunOutcome::TimedOut,
             error: Some(error),
             ..
-        }) if error == "timed out after 2 s"
+        }) if error == &expected
     ));
     assert_leaf_dies(port).await;
 
@@ -334,7 +341,7 @@ async fn private_agent_dir_is_cleaned_up_and_token_never_in_file_or_args() {
     let endings = [
         ("text_only", PATIENCE, "success"),
         ("fail", PATIENCE, "failure"),
-        ("hang", Duration::from_secs(2), "timeout"),
+        ("hang", HANG_TIMEOUT, "timeout"),
         ("hang", PATIENCE, "cancel"),
     ];
     for (scenario, timeout, ending) in endings {

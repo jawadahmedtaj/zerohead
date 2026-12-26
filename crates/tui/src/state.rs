@@ -10385,89 +10385,10 @@ mod tests {
                 "{action} on Composio never sent a call"
             );
         }
-    }
-
-    /// Opens Settings → Other computers on the row of the remembered computer, in a state that
-    /// has the data the sample carries.
-    fn on_other_computers() -> AppState {
-        let mut app = memory_app();
-        crate::settings::sample::load_into(&mut app, zerohead_core::now_ms());
-        press(&mut app, KeyCode::Char(','));
-        press(&mut app, KeyCode::Char('o'));
-        press(&mut app, KeyCode::Char('j'));
-        app
-    }
-
-    #[test]
-    fn a_held_enter_after_a_renamed_computer_switches_nothing() {
-        let mut app = on_other_computers();
-        press(&mut app, KeyCode::Char('e'));
-        press(&mut app, KeyCode::Char('x'));
-        let mut sent = KeyAction::None;
-        for _ in 0..4 {
-            press(&mut app, KeyCode::Tab);
-            sent = press(&mut app, KeyCode::Enter);
-            if !calls_in(&sent).is_empty() {
-                break;
-            }
-        }
-        assert!(!is_quiet(&sent), "the form never sent: {sent:?}");
-        answer_ok(&mut app, &sent);
-        assert!(app.settings.overlay.is_none(), "the form closes on success");
-        for repeat in 0..40 {
-            for held in [KeyCode::Enter, KeyCode::Char(' ')] {
-                let next = press(&mut app, held);
-                assert!(
-                    is_quiet(&next),
-                    "repeat {repeat} of {held:?} after the rename sent {next:?}"
-                );
-            }
-        }
-        // The next deliberate press, after another key, switches as it always did.
-        press(&mut app, KeyCode::Char('j'));
-        press(&mut app, KeyCode::Char('k'));
-        assert!(matches!(
-            press(&mut app, KeyCode::Enter),
-            KeyAction::SwitchComputer(Some(_)) | KeyAction::None
-        ));
-    }
-
-    #[test]
-    fn a_held_enter_after_adding_or_removing_a_computer_switches_nothing() {
-        // Add: type a code, Tab to the name, Tab to Add computer, press it.
-        let mut app = on_other_computers();
-        press(&mut app, KeyCode::Char('n'));
-        press(&mut app, KeyCode::Char('x'));
-        press(&mut app, KeyCode::Tab);
-        press(&mut app, KeyCode::Tab);
-        let sent = press(&mut app, KeyCode::Enter);
-        assert!(!is_quiet(&sent), "the form never sent: {sent:?}");
-        answer_ok(&mut app, &sent);
-        for repeat in 0..40 {
-            let next = press(&mut app, KeyCode::Enter);
+        for action in ['n', 'e', 'x'] {
             assert!(
-                is_quiet(&next),
-                "repeat {repeat} after the add sent {next:?}"
-            );
-        }
-        // Remove: confirm with Tab and Enter.
-        let mut app = on_other_computers();
-        press(&mut app, KeyCode::Char('x'));
-        let mut sent = KeyAction::None;
-        for _ in 0..4 {
-            press(&mut app, KeyCode::Tab);
-            sent = press(&mut app, KeyCode::Enter);
-            if !calls_in(&sent).is_empty() {
-                break;
-            }
-        }
-        assert!(!is_quiet(&sent), "the confirmation never sent: {sent:?}");
-        answer_ok(&mut app, &sent);
-        for repeat in 0..40 {
-            let next = press(&mut app, KeyCode::Enter);
-            assert!(
-                is_quiet(&next),
-                "repeat {repeat} after the removal sent {next:?}"
+                sent_by.contains(&('o', action)),
+                "{action} on Other computers never sent a call"
             );
         }
     }

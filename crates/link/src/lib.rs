@@ -54,6 +54,9 @@ pub struct ConnectConfig {
     /// it is dropped and dialled again (a half-open socket after a sleep or a network change).
     pub(crate) ws_ping_interval: Duration,
     pub(crate) ws_silence_limit: Duration,
+    pub(crate) handshake_timeout: Duration,
+    pub(crate) handshake_sweep: Duration,
+    pub(crate) outbound_window: Duration,
 }
 
 impl ConnectConfig {
@@ -74,6 +77,9 @@ impl ConnectConfig {
             ws_write_timeout: relay::DEFAULT_WS_WRITE_TIMEOUT,
             ws_ping_interval: relay::DEFAULT_WS_PING_INTERVAL,
             ws_silence_limit: relay::DEFAULT_WS_SILENCE_LIMIT,
+            handshake_timeout: relay::HANDSHAKE_TIMEOUT,
+            handshake_sweep: relay::DEFAULT_HANDSHAKE_SWEEP,
+            outbound_window: relay::OUTBOUND_WINDOW,
         })
     }
 
@@ -103,6 +109,19 @@ impl ConnectConfig {
     #[cfg(test)]
     pub(crate) fn with_ws_write_timeout(mut self, timeout: Duration) -> Self {
         self.ws_write_timeout = timeout;
+        self
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn with_handshake_timeout(mut self, timeout: Duration, sweep: Duration) -> Self {
+        self.handshake_timeout = timeout;
+        self.handshake_sweep = sweep;
+        self
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn with_outbound_window(mut self, window: Duration) -> Self {
+        self.outbound_window = window;
         self
     }
 }

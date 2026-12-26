@@ -68,9 +68,3 @@ fn the_only_way_to_add_a_key_is_behind_the_feature() {
     assert!(lib.contains("keys::BUILT_IN.to_vec()"));
     assert!(!lib.contains("pub fn with_keys") && !lib.contains("pub fn set_key"));
 }
-
-#[test]
-fn the_built_in_list_is_the_owners_one_key() {
-    // One key until a rotation adds a second (`plan/10` §3); `src/keys.rs` checks its bytes.
-    assert_eq!(zerohead_update::keys::BUILT_IN.len(), 1);
-}

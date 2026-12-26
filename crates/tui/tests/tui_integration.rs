@@ -381,6 +381,39 @@ async fn tui_m2_first_company_and_home_actions_work_against_real_server() {
     assert!(!app.is_first_company());
     client.subscribe_company(&company_id).await.unwrap();
 
+    // Empty-state checks before seeding agents or work: approvals/runs are empty and cancelling
+    // a missing run fails.
+    let initial_approvals = client
+        .load_approvals(&ApprovalsListParams {
+            company_id: company_id.clone(),
+            status: None,
+            limit: None,
+        })
+        .await
+        .unwrap();
+    assert!(initial_approvals.is_empty());
+    let cancel_missing = client
+        .cancel_run(&RunsCancelParams {
+            company_id: company_id.clone(),
+            run_id: RunId::from("no-such-run"),
+        })
+        .await;
+    assert!(cancel_missing.is_err());
+    let initial_runs: RunsListResult = client
+        .call(
+            "runs.list",
+            &RunsListParams {
+                company_id: company_id.clone(),
+                agent_id: None,
+                task_id: None,
+                unseen_failed: None,
+                limit: Some(100),
+            },
+        )
+        .await
+        .unwrap();
+    assert!(initial_runs.runs.is_empty());
+
     // Seed one fake agent that asks for approval when woken on a task.
     let fake = zerohead_fake_agent::binary_path();
     let _agent: zerohead_core::rpc::AgentResult = client
@@ -610,60 +643,6 @@ async fn tui_m2_first_company_and_home_actions_work_against_real_server() {
 }
 
 #[tokio::test]
-async fn approvals_list_is_empty_and_cancel_of_a_missing_run_fails() {
-    let (dir, server) = start_test_server().await;
-    let home = dir.path().join("data");
-    let addr = server.address();
-    let (client, _login, _events, _flags) = RpcClient::connect_local(&home, addr).await.unwrap();
-
-    let company: zerohead_core::rpc::CompanyResult = client
-        .call(
-            "companies.create",
-            &CompaniesCreateParams {
-                name: "Acme".into(),
-            },
-        )
-        .await
-        .unwrap();
-    let company_id = company.company.id;
-
-    let approvals = client
-        .load_approvals(&ApprovalsListParams {
-            company_id: company_id.clone(),
-            status: None,
-            limit: None,
-        })
-        .await
-        .unwrap();
-    assert!(approvals.is_empty());
-
-    let cancel = client
-        .cancel_run(&RunsCancelParams {
-            company_id: company_id.clone(),
-            run_id: RunId::from("no-such-run"),
-        })
-        .await;
-    assert!(cancel.is_err());
-
-    let runs: RunsListResult = client
-        .call(
-            "runs.list",
-            &RunsListParams {
-                company_id,
-                agent_id: None,
-                task_id: None,
-                unseen_failed: None,
-                limit: Some(100),
-            },
-        )
-        .await
-        .unwrap();
-    assert!(runs.runs.is_empty());
-
-    server.shutdown().await;
-}
-
-#[tokio::test]
 async fn tui_m5_creates_agent_with_introduce_and_manages_projects_against_real_server() {
     let (dir, server) = start_test_server().await;
     let home = dir.path().join("data");
@@ -672,6 +651,7 @@ async fn tui_m5_creates_agent_with_introduce_and_manages_projects_against_real_s
     let (client, login, _events, _flags) = RpcClient::connect_local(&home, addr).await.unwrap();
     let api_level = login.server.as_ref().map(|s| s.api_level).unwrap_or(0);
     assert!(api_level >= 6, "server should expose API level >= 6");
+    assert!(api_level >= zerohead_core::PERSONAL_TODOS_API_LEVEL);
 
     let company = client
         .create_company(&CompaniesCreateParams {
@@ -699,6 +679,31 @@ async fn tui_m5_creates_agent_with_introduce_and_manages_projects_against_real_s
         api_level,
         ..AppState::default()
     };
+
+    // Personal todo dialog round-trips without starting any agent work.
+    app.handle_key(key(KeyCode::Char('n')));
+    type_into(&mut app, "Buy stamps");
+    let Some(Dialog::CreateTask(d)) = app.dialog.as_mut() else {
+        panic!("expected CreateTask dialog")
+    };
+    d.focus = TaskCreateFocus::Kind;
+    app.handle_key(key(KeyCode::Left));
+    let Some(Dialog::CreateTask(d)) = app.dialog.as_mut() else {
+        panic!("expected CreateTask dialog")
+    };
+    d.focus = TaskCreateFocus::Submit;
+    let KeyAction::CreateTask(personal_params) = app.handle_key(key(KeyCode::Enter)) else {
+        panic!("expected CreateTask action")
+    };
+    let personal_task = client.create_task(&personal_params).await.unwrap();
+    assert_eq!(personal_task.kind, TaskKind::Personal);
+    app.apply_action_result(ActionResult::CreateTask(Ok(personal_task.clone())));
+    let after_personal = client
+        .load_company_snapshot(&company_id, api_level, None)
+        .await
+        .unwrap();
+    assert_eq!(after_personal.tasks, vec![personal_task.clone()]);
+    assert!(after_personal.runs.is_empty());
 
     // Switch to Team (3) and run step-by-step onboarding (n).
     assert_eq!(app.handle_key(key(KeyCode::Char('3'))), KeyAction::None);
@@ -741,7 +746,11 @@ async fn tui_m5_creates_agent_with_introduce_and_manages_projects_against_real_s
         .load_company_snapshot(&company_id, api_level, app.harnesses.as_deref())
         .await
         .unwrap();
-    assert!(after.tasks.is_empty(), "an introduction is not work");
+    assert_eq!(
+        after.tasks,
+        vec![personal_task],
+        "an introduction is not work"
+    );
     let chats: zerohead_core::AssistantsListThreadsResult = client
         .call(
             "assistants.list_threads",
@@ -1031,56 +1040,5 @@ async fn tui_m6_creates_edits_and_deletes_a_memory_page_against_real_server() {
             .all(|p| p.path != "decisions/plans.md")
     );
 
-    server.shutdown().await;
-}
-
-#[tokio::test]
-async fn personal_todo_dialog_round_trips_without_agent_work() {
-    let (dir, server) = start_test_server().await;
-    let (client, login, _events, _flags) =
-        RpcClient::connect_local(&dir.path().join("data"), server.address())
-            .await
-            .unwrap();
-    let api_level = login.server.unwrap().api_level;
-    assert!(api_level >= zerohead_core::PERSONAL_TODOS_API_LEVEL);
-    let company = client
-        .create_company(&CompaniesCreateParams {
-            name: "Studio".into(),
-        })
-        .await
-        .unwrap();
-    let mut app = AppState {
-        api_level,
-        connection: ConnectionStatus::Connected,
-        companies: vec![company.clone()],
-        active_company_id: Some(company.id.clone()),
-        company_data: client
-            .load_company_snapshot(&company.id, api_level, None)
-            .await
-            .unwrap(),
-        ..AppState::default()
-    };
-    app.handle_key(key(KeyCode::Char('n')));
-    type_into(&mut app, "Buy stamps");
-    let Some(Dialog::CreateTask(d)) = app.dialog.as_mut() else {
-        panic!()
-    };
-    d.focus = TaskCreateFocus::Kind;
-    app.handle_key(key(KeyCode::Left));
-    let Some(Dialog::CreateTask(d)) = app.dialog.as_mut() else {
-        panic!()
-    };
-    d.focus = TaskCreateFocus::Submit;
-    let KeyAction::CreateTask(params) = app.handle_key(key(KeyCode::Enter)) else {
-        panic!()
-    };
-    let task = client.create_task(&params).await.unwrap();
-    assert_eq!(task.kind, TaskKind::Personal);
-    let snapshot = client
-        .load_company_snapshot(&company.id, api_level, None)
-        .await
-        .unwrap();
-    assert_eq!(snapshot.tasks, vec![task]);
-    assert!(snapshot.runs.is_empty());
     server.shutdown().await;
 }

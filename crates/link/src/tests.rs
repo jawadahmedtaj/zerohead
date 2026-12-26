@@ -2103,14 +2103,12 @@ async fn relay_stops_with_replaced_on_4001_without_reconnecting() {
         Arc::new(MemoryPins::default()),
     );
     tokio::time::timeout(Duration::from_secs(3), async {
-        while link.status() != LinkStatus::Replaced {
+        while !link.is_task_finished() {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
     })
     .await
-    .unwrap();
-    // Wait past initial backoff (1s) to prove no reconnect attempt is made.
-    tokio::time::sleep(Duration::from_millis(1300)).await;
+    .expect("relay task must exit on 4001 instead of scheduling a reconnect");
     assert_eq!(link.status(), LinkStatus::Replaced);
     assert_eq!(connections.load(Ordering::SeqCst), 1);
     assert_eq!(pongs.load(Ordering::SeqCst), 1);

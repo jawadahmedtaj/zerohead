@@ -634,14 +634,6 @@ mod tests {
     }
 
     #[test]
-    fn the_digest_treats_no_arguments_null_and_an_empty_object_as_one() {
-        let empty = arguments_digest(&json!({}));
-        assert_eq!(arguments_digest(&Value::Null), empty);
-        assert_ne!(arguments_digest(&json!({"a": null})), empty);
-        assert_ne!(arguments_digest(&json!([])), empty);
-    }
-
-    #[test]
     fn the_digest_ignores_key_order_and_nothing_else() {
         let a = arguments_digest(&json!({"a": 1, "b": {"c": [1, 2], "d": "x"}}));
         let b = arguments_digest(

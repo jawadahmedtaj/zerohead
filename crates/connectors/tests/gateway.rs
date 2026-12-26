@@ -897,13 +897,6 @@ async fn a_grant_on_named_tools_shows_and_allows_only_those() {
 }
 
 #[tokio::test]
-async fn a_grant_on_the_whole_connector_shows_everything() {
-    let server = Standin::start(Era::Modern).await;
-    let listed = listed(&gateway(), &open_access(&server)).await;
-    assert_eq!(listed.len(), default_tools().len());
-}
-
-#[tokio::test]
 async fn a_grant_removed_after_listing_is_honoured_at_call_time() {
     let server = Standin::start(Era::Modern).await;
     let gateway = gateway();

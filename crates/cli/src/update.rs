@@ -826,6 +826,7 @@ mod tests {
         serve: bool,
         asked: Rc<Cell<u32>>,
         answering: Answering,
+        version_polled: Option<std::sync::mpsc::SyncSender<()>>,
     }
 
     impl Host for FakeHost {
@@ -837,6 +838,9 @@ mod tests {
             self.serve
         }
         fn server_version(&self) -> Option<String> {
+            if let Some(tx) = &self.version_polled {
+                let _ = tx.try_send(());
+            }
             self.answering.lock().unwrap().clone()
         }
     }
@@ -896,6 +900,7 @@ mod tests {
                     serve,
                     asked: Rc::default(),
                     answering: self.answering.clone(),
+                    version_polled: None,
                 }),
                 follow: Follow {
                     every: std::time::Duration::from_millis(20),
@@ -969,16 +974,6 @@ mod tests {
         // Said with its time, as the helper says it.
         let ended = state.finished_at.expect("the end of an update has a time");
         assert!((now_ms() - 60_000..=now_ms()).contains(&ended), "{ended}");
-    }
-
-    #[test]
-    fn an_older_previous_program_is_replaced_by_the_one_just_swapped_out() {
-        let fixture = Fixture::new(Some(Release::good("0.2.0")));
-        std::fs::write(fixture.programs.path().join(".zerohead.previous"), "old").unwrap();
-        let (result, _) = fixture.go(Action::Apply, fixture.env(ServiceFacts::None, false));
-        result.unwrap();
-        let previous = fixture.programs.path().join(".zerohead.previous");
-        assert_eq!(fixture.says(&previous), "zerohead 0.1.4");
     }
 
     #[test]
@@ -1116,12 +1111,20 @@ mod tests {
         rt.block_on(zerohead_server::Server::start(config)).unwrap()
     }
 
-    /// What the helper does to the state, as the real one does: `trial`, the new version
-    /// answering, then `done`.
-    fn helper_that_succeeds(home: PathBuf, answering: Answering) -> impl Fn() + Send + Sync {
+    /// What the helper does to the state, as the real one does: `trial`, then `done` and the new
+    /// version answering once `follow_restart` has polled `/api/health`.
+    fn helper_that_succeeds(
+        home: PathBuf,
+        answering: Answering,
+        restarted_rx: std::sync::mpsc::Receiver<()>,
+    ) -> impl Fn() + Send + Sync {
+        let restarted_rx = std::sync::Mutex::new(restarted_rx);
         move || {
             use zerohead_store::{HelperOutcome, write_update_outcome};
-            std::thread::sleep(std::time::Duration::from_millis(500));
+            let _ = restarted_rx
+                .lock()
+                .unwrap()
+                .recv_timeout(std::time::Duration::from_secs(5));
             let trial = UpdatePhase::Trial {
                 version: "0.2.0".into(),
             };
@@ -1137,12 +1140,11 @@ mod tests {
                 .unwrap();
             };
             phase(&trial, None);
-            std::thread::sleep(std::time::Duration::from_millis(500));
-            *answering.lock().unwrap() = Some("0.2.0".into());
             let done = UpdatePhase::Done {
                 version: "0.2.0".into(),
             };
             phase(&done, Some(("Updated to 0.2.0.", false)));
+            *answering.lock().unwrap() = Some("0.2.0".into());
         }
     }
 
@@ -1153,15 +1155,28 @@ mod tests {
         let file = crate::update_common::file_name("0.2.0");
         fixture.server.behave(
             &format!("releases/0.2.0/{file}"),
-            Behaviour::Slow(std::time::Duration::from_secs(1)),
+            Behaviour::Slow(std::time::Duration::from_millis(150)),
         );
+        let (restarted_tx, restarted_rx) = std::sync::mpsc::sync_channel(1);
         let rt = tokio::runtime::Runtime::new().unwrap();
         let server = serve(
             &fixture,
             &rt,
-            helper_that_succeeds(fixture.home.path().to_owned(), fixture.answering.clone()),
+            helper_that_succeeds(
+                fixture.home.path().to_owned(),
+                fixture.answering.clone(),
+                restarted_rx,
+            ),
         );
-        let (result, said) = fixture.go(Action::Apply, fixture.env(ServiceFacts::Running, true));
+        let mut env = fixture.env(ServiceFacts::Running, true);
+        env.host = Box::new(FakeHost {
+            service: ServiceFacts::Running,
+            serve: true,
+            asked: Rc::default(),
+            answering: fixture.answering.clone(),
+            version_polled: Some(restarted_tx),
+        });
+        let (result, said) = fixture.go(Action::Apply, env);
         result.unwrap();
         assert!(said.contains("0.2.0 is available."), "{said}");
         assert!(
@@ -1440,6 +1455,8 @@ mod tests {
         drop(store);
         let (result, said) = fixture.go(Action::Check, fixture.env(ServiceFacts::None, false));
         result.unwrap();
+        assert!(said.contains("Running: 0.1.4"), "{said}");
+        assert!(said.contains("Latest: 0.1.4"), "{said}");
         assert!(said.contains("Up to date."), "{said}");
         let state = fixture.state();
         assert_eq!(state.mode, Some(UpdateMode::Off), "the mode is kept");
@@ -1480,16 +1497,6 @@ mod tests {
         result.unwrap();
         assert!(said.contains("is not signed by zerohead"), "{said}");
         assert_eq!(fixture.state().skip.as_deref(), Some("0.2.0"));
-    }
-
-    #[test]
-    fn up_to_date_check_names_the_running_and_the_latest_version() {
-        let fixture = Fixture::new(Some(Release::good("0.1.4")));
-        let (result, said) = fixture.go(Action::Check, fixture.env(ServiceFacts::None, false));
-        result.unwrap();
-        assert!(said.contains("Running: 0.1.4"), "{said}");
-        assert!(said.contains("Latest: 0.1.4"), "{said}");
-        assert!(said.contains("Up to date."), "{said}");
     }
 
     #[test]
@@ -1618,12 +1625,17 @@ mod tests {
     #[test]
     fn a_stale_new_or_download_file_beside_the_program_does_not_get_in_the_way() {
         let fixture = Fixture::new(Some(Release::good("0.2.0")));
-        // What a crashed update leaves behind.
+        // What a crashed update leaves behind, plus an older `.zerohead.previous`.
         std::fs::write(fixture.programs.path().join(".zerohead.new"), "half").unwrap();
         std::fs::write(fixture.programs.path().join(".zerohead.download"), "half").unwrap();
+        std::fs::write(fixture.programs.path().join(".zerohead.previous"), "old").unwrap();
         let (result, _) = fixture.go(Action::Apply, fixture.env(ServiceFacts::None, false));
         result.unwrap();
         assert_eq!(fixture.says(&fixture.program()), "zerohead 0.2.0");
+        assert_eq!(
+            fixture.says(&fixture.programs.path().join(".zerohead.previous")),
+            "zerohead 0.1.4"
+        );
         assert_eq!(
             listing(fixture.programs.path()),
             [".zerohead.previous", "zerohead"],

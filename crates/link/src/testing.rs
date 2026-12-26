@@ -386,6 +386,9 @@ struct Inner {
     pause_delete_device_me: Mutex<Option<(oneshot::Sender<()>, oneshot::Receiver<bool>)>>,
     /// Milliseconds a password sign-in or sign-up waits before it answers.
     sign_in_delay_ms: AtomicUsize,
+    /// Completed `POST /api/auth/device/token` polls (including 503s while down).
+    device_token_polls: AtomicUsize,
+    device_token_notify: tokio::sync::Notify,
 }
 
 /// A stand-in Connect service on `127.0.0.1`. Dropping it stops it.
@@ -455,6 +458,8 @@ impl FakeService {
             pause_access_pass: Mutex::new(None),
             pause_delete_device_me: Mutex::new(None),
             sign_in_delay_ms: AtomicUsize::new(0),
+            device_token_polls: AtomicUsize::new(0),
+            device_token_notify: tokio::sync::Notify::new(),
         });
         Self::serve(listener, url, inner)
     }
@@ -555,6 +560,27 @@ impl FakeService {
     /// HTTP requests and socket upgrades received so far.
     pub fn requests(&self) -> usize {
         self.inner.requests.load(Ordering::SeqCst)
+    }
+
+    /// Waits until at least `count` `POST /api/auth/device/token` polls have been answered
+    /// (including 503s while down).
+    pub async fn wait_device_token_polls(&self, count: usize, timeout: Duration) {
+        tokio::time::timeout(timeout, async {
+            loop {
+                let notified = self.inner.device_token_notify.notified();
+                if self.inner.device_token_polls.load(Ordering::SeqCst) >= count {
+                    return;
+                }
+                notified.await;
+            }
+        })
+        .await
+        .unwrap_or_else(|_| {
+            panic!(
+                "timed out waiting for {count} device token polls (saw {})",
+                self.inner.device_token_polls.load(Ordering::SeqCst)
+            )
+        });
     }
 
     /// Account sessions signed out with `POST /api/auth/sign-out`.
@@ -1169,11 +1195,18 @@ fn error(status: StatusCode, code: &str) -> Response {
 }
 
 async fn count(State(inner): State<Arc<Inner>>, request: Request, next: Next) -> Response {
+    let is_device_token = request.uri().path() == "/api/auth/device/token";
     inner.requests.fetch_add(1, Ordering::SeqCst);
-    if inner.down.load(Ordering::SeqCst) {
-        return error(StatusCode::SERVICE_UNAVAILABLE, "internal_error");
+    let response = if inner.down.load(Ordering::SeqCst) {
+        error(StatusCode::SERVICE_UNAVAILABLE, "internal_error")
+    } else {
+        next.run(request).await
+    };
+    if is_device_token {
+        inner.device_token_polls.fetch_add(1, Ordering::SeqCst);
+        inner.device_token_notify.notify_waiters();
     }
-    next.run(request).await
+    response
 }
 
 async fn device_code(State(inner): State<Arc<Inner>>) -> Json<Value> {

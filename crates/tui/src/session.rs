@@ -445,6 +445,17 @@ mod tests {
             crate::computers::Phase::Connecting(_)
         ));
 
+        // A reconnect of an older switch closes its own socket too.
+        let (late_reconnect, _login, late_events, late_flags) =
+            RpcClient::connect_local(&home, addr).await.unwrap();
+        let probe = late_reconnect.clone();
+        s.on_reconnect(
+            &mut app,
+            epoch,
+            Ok((late_reconnect, late_events, late_flags)),
+        );
+        assert!(!works(&probe).await, "a late reconnect was kept open");
+
         // The answer of this switch is shown.
         let Some(LoopNote::Opened {
             epoch: note_epoch,
@@ -462,20 +473,6 @@ mod tests {
         ));
         assert!(works(&s.client).await);
         assert!(s.events.is_some());
-        server.shutdown().await;
-    }
-
-    #[tokio::test(flavor = "multi_thread")]
-    async fn a_reconnect_of_an_older_switch_closes_its_own_socket() {
-        let (dir, server, mut s, mut app) = session().await;
-        let home = dir.path().join("data");
-        let addr = server.address();
-        let before = s.epoch;
-        s.switch(&mut app, None, &home, addr);
-        let (late, _login, events, flags) = RpcClient::connect_local(&home, addr).await.unwrap();
-        let probe = late.clone();
-        s.on_reconnect(&mut app, before, Ok((late, events, flags)));
-        assert!(!works(&probe).await, "a late reconnect was kept open");
         server.shutdown().await;
     }
 

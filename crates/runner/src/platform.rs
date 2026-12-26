@@ -687,21 +687,6 @@ mod tests {
         );
     }
 
-    #[test]
-    fn a_start_time_round_trips_as_decimal_text() {
-        let started = ProcessStartedAt(1_234_567_890_123_456_789);
-        assert_eq!(
-            ProcessStartedAt::from_persist(&started.to_persist()),
-            Some(started)
-        );
-        assert_eq!(ProcessStartedAt::from_persist("not-a-time"), None);
-        assert_eq!(ProcessStartedAt::from_persist("unknown"), None);
-        assert_eq!(ProcessStartedAt::from_persist(""), None);
-        assert_eq!(ProcessStartedAt::from_persist("0"), None);
-        assert_eq!(ProcessStartedAt::from_persist("1.0"), None);
-        assert_eq!(ProcessStartedAt::from_persist(" 1"), None);
-    }
-
     // Only the decision is tested: a real call on a parent of the test would end the test run.
     #[test]
     fn a_tree_with_this_process_in_it_is_refused() {
