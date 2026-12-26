@@ -107,9 +107,10 @@ zerohead is a single Rust server with an embedded web app and terminal UI (\`zer
 - [Slash commands](${site}/docs/using-zerohead/slash-commands): Inline \`/\` autocomplete for zerohead control commands, Personal and Company Skills, and zero-token discovered harness commands with per-surface safety rules.
 - [Inbox and reporting up](${site}/docs/using-zerohead/inbox): Single read/unread, decision-only Inbox for questions, decisions, approvals, reviews, and manager escalations.
 - [Agents on their own](${site}/docs/using-zerohead/agents-on-their-own): Run independent agents outside the team with isolated private memory.
-- [Personal Assistants](${site}/docs/using-zerohead/assistants): Direct 1-on-1 chat with independent agents, private memory, and one-click promotion to tracked tasks.
-- [Standalone Chat](${site}/docs/using-zerohead/chat): Install-owned continuous 1-on-1 AI chat (\`/chat\`) that works with zero companies and optional read-only company context.
-- [Media attachments](${site}/docs/using-zerohead/media-attachments): Inline images (PNG/JPEG/WebP/GIF up to 10 MiB), videos (MP4/WebM/MOV up to 50 MiB), and rich links across tasks, Personal Assistants, and Standalone Chat.
+- [Chats](${site}/docs/using-zerohead/chats): One lasting chat with each agent, threads for separate subjects, and what a bot remembers.
+- [Personal Assistants](${site}/docs/using-zerohead/assistants): Where Assistants went in the app, and how to use them in the terminal UI.
+- [Old chats](${site}/docs/using-zerohead/chat): Read or delete earlier conversations and continue one with a bot.
+- [Media attachments](${site}/docs/using-zerohead/media-attachments): Inline images (PNG/JPEG/WebP/GIF up to 10 MiB), videos (MP4/WebM/MOV up to 50 MiB), and rich links across tasks, chats with bots and old chats.
 - [Voice dictation](${site}/docs/using-zerohead/voice-dictation): App-wide voice dictation across web composers (company and zero-company modes, locally or over Connect), local \`whisper-cli\` checks and managed installs, and OpenAI-compatible HTTPS API mode.
 - [Managed browser](${site}/docs/using-zerohead/managed-browser): Isolated per-company local Chromium browsing with SSRF and domain guardrails, write approvals, governed browser tools, and remote Human Takeover over Connect.
 - [Templates and Export](${site}/docs/using-zerohead/templates): Start from built-in company templates and export/import portable secret-stripped bundles paused-first.

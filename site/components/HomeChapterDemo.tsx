@@ -276,7 +276,7 @@ function LocalDemo() {
           type="button"
           aria-pressed={localTab === 'chat'}
           onClick={() => setLocalTab('chat')}
-        >{' '}Standalone Chat{' '}</button>
+        >{' '}Chats{' '}</button>
         <button
           className={localTab === 'phone' ? 'demo-tab demo-tab-active' : 'demo-tab'}
           type="button"
@@ -334,14 +334,14 @@ function LocalDemo() {
         </div>
       ) : localTab === 'chat' ? (
         <div className="demo-body">
-          <p className="demo-meta demo-chat-meta">Direct 1-on-1 chat · Zero companies required · Optional read-only context: Fieldnotes</p>
+          <p className="demo-meta demo-chat-meta">Fieldnotes · Chat with Nadia</p>
           <div className="demo-chat-stack">
             <div className="demo-chat-user">
               <span className="demo-chat-who">You</span>
               <p>Summarize webhook retry progress since Monday</p>
             </div>
             <div className="demo-chat-reply">
-              <span className="demo-chat-who">Standalone Chat</span>
+              <span className="demo-chat-who">Nadia</span>
               <p>
                 {' '}Devon implemented exponential backoff on{' '}<code>zh/49-webhook-retries</code>{' '}(14 of 16 integration tests passing). Sora is drafting the retry-policy form and migration guide on{' '}<code>#50</code>, while Mira is waiting on your 7- vs 30-day payload retention call.{' '}
               </p>

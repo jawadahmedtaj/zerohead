@@ -19,7 +19,7 @@ const shots = process.argv[2] && resolve(process.argv[2])
 if (shots) await mkdir(shots, { recursive: true })
 
 const pagesOfBuild = report.paths
-assert.equal(pagesOfBuild.length, 56)
+assert.equal(pagesOfBuild.length, 57)
 const { policy, buildId, rules, longest } = await run(output, true, exportedRoutes(pagesOfBuild))
 assert.equal(buildId, report.buildId)
 assert.equal(rules, report.csp.rules)
@@ -642,7 +642,7 @@ async function checkDemos() {
     ]],
     ['#local', [
       ['zerohead tui', '[a] Approve [r] Reject'],
-      ['Standalone Chat', 'Zero companies required'],
+      ['Chats', 'Chat with Nadia'],
       ['Phone Connect', 'End-to-end encrypted'],
       ['Approve & send', 'Approved from phone — sent via Gmail.'],
       ['Reset', 'Send reply to acme-ops@customer.example'],

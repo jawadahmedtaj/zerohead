@@ -7,6 +7,32 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.32.0] - 2026-12-26
+
+### Added
+
+- **Workspace and Chats:** The switch at the top changes between giving agents tasks and talking to them. Both show the same company.
+- **Work a bot starts:** Ask for something long or for several things at once, and a bot starts threads and work for it, then brings the results together. You can stop, retry or bring over each of them.
+- **Bots that ask each other:** An agent can ask another agent for work and get the result back. You choose who may ask whom, and an outside action in such work always waits for your approval with its exact text.
+- **Sign in to an app:** Connect Linear, ClickUp, Notion and Granola with a button and a sign-in in the browser. Other apps come through Composio.
+- **More in every chat:** Choose a tool and model for one chat, use **Answer only**, watch the answer as it is written, turn a message into a task, and delete the messages of a chat.
+- **A bot's files in the Inbox:** When a file of an agent changed outside zerohead, the question is in your Inbox too.
+
+### Changed
+
+- **Chat is now part of Chats:** Your old chats stay readable under **Old chats**, and you can go on from one in a thread with an agent.
+
+### Fixed
+
+- **Graph on a phone:** The filters stay on the screen, and **Reset** shows the first view again.
+- A double click on **Confirm approval** sends one answer.
+- No agent starts any more while zerohead is shutting down.
+- zerohead can start again right after it stops, also while another program is just starting.
+- A usage limit you clear in **Spending** stays cleared.
+- `/stop` in a chat or task also stops a run that is just starting.
+- Work that was ended while it was starting no longer shows as running and holds up the next reply.
+- **Voice on Windows:** Cancel ends a model download at once, also when the download has stalled.
+
 ## [0.31.0] - 2026-12-25
 
 ### Added
