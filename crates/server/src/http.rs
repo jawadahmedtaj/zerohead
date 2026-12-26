@@ -103,6 +103,13 @@ static EMBEDDED: Option<&[(&str, &[u8])]> = Some(embedded::FILES);
 #[cfg(not(feature = "embedded-web"))]
 static EMBEDDED: Option<&[(&str, &[u8])]> = None;
 
+/// A path of a built file. Its name changes with each build, so an open tab can ask for one that an
+/// update took away. That is a 404, never `index.html`, which a browser or a service worker could
+/// take for the script.
+fn names_built_file(uri: &Uri) -> bool {
+    uri.path().starts_with("/assets/")
+}
+
 /// Serves the built web app for every other path, with `index.html` for paths that are not
 /// files so the app's own routes (such as `/pair`) work. `web_dir` is a folder that holds the
 /// app; `None` is the app inside the program. Without either, a placeholder.
@@ -142,6 +149,9 @@ fn serve_embedded(files: &'static [(&'static str, &'static [u8])], uri: &Uri) ->
     } else {
         find(&parts.join("/"))
     };
+    if file.is_none() && names_built_file(uri) {
+        return StatusCode::NOT_FOUND.into_response();
+    }
     let Some((name, bytes)) = file.or_else(|| find("index.html")) else {
         return StatusCode::NOT_FOUND.into_response();
     };
@@ -173,6 +183,7 @@ async fn serve_web_file(web_dir: &Path, uri: Uri) -> Response {
     let resolved = match canonical {
         Ok(path) if path.starts_with(&root) && path.is_file() && !names_folder => path,
         Ok(path) if !path.starts_with(&root) => return StatusCode::NOT_FOUND.into_response(),
+        _ if names_built_file(&uri) => return StatusCode::NOT_FOUND.into_response(),
         Ok(_) => {
             relative = Path::new("index.html").to_path_buf();
             target = web_dir.join(relative);
@@ -332,6 +343,8 @@ mod tests {
             font.headers()[axum::http::header::CONTENT_TYPE],
             "font/woff2"
         );
+        let gone = super::serve_embedded(FILES, &"/assets/missing-123.js".parse().unwrap());
+        assert_eq!(gone.status(), axum::http::StatusCode::NOT_FOUND);
         let route = super::serve_embedded(FILES, &"/pair".parse().unwrap());
         let route = route.into_body().collect().await.unwrap().to_bytes();
         assert_eq!(&route[..], b"<h1>the app</h1>", "app routes get index.html");

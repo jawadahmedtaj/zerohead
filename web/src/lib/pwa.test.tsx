@@ -8,7 +8,7 @@ import type { Company } from "../api/types";
 import { ZeroheadClient } from "../api/ws";
 import { AppShell } from "../components/AppShell";
 import { FakeWebSocket } from "../test/fakeSocket";
-import { registerServiceWorker, resetPwaUpdateState } from "./pwa";
+import { getPwaUpdateState, registerServiceWorker, resetPwaUpdateState } from "./pwa";
 
 const SAMPLE_COMPANIES: Company[] = [
   { id: "c1", name: "Acme", created_at: 1, updated_at: 1 },
@@ -122,6 +122,9 @@ describe("PWA update lifecycle and theme-color consistency (M11)", () => {
       expect(swContainer.register).toHaveBeenCalledWith("/sw.js", { scope: "/" });
     });
 
+    // The owner is using the page, so it asks before it loads again.
+    await user.keyboard("a");
+
     // Simulate a new service worker installing and becoming waiting
     const nextWorker = new FakeServiceWorker("installing");
     registration.installing = nextWorker;
@@ -169,6 +172,63 @@ describe("PWA update lifecycle and theme-color consistency (M11)", () => {
     expect(reloadSpy).toHaveBeenCalledTimes(1);
 
     cleanup();
+  });
+
+  describe("a new worker that waits when the page opens", () => {
+    const script = document.createElement("script");
+    script.type = "module";
+    script.setAttribute("src", "/assets/index-running.js");
+
+    async function open(served: string) {
+      window.sessionStorage.clear();
+      document.head.append(script);
+      vi.stubGlobal("fetch", vi.fn(async () => new Response(`<script src="${served}"></script>`)));
+      const swContainer = new FakeServiceWorkerContainer();
+      const registration = new FakeRegistration();
+      const waiting = new FakeServiceWorker("installed");
+      registration.waiting = waiting;
+      Object.assign(swContainer, { controller: new FakeServiceWorker("activated") });
+      swContainer.register.mockResolvedValue(registration);
+      Object.defineProperty(navigator, "serviceWorker", { configurable: true, value: swContainer });
+      const reload = vi.fn();
+      const cleanup = registerServiceWorker({ force: true, reload });
+      return { swContainer, waiting, reload, cleanup };
+    }
+    afterEach(() => {
+      script.remove();
+      vi.unstubAllGlobals();
+    });
+
+    it("is taken by itself after a plain reload, and does not ask again", async () => {
+      const { swContainer, waiting, reload, cleanup } = await open("/assets/index-new.js");
+      await waitFor(() => expect(waiting.postMessage).toHaveBeenCalledWith({ type: "SKIP_WAITING" }));
+      swContainer.dispatch("controllerchange");
+      expect(reload).toHaveBeenCalledTimes(1);
+      expect(getPwaUpdateState().needRefresh).toBe(false);
+      cleanup();
+    });
+
+    it("is taken without a reload when the page is already the newest", async () => {
+      const { swContainer, waiting, reload, cleanup } = await open("/assets/index-running.js");
+      await waitFor(() => expect(waiting.postMessage).toHaveBeenCalled());
+      swContainer.dispatch("controllerchange");
+      await new Promise((done) => setTimeout(done));
+      expect(reload).not.toHaveBeenCalled();
+      expect(getPwaUpdateState().needRefresh).toBe(false);
+      cleanup();
+    });
+
+    it("only offers a reload when another tab took it", async () => {
+      const { swContainer, waiting, reload, cleanup } = await open("/assets/index-new.js");
+      window.dispatchEvent(new Event("pointerdown"));
+      await waitFor(() => expect(getPwaUpdateState().needRefresh).toBe(true));
+      expect(waiting.postMessage).not.toHaveBeenCalled();
+      swContainer.dispatch("controllerchange");
+      await new Promise((done) => setTimeout(done));
+      expect(reload).not.toHaveBeenCalled();
+      expect(getPwaUpdateState().needRefresh).toBe(true);
+      cleanup();
+    });
   });
 
   it("keeps index.html light/dark theme-color metas, the design tokens' page colours, and manifest theme_color aligned", async () => {

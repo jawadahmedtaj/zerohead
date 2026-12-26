@@ -4,6 +4,7 @@ import { useCompanies } from "./api/hooks";
 import { useApi } from "./api/provider";
 import { hasBotChats, hasChatParity, hasCompanyFreeSettings, hasPersonalSkills, hasStandaloneChat } from "./api/serverInfo";
 import { AppShell } from "./components/AppShell";
+import { RouteError } from "./components/RouteError";
 import { RemoteProblemView } from "./components/RemoteProblemView";
 import { Button, ErrorState, LoadingState } from "./components/ui";
 import { chatPath } from "./lib/botChats/address";
@@ -433,15 +434,22 @@ function AuthGate() {
   return <AuthenticatedShell key={activeRemoteId ?? "local"} opened={opened} />;
 }
 
+/** Each screen fails on its own, so the shell around it stays. */
+function withRouteError(routes: RouteObject[]): RouteObject[] {
+  return routes.map((route) => ({ ...route, errorElement: <RouteError /> }));
+}
+
 export const appRoutes: RouteObject[] = [
   {
+    errorElement: <RouteError />,
     path: "/pair",
     element: __ZEROHEAD_HOSTED__ ? <Navigate to="/" replace /> : <PairPage />,
   },
   {
     path: "/",
     element: <AuthGate />,
-    children: [
+    errorElement: <RouteError />,
+    children: withRouteError([
       {
         index: true,
         element: (
@@ -723,6 +731,6 @@ export const appRoutes: RouteObject[] = [
         ],
       },
       { path: "*", element: <Navigate to="/" replace /> },
-    ],
+    ]),
   },
 ];

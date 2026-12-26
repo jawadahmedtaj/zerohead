@@ -446,8 +446,8 @@ for (const vp of VIEWPORTS) {
 
       // 11b. Exercise the live PWA update prompt in Chromium (M11):
       // Reload once so the active SW controls the page, mutate the real served sw.js
-      // on disk, call registration.update(), assert the update banner appears, click
-      // Reload, and verify SKIP_WAITING -> controllerchange reloads cleanly.
+      // on disk, call registration.update(), assert the update banner appears on a page in
+      // use, that a plain reload takes the update, and that the Reload button does too.
       await page.reload();
       await expect(
         page.getByRole("heading", { name: "Settings", exact: true }),
@@ -457,13 +457,45 @@ for (const vp of VIEWPORTS) {
       );
       expect(isControlled).toBe(true);
 
-      const swPath = path.join(server.webDir, "sw.js");
-      fs.appendFileSync(swPath, "\n// e2e-pwa-update-check\n");
+      const webDir = server.webDir;
+      const release = async (name: string) => {
+        // As a real build does: every script gets a new name, and the old ones are gone.
+        const assets = path.join(webDir, "assets");
+        const scripts = fs.readdirSync(assets).filter((file) => file.endsWith(".js"));
+        const names = new RegExp(scripts.map((file) => file.slice(0, -3)).join("|"), "g");
+        const files = ["index.html", "sw.js", ...scripts.map((file) => path.join("assets", file))];
+        for (const file of files) {
+          const text = fs.readFileSync(path.join(webDir, file), "utf8");
+          fs.writeFileSync(path.join(webDir, file), text.replace(names, `$&${name}`));
+        }
+        for (const file of scripts) {
+          fs.renameSync(path.join(assets, file), path.join(assets, `${file.slice(0, -3)}${name}.js`));
+        }
+        const swPath = path.join(webDir, "sw.js");
+        const sw = fs.readFileSync(swPath, "utf8");
+        const revision = /(\{url:"index\.html",revision:")[^"]+/;
+        expect(sw).toMatch(revision);
+        fs.writeFileSync(swPath, sw.replace(revision, `$1${name}`));
+        await page.keyboard.press("Shift");
+        await page.evaluate(async () => {
+          const reg = await navigator.serviceWorker.ready;
+          await reg.update();
+        });
+      };
+      const entry = () => page.locator('script[type="module"]').first().getAttribute("src");
 
-      await page.evaluate(async () => {
+      await release("plainreload");
+      await expect(page.getByText("A new version of zerohead is ready.")).toBeVisible({ timeout: 15_000 });
+      await page.reload();
+      await expect.poll(() => entry().catch(() => null)).toMatch(/plainreload\.js$/);
+      await expect.poll(() => page.evaluate(async () => {
         const reg = await navigator.serviceWorker.ready;
-        await reg.update();
-      });
+        return Boolean(reg.waiting ?? reg.installing);
+      }).catch(() => true)).toBe(false);
+      await expect(page.getByRole("heading", { name: "Settings", exact: true })).toBeVisible();
+      await expect(page.getByText("A new version of zerohead is ready.")).toBeHidden();
+
+      await release("button");
 
       await expect(
         page.getByText("A new version of zerohead is ready."),
