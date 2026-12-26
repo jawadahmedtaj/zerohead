@@ -1,11 +1,29 @@
 ---
 title: Changelog
-description: Shipped releases of zerohead through v0.32.0, including updates to the local server, web app, terminal UI, adapters, and safety controls.
+description: Shipped releases of zerohead through v0.33.0, including updates to the local server, web app, terminal UI, adapters, and safety controls.
 seo:
   title: Changelog · zerohead
 ---
 
 Every shipped release of zerohead is signed and published at zerohead.app. By default, zerohead checks once a day for a newer release and installs it between runs without cutting active work short. Read [Updates](/docs/using-zerohead/updates) to switch to notify-only or turn checks off, or follow the [Install guide](/docs/get-started/install) to install the latest release.
+
+## 0.33.0 — 2026-12-26
+
+### Added
+
+- **Bots with a character:** Every agent is now a small fuzzy character with its own shape and colour, on every screen. It acts out what it does: it reads, searches, writes and types, waves when it needs you, jumps when it is done, and sleeps when it is paused.
+- **Look and voice for each bot:** Choose how a bot looks, its tone, how long its answers are, and add your own words, such as "Call me boss". The bots you have keep talking as they do now until you change them.
+- **New thread from the list:** Point at a bot and select **+** to start a thread with it.
+- **A side panel you can widen:** Drag its left edge. zerohead remembers the width, and a double-click resets it.
+
+### Changed
+
+- **A shorter side panel in Chats:** It shows what needs you, current and planned work, threads and the newest results. Finished work, files, routines and settings open when you select them.
+
+### Fixed
+
+- Message previews in the list of bots no longer show formatting marks such as `**`.
+- In menus, the highlight fills the whole row.
 
 ## 0.32.0 — 2026-12-26
 
