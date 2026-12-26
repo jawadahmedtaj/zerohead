@@ -75,7 +75,7 @@ for (const size of SIZES) {
       await agent("Cy", bo);
       await rpc(page, "tasks.create", { company_id, title: "Write the pricing page", assignee_agent_id: bo });
 
-      const sideAgents = page.locator(size.isPhone ? ".strip-agents" : ".side .agents");
+      const sideAgents = page.locator(".side .agents");
       const openBo = async () => {
         await openSection(page, size.isPhone, "Agents");
         await main(page).getByRole("list", { name: "Your team" }).getByRole("link", { name: /^Bo/ }).click();
@@ -102,7 +102,9 @@ for (const size of SIZES) {
       const banner = main(page).getByRole("status", { name: "Archived" });
       await expect(banner).toContainText("Deleted for good on");
       await expect(main(page).getByRole("button", { name: "Run now" })).toHaveCount(0);
-      await expect(sideAgents).not.toContainText("Bo");
+      // On a phone the agents are at the top of Home and nowhere else.
+      if (size.isPhone) await expect(page.locator(".strip-agents")).toHaveCount(0);
+      else await expect(sideAgents).not.toContainText("Bo");
       await shoot(page, size, "agent-archived");
 
       const { tasks } = await rpc<{ tasks: { title: string; assignee_agent_id: string | null }[] }>(
@@ -127,7 +129,7 @@ for (const size of SIZES) {
       await main(page).getByRole("button", { name: "Restore" }).click();
       await expect(main(page).getByRole("status", { name: "Archived" })).toHaveCount(0);
       await expect(main(page).getByRole("button", { name: "Resume" })).toBeVisible();
-      await expect(sideAgents).toContainText("Bo");
+      if (!size.isPhone) await expect(sideAgents).toContainText("Bo");
       const { runs } = await rpc<{ runs: unknown[] }>(page, "runs.list", { company_id });
       expect(runs).toHaveLength(0);
 
