@@ -66,9 +66,9 @@
   }
 
   # Downloads $Url to $OutFile, over TLS 1.2: PowerShell 7.0 has no TLS 1.3 setting and Windows 10
-  # cannot make a TLS 1.3 connection.
+  # cannot make a TLS 1.3 connection. It says it is the installer, so that the site can count installs.
   function Get-Download([string]$Url, [string]$OutFile) {
-    $options = @{ Uri = $Url; OutFile = $OutFile; UseBasicParsing = $true }
+    $options = @{ Uri = $Url; OutFile = $OutFile; UseBasicParsing = $true; UserAgent = 'zerohead-install' }
     if ($PSVersionTable.PSVersion.Major -ge 7) { $options.SslProtocol = 'Tls12' }
     try { Invoke-WebRequest @options } catch { throw "Could not download $Url." }
   }

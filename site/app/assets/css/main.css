@@ -2117,7 +2117,6 @@ svg.i {
   padding-top: 56px;
   padding-bottom: 88px;
 }
-.stats-page .lede code,
 .stats-note code {
   font: 13.5px var(--font-code);
   color: var(--text-secondary);
@@ -2131,8 +2130,37 @@ svg.i {
   color: var(--text-muted);
   font-size: 15px;
 }
-.stats-summary {
+.stats-filters {
   margin-top: 34px;
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+}
+.stats-filters label {
+  display: grid;
+  gap: 6px;
+  font-size: 13px;
+  color: var(--text-muted);
+}
+.stats-filters select {
+  width: 100%;
+  min-height: 44px;
+  padding: 0 10px;
+  border: 1px solid var(--line);
+  border-radius: var(--rounded-card);
+  background: var(--side);
+  color: var(--text);
+  font-size: 16px;
+}
+.stats-clear {
+  min-height: 44px;
+  margin-top: 4px;
+  font-size: 14.5px;
+  color: var(--text-secondary);
+  text-decoration: underline;
+}
+.stats-summary {
+  margin-top: 20px;
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: 12px;
@@ -2459,6 +2487,9 @@ svg.i {
   }
   .stats-summary {
     grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .stats-filters {
+    grid-template-columns: minmax(0, 1fr);
   }
 }
 @media (prefers-reduced-motion: reduce) {

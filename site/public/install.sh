@@ -205,7 +205,8 @@ remove_update_leftovers() {
   rm -f "$install_dir/.zerohead.previous" "$install_dir/.zerohead.new" "$install_dir/.zerohead.download"
 }
 
-# Downloads $1 to $2. From an https address, only over https, redirects included.
+# Downloads $1 to $2. From an https address, only over https, redirects included. It says it is the
+# installer, so that the site can count installs.
 fetch() {
   case "$1" in
     https://*) secure=yes ;;
@@ -213,15 +214,15 @@ fetch() {
   esac
   if command -v curl >/dev/null 2>&1; then
     if [ "$secure" = yes ]; then
-      curl --proto '=https' --proto-redir '=https' --tlsv1.2 -fsSL -o "$2" "$1" </dev/null || fail "Could not download $1."
+      curl --proto '=https' --proto-redir '=https' --tlsv1.2 -A zerohead-install -fsSL -o "$2" "$1" </dev/null || fail "Could not download $1."
     else
-      curl -fsSL -o "$2" "$1" </dev/null || fail "Could not download $1."
+      curl -A zerohead-install -fsSL -o "$2" "$1" </dev/null || fail "Could not download $1."
     fi
   elif wget --version 2>/dev/null | grep -q 'GNU Wget'; then
     if [ "$secure" = yes ]; then
-      wget -q --tries=3 --https-only -O "$2" "$1" </dev/null || fail "Could not download $1."
+      wget -q -U zerohead-install --tries=3 --https-only -O "$2" "$1" </dev/null || fail "Could not download $1."
     else
-      wget -q --tries=3 -O "$2" "$1" </dev/null || fail "Could not download $1."
+      wget -q -U zerohead-install --tries=3 -O "$2" "$1" </dev/null || fail "Could not download $1."
     fi
   else
     fail "Installing zerohead needs curl or GNU wget."

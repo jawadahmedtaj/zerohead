@@ -45,7 +45,7 @@ try {
           else await response.body?.cancel()
         }
         if (env.NUXT_PUBLIC_SITE_URL) {
-          for (const path of ['/', '/docs/get-started/install', '/stats', '/privacy', '/use-cases', '/compare']) {
+          for (const path of ['/', '/docs/get-started/install', '/privacy', '/use-cases', '/compare']) {
             const html = await fetch(url + path).then(response => response.text())
             assert.ok(html.includes(`rel="canonical" href="${canonical}${path}"`), path)
             assert.ok(html.includes(`property="og:url" content="${canonical}${path}"`), path)

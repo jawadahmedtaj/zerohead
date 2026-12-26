@@ -1,7 +1,6 @@
 import type { Metadata } from 'next'
 import { content, installPath, type Page } from './content/load'
 
-export const statsDescription = 'Aggregate download counts for zerohead releases by platform, country, and version.'
 export const imageAlt = 'zerohead: run a company of AI agents on your own computer.'
 
 export function metadataFor(path: string, title: string, description: string): Metadata {

@@ -5,11 +5,14 @@
 //       releases/<version>/<file>   never changes, cached for a year
 //       latest/<platform>           names the latest release, cached for 5 minutes (linux-x86_64,
 //                                   macos-aarch64, windows-x86_64; the archive is a .zip on Windows)
-//   - https://zerohead.app/api/stats from the D1 database zerohead-site-stats (STATS_DB),
-//     returning aggregate download counts (no IPs, user IDs, or cookies).
+//   - https://zerohead.app/api/downloads: the total number of downloads, public.
+//   - https://zerohead.app/api/stats: the daily counts by version, platform and country, for the
+//     owner. Cloudflare Access asks for a sign-in on /stats and /api/stats, and this Worker checks
+//     Access's signed token again, so nothing is answered without it.
+// Both read the D1 database zerohead-site-stats (STATS_DB), which has no IPs, user IDs or cookies.
 //
-// Only /download/* and /api/stats are routed to this Worker (assets.run_worker_first in
-// wrangler.jsonc); anything else that reaches it is passed to the static files.
+// Only these addresses are routed to this Worker (assets.run_worker_first in wrangler.jsonc);
+// anything else that reaches it is passed to the static files.
 // Only GET and HEAD; a single range is honoured on /download/*.
 
 const YEAR = 'public, max-age=31536000, immutable'
@@ -19,6 +22,7 @@ const ARCHIVE_KEY = /^releases\/([^/]+)\/zerohead-\1-([a-z0-9_-]+)\.(?:tar\.gz|z
 export default {
   async fetch(request, env, ctx) {
     const url = new URL(request.url)
+    if (url.pathname === '/api/downloads') return handleTotal(request, env)
     if (url.pathname === '/api/stats') return handleStats(request, env)
     if (!url.pathname.startsWith('/download/')) return env.ASSETS.fetch(request)
     if (request.method !== 'GET' && request.method !== 'HEAD') {
@@ -66,7 +70,8 @@ export default {
     headers.set('content-length', String(length))
 
     // Count full binary downloads (or a ranged request starting at byte 0), ignoring HEAD,
-    // checksums, signatures, update checks, mid-file resume chunks, and CI/live probes.
+    // checksums, signatures, update checks, mid-file resume chunks, and everything that is not
+    // an installer, zerohead's updater or a person's browser (classifyKind).
     if (
       env.STATS_DB &&
       request.method === 'GET' &&
@@ -74,10 +79,11 @@ export default {
       !request.headers.has('x-zerohead-check')
     ) {
       const parsed = parseArchiveKey(key)
-      if (parsed) {
+      const kind = classifyKind(request.headers.get('user-agent'))
+      if (parsed && kind) {
         const entry = {
           day: new Date().toISOString().slice(0, 10),
-          kind: classifyKind(request.headers.get('user-agent')),
+          kind,
           version: parsed.version,
           platform: parsed.platform,
           country: normalizeCountry(request.cf?.country)
@@ -97,8 +103,14 @@ export function parseArchiveKey(key) {
   return { version: m[1], platform: m[2] }
 }
 
-function classifyKind(userAgent) {
-  return (userAgent || '').toLowerCase().startsWith('zerohead') ? 'update' : 'install'
+// install.sh and install.ps1 send "zerohead-install", the updater "zerohead". A plain curl or
+// script is a release check or a crawler, so it counts as nothing.
+export function classifyKind(userAgent) {
+  const agent = (userAgent || '').toLowerCase()
+  if (agent.startsWith('zerohead-install')) return 'install'
+  if (/^zerohead(?:\/|$)/.test(agent)) return 'update'
+  if (agent.startsWith('mozilla/') && !/bot|crawl|spider|chatgpt|externalhit|preview|headless|powershell/.test(agent)) return 'direct'
+  return null
 }
 
 function normalizeCountry(raw) {
@@ -119,138 +131,65 @@ async function recordDownload(db, { day, kind, version, platform, country }) {
     .run()
 }
 
-function emptyStats() {
-  return {
-    total: 0,
-    installs: 0,
-    updates: 0,
-    countries: 0,
-    by_platform: [],
-    by_country: [],
-    by_version: [],
-    daily: []
+async function handleTotal(request, env) {
+  const headOnly = request.method === 'HEAD'
+  if (request.method !== 'GET' && !headOnly) return text(405, 'Only GET and HEAD.\n', { allow: 'GET, HEAD' })
+  try {
+    const row = await env.STATS_DB.prepare('SELECT COALESCE(SUM(count), 0) AS total FROM download_daily').first()
+    return jsonResponse({ total: Number(row?.total) || 0 }, headOnly, SHORT)
+  } catch {
+    // An unmigrated local database or a passing fault of D1: the site shows no number.
+    return jsonResponse({ total: 0 }, headOnly, 'no-store')
   }
 }
 
 async function handleStats(request, env) {
-  if (request.method !== 'GET' && request.method !== 'HEAD') {
-    return text(405, 'Only GET and HEAD.\n', { allow: 'GET, HEAD' })
-  }
-  if (!env.STATS_DB) {
-    return jsonResponse(emptyStats(), request.method === 'HEAD', 'no-store')
-  }
+  const headOnly = request.method === 'HEAD'
+  if (request.method !== 'GET' && !headOnly) return text(405, 'Only GET and HEAD.\n', { allow: 'GET, HEAD' })
+  if (!await signedIn(request, env)) return text(403, 'Sign in to see this.\n')
   try {
-    const [totalsRes, platformRes, countryRes, versionRes, dailyRes] = await env.STATS_DB.batch([
-      env.STATS_DB.prepare(
-        `SELECT kind, COALESCE(SUM(count), 0) AS total
-         FROM download_daily
-         GROUP BY kind`
-      ),
-      env.STATS_DB.prepare(
-        `SELECT platform,
-                COALESCE(SUM(count), 0) AS total,
-                COALESCE(SUM(CASE WHEN kind = 'install' THEN count ELSE 0 END), 0) AS installs,
-                COALESCE(SUM(CASE WHEN kind = 'update' THEN count ELSE 0 END), 0) AS updates
-         FROM download_daily
-         GROUP BY platform
-         ORDER BY total DESC, platform ASC`
-      ),
-      env.STATS_DB.prepare(
-        `SELECT country,
-                COALESCE(SUM(count), 0) AS total,
-                COALESCE(SUM(CASE WHEN kind = 'install' THEN count ELSE 0 END), 0) AS installs,
-                COALESCE(SUM(CASE WHEN kind = 'update' THEN count ELSE 0 END), 0) AS updates
-         FROM download_daily
-         GROUP BY country
-         ORDER BY total DESC, country ASC
-         LIMIT 50`
-      ),
-      env.STATS_DB.prepare(
-        `SELECT version,
-                COALESCE(SUM(count), 0) AS total,
-                COALESCE(SUM(CASE WHEN kind = 'install' THEN count ELSE 0 END), 0) AS installs,
-                COALESCE(SUM(CASE WHEN kind = 'update' THEN count ELSE 0 END), 0) AS updates
-         FROM download_daily
-         GROUP BY version`
-      ),
-      env.STATS_DB.prepare(
-        `SELECT day,
-                COALESCE(SUM(count), 0) AS total,
-                COALESCE(SUM(CASE WHEN kind = 'install' THEN count ELSE 0 END), 0) AS installs,
-                COALESCE(SUM(CASE WHEN kind = 'update' THEN count ELSE 0 END), 0) AS updates
-         FROM download_daily
-         GROUP BY day
-         ORDER BY day DESC
-         LIMIT 30`
-      )
-    ])
-
-    let installs = 0
-    let updates = 0
-    for (const row of totalsRes.results ?? []) {
-      if (row.kind === 'install') installs = Number(row.total) || 0
-      else if (row.kind === 'update') updates = Number(row.total) || 0
-    }
-    const by_platform = (platformRes.results ?? []).map(r => ({
-      platform: String(r.platform),
-      total: Number(r.total) || 0,
-      installs: Number(r.installs) || 0,
-      updates: Number(r.updates) || 0
-    }))
-    const by_country = (countryRes.results ?? []).map(r => ({
-      country: String(r.country),
-      total: Number(r.total) || 0,
-      installs: Number(r.installs) || 0,
-      updates: Number(r.updates) || 0
-    }))
-    const by_version = (versionRes.results ?? [])
-      .map(r => ({
-        version: String(r.version),
-        total: Number(r.total) || 0,
-        installs: Number(r.installs) || 0,
-        updates: Number(r.updates) || 0
-      }))
-      .sort((a, b) => compareSemverDesc(a.version, b.version))
-    const daily = (dailyRes.results ?? [])
-      .map(r => ({
-        day: String(r.day),
-        total: Number(r.total) || 0,
-        installs: Number(r.installs) || 0,
-        updates: Number(r.updates) || 0
-      }))
-      .reverse()
-
-    const knownCountries = by_country.filter(c => c.country !== 'XX').length
-    return jsonResponse(
-      {
-        total: installs + updates,
-        installs,
-        updates,
-        countries: knownCountries,
-        by_platform,
-        by_country,
-        by_version,
-        daily
-      },
-      request.method === 'HEAD',
-      SHORT
-    )
+    const { results } = await env.STATS_DB.prepare(
+      'SELECT day, kind, version, platform, country, count FROM download_daily ORDER BY day'
+    ).all()
+    return jsonResponse({ rows: results }, headOnly, 'private, no-store')
   } catch {
-    // Unmigrated local database or transient D1 fault: return empty stats so the site never breaks.
-    return jsonResponse(emptyStats(), request.method === 'HEAD', 'no-store')
+    return text(502, 'The counts cannot be read right now. Try again later.\n')
   }
 }
 
-function compareSemverDesc(a, b) {
-  const pa = a.split('.').map(n => Number.parseInt(n, 10))
-  const pb = b.split('.').map(n => Number.parseInt(n, 10))
-  const len = Math.max(pa.length, pb.length)
-  for (let i = 0; i < len; i++) {
-    const da = Number.isNaN(pa[i]) ? 0 : pa[i]
-    const db = Number.isNaN(pb[i]) ? 0 : pb[i]
-    if (da !== db) return db - da
+let accessKeys = []
+
+// Whether Cloudflare Access signed this request in: its token, for this application, still valid.
+// Any fault is a no.
+async function signedIn(request, env) {
+  try {
+    if (!env.ACCESS_TEAM || !env.ACCESS_AUD) return false
+    const [head, body, signature, extra] = (request.headers.get('cf-access-jwt-assertion') ?? '').split('.')
+    if (!signature || extra !== undefined) return false
+    const { alg, kid } = JSON.parse(new TextDecoder().decode(base64url(head)))
+    if (alg !== 'RS256' || !kid) return false
+    let jwk = accessKeys.find(key => key.kid === kid)
+    if (!jwk) {
+      const response = await fetch(`${env.ACCESS_TEAM}/cdn-cgi/access/certs`)
+      if (!response.ok) return false
+      accessKeys = (await response.json()).keys
+      jwk = accessKeys.find(key => key.kid === kid)
+      if (!jwk) return false
+    }
+    const algorithm = { name: 'RSASSA-PKCS1-v1_5', hash: 'SHA-256' }
+    const key = await crypto.subtle.importKey('jwk', { kty: jwk.kty, n: jwk.n, e: jwk.e }, algorithm, false, ['verify'])
+    if (!await crypto.subtle.verify(algorithm.name, key, base64url(signature), new TextEncoder().encode(`${head}.${body}`))) return false
+    const claims = JSON.parse(new TextDecoder().decode(base64url(body)))
+    const now = Date.now() / 1000
+    return claims.iss === env.ACCESS_TEAM && [claims.aud].flat().includes(env.ACCESS_AUD) &&
+      claims.exp > now && !(claims.nbf > now + 60)
+  } catch {
+    return false
   }
-  return b.localeCompare(a)
+}
+
+function base64url(value) {
+  return Uint8Array.from(atob(value.replace(/-/g, '+').replace(/_/g, '/')), char => char.charCodeAt(0))
 }
 
 function jsonResponse(payload, headOnly, cacheControl) {

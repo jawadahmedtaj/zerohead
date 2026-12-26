@@ -18,7 +18,6 @@ const scenarios = [
   ['guide', '/use-cases/solo-founders'],
   ['search', '/docs/get-started/pair-a-browser'],
   ['menu', '/docs/get-started/install'],
-  ['stats', '/stats'],
   ['404', '/missing/deep'],
 ]
 
@@ -47,8 +46,6 @@ const differences = []
 try {
   candidate = await localSite(candidateDir, { seed: true })
   browser = await chromium.launch()
-  const stats = await fetch(baseline.url + '/api/stats').then(response => response.json())
-  assert.equal(stats.total, 45)
   for (const target of ['nuxt', 'next']) await mkdir(join(output, target), { recursive: true })
   for (const width of [1440, 360]) {
     for (const design of ['classic', 'alpine']) {
@@ -63,7 +60,7 @@ try {
             localStorage.setItem('zerohead.theme', scheme)
             if (design === 'alpine') localStorage.setItem('zerohead.design', design)
           }, { design, scheme })
-          await context.route('**/api/stats', route => route.fulfill({ json: stats }))
+          await context.route(/\/api\/(stats|downloads)$/, route => route.fulfill({ json: { total: 45 } }))
           return { context, url, page: await context.newPage() }
         }))
         try {
