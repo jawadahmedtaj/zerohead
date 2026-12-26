@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.33.1] - 2026-12-26
+
+### Changed
+
+- **Less at the top of the screen on a phone:** Your agents are at the top of **Home** only, and **Team** lists them all. **Settings** no longer has the row with search, capture and **New task**.
+
+### Fixed
+
+- On a phone, a long company name stays in the first row instead of taking a second one.
+
 ## [0.33.0] - 2026-12-26
 
 ### Added
