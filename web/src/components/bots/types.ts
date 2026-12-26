@@ -103,8 +103,6 @@ export interface PanelSpending extends Go {
   /** Some replies have no known price. Never shown as $0. */
   unpriced: boolean;
   budget_e7?: number | null;
-  /** The tool it runs on. */
-  tool: string;
 }
 
 export interface NewBot {

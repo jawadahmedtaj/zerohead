@@ -4,13 +4,12 @@ import { useBotFiles } from "../../api/botFiles";
 import { useBudgets, useCostsSummary, useRoutines, useTasks } from "../../api/hooks";
 import type { Agent, BotResultItem, CompanyId, Task, TaskId } from "../../api/types";
 import { BotFileSheet } from "../../components/agent/BotFileSheet";
-import { BotPanel } from "../../components/bots/BotPanel";
+import { BotPanel, type PanelFold } from "../../components/bots/BotPanel";
 import { whenWords } from "../../components/bots/botList";
 import type { Loadable, PanelFile, PanelRow, PanelSetting, PanelWork } from "../../components/bots/types";
 import { fileLineWords, fileQuestions, NOTES_FILE, SOUL_FILE, type FileQuestion } from "../../lib/botFiles";
 import { chatPath } from "../../lib/botChats/address";
 import { isListed, threadRow, type WireBot } from "../../lib/botChats/rows";
-import { toolName } from "../../lib/botChats/wait";
 import { formatErrorMessage } from "../../lib/errors";
 import { agentMemoryBase } from "../../lib/memoryScope";
 import { nextWords } from "../../lib/routines";
@@ -65,6 +64,8 @@ export function Panel({
   go,
   onClose,
   onNewThread,
+  openFolds,
+  onToggleFold,
 }: {
   companyId: CompanyId;
   bot: WireBot;
@@ -77,6 +78,8 @@ export function Panel({
   go: GoTo;
   onClose: () => void;
   onNewThread?: () => void;
+  openFolds: readonly PanelFold[];
+  onToggleFold: (fold: PanelFold) => void;
 }) {
   const { name, agent_id: agentId } = bot;
   const tasks = useTasks(companyId);
@@ -170,8 +173,10 @@ export function Panel({
             .filter((routine) => routine.agent_id === agentId)
             .map((routine) => ({ id: routine.id, title: routine.title, note: nextWords(routine, now), ...linkTo(go, `/routines/${routine.id}`) })),
         )}
-        spending={spent ? { ...spent, budget_e7: agentBudget(agentId, budgets)?.limit_e7 ?? null, tool: toolName(bot.adapter), ...linkTo(go, "/budgets") } : undefined}
+        spending={spent ? { ...spent, budget_e7: agentBudget(agentId, budgets)?.limit_e7 ?? null, ...linkTo(go, "/budgets") } : undefined}
         settings={rows}
+        openFolds={openFolds}
+        onToggleFold={onToggleFold}
         workspace={linkTo(go, `/agents/${agentId}`)}
         onRetry={(section) => {
           const query = { work: tasks, results, files, routines, threads: null }[section];

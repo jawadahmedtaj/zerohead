@@ -104,7 +104,7 @@ for (const vp of VIEWPORTS) {
       await shot("many-open");
 
       if (vp.isPhone) {
-        await open(page, "scene=many&panel");
+        await open(page, "scene=many&panel&folds");
         await expect(panel(page).getByRole("button", { name: "Back to the chat" })).toBeVisible();
         await expect(panel(page).getByRole("button", { name: "Close" })).toBeHidden();
         await assertTouch(panel(page), "panel");
@@ -152,7 +152,7 @@ for (const vp of VIEWPORTS) {
   test(`text at 200 percent stays readable, at ${vp.name}`, async ({ browser }) => {
     const context = await browser.newContext({ viewport: { width: vp.width, height: vp.height }, reducedMotion: "reduce" });
     const page = await context.newPage();
-    for (const query of ["scene=many", "scene=many&panel", "scene=list&sheet=tools"]) {
+    for (const query of ["scene=many", "scene=many&panel&folds", "scene=list&sheet=tools"]) {
       await open(page, query);
       await doubleText(page);
       await assertNothingCut(page, `${query} at 200 percent`);

@@ -821,8 +821,10 @@ describe("search, results and the panel", () => {
     expect(await within(panel).findByText("Check the prices")).toBeInTheDocument();
     expect(within(panel).queryByText("A chat")).toBeNull();
     expect(within(panel).queryByText("Of Bo")).toBeNull();
+    expect(await within(panel).findByText("$3.20")).toBeInTheDocument();
+    await userEvent.click(within(panel).getByRole("button", { name: /^Files and memory/ }));
     expect(within(panel).getByText("soul.md")).toBeInTheDocument();
-    expect(await within(panel).findByText("$3.20 · Claude Code")).toBeInTheDocument();
+    await userEvent.click(within(panel).getByRole("button", { name: /^Settings/ }));
     await userEvent.click(within(panel).getByRole("button", { name: /^Muted/ }));
     expect(asked("settings")).toEqual([{ company_id: "comp-1", agent_id: "agent-1", muted: true }]);
     await waitFor(() => expect(within(panel).getByRole("button", { name: /^Muted/ })).toHaveTextContent("On"));
@@ -890,6 +892,7 @@ describe("search, results and the panel", () => {
     const update = vi.fn((params: Record<string, unknown>) => ({ agent: { ...ADA, adapter_config: params.adapter_config as never } }));
     await open("/chats/agent-1", { handlers: { "agents.update": update } });
     await said("Hello Ada");
+    await userEvent.click(within(screen.getByRole("complementary", { name: /Ada/ })).getByRole("button", { name: /^Settings/ }));
     await userEvent.click(within(screen.getByRole("complementary", { name: /Ada/ })).getByRole("button", { name: /^Model/ }));
     const sheet = await screen.findByRole("dialog", { name: "How Ada answers" });
     expect(within(sheet).getByText(/in every task of Ada/)).toBeInTheDocument();

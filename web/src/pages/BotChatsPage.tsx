@@ -1,5 +1,5 @@
 import { useQueryClient } from "@tanstack/react-query";
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import { Navigate, useLocation, useNavigate, useNavigationType, useParams, useSearchParams } from "react-router";
 import { newChatKey, useBotChats, useCreateThread, useOpenBotChat } from "../api/botChats";
 import { hearBot } from "../api/events";
@@ -7,6 +7,7 @@ import { useAgents, useCompanies, useCreateAgent, useHarnesses, useHarnessModels
 import { useApi } from "../api/provider";
 import { hasBotChats, hasChatParity, hasChatWriter, hasHandoffs } from "../api/serverInfo";
 import type { AgentId, CompanyId, TaskId } from "../api/types";
+import type { PanelFold } from "../components/bots/BotPanel";
 import { BotRail } from "../components/bots/BotRail";
 import { NewBotSheet } from "../components/bots/NewBotSheet";
 import type { BotTool, Go, Loadable, NewBot, RailPlace } from "../components/bots/types";
@@ -32,6 +33,7 @@ import { AskedOpen } from "./chats/AskedOpen";
 import { Conversation, Gone } from "./chats/Conversation";
 import { ArchivedOver, ResultsOver } from "./chats/Over";
 import { Panel } from "./chats/Panel";
+import { PanelEdge, usePanelWidth } from "./chats/PanelEdge";
 import { linkTo, type GoTo } from "./chats/places";
 import { SearchHits } from "./chats/SearchHits";
 import { useBotModel } from "./chats/useBotModel";
@@ -203,6 +205,9 @@ function Chats({ companyId }: { companyId: CompanyId }) {
   );
 
   const [panelChoice, setPanelChoice] = usePanelChoice();
+  const [panelWidth, setPanelWidth] = usePanelWidth();
+  // What he opened in the panel stays open with the next bot.
+  const [folds, setFolds] = useState<readonly PanelFold[]>([]);
   // The work of another bot stands where the panel does, and that one comes back with Back.
   const work = bot && chatId && hasHandoffs(connection.server) ? address.work : undefined;
   const panelOpen = Boolean(bot) && !work && (narrow ? address.panel === true : panelChoice);
@@ -377,7 +382,11 @@ function Chats({ companyId }: { companyId: CompanyId }) {
           keepList(listKey, { open });
         }}
       />
-      <div className="chats-main">
+      <div
+        className="chats-main"
+        data-sized={panelWidth === null ? undefined : ""}
+        style={panelWidth === null ? undefined : ({ "--panel-width": `${panelWidth}px` } as CSSProperties)}
+      >
         <div className="chats-middle">
           {middle()}
           {notice ? (
@@ -389,6 +398,7 @@ function Chats({ companyId }: { companyId: CompanyId }) {
           {bot && view === "results" ? <ResultsOver {...over} bot={bot} /> : null}
           {bot && view === "archived" ? <ArchivedOver {...over} bot={bot} /> : null}
         </div>
+        {!narrow && (panelOpen || (bot && work)) ? <PanelEdge width={panelWidth} onWidth={setPanelWidth} /> : null}
         {bot && work ? (
           <AskedOpen
             companyId={companyId}
@@ -416,6 +426,8 @@ function Chats({ companyId }: { companyId: CompanyId }) {
             search={searched}
             go={go}
             onClose={() => (narrow ? uncover() : setPanelChoice(false))}
+            openFolds={folds}
+            onToggleFold={(id) => setFolds(folds.includes(id) ? folds.filter((one) => one !== id) : [...folds, id])}
             onNewThread={bot.closed ? undefined : () => newThread(bot.agent_id)}
           />
         ) : null}
