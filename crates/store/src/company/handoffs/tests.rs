@@ -304,7 +304,7 @@ fn with_always_only_a_whole_answer_goes_over_by_itself_and_once() {
 #[test]
 fn several_answers_that_end_close_together_make_one_reply() {
     let c = company();
-    c.sql("INSERT INTO bots (agent_id, threads_return) SELECT id, 'always' FROM agents");
+    c.sql("INSERT OR REPLACE INTO bots (agent_id, threads_return) SELECT id, 'always' FROM agents");
     let made = c.threads(&["A", "B", "C"]);
     for one in &made {
         c.run(&one.task.id, DONE, "Found it.");
@@ -319,7 +319,7 @@ fn several_answers_that_end_close_together_make_one_reply() {
 fn the_answer_of_a_low_trust_bot_never_goes_over_by_itself() {
     let c = company();
     c.sql(
-        "INSERT INTO bots (agent_id, threads_return) SELECT id, 'always' FROM agents;
+        "INSERT OR REPLACE INTO bots (agent_id, threads_return) SELECT id, 'always' FROM agents;
          UPDATE agents SET trust = 'low';",
     );
     let made = c.threads(&["Party"]);
@@ -527,7 +527,7 @@ fn an_archived_agent_leaves_its_work_for_others_and_waits_for_nothing() {
 #[test]
 fn a_fresh_start_forgets_the_request_and_the_owner_still_has_the_result() {
     let c = company();
-    c.sql("INSERT INTO bots (agent_id, threads_return) SELECT id, 'always' FROM agents");
+    c.sql("INSERT OR REPLACE INTO bots (agent_id, threads_return) SELECT id, 'always' FROM agents");
     let party = c.threads(&["Party"]).remove(0);
     c.db.start_chat_fresh(&c.main, 1, "fresh").unwrap();
     c.run(&party.task.id, DONE, "Booked");
@@ -562,7 +562,7 @@ fn a_fresh_start_forgets_the_request_and_the_owner_still_has_the_result() {
 #[test]
 fn a_restart_settles_what_ended_and_replays_nothing() {
     let mut c = company();
-    c.sql("INSERT INTO bots (agent_id, threads_return) SELECT id, 'always' FROM agents");
+    c.sql("INSERT OR REPLACE INTO bots (agent_id, threads_return) SELECT id, 'always' FROM agents");
     let made = c.threads(&["A", "B"]);
     // One is cut short. The other ended, and the settling was lost.
     start(&c.db, &made[0].task.id);
@@ -721,7 +721,7 @@ fn a_reply_that_failed_otherwise_does_not_go_on_as_a_task() {
 #[test]
 fn the_twelfth_run_answers_and_starts_nothing() {
     let c = company();
-    c.sql("INSERT INTO bots (agent_id, threads_return) SELECT id, 'always' FROM agents");
+    c.sql("INSERT OR REPLACE INTO bots (agent_id, threads_return) SELECT id, 'always' FROM agents");
     let party = c.threads(&["Party"]).remove(0);
     let run = start(&c.db, &party.task.id);
     c.sql("UPDATE roots SET used = 11");
@@ -847,7 +847,7 @@ fn the_words_of_an_earlier_run_are_no_result_when_the_last_one_failed() {
 #[test]
 fn a_thread_that_started_fresh_gets_only_a_line_about_its_old_work() {
     let c = company();
-    c.sql("INSERT INTO bots (agent_id, threads_return) SELECT id, 'always' FROM agents");
+    c.sql("INSERT OR REPLACE INTO bots (agent_id, threads_return) SELECT id, 'always' FROM agents");
     let party = c.threads(&["Party"]).remove(0);
     c.db.start_chat_fresh(thread(&party), 1, "fresh").unwrap();
     c.run(&party.task.id, DONE, "The secret is zebra");
