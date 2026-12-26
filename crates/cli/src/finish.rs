@@ -873,20 +873,19 @@ mod tests {
 
     #[test]
     fn the_new_version_has_the_budget_in_all_not_more() {
-        // `service install` waits 300 ms and fails, the server never answers, the budget is 400 ms:
-        // the helper stops 400 ms from the start, not 700 ms. A busy machine has the time in
-        // between.
+        // `service install` waits 2 s and fails, the server never answers, the budget is 2.5 s: the
+        // helper stops 2.5 s from the start, not 4.5 s. A busy machine has the time in between.
         let fixture = Fixture::new();
-        let machine = fixture.machine(slow(300, None), &[]);
+        let machine = fixture.machine(slow(2_000, None), &[]);
         let mut plan = fixture.plan();
-        plan.health_wait = Duration::from_millis(400);
+        plan.health_wait = Duration::from_millis(2_500);
         let started = Instant::now();
         let mut out = Vec::new();
         let result = finish(&plan, &machine, &mut out);
         let took = started.elapsed();
         assert!(result.is_err());
-        assert!(took >= Duration::from_millis(400), "{took:?}");
-        assert!(took < Duration::from_millis(680), "{took:?}");
+        assert!(took >= Duration::from_millis(2_500), "{took:?}");
+        assert!(took < Duration::from_millis(4_400), "{took:?}");
         assert_eq!(fixture.program(), format!("zerohead {OLD}"), "rolled back");
     }
 

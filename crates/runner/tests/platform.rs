@@ -49,6 +49,8 @@ fn a_persisted_start_time_round_trips_and_refuses_zero() {
     assert_eq!(ProcessStartedAt::from_persist("unknown"), None);
     assert_eq!(ProcessStartedAt::from_persist(""), None);
     assert_eq!(ProcessStartedAt::from_persist("not-a-time"), None);
+    assert_eq!(ProcessStartedAt::from_persist("1.0"), None);
+    assert_eq!(ProcessStartedAt::from_persist(" 1"), None);
 
     let child = sleeper();
     let pid = child.id();

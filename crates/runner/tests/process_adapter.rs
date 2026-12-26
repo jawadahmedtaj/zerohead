@@ -154,27 +154,20 @@ async fn failing_exit_reports_stderr_in_finished_error() {
     );
 }
 
-const HANG_TIMEOUT: Duration = if cfg!(windows) {
-    Duration::from_millis(1200)
-} else {
-    Duration::from_millis(400)
-};
-
 #[tokio::test]
 async fn timeout_kills_the_whole_process_tree() {
     let started = Instant::now();
-    let mut run = start(spec("hang", HANG_TIMEOUT)).await;
+    let mut run = start(spec("hang", Duration::from_secs(2))).await;
     let port = leaf_port(&mut run).await;
     let events = all_events(run).await;
-    assert!(started.elapsed() >= HANG_TIMEOUT);
-    let expected = format!("timed out after {} s", HANG_TIMEOUT.as_secs());
+    assert!(started.elapsed() >= Duration::from_secs(2));
     assert!(matches!(
         events.last(),
         Some(RunEvent::Finished {
             outcome: RunOutcome::TimedOut,
             error: Some(error),
             ..
-        }) if error == &expected
+        }) if error == "timed out after 2 s"
     ));
     assert_leaf_dies(port).await;
 }
@@ -203,7 +196,7 @@ async fn token_lives_only_in_private_file_never_in_args_or_events_and_is_removed
     let endings = [
         ("text_only", PATIENCE, "success"),
         ("fail", PATIENCE, "failure"),
-        ("hang", HANG_TIMEOUT, "timeout"),
+        ("hang", Duration::from_secs(2), "timeout"),
         ("hang", PATIENCE, "cancel"),
     ];
     for (scenario, timeout, ending) in endings {

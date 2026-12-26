@@ -1130,7 +1130,10 @@ fn pending_channel_finish_failure_rolls_back_jti_and_does_not_pin() {
 #[test]
 fn connect_config_validates_scheme_and_returns_result() {
     assert!(ConnectConfig::new("http://127.0.0.1:8787".parse().unwrap()).is_ok());
-    assert!(ConnectConfig::new("https://connect.zerohead.example".parse().unwrap()).is_ok());
+    let cfg = ConnectConfig::new("https://connect.zerohead.example".parse().unwrap()).unwrap();
+    // The tests of these two run with shorter ones.
+    assert_eq!(cfg.handshake_timeout, Duration::from_secs(10));
+    assert_eq!(cfg.outbound_window, Duration::from_secs(16));
     assert_eq!(
         ConnectConfig::new("ftp://connect.zerohead.example".parse().unwrap()).unwrap_err(),
         LinkError::InvalidConfiguration

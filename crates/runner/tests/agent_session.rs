@@ -95,11 +95,8 @@ async fn finish(mut run: RunHandle) -> Vec<RunEvent> {
     events
 }
 
-const HANG_TIMEOUT: Duration = if cfg!(windows) {
-    Duration::from_millis(1200)
-} else {
-    Duration::from_millis(400)
-};
+/// Long enough for a busy computer to start the program first.
+const HANG_TIMEOUT: Duration = Duration::from_secs(2);
 
 #[tokio::test]
 async fn every_adapter_gives_the_run_a_private_session_file_and_removes_it_however_it_ends() {

@@ -316,6 +316,8 @@ fn below_without(own: u32, root: u32, nodes: &[Proc]) -> io::Result<Vec<Proc>> {
     Ok(below)
 }
 
+/// Windows keeps the id of a parent that is gone, and gives that id to a new process. Then a
+/// program that has nothing to do with it looks like its child, but it is older.
 fn descendants(root: u32, nodes: &[Proc]) -> Vec<Proc> {
     let mut by_parent: HashMap<u32, Vec<Proc>> = HashMap::new();
     for node in nodes {
@@ -324,16 +326,18 @@ fn descendants(root: u32, nodes: &[Proc]) -> Vec<Proc> {
         }
     }
     let mut out = Vec::new();
-    let mut stack = vec![(root, 0usize)];
+    let started = nodes.iter().find(|node| node.pid == root);
+    let mut stack = vec![(root, started.map_or(0, |node| node.started), 0usize)];
     let mut seen = HashSet::from([root]);
-    while let Some((pid, depth)) = stack.pop() {
+    while let Some((pid, started, depth)) = stack.pop() {
         let Some(children) = by_parent.get(&pid) else {
             continue;
         };
         for child in children {
-            if seen.insert(child.pid) {
+            let older = child.started != 0 && child.started < started;
+            if !older && seen.insert(child.pid) {
                 out.push((depth + 1, *child));
-                stack.push((child.pid, depth + 1));
+                stack.push((child.pid, child.started, depth + 1));
             }
         }
     }
@@ -717,6 +721,16 @@ mod tests {
             [4, 3],
             "the deepest first"
         );
+        // A new process (6) got the id that the parent of an older one (7) had. Zerohead (8) was
+        // started by that older one. Only the real child (9) goes with 6.
+        let at = |pid, parent, started| Proc {
+            pid,
+            started,
+            parent,
+        };
+        let nodes = [at(6, 0, 5), at(7, 6, 2), at(8, 7, 3), at(9, 6, 5)];
+        let below = below_without(8, 6, &nodes).unwrap();
+        assert_eq!(below.iter().map(|node| node.pid).collect::<Vec<_>>(), [9]);
     }
 
     #[test]

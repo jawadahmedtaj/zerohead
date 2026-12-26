@@ -210,27 +210,20 @@ async fn a_prompt_starting_with_a_dash_is_refused_before_anything_starts() {
     assert!(err.to_string().contains("starts with `-`"), "{err}");
 }
 
-const HANG_TIMEOUT: Duration = if cfg!(windows) {
-    Duration::from_millis(1200)
-} else {
-    Duration::from_millis(400)
-};
-
 #[tokio::test]
 async fn timeout_and_cancel_kill_the_whole_process_tree() {
     let started = Instant::now();
-    let mut run = start(spec("hang", HANG_TIMEOUT)).await;
+    let mut run = start(spec("hang", Duration::from_secs(2))).await;
     let port = leaf_port(&mut run).await;
     let events = all_events(run).await;
-    assert!(started.elapsed() >= HANG_TIMEOUT);
-    let expected = format!("timed out after {} s", HANG_TIMEOUT.as_secs());
+    assert!(started.elapsed() >= Duration::from_secs(2));
     assert!(matches!(
         events.last(),
         Some(RunEvent::Finished {
             outcome: RunOutcome::TimedOut,
             error: Some(error),
             ..
-        }) if error == &expected
+        }) if error == "timed out after 2 s"
     ));
     assert_leaf_dies(port).await;
 
@@ -256,7 +249,7 @@ async fn private_config_folder_is_created_without_literal_token_and_removed_afte
     let endings = [
         ("text_only", PATIENCE, "success"),
         ("fail", PATIENCE, "failure"),
-        ("hang", HANG_TIMEOUT, "timeout"),
+        ("hang", Duration::from_secs(2), "timeout"),
         ("hang", PATIENCE, "cancel"),
     ];
     for (scenario, timeout, ending) in endings {

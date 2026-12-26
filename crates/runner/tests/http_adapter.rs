@@ -501,17 +501,16 @@ async fn slow_server_hits_the_run_timeout() {
     let server = TestHttpServer::start().await;
     // No wall-clock upper bound: a slow machine only makes this take longer. The sleep in the
     // adapter cannot end before the timeout, and `all_events` still stops a hang.
-    let timeout = Duration::from_millis(150);
     let started = Instant::now();
-    let events = all_events(start(spec(server.url("/slow"), timeout)).await).await;
-    assert!(started.elapsed() >= timeout);
+    let events = all_events(start(spec(server.url("/slow"), Duration::from_secs(1))).await).await;
+    assert!(started.elapsed() >= Duration::from_secs(1));
     assert_eq!(
         events.last().unwrap(),
         &RunEvent::Finished {
             outcome: RunOutcome::TimedOut,
             exit_code: None,
             result_text: None,
-            error: Some(format!("timed out after {} s", timeout.as_secs())),
+            error: Some("timed out after 1 s".into()),
         }
     );
 }

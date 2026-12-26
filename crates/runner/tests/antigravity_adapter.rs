@@ -81,17 +81,11 @@ async fn collect_events(mut run: RunHandle) -> Vec<RunEvent> {
     events
 }
 
-const HANG_TIMEOUT: Duration = if cfg!(windows) {
-    Duration::from_millis(1200)
-} else {
-    Duration::from_millis(400)
-};
-
 #[tokio::test]
 async fn session_file_permissions_cleanup_and_secret_free_mcp_config() {
     for (scenario, timeout, mode) in [
         ("text_only", PATIENCE, "normal"),
-        ("hang", HANG_TIMEOUT, "timeout"),
+        ("hang", Duration::from_secs(2), "timeout"),
         ("hang", PATIENCE, "cancel"),
         ("hang", PATIENCE, "drop"),
     ] {

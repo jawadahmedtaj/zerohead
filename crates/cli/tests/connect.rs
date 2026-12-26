@@ -292,13 +292,13 @@ async fn the_sign_in_keeps_waiting_through_a_service_that_does_not_answer_for_a_
     let home = dir.path().to_path_buf();
     let linking = tokio::spawn(async move { zerohead(&home, &["connect", "--url", &url]).await });
     // Wait for the first pending poll (proves the CLI has its code and is polling), then fail the
-    // service for a poll before bringing it back approved.
+    // service for two polls before bringing it back approved.
     service
         .wait_device_token_polls(1, Duration::from_secs(10))
         .await;
     service.set_down(true);
     service
-        .wait_device_token_polls(2, Duration::from_secs(10))
+        .wait_device_token_polls(3, Duration::from_secs(10))
         .await;
     service.set_down(false);
     service.set_approve(true);

@@ -152,7 +152,7 @@ async fn a_refused_device_is_turned_away_at_open_and_no_session_is_delivered() {
 }
 
 #[tokio::test]
-async fn a_socket_that_never_sends_its_handshake_is_closed_after_ten_seconds() {
+async fn a_socket_that_never_sends_its_handshake_is_closed_in_time() {
     let (service, _, _, link, _sessions, _) = start_with(|cfg| {
         cfg.with_handshake_timeout(Duration::from_millis(200), Duration::from_millis(20))
     })
@@ -176,7 +176,7 @@ async fn a_socket_that_never_sends_its_handshake_is_closed_after_ten_seconds() {
 #[tokio::test]
 async fn outbound_frames_are_paced_below_the_relay_limit() {
     let (service, _, _, link, mut sessions, _) =
-        start_with(|cfg| cfg.with_outbound_window(Duration::from_millis(800))).await;
+        start_with(|cfg| cfg.with_outbound_window(Duration::from_secs(4))).await;
     let device = service.add_device("phone");
     let mut channel = service.connect(&device);
     let session = sessions.recv().await.unwrap();
@@ -275,7 +275,7 @@ async fn a_close_takes_effect_at_once_even_when_the_budget_is_spent() {
 #[tokio::test]
 async fn sockets_opened_quickly_by_a_refused_device_never_push_the_computer_past_the_relay_limit() {
     let (service, _, _, link, _sessions, pins) =
-        start_with(|cfg| cfg.with_outbound_window(Duration::from_millis(800))).await;
+        start_with(|cfg| cfg.with_outbound_window(Duration::from_secs(4))).await;
     let device = service.add_device("phone");
     pins.refused.lock().unwrap().insert(device.id.clone());
     let mut channels: Vec<_> = (0..700).map(|_| service.open_socket(&device.id)).collect();
@@ -283,8 +283,8 @@ async fn sockets_opened_quickly_by_a_refused_device_never_push_the_computer_past
     for channel in &mut channels {
         assert_eq!(channel.closed(Duration::from_secs(30)).await, Some(4401));
     }
-    // Same 10:16 arrival-to-send window ratio as production (500ms / 800ms).
-    let most = service.most_computer_frames_in(Duration::from_millis(500));
+    // The relay counts ten seconds and the computer sixteen. Here both are four times shorter.
+    let most = service.most_computer_frames_in(Duration::from_millis(2_500));
     assert!(
         most <= 590,
         "the computer wrote {most} frames in one arrival window"

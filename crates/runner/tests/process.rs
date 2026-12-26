@@ -252,11 +252,8 @@ async fn cancel_kills_the_whole_process_tree() {
     }
 }
 
-const HANG_TIMEOUT: Duration = if cfg!(windows) {
-    Duration::from_millis(1200)
-} else {
-    Duration::from_millis(400)
-};
+/// Long enough for a busy computer to start the program first.
+const HANG_TIMEOUT: Duration = Duration::from_secs(2);
 
 #[tokio::test]
 async fn a_run_past_its_timeout_is_killed_with_its_tree() {
