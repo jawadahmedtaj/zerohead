@@ -11,6 +11,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **Your first bot is the lead:** The first bot of a company is now its lead from the start, so it is always at the top of **Chats**. In a company with no lead yet, your oldest bot becomes it. You can still give the lead to another bot in its panel, under **Settings**.
 
+### Fixed
+
+- A tab left open during an update no longer shows an "Unexpected Application Error" when you open another screen. It loads the new version by itself.
+- The notice **A new version of zerohead is ready** no longer comes back after you reload the page yourself, and no longer shows when the page is already up to date.
+- Selecting **Reload** in one tab no longer reloads your other zerohead tabs, so words you have not sent there stay.
+
 ## [0.33.2] - 2026-12-26
 
 ### Fixed
