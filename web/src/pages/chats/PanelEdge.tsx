@@ -35,7 +35,7 @@ export function usePanelWidth(): [number | null, (width: number | null) => void]
 export function PanelEdge({ width, onWidth }: { width: number | null; onWidth: (width: number | null) => void }) {
   const edge = useRef<HTMLDivElement>(null);
   /** Where in the edge he took it, and the width it has now. */
-  const drag = useRef<{ off: number; width: number | null } | null>(null);
+  const drag = useRef<{ from: number; off: number; width: number | null } | null>(null);
 
   const main = () => edge.current!.parentElement!;
   const most = () => Math.max(MIN, Math.min(MAX, main().clientWidth - CHAT));
@@ -57,18 +57,21 @@ export function PanelEdge({ width, onWidth }: { width: number | null; onWidth: (
     event.preventDefault();
     edge.current!.focus({ preventScroll: true });
     edge.current!.setPointerCapture(event.pointerId);
-    drag.current = { off: main().getBoundingClientRect().right - now() - event.clientX, width: null };
+    drag.current = { from: event.clientX, off: main().getBoundingClientRect().right - now() - event.clientX, width: null };
   }
   function move(event: PointerEvent<HTMLDivElement>) {
     if (!drag.current) return;
     drag.current.width = fit(main().getBoundingClientRect().right - drag.current.off - event.clientX);
     show(drag.current.width);
   }
-  function end() {
+  function end(event: PointerEvent<HTMLDivElement>) {
+    // He can let go further on than the last move that was told. A press alone changes nothing.
+    if (event.clientX !== drag.current?.from) move(event);
     const to = drag.current?.width ?? null;
     drag.current = null;
     if (to !== null) onWidth(to);
   }
+  /** Taken away from him, so it goes back to what it was. */
   function cancel() {
     if (!drag.current) return;
     drag.current = null;
