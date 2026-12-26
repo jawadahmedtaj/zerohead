@@ -239,7 +239,7 @@ export function TestChat({ panel, onPanel }: { panel: boolean; onPanel: () => vo
         answerOnly={params.has("only")}
         onNewThread={scene.title ? undefined : () => {}}
         menu={() => [
-          ...(scene.title ? [{ id: "rename", label: "Rename", onPress: () => {} }, { id: "archive", label: "Archive thread", note: `You find it in the menu of ${bot}’s chat`, onPress: () => {} }] : [{ id: "fresh", label: "Start fresh", note: `${bot} forgets this chat. You keep the messages.`, onPress: () => {} }]),
+          ...(scene.title ? [{ id: "rename", label: "Rename", onPress: () => {} }, { id: "archive", label: "Archive thread", note: `You find it in the menu of ${bot}’s chat`, onPress: () => {} }] : [{ id: "fresh", label: "Start fresh", note: `${bot} forgets this chat. You keep the messages.`, onPress: () => {} }, { id: "pin", label: "Pin", note: "Stays at the top", onPress: () => {} }]),
         ]}
         panelOpen={panel}
         onPanel={onPanel}

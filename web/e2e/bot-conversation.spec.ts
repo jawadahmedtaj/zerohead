@@ -392,6 +392,13 @@ test("everything works from the keyboard", async ({ page }) => {
   await site.open(page, "chat=main");
   await page.getByRole("button", { name: "More for Ada" }).press("Enter");
   await expect(page.getByRole("menuitem", { name: /^Start fresh/ })).toBeFocused();
+  // The item goes from side to side of the menu, so what is pointed at is marked to both ends.
+  const free = await page.getByRole("menuitem", { name: /^Pin/ }).evaluate((item) => {
+    const menu = item.parentElement!;
+    const { paddingLeft, paddingRight } = getComputedStyle(menu);
+    return menu.clientWidth - parseFloat(paddingLeft) - parseFloat(paddingRight) - item.getBoundingClientRect().width;
+  });
+  expect(Math.abs(free)).toBeLessThan(1);
   await page.keyboard.press("Escape");
   await page.getByRole("button", { name: "Ada’s work and files" }).focus();
   await page.keyboard.press("Tab");
