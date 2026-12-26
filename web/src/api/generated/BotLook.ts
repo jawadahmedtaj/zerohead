@@ -3,6 +3,6 @@ import type { BotColor } from "./BotColor";
 import type { BotShape } from "./BotShape";
 
 /**
- * How a bot looks. Until the owner chooses, the apps take one from the bot's ID.
+ * How a bot looks. Each gets one when it is made, and the owner can choose another.
  */
 export type BotLook = { shape: BotShape, color: BotColor, };

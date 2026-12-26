@@ -39,7 +39,7 @@ export const COLORS: readonly { id: BotColor; label: string }[] = [
   { id: "ash", label: "Ash" },
 ];
 
-/** The look of a bot whose owner chose none: always the same one for the same ID. */
+/** For an agent whose computer says no look: always the same one for the same ID. */
 export function lookOf(id: string): BotLook {
   let hash = 2166136261;
   for (let i = 0; i < id.length; i++) hash = Math.imul(hash ^ id.charCodeAt(i), 16777619);

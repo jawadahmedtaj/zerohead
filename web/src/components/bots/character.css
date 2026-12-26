@@ -1,21 +1,18 @@
 /* Choosing how a bot looks, in a dialog. */
 .look {
-  display: flex;
-  flex-wrap: wrap;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
   align-items: center;
-  gap: 8px 20px;
-  margin-bottom: 12px;
+  gap: 8px;
+  margin-block: 14px 10px;
 }
 .look-stage {
-  flex: none;
-  width: 150px;
+  width: 100%;
+  max-width: 140px;
   margin-inline: auto;
 }
-.look-choice {
-  flex: 1 1 220px;
-  display: grid;
-  gap: 10px;
-  min-width: 0;
+.look-wide {
+  grid-column: 1 / -1;
 }
 .look fieldset {
   min-width: 0;
@@ -35,7 +32,7 @@
   gap: 2px;
 }
 .look-colors {
-  grid-template-columns: repeat(auto-fill, 44px);
+  grid-template-columns: repeat(10, minmax(0, 1fr));
 }
 .look-shape,
 .look-color {
@@ -46,6 +43,14 @@
   height: 44px;
   border-radius: var(--rounded-control);
   cursor: pointer;
+}
+.look-color {
+  width: auto;
+}
+@media (max-width: 599.98px) {
+  .look-colors {
+    grid-template-columns: repeat(5, minmax(44px, 1fr));
+  }
 }
 .look-color > span {
   width: 24px;

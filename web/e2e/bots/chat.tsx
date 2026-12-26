@@ -233,6 +233,7 @@ export function TestChat({ panel, onPanel }: { panel: boolean; onPanel: () => vo
         bot={bot}
         state={scene.state ?? "idle"}
         doing={scene.doing ?? ""}
+        botId={bot.toLowerCase()}
         role={bot === "Ada" ? "Lead" : undefined}
         thread={scene.title ? { title: scene.title, main: link() } : undefined}
         model={{ name: "Opus 5.6", effort: "High", onPress: () => {} }}

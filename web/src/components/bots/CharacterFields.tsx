@@ -24,47 +24,45 @@ export function LookFields({
       <div className="look-stage">
         <Character look={look} mood={mood} />
       </div>
-      <div className="look-choice">
-        <fieldset disabled={disabled}>
-          <legend>Shape</legend>
-          <div className="look-shapes">
-            {SHAPES.map((shape) => (
-              <label key={shape.id} className="look-shape" title={shape.label}>
+      <fieldset disabled={disabled}>
+        <legend>Shape</legend>
+        <div className="look-shapes">
+          {SHAPES.map((shape) => (
+            <label key={shape.id} className="look-shape" title={shape.label}>
+              <input
+                type="radio"
+                name={`${id}-shape`}
+                className="sr-only"
+                aria-label={shape.label}
+                checked={look.shape === shape.id}
+                onChange={() => onChange({ ...look, shape: shape.id })}
+              />
+              <Character look={{ shape: shape.id, color: look.color }} small />
+            </label>
+          ))}
+        </div>
+      </fieldset>
+      <fieldset disabled={disabled} className="look-wide">
+        <legend>Colour</legend>
+        <div className="look-colors">
+          {COLORS.map((color) => {
+            const [hue, saturation, light] = FUR[color.id];
+            return (
+              <label key={color.id} className="look-color" title={color.label}>
                 <input
                   type="radio"
-                  name={`${id}-shape`}
+                  name={`${id}-color`}
                   className="sr-only"
-                  aria-label={shape.label}
-                  checked={look.shape === shape.id}
-                  onChange={() => onChange({ ...look, shape: shape.id })}
+                  aria-label={color.label}
+                  checked={look.color === color.id}
+                  onChange={() => onChange({ ...look, color: color.id })}
                 />
-                <Character look={{ shape: shape.id, color: look.color }} small />
+                <span style={{ backgroundColor: `hsl(${hue} ${saturation}% ${light}%)` }} />
               </label>
-            ))}
-          </div>
-        </fieldset>
-        <fieldset disabled={disabled}>
-          <legend>Colour</legend>
-          <div className="look-colors">
-            {COLORS.map((color) => {
-              const [hue, saturation, light] = FUR[color.id];
-              return (
-                <label key={color.id} className="look-color" title={color.label}>
-                  <input
-                    type="radio"
-                    name={`${id}-color`}
-                    className="sr-only"
-                    aria-label={color.label}
-                    checked={look.color === color.id}
-                    onChange={() => onChange({ ...look, color: color.id })}
-                  />
-                  <span style={{ backgroundColor: `hsl(${hue} ${saturation}% ${light}%)` }} />
-                </label>
-              );
-            })}
-          </div>
-        </fieldset>
-      </div>
+            );
+          })}
+        </div>
+      </fieldset>
     </div>
   );
 }

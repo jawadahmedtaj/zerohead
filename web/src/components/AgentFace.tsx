@@ -10,7 +10,7 @@ export function agentInitial(name: string): string {
   return first ? first.toUpperCase() : "?";
 }
 
-/** What is known of each bot: the look its owner chose, and what it acts out now. */
+/** What is known of each bot: its look, and what it acts out now. */
 export type Cast = ReadonlyMap<string, { look?: BotLook; mood: Mood }>;
 
 /** Filled once by the shell, so that a bot looks the same on every screen. */

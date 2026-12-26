@@ -406,7 +406,7 @@ pub enum BotColor {
     Ash,
 }
 
-/// How a bot looks. Until the owner chooses, the apps take one from the bot's ID.
+/// How a bot looks. Each gets one when it is made, and the owner can choose another.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[ts(export)]
 pub struct BotLook {
@@ -660,7 +660,7 @@ pub struct BotRow {
     pub threads_return: ThreadsReturn,
     /// How many of the owner's messages it answers in an hour. `0` answers none.
     pub owner_per_hour: i64,
-    /// The look the owner chose.
+    /// Left out by a computer below API level 79.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub look: Option<BotLook>,
     /// How the owner wants it to talk to him.

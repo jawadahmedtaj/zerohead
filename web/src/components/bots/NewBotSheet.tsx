@@ -103,7 +103,6 @@ export function NewBotSheet({ open, onOpenChange, tools, onRetryTools, plain, ag
         </>
       ) : (
         <form id={id} onSubmit={create} noValidate>
-          {plain ? null : <LookFields look={look} onChange={setLook} disabled={busy} />}
           <Field label="Name" htmlFor={`${id}-name`}>
             <Input
               id={`${id}-name`}
@@ -125,6 +124,7 @@ export function NewBotSheet({ open, onOpenChange, tools, onRetryTools, plain, ag
               disabled={busy}
             />
           </Field>
+          {plain ? null : <LookFields look={look} onChange={setLook} disabled={busy} />}
           {plain ? null : <ToneRow tone={tone} onChange={setTone} disabled={busy} />}
           {tool ? (
             <>

@@ -1067,6 +1067,8 @@ fn a_company_has_one_lead() {
     let (_dir, db) = company_db();
     let (bo, cy) = (assistant(&db, "Bo"), assistant(&db, "Cy"));
     assert_eq!(db.bot(&bo).unwrap().threads_return, ThreadsReturn::Ask);
+    let look = |agent: &AgentId| db.bot(agent).unwrap().look.unwrap();
+    assert!(look(&bo).color != look(&cy).color && look(&bo).shape != look(&cy).shape);
     let lead = |yes| BotPatch {
         lead: Some(yes),
         ..Default::default()

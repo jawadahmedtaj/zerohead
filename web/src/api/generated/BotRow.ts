@@ -32,7 +32,7 @@ lead: boolean, threads_return: ThreadsReturn,
  */
 owner_per_hour: number, 
 /**
- * The look the owner chose.
+ * Left out by a computer below API level 79.
  */
 look?: BotLook, 
 /**

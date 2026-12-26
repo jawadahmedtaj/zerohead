@@ -108,6 +108,10 @@ The switch is also in Settings → General → Appearance and in Ctrl/Cmd+K, and
 | Home, Tasks, Team, Inbox, Memory and the rest | Stay in Workspace |
 | Telegram, Slack, WhatsApp | The owner can choose per connection that a message goes to a bot's chat. Existing ones keep making tasks until changed. **Titles only** still applies |
 
+### Look and voice (the owner, 2026-12-26)
+
+Initials and rings were too bland. Every agent is now a fuzzy character that acts out its state and what it does at this moment, and the owner can choose how each one looks and talks (`DESIGN.md`, "Agent faces"). The look is handed out when an agent is made. The voice is set only by the owner, stands in the prompt after the instructions, and grants nothing. The side panel shows what needs him, what goes on, threads and three results. Finished work, files, routines and settings are one line each until pressed, and he can drag its edge.
+
 ## 4. One chat per bot
 
 **A bot can talk while it works.** It gets two lanes, with one run at a time in each:

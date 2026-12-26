@@ -2539,7 +2539,9 @@ impl CompanyDb {
             )?;
             if let Some(look) = patch.look {
                 tx.execute(
-                    "UPDATE bots SET shape = ?2, color = ?3 WHERE agent_id = ?1",
+                    "INSERT INTO bot_looks (agent_id, shape, color) VALUES (?1, ?2, ?3)
+                     ON CONFLICT (agent_id) DO UPDATE
+                         SET shape = excluded.shape, color = excluded.color",
                     params![agent.as_str(), enum_str(&look.shape), enum_str(&look.color)],
                 )?;
             }
@@ -2560,20 +2562,34 @@ impl CompanyDb {
     }
 }
 
+/// `None` for a body or a colour this version does not know.
+fn read_look(conn: &Connection, agent: &AgentId) -> Result<Option<BotLook>> {
+    Ok(conn
+        .query_row(
+            "SELECT shape, color FROM bot_looks WHERE agent_id = ?1",
+            [agent.as_str()],
+            |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
+        )
+        .optional()?
+        .and_then(|(shape, color)| {
+            Some(BotLook {
+                shape: parse_enum(&shape)?,
+                color: parse_enum(&color)?,
+            })
+        }))
+}
+
 pub(super) fn read_bot(conn: &Connection, agent: &AgentId) -> Result<Bot> {
+    let look = read_look(conn, agent)?;
     let found = conn
         .query_row(
             "SELECT * FROM bots WHERE agent_id = ?1",
             [agent.as_str()],
             |row| {
-                // A look or a tone this version does not know counts as not chosen.
+                // A tone this version does not know counts as not chosen.
                 let word = |column: &str| row.get::<_, Option<String>>(column);
-                let shape = word("shape")?.as_deref().and_then(parse_enum);
-                let color = word("color")?.as_deref().and_then(parse_enum);
                 Ok(Bot {
-                    look: shape
-                        .zip(color)
-                        .map(|(shape, color)| BotLook { shape, color }),
+                    look,
                     voice: BotVoice {
                         tone: word("tone")?.as_deref().and_then(parse_enum),
                         length: word("answer_length")?.as_deref().and_then(parse_enum),
@@ -2596,7 +2612,7 @@ pub(super) fn read_bot(conn: &Connection, agent: &AgentId) -> Result<Bot> {
         lead: false,
         threads_return: ThreadsReturn::Ask,
         owner_per_hour: 60,
-        look: None,
+        look,
         voice: BotVoice::default(),
     }))
 }

@@ -31,7 +31,8 @@ let frame = 0;
 
 function resize({ canvas }: Actor): number {
   const px = Math.round(canvas.clientWidth * Math.min(2, window.devicePixelRatio || 1));
-  if (px > 0 && canvas.width !== px) canvas.width = canvas.height = px;
+  // Both sides: an empty canvas is 300 by 150.
+  if (px > 0 && (canvas.width !== px || canvas.height !== px)) canvas.width = canvas.height = px;
   return px;
 }
 
@@ -77,7 +78,7 @@ function tick(ms: number): void {
         painted = true;
       }
     }
-    const every = still ? 0 : actor.small && isCalm(actor.mood) ? 1 / 16 : 1 / 32;
+    const every = still ? 0 : actor.small && isCalm(actor.mood) ? 1 / 12 : 1 / 32;
     if (now - actor.drawnAt >= every) draw(actor, now, still);
   }
   // Those that stand still are only looked at now and then, for another colour of the text.
