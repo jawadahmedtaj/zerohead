@@ -1,6 +1,6 @@
 // The public website as a Cloudflare Workers static-assets deployment: the files `pnpm generate`
-// writes, plus one small Worker (worker/download.js) that answers only /download/* from the R2
-// bucket zerohead-downloads. It may name the site's own domain once the owner has named it, and
+// writes, plus one small Worker (worker/download.js) that answers /download/* from the R2 bucket
+// zerohead-downloads and the download counts from D1. It may name the site's own domain once the owner has named it, and
 // never holds an account id or a secret (AGENTS.md, "Deploying"). Local preview: `pnpm preview`
 // (wrangler dev, with a local stand-in bucket). Never `wrangler login` from an agent session.
 {
@@ -12,7 +12,7 @@
     "directory": "./.output/public",
     "binding": "ASSETS",
     // Only these addresses are routed to the Worker; every other one is served as a static file.
-    "run_worker_first": ["/download/*", "/api/stats"],
+    "run_worker_first": ["/download/*", "/api/downloads", "/api/stats"],
     // /docs/get-started/install serves docs/get-started/install.html; with a trailing slash it redirects there.
     "html_handling": "drop-trailing-slash",
     // An unknown address gets 404.html with status 404.
@@ -22,7 +22,7 @@
   "routes": [{ "pattern": "zerohead.app", "custom_domain": true }],
   // The releases (.github/workflows/release.yml). Private: reached only through /download/*.
   "r2_buckets": [{ "binding": "DOWNLOADS", "bucket_name": "zerohead-downloads" }],
-  // Daily aggregate download counts (no IPs or cookies); read by /api/stats.
+  // Daily aggregate download counts (no IPs or cookies); read by /api/downloads (the total) and /api/stats.
   "d1_databases": [
     {
       "binding": "STATS_DB",
@@ -31,6 +31,12 @@
       "migrations_dir": "migrations"
     }
   ],
+  // The Cloudflare Access application in front of /stats and /api/stats. Neither value is a secret:
+  // the Worker needs them to check that a request was signed in.
+  "vars": {
+    "ACCESS_TEAM": "https://jawadahmedtaj.cloudflareaccess.com",
+    "ACCESS_AUD": "7c42cf8eb55c39e85747b972a6d3a8cc17d8c18a88f6ee65295c83279144c0b9"
+  },
   "observability": { "enabled": false },
   "send_metrics": false
 }

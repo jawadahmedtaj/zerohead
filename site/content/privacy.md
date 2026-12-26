@@ -3,7 +3,7 @@ title: Privacy policy
 description: What zerohead, this website and zerohead Connect keep about you, and why.
 ---
 
-Effective 25 December 2026.
+Effective 26 December 2026.
 
 zerohead runs on your own computer. Your companies, agents, tasks, memory and keys stay there, and we cannot see them. This page says what reaches us and what you can do about it.
 
@@ -21,7 +21,7 @@ Once a day, zerohead checks for a new version. It asks our download server which
 
 zerohead.app is a static site hosted by Cloudflare. It sets no cookies. Your browser stores your website appearance preferences locally. Change them with the design and light or dark buttons at the top of the page.
 
-Cloudflare Web Analytics counts visits to the site. It sets no cookie and does not follow you to other sites. Cloudflare also keeps request logs, which include your IP address, as part of running the site. Downloads of zerohead come from Cloudflare's storage in the same way. When you download a release archive, our download server increments an aggregate daily counter in Cloudflare D1 grouped by release version, platform, and the country code Cloudflare attaches to the request (shown on [/stats](/stats)); no IP address, cookie, or identifier is stored in those counts.
+Cloudflare Web Analytics counts visits to the site. It sets no cookie and does not follow you to other sites. Cloudflare also keeps request logs, which include your IP address, as part of running the site. Downloads of zerohead come from Cloudflare's storage in the same way. When the installer, zerohead's updater or your browser downloads a release archive, our download server adds one to a daily count in Cloudflare D1. Each count is for one release version, platform, country (the code Cloudflare attaches to the request) and way of downloading. No IP address, cookie or identifier is stored in those counts. The site shows only the total.
 
 ## zerohead Connect
 

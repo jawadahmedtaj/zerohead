@@ -19,7 +19,7 @@ const shots = process.argv[2] && resolve(process.argv[2])
 if (shots) await mkdir(shots, { recursive: true })
 
 const pagesOfBuild = report.paths
-assert.equal(pagesOfBuild.length, 57)
+assert.equal(pagesOfBuild.length, 56)
 const { policy, buildId, rules, longest } = await run(output, true, exportedRoutes(pagesOfBuild))
 assert.equal(buildId, report.buildId)
 assert.equal(rules, report.csp.rules)
@@ -453,7 +453,7 @@ if (failures.length) {
   console.error(`\n${new Set(failures).size} failure(s).`)
   process.exitCode = 1
 } else {
-  console.log(`Browser checks passed (${caseName}, installer ${installer}, macOS and Windows ${everywhere ? 'on' : 'off'}). 55 canonical pages and 404 in four design/theme pairs, 16 header widths, ${scanned} files audited.`)
+  console.log(`Browser checks passed (${caseName}, installer ${installer}, macOS and Windows ${everywhere ? 'on' : 'off'}). ${pagesOfBuild.length} canonical pages and 404 in four design/theme pairs, 16 header widths, ${scanned} files audited.`)
 }
 
 async function checkHttp() {
@@ -508,20 +508,22 @@ async function checkHttp() {
   assert.equal(await range.text(), '2345')
   assert.equal((await fetch(archive, { method: 'POST' })).status, 405)
   assert.equal((await fetch(url + '/download/missing')).status, 404)
-  const stats = async () => {
-    const response = await fetch(url + '/api/stats')
+  const total = async () => {
+    const response = await fetch(url + '/api/downloads')
     assert.equal(response.status, 200)
     assert.notEqual(response.headers.get('cache-control'), 'no-store', 'D1 fallback')
-    const { total, installs, updates } = await response.json()
-    return [total, installs, updates]
+    return await response.json()
   }
-  assert.deepEqual(await stats(), [45, 21, 24])
-  const download = await fetch(archive)
-  assert.equal(download.status, 200)
-  assert.equal(await download.text(), '0123456789')
+  assert.deepEqual(await total(), { total: 45 })
+  assert.equal((await fetch(url + '/api/stats')).status, 403)
+  for (const agent of ['curl/8.18.0', 'zerohead-install']) {
+    const download = await fetch(archive, { headers: { 'user-agent': agent } })
+    assert.equal(download.status, 200)
+    assert.equal(await download.text(), '0123456789')
+  }
   for (let i = 0; ; i++) {
-    const totals = await stats()
-    if (totals[0] === 46 || i === 15) { assert.deepEqual(totals, [46, 22, 24]); break }
+    const now = await total()
+    if (now.total === 46 || i === 15) { assert.deepEqual(now, { total: 46 }); break }
     await new Promise(resolve => setTimeout(resolve, 100))
   }
   console.log('Wrangler: redirects, file MIME types, CSP, installer bytes, R2 range and D1 45 → 46 downloads verified.')
@@ -666,10 +668,27 @@ async function checkDemos() {
   await faq.locator('summary').click()
   assert.equal(await faq.evaluate(element => element.open), false)
   if (flags.ready) await visible('.trust-strip', '46 downloads')
+  const row = (kind, version, platform, country, count) => ({ day: '2026-12-24', kind, version, platform, country, count })
+  await context.route('**/api/stats', route => route.fulfill({ json: { rows: [
+    row('install', '0.9.0', 'linux-x86_64', 'MY', 5), row('update', '0.10.0', 'linux-x86_64', 'MY', 7),
+    row('direct', '0.10.0', 'windows-x86_64', 'DE', 11),
+  ] } }))
   await page.goto(url + '/stats', { waitUntil: 'networkidle' })
-  await visible('.stats-summary', '46')
-  await visible('.stats-summary', '22')
+  await visible('.stats-summary', '23')
   assert.ok(await page.locator('.stats-chart rect').count())
+  await page.getByLabel('Version').selectOption('0.10.0')
+  await visible('.stats-summary', '18')
+  await page.getByLabel('Country').selectOption('MY')
+  await visible('.stats-summary', '7')
+  await page.getByLabel('Platform').selectOption('windows-x86_64')
+  await visible('.stats-empty', 'No downloads match')
+  await page.getByRole('button', { name: 'Clear filters' }).click()
+  await visible('.stats-summary', '23')
+  for (const width of [1280, 360]) {
+    await page.setViewportSize({ width, height: 900 })
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), `/stats overflows at ${width}`)
+    if (shots) await page.screenshot({ path: join(shots, `stats-${width}.png`), fullPage: true })
+  }
   await context.close()
 }
 

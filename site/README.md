@@ -1,7 +1,7 @@
 # zerohead website
 
 The public website and docs use the Next.js App Router and React. Cloudflare Workers serves the
-static export, and the download Worker handles `/download/*` and `/api/stats`. Styles use the shared
+static export, and the download Worker handles `/download/*`, `/api/downloads` and `/api/stats`. Styles use the shared
 tokens and fonts in `../design`. Content lives in Markdown and YAML under `content/`.
 
 Use Node 24 and pnpm 12. Run these commands from the repository root.
@@ -100,8 +100,15 @@ a sibling path is blocked, and an unrecognized inline script is blocked. Use
 The Worker answers `GET` and `HEAD` only (405 otherwise), with the content type, `Content-Length`,
 `ETag`, a single range (206), and 404 for anything missing. A range R2 cannot use (past the end, two
 ranges, another unit) comes back from R2 as the whole file, which the Worker answers with a plain
-200; 416 only when R2 refuses a range, and 502 for any other fault of the bucket. Cloudflare routes `/download/*` and `/api/stats` to the Worker through `assets.run_worker_first`.
-The stats endpoint reads aggregate download counts from D1.
+200; 416 only when R2 refuses a range, and 502 for any other fault of the bucket. Cloudflare routes `/download/*`, `/api/downloads` and `/api/stats` to the Worker through `assets.run_worker_first`.
+
+Archive downloads are counted in D1 by who asked, from the `User-Agent`: `zerohead-install`
+(`install.sh`, `install.ps1`) is an install, `zerohead` an update, a person's browser a direct
+download. Plain `curl`, scripts and crawlers count as nothing. `/api/downloads` is the public total.
+`/stats` and its data `/api/stats` are the owner's: the Cloudflare Access application "zerohead
+download stats" asks for an email code, and the Worker checks Access's token again with
+`ACCESS_TEAM` and `ACCESS_AUD` (`wrangler.jsonc`). A new Access application has a new `ACCESS_AUD`.
+Locally `/api/stats` answers 403.
 
 To try it locally with a stand-in bucket (never the real one: `--local` writes only to the folder
 given):

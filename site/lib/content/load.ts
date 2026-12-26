@@ -121,7 +121,7 @@ export function loadManifest(contentDir = process.env.ZEROHEAD_CONTENT_DIR ?? jo
     throw new Error(`Missing selected Install page ${installer.page} at ${installPath}`)
   }
   const docExportOrder = [...docs].sort((a, b) => a.file.localeCompare(b.file))
-  const paths = ['/', changelog.path, '/stats',
+  const paths = ['/', changelog.path,
     ...guides.flatMap(({ index, details }) => [index.path, ...details.map(page => page.path)]),
     privacy.path, ...docExportOrder.map(page => page.path),
   ]

@@ -7,7 +7,7 @@
 # Check both X-Zerohead-Build and Content-Security-Policy. Right after a deploy successive requests
 # can reach different builds. Wait until six requests in a row serve the staged build and policy
 # (LIVE_ROUNDS rounds, five seconds apart, 36 by default), then check a docs page, a nested 404,
-# the installer scripts, and both Worker endpoints.
+# the installer scripts, and the Worker endpoints.
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
@@ -101,9 +101,19 @@ case "$code" in
     ;;
 esac
 
-code="$(ask -o /dev/null -w '%{http_code}' "$site/api/stats")"
+code="$(ask -o /dev/null -w '%{http_code}' "$site/api/downloads")"
 [ "$code" = 200 ] || {
-  echo "$site/api/stats answers $code" >&2
+  echo "$site/api/downloads answers $code" >&2
   exit 1
 }
-echo "live: /api/stats answers (200)"
+echo "live: /api/downloads answers (200)"
+
+# The owner's counts: Access sends a visitor to its sign-in, or the Worker refuses.
+code="$(ask -o /dev/null -w '%{http_code}' "$site/api/stats")"
+case "$code" in
+  302 | 401 | 403) echo "live: /api/stats is private ($code)" ;;
+  *)
+    echo "$site/api/stats answers $code without a sign-in" >&2
+    exit 1
+    ;;
+esac

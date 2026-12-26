@@ -1,12 +1,17 @@
 'use client'
 
-import { useDownloadStats } from '../hooks/useDownloadStats'
-import { SiteLink } from './SiteLink'
+import { useEffect, useState } from 'react'
 
 export function DownloadCount() {
-  const { stats } = useDownloadStats()
-  const total = stats?.total ?? 0
+  const [total, setTotal] = useState(0)
+  useEffect(() => {
+    const abort = new AbortController()
+    fetch('/api/downloads', { signal: abort.signal }).then(async response => {
+      const count = response.ok ? (await response.json()).total : 0
+      if (typeof count === 'number') setTotal(count)
+    }).catch(() => {})
+    return () => abort.abort()
+  }, [])
   if (total <= 0) return null
-  const count = new Intl.NumberFormat('en-US').format(total)
-  return <> · <SiteLink className="prose-link" href="/stats">{count} {total === 1 ? 'download' : 'downloads'}</SiteLink></>
+  return <> · {new Intl.NumberFormat('en-US').format(total)} {total === 1 ? 'download' : 'downloads'}</>
 }

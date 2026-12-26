@@ -17,8 +17,9 @@ const sha256 = (body, encoding) => createHash('sha256').update(body).digest(enco
 const flightSrc = body => `${FLIGHT}${sha256(body, 'hex')}.js`
 const externalScript = src => `<script src="${src}"></script>`
 
+// /stats is the owner's: exported, but in no sitemap or feed.
 export function exportedRoutes(paths = content().paths) {
-  return new Map([...paths, '/404'].map(path =>
+  return new Map([...paths, '/stats', '/404'].map(path =>
     [path, path === '/' ? 'index.html' : path.slice(1) + '.html']))
 }
 

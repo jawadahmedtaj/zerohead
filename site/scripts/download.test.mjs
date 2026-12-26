@@ -4,6 +4,7 @@
 // (README.md, "Downloads").
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
+import { readFile } from 'node:fs/promises'
 import worker from '../worker/download.js'
 
 const files = {
@@ -168,68 +169,28 @@ test('anything else is left to the static files', async () => {
 
 function makeFakeDb() {
   const rows = new Map()
-  return {
+  const db = {
     rows,
     broken: false,
     prepare(sql) {
+      let args = []
+      const check = () => { if (db.broken) throw new Error('db fault') }
       return {
-        sql,
-        args: [],
-        bind(...args) {
-          this.args = args
-          return this
-        },
+        bind(...values) { args = values; return this },
         async run() {
-          if (this.broken) throw new Error('db fault')
-          const [day, kind, version, platform, country] = this.args
-          const k = `${day}|${kind}|${version}|${platform}|${country}`
-          const prev = rows.get(k) ?? { day, kind, version, platform, country, count: 0 }
-          prev.count += 1
-          rows.set(k, prev)
-          return { success: true }
-        }
+          check()
+          const [day, kind, version, platform, country] = args
+          const k = args.join('|')
+          const row = rows.get(k) ?? { day, kind, version, platform, country, count: 0 }
+          row.count += 1
+          rows.set(k, row)
+        },
+        async first() { check(); return { total: [...rows.values()].reduce((sum, row) => sum + row.count, 0) } },
+        async all() { check(); assert.match(sql, /^SELECT day, kind/); return { results: [...rows.values()] } }
       }
-    },
-    async batch(stmts) {
-      if (this.broken) throw new Error('db fault')
-      const all = [...rows.values()]
-      const group = (keyFn) => {
-        const map = new Map()
-        for (const r of all) {
-          const k = keyFn(r)
-          const cur = map.get(k) ?? { total: 0, installs: 0, updates: 0 }
-          cur.total += r.count
-          if (r.kind === 'install') cur.installs += r.count
-          if (r.kind === 'update') cur.updates += r.count
-          map.set(k, cur)
-        }
-        return map
-      }
-      return stmts.map((s) => {
-        if (s.sql.includes('GROUP BY kind')) {
-          const m = group(r => r.kind)
-          return { results: [...m.entries()].map(([kind, v]) => ({ kind, total: v.total })) }
-        }
-        if (s.sql.includes('GROUP BY platform')) {
-          const m = group(r => r.platform)
-          return { results: [...m.entries()].map(([platform, v]) => ({ platform, ...v })).sort((a, b) => b.total - a.total) }
-        }
-        if (s.sql.includes('GROUP BY country')) {
-          const m = group(r => r.country)
-          return { results: [...m.entries()].map(([country, v]) => ({ country, ...v })).sort((a, b) => b.total - a.total) }
-        }
-        if (s.sql.includes('GROUP BY version')) {
-          const m = group(r => r.version)
-          return { results: [...m.entries()].map(([version, v]) => ({ version, ...v })) }
-        }
-        if (s.sql.includes('GROUP BY day')) {
-          const m = group(r => r.day)
-          return { results: [...m.entries()].map(([day, v]) => ({ day, ...v })).sort((a, b) => b.day.localeCompare(a.day)) }
-        }
-        return { results: [] }
-      })
     }
   }
+  return db
 }
 
 function reqWithCf(path, init = {}, cf = {}) {
@@ -238,55 +199,95 @@ function reqWithCf(path, init = {}, cf = {}) {
   return req
 }
 
-test('download stats: records installs and updates, ignores metadata, HEAD, mid-range, and CI checks', async () => {
+const ARCHIVE = '/download/releases/0.1.0/zerohead-0.1.0-linux-x86_64.tar.gz'
+
+test('counts installers, the updater and browsers, and nothing else', async () => {
   const db = makeFakeDb()
-  const statsEnv = { DOWNLOADS: bucket, ASSETS: assets, STATS_DB: db }
+  const statsEnv = { ...env, STATS_DB: db }
   const pending = []
-  const ctx = { waitUntil: p => pending.push(p) }
+  const ask = (path, headers = {}, init = {}) =>
+    worker.fetch(reqWithCf(path, { ...init, headers }, { country: 'MY' }), statsEnv, { waitUntil: p => pending.push(p) })
+  const firefox = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:161.0) Gecko/20100101 Firefox/161.0'
 
-  // 1. Fresh curl install from MY
-  await worker.fetch(reqWithCf('/download/releases/0.1.0/zerohead-0.1.0-linux-x86_64.tar.gz', { headers: { 'user-agent': 'curl/8.18.0' } }, { country: 'MY' }), statsEnv, ctx)
-  // 2. Auto-update from US
-  await worker.fetch(reqWithCf('/download/releases/0.1.0/zerohead-0.1.0-macos-aarch64.tar.gz', { headers: { 'user-agent': 'zerohead/0.1.0' } }, { country: 'US' }), statsEnv, ctx)
-  // 3. Windows install with range starting at 0 (counts)
-  await worker.fetch(reqWithCf('/download/releases/0.1.0/zerohead-0.1.0-windows-x86_64.zip', { headers: { range: 'bytes=0-1' } }, { country: 'DE' }), statsEnv, ctx)
-  // 4. Should NOT count: HEAD, .sha256, .signed, latest/, mid-file 206, x-zerohead-check
-  await worker.fetch(reqWithCf('/download/releases/0.1.0/zerohead-0.1.0-linux-x86_64.tar.gz', { method: 'HEAD' }, { country: 'GB' }), statsEnv, ctx)
-  await worker.fetch(reqWithCf('/download/releases/0.1.0/zerohead-0.1.0-linux-x86_64.tar.gz.sha256', {}, { country: 'GB' }), statsEnv, ctx)
-  await worker.fetch(reqWithCf('/download/releases/0.1.0/zerohead-0.1.0-linux-x86_64.tar.gz.signed', {}, { country: 'GB' }), statsEnv, ctx)
-  await worker.fetch(reqWithCf('/download/latest/linux-x86_64', {}, { country: 'GB' }), statsEnv, ctx)
-  await worker.fetch(reqWithCf('/download/releases/0.1.0/zerohead-0.1.0-linux-x86_64.tar.gz', { headers: { range: 'bytes=2-5' } }, { country: 'GB' }), statsEnv, ctx)
-  await worker.fetch(reqWithCf('/download/releases/0.1.0/zerohead-0.1.0-linux-x86_64.tar.gz', { headers: { 'x-zerohead-check': '1' } }, { country: 'GB' }), statsEnv, ctx)
+  await ask(ARCHIVE, { 'user-agent': 'zerohead-install' })
+  await ask(ARCHIVE, { 'user-agent': 'zerohead' })
+  await ask(ARCHIVE, { 'user-agent': 'zerohead/0.1.0' })
+  await ask('/download/releases/0.1.0/zerohead-0.1.0-windows-x86_64.zip', { 'user-agent': firefox, range: 'bytes=0-1' })
 
+  for (const agent of ['', 'curl/8.18.0', 'python-requests/2.32.5', 'facebookexternalhit/1.1',
+    'Mozilla/5.0 AppleWebKit/537.36 (KHTML, like Gecko); compatible; ChatGPT-User/1.0; +https://openai.com/bot']) {
+    await ask(ARCHIVE, { 'user-agent': agent })
+  }
+  const installer = { 'user-agent': 'zerohead-install' }
+  await ask(ARCHIVE, installer, { method: 'HEAD' })
+  await ask(ARCHIVE + '.sha256', installer)
+  await ask(ARCHIVE + '.signed', installer)
+  await ask('/download/latest/linux-x86_64', installer)
+  await ask(ARCHIVE, { ...installer, range: 'bytes=2-5' })
+  await ask(ARCHIVE, { ...installer, 'x-zerohead-check': '1' })
   await Promise.all(pending)
 
-  const res = await worker.fetch(new Request('https://zerohead.app/api/stats'), statsEnv)
-  assert.equal(res.status, 200)
+  assert.deepEqual([...db.rows.values()].map(({ kind, platform, count }) => [kind, platform, count]), [
+    ['install', 'linux-x86_64', 1], ['update', 'linux-x86_64', 2], ['direct', 'windows-x86_64', 1],
+  ])
+  const res = await worker.fetch(new Request('https://zerohead.app/api/downloads'), statsEnv)
   assert.equal(res.headers.get('cache-control'), 'public, max-age=300')
-  const data = await res.json()
-  assert.equal(data.total, 3)
-  assert.equal(data.installs, 2)
-  assert.equal(data.updates, 1)
-  assert.equal(data.countries, 3)
-  assert.equal(data.by_platform.length, 3)
-  assert.equal(data.by_country.length, 3)
-  assert.equal(data.by_version[0].version, '0.1.0')
-  assert.equal(data.by_version[0].total, 3)
+  assert.deepEqual(await res.json(), { total: 4 })
 })
 
-test('/api/stats: graceful empty response without DB or on DB fault, 405 on POST', async () => {
-  const empty = await get('/api/stats')
-  assert.equal(empty.status, 200)
-  assert.equal(empty.headers.get('cache-control'), 'no-store')
-  assert.equal((await empty.json()).total, 0)
+test('the installers say who they are', async () => {
+  const sh = await readFile(new URL('../public/install.sh', import.meta.url), 'utf8')
+  const fetches = sh.split('\n').filter(line => /^\s+(curl|wget) .*"\$2" "\$1"/.test(line))
+  assert.equal(fetches.length, 4)
+  for (const line of fetches) assert.match(line, / -[AU] zerohead-install /)
+  assert.match(await readFile(new URL('../public/install.ps1', import.meta.url), 'utf8'), /UserAgent = 'zerohead-install'/)
+})
 
+test('/api/downloads: no number without a database or on a fault, 405 on POST', async () => {
+  const broken = makeFakeDb()
+  broken.broken = true
+  for (const STATS_DB of [undefined, broken]) {
+    const res = await worker.fetch(new Request('https://zerohead.app/api/downloads'), { ...env, STATS_DB })
+    assert.equal(res.headers.get('cache-control'), 'no-store')
+    assert.deepEqual(await res.json(), { total: 0 })
+  }
+  assert.equal((await get('/api/downloads', { method: 'POST' })).status, 405)
+})
+
+test('/api/stats: only with a valid token of Cloudflare Access', async t => {
+  const team = 'https://team.example'
+  const pair = () => crypto.subtle.generateKey(
+    { name: 'RSASSA-PKCS1-v1_5', modulusLength: 2048, publicExponent: new Uint8Array([1, 0, 1]), hash: 'SHA-256' }, true, ['sign', 'verify'])
+  const [ours, other] = await Promise.all([pair(), pair()])
+  const jwk = { ...await crypto.subtle.exportKey('jwk', ours.publicKey), kid: 'k1' }
+  t.mock.method(globalThis, 'fetch', async url => {
+    assert.equal(url, team + '/cdn-cgi/access/certs')
+    return Response.json({ keys: [jwk] })
+  })
+  const encode = value => Buffer.from(JSON.stringify(value)).toString('base64url')
+  const now = Math.floor(Date.now() / 1000)
+  const token = async (claims = {}, key = ours.privateKey, head = {}) => {
+    const data = `${encode({ alg: 'RS256', kid: 'k1', ...head })}.${encode({ iss: team, aud: ['app'], exp: now + 60, nbf: now, ...claims })}`
+    return `${data}.${Buffer.from(await crypto.subtle.sign('RSASSA-PKCS1-v1_5', key, new TextEncoder().encode(data))).toString('base64url')}`
+  }
   const db = makeFakeDb()
-  db.broken = true
-  const fault = await worker.fetch(new Request('https://zerohead.app/api/stats'), { DOWNLOADS: bucket, ASSETS: assets, STATS_DB: db })
-  assert.equal(fault.status, 200)
-  assert.equal((await fault.json()).total, 0)
+  const statsEnv = { ...env, STATS_DB: db, ACCESS_TEAM: team, ACCESS_AUD: 'app' }
+  const ask = (jwt, e = statsEnv) => worker.fetch(new Request('https://zerohead.app/api/stats',
+    { headers: jwt ? { 'cf-access-jwt-assertion': jwt } : {} }), e)
 
-  const post = await get('/api/stats', { method: 'POST' })
-  assert.equal(post.status, 405)
-  assert.equal(post.headers.get('allow'), 'GET, HEAD')
+  const good = await token()
+  for (const [name, jwt, e] of [
+    ['none', ''], ['garbage', 'a.b.c'], ['another key', await token({}, other.privateKey)],
+    ['expired', await token({ exp: now - 1 })], ['no expiry', await token({ exp: undefined })],
+    ['another app', await token({ aud: ['else'] })], ['another team', await token({ iss: 'https://else.example' })],
+    ['no algorithm', await token({}, ours.privateKey, { alg: 'none' })], ['unknown key id', await token({}, ours.privateKey, { kid: 'k2' })],
+    ['not configured', good, { ...env, STATS_DB: db }],
+  ]) assert.equal((await ask(jwt, e)).status, 403, name)
+
+  const res = await ask(good)
+  assert.equal(res.status, 200)
+  assert.equal(res.headers.get('cache-control'), 'private, no-store')
+  assert.deepEqual(await res.json(), { rows: [] })
+  db.broken = true
+  assert.equal((await ask(good)).status, 502)
 })
