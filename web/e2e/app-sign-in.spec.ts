@@ -234,6 +234,12 @@ const SCREENS: { name: string; path: string; fake?: () => FakeAppSignIn; then?: 
     await page.getByRole("button", { name: "Sign in to Linear again" }).click();
     await expect(sheet(page).getByRole("link", { name: "Sign in to Linear" })).toBeVisible();
   }, plain: true },
+  { name: "add-account", path: "/connectors/c-1?add=account", fake: signedOut, then: (page) => expect(sheet(page).getByText(/This adds another account/)).toBeVisible() },
+  { name: "two-accounts", path: "/connectors/c-1", fake: () => {
+    const fake = signedOut();
+    fake.connectors.push(signedInConnector("c-3", "clickup", "ClickUp 2", { sign_in: { app_id: "clickup", account: "Family", needs_sign_in: false, signed_in_at: 1 } }));
+    return fake;
+  }, then: (page) => expect(page.getByText(/^Your other account:/)).toBeVisible() },
   { name: "remove", path: "/connectors/c-1", fake: signedOut, then: (page) => page.getByRole("button", { name: "Remove" }).click(), plain: true },
 ];
 
@@ -302,9 +308,10 @@ test("the whole way, with the app's own page, by keyboard", async ({ browser }) 
   await expect(sheet(page).getByRole("status")).toHaveText("Linear is connected.");
   await sheet(page).getByRole("button", { name: "Done" }).click();
   await expect(sheet(page)).toHaveCount(0);
-  // The focus is back on the app that was pressed.
-  await expect(page.getByRole("button", { name: "Linear", exact: true })).toBeFocused();
-  await page.getByRole("list", { name: "Connected apps" }).getByRole("link", { name: "Linear" }).click();
+  // The app has moved up to what is connected, and the focus with it.
+  await expect(page.getByRole("button", { name: "Linear", exact: true })).toHaveCount(0);
+  await expect(page.getByRole("list", { name: "Connected apps" }).getByRole("link", { name: "Linear" })).toBeFocused();
+  await page.keyboard.press("Enter");
   await expect(page.getByTestId("app-state")).toHaveText("Signed in as Acme.");
   expect(computer.fake.asked("app_sign_in.start")).toHaveLength(2);
   expect(computer.fake.asked("app_sign_in.cancel")).toHaveLength(0);

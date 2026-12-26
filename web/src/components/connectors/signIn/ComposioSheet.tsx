@@ -99,7 +99,9 @@ export function ComposioSheet({
   }
 
   useKeepFocus([ready, toolkits.isLoading, connected, failed, pressed, made?.url].join());
-  const already = connectors.data?.some((c) => c.composio?.toolkit === app.slug && c.composio.account_status === "active");
+  const active = connectors.data?.filter((c) => c.composio?.toolkit === app.slug && c.composio.account_status === "active") ?? [];
+  // The computer keeps one connection of its own for an app here, and signs in to that one again.
+  const replaces = active.some((c) => !c.composio!.imported);
 
   const close = (
     <Button variant="ghost" onClick={onClose}>
@@ -109,7 +111,11 @@ export function ComposioSheet({
   const passes = (
     <p className="tk-say">
       {name} goes through Composio, another company. What your bots read and write in {name} passes through it.
-      {already ? ` ${name} is connected already. This adds another account.` : ""}
+      {replaces
+        ? ` ${name} is connected already. The account you sign in to now takes the place of the one it has.`
+        : active.length > 0
+          ? ` ${name} is connected already. This adds another account.`
+          : ""}
     </p>
   );
 

@@ -148,12 +148,28 @@ describe("the list of apps", () => {
     const rows = within(await main().findByRole("list", { name: "Connected apps" })).getAllByRole("listitem");
     expect(rows[0]).toHaveTextContent("Signed out. Your bots cannot use it.");
     expect(within(rows[0]!).getByRole("button", { name: "Sign in to Linear again" })).toBeInTheDocument();
-    // The same app further down leads to that connection, not to a second one.
+    // An app is in one place, also while it is signed out.
     const apps = main().getByRole("list", { name: "Apps to connect" });
-    expect(within(apps).getByRole("link", { name: "Linear" })).toHaveAttribute("href", "/connectors/c-1");
+    expect(within(apps).getAllByRole("listitem").slice(0, 3).map((r) => within(r).getByRole("button").getAttribute("aria-label"))).toEqual([
+      "Notion", "Granola", "Gmail",
+    ]);
+    expect(within(apps).queryByRole("link")).toBeNull();
     expect(rows[1]).toHaveTextContent("Connected as Acme");
     expect(rows[1]).toHaveTextContent("Who may use it: All your bots");
     expect(within(rows[1]!).getByRole("link", { name: "ClickUp" })).toHaveAttribute("href", "/connectors/c-0");
+  });
+
+  it("finds a connected app by what it is for, and does not send the owner to Advanced for it", async () => {
+    fake.connectors = [signedInConnector("c-1", "linear", "Linear")];
+    const { user } = await open(fake);
+    await main().findByRole("list", { name: "Connected apps" });
+    for (const words of ["linear", "issues and projects"]) {
+      await user.clear(screen.getByRole("searchbox", { name: "Search apps" }));
+      await user.type(screen.getByRole("searchbox", { name: "Search apps" }), words);
+      expect(await main().findByText(`Nothing more matches “${words}”.`)).toBeInTheDocument();
+      expect(within(main().getByRole("list", { name: "Connected apps" })).getByRole("link", { name: "Linear" })).toBeInTheDocument();
+      expect(screen.getByText("Advanced").closest("details")).not.toHaveAttribute("open");
+    }
   });
 
   it("still says that it worked when an app is signed in to again from its line", async () => {
@@ -211,7 +227,10 @@ describe("the dialog of an app", () => {
     expect(screen.queryByRole("dialog")).toBeNull();
     expect(fake.asked("app_sign_in.start")).toHaveLength(1);
     expect(fake.asked("app_sign_in.cancel")).toHaveLength(0);
-    expect(within(await main().findByRole("list", { name: "Connected apps" })).getByRole("link", { name: "Linear" })).toBeInTheDocument();
+    // It has moved up, and the focus with it.
+    const line = within(await main().findByRole("list", { name: "Connected apps" })).getByRole("link", { name: "Linear" });
+    await waitFor(() => expect(line).toHaveFocus());
+    expect(within(main().getByRole("list", { name: "Apps to connect" })).queryByLabelText("Linear")).toBeNull();
     expect(sessionStorage.getItem("zerohead.app_sign_in")).toBeNull();
     expect(JSON.stringify(logs.map((l) => l.mock.calls))).not.toContain("secret");
   });
@@ -432,6 +451,32 @@ describe("a connected app's page", () => {
     expect(calls.filter((c) => c.method === "connectors.delete")).toHaveLength(1);
   });
 
+  it("adds another account in place, and leads to it", async () => {
+    fake.connectors = [clickup()];
+    const { user, router } = await open(fake, "/connectors/c-1");
+    await user.click(await main().findByRole("button", { name: "Add another account" }));
+    const box = await dialog();
+    expect(box).toHaveTextContent("ClickUp is connected already. This adds another account.");
+    expect(router.state.location.pathname + router.state.location.search).toBe("/connectors/c-1?add=account");
+    await press(user, await link("Sign in to ClickUp"));
+    expect(fake.asked("app_sign_in.start").map((c) => c.params)).toEqual([{ company_id: "comp-1", app_id: "clickup" }]);
+    await act(async () => void fake.finish());
+    expect(await within(box).findByRole("heading", { name: "ClickUp is connected" })).toBeInTheDocument();
+    await user.click(within(box).getByRole("button", { name: "Done" }));
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(router.state.location.search).toBe("");
+    expect(fake.connectors.map((c) => c.name)).toEqual(["ClickUp", "ClickUp 2"]);
+    expect(main().getByText(/^Your other account:/)).toHaveTextContent("Your other account: ClickUp 2 (Acme)");
+    await user.click(main().getByRole("link", { name: "ClickUp 2" }));
+    expect(await main().findByRole("heading", { level: 1, name: "ClickUp 2" })).toBeInTheDocument();
+  });
+
+  it("goes on adding an account after a reload", async () => {
+    fake.connectors = [clickup()];
+    await open(fake, "/connectors/c-1?add=account");
+    expect(await link("Sign in to ClickUp")).toBeInTheDocument();
+  });
+
   it("is signed in to again from its page, with the same connector", async () => {
     fake.connectors = [clickup({ sign_in: { app_id: "clickup", needs_sign_in: true, signed_in_at: 1 } })];
     const { user } = await open(fake, "/connectors/c-1");
@@ -517,18 +562,43 @@ describe("an app that goes through Composio", () => {
 
   it("uses a connector that was never finished again instead of making a second one", async () => {
     fake.connectors = [gmail("failed")];
-    const { user, calls } = await open(fake, "/connectors", {
+    const { user, calls } = await open(fake, "/connectors?app=composio:gmail", {
       "composio.cli_status": () => cli({ phase: "signed_in", calls: "cli" }),
       "composio.toolkits": () => ({ toolkits: [GMAIL] }),
       "composio.connect": () => ({ connector: gmail("pending"), redirect_url: "https://composio.example/gmail", status: "pending" }),
     });
-    await user.click(await main().findByRole("button", { name: "Gmail" }));
-    await user.click(await screen.findByRole("button", { name: "Continue" }));
+    await waitFor(() => expect(screen.getByRole("button", { name: "Continue" })).toBeEnabled());
+    await user.click(screen.getByRole("button", { name: "Continue" }));
     await waitFor(() =>
       expect(calls.find((c) => c.method === "composio.connect")?.params).toEqual({
         company_id: "comp-1", toolkit: "gmail", name: "Gmail", connector_id: "g-1",
       }),
     );
+  });
+
+  it("is in one place too, whatever its state, and says what signing in again would do", async () => {
+    fake.connectors = [gmail("active")];
+    const { router } = await open(fake, "/connectors", {
+      "composio.cli_status": () => cli({ phase: "signed_in", calls: "cli" }),
+      "composio.toolkits": () => ({ toolkits: [GMAIL] }),
+    });
+    expect(within(await main().findByRole("list", { name: "Connected apps" })).getByRole("link", { name: "Gmail" })).toBeInTheDocument();
+    expect(within(main().getByRole("list", { name: "Apps to connect" })).queryByLabelText("Gmail")).toBeNull();
+    // By its address it can still be opened. The computer keeps one connection of its own for it.
+    await act(async () => void (await router.navigate("/connectors?app=composio:gmail")));
+    const box = await dialog();
+    expect(box).toHaveTextContent("The account you sign in to now takes the place of the one it has.");
+    expect(box).not.toHaveTextContent("another account");
+  });
+
+  it("does not hide that an app it brings can be connected without it", async () => {
+    fake.connectors = [{ ...gmail("active"), name: "Linear", composio: { ...gmail("active").composio!, toolkit: "linear" } }];
+    const { user } = await open(fake);
+    const row = within(await main().findByRole("list", { name: "Apps to connect" })).getByRole("button", { name: "Linear" }).closest("li")!;
+    expect(row).toHaveTextContent("You have it through Composio. This connects it without Composio.");
+    await user.click(screen.getByText("Advanced"));
+    expect(main().queryByRole("button", { name: "Linear through Composio" })).toBeNull();
+    expect(main().getByRole("button", { name: "Notion through Composio" })).toBeInTheDocument();
   });
 
   it("goes to Settings and back to the app where Composio cannot be signed in to", async () => {

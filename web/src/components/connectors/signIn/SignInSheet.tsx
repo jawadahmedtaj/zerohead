@@ -169,7 +169,8 @@ export function SignInSheet({ companyId, appId, appName, connectorId, onClose }:
           {phase.at === "ready" && phase.elsewhere ? (
             <p className="tk-say app-why">
               This has to be done in a browser on the computer that runs zerohead. Open zerohead there, go to
-              Connectors and press {name}.
+              Connectors and press {name}
+              {!again && (app?.connector_ids.length ?? 0) > 0 ? ", then Add another account" : ""}.
             </p>
           ) : phase.at === "ready" && phase.resumed ? (
             <p className="tk-note">This was started before. You can go on with it here.</p>

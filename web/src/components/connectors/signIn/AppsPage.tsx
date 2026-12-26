@@ -77,17 +77,29 @@ export function AppsPage() {
     : COMPOSIO_APPS.filter((a) => matches(a.name, a.description));
   const needsKey = (a: ComposioApp) => "auth_schemes" in a && toolkitNeedsApiKey(a as Parameters<typeof toolkitNeedsApiKey>[0]);
   const direct = (a: ComposioApp) => apps.find((d) => isSameApp(a.slug, d.id));
-  const shownApps = apps.filter((a) => matches(a.name, a.summary, ...a.can));
-  const shownComposio = toolkits.filter((a) => !needsKey(a) && !direct(a));
+  // An app is in one place. What is connected is above, and another account is added on its page.
+  const has = (a: SignInApp) => connectors?.some((c) => c.sign_in?.app_id === a.id) ?? false;
+  const hasThere = (slug: string) => connectors?.some((c) => c.composio?.toolkit === slug) ?? false;
+  const shownApps = apps.filter((a) => !has(a) && matches(a.name, a.summary, ...a.can));
+  const shownComposio = toolkits.filter((a) => !needsKey(a) && !direct(a) && !hasThere(a.slug));
+  const shownConnected = (connectors ?? []).filter((c) => {
+    const app = apps.find((a) => a.id === c.sign_in?.app_id);
+    const there = COMPOSIO_APPS.find((a) => a.slug === c.composio?.toolkit);
+    return matches(c.name, c.composio?.toolkit ?? "", c.sign_in?.account ?? "", app?.summary ?? "", ...(app?.can ?? []), there?.description ?? "");
+  });
   // The second way to an app that zerohead signs in to itself, and apps that only take a key.
   const others: readonly ComposioApp[] = [
     ...apps
       .filter((a) => ALSO_AT_COMPOSIO.includes(a.id) && matches(a.name) && !toolkits.some((t) => isSameApp(t.slug, a.id)))
       .map((a) => ({ slug: a.id, name: a.name, description: "" })),
     ...toolkits.filter((a) => direct(a) || needsKey(a)),
-  ];
+  ].filter((a) => !hasThere(a.slug));
+  const nothingToConnect = shownApps.length + shownComposio.length === 0;
+  // What was searched for is only under Advanced.
+  const onlyAdvanced = words !== "" && nothingToConnect && shownConnected.length === 0 && others.length > 0;
 
   const news = useNewlyConnected(apps, connectors, target !== null);
+  useFocusConnected(target, connectors);
   const opened =
     target?.through === "zerohead"
       ? apps.find((a) => a.id === target.id)
@@ -132,7 +144,7 @@ export function AppsPage() {
             onChange={(event) => setSearch(event.target.value)}
           />
         </div>
-        <Connected connectors={connectors.filter((c) => matches(c.name, c.composio?.toolkit ?? "", c.sign_in?.account ?? ""))} />
+        <Connected connectors={shownConnected} />
         <section className="apps-part" aria-labelledby="apps-connect">
           <h2 id="apps-connect">Connect an app</h2>
           {appsFailed ? (
@@ -143,30 +155,21 @@ export function AppsPage() {
               </button>
             </p>
           ) : null}
-          {shownApps.length + shownComposio.length > 0 ? (
+          {!nothingToConnect ? (
             <ul className="apps-list" aria-label="Apps to connect">
-              {shownApps.map((app) => {
-                // Signing in again belongs to the connection there is, not to a second one.
-                const out = connectors.find((c) => c.sign_in?.app_id === app.id && c.sign_in.needs_sign_in);
-                return (
-                  <AppRow
-                    key={app.id}
-                    name={app.name}
-                    {...(out ? { to: `/connectors/${out.id}` } : { onPress: () => open({ through: "zerohead", id: app.id }) })}
-                  >
-                    <p>{app.summary}</p>
-                    {app.sign_in?.state === "waiting" && target === null ? <p>Waiting for you to sign in</p> : null}
-                    {out ? <p>Signed out</p> : app.connector_ids.length > 0 ? <p>Connected</p> : null}
-                  </AppRow>
-                );
-              })}
+              {shownApps.map((app) => (
+                <AppRow key={app.id} name={app.name} onPress={() => open({ through: "zerohead", id: app.id })}>
+                  <p>{app.summary}</p>
+                  {app.sign_in?.state === "waiting" && target === null ? <p>Waiting for you to sign in</p> : null}
+                  {connectors.some((c) => c.composio && isSameApp(c.composio.toolkit, app.id)) ? (
+                    <p>You have it through Composio. This connects it without Composio.</p>
+                  ) : null}
+                </AppRow>
+              ))}
               {shownComposio.map((app) => (
                 <AppRow key={app.slug} name={app.name} onPress={() => open({ through: "composio", slug: app.slug })}>
                   {app.description ? <p>{capOutsideText(app.description, 120)}</p> : null}
                   <p>Its data passes through Composio, another company.</p>
-                  {connectors.some((c) => c.composio?.toolkit === app.slug && c.composio.account_status === "active") ? (
-                    <p>Connected</p>
-                  ) : null}
                 </AppRow>
               ))}
             </ul>
@@ -182,12 +185,14 @@ export function AppsPage() {
                 Try again
               </button>
             </p>
-          ) : shownApps.length + shownComposio.length === 0 ? (
+          ) : nothingToConnect && words !== "" ? (
             <p className="apps-note" role="status">
-              {others.length > 0
-                ? `What matches “${search.trim()}” is under Advanced.`
-                : `No app matches “${search.trim()}”.`}
-              {others.length === 0 && composioReady === false ? (
+              {shownConnected.length > 0
+                ? `Nothing more matches “${search.trim()}”.`
+                : onlyAdvanced
+                  ? `What matches “${search.trim()}” is under Advanced.`
+                  : `No app matches “${search.trim()}”.`}
+              {!onlyAdvanced && shownConnected.length === 0 && composioReady === false ? (
                 <>
                   {" Composio has many more, once it is set up. "}
                   <Link to={COMPOSIO_SETTINGS_PATH} state={{ back: { to: "/connectors", name: "Connectors" } }}>
@@ -198,7 +203,7 @@ export function AppsPage() {
             </p>
           ) : null}
         </section>
-        <Advanced companyId={companyId} apps={others} direct={direct} found={words !== "" && shownApps.length + shownComposio.length === 0 && others.length > 0} onOpen={open} />
+        <Advanced companyId={companyId} apps={others} direct={direct} found={onlyAdvanced} onOpen={open} />
       </>
     );
   }
@@ -223,6 +228,37 @@ export function AppsPage() {
       ) : null}
     </div>
   );
+}
+
+/**
+ * An app that was connected in its dialog has left the list it was pressed in. The focus goes to
+ * its new line then, instead of to the top of the page.
+ */
+function useFocusConnected(target: AppTarget | null, connectors: readonly Connector[] | undefined): void {
+  const was = useRef<AppTarget | null>(null);
+  const known = useRef(connectors);
+  known.current = connectors;
+  const now = target ? appTargetParam(target) : null;
+  useEffect(() => {
+    if (now) {
+      was.current = readAppTarget(now);
+      return;
+    }
+    const app = was.current;
+    was.current = null;
+    if (!app) return;
+    // After the dialog has given the focus back, or could not.
+    const timer = setTimeout(() => {
+      if (document.activeElement && document.activeElement !== document.body) return;
+      const made = known.current
+        ?.filter((c) => (app.through === "composio" ? c.composio?.toolkit === app.slug : c.sign_in?.app_id === app.id))
+        .sort((a, b) => b.created_at - a.created_at)[0];
+      if (!made) return;
+      const lines = [...document.querySelectorAll<HTMLElement>("a.app-open")];
+      lines.find((line) => line.getAttribute("href") === `/connectors/${made.id}`)?.focus();
+    }, 0);
+    return () => clearTimeout(timer);
+  }, [now]);
 }
 
 /** "Linear is connected.", when that happened while no dialog was there to say it. */
