@@ -15,6 +15,7 @@
     "generate:device-vector": "tsx scripts/generate-device-vector.ts",
     "generate:dev-vars": "tsx scripts/generate-dev-vars.ts",
     "interop": "tsx scripts/interop.ts",
+    "interop:mobile": "tsx scripts/interop-mobile.ts",
     "generate:hook-vector": "tsx scripts/generate-hook-vector.ts"
   },
   "dependencies": {

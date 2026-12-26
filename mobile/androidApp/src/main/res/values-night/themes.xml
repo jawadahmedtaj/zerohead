@@ -1,0 +1,7 @@
+<resources>
+    <!-- Only what shows before the first frame: the page colour of design/tokens.css. -->
+    <style name="Theme.Zerohead" parent="android:Theme.Material.NoActionBar">
+        <item name="android:windowBackground">@color/page</item>
+    </style>
+    <color name="page">#191917</color>
+</resources>
