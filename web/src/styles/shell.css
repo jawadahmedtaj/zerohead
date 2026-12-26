@@ -1327,6 +1327,10 @@
     padding: 6px 14px;
     gap: 5px;
   }
+  /* A settings page says its own name, and a new task has nothing to do with it. */
+  .main[data-settings] > .workspace-bar {
+    display: none;
+  }
   .workspace-where span {
     margin: 0;
     color: var(--text);
@@ -1375,11 +1379,16 @@
     flex: none;
   }
   .side:has(> .view-switch) .company-btn {
-    flex: 0 1 auto;
+    /* It takes what is left of the row, and a long name is cut there. */
+    flex: 1 1 0;
     width: auto;
     min-width: 0;
     max-width: none;
+    justify-content: flex-end;
     padding-inline: 6px;
+  }
+  .company-name {
+    flex: 0 1 auto;
   }
   .side:has(> .view-switch) {
     column-gap: 6px;
@@ -1403,6 +1412,7 @@
     flex: 0 0 100%;
     gap: 4px;
     overflow-x: auto;
+    scrollbar-width: none;
   }
   .strip-agents .agent-row {
     min-height: 44px;

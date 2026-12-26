@@ -560,16 +560,19 @@ export function AppShell({ companies }: { companies: Company[] }) {
             </div>
           )}
 
-          <ul className="strip-agents" aria-label="Agents">
-            {orderedRows.map(({ agent, line }) => (
-              <li key={agent.id}>
-                <Link to={`/agents/${agent.id}`} className="agent-row" aria-label={`${agent.name}: ${line.text}`}>
-                  <AgentFace id={agent.id} name={agent.name} ring={line.ring} />
-                  <span className="agent-name">{agent.name}</span>
-                </Link>
-              </li>
-            ))}
-          </ul>
+          {/* On a phone, and only where he looks how everybody is doing. Team has them all. */}
+          {isHome && orderedRows.length > 0 ? (
+            <ul className="strip-agents" aria-label="Agents">
+              {orderedRows.map(({ agent, line }) => (
+                <li key={agent.id}>
+                  <Link to={`/agents/${agent.id}`} className="agent-row" aria-label={`${agent.name}: ${line.text}`}>
+                    <AgentFace id={agent.id} name={agent.name} ring={line.ring} />
+                    <span className="agent-name">{agent.name}</span>
+                  </Link>
+                </li>
+              ))}
+            </ul>
+          ) : null}
 
           <div className="side-foot">
             {spend ? (
@@ -586,7 +589,7 @@ export function AppShell({ companies }: { companies: Company[] }) {
           </div>
         </aside>}
 
-        <div className="main">
+        <div className="main" data-settings={/^\/settings(\/|$)/.test(location.pathname) || undefined}>
           {showConnectionBanner ? (
             <div
               role="status"

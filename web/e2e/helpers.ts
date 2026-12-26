@@ -164,6 +164,10 @@ export async function fillProjectFolder(page: Page, path: string): Promise<void>
 export async function openSection(page: Page, isPhone: boolean, name: string): Promise<void> {
   const label = name === "Agents" ? "Team" : name;
   if (isPhone && label === "Runs") {
+    // A settings page has no search.
+    if (/\/settings(\/|$|#)/.test(page.url())) {
+      await page.getByRole("navigation", { name: "Primary navigation" }).getByRole("link", { name: /^Home/ }).click();
+    }
     await page.getByRole("button", { name: "Search workspace" }).click();
     await page.getByRole("dialog").getByRole("link", { name: "Runs", exact: true }).click();
     return;
