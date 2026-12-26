@@ -28,7 +28,7 @@ Stick with plain terminal tabs and shell scripts when:
 
 - **You are pair-programming interactively in one repository.** When you are watching every keystroke in real time and guiding one agent turn by turn, a single terminal session has zero friction.
 - **You have one stateless recurring script.** A deterministic shell script or single non-agent cron check that needs no approvals, no memory, and no multi-step reasoning is simpler in `cron` or `systemd` timers.
-- **You do not want a background service.** Even though zerohead is lightweight and runs without `sudo`, if you only run an agent occasionally for quick experiments, plain CLI invocations keep your setup minimal. *(If you still want a clean 1-on-1 chat interface across local tools without setting up a company, zerohead's [Standalone Chat](/docs/using-zerohead/chat) works with zero companies.)*
+- **You do not want a background service.** Even though zerohead is lightweight and runs without `sudo`, if you only run an agent occasionally for quick experiments, plain CLI invocations keep your setup minimal.
 
 ## When a local control plane pays off
 

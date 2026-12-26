@@ -33,7 +33,7 @@ chapters:
         to: /use-cases/budget-safe-agent-runs
   - id: local
     headline: Bring your own agents. Control them from desk, terminal, or phone.
-    copy: Run one local binary on Linux, Apple Silicon Mac, or Windows to drive Claude Code, Antigravity, Codex, OpenCode, Cursor, Pi, scripts, or HTTP services without vendor lock-in. Switch freely between the web app, keyboard-driven zerohead tui, Standalone Chat (/chat), and end-to-end encrypted phone access.
+    copy: Run one local binary on Linux, Apple Silicon Mac, or Windows to drive Claude Code, Antigravity, Codex, OpenCode, Cursor, Pi, scripts, or HTTP services without vendor lock-in. Switch freely between the web app, keyboard-driven zerohead tui, Chats with your bots, and end-to-end encrypted phone access.
     links:
       - label: Install and supported agents
         to: /docs/get-started/install
