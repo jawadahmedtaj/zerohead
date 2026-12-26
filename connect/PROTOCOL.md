@@ -6,8 +6,9 @@ This document specifies the complete wire protocol for **zerohead Connect**: the
 
 It is the single contract for:
 - the hosted Connect service (`connect/`, TypeScript on Cloudflare Workers),
-- the computer client (`crates/link`, Rust), and
-- the phone/browser device library (`connect/device/`, TypeScript; the web app calls it).
+- the computer client (`crates/link`, Rust),
+- the phone/browser device library (`connect/device/`, TypeScript; the web app calls it), and
+- the Android and iPhone apps (`mobile/shared`, Kotlin), a client that is not a browser.
 
 ---
 
@@ -731,6 +732,7 @@ Before receiving Message 0, the computer has already received `OPEN(conn_id, UTF
 - **Metadata & traffic analysis:** The relay observes `computer_id`, `device_id`, `pkS`, connection timestamps, message counts, and ciphertext lengths.
 - **Endpoint compromise:** Compromise of either the computer or the phone exposes plaintext and credentials.
 - **Non-browser (local server) device client (`connect-remotes.json`):** When a local `zerohead` server acts as a code-paired device to another computer (`plan/08-host-and-client.md`), its device private key `skS` and pairing credential (`zhd_...`) are stored together on disk in `<data dir>/connect-remotes.json` (mode `0o600` on Unix; profile folder permissions on Windows) rather than in a browser's non-extractable WebCrypto store. Any process running as the same OS user — including an unsandboxed local AI agent with shell access — can read both and open owner-level control-plane sessions to the remembered remote computer (except `connect.account`, `connect.pair_start`, `remotes.*`, and `push.*` over the relay). Because pairing is by code only, no Connect account session or password is stored on disk, past recorded sessions remain protected by fresh per-session ephemeral `skE`, and host (`connect-link.json`) and client (`connect-remotes.json`) keys stay separate. End-to-end encryption terminates at the local `zerohead` server; the final hop to the local browser or terminal client is loopback `/ws` (protected by loopback binding and `Host`/`Origin` checks). Inbound remote sessions cannot call `remotes.*` or bind `auth.login { remote_id }` (blocking direct relay-to-relay chaining), though full OS-user compromise on Computer A still exposes Computer A's `connect-remotes.json`. Revocation works from either side: `connect.refuse` / `connect.remove_device` / `zerohead disconnect` on the target computer, or `remotes.remove` (`DELETE /v1/devices/me`) on the client computer.
+- **Phone apps (`mobile/`):** the device private key is made in the phone's key hardware (Android Keystore, or the Secure Enclave) for key agreement only and cannot be exported. The account session or device credential and the pinned computer keys are encrypted with a key of the same store (Android) or kept in the Keychain (iPhone), and are in no backup. The shared secrets of an open session are in the app's memory.
 - **Not independently audited:** As stated above, **this design has not been security reviewed.**
 
 ### 7.8 Interoperability Test Vectors
@@ -741,7 +743,7 @@ Committed test vectors generated with `@hpke/core` live in:
 
 - `connect/protocol/vectors/device-session.json` — a session whose Message 0 and Device → Computer messages were produced by the device library (`connect/device`) with a recorded ephemeral seed (`ephemeral_ikm_hex`, the `ikm` of RFC 9180 `DeriveKeyPair`), plus three Computer → Device messages. The device library reproduces its frames byte for byte; `crates/link` opens them and must seal the same Computer → Device frames.
 
-Both `crates/link` (Rust) and `connect/device` (TypeScript) MUST verify against these exact vectors in CI.
+Both `crates/link` (Rust) and `connect/device` (TypeScript) MUST verify against these exact vectors in CI. The phone apps reproduce `device-session.json` byte for byte in `VectorTest` (`mobile/`).
 
 ---
 

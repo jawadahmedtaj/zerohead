@@ -1,0 +1,10 @@
+// The version is mobile/gradle.properties' (zerohead.version and zerohead.build). Keep them the same.
+MARKETING_VERSION = 0.1.0
+CURRENT_PROJECT_VERSION = 1
+
+PRODUCT_BUNDLE_IDENTIFIER = app.zerohead.mobile
+// The slashes are apart because two of them start a comment here.
+ZEROHEAD_CONNECT_URL = https:/$()/connect.zerohead.app
+
+// Your team ID goes into Local.xcconfig, which Git does not see: DEVELOPMENT_TEAM = ABCDE12345
+#include? "Local.xcconfig"

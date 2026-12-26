@@ -12,7 +12,7 @@ How zerohead is installed, run and reached on every desktop OS, on phones, and i
 | Server | One Rust binary, built natively for Windows, macOS and Linux. Headless: its only UI is the web app it serves. |
 | How it runs | A per-user background service that starts at login. No admin rights, no reboot. |
 | Database | SQLite everywhere: one file per company plus one for the install (`plan/04`). The cloud runs one server per customer, so there is one engine to build and test. |
-| Clients | The web app, installable as a PWA. The server serves it on localhost; a hosted copy, served by the Connect service from its own address, is used for remote access. No desktop app for now. |
+| Clients | The web app, installable as a PWA. The server serves it on localhost; a hosted copy, served by the Connect service from its own address, is used for remote access. No desktop app for now. Android and iPhone apps are being built (`plan/53`). |
 | Remote access | zerohead Connect: sign in with a zerohead account on the computer and on the phone, with nothing else to set up. Free tier: 1 computer and 1 other device per account. |
 | Connect transport | Our own relay. Each computer keeps one outbound WebSocket to it, and all traffic is end-to-end encrypted between the phone and the computer. No Cloudflare Tunnels. |
 | Connect hosting | Cloudflare Workers: D1 for the Better Auth accounts, Durable Objects for the relay. |
@@ -68,7 +68,7 @@ Every installer ends the same way: it starts the server and sends the user to `h
 - **Desktop:** the browser at `http://localhost:<port>`. Chrome and Edge can install the PWA with its own window, taskbar icon and notifications.
 - **Phone:** the hosted app at the Connect service's own address (the service and the app share one address, because the service refuses browser requests from any other origin), or the server's own address over LAN or Tailscale. On iOS the user installs it with Share → Add to Home Screen; Android shows an install prompt.
 - **Desktop app: deferred.** Revisit it (with Tauri) only for things a browser can't do: tray icon, auto-start, switching between servers, opening local editors.
-- **Native mobile apps: deferred.** Their push notifications need APNs/FCM credentials that belong to us as the publisher, so they must go through a relay we run. Connect already runs one, so this only affects people who use Connect anyway. Tauri v2 targets iOS and Android, but we found no first-party remote-push support, only community plugins.
+- **Native mobile apps: being built since 2026-12-27 (`plan/53`, `mobile/`).** Their push notifications need APNs/FCM credentials that belong to us as the publisher, so they must go through a relay we run. Connect already runs one, so this only affects people who use Connect anyway. Tauri v2 targets iOS and Android, but we found no first-party remote-push support, only community plugins.
 
 ## Pairing and auth
 
