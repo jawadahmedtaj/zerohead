@@ -148,8 +148,7 @@
 [data-design="alpine"] .task-row:focus-visible {
   outline-offset: -2px;
 }
-[data-design="alpine"] .task-list .face {
-  --ring-gap: var(--raised);
+[data-design="alpine"] .task-list .face:not(.face-character) {
   background: var(--current);
 }
 [data-design="alpine"] .task-list > li:last-child .task-row {

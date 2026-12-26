@@ -46,6 +46,8 @@ export interface BotPanelProps {
   routines: Loadable<PanelRow>;
   spending?: PanelSpending;
   settings: readonly PanelSetting[];
+  /** Its look and voice. Left out where the computer cannot keep them. */
+  character?: Go & { value: string };
   /** The agent's page in Workspace. */
   workspace?: Go;
   openFolds: readonly PanelFold[];
@@ -193,6 +195,13 @@ export function BotPanel(props: BotPanelProps) {
               ))}
             </ul>
           </Fold>
+        ) : null}
+
+        {props.character ? (
+          <GoTo go={props.character} className="panel-row panel-plain">
+            <span className="panel-text">Look and voice</span>
+            <span className="panel-value">{props.character.value}</span>
+          </GoTo>
         ) : null}
 
         {spending ? (

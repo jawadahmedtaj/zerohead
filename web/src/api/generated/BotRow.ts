@@ -2,9 +2,11 @@
 import type { AdapterKind } from "./AdapterKind";
 import type { AgentId } from "./AgentId";
 import type { BotDoing } from "./BotDoing";
+import type { BotLook } from "./BotLook";
 import type { BotPreview } from "./BotPreview";
 import type { BotState } from "./BotState";
 import type { BotThread } from "./BotThread";
+import type { BotVoice } from "./BotVoice";
 import type { ChatClosed } from "./ChatClosed";
 import type { TaskId } from "./TaskId";
 import type { ThreadsReturn } from "./ThreadsReturn";
@@ -29,6 +31,14 @@ lead: boolean, threads_return: ThreadsReturn,
  * How many of the owner's messages it answers in an hour. `0` answers none.
  */
 owner_per_hour: number, 
+/**
+ * The look the owner chose.
+ */
+look?: BotLook, 
+/**
+ * How the owner wants it to talk to him.
+ */
+voice?: BotVoice, 
 /**
  * Set when nothing can be written to it.
  */

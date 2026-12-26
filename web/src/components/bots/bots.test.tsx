@@ -19,7 +19,7 @@ import {
   thread,
 } from "../../test/bots";
 import { botLine,
-  botRing, findNames, foldThreads, orderBots, orderThreads, whenWords } from "./botList";
+  moodOfRow, findNames, foldThreads, orderBots, orderThreads, whenWords } from "./botList";
 import { BotPanel, spendingWords, type BotPanelProps, type PanelFold } from "./BotPanel";
 import { BotRail, type BotRailProps } from "./BotRail";
 import { NewBotSheet, type NewBotSheetProps } from "./NewBotSheet";
@@ -233,8 +233,8 @@ describe("BotRail", () => {
   it("shows a bot that goes on by itself without the owner’s colour", () => {
     expect(botLine(bot("A", { state: "waiting", doing: "Waits until 12:01, no usage left" }))).toBe("Waits until 12:01, no usage left");
     expect(botLine(bot("A", { state: "waiting" }))).toBe("Waiting");
-    expect(botRing("waiting")).toBeNull();
-    expect(botRing("held")).toBe("you");
+    expect(moodOfRow({ state: "waiting" })).toBe("idle");
+    expect(moodOfRow({ state: "held" })).toBe("broke");
   });
 
   it("names each bot with its state, time and unread count, and marks the open one", () => {
@@ -449,7 +449,7 @@ describe("NewBotSheet", () => {
     await userEvent.click(screen.getByLabelText("Model"));
     await userEvent.click(screen.getByRole("option", { name: /GPT 6\.3 Astra/ }));
     await create();
-    expect(onCreate).toHaveBeenCalledWith({ name: "Mia", what: "Answers customers", harness: "codex", model: "astra" });
+    expect(onCreate).toHaveBeenCalledWith({ name: "Mia", what: "Answers customers", harness: "codex", model: "astra", look: expect.any(Object) });
     await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
   });
 

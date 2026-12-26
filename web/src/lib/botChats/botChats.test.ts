@@ -9,7 +9,8 @@ import { forgetBotChats } from "./forget";
 import { aroundMapper, chatEntry, entryMapper, failureWords, stillOut, type Around, type EntryFacts } from "./entries";
 import { liveReply, newestWords, replySteps } from "./live";
 import { isLost, Outbox, type OutMessage } from "./outbox";
-import { botRow, botState, doingWords, isListed, previewWords } from "./rows";
+import { botMood } from "./mood";
+import { botRow, botState, doingWords, isListed, previewWords, type WireBot } from "./rows";
 import { startPoints, threadStart } from "./start";
 import { waitHold, waitLine, waitNeedsYou } from "./wait";
 
@@ -554,4 +555,24 @@ describe("the outbox", () => {
     [new ApiError({ code: "conflict", message: "Connection lost" }), false],
     [new ApiError({ code: "internal", message: "disk is full" }), false],
   ])("%s was lost: %s", (error, was) => expect(isLost(error)).toBe(was));
+});
+
+describe("what a character acts out", () => {
+  const run = (extra = {}) => ({ is: "run" as const, run_id: "r", ...extra });
+  const mood = (extra: Partial<WireBot>) => botMood({ state: "idle", unread: 0, ...extra } as WireBot);
+
+  it("follows what the bot does, what it waits for and how it went", () => {
+    expect(mood({ state: "working", doing: run({ step: "reading" }) })).toBe("read");
+    expect(mood({ state: "working", doing: run({ step: "running" }) })).toBe("build");
+    expect(mood({ state: "working", doing: run({ step: "planning", asking: true }) })).toBe("ask");
+    // A computer that does not say the step yet.
+    expect(mood({ state: "working", doing: run() })).toBe("think");
+    expect(mood({ state: "needs" })).toBe("needs");
+    expect(mood({ state: "held", doing: { is: "waits", wait: { why: "budget_reached", scope: "agent", budget_id: "b" } } } as Partial<WireBot>)).toBe("broke");
+    expect(mood({ state: "held", doing: { is: "waits", wait: { why: "usage_full", adapter: "codex" } } } as Partial<WireBot>)).toBe("tired");
+    expect(mood({ state: "paused" })).toBe("sleep");
+    expect(mood({ preview: { kind: "failure", text: "" } })).toBe("failed");
+    expect(mood({ unread: 1 })).toBe("done");
+    expect(mood({})).toBe("idle");
+  });
 });

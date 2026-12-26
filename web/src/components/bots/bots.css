@@ -33,15 +33,10 @@
   background: var(--side);
 }
 .bot-rail .face {
-  --ring-gap: var(--side);
   width: 34px;
   height: 34px;
   font-size: 13px;
   font-weight: 650;
-}
-/* The ring alone says it here. */
-.bot-rail .face[data-ring] {
-  color: var(--text-secondary);
 }
 .bot-rail-top {
   display: grid;
@@ -645,9 +640,6 @@ li[data-threads]:not(:last-child) {
   }
   .bot-rail {
     background: var(--page);
-  }
-  .bot-rail .face {
-    --ring-gap: var(--page);
   }
   .bot-rail-top {
     padding: 12px 16px;

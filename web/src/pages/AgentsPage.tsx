@@ -315,7 +315,7 @@ export function AgentsPage() {
                 {archived.map((agent) => (
                   <li key={agent.id}>
                     <Link to={`/agents/${agent.id}`} className="tree-row">
-                      <AgentFace name={agent.name} ring={null} />
+                      <AgentFace id={agent.id} name={agent.name} mood="sleep" />
                       <span className="tree-main">
                         <b>{agent.name}</b>
                         <span className="role">{roleWords(agent.title)}</span>
@@ -398,7 +398,7 @@ function AgentRow({
       className="tree-row"
       data-depth={depth === undefined ? undefined : Math.min(depth, 4)}
     >
-      <AgentFace name={agent.name} ring={line?.ring ?? null} />
+      <AgentFace id={agent.id} name={agent.name} ring={line?.ring ?? null} />
       <span className="tree-main">
         <b>{agent.name}</b>
         <span className="role">{role}</span>

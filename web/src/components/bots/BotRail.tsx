@@ -16,7 +16,7 @@ import {
 } from "lucide-react";
 import { useId, useRef, type ReactNode } from "react";
 import { AgentFace } from "../AgentFace";
-import { botLine, botName, botRing, countWords, findNames, orderBots, whenWords } from "./botList";
+import { botLine, botName, moodOfRow, countWords, findNames, orderBots, whenWords } from "./botList";
 import { GoTo } from "./GoTo";
 import { ThreadLines } from "./ThreadLines";
 import type { BotRow, CompanyChoice, Go, RailPlace, ThreadRow } from "./types";
@@ -208,7 +208,7 @@ function BotLink({
       aria-current={current ? "page" : undefined}
       aria-label={botName(bot, when)}
     >
-      <AgentFace name={bot.name} ring={botRing(bot.state)} />
+      <AgentFace id={bot.agent_id} name={bot.name} look={bot.look} mood={moodOfRow(bot)} />
       <span className="bot-text">
         <span className="bot-head">
           <b className="bots-cut" dir="auto">{bot.name}</b>
@@ -280,7 +280,7 @@ function Found({ bots, search, now, link, searchResults, onNewThread }: BotRailP
 function ThreadHit({ bot, thread, link }: { bot: BotRow; thread: ThreadRow; link: BotRailProps["link"] }) {
   return (
     <GoTo go={link({ to: "thread", agent_id: bot.agent_id, task_id: thread.task_id })} className="bot-row">
-      <AgentFace name={bot.name} />
+      <AgentFace id={bot.agent_id} name={bot.name} look={bot.look} mood={moodOfRow(bot)} />
       <span className="bot-text">
         <b className="bots-cut" dir="auto">{thread.title}</b>
         <span className="bot-line bots-cut">Thread with {bot.name}</span>

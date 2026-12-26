@@ -867,7 +867,7 @@ function RunningRow({
   return (
     <li>
       <Link to={rowHref(run, task, chatHref)} className="run-row run-link">
-        <AgentFace name={name} ring="working" small />
+        <AgentFace id={run.agent_id} name={name} ring="working" small />
         <div className="run-body">
           <p className="run-title">
             <b>{name}</b>{" "}
@@ -919,7 +919,7 @@ function FinishedRow({
   return (
     <li>
       <Link to={rowHref(run, task, chatHref)} className="run-row run-link">
-        <AgentFace name={name} small />
+        <AgentFace id={run.agent_id} name={name} mood={failed ? "failed" : "idle"} small />
         <div className="run-body">
           <p className="run-title">
             {ended ? (

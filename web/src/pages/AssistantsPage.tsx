@@ -629,7 +629,7 @@ export function AssistantsPage() {
                     setMobileView("chat");
                   }}
                 >
-                  <AgentFace name={agent.name} ring={st?.ring ?? null} />
+                  <AgentFace id={agent.id} name={agent.name} ring={st?.ring ?? null} />
                   <span className="assistants-agent-meta">
                     <span className="assistants-agent-name">{agent.name}</span>
                     <span className="assistants-agent-role">
@@ -751,7 +751,7 @@ export function AssistantsPage() {
                 >
                   <ArrowLeft className="h-4 w-4" aria-hidden="true" />
                 </button>
-                <AgentFace name={selectedAgent.name} ring={selectedStatus?.ring ?? null} />
+                <AgentFace id={selectedAgent.id} name={selectedAgent.name} ring={selectedStatus?.ring ?? null} />
                 <div className="assistants-head-info">
                   {activeThread && editingTitle ? (
                     <input

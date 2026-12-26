@@ -1,4 +1,4 @@
-import type { FaceRing } from "../../lib/agentsState";
+import type { Mood } from "../character/moods";
 import type { BotRow, BotState, ThreadRow, ThreadState } from "./types";
 
 /** The word beside a thread (plan 51 §4.2). The colour only repeats it. */
@@ -93,10 +93,18 @@ export function botLine(bot: BotRow): string {
   return bot.preview ? `${words} · ${bot.preview}` : words;
 }
 
-export function botRing(state: BotState): FaceRing {
-  if (state === "working") return "working";
-  return state === "needs" || state === "held" ? "you" : null;
-}
+const MOODS: Record<BotState, Mood> = {
+  idle: "idle",
+  working: "build",
+  needs: "needs",
+  held: "broke",
+  waiting: "idle",
+  paused: "sleep",
+  archived: "sleep",
+};
+
+/** What the character of a row acts out. */
+export const moodOfRow = (bot: Pick<BotRow, "state" | "mood">): Mood => bot.mood ?? MOODS[bot.state];
 
 export function countWords(count: number): string {
   return count > 99 ? "99+" : String(count);

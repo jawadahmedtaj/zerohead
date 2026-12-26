@@ -463,7 +463,7 @@ export function AgentDetailPage() {
               <h1 className="say say-name">{agentDisplayName(agent)}</h1>
               <p className="meta-row">
                 <span className="who">
-                  <AgentFace name={agent.name} ring={line?.ring ?? null} small />
+                  <AgentFace id={agent.id} name={agent.name} ring={line?.ring ?? null} small />
                   {agent.title.trim() || "Agent"}
                 </span>
                 {line ? (

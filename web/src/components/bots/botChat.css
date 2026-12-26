@@ -18,14 +18,10 @@
   font-size: 14.5px;
 }
 .chat-top .face {
-  --ring-gap: var(--page);
   width: 34px;
   height: 34px;
   font-size: 13px;
   font-weight: 650;
-}
-.chat-top .face[data-ring] {
-  color: var(--text-secondary);
 }
 .chat-back {
   display: none;

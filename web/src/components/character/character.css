@@ -1,0 +1,7 @@
+/* The canvas is larger than the place it has in a row: ears, a hop and what it holds go over it. */
+.character {
+  display: block;
+  width: 100%;
+  aspect-ratio: 1;
+  pointer-events: none;
+}

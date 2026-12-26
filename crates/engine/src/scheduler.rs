@@ -750,6 +750,8 @@ impl Engine {
                     owner_slot: slot == Slot::Owner,
                     launching: false,
                     step: zerohead_core::WorkStep::Thinking,
+                    asking: false,
+                    told: (zerohead_core::WorkStep::Thinking, false),
                     step_told: 0,
                 },
             );
@@ -1135,6 +1137,7 @@ impl Engine {
                 Vec::new()
             };
             let prompt = chat_context::Conversation {
+                voice: &db.bot(&agent.id)?.voice,
                 answer_only,
                 agent,
                 read: talk,
@@ -1197,8 +1200,10 @@ impl Engine {
         let full_subagent_control = db
             .effective_full_subagent_control(&agent.id)
             .unwrap_or(false);
+        let voice = db.bot(&agent.id)?.voice;
         let mut prompt = prompt::build_with_managing(
             agent,
+            &voice,
             brief.as_ref(),
             approvals,
             memory.as_ref(),

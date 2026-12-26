@@ -6,7 +6,9 @@
 
 use std::fmt::Write;
 
-use zerohead_core::{Agent, Approval, CompanyId, HandoffReply, TaskComment, TaskStatus, now_ms};
+use zerohead_core::{
+    Agent, Approval, BotVoice, CompanyId, HandoffReply, TaskComment, TaskStatus, now_ms,
+};
 use zerohead_runner::{PromptPlatform, check_prompt_size};
 use zerohead_store::{
     AskLine, BotEntryKind, ChatForRun, ChatLine, ChatStart, CompanyDb, ContextSource, OpenWork,
@@ -66,6 +68,7 @@ the text first. After approval, send it with approval_run.
 
 /// What a run of a conversation says in its prompt besides the agent's own settings.
 pub(crate) struct Conversation<'a> {
+    pub voice: &'a BotVoice,
     pub answer_only: bool,
     pub agent: &'a Agent,
     pub read: &'a ChatForRun,
@@ -325,6 +328,7 @@ impl Conversation<'_> {
         if !agent.instructions.trim().is_empty() {
             let _ = write!(prompt, "\n{}\n", agent.instructions.trim());
         }
+        crate::prompt::voice_section(&mut prompt, self.voice);
 
         // The fake agent finds the conversation by the "Task ID: " line.
         let _ = write!(

@@ -219,6 +219,10 @@ struct ActiveRun {
     launching: bool,
     /// What it does now, and when a card was last told.
     step: zerohead_core::WorkStep,
+    /// It asks another bot.
+    asking: bool,
+    /// What the apps were told last, and when.
+    told: (zerohead_core::WorkStep, bool),
     step_told: i64,
 }
 

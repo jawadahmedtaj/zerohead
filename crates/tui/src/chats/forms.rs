@@ -437,6 +437,8 @@ pub(crate) fn settings(company_id: &CompanyId, agent: &AgentId) -> BotChatsSetti
         lead: None,
         threads_return: None,
         owner_per_hour: None,
+        look: None,
+        voice: None,
     }
 }
 

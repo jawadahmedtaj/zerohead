@@ -1,11 +1,11 @@
 import { useQueryClient } from "@tanstack/react-query";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import { Navigate, useLocation, useNavigate, useNavigationType, useParams, useSearchParams } from "react-router";
-import { newChatKey, useBotChats, useCreateThread, useOpenBotChat } from "../api/botChats";
+import { newChatKey, useBotChats, useBotSettings, useCreateThread, useOpenBotChat } from "../api/botChats";
 import { hearBot } from "../api/events";
 import { useAgents, useCompanies, useCreateAgent, useHarnesses, useHarnessModels, useInbox, useKnownAgents, useMarkInboxReadForTarget, useStandaloneChats } from "../api/hooks";
 import { useApi } from "../api/provider";
-import { hasBotChats, hasChatParity, hasChatWriter, hasHandoffs } from "../api/serverInfo";
+import { hasBotCharacter, hasBotChats, hasChatParity, hasChatWriter, hasHandoffs } from "../api/serverInfo";
 import type { AgentId, CompanyId, TaskId } from "../api/types";
 import type { PanelFold } from "../components/bots/BotPanel";
 import { BotRail } from "../components/bots/BotRail";
@@ -490,6 +490,8 @@ function NewBotIn({
   const harnesses = useHarnesses();
   const catalogs = useHarnessModels(undefined, open).data;
   const create = useCreateAgent();
+  const settings = useBotSettings();
+  const character = hasBotCharacter(useApi().connection.server);
   const { data, isError, refetch } = harnesses;
   const tools = useMemo<Loadable<BotTool>>(() => {
     if (!data) return isError ? "failed" : "loading";
@@ -507,6 +509,11 @@ function NewBotIn({
 
   async function make(bot: NewBot) {
     const agent = await create.mutateAsync({ ...newBotParams(companyId, bot), introduce: true });
+    if (character && bot.look) {
+      const voice = bot.tone ? { voice: { tone: bot.tone, words: "" } } : {};
+      // The bot exists already. Without this it only has the look of its ID.
+      await settings.mutateAsync({ company_id: companyId, agent_id: agent.id, look: bot.look, ...voice }).catch(() => {});
+    }
     onMade(agent.id);
   }
 
@@ -516,6 +523,7 @@ function NewBotIn({
       onOpenChange={onOpenChange}
       tools={tools}
       onRetryTools={() => void refetch()}
+      plain={!character}
       agentTools={linkTo(go, AGENT_TOOLS_PATH)}
       onCreate={make}
     />

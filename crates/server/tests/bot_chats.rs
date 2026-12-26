@@ -902,6 +902,26 @@ async fn search_results_stars_and_settings() {
         assert_eq!(w.fails("bot_chats.settings", params).await, "invalid");
     }
 
+    // Its look and how it talks: kept, shown in the list, and taken away again.
+    let look = json!({"shape": "bunny", "color": "sky"});
+    let voice = json!({"tone": "dry", "length": "short", "words": "Call me boss."});
+    w.ok(
+        "bot_chats.settings",
+        json!({"agent_id": ada, "look": look, "voice": voice}),
+    )
+    .await;
+    let bot = w.bot(&ada).await;
+    assert_eq!((&bot["look"], &bot["voice"]), (&look, &voice));
+    let long = json!({"agent_id": ada, "voice": {"words": "a".repeat(1001)}});
+    assert_eq!(w.fails("bot_chats.settings", long).await, "invalid");
+    w.ok(
+        "bot_chats.settings",
+        json!({"agent_id": ada, "voice": {"words": " "}}),
+    )
+    .await;
+    let bot = w.bot(&ada).await;
+    assert_eq!((&bot["look"], &bot["voice"]), (&look, &json!(null)));
+
     // A limit of 0 answers nothing, and says that it does.
     w.ok(
         "bot_chats.settings",

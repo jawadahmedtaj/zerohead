@@ -152,6 +152,9 @@ impl Open {
                         purpose: purpose.as_deref().and_then(parse_enum),
                         task: task.is_some().then(|| task_from_row(row)).transpose()?,
                         started_at: row.get("started_at")?,
+                        // Only the engine knows.
+                        step: None,
+                        asking: false,
                     },
                     run,
                     task,

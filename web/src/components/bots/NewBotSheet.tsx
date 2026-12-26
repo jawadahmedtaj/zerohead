@@ -1,11 +1,13 @@
 import { useId, useRef, useState, type FormEvent } from "react";
-import type { AdapterKind } from "../../api/types";
+import type { AdapterKind, BotLook, BotTone } from "../../api/types";
 import { formatErrorMessage } from "../../lib/errors";
 import { ADAPTER_LABELS } from "../../lib/format";
 import { UnifiedModelSelector } from "../model/UnifiedModelSelector";
 import { Sheet, SheetStub } from "../Sheet";
 import { ControlRow, PickRow } from "../ticket";
 import { Button, Field, Input, Textarea } from "../ui";
+import { lookOf } from "../character/look";
+import { LookFields, ToneRow } from "./CharacterFields";
 import { GoTo } from "./GoTo";
 import type { BotTool, Go, Loadable, NewBot } from "./types";
 
@@ -15,23 +17,30 @@ export interface NewBotSheetProps {
   /** The connected tools, the one to start with first. */
   tools: Loadable<BotTool>;
   onRetryTools?: () => void;
+  /** The computer is too old to keep a look and a voice. */
+  plain?: boolean;
   /** Settings → Agent tools. */
   agentTools: Go;
   /** Resolves when the bot exists, and the screen opens its chat. A rejection is said in the sheet. */
   onCreate: (bot: NewBot) => Promise<void>;
 }
 
+/** Another one each time, so that two new bots rarely look alike. */
+const anyLook = () => lookOf(String(Math.random()));
+
 /**
  * A new bot in one small sheet: its name, what it does, and which tool and model (plan 51 §3). What
  * was typed stays when it is closed by accident, until a bot was made of it.
  */
-export function NewBotSheet({ open, onOpenChange, tools, onRetryTools, agentTools, onCreate }: NewBotSheetProps) {
+export function NewBotSheet({ open, onOpenChange, tools, onRetryTools, plain, agentTools, onCreate }: NewBotSheetProps) {
   const id = useId();
   const [name, setName] = useState("");
   const [what, setWhat] = useState("");
   const [picked, setPicked] = useState<AdapterKind | null>(null);
   // Each tool has its own models, so the choice is kept with the tool it was made for.
   const [model, setModel] = useState<{ harness: AdapterKind; id: string } | null>(null);
+  const [look, setLook] = useState<BotLook>(anyLook);
+  const [tone, setTone] = useState<BotTone>();
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   // One press makes one bot: `busy` arrives a render late.
@@ -53,11 +62,13 @@ export function NewBotSheet({ open, onOpenChange, tools, onRetryTools, agentTool
     setBusy(true);
     setError(null);
     try {
-      await onCreate({ name: name.trim(), what: what.trim(), harness: tool.harness, model: modelId || null });
+      await onCreate({ name: name.trim(), what: what.trim(), harness: tool.harness, model: modelId || null, look, ...(tone ? { tone } : {}) });
       setName("");
       setWhat("");
       setPicked(null);
       setModel(null);
+      setLook(anyLook());
+      setTone(undefined);
       onOpenChange(false);
     } catch (err) {
       setError(formatErrorMessage(err, "The bot could not be made."));
@@ -92,6 +103,7 @@ export function NewBotSheet({ open, onOpenChange, tools, onRetryTools, agentTool
         </>
       ) : (
         <form id={id} onSubmit={create} noValidate>
+          {plain ? null : <LookFields look={look} onChange={setLook} disabled={busy} />}
           <Field label="Name" htmlFor={`${id}-name`}>
             <Input
               id={`${id}-name`}
@@ -113,6 +125,7 @@ export function NewBotSheet({ open, onOpenChange, tools, onRetryTools, agentTool
               disabled={busy}
             />
           </Field>
+          {plain ? null : <ToneRow tone={tone} onChange={setTone} disabled={busy} />}
           {tool ? (
             <>
               <PickRow

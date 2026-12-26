@@ -1,5 +1,6 @@
 import type { AdapterCatalogEntry } from "../model/UnifiedModelSelector";
-import type { AdapterKind } from "../../api/types";
+import type { AdapterKind, BotLook, BotTone } from "../../api/types";
+import type { Mood } from "../character/moods";
 
 /*
  * What the bot list, the panel and the New bot sheet need to know. Close to `BotRow` of plan 51's
@@ -47,6 +48,10 @@ export type BotState = "idle" | "working" | "needs" | "held" | "waiting" | "paus
 export interface BotRow {
   agent_id: string;
   name: string;
+  /** Unset: the one that comes with its ID. */
+  look?: BotLook;
+  /** What its character acts out. Unset: what its state says. */
+  mood?: Mood;
   state: BotState;
   /** What it does now or waits for, in words ("Checking the prices", "Held, budget used up"). */
   doing?: string | null;
@@ -111,6 +116,10 @@ export interface NewBot {
   harness: AdapterKind;
   /** The model's id, or null for the tool's own default. */
   model: string | null;
+  /** Unset: the one that comes with its ID. */
+  look?: BotLook;
+  /** Unset where the computer cannot keep one, or when it talks as it does by itself. */
+  tone?: BotTone;
 }
 
 /** A connected tool with its models, as the model selector takes it. */

@@ -166,7 +166,7 @@ export function TaskRow({ task, facts, moves, showAgent = true }: { moves?: Retu
         <TodoToggle task={task} disabled={moves.update.isPending} onMove={(next) => moves.move(task, next, { restoreFocus: true })} />
       )}
       <Link to={`/tasks/${task.id}`} className="task-row">
-        {task.kind !== "personal" && <AgentFace name={agent?.name ?? "?"} ring={stateOf.ring} />}
+        {task.kind !== "personal" && <AgentFace id={agent?.id} name={agent?.name ?? "?"} ring={stateOf.ring} />}
         <span className="task-main">
           <span className="task-title">{task.title}</span>
           {asked ? (

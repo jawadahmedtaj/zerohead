@@ -10,10 +10,10 @@ use rusqlite::{Connection, OptionalExtension, Row, Transaction, TransactionBehav
 use serde_json::json;
 use sha2::{Digest, Sha256};
 use zerohead_core::{
-    Actor, AgentId, Approval, Attachment, BRING_CHARS, BotOpenWork, CHAT_MESSAGE_CHARS, ChatClosed,
-    CommentId, InboxItem, RunId, SlashInvocation, StartChange, THREAD_START_CHARS,
-    THREAD_TITLE_CHARS, Task, TaskComment, TaskId, TaskKind, TaskPriority, TaskStatus, UiBlockId,
-    enum_str, now_ms,
+    Actor, AgentId, Approval, Attachment, BRING_CHARS, BotLook, BotOpenWork, BotVoice,
+    CHAT_MESSAGE_CHARS, ChatClosed, CommentId, InboxItem, RunId, SlashInvocation, StartChange,
+    THREAD_START_CHARS, THREAD_TITLE_CHARS, Task, TaskComment, TaskId, TaskKind, TaskPriority,
+    TaskStatus, UiBlockId, enum_str, now_ms, parse_enum,
 };
 pub use zerohead_core::{BotEntryKind, ContextSource, ThreadsReturn, TitleSource};
 
@@ -175,6 +175,8 @@ pub struct Bot {
     pub lead: bool,
     pub threads_return: ThreadsReturn,
     pub owner_per_hour: i64,
+    pub look: Option<BotLook>,
+    pub voice: BotVoice,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -185,6 +187,9 @@ pub struct BotPatch {
     pub lead: Option<bool>,
     pub threads_return: Option<ThreadsReturn>,
     pub owner_per_hour: Option<i64>,
+    pub look: Option<BotLook>,
+    /// Replaces all of it.
+    pub voice: Option<BotVoice>,
 }
 
 /// How a thread starts.
@@ -2532,6 +2537,24 @@ impl CompanyDb {
                     patch.owner_per_hour,
                 ],
             )?;
+            if let Some(look) = patch.look {
+                tx.execute(
+                    "UPDATE bots SET shape = ?2, color = ?3 WHERE agent_id = ?1",
+                    params![agent.as_str(), enum_str(&look.shape), enum_str(&look.color)],
+                )?;
+            }
+            if let Some(voice) = &patch.voice {
+                tx.execute(
+                    "UPDATE bots SET tone = ?2, answer_length = ?3, voice_words = ?4
+                     WHERE agent_id = ?1",
+                    params![
+                        agent.as_str(),
+                        voice.tone.map(|tone| enum_str(&tone)),
+                        voice.length.map(|length| enum_str(&length)),
+                        voice.words.trim(),
+                    ],
+                )?;
+            }
             read_bot(tx, agent)
         })
     }
@@ -2543,7 +2566,19 @@ pub(super) fn read_bot(conn: &Connection, agent: &AgentId) -> Result<Bot> {
             "SELECT * FROM bots WHERE agent_id = ?1",
             [agent.as_str()],
             |row| {
+                // A look or a tone this version does not know counts as not chosen.
+                let word = |column: &str| row.get::<_, Option<String>>(column);
+                let shape = word("shape")?.as_deref().and_then(parse_enum);
+                let color = word("color")?.as_deref().and_then(parse_enum);
                 Ok(Bot {
+                    look: shape
+                        .zip(color)
+                        .map(|(shape, color)| BotLook { shape, color }),
+                    voice: BotVoice {
+                        tone: word("tone")?.as_deref().and_then(parse_enum),
+                        length: word("answer_length")?.as_deref().and_then(parse_enum),
+                        words: row.get("voice_words")?,
+                    },
                     agent_id: agent.clone(),
                     pinned: row.get("pinned")?,
                     muted: row.get("muted")?,
@@ -2561,5 +2596,7 @@ pub(super) fn read_bot(conn: &Connection, agent: &AgentId) -> Result<Bot> {
         lead: false,
         threads_return: ThreadsReturn::Ask,
         owner_per_hour: 60,
+        look: None,
+        voice: BotVoice::default(),
     }))
 }

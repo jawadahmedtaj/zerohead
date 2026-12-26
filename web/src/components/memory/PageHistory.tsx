@@ -3,7 +3,7 @@ import { useKnownAgents, useMemoryChangeDiff, useMemoryChanges, useUndoMemoryCha
 import { isApiError, type Agent, type AgentId, type CompanyId, type MemoryChange } from "../../api/types";
 import { agoWords } from "../../lib/agentsState";
 import { formatErrorMessage } from "../../lib/errors";
-import { changeToPageWords, formatMemoryAuthor } from "../../lib/memory";
+import { changeToPageWords, formatMemoryAuthor, memoryAuthorAgent } from "../../lib/memory";
 import { scopeParams, useMemoryScope } from "../../lib/memoryScope";
 import { AgentFace } from "../AgentFace";
 import { ErrorState, InlineAlert } from "../ui";
@@ -133,7 +133,7 @@ export function PageHistory({
             return (
               <li key={change.id}>
                 <div className="run-row">
-                  <AgentFace name={author} small />
+                  <AgentFace id={memoryAuthorAgent(change.author_id)} name={author} small />
                   <div className="run-body">
                     <p className="run-title">
                       <b>{author}</b> {changeToPageWords(change, path)}

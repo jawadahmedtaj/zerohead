@@ -299,7 +299,7 @@ function CardLink({ task, facts }: { task: Task; facts: TaskRowFacts }) {
       <span className="board-owner">
         {task.kind === "personal" ? <PersonalOwner /> : (
           <>
-            <AgentFace small name={agent?.name ?? teamName ?? "?"} ring={stateOf.ring} />
+            <AgentFace small id={agent?.id} name={agent?.name ?? teamName ?? "?"} ring={stateOf.ring} />
             {agent?.name ?? teamName ?? "Nobody yet"}
           </>
         )}

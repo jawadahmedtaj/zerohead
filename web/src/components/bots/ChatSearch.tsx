@@ -50,7 +50,7 @@ export function ChatSearch({ search, hits, now, link, onRetry, more }: ChatSearc
 function Hit({ hit, search, now, go }: { hit: SearchHit; search: string; now: number; go: Go }) {
   return (
     <GoTo go={go} className="bot-row">
-      <AgentFace name={hit.bot} />
+      <AgentFace id={hit.agent_id} name={hit.bot} />
       <span className="bot-text">
         <span className="bot-head">
           <b className="bots-cut" dir="auto">{hit.bot}</b>

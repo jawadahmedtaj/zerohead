@@ -350,24 +350,32 @@ impl Engine {
         lock(&self.inner.active).get(run).map(|run| run.step)
     }
 
-    /// Remembers what a run does now, and tells the apps now and then when it is work of a chat.
+    /// The same for a bot's own line, and whether it asks another bot.
+    pub fn doing_of_run(&self, run: &RunId) -> Option<(WorkStep, bool)> {
+        lock(&self.inner.active)
+            .get(run)
+            .map(|run| (run.step, run.asking))
+    }
+
+    /// Remembers what a run does now, and tells the apps now and then: the bot's line, and the card
+    /// when it is work of a chat.
     pub(crate) fn note_step(&self, context: &RunContext, db: &CompanyDb, tool: &str) {
         let step = step_of(tool);
+        let asking = tool.ends_with("ask_bot");
         let now = now_ms();
         {
             let mut active = lock(&self.inner.active);
             let Some(run) = active.get_mut(&context.run_id) else {
                 return;
             };
-            if run.step == step {
+            (run.step, run.asking) = (step, asking);
+            if run.told == (step, asking) || now - run.step_told < STEP_EVERY_MS {
                 return;
             }
-            run.step = step;
-            if now - run.step_told < STEP_EVERY_MS {
-                return;
-            }
+            run.told = (step, asking);
             run.step_told = now;
         }
+        self.announce_bot(&context.company_id, &context.agent_id);
         let Some(task) = &context.task_id else { return };
         match db.chats_of_work(task) {
             Ok(chats) => {

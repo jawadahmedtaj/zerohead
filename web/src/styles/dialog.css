@@ -773,7 +773,6 @@ of them the default. The tick box mirrors `.tick-box` of the agent's lines (`tea
 }
 
 .onboard-meet-face .face {
-  --ring-gap: var(--page);
   width: 56px;
   height: 56px;
   font-size: 22px;

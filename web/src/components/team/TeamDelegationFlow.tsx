@@ -127,7 +127,7 @@ export function TeamDelegationFlow({ model, onSelectTeam }: TeamDelegationFlowPr
                   className="tree-row"
                   data-depth={Math.min(row.depth + 1, 4)}
                 >
-                  <AgentFace name={row.agent.name} ring={row.line?.ring ?? null} />
+                  <AgentFace id={row.agent.id} name={row.agent.name} ring={row.line?.ring ?? null} />
                   <span className="tree-main">
                     <b>{row.agent.name}</b>
                     <span className="role">
@@ -172,7 +172,7 @@ export function TeamDelegationFlow({ model, onSelectTeam }: TeamDelegationFlowPr
             {model.independent.map((node) => (
               <li key={node.agent.id} className="flow-node">
                 <Link to={`/agents/${node.agent.id}`} className="tree-row">
-                  <AgentFace name={node.agent.name} ring={node.line?.ring ?? null} />
+                  <AgentFace id={node.agent.id} name={node.agent.name} ring={node.line?.ring ?? null} />
                   <span className="tree-main">
                     <b>{node.agent.name}</b>
                     <span className="role">

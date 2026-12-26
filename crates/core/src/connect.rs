@@ -194,7 +194,10 @@ use crate::ids::{AttachmentId, DeviceId, RemoteId, StandaloneChatId, StandaloneC
 /// 78: bots that ask each other (`plan/51` §5). `handoffs.*`, `handoffs.settings_changed`,
 /// `BotEntry.handoff`, and approvals of kind `ask_bot` with `ask`, which only `handoffs.decide`
 /// answers.
-pub const API_LEVEL: u32 = 78;
+/// 79: a bot's look and voice (`look` and `voice` of `bot_chats.settings` and of a bot in the
+/// list), and `step` and `asking` of what it does.
+pub const API_LEVEL: u32 = 79;
+pub const BOT_CHARACTER_API_LEVEL: u32 = 79;
 pub const HANDOFFS_API_LEVEL: u32 = 78;
 pub const CHAT_PARITY_API_LEVEL: u32 = 77;
 pub const CHAT_WORK_API_LEVEL: u32 = 75;
