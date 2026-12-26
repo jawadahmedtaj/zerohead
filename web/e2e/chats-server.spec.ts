@@ -310,7 +310,8 @@ test("the first start, files, questions, two windows and a restart with a real s
     await expect.poll(() => runs(sol)).toEqual(Array(4).fill("succeeded"));
     const lines = (at: Page) => pane(at).locator("[data-seq]").evaluateAll((els) => els.map((el) => (el as HTMLElement).dataset.seq));
     await expect.poll(async () => (await lines(second)).join()).toBe("1,2,3,4,5,6,7,8");
-    expect((await lines(page)).join()).toBe("1,2,3,4,5,6,7,8");
+    // Each window hears of it by itself, so one can be a moment behind the other.
+    await expect.poll(async () => (await lines(page)).join()).toBe("1,2,3,4,5,6,7,8");
     await second.close();
 
     // ---- The server starts again in the middle of a reply: it says so, and answers once asked again ----
