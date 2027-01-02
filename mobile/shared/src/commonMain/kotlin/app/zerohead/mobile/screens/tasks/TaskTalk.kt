@@ -254,7 +254,12 @@ internal fun TaskTalk(here: Here, task: Task, changed: () -> Unit) {
     val stuck = states.stuck(task) && runList.none { !it.isOver }
     // Only while nothing was said after it.
     val answer = parts.filterIsInstance<Said>().firstOrNull()?.takeIf { it.by.startsWith("agent:") && it.key != "asked" }
-    val wants: AnswerAsks? = answer?.takeIf { task.status == "in_review" || stuck }?.takeIf { sent.isEmpty() }?.let { needsFromYou(it.text) }
+    val reviewAsk = task.reviewAsk?.takeIf { task.status == "in_review" && going == null }
+    val wants: AnswerAsks? = when {
+        sent.isNotEmpty() -> null
+        reviewAsk != null -> AnswerAsks(emptyList(), answer?.text.orEmpty(), reviewAsk)
+        else -> answer?.takeIf { task.status == "in_review" || stuck }?.let { needsFromYou(it.text) }
+    }
     val browser = rememberBrowser(here).value?.firstOrNull()?.takeIf { it.asked && it.taskId == id }
     val needsHim = browser != null || pending.isNotEmpty() || asks.isNotEmpty() || partRequests.isNotEmpty() || partAsks.isNotEmpty() || wants != null
     val spoken = lastSpoken(task, said, decisions)
@@ -434,7 +439,7 @@ internal fun TaskTalk(here: Here, task: Task, changed: () -> Unit) {
             InboxAnswer(here, outOfTime)
         }
         if (wants != null) {
-            val title = "What ${answer.by.let { actorWords(it, here.all::nameOf) }} needs from you"
+            val title = "What ${answer?.by?.let { actorWords(it, here.all::nameOf) } ?: who ?: "the agent"} needs from you"
             val asked = @Composable {
                 wants.question?.let { MarkdownText(it) }
                 wants.asks.forEach { MarkdownText("• $it") }
@@ -498,7 +503,7 @@ internal fun TaskTalk(here: Here, task: Task, changed: () -> Unit) {
                             }
                         }
                         // The last thing to do with it, so it is in sight.
-                        if (going == null && task.status == "in_review" && !needsHim) OutlineButton("Mark as done", enabled = !work.busy, icon = Lucide.Check) { complete() }
+                        if (going == null && task.status == "in_review" && (!needsHim || reviewAsk != null)) OutlineButton("Mark as done", enabled = !work.busy, icon = Lucide.Check) { complete() }
                         if (desk == null) needs()
                         Trouble(comments.error ?: runs.error)
                     }

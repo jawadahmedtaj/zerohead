@@ -12,6 +12,8 @@ data class Task(
     val status: String,
     val kind: String = "work",
     val priority: String = "medium",
+    /** What the owner has to do on one in review, from level 91. */
+    @SerialName("review_ask") val reviewAsk: String? = null,
     @SerialName("assignee_agent_id") val assigneeAgentId: String? = null,
     @SerialName("assignee_team_id") val assigneeTeamId: String? = null,
     @SerialName("asked_agent_id") val askedAgentId: String? = null,

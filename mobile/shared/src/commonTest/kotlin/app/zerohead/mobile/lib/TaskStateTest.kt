@@ -17,6 +17,8 @@ class TaskStateTest {
         assertEquals("Needs an agent", words(task("t", "backlog", agent = null)))
         assertEquals("With its team", words(task("t", agent = null).copy(assigneeTeamId = "g")))
         assertEquals("Waiting on you", words(task("t", "done"), TaskStateFacts(0, approval = true)))
+        assertEquals("In review, waiting on you", words(task("t", "in_review")))
+        assertEquals("Waiting on you", words(task("t", "in_review").copy(reviewAsk = "Check the draft")))
         assertEquals("Cancelled", words(task("t", "cancelled"), TaskStateFacts(0, pickAgent = true)))
     }
 

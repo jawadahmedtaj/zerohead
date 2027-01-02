@@ -421,7 +421,7 @@ async fn an_agent_reaches_only_tasks_in_its_own_part_of_the_tree() {
     org.tool(
         "Boss",
         "task_set_status",
-        json!({"task_id": workers["id"], "status": "in_review"}),
+        json!({"task_id": workers["id"], "status": "in_review", "owner_action": "Check it."}),
     )
     .await
     .unwrap();
@@ -519,6 +519,93 @@ async fn a_task_with_open_blockers_cannot_be_set_to_done() {
     let answer = org.tool("Worker", "task_set_status", done).await.unwrap();
     assert_eq!(answer, format!("Task #{} is now done.", task["number"]));
     assert_eq!(org.task(&task).await["status"], "done");
+    org.server.stop().await;
+}
+
+#[tokio::test]
+async fn in_review_needs_something_for_the_owner_and_a_ready_part_is_done() {
+    let mut org = org().await;
+    let task = org.member("Worker").task.clone();
+    let review = json!({"task_id": task["id"], "status": "in_review"});
+    let refused = org
+        .tool("Worker", "task_set_status", review.clone())
+        .await
+        .unwrap_err();
+    assert!(refused.contains("owner_action"), "{refused}");
+    assert_eq!(org.task(&task).await["status"], "todo");
+
+    let ask = json!({"task_id": task["id"], "status": "in_review",
+        "owner_action": " Check the draft\nbefore I send it. "});
+    org.tool("Worker", "task_set_status", ask).await.unwrap();
+    let now = org.task(&task).await;
+    assert_eq!(now["status"], "in_review");
+    assert_eq!(now["review_ask"], "Check the draft before I send it.");
+    let items = json!({"company_id": org.company_id});
+    let inbox = org.client.ok("inbox.list", items).await;
+    let item = inbox["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["kind"] == "in_review" && item["task_id"] == task["id"])
+        .expect("an Inbox item for the owner");
+    assert_eq!(item["body"], "Check the draft before I send it.");
+    // A new ask takes the place of the old one in the Inbox.
+    let again = json!({"task_id": task["id"], "status": "in_review", "owner_action": "Pick one."});
+    org.tool("Worker", "task_update", again).await.unwrap();
+    let items = json!({"company_id": org.company_id});
+    let inbox = org.client.ok("inbox.list", items).await;
+    assert!(
+        inbox["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|item| item["kind"] == "in_review" && item["body"] == "Pick one.")
+    );
+    // His answer takes it out of review, so the run it starts can finish it.
+    let said = json!({"company_id": org.company_id, "task_id": task["id"], "body": "The first."});
+    org.client.ok("tasks.comment", said).await;
+    let now = org.task(&task).await;
+    assert_eq!(now["status"], "todo");
+    assert!(now.get("review_ask").is_none());
+    let mixed = json!({"task_id": task["id"], "status": "in_review", "parent_task_id": null});
+    let refused = org.tool("Worker", "task_update", mixed).await.unwrap_err();
+    assert!(refused.contains("first"), "{refused}");
+
+    let on = json!({"task_id": task["id"], "status": "in_progress"});
+    org.tool("Worker", "task_set_status", on).await.unwrap();
+    assert!(org.task(&task).await.get("review_ask").is_none());
+
+    // The same as a part of the work of the agent above.
+    let whole = org.member("Boss").task.clone();
+    let under =
+        json!({"company_id": org.company_id, "task_id": task["id"], "parent_task_id": whole["id"]});
+    org.client.ok("tasks.update", under).await;
+    let refused = org
+        .tool(
+            "Worker",
+            "task_set_status",
+            json!({"task_id": task["id"], "status": "in_review", "owner_action": "Look."}),
+        )
+        .await
+        .unwrap_err();
+    assert!(refused.contains("flag_for_owner"), "{refused}");
+
+    // Something in it is still open, so it is not over.
+    let part = json!({"company_id": org.company_id, "title": "A part of the part",
+        "parent_task_id": task["id"]});
+    let part = org.client.ok("tasks.create", part).await["task"].clone();
+    let answer = org
+        .tool("Worker", "task_set_status", review.clone())
+        .await
+        .unwrap();
+    assert!(answer.contains("still open"), "{answer}");
+    assert_eq!(org.task(&task).await["status"], "in_progress");
+    let close = json!({"company_id": org.company_id, "task_id": part["id"], "status": "cancelled"});
+    org.client.ok("tasks.update", close).await;
+
+    let answer = org.tool("Worker", "task_update", review).await.unwrap();
+    let answer: Value = serde_json::from_str(&answer).unwrap();
+    assert_eq!(answer["status"], "done");
     org.server.stop().await;
 }
 
@@ -2928,6 +3015,7 @@ async fn agent_projects_attach_detach_and_restrict_tasks_by_attachment() {
             json!({
                 "task_id": owner_override["id"].as_str().unwrap(),
                 "status": "in_review",
+                "owner_action": "Check it.",
             }),
         )
         .await

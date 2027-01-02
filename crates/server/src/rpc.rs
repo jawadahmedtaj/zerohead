@@ -1494,6 +1494,7 @@ pub(crate) fn tasks_update(
         title: p.title.map(|title| title.trim().to_owned()),
         description: p.description,
         status: p.status,
+        review_ask: None,
         priority: p.priority,
         project_id: p.project_id,
         assignee_agent_id: p.assignee_agent_id,

@@ -425,6 +425,9 @@ impl Engine {
         if body.trim().is_empty() {
             return Err(EngineError::Invalid("a comment needs some text".into()));
         }
+        let answers = actor == &Actor::User
+            && tool_run.is_none()
+            && db.get_task(task_id)?.status == TaskStatus::InReview;
         let (comment, propagated, attachments) = match tool_run {
             Some(run_id) => {
                 let (comment, propagated) =
@@ -441,6 +444,14 @@ impl Engine {
                 comment: comment.clone(),
             },
         );
+        if answers {
+            self.publish(
+                company_id,
+                Event::TaskUpdated {
+                    task: db.get_task(task_id)?,
+                },
+            );
+        }
         if let Some(prop) = propagated {
             self.publish(
                 company_id,

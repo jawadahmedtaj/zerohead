@@ -1261,11 +1261,17 @@ pub(super) fn sync_task_inbox(
     // 2. Agent moved a task to In review.
     let review_cause = format!("task_in_review:{}", after.id);
     if after.status == TaskStatus::InReview {
-        let just_entered = before.is_none_or(|b| b.status != TaskStatus::InReview);
-        if just_entered && matches!(actor, Actor::Agent(_)) {
-            let mut body = last_agent_comment_for_task(tx, &after.id)?
-                .or(last_run_result_for_task(tx, &after.id)?)
-                .unwrap_or_default();
+        let asks_anew = before.is_none_or(|b| {
+            b.status != TaskStatus::InReview
+                || after.review_ask.is_some() && b.review_ask != after.review_ask
+        });
+        if asks_anew && matches!(actor, Actor::Agent(_)) {
+            let mut body = match &after.review_ask {
+                Some(ask) => ask.clone(),
+                None => last_agent_comment_for_task(tx, &after.id)?
+                    .or(last_run_result_for_task(tx, &after.id)?)
+                    .unwrap_or_default(),
+            };
             if is_of_a_routine(tx, &after.id)? {
                 let room = INBOX_BODY_CHARS - ROUTINE_WAITS.len() - 2;
                 body = format!("{}\n\n{ROUTINE_WAITS}", clip_chars(body.trim(), room));
@@ -3401,6 +3407,7 @@ mod tests {
                 title: title.into(),
                 description: String::new(),
                 status,
+                review_ask: None,
                 kind: zerohead_core::TaskKind::Work,
                 priority: zerohead_core::TaskPriority::Medium,
                 project_id: None,

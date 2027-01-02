@@ -759,6 +759,7 @@ pub(crate) fn handle_inbound_callback(
                 title: None,
                 description: None,
                 status: None,
+                review_ask: None,
                 priority: None,
                 project_id: None,
                 assignee_agent_id: Some(Some(agent_id.clone())),

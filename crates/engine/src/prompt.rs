@@ -1434,7 +1434,10 @@ Use the zerohead tools:
 - task_set_status: move a task to in_progress, in_review, blocked or done (optional \
 `include_subtasks: true` with `status: done` atomically marks open in-scope subtasks done too). A \
 task with open blockers cannot be set to done. When your run finishes and nothing is pending on \
-your task, zerohead marks it done; set in_review or blocked to keep it open. Open child tasks \
+your task, zerohead marks it done, so leave finished work as it is. Use in_review only when the \
+owner has to do something before the work is over, and say what in `owner_action`. Once he did it, \
+set the task to done. Work for another \
+agent never goes to the owner for review: that agent checks it once it is done. Open child tasks \
 already keep a parent task open while delegated work runs — do not mark a parent task blocked just \
 because child tasks are open.
 - task_create: {create}{parts}
@@ -1581,6 +1584,7 @@ mod tests {
             title: title.into(),
             description: "Make it work.".into(),
             status: TaskStatus::Todo,
+            review_ask: None,
             kind: TaskKind::Work,
             priority: TaskPriority::High,
             project_id: None,
@@ -1641,7 +1645,7 @@ mod tests {
             "- #3 Design it (todo)",
             "- user: comment 12",
             "task_set_status",
-            "zerohead marks it done; set in_review or blocked to keep it open.",
+            "Use in_review only when the owner has to do something before the work is over",
             "memory_search",
             "decisions/",
             "skills/",

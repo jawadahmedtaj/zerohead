@@ -208,7 +208,7 @@ internal fun taskWords(here: Here, task: Task, state: TaskState, runs: List<Run>
         state.tone != Tone.YOU -> null
         asked != null -> asked.title
         question != null -> question.title
-        task.status == "in_review" -> plainLine(runs.firstOrNull { it.status == "succeeded" }?.resultText.orEmpty())
+        task.status == "in_review" -> task.reviewAsk ?: plainLine(runs.firstOrNull { it.status == "succeeded" }?.resultText.orEmpty())
         state.text == "Waiting on you" -> "a part of it asks"
         else -> null
     }?.trim()?.ifEmpty { null }

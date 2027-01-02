@@ -142,6 +142,9 @@ internal fun ChatTask(
             waits()
         }
         if (result && card.ended != null) Answer(here, cards, chat, entry, task, card)
+        if (task.status == "in_review" && card.asks.isEmpty()) here.all.tasks.value.orEmpty().firstOrNull { it.id == task.id }?.reviewAsk?.let { ask ->
+            Text("For you: $ask", Modifier.padding(start = 32.dp), Zh.type.strong)
+        }
         for (ask in card.asks) key(ask.id) { TaskQuestion(here, cards, ask, name, refresh) }
         if (card.partsCount > 0) {
             var show by rememberSaveable(entry.seq) { mutableStateOf(!result || card.ended == null) }
