@@ -3,15 +3,17 @@ package app.zerohead.mobile.data
 import app.zerohead.mobile.model.Occasion
 import app.zerohead.mobile.model.StepsOfTask
 import app.zerohead.mobile.model.Task
-import app.zerohead.mobile.model.TaskTrackerLink
-import app.zerohead.mobile.model.TaskFile
-import app.zerohead.mobile.model.TaskCost
+import app.zerohead.mobile.model.TaskBegan
 import app.zerohead.mobile.model.TaskComment
+import app.zerohead.mobile.model.TaskCost
+import app.zerohead.mobile.model.TaskFile
+import app.zerohead.mobile.model.TaskTrackerLink
 import app.zerohead.mobile.rpc.ServerEvent
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
-import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.JsonObjectBuilder
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.put
 
 val CompanyApi.tasks get() = TasksApi(this)
@@ -47,6 +49,9 @@ class TasksApi internal constructor(private val company: CompanyApi) {
     suspend fun chatsOf(agent: String): List<Task> = company.read("tasks.list") { put("assignee_agent_id", agent); put("kind", "chat") }.field("tasks")
 
     suspend fun get(task: String): Task = company.read("tasks.get") { put("task_id", task) }.field("task")
+
+    /** Null when a task began it, and on a computer that does not say it. */
+    suspend fun began(task: String): TaskBegan? = company.read("tasks.get") { put("task_id", task) }.jsonObject["began_in"]?.whole<TaskBegan?>()
 
     /** The occasion a task is a step of, when it is one. */
     suspend fun steps(task: String): StepsOfTask = company.read("steps.of_task") { put("task_id", task) }.whole()

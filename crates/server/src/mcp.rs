@@ -36,8 +36,8 @@ use zerohead_engine::memory::{
 use zerohead_engine::{EngineError, RunContext, tree};
 use zerohead_memory::{BotFile, MemoryError, MemoryRepo};
 use zerohead_store::{
-    AgentNoticeParams, CompanyDb, NewCompanyAttachment, NewTask, ReportUpOutcome, TaskFilter,
-    TaskPatch,
+    AgentNoticeParams, CompanyDb, HandIn, NewCompanyAttachment, NewTask, ReportUpOutcome,
+    TaskFilter, TaskPatch,
 };
 
 use crate::AppState;
@@ -375,8 +375,10 @@ const TOOLS: [Tool; 50] = [
                       Pass include_subtasks: true with status \"done\" to atomically mark open \
                       in-scope descendant subtasks done as well. Open child tasks already keep a \
                       parent task open while delegated work runs — do not mark a parent task \
-                      blocked just because child tasks are open.",
-        properties: r#"{"task_id": {"type": "string", "description": "ID of the task to update."}, "status": {"type": "string", "enum": ["backlog", "todo", "in_progress", "in_review", "blocked", "done", "cancelled"], "description": "New status. Do not set a parent task to blocked while waiting on open child tasks; open child tasks already keep it open."}, "include_subtasks": {"type": "boolean", "description": "When true with status \"done\", atomically marks all open non-chat descendant subtasks in your scope done as well."}}"#,
+                      blocked just because child tasks are open. in_review means that the owner \
+                      has to do something: say what in owner_action. A part of another agent's \
+                      task that is ready is done, and that agent checks it.",
+        properties: r#"{"task_id": {"type": "string", "description": "ID of the task to update."}, "status": {"type": "string", "enum": ["backlog", "todo", "in_progress", "in_review", "blocked", "done", "cancelled"], "description": "New status. Do not set a parent task to blocked while waiting on open child tasks; open child tasks already keep it open."}, "owner_action": {"type": "string", "description": "Only with status in_review, and required there: the one thing the owner has to do, in one short sentence."}, "include_subtasks": {"type": "boolean", "description": "When true with status \"done\", atomically marks all open non-chat descendant subtasks in your scope done as well."}}"#,
         required: &["task_id", "status"],
     },
     Tool {
@@ -403,7 +405,7 @@ const TOOLS: [Tool; 50] = [
                       model_override and effort_override, and include_subtasks (with status \
                       \"done\" to atomically mark open in-scope subtasks done). Reassignments, \
                       parents, and blockers must remain within your scope and acyclic.",
-        properties: r#"{"task_id": {"type": "string"}, "title": {"type": "string"}, "description": {"type": "string"}, "priority": {"type": "string", "enum": ["low", "medium", "high", "urgent"]}, "status": {"type": "string", "enum": ["backlog", "todo", "in_progress", "in_review", "blocked", "done", "cancelled"]}, "assignee_agent_id": {"type": ["string", "null"]}, "assignee_team_id": {"type": ["string", "null"]}, "project_id": {"type": ["string", "null"]}, "parent_task_id": {"type": ["string", "null"]}, "blocked_by": {"type": "array", "items": {"type": "string"}}, "workspace_mode": {"type": ["string", "null"], "enum": ["in_place", "worktree", null]}, "model_override": {"type": ["string", "null"], "description": "Set a model for this task; pass null to follow the agent's default again."}, "effort_override": {"type": ["string", "null"], "description": "Set an effort level (off, minimal, low, medium, high, xhigh, max, ultra) for this task; pass null to follow the agent again."}, "include_subtasks": {"type": "boolean", "description": "When true with status \"done\", atomically marks all open non-chat descendant subtasks in your scope done as well."}}"#,
+        properties: r#"{"task_id": {"type": "string"}, "title": {"type": "string"}, "description": {"type": "string"}, "priority": {"type": "string", "enum": ["low", "medium", "high", "urgent"]}, "status": {"type": "string", "enum": ["backlog", "todo", "in_progress", "in_review", "blocked", "done", "cancelled"]}, "owner_action": {"type": "string", "description": "Only with status in_review, and required there: the one thing the owner has to do, in one short sentence."}, "assignee_agent_id": {"type": ["string", "null"]}, "assignee_team_id": {"type": ["string", "null"]}, "project_id": {"type": ["string", "null"]}, "parent_task_id": {"type": ["string", "null"]}, "blocked_by": {"type": "array", "items": {"type": "string"}}, "workspace_mode": {"type": ["string", "null"], "enum": ["in_place", "worktree", null]}, "model_override": {"type": ["string", "null"], "description": "Set a model for this task; pass null to follow the agent's default again."}, "effort_override": {"type": ["string", "null"], "description": "Set an effort level (off, minimal, low, medium, high, xhigh, max, ultra) for this task; pass null to follow the agent again."}, "include_subtasks": {"type": "boolean", "description": "When true with status \"done\", atomically marks all open non-chat descendant subtasks in your scope done as well."}}"#,
         required: &["task_id"],
     },
     Tool {
@@ -1282,10 +1284,29 @@ struct TaskComment {
     body: String,
 }
 
+/// What becomes of a status an agent asked for.
+enum Ready {
+    Set(TaskStatus, Option<String>),
+    /// Something in the task is not over, and its agent goes on after that.
+    Stays,
+}
+
+/// Longest `owner_action`, in characters.
+const OWNER_ACTION_CHARS: usize = 300;
+
+fn stays_open(task: &Task) -> String {
+    format!(
+        "Task #{} was left as it is: a part, a blocker or a question in it is still open.",
+        task.number
+    )
+}
+
 #[derive(Deserialize)]
 struct TaskSetStatus {
     task_id: TaskId,
     status: String,
+    #[serde(default)]
+    owner_action: Option<String>,
     #[serde(default)]
     include_subtasks: bool,
 }
@@ -1332,6 +1353,8 @@ struct TaskUpdateArgs {
     priority: Option<String>,
     #[serde(default)]
     status: Option<String>,
+    #[serde(default)]
+    owner_action: Option<String>,
     #[serde(default, deserialize_with = "patch")]
     assignee_agent_id: Option<Option<AgentId>>,
     #[serde(default, deserialize_with = "patch")]
@@ -3767,8 +3790,13 @@ impl Caller<'_> {
                 ));
             }
         }
+        let (status, review_ask) = match self.hand_in(&task, status, args.owner_action)? {
+            Ready::Set(status, ask) => (status, ask),
+            Ready::Stays => return Ok(stays_open(&task)),
+        };
         let patch = TaskPatch {
             status: Some(status),
+            review_ask,
             include_subtasks: args.include_subtasks,
             ..TaskPatch::default()
         };
@@ -3797,6 +3825,49 @@ impl Caller<'_> {
                 task.number,
                 enum_str(&status)
             ))
+        }
+    }
+
+    /// In review means that the owner has to act (`plan/72`). A part that is ready goes back to
+    /// the agent it came from, which is woken as for every part that is done.
+    fn hand_in(
+        &self,
+        task: &Task,
+        status: TaskStatus,
+        owner_action: Option<String>,
+    ) -> Result<Ready, String> {
+        if status != TaskStatus::InReview {
+            return Ok(Ready::Set(status, None));
+        }
+        if task.status.is_closed() {
+            return Err(format!("Task #{} is closed already.", task.number));
+        }
+        let ask = owner_action
+            .map(|ask| {
+                let words = ask.split_whitespace().collect::<Vec<_>>().join(" ");
+                clip_error(&words, OWNER_ACTION_CHARS)
+            })
+            .filter(|ask| !ask.is_empty());
+        let (to, ready) = self
+            .db
+            .hand_in(&task.id)
+            .map_err(|error| error.to_string())?;
+        match (to, ask) {
+            (HandIn::Owner | HandIn::Same, Some(ask)) => Ok(Ready::Set(status, Some(ask))),
+            (HandIn::Owner, None) => Err(format!(
+                "Task #{} was not changed: in_review means that the owner has to do something. \
+                 When the work is finished, leave the status: zerohead marks it done when your run \
+                 ends. If it is in review already and he did what you asked, set it to done. When \
+                 he really has to act, call this again with owner_action.",
+                task.number
+            )),
+            (HandIn::Other, Some(_)) => Err(format!(
+                "Task #{} was not changed: it is work for another agent, which checks it. When \
+                 only the owner can do something, call flag_for_owner with wait: true.",
+                task.number
+            )),
+            (_, None) if ready => Ok(Ready::Set(TaskStatus::Done, None)),
+            (_, None) => Ok(Ready::Stays),
         }
     }
 
@@ -4018,6 +4089,26 @@ impl Caller<'_> {
                 ));
             }
         }
+        // Who it is for depends on these, so they are changed first.
+        if status == Some(TaskStatus::InReview)
+            && (args.parent_task_id.is_some()
+                || args.assignee_agent_id.is_some()
+                || args.assignee_team_id.is_some()
+                || blocked_by.is_some())
+        {
+            return Err(
+                "Change the parent, the assignee or the blockers first, and set in_review in a \
+                 call of its own."
+                    .into(),
+            );
+        }
+        let (status, review_ask, note) = match status {
+            Some(status) => match self.hand_in(&task, status, args.owner_action)? {
+                Ready::Set(status, ask) => (Some(status), ask, None),
+                Ready::Stays => (None, None, Some(stays_open(&task))),
+            },
+            None => (None, None, None),
+        };
         let priority = args
             .priority
             .as_deref()
@@ -4034,6 +4125,7 @@ impl Caller<'_> {
             title: args.title.map(|t| t.trim().to_owned()),
             description: args.description,
             status,
+            review_ask,
             priority,
             project_id: args.project_id,
             assignee_agent_id: args.assignee_agent_id,
@@ -4060,7 +4152,11 @@ impl Caller<'_> {
         self.db
             .redact_personal_links([&mut updated])
             .map_err(|error| error.to_string())?;
-        Ok(summary(&updated).to_string())
+        let mut answer = summary(&updated);
+        if let Some(note) = note {
+            answer["note"] = json!(note);
+        }
+        Ok(answer.to_string())
     }
 
     /// The agent as it is now, read for every call, so a change of its team, trust or access

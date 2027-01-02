@@ -12,6 +12,8 @@ data class Task(
     val status: String,
     val kind: String = "work",
     val priority: String = "medium",
+    /** What the owner has to do on one in review, from level 91. */
+    @SerialName("review_ask") val reviewAsk: String? = null,
     @SerialName("assignee_agent_id") val assigneeAgentId: String? = null,
     @SerialName("assignee_team_id") val assigneeTeamId: String? = null,
     @SerialName("asked_agent_id") val askedAgentId: String? = null,
@@ -30,6 +32,18 @@ data class Task(
 ) {
     val open: Boolean get() = status != "done" && status != "cancelled"
 }
+
+/** Where the work began that a task belongs to: `chat`, `routine` or `trigger`. */
+@Serializable
+data class TaskBegan(
+    val kind: String,
+    val id: String,
+    /** Empty for the main chat of an agent. */
+    val title: String = "",
+    @SerialName("agent_id") val agentId: String? = null,
+    /** The beginning of what the owner wrote there. */
+    val words: String? = null,
+)
 
 @Serializable
 data class TaskComment(

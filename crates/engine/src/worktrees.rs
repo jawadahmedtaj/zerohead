@@ -1326,6 +1326,7 @@ mod tests {
             title: "Fix Auth Redirect / OAuth 2.0 Flow!!!".into(),
             description: String::new(),
             status: TaskStatus::Todo,
+            review_ask: None,
             kind: TaskKind::Work,
             priority: TaskPriority::Medium,
             project_id: None,

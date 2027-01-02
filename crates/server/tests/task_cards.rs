@@ -233,6 +233,12 @@ async fn a_task_from_a_chat_is_handed_on_and_its_result_comes_back_once() {
     let run = w.run(&pictures).await;
     let photo = w.hand(&run, "Photo", &tom).await;
     run.end.send(Some("Tom does the photo.".into())).unwrap();
+    // A part of a part knows the chat all of it began in.
+    let began = w.ok("tasks.get", json!({"task_id": photo})).await["began_in"].clone();
+    assert_eq!(
+        began,
+        json!({"kind": "chat", "id": chat, "title": "", "agent_id": ada})
+    );
     // Everything is in the one card, live.
     w.until(&chat, "Tom works", |entries| {
         let card = &entries.last().unwrap()["task_card"];

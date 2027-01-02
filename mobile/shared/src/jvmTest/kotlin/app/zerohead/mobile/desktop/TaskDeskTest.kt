@@ -24,11 +24,11 @@ import kotlin.test.assertTrue
 
 /** A task as a conversation in a window (`plan/63` §2). */
 class TaskDeskTest {
-    private fun TestPhone.openTask() {
+    private fun TestPhone.openTask(part: Boolean = false) {
         waitFor("the company") { has("Today") }
         press("Tasks")
         see("More filters")
-        if (!has("Compare the prices of three suppliers")) press("Finished, 1")
+        if (part) press("1 of 5 parts done") else if (!has("Compare the prices of three suppliers")) press("Finished, 1")
         press("Compare the prices of three suppliers")
         see("Write to this task")
     }
@@ -48,7 +48,7 @@ class TaskDeskTest {
             Triple("working", AT_WORK, "Ada is working"), Triple("waits", WAITS, "Which colour should the housing be?"),
             Triple("finished", FINISHED, "What Ada did · 9 min · $0.32"), Triple("long", longTask(300), "Message 300"), Triple("parts", PARTS, "May I spend 40 euros on samples?"),
         )) for (look in TestLook.entries) openDesk(answers, look, 1440, 900) {
-            openTask()
+            openTask(part = name == "parts")
             see(words)
             picture("desk-task-$name-${look.file}")
             check("a task, $name, ${look.file}")
@@ -74,8 +74,13 @@ class TaskDeskTest {
     @Test
     fun aTaskFitsEveryWidth() {
         for (width in listOf(700, 1000, 2000)) for (answers in listOf(WAITS, PARTS)) openDesk(answers, width = width, height = 700) {
-            openTask()
+            openTask(part = answers === PARTS)
             check("a task at $width")
+            if (answers === PARTS) {
+                press("Part of Launch page, for Kit")
+                see("Your chat with Kit")
+                check("a task with its way at $width")
+            }
         }
     }
 

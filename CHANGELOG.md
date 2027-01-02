@@ -7,6 +7,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.50.0] - 2027-01-03
+
+### Added
+
+- **A task shows how it came to be.** Above its title stand the chat, routine or trigger it began with and every task above it, each with its agent and state. Press a step to open it. On a phone and in a low window it is one line until you press it.
+
+### Changed
+
+- **Tasks are listed by job.** A job is one row, with its parts folded under it. When a part needs you, failed or is being worked on, the row names the agent and the part.
+- **"In review" now means that you have something to do,** and the task says what. Agents finish work that needs nothing from you, and the agent above checks the parts of a larger task.
+
+### Fixed
+
+- **A part that is ready no longer waits for your review.** It goes back to the agent that handed it on, which continues by itself.
+- **Your answer on a task in review ends the review,** so the agent can finish the task after reading it.
+
+The Android app has version 0.4.9.
+
 ## [0.49.2] - 2027-01-02
 
 ### Fixed

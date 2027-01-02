@@ -16,7 +16,12 @@ export type Task = { id: TaskId,
 /**
  * 1, 2, 3 … per company.
  */
-number: number, title: string, description: string, status: TaskStatus, kind: TaskKind, priority: TaskPriority, project_id: ProjectId | null, assignee_agent_id: AgentId | null, 
+number: number, title: string, description: string, status: TaskStatus, 
+/**
+ * What the owner has to do, in the words of the agent that put it in review (`plan/72`,
+ * API level 91). Gone when the task leaves review.
+ */
+review_ask?: string, kind: TaskKind, priority: TaskPriority, project_id: ProjectId | null, assignee_agent_id: AgentId | null, 
 /**
  * The team the task is given to (`plan/22` milestone 3), never beside an agent assignee.
  */

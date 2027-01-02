@@ -109,12 +109,13 @@ internal fun PhoneTasks(here: Here) {
     val filters = TaskFilters(status, owner, project, title, priority, hierarchy)
     val searched = filters.copy(owner = "") != TaskFilters()
     val shown = tasks.matching(filters, states)
-    val groups = taskGroups(here, shown, states, grouping, owner, folds = true)
+    val jobs = rememberJobs(here, tasks, states, apart = searched || owner.isNotEmpty() || grouping == "agent")
+    val groups = taskGroups(here, jobs?.wholes ?: shown, jobs?.let { it::state } ?: states, grouping, owner, folds = true)
     val nothingOpen = groups.none { it.name != OVER }
 
     @Composable
-    fun Line(task: Task, modifier: Modifier = Modifier) =
-        PhoneTaskRow(here, task, states(task), runs[task.id].orEmpty(), links[task.id].orEmpty(), costs[task.id], !moves.work.busy, modifier) { moves.move(task, it) }
+    fun Line(task: Task, modifier: Modifier = Modifier, state: TaskState = states(task), part: Boolean = true) =
+        PhoneTaskRow(here, task, state, runs[task.id].orEmpty(), links[task.id].orEmpty(), costs[task.id], !moves.work.busy, part, modifier) { moves.move(task, it) }
 
     Screen(here.onBack, dock = { TodoDock(here) }, top = 4.dp) {
         item("head") {
@@ -171,7 +172,7 @@ internal fun PhoneTasks(here: Here) {
                     }
                     group.label.isNotEmpty() -> item("group/${group.name}") { QuietHead("${group.label}, ${group.tasks.size}", Modifier.padding(top = 20.dp, bottom = 4.dp)) }
                 }
-                if (unfolded) items(group.tasks, key = { it.id }) { Line(it, moving()) }
+                if (unfolded) jobRows(group.tasks, jobs, states, opened, { opened = opened.turned(it) }) { task, state, modifier -> Line(task, moving().then(modifier), state, part = jobs?.alone(task) != false) }
             }
             item("week") {
                 val many = routines.value?.size ?: 0
@@ -227,7 +228,7 @@ private fun HowShown(here: Here, board: Boolean, onBoard: (Boolean) -> Unit, sea
 /** A task: its character acting out how it goes, the title, one line with what happens now, and for how long. */
 @Composable
 private fun PhoneTaskRow(
-    here: Here, task: Task, state: TaskState, runs: List<Run>, links: List<TaskTrackerLink>, cost: TaskCost?, enabled: Boolean, modifier: Modifier, move: (String) -> Unit,
+    here: Here, task: Task, state: TaskState, runs: List<Run>, links: List<TaskTrackerLink>, cost: TaskCost?, enabled: Boolean, part: Boolean, modifier: Modifier, move: (String) -> Unit,
 ) {
     val person = task.kind == "personal"
     val colors = Zh.colors
@@ -252,6 +253,7 @@ private fun PhoneTaskRow(
                     if (words.alive) Box(Modifier.heightIn(min = 20.dp), Alignment.Center) { Dot(Tone.ALIVE, size = 8.dp) }
                     Text(words.line, style = Zh.type.body.copy(fontSize = 14.sp, lineHeight = 20.sp), color = colors.textSecondary, maxLines = if (large) 4 else 2)
                 }
+                if (part && words.whole != null) Text(words.whole, style = Zh.type.small, color = colors.textMuted, maxLines = 1)
                 if (large && words.since != null) Text(words.since, style = Zh.type.small, color = colors.textMuted)
                 if (links.isNotEmpty()) Actions(Modifier.padding(top = 5.dp)) { for (link in links) Badge("${trackerProvider(link.kind)} ${link.externalKey}") }
             }

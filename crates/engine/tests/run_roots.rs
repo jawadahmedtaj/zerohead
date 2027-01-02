@@ -225,15 +225,16 @@ async fn a_comment_delivers_an_unshown_decision_once_after_launch_failure() {
     engine.tick().await.unwrap();
     engine.idle().await;
     assert_eq!(db.approval_notes(&ada.id, Some(&work.id)).unwrap().len(), 1);
-    db.update_task(
-        &work.id,
-        TaskPatch {
-            status: Some(TaskStatus::InReview),
-            ..Default::default()
-        },
-    )
-    .unwrap();
     for body in ["Please continue", "Anything else?"] {
+        // His answer ends the review, and the run it starts finishes the task.
+        db.update_task(
+            &work.id,
+            TaskPatch {
+                status: Some(TaskStatus::InReview),
+                ..Default::default()
+            },
+        )
+        .unwrap();
         engine
             .add_comment(&company, &Actor::User, &work.id, body)
             .unwrap();

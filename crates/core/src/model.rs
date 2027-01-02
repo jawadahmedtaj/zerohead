@@ -546,6 +546,11 @@ pub struct Task {
     pub title: String,
     pub description: String,
     pub status: TaskStatus,
+    /// What the owner has to do, in the words of the agent that put it in review (`plan/72`,
+    /// API level 91). Gone when the task leaves review.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub review_ask: Option<String>,
     pub kind: TaskKind,
     pub priority: TaskPriority,
     pub project_id: Option<ProjectId>,

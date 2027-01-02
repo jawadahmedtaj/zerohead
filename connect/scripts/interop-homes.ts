@@ -28,7 +28,7 @@ const RELEASED: Record<string, string> = {
   "0.37.0": "a566d3bd353accddddc9ebec2dceaefaf0bb25894115c9278d0a874be99d6f88",
 };
 /** What the program built here calls itself, because its own version is still the released one. */
-const NEXT = "0.50.0";
+const NEXT = "0.51.0";
 const PLATFORM = "linux-x86_64";
 /** What `install.sh` and the services of these computers need beside the agent. */
 const SYSTEM = ["systemctl", "systemd-run", "journalctl", "awk", "cat", "chmod", "cp", "curl", "cut", "dirname", "grep", "gzip", "head", "id", "ls", "mkdir", "mktemp", "mv", "rm", "sed", "sha256sum", "tail", "tar", "tr", "uname"];

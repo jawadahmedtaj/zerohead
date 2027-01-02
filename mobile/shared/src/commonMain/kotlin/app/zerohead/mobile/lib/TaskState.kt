@@ -84,7 +84,7 @@ fun taskState(task: Task, facts: TaskStateFacts): TaskState {
     }
     if (facts.runs.any { it.status == "queued" }) return TaskState("Starting")
     if (facts.live == "working") return TaskState("Running", Tone.ALIVE)
-    if (task.status == "in_review" || facts.live == "review") return you("In review, waiting on you")
+    if (task.status == "in_review" || facts.live == "review") return you(if (task.reviewAsk != null) "Waiting on you" else "In review, waiting on you")
     if (facts.runs.firstOrNull()?.status == "timed_out" && task.status != "blocked") {
         return if (facts.runs.first().continues) TaskState(OUT_OF_TIME_CONTINUING) else TaskState("Ran out of time")
     }
