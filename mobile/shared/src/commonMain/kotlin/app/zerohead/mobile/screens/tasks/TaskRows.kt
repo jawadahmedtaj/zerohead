@@ -11,6 +11,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyItemScope
+import androidx.compose.foundation.lazy.LazyListScope
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -34,6 +36,7 @@ import app.zerohead.mobile.character.AgentFace
 import app.zerohead.mobile.character.Mood
 import app.zerohead.mobile.icons.Icon
 import app.zerohead.mobile.icons.Lucide
+import app.zerohead.mobile.lib.Job
 import app.zerohead.mobile.lib.Ring
 import app.zerohead.mobile.lib.TaskFilters
 import app.zerohead.mobile.lib.TaskNeed
@@ -42,8 +45,11 @@ import app.zerohead.mobile.lib.TaskStates
 import app.zerohead.mobile.lib.capitalize
 import app.zerohead.mobile.lib.errorFirst
 import app.zerohead.mobile.lib.groupByState
+import app.zerohead.mobile.lib.jobState
+import app.zerohead.mobile.lib.jobsOf
 import app.zerohead.mobile.lib.money
 import app.zerohead.mobile.lib.plainLine
+import app.zerohead.mobile.lib.taskDescendants
 import app.zerohead.mobile.lib.taskStatus
 import app.zerohead.mobile.model.Run
 import app.zerohead.mobile.model.Task
@@ -51,6 +57,7 @@ import app.zerohead.mobile.model.TaskCost
 import app.zerohead.mobile.model.needsYou
 import app.zerohead.mobile.parts.ControlShape
 import app.zerohead.mobile.parts.Finger
+import app.zerohead.mobile.parts.FoldLine
 import app.zerohead.mobile.parts.Menu
 import app.zerohead.mobile.parts.Option
 import app.zerohead.mobile.parts.Text
@@ -84,7 +91,7 @@ internal fun List<Task>.matching(filters: TaskFilters, states: TaskStates): List
     .sortedWith(compareBy<Task> { when (states(it).tone) { Tone.YOU -> 0; Tone.ALIVE -> 1; else -> 2 } }.thenByDescending { it.updatedAt }.thenByDescending { it.number })
 
 /** [shown] in the groups that the owner chose, the finished ones last and folded. With [folds] later ones may be too. */
-internal fun taskGroups(here: Here, shown: List<Task>, states: TaskStates, grouping: String, owner: String, folds: Boolean): List<TaskGroup> {
+internal fun taskGroups(here: Here, shown: List<Task>, states: (Task) -> TaskState, grouping: String, owner: String, folds: Boolean): List<TaskGroup> {
     val all = here.all
     val byNeed = groupByState(shown, states).toMap()
     val over = byNeed[TaskNeed.OVER].orEmpty()
@@ -109,6 +116,41 @@ internal fun taskGroups(here: Here, shown: List<Task>, states: TaskStates, group
         }
     }
     return (open + TaskGroup(OVER, TaskNeed.OVER.label, over, folds = true)).filter { it.tasks.isNotEmpty() }
+}
+
+/** The list by the whole each task belongs to. Null where tasks stand one by one: in a search, for one agent, and by agent. */
+internal class Jobs(here: Here, tasks: List<Task>, private val states: TaskStates) {
+    private val byId = jobsOf(tasks).associateBy { it.whole.id }
+    private val now = byId.mapValues { (_, job) -> jobState(job, states, here.all::nameOf) }
+    val wholes = byId.values.sortedWith(
+        compareBy<Job> { when (now.getValue(it.whole.id).tone) { Tone.YOU -> 0; Tone.ALIVE -> 1; else -> 2 } }
+            .thenByDescending { job -> maxOf(job.whole.updatedAt, job.parts.maxOfOrNull { it.first.updatedAt } ?: 0) }.thenByDescending { it.whole.number },
+    ).map { it.whole }
+
+    fun state(task: Task): TaskState = now[task.id] ?: states(task)
+    /** It has a row of its own, so that row says what it is a part of. */
+    fun alone(task: Task) = task.id in byId
+    fun parts(task: Task): List<Pair<Task, Int>> = byId[task.id]?.parts.orEmpty()
+}
+
+@Composable
+internal fun rememberJobs(here: Here, tasks: List<Task>, states: TaskStates, apart: Boolean): Jobs? = remember(tasks, states, apart) { if (apart) null else Jobs(here, tasks, states) }
+
+/** A whole, one line with how many of its parts are done, and the parts when that line is open. */
+internal fun LazyListScope.jobRows(
+    wholes: List<Task>, jobs: Jobs?, states: TaskStates, opened: String, turn: (String) -> Unit,
+    row: @Composable LazyItemScope.(task: Task, state: TaskState, modifier: Modifier) -> Unit,
+) {
+    for (task in wholes) {
+        item(task.id) { row(task, jobs?.state(task) ?: states(task), Modifier) }
+        val parts = jobs?.parts(task).orEmpty()
+        if (parts.isEmpty()) continue
+        val name = "parts/${task.id}"
+        val open = name in opened.split(',')
+        val done = parts.count { it.first.status == "done" }
+        item(name) { FoldLine("$done of ${parts.size} ${if (parts.size == 1) "part" else "parts"} done", open, Modifier.padding(start = 52.dp)) { turn(name) } }
+        if (open) items(parts, { it.first.id }) { (part, depth) -> row(part, states(part), Modifier.padding(start = (26 + 22 * minOf(depth, 3)).dp)) }
+    }
 }
 
 /** The names in these words, with [name] added or taken out. */
@@ -187,6 +229,8 @@ internal class TaskWords(
     val alive: Boolean,
     /** All of it for a screen reader, with whose it is. */
     val said: String,
+    /** "Part of Launch page". */
+    val whole: String?,
 )
 
 @Composable
@@ -203,13 +247,19 @@ internal fun taskWords(here: Here, task: Task, state: TaskState, runs: List<Run>
     // An unknown price is said, and never as nothing.
     val price = cost?.costE7?.let { money(it) + if (cost.unpriced) "+" else "" } ?: "No price".takeIf { cost?.unpriced == true }
 
+    val whole = all.tasks.value.orEmpty().firstOrNull { it.id == task.parentTaskId && it.kind != "chat" }?.let { "Part of ${it.title}" }
+    // Which part of it asks, by name.
+    val below = if (state.tone == Tone.YOU && asked == null && question == null) taskDescendants(all.tasks.value.orEmpty(), task.id) else emptySet()
+    val asks = if (below.isEmpty()) null else (all.approvals.value.orEmpty().filter { it.status == "pending" }.map { it.taskId } + all.inbox.value?.items.orEmpty().filter { it.needsYou }.map { it.taskId })
+        .firstOrNull { it in below }?.let { id -> all.tasks.value.orEmpty().firstOrNull { it.id == id } }
+
     val detail = when {
         state.failed -> errorFirst(runs.firstOrNull { it.status == "failed" }?.error)
         state.tone != Tone.YOU -> null
         asked != null -> asked.title
         question != null -> question.title
         task.status == "in_review" -> task.reviewAsk ?: plainLine(runs.firstOrNull { it.status == "succeeded" }?.resultText.orEmpty())
-        state.text == "Waiting on you" -> "a part of it asks"
+        asks != null -> "${asks.assigneeAgentId?.let(all::nameOf) ?: "somebody"} asks, for “${asks.title}”"
         else -> null
     }?.trim()?.ifEmpty { null }
     val line: AnnotatedString = when {
@@ -234,7 +284,7 @@ internal fun taskWords(here: Here, task: Task, state: TaskState, runs: List<Run>
         // What comes later has not begun.
         .takeUnless { desk && task.open && state.tone == Tone.NONE && !state.failed }
     val name = who ?: team
-    return TaskWords(name, line, since, price, going != null, listOfNotNull(task.title, name ?: "You".takeIf { person }, line.text, since, price.takeIf { desk }).joinToString(", "))
+    return TaskWords(name, line, since, price, state.tone == Tone.ALIVE, listOfNotNull(task.title, name ?: "You".takeIf { person }, line.text, whole, since, price.takeIf { desk }).joinToString(", "), whole)
 }
 
 /** Whoever has the task, acting out how it goes. */

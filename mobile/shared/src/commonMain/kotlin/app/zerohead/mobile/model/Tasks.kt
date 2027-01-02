@@ -33,6 +33,18 @@ data class Task(
     val open: Boolean get() = status != "done" && status != "cancelled"
 }
 
+/** Where the work began that a task belongs to: `chat`, `routine` or `trigger`. */
+@Serializable
+data class TaskBegan(
+    val kind: String,
+    val id: String,
+    /** Empty for the main chat of an agent. */
+    val title: String = "",
+    @SerialName("agent_id") val agentId: String? = null,
+    /** The beginning of what the owner wrote there. */
+    val words: String? = null,
+)
+
 @Serializable
 data class TaskComment(
     val id: String,

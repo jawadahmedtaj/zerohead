@@ -290,6 +290,10 @@ async fn star_quote_and_confirmed_deletion_are_scoped_to_one_thread() {
     let press = json!({"seq":seq,"key":"make"});
     let made = w.ok("bot_chats.make_task", press.clone()).await;
     assert!(made["task"]["assignee_agent_id"].is_null());
+    let read = json!({"company_id": w.company, "task_id": made["task"]["id"]});
+    let began = w.c.ok("tasks.get", read).await["began_in"].clone();
+    assert_eq!(began["kind"], "chat");
+    assert_eq!(began["words"], "zqprivate second");
     assert!(
         made["task"]["description"]
             .as_str()

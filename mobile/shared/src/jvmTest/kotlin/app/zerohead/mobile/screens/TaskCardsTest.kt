@@ -151,6 +151,7 @@ class TaskCardsTest {
     ), width = 1600, height = 1500) {
         see("Today")
         press("Tasks")
+        press("1 of 6 parts done")
         see("Test the housing")
         press("Compare the prices of three suppliers")
         see("Write to this task")

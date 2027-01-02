@@ -1370,9 +1370,11 @@ fn say_in_chat(
     Ok(crate::bot_chats::comment_of(sent, chat))
 }
 
-fn tasks_get(state: &AppState, p: TasksGetParams) -> Outcome<TaskResult> {
-    Ok(TaskResult {
-        task: state.store.company(&p.company_id)?.get_task(&p.task_id)?,
+fn tasks_get(state: &AppState, p: TasksGetParams) -> Outcome<TasksGetResult> {
+    let db = state.store.company(&p.company_id)?;
+    Ok(TasksGetResult {
+        task: db.get_task(&p.task_id)?,
+        began_in: db.task_began_in(&p.task_id)?,
     })
 }
 

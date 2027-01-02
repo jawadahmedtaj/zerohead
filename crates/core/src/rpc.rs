@@ -1115,6 +1115,41 @@ pub struct TaskResult {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export, optional_fields)]
+pub struct TasksGetResult {
+    pub task: Task,
+    /// Where the work began that this task belongs to, when that was kept (API level 91).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub began_in: Option<TaskBegan>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(export)]
+pub enum TaskBeganKind {
+    Chat,
+    Routine,
+    Trigger,
+}
+
+/// The first step on the way to a task (`plan/72` §3).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export, optional_fields)]
+pub struct TaskBegan {
+    pub kind: TaskBeganKind,
+    /// The chat, the routine or the trigger.
+    pub id: String,
+    /// Empty for a bot's main chat.
+    pub title: String,
+    /// Whose chat it is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_id: Option<AgentId>,
+    /// The beginning of the owner's message there.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub words: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[ts(export)]
 pub struct TasksCommentParams {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1693,7 +1728,7 @@ pub struct Methods {
     #[ts(rename = "tasks.list")]
     pub tasks_list: MethodDef<TasksListParams, TasksListResult>,
     #[ts(rename = "tasks.get")]
-    pub tasks_get: MethodDef<TasksGetParams, TaskResult>,
+    pub tasks_get: MethodDef<TasksGetParams, TasksGetResult>,
     #[ts(rename = "tasks.create")]
     pub tasks_create: MethodDef<TasksCreateParams, TaskResult>,
     #[ts(rename = "tasks.update")]

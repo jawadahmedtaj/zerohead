@@ -3,7 +3,6 @@ package app.zerohead.mobile.screens.tasks
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -33,6 +32,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
@@ -80,6 +81,7 @@ import app.zerohead.mobile.lib.Said
 import app.zerohead.mobile.lib.Shown
 import app.zerohead.mobile.lib.TalkPart
 import app.zerohead.mobile.lib.TaskPress
+import app.zerohead.mobile.lib.TaskStates
 import app.zerohead.mobile.lib.TaskWait
 import app.zerohead.mobile.lib.actorWords
 import app.zerohead.mobile.lib.adapterLabel
@@ -405,9 +407,9 @@ internal fun TaskTalk(here: Here, task: Task, changed: () -> Unit) {
             }
         }
     }
+    val trail = rememberTrail(here, task, partOf(task, all))
     val head: (@Composable () -> Unit)? = if (desk != null) null else ({
         val state = states(task)
-        val above = partOf(task, all)
         TalkHead(
             task.title,
             rich {
@@ -417,15 +419,7 @@ internal fun TaskTalk(here: Here, task: Task, changed: () -> Unit) {
             },
             typing || moved, room, here.onBack,
             { size -> AgentFace(task.assigneeAgentId, who ?: "Nobody", ring = when (state.tone) { Tone.YOU -> Ring.YOU; Tone.ALIVE -> Ring.WORKING; else -> null }, size = size) },
-            // The way up, through every level.
-            under = if (above.isEmpty()) null else ({
-                FlowRow(Modifier.padding(horizontal = 16.dp), Arrangement.spacedBy(12.dp, Alignment.CenterHorizontally)) {
-                    above.forEachIndexed { level, one ->
-                        val whose = one.assigneeAgentId?.let(here.all::nameOf)?.let { ", for $it" }.orEmpty()
-                        TextLink(if (level == 0) "Part of ${one.title}$whose" else "in ${one.title}$whose") { here.go(TaskRoute(one.id)) }
-                    }
-                }
-            }),
+            under = { TrailFold(here, task, trail, all, states, 0.45f, 16.dp) },
         ) {
             IconButton(Lucide.PanelRight, "Details", color = Zh.colors.textSecondary, size = 19.dp) { details = true }
             more()
@@ -469,7 +463,7 @@ internal fun TaskTalk(here: Here, task: Task, changed: () -> Unit) {
         Column(Modifier.fillMaxSize().statusBarsPadding().dropFiles(!work.busy, { over = it }, files::select)) {
             if (desk != null) Column(Modifier.zIndex(1f).overTalk()) {
                 val state = states(task)
-                TaskHead(here, task, state.tone, listOfNotNull(state.text, partsWords(handed)).joinToString(" · "), partOf(task, all), sides) {
+                TaskHead(here, task, state.tone, listOfNotNull(state.text, partsWords(handed)).joinToString(" · "), trail, all, states, sides) {
                     more()
                     IconButton(Lucide.PanelRight, if (desk.panel) "Hide details" else "Details", key = Shortcut.PANEL) { if (desk.fits) desk.turnPanel() else details = true }
                 }
@@ -679,7 +673,7 @@ private fun Modifier.partOfTheRest() = layout { measurable, constraints ->
 
 /** In a window: who does it and for whom, its title, and how it stands in words. */
 @Composable
-private fun TaskHead(here: Here, task: Task, tone: Tone, state: String, above: List<Task>, sides: Dp, acts: @Composable () -> Unit) =
+private fun TaskHead(here: Here, task: Task, tone: Tone, state: String, trail: Trail, all: List<Task>, states: TaskStates, sides: Dp, acts: @Composable () -> Unit) =
     Column(Modifier.fillMaxWidth().padding(start = sides, top = 7.dp, bottom = 6.dp)) {
         val pane = LocalPane.current
         val team = here.all.teams.value.orEmpty().firstOrNull { it.id == task.assigneeTeamId }?.name
@@ -691,21 +685,28 @@ private fun TaskHead(here: Here, task: Task, tone: Tone, state: String, above: L
             acts()
             PaneButtons()
         }
-        Column(Modifier.padding(end = sides), Arrangement.spacedBy(3.dp)) {
-            Text(task.title, Modifier.semantics { heading() }, Zh.type.label.copy(fontSize = 22.sp, lineHeight = 27.sp), maxLines = 3)
-            Row(Modifier, Arrangement.spacedBy(7.dp), Alignment.CenterVertically) {
-                if (tone == Tone.ALIVE) Dot(tone, size = 6.dp)
-                Text(state, style = if (tone == Tone.YOU) Zh.type.small.copy(fontWeight = FontWeight(600)) else Zh.type.small, color = if (tone == Tone.YOU) Zh.colors.light else Zh.colors.textSecondary)
-            }
-            // The way up, through every level.
-            if (above.isNotEmpty()) FlowRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                above.forEachIndexed { level, one ->
-                    val whose = one.assigneeAgentId?.let(here.all::nameOf)?.let { ", for $it" }.orEmpty()
-                    TextLink(if (level == 0) "Part of ${one.title}$whose" else "in ${one.title}$whose") { here.go(TaskRoute(one.id)) }
+        // A low window keeps its room for the talk and the box.
+        val high = with(LocalDensity.current) { LocalWindowInfo.current.containerSize.height.toDp() }
+        val low = high < LOW
+        Column(Modifier.padding(end = sides)) {
+            if (!trail.empty && !low) TrailSteps(here, task, trail, states)
+            Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(12.dp)) {
+                if (!trail.empty && !low) AgentFace(task.assigneeAgentId, who, Modifier.padding(top = 1.dp), ring = when (tone) { Tone.YOU -> Ring.YOU; Tone.ALIVE -> Ring.WORKING; else -> null }, size = 30.dp)
+                Column(Modifier.weight(1f), Arrangement.spacedBy(3.dp)) {
+                    Text(task.title, Modifier.semantics { heading() }, Zh.type.label.copy(fontSize = 22.sp, lineHeight = 27.sp), maxLines = 3)
+                    Row(Modifier, Arrangement.spacedBy(7.dp), Alignment.CenterVertically) {
+                        if (tone == Tone.ALIVE) Dot(tone, size = 6.dp)
+                        Text(state, style = if (tone == Tone.YOU) Zh.type.small.copy(fontWeight = FontWeight(600)) else Zh.type.small, color = if (tone == Tone.YOU) Zh.colors.light else Zh.colors.textSecondary)
+                    }
                 }
             }
+            if (!low) TrailParts(here, task, all, states)
+            else TrailFold(here, task, trail, all, states, 0.24f, 0.dp)
         }
     }
+
+/** In a window that is less high the way to a task is one line. */
+private val LOW = 820.dp
 
 /** Why nobody starts, and what to press. */
 @Composable

@@ -20,6 +20,7 @@ use super::{CompanyDb, OwnerUpload, get_actor};
 use crate::db::{bad_value, get_enum, get_id, get_opt_id};
 use crate::{Result, StoreError};
 
+mod began;
 pub(super) mod conversations;
 
 /// The engine's note on a task it marked done after a run. The apps show it as written.

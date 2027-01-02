@@ -319,6 +319,10 @@ Today is one line from top to bottom. It comes out of the mountains dotted, with
 - A task is told once a day, by its last run. An answer in a chat is told in that chat, and here only when it failed.
 - The line touches the marks and the dots end at them. A piece begins and ends straight, so that every piece fits the next (`parts/Trail.kt`).
 
+### The trail of a task (signature)
+
+Above the title of a task stands how it came to be: the chat, routine or trigger it began with, then each task above it, with the character that has it and its state. Dots join one face to the next and end at the title. On a phone, and in a window less than 820 dp high, it is one line with the faces until it is pressed. In the list of tasks a whole is one row, and its parts fold out under it (`screens/tasks/TaskTrail.kt`).
+
 ### Motion in a window
 
 What is opened slides in from the side it lies on, and from the left on the way back. Somebody further left in the bar comes from the left. The bar glides to its new middle when the pane opens or closes, and its fill glides to the one that is open. The panel of a chat pushes the words over, and **Everybody** comes up out of the bar. All of it is over within half a second, and with reduced motion it is there at once.

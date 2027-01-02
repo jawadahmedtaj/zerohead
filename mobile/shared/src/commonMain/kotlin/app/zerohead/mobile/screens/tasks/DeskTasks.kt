@@ -10,7 +10,6 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -131,6 +130,7 @@ private fun TasksPage(here: Here, room: Dp) {
     val matching = tasks.matching(filters, states)
     val waits = matching.filter { states(it).tone == Tone.YOU }
     val shown = if (waiting) waits else matching
+    val jobs = rememberJobs(here, tasks, states, apart = searched || filters.owner.isNotEmpty() || grouping == "agent")
     val clear = { filters = TaskFilters(owner = filters.owner); waiting = false }
     val wide = room >= 680.dp
     val words = room >= 440.dp
@@ -210,7 +210,7 @@ private fun TasksPage(here: Here, room: Dp) {
             Trouble(moves.work.error)
         }
         live(all.tasks, "Loading your tasks.") {
-            val groups = taskGroups(here, shown, states, grouping, filters.owner, folds = false)
+            val groups = taskGroups(here, jobs?.wholes ?: shown, jobs?.let { it::state } ?: states, grouping, filters.owner, folds = false)
             if (tasks.isEmpty()) item("none") {
                 Empty("No tasks yet", "A task is started in the chat with an agent: write what you want, or press the plus beside the box there. It is listed here while it goes on.", Lucide.ListChecks) {
                     OutlineButton("Open the chat") { here.openLead() }
@@ -230,8 +230,8 @@ private fun TasksPage(here: Here, room: Dp) {
                         if (group.label.isEmpty()) Box(Modifier.padding(top = 10.dp)) else QuietHead("${group.label}, ${group.tasks.size}", Modifier.padding(top = 24.dp, bottom = 6.dp))
                     }
                 }
-                if (unfolded) items(group.tasks, key = { it.id }) { task ->
-                    DeskTaskRow(here, task, states(task), runs[task.id].orEmpty(), links[task.id].orEmpty(), costs[task.id], free, moving(), on = task.id == open, alone = beside == null) { moves.move(task, it) }
+                if (unfolded) jobRows(group.tasks, jobs, states, opened, { turn(it, it) }) { task, state, modifier ->
+                    DeskTaskRow(here, task, state, runs[task.id].orEmpty(), links[task.id].orEmpty(), costs[task.id], free, jobs?.alone(task) != false, moving().then(modifier), on = task.id == open, alone = beside == null) { moves.move(task, it) }
                 }
             }
             // It has nothing to do with what was searched for.
@@ -249,7 +249,7 @@ private fun TasksPage(here: Here, room: Dp) {
 
 @Composable
 private fun DeskTaskRow(
-    here: Here, task: Task, state: TaskState, runs: List<Run>, links: List<TaskTrackerLink>, cost: TaskCost?, enabled: Boolean, modifier: Modifier, on: Boolean, alone: Boolean, move: (String) -> Unit,
+    here: Here, task: Task, state: TaskState, runs: List<Run>, links: List<TaskTrackerLink>, cost: TaskCost?, enabled: Boolean, part: Boolean, modifier: Modifier, on: Boolean, alone: Boolean, move: (String) -> Unit,
 ) {
     val person = task.kind == "personal"
     val words = taskWords(here, task, state, runs, cost)
@@ -257,7 +257,10 @@ private fun DeskTaskRow(
         task.title, words.line, { here.go(TaskRoute(task.id)) }, modifier, said = words.said, end = words.since, endNote = words.price, alive = words.alive, on = on, alone = alone,
         before = if (!person) null else ({ TodoTick(task, enabled, Modifier.padding(start = 10.dp, end = 2.dp), move) }),
         face = if (person) null else ({ TaskFace(task, state, words.who) }),
-        under = if (links.isEmpty()) null else ({ Actions(Modifier.padding(top = 4.dp)) { for (link in links) Badge("${trackerProvider(link.kind)} ${link.externalKey}") } }),
+        under = if (links.isEmpty() && (!part || words.whole == null)) null else ({
+            if (part && words.whole != null) Note(words.whole)
+            if (links.isNotEmpty()) Actions(Modifier.padding(top = 4.dp)) { for (link in links) Badge("${trackerProvider(link.kind)} ${link.externalKey}") }
+        }),
     )
 }
 
@@ -275,6 +278,7 @@ private fun BoardTask(here: Here, task: Task, state: TaskState, links: List<Task
             Text(task.title, style = Zh.type.body.copy(lineHeight = 20.sp, fontWeight = FontWeight(650)))
             if (state.tone != Tone.NONE) StateWords(state.tone, state.text)
             Note(listOfNotNull("Task ${task.number}", "${capitalize(task.priority)} priority".takeIf { task.priority != "medium" }, project).joinToString(" · "))
+            here.all.tasks.value.orEmpty().firstOrNull { it.id == task.parentTaskId && it.kind != "chat" }?.let { Note("Part of ${it.title}") }
         }
         if (links.isNotEmpty()) Actions(Modifier.padding(horizontal = 14.dp, vertical = 4.dp)) { for (link in links) Badge("${trackerProvider(link.kind)} ${link.externalKey}") }
         Row(Modifier.fillMaxWidth().padding(start = 14.dp, end = 4.dp, bottom = 6.dp), Arrangement.spacedBy(9.dp), Alignment.CenterVertically) {
